@@ -137,6 +137,13 @@ public:
     bool compressible() const { return svc_.rho() != nullptr; }
     // The laminar viscosity field, or null for a constant nu().
     const fv::volScalarField* nuField() const { return nuField_.get(); }
+    // The solver's own laminar viscosity field when it has one (the
+    // two-phase mixture's, current after each mixture update), else
+    // nuField(); null for a constant nu().
+    const fv::volScalarField* laminarNuSource() const {
+        const fv::volScalarField* s = svc_.laminarNu();
+        return s ? s : nuField_.get();
+    }
     // Device pointers to its cell and boundary-face values (null for a
     // constant nu), for the model kernels: nu = p ? p[i] : nu().
     const scalar* nuCells() const;

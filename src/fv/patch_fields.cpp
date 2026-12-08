@@ -3,10 +3,12 @@
 #include "vela/fv/patch_fields.hpp"
 
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
@@ -636,6 +638,11 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "slip",
             "wedge",
             "cyclic",
+            "fixedJump",
+            "uniformJump",
+            "fan",
+            "porousBafflePressure",
+            "fanPressure",
             "cyclicAMI",
             "cyclicACMI",
             "processor",
@@ -723,7 +730,27 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<WedgePatchField<T>>(ctx, patchi);
         }
     }
-    if (ctx.coupledPatch(patchi)) return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+    if (ctx.coupledPatch(patchi)) {
+        // Jump cyclics (OpenFOAM's jumpCyclic family).
+        if (t == "fixedJump" || t == "uniformJump" || t == "fan" || t == "porousBafflePressure") {
+            if constexpr (std::is_same_v<T, scalar>) {
+                using J = JumpCyclicPatchField;
+                const J::Kind k = t == "fixedJump"     ? J::Kind::fixedJump
+                                  : t == "uniformJump" ? J::Kind::uniformJump
+                                  : t == "fan"         ? J::Kind::fan
+                                                       : J::Kind::porousBafflePressure;
+                return std::make_unique<J>(ctx, patchi, spec, k);
+            } else {
+                io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on " + rankName(FieldTraits<T>::nComponents) +
+                                             " fields is not implemented (scalar fields only)");
+            }
+        }
+        if (t == "fixedJumpAMI" || t == "uniformJumpAMI" || t == "swirlFanVelocity" || t == "activeBaffleVelocity" ||
+            t == "activePressureForceBaffleVelocity") {
+            io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
+        }
+        return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+    }
     if (t == "cyclic") {
         throw std::runtime_error("patch " + p.name + ": cyclic condition on a patch of type " + p.type +
                                  " (the mesh patch must be of type cyclic)");
@@ -897,6 +924,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if constexpr (std::is_same_v<T, scalar>) {
         using TI = TurbulentInletPatchField;
         if (t == "totalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec);
+        if (t == "fanPressure") return std::make_unique<FanPressurePatchField>(ctx, patchi, spec);
         if (t == "prghTotalHydrostaticPressure")
             return std::make_unique<PrghTotalHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "adjointOutletPressure") return std::make_unique<AdjointOutletPressurePatchField>(ctx, patchi, spec);
@@ -922,9 +950,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "turbulentMixingLengthFrequencyInlet")
             return std::make_unique<TI>(ctx, patchi, TI::Model::mixingLengthOmega, spec);
     } else {
-        if (t == "totalPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" || t == "prghPressure" ||
-            t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" || t == "totalTemperature" ||
-            t == "smoluchowskiJumpT" ||
+        if (t == "totalPressure" || t == "fanPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
+            t == "prghPressure" || t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" ||
+            t == "totalTemperature" || t == "smoluchowskiJumpT" ||
             t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||

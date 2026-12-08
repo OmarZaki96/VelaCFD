@@ -132,6 +132,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
         yBoundary_.assign(wd.boundary);
     }
 
+    patchInternalStart(omega_, omegaWallPatches_);
     bound(k_, kMin_);
     bound(omega_, omegaMin_);
 }

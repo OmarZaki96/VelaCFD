@@ -27,6 +27,7 @@
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
 #   damBreakRASLTS       RAS damBreak with local time stepping
+#   damBreakPorousBaffle RAS damBreak with a porousBafflePressure baffle
 #   damBreakShaken       moving mesh: the closed tank shaken as a solid body
 #                        (oscillatingLinearMotion)
 #   damBreakStretched    moving mesh: displacementLaplacian, the open tank's
@@ -307,6 +308,16 @@ c="$WORK/damBreakRAS"
 tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
 cases+=("damBreakRAS 0.1")
 extraFields[damBreakRAS]="k epsilon nut"
+
+# damBreakPorousBaffle: a porousBafflePressure cyclic pair (p_rgh jumps by
+# -(D nu + I |Un|/2)|Un| length rho, uniformJump) across the tank, built by
+# createBaffles as in the tutorial's Allrun; kEpsilon, fixed step. At 0.3 s
+# the water has reached the baffle (jumps of about -700 Pa).
+c="$WORK/damBreakPorousBaffle"
+tutorialCase ../RAS/damBreakPorousBaffle "$c" 0.3 0.001 no 0.3
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+cases+=("damBreakPorousBaffle 0.3")
+extraFields[damBreakPorousBaffle]="k epsilon nut"
 
 # The stretched moving tank with the RAS tutorial's kEpsilon (wall functions
 # and the wall distance on the moving mesh).

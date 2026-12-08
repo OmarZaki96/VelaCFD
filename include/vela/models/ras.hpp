@@ -149,6 +149,10 @@ public:
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
     void bound(fv::volScalarField& psi, scalar psiMin);
+    // epsilonWallFunction/omegaWallFunction start-up: the face values are
+    // the patch cells' (OpenFOAM's constructors apply zero gradient, so a
+    // "value uniform 0" from createBaffles does not trigger bounding).
+    static void patchInternalStart(fv::volScalarField& psi, const std::vector<label>& patches);
     // Copies the boundary values of patch `patchi` into its fixed value, so
     // that correctBoundaryConditions() keeps them (calculated and
     // wall-function patches).

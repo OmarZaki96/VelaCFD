@@ -75,6 +75,26 @@ wall functions of the turbulence models, and `processor` in decomposed runs
 only for point motion, which Vela's motion solvers do not use on it). Other
 coupled types (`cyclicRepeatAMI`, ...) are refused by name.
 
+Jump cyclics (`fv/jump_cyclic.hpp`, scalar fields on `cyclic` pairs,
+serial runs): `fixedJump` (the owner's `jump` list), `uniformJump`
+(`jumpTable` Function1 of time), `fan` (`jumpTable` Function1 of the face
+velocity max(phi/|Sf|, 0), optionally area-averaged with `uniformJump`, with
+`nonDimensional`/`rpm`/`dm`) and `porousBafflePressure` (jump
+-sign(Un)(D nu + I |Un|/2)|Un| length, times the face density for a pressure
+in Pa; `uniformJump` takes the plain mean of Un; nu is the momentum transport
+model's laminar viscosity). As in OpenFOAM the owner patch (the lower patch
+index) holds the jump: the neighbour value is psi_nbr - jump on its side and
+psi_nbr + jump on the other. VelaCFD shifts the ghost values by it, so
+interpolation, gradients, H and the fluxes see it, and adds it to the
+source of the field's own solve, with the residual normalisation computed
+on OpenFOAM's affine form (`LduMatrix::setNormShift`). The jump updates when
+the field's coefficients update (matrix assembly, or the next boundary
+correction). Vector jumps, `fixedJumpAMI`, `uniformJumpAMI`,
+`swirlFanVelocity` and the active baffles are refused. `fanPressure` is
+`totalPressure` with p0 raised (`direction in`) or lowered (`out`) by the
+fan curve (`file` read with the openFoam reader, clamp) at the patch's
+volume flow rate.
+
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
 

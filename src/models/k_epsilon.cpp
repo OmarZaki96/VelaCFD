@@ -277,6 +277,18 @@ void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
     svc_.correctField(eqn.psi());
 }
 
+void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vector<label>& patches) {
+    const fv::FvView v = psi.context().view();
+    const scalar* pi = psi.internal().data();
+    scalar* pb = psi.boundary().data();
+    for (label i : patches) {
+        const label bs = psi.patchField(i).boundaryStart(), n = psi.patchField(i).size();
+        const label nIn = v.m.nInternalFaces;
+        parallel_for(
+            n, VELA_LAMBDA(label j) { pb[bs + j] = pi[v.m.owner[nIn + bs + j]]; });
+    }
+}
+
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
     const fv::FvView v = psi.context().view();
     // Faces of trailing empty patches have no values (and are skipped).
@@ -1187,6 +1199,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     }
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall);
 
+    patchInternalStart(epsilon_, epsWallPatches_);
     bound(k_, kMin_);
     bound(epsilon_, epsilonMin_);
 }

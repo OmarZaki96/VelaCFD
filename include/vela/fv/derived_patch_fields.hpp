@@ -25,7 +25,7 @@ class TotalPressurePatchField : public MixedPatchField<scalar> {
 public:
     // uniform: uniformTotalPressure, p0 a Function1 of time.
     TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
-                            bool uniform = false);
+                            bool uniform = false, const char* typeName = nullptr);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     const Array<scalar>& p0() const { return p0_; }
@@ -36,12 +36,35 @@ public:
     void useDensity();
     const std::string& rhoName() const { return rhoName_; }
 
+protected:
+    // The total pressure used by the next update (fanPressure shifts it).
+    Array<scalar>& p0Ref() { return p0_; }
+    const std::string& phiName() const { return phiName_; }
+
 private:
     Array<scalar> p0_;
     std::unique_ptr<Function1<scalar>> p0Fn_;  // uniformTotalPressure
     std::string UName_, phiName_, rhoName_, psiName_;
     scalar gamma_ = 1;
     bool density_ = false;
+};
+
+// fanPressure: totalPressure with p0 raised (direction in) or lowered
+// (direction out) by the fan curve's pressure at the patch's volume flow
+// rate (OpenFOAM's fanPressureFvPatchScalarField; the curve is an
+// interpolationTable read with the openFoam reader).
+class FanPressurePatchField : public TotalPressurePatchField {
+public:
+    FanPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::vector<double> p0File_;
+    std::vector<std::pair<double, double>> curve_;
+    bool clamp_ = true;
+    int dir_ = 1;  // 2*direction - 1: in -1, out +1
+    bool nonDimensional_ = false;
+    double rpm_ = 0, dm_ = 0;
 };
 
 // prghTotalHydrostaticPressure (fireFoam): p_rgh = ph_rgh - 0.5 rho |U|^2

@@ -1198,6 +1198,31 @@ c="$WORK/planarPoiseuilleMaxwell"
 maxwellCase "$TUT/incompressible/pimpleFoam/laminar/planarPoiseuille" "$c" 2
 cases+=("planarPoiseuilleMaxwell pimpleFoam velaPimple 2 U sigma")
 tolerance[planarPoiseuilleMaxwell]=1e-9
+# TJunctionFan: a fan (cyclic pair with a pressure jump from a jumpTable of
+# the face velocity) across part of the inlet duct, wall baffles around it
+# and a fanPressure inlet (totalPressure raised by the FluxVsdP.dat fan
+# curve), k-epsilon, adjustable time step, as the tutorial's Allrun builds
+# it. div(phi,U) is linearUpwind: limitedLinearV makes the limiter follow the
+# round-off of the near-zero transverse velocity, so even the plain T-junction
+# drifts apart (1e-6 after six steps). The flow behind the fan grows any
+# difference quickly, so the comparison is at 0.02 s (19 steps), where k and
+# nut agree to 2e-9 and 7e-9 of their maxima (the rest to 1e-9).
+c="$WORK/TJunctionFan"
+newCase "$TUT/incompressible/pimpleFoam/RAS/TJunctionFan" "$c"
+sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry 'divSchemes/div(phi,U)' -set 'Gauss linearUpwind grad(U)' "$c/system/fvSchemes"
+fd -entry solvers -set '{ p { solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; } pFinal { $p; } "(U|k|epsilon)Final" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; } }' "$c/system/fvSolution"
+# p has fixed outlet values: OpenFOAM never reads the reference entries.
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && rm -rf 0 && cp -r 0.orig 0 &&
+    createBaffles -overwrite > log.createBaffles 2>&1) || { echo "TJunctionFan: setup failed"; exit 1; }
+cases+=("TJunctionFan pimpleFoam velaPimple 0.02 U p phi k epsilon nut")
+tolerance[TJunctionFan]=2e-8
+
 # Generalised-Newtonian fluids with turbulence models: a shear-thinning
 # CrossPowerLaw fluid (nu from 1e-4 down to 1e-5) in the k-epsilon, k-omega
 # SST and Spalart-Allmaras (Spalding walls) pitzDaily cases and the LES case

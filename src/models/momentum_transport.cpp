@@ -49,7 +49,10 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
 }
 
 IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
-    if (nuEffRegistered_) U_.context().registry().remove(kNuEffRegistryName);
+    if (nuEffRegistered_) {
+        U_.context().registry().remove(kNuEffRegistryName);
+        U_.context().registry().clearTurbulenceNu();
+    }
 }
 
 void IncompressibleMomentumTransport::correctViscosity() {
@@ -309,6 +312,8 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     // (fixedShearStress: OpenFOAM's turbulenceModel::nuEff(patchi)).
     if (mc.group.empty()) {
         mc.U.context().registry().add(kNuEffRegistryName, m->nuEff());
+        // The laminar viscosity (porousBafflePressure's turbulence nu).
+        mc.U.context().registry().setTurbulenceNu(m->laminarNuSource(), static_cast<double>(m->nu()));
         m->nuEffRegistered_ = true;
     }
     return m;

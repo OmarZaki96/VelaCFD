@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/derived_patch_fields.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -17,6 +21,7 @@
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -255,9 +260,11 @@ PatchFieldSpec<scalar> totalPressureSpec(const FvContext& ctx, label patchi, Pat
 }  // namespace
 
 TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
-                                                 bool uniform)
+                                                 bool uniform, const char* typeName)
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, totalPressureSpec(ctx, patchi, spec, uniform),
-                              uniform ? "uniformTotalPressure" : "totalPressure") {
+                              typeName  ? typeName
+                              : uniform ? "uniformTotalPressure"
+                                        : "totalPressure") {
     if (uniform) {
         // uniformTotalPressure: p0 is a Function1 of time.
         p0Fn_ = Function1<scalar>::New("p0", *spec.dict);
@@ -287,6 +294,139 @@ void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     const scalar* rho = dimPressure && !psi ? patchValues(rhoName_) : nullptr;
     totalPressureKernel(size_, p0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_), rho, psi, gamma_,
                         refValue().data());
+}
+
+// ---------------------------------------------------------- fanPressure
+namespace {
+// interpolationTable file with the openFoam reader: ((x y) ...), an
+// optional FoamFile header and list size.
+std::vector<std::pair<double, double>> readTableFile(const std::string& file, const std::string& where) {
+    std::ifstream in(file);
+    if (!in) throw std::runtime_error(where + ": cannot read the table file " + file);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const io::TokenList ts = io::tokenize(ss.str(), file);
+    using TT = io::Token::Type;
+    std::size_t i = 0;
+    // Skip a FoamFile header dictionary.
+    if (i < ts.size() && ts[i].type == TT::Word && ts[i].text == "FoamFile") {
+        int depth = 0;
+        for (++i; i < ts.size(); ++i) {
+            if (ts[i].type == TT::Punctuation && ts[i].punct == '{') ++depth;
+            if (ts[i].type == TT::Punctuation && ts[i].punct == '}' && --depth == 0) {
+                ++i;
+                break;
+            }
+        }
+    }
+    const auto bad = [&](const std::string& what) {
+        return std::runtime_error(file + ": " + what + " (expected ( (x y) ... ))");
+    };
+    const auto punct = [&](char c) { return i < ts.size() && ts[i].type == TT::Punctuation && ts[i].punct == c; };
+    const auto number = [&]() {
+        if (i >= ts.size() || (ts[i].type != TT::Scalar && ts[i].type != TT::Label)) throw bad("expected a number");
+        const double v = ts[i].type == TT::Scalar ? ts[i].scalarValue : static_cast<double>(ts[i].labelValue);
+        ++i;
+        return v;
+    };
+    if (i < ts.size() && ts[i].type == TT::Label) ++i;
+    if (!punct('(')) throw bad("missing (");
+    ++i;
+    std::vector<std::pair<double, double>> rows;
+    while (!punct(')')) {
+        if (!punct('(')) throw bad("missing (");
+        ++i;
+        const double x = number();
+        const double y = number();
+        if (!punct(')')) throw bad("expected ) after (x y)");
+        ++i;
+        rows.emplace_back(x, y);
+    }
+    if (rows.empty()) throw bad("empty table");
+    return rows;
+}
+
+// OpenFOAM interpolationTable::interpolateValue (clamp or warn outside).
+double interpolateTable(const std::vector<std::pair<double, double>>& list, double v) {
+    const std::size_t n = list.size();
+    if (n <= 1) return list.front().second;
+    if (v <= list.front().first) return list.front().second;
+    if (v >= list.back().first) return list.back().second;
+    std::size_t hi = 1;
+    while (hi < n && v > list[hi].first) ++hi;
+    const std::size_t lo = hi - 1;
+    if (v == list[hi].first) return list[hi].second;
+    return list[lo].second +
+           (list[hi].second - list[lo].second) * (v - list[lo].first) / (list[hi].first - list[lo].first);
+}
+}  // namespace
+
+FanPressurePatchField::FanPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
+    : TotalPressurePatchField(ctx, patchi, spec, false, "fanPressure") {
+    const io::Dictionary& d = *spec.dict;
+    const std::string where = "patch " + patchName(ctx, patchi) + " (fanPressure)";
+    p0File_.resize(static_cast<std::size_t>(size_));
+    {
+        const std::vector<scalar> p0 = readPatchValues<scalar>(d, "p0", size_);
+        for (std::size_t i = 0; i < p0File_.size(); ++i)
+            p0File_[i] = static_cast<double>(p0.size() == 1 ? p0[0] : p0[i]);
+    }
+    const std::string reader = d.getOrDefault<std::string>("readerType", "openFoam");
+    if (reader != "openFoam") io::refuse("fanPressure", where + ": readerType " + reader + " (openFoam is supported)");
+    if (d.found("hasHeaderLine")) d.lookupStream("hasHeaderLine");  // csv reader only
+    const std::string ob = d.getOrDefault<std::string>("outOfBounds", "clamp");
+    if (ob != "clamp" && ob != "warn")
+        io::refuse("fanPressure", where + ": outOfBounds " + ob + " (clamp and warn are supported)");
+    std::string file = d.get<std::string>("file");
+    const std::string caseDir = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+    bool expanded = false;
+    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+        const std::size_t at = file.find(var);
+        if (at != std::string::npos) {
+            file.replace(at, std::strlen(var), caseDir);
+            expanded = true;
+        }
+    }
+    for (const char* var : {"<constant>", "<system>"}) {
+        const std::size_t at = file.find(var);
+        if (at != std::string::npos) {
+            file.replace(at, std::strlen(var), caseDir + "/" + std::string(var + 1, std::strlen(var) - 2));
+            expanded = true;
+        }
+    }
+    if (!expanded && !file.empty() && file[0] != '/') file = caseDir + "/" + file;
+    curve_ = readTableFile(file, where);
+    const std::string dir = d.get<std::string>("direction");
+    if (dir != "in" && dir != "out") throw std::runtime_error(where + ": direction " + dir + " (in or out)");
+    dir_ = dir == "in" ? -1 : 1;
+    nonDimensional_ = d.getOrDefault<bool>("nonDimensional", false);
+    if (nonDimensional_) {
+        rpm_ = d.get<double>("rpm");
+        dm_ = d.get<double>("dm");
+    }
+}
+
+void FanPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const double pi = 3.14159265358979323846;
+    std::vector<scalar> phi(static_cast<std::size_t>(size_));
+    mem::copyBackendToHost(phi.data(), patchFlux(args, phiName()), sizeof(scalar) * phi.size());
+    double q = 0;
+    if (ctx_.registry().massFlux(phiName())) {
+        std::vector<scalar> rho(phi.size());
+        mem::copyBackendToHost(rho.data(), patchValues(rhoName()), sizeof(scalar) * rho.size());
+        for (std::size_t i = 0; i < phi.size(); ++i) q += phi[i] / rho[i];
+    } else {
+        for (scalar f : phi) q += f;
+    }
+    double flowRate = dir_ * q;
+    if (nonDimensional_) flowRate = 120.0 * flowRate / (pi * pi * pi) / (dm_ * dm_ * dm_) / rpm_;
+    double pdFan = interpolateTable(curve_, std::max(flowRate, 0.0));
+    if (nonDimensional_) pdFan = pdFan * (pi * pi * pi * pi) * (dm_ * rpm_) * (dm_ * rpm_) / 1800;
+    std::vector<scalar> p0(p0File_.size());
+    for (std::size_t i = 0; i < p0.size(); ++i) p0[i] = static_cast<scalar>(p0File_[i] - dir_ * pdFan);
+    p0Ref().assign(p0);
+    TotalPressurePatchField::updateCoeffs(args);
 }
 
 // ------------------------------------------- prghTotalHydrostaticPressure
