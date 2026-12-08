@@ -47,6 +47,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
 | `vela` | `electrostaticFoam` | electric potential `phi` and space-charge density `rho`; see [electromagnetics.md](electromagnetics.md) | none |
 | `vela` | `mhdFoam` | laminar magnetohydrodynamics: PISO with the Lorentz force plus the magnetic induction `B` and its flux pressure `pB`; see [electromagnetics.md](electromagnetics.md) | `PISO`, `BPISO` |
+| `vela` | `magneticFoam` | magnetic field of permanent magnets (faceZones): one potential solve, then `H` and `B`; see [electromagnetics.md](electromagnetics.md) | `SIMPLE` |
 | `vela` | `financialFoam` | Black-Scholes equation for the value `V` of a commodity; see [below](#laplacianfoam-and-financialfoam) | none |
 | `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in motion (inverseDistance or cellVolumeWeight stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
 | `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance or cellVolumeWeight stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |

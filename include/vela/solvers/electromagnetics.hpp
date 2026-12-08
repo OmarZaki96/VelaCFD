@@ -4,6 +4,7 @@
 // Electromagnetics solvers of OpenFOAM v1912:
 //   ElectrostaticSolver   electrostaticFoam (electric potential and charge)
 //   MhdSolver             mhdFoam (laminar incompressible MHD)
+//   MagneticSolver        magneticFoam (field of permanent magnets)
 #pragma once
 
 #include <memory>
@@ -62,6 +63,32 @@ private:
     std::unique_ptr<fv::volVectorField> B_;
     std::unique_ptr<fv::volScalarField> pB_;
     std::unique_ptr<fv::surfaceScalarField> phiB_;
+};
+
+// magneticFoam: the magnetic field of permanent magnets, solved once (at
+// startTime + deltaT):
+//   laplacian(murf, psi) + div(murf Mrf) = 0
+// (SIMPLE/nNonOrthogonalCorrectors correctors), then
+//   H = reconstruct(snGrad(psi) |Sf|),
+//   B = mu0 reconstruct(murf snGrad(psi) |Sf| + murf Mrf).
+// transportProperties `magnets` lists (faceZone mur Mr orientation): on the
+// faces of each zone murf = mur and Mrf = Mr (orientation . Sf); elsewhere
+// murf = 1 and Mrf = 0. psi, H and B are written.
+class MagneticSolver : public IncompressibleSolver {
+public:
+    MagneticSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    void solve();
+    io::FieldData psiData_;
+    std::unique_ptr<fv::volScalarField> psi_;
+    std::unique_ptr<fv::surfaceScalarField> murf_, Mrf_;
+    std::unique_ptr<fv::volVectorField> H_, B_;
 };
 
 }  // namespace vela::solvers

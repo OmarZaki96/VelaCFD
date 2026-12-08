@@ -1,0 +1,10 @@
+// VelaCFD validation case for magneticFoam: two permanent magnets (faceZones
+// made by topoSet) on a skewed 2D mesh. Mr1 is the control of the gate.
+FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }
+Mr1 1.2e6;
+
+magnets
+(
+    (magnet 1.05 $Mr1 (0 1 0))
+    (magnet2 1.1 8e5 (0.6 0.8 0))
+);
