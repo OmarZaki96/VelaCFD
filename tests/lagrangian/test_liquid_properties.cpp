@@ -10,6 +10,7 @@
 #include <string>
 
 #include "../test_util.hpp"
+#include "vela/lagrangian/thermo_parcel.hpp"
 #include "vela/thermo/liquid_properties.hpp"
 
 namespace {
@@ -98,6 +99,8 @@ static void run() {
             CHECK(std::fabs(v[i] - r.v[i]) <= tol);
         }
     }
+    // RanzMarshall at rest: Nu = 2.
+    CHECK(vela::lagrangian::htcRanzMarshall(1e-4, 0, 0.7, 0.03, 0, false) == 2 * 0.03 / 1e-4);
     CHECK(vela::thermo::isLiquid("H2O"));
     CHECK(!vela::thermo::isLiquid("H2"));
 }
