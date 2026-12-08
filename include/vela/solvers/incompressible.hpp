@@ -390,6 +390,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The velocity and flux of one phase of a multiphase solver
+        // (DPMFoam's continuous phase): U.<phase> and phi.<phase>.
+        std::string phase = {};
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -400,6 +403,9 @@ protected:
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
+    // Further files written into the time directory at write times
+    // (lagrangian clouds).
+    virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
@@ -426,10 +432,14 @@ protected:
     // The flux of the momentum transport model's equations: phi, or the
     // mass flux rhoPhi of compressibleInterFoam's mixture model.
     virtual const fv::surfaceScalarField& turbulenceFlux() const { return *phi_; }
+    // Phase models (DPMFoam): the volumetric flux of the model's divU.
+    virtual const fv::surfaceScalarField* turbulenceVolumetricFlux() const { return nullptr; }
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
-    // Uturb: the velocity the model sees (default: the solved U).
-    void createTurbulence(fv::volVectorField* Uturb = nullptr);
+    // Uturb: the velocity the model sees (default: the solved U). Phase
+    // models of Euler-Lagrange solvers are never validated (nut keeps its
+    // file values until the first correct).
+    void createTurbulence(fv::volVectorField* Uturb = nullptr, bool validate = true);
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;

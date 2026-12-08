@@ -1,0 +1,326 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/lagrangian/track_mesh.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+namespace vela::lagrangian {
+
+namespace {
+
+constexpr double kGreat = 1e15, kRootVSmall = 1e-150;
+
+double tetMag(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) {
+    return (1.0 / 6.0) * dotOF(crossOF(b - a, c - a), d - a);
+}
+
+double tetCircumRadius(const Vec3& a0, const Vec3& b0, const Vec3& c0, const Vec3& d0) {
+    const Vec3 a = b0 - a0, b = c0 - a0, c = d0 - a0;
+    const double lambda = dotOF(c, c) - dotOF(a, c);
+    const double mu = dotOF(b, b) - dotOF(a, b);
+    const Vec3 ba = crossOF(b, a), ca = crossOF(c, a);
+    const Vec3 num = static_cast<scalar>(lambda) * ba - static_cast<scalar>(mu) * ca;
+    const double denom = dotOF(c, ba);
+    if (std::abs(denom) < kRootVSmall) return kGreat;
+    const Vec3 r = scalar(0.5) * (a + num / static_cast<scalar>(denom));
+    return std::sqrt(dotOF(r, r));
+}
+
+double tetQuality(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) {
+    const double r = std::min(tetCircumRadius(a, b, c, d), kGreat);
+    return tetMag(a, b, c, d) / (8.0 / (9.0 * std::sqrt(3.0)) * r * r * r + kRootVSmall);
+}
+
+// polyMeshTetDecomposition::minQuality
+double minQuality(const PolyMesh& m, const Vec3& cC, label fI, bool isOwner, label faceBasePt) {
+    const label* f = m.face(fI);
+    const label n = m.faceSize(fI);
+    const Vec3& base = m.points[static_cast<std::size_t>(f[faceBasePt])];
+    double q = 1e300;
+    for (label t = 1; t < n - 1; ++t) {
+        const label fp = (t + faceBasePt) % n;
+        const label op = fp == n - 1 ? 0 : fp + 1;
+        const label pa = isOwner ? f[fp] : f[op];
+        const label pb = isOwner ? f[op] : f[fp];
+        q = std::min(
+            q, tetQuality(cC, base, m.points[static_cast<std::size_t>(pa)], m.points[static_cast<std::size_t>(pb)]));
+    }
+    return q;
+}
+
+}  // namespace
+
+TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs)
+    : mesh_(mesh), geometry_(geometry) {
+    const label nc = mesh.nCells, nf = mesh.nFaces(), ni = mesh.nInternalFaces();
+    // primitiveMesh::cells: owned faces, then neighbour faces.
+    std::vector<label> count(static_cast<std::size_t>(nc), 0);
+    for (label f = 0; f < nf; ++f) ++count[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+    for (label f = 0; f < ni; ++f) ++count[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+    cellOffsetsHost_.assign(static_cast<std::size_t>(nc) + 1, 0);
+    for (label c = 0; c < nc; ++c)
+        cellOffsetsHost_[static_cast<std::size_t>(c) + 1] =
+            cellOffsetsHost_[static_cast<std::size_t>(c)] + count[static_cast<std::size_t>(c)];
+    cellFacesHost_.assign(static_cast<std::size_t>(cellOffsetsHost_.back()), 0);
+    std::vector<label> fill(cellOffsetsHost_.begin(), cellOffsetsHost_.end() - 1);
+    for (label f = 0; f < nf; ++f)
+        cellFacesHost_[static_cast<std::size_t>(
+            fill[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])]++)] = f;
+    for (label f = 0; f < ni; ++f)
+        cellFacesHost_[static_cast<std::size_t>(
+            fill[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]++)] = f;
+
+    // Tet base points (polyMeshTetDecomposition::findFaceBasePts with
+    // tol = minTetQuality = SMALL^2).
+    if (tetBasePtIs && static_cast<label>(tetBasePtIs->size()) == nf) {
+        tetBaseHost_ = *tetBasePtIs;
+    } else {
+        const double tol = 1e-30;
+        tetBaseHost_.assign(static_cast<std::size_t>(nf), -1);
+        for (label f = 0; f < nf; ++f) {
+            const Vec3& oC = geometry.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+            const bool internal = f < ni;
+            const Vec3& nC =
+                internal ? geometry.cellCentres[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]
+                         : oC;
+            for (label b = 0; b < mesh.faceSize(f); ++b) {
+                double q = minQuality(mesh, oC, f, true, b);
+                if (internal) q = std::min(q, minQuality(mesh, nC, f, false, b));
+                if (q > tol) {
+                    tetBaseHost_[static_cast<std::size_t>(f)] = b;
+                    break;
+                }
+            }
+        }
+    }
+    facePatchHost_.assign(static_cast<std::size_t>(nf - ni), -1);
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+        const Patch& pp = mesh.patches[p];
+        for (label k = 0; k < pp.size; ++k)
+            facePatchHost_[static_cast<std::size_t>(pp.start + k - ni)] = static_cast<label>(p);
+    }
+
+    points_.assign(mesh.points);
+    cellCentres_.assign(geometry.cellCentres);
+    faceOffsets_.assign(mesh.faceOffsets);
+    faceVertices_.assign(mesh.faceVertices);
+    owner_.assign(mesh.owner);
+    neighbour_.assign(mesh.neighbour.empty() ? std::vector<label>{0} : mesh.neighbour);
+    cellOffsets_.assign(cellOffsetsHost_);
+    cellFaces_.assign(cellFacesHost_);
+    tetBase_.assign(tetBaseHost_);
+    facePatch_.assign(facePatchHost_.empty() ? std::vector<label>{-1} : facePatchHost_);
+    {
+        std::vector<scalar> l(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c)
+            l[static_cast<std::size_t>(c)] = std::cbrt(geometry.cellVolumes[static_cast<std::size_t>(c)]);
+        cellLength_.assign(l);
+    }
+
+    // Geometric directions (polyMesh::calcDirections): directions normal to
+    // empty patches, and to the wedge patches, are not geometric.
+    {
+        double emptyDir[3] = {0, 0, 0}, wedgeDir[3] = {0, 0, 0};
+        bool anyEmpty = false, anyWedge = false;
+        for (const Patch& pp : mesh.patches) {
+            const bool empty = pp.type == "empty", wedge = pp.type == "wedge";
+            if (!empty && !wedge) continue;
+            if (pp.size == 0) continue;
+            double* dir = empty ? emptyDir : wedgeDir;
+            (empty ? anyEmpty : anyWedge) = true;
+            if (wedge) {
+                // the wedge's centre normal: the first face's unit normal
+                const Vec3 a = geometry.faceAreas[static_cast<std::size_t>(pp.start)];
+                const double m = std::sqrt(dotOF(a, a));
+                dir[0] += std::abs(a.x) / m;
+                dir[1] += std::abs(a.y) / m;
+                dir[2] += std::abs(a.z) / m;
+                continue;
+            }
+            for (label k = 0; k < pp.size; ++k) {
+                const Vec3 a = geometry.faceAreas[static_cast<std::size_t>(pp.start + k)];
+                const double m = std::sqrt(dotOF(a, a));
+                dir[0] += std::abs(a.x) / m;
+                dir[1] += std::abs(a.y) / m;
+                dir[2] += std::abs(a.z) / m;
+            }
+        }
+        for (int d = 0; d < 3; ++d) {
+            double e = 0, w = 0;
+            {
+                double se = emptyDir[0] + emptyDir[1] + emptyDir[2];
+                double sw = wedgeDir[0] + wedgeDir[1] + wedgeDir[2];
+                e = anyEmpty && se > 0 ? emptyDir[d] / se : 0;
+                w = anyWedge && sw > 0 ? wedgeDir[d] / sw : 0;
+            }
+            if (e > 1e-6 || w > 1e-6) geometricD_[d] = -1;
+        }
+        nGeometricD_ = (geometricD_[0] > 0) + (geometricD_[1] > 0) + (geometricD_[2] > 0);
+    }
+    {
+        const scalar big = std::numeric_limits<scalar>::max();
+        Vec3 lo{big, big, big}, hi{-big, -big, -big};
+        for (const Vec3& p : mesh.points) {
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        mid_ = scalar(0.5) * (lo + hi);
+        // Bins for the nearest-centre search (about 4 cells per bin).
+        const double nPerDir = std::max(1.0, std::cbrt(static_cast<double>(nc) / 4.0));
+        const Vec3 span = hi - lo;
+        binMin_ = lo;
+        const double sp[3] = {span.x, span.y, span.z};
+        const double maxSpan = std::max({sp[0], sp[1], sp[2], 1e-300});
+        double bs[3];
+        for (int d = 0; d < 3; ++d) {
+            nBins_[d] = std::max(1, static_cast<int>(std::ceil(nPerDir * sp[d] / maxSpan)));
+            bs[d] = std::max(sp[d], 1e-300) / nBins_[d];
+        }
+        binSize_ = {static_cast<scalar>(bs[0]), static_cast<scalar>(bs[1]), static_cast<scalar>(bs[2])};
+        const std::size_t nb = static_cast<std::size_t>(nBins_[0]) * nBins_[1] * nBins_[2];
+        std::vector<label> cnt(nb + 1, 0);
+        auto binOf = [&](const Vec3& p) {
+            int i[3];
+            const double x[3] = {p.x - binMin_.x, p.y - binMin_.y, p.z - binMin_.z};
+            const double s[3] = {binSize_.x, binSize_.y, binSize_.z};
+            for (int d = 0; d < 3; ++d) i[d] = std::clamp(static_cast<int>(x[d] / s[d]), 0, nBins_[d] - 1);
+            return static_cast<std::size_t>((i[2] * nBins_[1] + i[1]) * nBins_[0] + i[0]);
+        };
+        for (label c = 0; c < nc; ++c) ++cnt[binOf(geometry.cellCentres[static_cast<std::size_t>(c)]) + 1];
+        for (std::size_t b = 0; b < nb; ++b) cnt[b + 1] += cnt[b];
+        binOffsets_ = cnt;
+        binCells_.assign(static_cast<std::size_t>(nc), 0);
+        std::vector<label> pos(cnt.begin(), cnt.end() - 1);
+        for (label c = 0; c < nc; ++c)
+            binCells_[static_cast<std::size_t>(pos[binOf(geometry.cellCentres[static_cast<std::size_t>(c)])]++)] = c;
+    }
+}
+
+TrackMeshView TrackMesh::view() const {
+    TrackMeshView v;
+    v.points = points_.data();
+    v.faceOffsets = faceOffsets_.data();
+    v.faceVertices = faceVertices_.data();
+    v.owner = owner_.data();
+    v.neighbour = neighbour_.data();
+    v.cellOffsets = cellOffsets_.data();
+    v.cellFaces = cellFaces_.data();
+    v.tetBasePt = tetBase_.data();
+    v.cellCentres = cellCentres_.data();
+    v.facePatch = facePatch_.data();
+    v.nInternalFaces = mesh_.nInternalFaces();
+    v.nFaces = mesh_.nFaces();
+    return v;
+}
+
+label TrackMesh::findNearestCell(const Vec3& p) const {
+    // Search rings of bins outwards until the best distance is certain.
+    label best = -1;
+    double bestD = std::numeric_limits<double>::max();
+    int c0[3];
+    {
+        const double x[3] = {p.x - binMin_.x, p.y - binMin_.y, p.z - binMin_.z};
+        const double s[3] = {binSize_.x, binSize_.y, binSize_.z};
+        for (int d = 0; d < 3; ++d) c0[d] = std::clamp(static_cast<int>(std::floor(x[d] / s[d])), 0, nBins_[d] - 1);
+    }
+    const int maxR = std::max({nBins_[0], nBins_[1], nBins_[2]});
+    const double minSize =
+        std::min({static_cast<double>(binSize_.x), static_cast<double>(binSize_.y), static_cast<double>(binSize_.z)});
+    for (int r = 0; r <= maxR; ++r) {
+        for (int k = c0[2] - r; k <= c0[2] + r; ++k) {
+            if (k < 0 || k >= nBins_[2]) continue;
+            for (int j = c0[1] - r; j <= c0[1] + r; ++j) {
+                if (j < 0 || j >= nBins_[1]) continue;
+                for (int i = c0[0] - r; i <= c0[0] + r; ++i) {
+                    if (i < 0 || i >= nBins_[0]) continue;
+                    if (std::max({std::abs(i - c0[0]), std::abs(j - c0[1]), std::abs(k - c0[2])}) != r) continue;
+                    const std::size_t b = static_cast<std::size_t>((k * nBins_[1] + j) * nBins_[0] + i);
+                    for (label q = binOffsets_[b]; q < binOffsets_[b + 1]; ++q) {
+                        const label c = binCells_[static_cast<std::size_t>(q)];
+                        const Vec3 d = geometry_.cellCentres[static_cast<std::size_t>(c)] - p;
+                        const double dd = dotOF(d, d);
+                        if (dd < bestD || (dd == bestD && c < best)) {
+                            bestD = dd;
+                            best = c;
+                        }
+                    }
+                }
+            }
+        }
+        // Every bin within distance r*minSize has been searched.
+        if (best >= 0 && std::sqrt(bestD) <= r * minSize) break;
+    }
+    return best;
+}
+
+bool TrackMesh::insideCellTets(label c, const Vec3& p) const {
+    const Vec3 cc = geometry_.cellCentres[static_cast<std::size_t>(c)];
+    for (label k = cellOffsetsHost_[static_cast<std::size_t>(c)]; k < cellOffsetsHost_[static_cast<std::size_t>(c) + 1];
+         ++k) {
+        const label f = cellFacesHost_[static_cast<std::size_t>(k)];
+        const label* fv = mesh_.face(f);
+        const label n = mesh_.faceSize(f);
+        label base = tetBaseHost_[static_cast<std::size_t>(f)];
+        if (base < 0) base = 0;
+        for (label t = 1; t < n - 1; ++t) {
+            label fp = (t + base) % n, op = fp == n - 1 ? 0 : fp + 1;
+            if (mesh_.owner[static_cast<std::size_t>(f)] != c) std::swap(fp, op);
+            const Vec3 a = cc, b = mesh_.points[static_cast<std::size_t>(fv[base])],
+                       c1 = mesh_.points[static_cast<std::size_t>(fv[fp])],
+                       d = mesh_.points[static_cast<std::size_t>(fv[op])];
+            // OpenFOAM's tetrahedron::inside: outside only if p is more than
+            // SMALL beyond one of the four face planes (unit normals), so
+            // points on a face between two cells are inside both.
+            const auto outside = [&p](const Vec3& base, const Vec3& u, const Vec3& v) {
+                Vec3 n = scalar(0.5) * crossOF(u, v);
+                n /= static_cast<scalar>(std::sqrt(dotOF(n, n)) + 1e-300);
+                return dotOF(p - base, n) > 1e-15;
+            };
+            if (outside(b, c1 - b, d - b) || outside(c1, d - a, c1 - a) || outside(b, b - a, d - a) ||
+                outside(b, c1 - a, b - a))
+                continue;
+            return true;
+        }
+    }
+    return false;
+}
+
+label TrackMesh::findCell(const Vec3& p) const {
+    // OpenFOAM's findCellFacePt takes the first cell of the octree leaf that
+    // contains p (leaf contents in cell order), i.e. the lowest-numbered cell
+    // whose tets contain p: a point on a face between cells goes to the lower
+    // one. Candidates: the nearest cell and the cells up to three face
+    // neighbours away (edge and corner neighbours of a point on a vertex).
+    const label nearest = findNearestCell(p);
+    if (nearest < 0) return -1;
+    std::vector<label> ring{nearest}, seen{nearest};
+    const label ni = mesh_.nInternalFaces();
+    for (int hop = 0; hop < 3; ++hop) {
+        std::vector<label> next;
+        for (const label c : ring) {
+            for (label k = cellOffsetsHost_[static_cast<std::size_t>(c)];
+                 k < cellOffsetsHost_[static_cast<std::size_t>(c) + 1]; ++k) {
+                const label f = cellFacesHost_[static_cast<std::size_t>(k)];
+                if (f >= ni) continue;
+                const label o = mesh_.owner[static_cast<std::size_t>(f)];
+                const label other = o == c ? mesh_.neighbour[static_cast<std::size_t>(f)] : o;
+                if (std::find(seen.begin(), seen.end(), other) != seen.end()) continue;
+                seen.push_back(other);
+                next.push_back(other);
+            }
+        }
+        ring = std::move(next);
+    }
+    std::sort(seen.begin(), seen.end());
+    for (const label c : seen)
+        if (insideCellTets(c, p)) return c;
+    // Last resort: every cell.
+    for (label c = 0; c < mesh_.nCells; ++c)
+        if (insideCellTets(c, p)) return c;
+    return -1;
+}
+
+}  // namespace vela::lagrangian

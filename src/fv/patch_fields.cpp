@@ -653,7 +653,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "pressureInletOutletVelocity",
             "fluxCorrectedVelocity",
             "flowRateInletVelocity",
-            "interstitialInletVelocity",
+            "interstitialInletVelocity (DPMFoam, MPPICFoam)",
             "surfaceNormalFixedValue",
             "fixedMean",
             "mapped",
@@ -908,12 +908,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "interstitialInletVelocity")
+            return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "surfaceNormalFixedValue")
             return std::make_unique<SurfaceNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);
-        if (t == "interstitialInletVelocity")
-            return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "partialSlip") return std::make_unique<PartialSlipPatchField>(ctx, patchi, spec);
         if (t == "maxwellSlipU") return std::make_unique<MaxwellSlipUPatchField>(ctx, patchi, spec);
         if (t == "supersonicFreestream") return std::make_unique<SupersonicFreestreamPatchField>(ctx, patchi, spec);

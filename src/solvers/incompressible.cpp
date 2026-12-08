@@ -148,6 +148,7 @@ public:
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
     Vec3 gravity() const override { return s_.g_; }
     const scalar* meshPhi() const override { return s_.motion_ ? s_.meshPhi_.data() : nullptr; }
+    const fv::surfaceScalarField* volumetricFlux() const override { return s_.turbulenceVolumetricFlux(); }
 
 private:
     IncompressibleSolver& s_;
@@ -304,19 +305,22 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         pdata_ = case_.readField(setup_.pressureName, t0.name);
         p_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pdata_));
     }
+    const std::string UName = setup_.phase.empty() ? setup_.velocityName : "U." + setup_.phase;
+    const std::string phiName = setup_.phase.empty() ? "phi" : "phi." + setup_.phase;
     if (setup_.readU) {
-        log_ << "Reading field " << setup_.velocityName << "\n\n";
-        Udata_ = case_.readField(setup_.velocityName, t0.name);
+        log_ << "Reading field " << UName << "\n\n";
+        Udata_ = case_.readField(UName, t0.name);
         U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
     }
 
-    if (!setup_.passive || setup_.readU) log_ << "Reading/calculating face flux field phi\n\n";
-    if (case_.hasField("phi", t0.name) && setup_.readU) {
-        phi_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(*ctx_, case_.readField("phi", t0.name)));
+    if (!setup_.passive || setup_.readU) log_ << "Reading/calculating face flux field " << phiName << "\n\n";
+    if (case_.hasField(phiName, t0.name) && setup_.readU) {
+        phi_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(*ctx_, case_.readField(phiName, t0.name)));
     } else {
         phi_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*U_));
+        phi_->setName(phiName);
     }
     // Fields that boundary conditions may look up (totalPressure reads U and
     // phi, turbulence inlet conditions read U, ...).
@@ -424,7 +428,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // a placeholder (laminar, nothing read or written).
     if (setup_.passive) {
         const models::ModelContext mc{
-            *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+            *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get(), ""};
         turbulence_ = models::makeMomentumTransport(*turbulenceProps_, mc);
     } else if (!compressible_ && !setup_.twoPhase && !setup_.deferTurbulence) {
         createTurbulence();
@@ -488,18 +492,20 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
 IncompressibleSolver::~IncompressibleSolver() = default;
 
-void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb) {
+void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb, bool validate) {
     const io::TurbulenceProperties& turb = *turbulenceProps_;
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        Uturb ? *Uturb : *U_, turbulenceFlux(),     nu_, schemes_, *services_, case_, startTimeName_,
-        *polyMesh_,           transportProps_.get()};
+        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,         schemes_, *services_, case_, startTimeName_,
+        *polyMesh_,           transportProps_.get(), setup_.phase};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
-    // A solver rebuilt on a refined mesh keeps the mapped nut, as OpenFOAM
-    // (which validates the model once, on the starting mesh).
+    // Phase models of Euler-Lagrange solvers are never validated. A solver
+    // rebuilt on a refined mesh keeps the mapped nut, as OpenFOAM (which
+    // validates the model once, on the starting mesh).
+    if (!validate) return;
     if (io::caseOverlay())
         turbulence_->validateMapped();
     else
@@ -1358,6 +1364,7 @@ void IncompressibleSolver::writeFields() {
     writeMovedPoints();
     writeRefinedMesh();
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    writeExtraFiles(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();

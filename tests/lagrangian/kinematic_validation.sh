@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of the kinematic particle cloud: VelaCFD (the `vela`
+# command, as icoUncoupledKinematicParcelFoam) against a real OpenFOAM
+# installation, on the hopperInitialState tutorial (3300 glass beads falling
+# in a 2-D hopper) with the collision model switched off (collisions have
+# their own gate, collision_validation.sh) and the walls rebounding the
+# parcels instead. Parcels are matched by origId and every one is compared
+# (position, velocity, diameter, age); the parcel sets must be equal. The
+# cloud is deterministic (manual injection, no random numbers), so the match
+# is to round-off.
+#
+# Cases:
+#   rebound   walls rebound (e 0.97, mu 0.09), to 0.25 s
+#   escape    a moving carrier (uniform U, noSlip walls: cellPoint point
+#             values differ at the walls), the side walls turned into a
+#             plain patch (parcels escape), rho by cellPoint, analytical
+#             integration, to 0.1 s
+#   stick     standardWallInteraction stick, to 0.2 s
+#   restart   escape, restarted at 0.05 s from OpenFOAM's own output
+#             (lagrangian and uniform/lagrangian state), to 0.1 s
+# The cloud summary of the log (parcel count, mass, momentum, escape and
+# stick statistics) must match too.
+#
+# Must-fail control: the rebound comparison is repeated with the particle
+# density changed by 0.1% in the VelaCFD copy, and that comparison must FAIL.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/lagrangian/kinematic_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: kinematic_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v icoUncoupledKinematicParcelFoam >/dev/null ||
+    { echo "OpenFOAM is not sourced (icoUncoupledKinematicParcelFoam not found)"; exit 1; }
+for b in vela velaIcoUncoupledKinematicParcel; do [ -x "$BUILD/$b" ] || { echo "missing $BUILD/$b"; exit 1; }; done
+COMPARE="$HERE/compare_cloud.py"
+TOL=${VELA_CLOUD_TOL:-1e-9}
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/lagrangian/icoUncoupledKinematicParcelFoam/hopper/hopperInitialState" ]; then
+        TUT=$d
+        break
+    fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+TUT="$TUT/lagrangian/icoUncoupledKinematicParcelFoam/hopper/hopperInitialState"
+echo "== OpenFOAM: $(command -v icoUncoupledKinematicParcelFoam), tutorial: $TUT, work dir: $WORK"
+
+# edit <file> <python expression on s>: rewrites a file with a substitution.
+edit() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+p, expr = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s2 = eval(expr, {"re": re, "s": s})
+if s2 == s:
+    sys.exit("edit had no effect on " + p + ": " + expr)
+open(p, "w").write(s2)
+PY
+}
+setControl() {  # case endTime writeInterval
+    edit "$1/system/controlDict" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime $2;', s)"
+    edit "$1/system/controlDict" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval $3;', s)"
+    edit "$1/system/controlDict" "re.sub(r'\nwritePrecision\s+[^;]*;', '\nwritePrecision 15;', s)"
+}
+
+base="$WORK/hopper"
+rm -rf "$base"
+cp -r "$TUT" "$base"
+chmod -R u+w "$base"
+rm -rf "$base"/log.* "$base"/[1-9]* "$base"/0.[0-9]* "$base/constant/polyMesh"
+(cd "$base" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+edit "$base/constant/kinematicCloudProperties" "re.sub(r'collisionModel\s+\w+;', 'collisionModel none;', s)"
+# The tutorial resolves wall contact with the collision model; without it,
+# the walls rebound the parcels.
+edit "$base/constant/kinematicCloudProperties" "re.sub(r'patchInteractionModel\s+none;', \
+    'patchInteractionModel standardWallInteraction;\\n    standardWallInteractionCoeffs { type rebound; e 0.97; mu 0.09; }', s)"
+
+mk() {  # name: copies the base case
+    rm -rf "$WORK/$1"
+    cp -r "$base" "$WORK/$1"
+}
+mk rebound
+setControl "$WORK/rebound" 0.25 0.05
+mk escape
+setControl "$WORK/escape" 0.1 0.05
+edit "$WORK/escape/0/U" "re.sub(r'internalField\s+uniform\s*\([^)]*\);', 'internalField uniform (0.3 -0.5 0);', s)"
+edit "$WORK/escape/constant/polyMesh/boundary" \
+    "re.sub(r'(walls\s*\{\s*type\s+)wall;\s*inGroups\s+(1|List<word> 1)\s*\(wall\);', r'\1patch;', s)"
+edit "$WORK/escape/constant/kinematicCloudProperties" "re.sub(r'U(\s+)Euler;', r'U\1analytical;', s)"
+edit "$WORK/escape/constant/kinematicCloudProperties" "re.sub(r'rho(\s+)cell;', r'rho\1cellPoint;', s)"
+mk stick
+setControl "$WORK/stick" 0.2 0.1
+edit "$WORK/stick/constant/kinematicCloudProperties" \
+    "re.sub(r'type rebound; e 0.97; mu 0.09;', 'type stick;', s)"
+
+fail=0
+runOF() {
+    (cd "$1" && icoUncoupledKinematicParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
+}
+runVela() {  # case [binary]
+    local bin=${2:-vela}
+    "$BUILD/$bin" -strict -case "$1" > "$1/log.vela" 2>&1 || { echo "vela failed in $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+# Cloud summary lines of the log (all time steps), without timings.
+summary() {
+    awk '/^Cloud: /{on=1} /^ExecutionTime|^Timing/{on=0} on' "$1" |
+        grep -vE "^Cloud: .* injector:|^    Added|^$" || true
+}
+compareCase() {  # name times...
+    local name=$1
+    shift
+    local ok=1
+    for t in "$@"; do
+        echo "-- $name, t = $t"
+        python3 "$COMPARE" "$WORK/$name/$t/lagrangian/kinematicCloud" "$WORK/${name}_vela/$t/lagrangian/kinematicCloud" \
+            "$TOL" || ok=0
+    done
+    if ! diff -q <(summary "$WORK/$name/log.of") <(summary "$WORK/${name}_vela/log.vela") >/dev/null; then
+        # Round-off in the last printed digit is accepted; anything else is not.
+        python3 - "$WORK/$name/log.of" "$WORK/${name}_vela/log.vela" <<'PY' || ok=0
+import re, sys
+def nums(p):
+    out, on = [], False
+    for line in open(p):
+        if line.startswith("Cloud: ") and "injector" not in line:
+            on = True
+        elif line.startswith(("ExecutionTime", "Timing")):
+            on = False
+        elif on:
+            out.append([float(x) for x in re.findall(r"-?\d+\.?\d*(?:e[-+]?\d+)?", line)])
+    return out
+a, b = nums(sys.argv[1]), nums(sys.argv[2])
+if len(a) != len(b):
+    sys.exit("cloud summaries differ in length: %d vs %d lines" % (len(a), len(b)))
+worst = 0.0
+for x, y in zip(a, b):
+    if len(x) != len(y):
+        sys.exit("cloud summary lines differ: %s vs %s" % (x, y))
+    for u, v in zip(x, y):
+        worst = max(worst, abs(u - v) / max(abs(u), abs(v), 1e-300))
+print("cloud summary: max relative difference %.3e" % worst)
+sys.exit(0 if worst < 1e-9 else 1)
+PY
+    else
+        echo "cloud summary: identical"
+    fi
+    [ "$ok" = 1 ] && echo "== $name: PASS" || { echo "== $name: FAIL"; fail=1; }
+}
+
+for name in rebound escape stick; do
+    rm -rf "$WORK/${name}_vela"
+    cp -r "$WORK/$name" "$WORK/${name}_vela"
+done
+rm -rf "$WORK/rebound_control"
+cp -r "$WORK/rebound" "$WORK/rebound_control"
+edit "$WORK/rebound_control/constant/kinematicCloudProperties" "re.sub(r'rho0(\s+)964;', r'rho0\g<1>964.964;', s)"
+
+for name in rebound escape stick; do runOF "$WORK/$name"; done
+runVela "$WORK/rebound_vela"
+grep -q "^VelaCFD .* vela (icoUncoupledKinematicParcelFoam)" "$WORK/rebound_vela/log.vela" ||
+    { echo "vela did not run icoUncoupledKinematicParcelFoam"; fail=1; }
+runVela "$WORK/escape_vela" velaIcoUncoupledKinematicParcel
+runVela "$WORK/stick_vela"
+runVela "$WORK/rebound_control"
+
+compareCase rebound 0.05 0.1 0.15 0.2 0.25
+compareCase escape 0.05 0.1
+compareCase stick 0.1 0.2
+grep -q "escape                      = [1-9]" "$WORK/escape/log.of" ||
+    { echo "escape case: no parcel escaped (the case does not test escape)"; fail=1; }
+grep -q "stick                       = [1-9]" "$WORK/stick/log.of" ||
+    { echo "stick case: no parcel stuck (the case does not test stick)"; fail=1; }
+
+# Restart from OpenFOAM's 0.05 s output.
+for c in restart restart_vela; do
+    rm -rf "$WORK/$c"
+    mkdir "$WORK/$c"
+    cp -r "$WORK/escape/0" "$WORK/escape/0.05" "$WORK/escape/constant" "$WORK/escape/system" "$WORK/$c/"
+    edit "$WORK/$c/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\nstartFrom latestTime;', s)"
+done
+runOF "$WORK/restart"
+runVela "$WORK/restart_vela"
+compareCase restart 0.1
+for f in cloudProperties kinematicCloudOutputProperties; do
+    a="$WORK/restart/0.1/uniform/lagrangian/kinematicCloud/$f"
+    b="$WORK/restart_vela/0.1/uniform/lagrangian/kinematicCloud/$f"
+    if ! diff -q <(sed '1,/^\/\/ \*/d' "$a") <(sed '1,/^\/\/ \*/d' "$b") >/dev/null; then
+        echo "uniform/lagrangian/kinematicCloud/$f differs:"
+        diff <(sed '1,/^\/\/ \*/d' "$a") <(sed '1,/^\/\/ \*/d' "$b") | head -10
+        fail=1
+    fi
+done
+
+echo "-- must-fail control (rho0 changed by 0.1%)"
+if python3 "$COMPARE" "$WORK/rebound/0.25/lagrangian/kinematicCloud" \
+    "$WORK/rebound_control/0.25/lagrangian/kinematicCloud" "$TOL" >/dev/null; then
+    echo "== control: the perturbed run PASSED the comparison (the gate cannot detect a change): FAIL"
+    fail=1
+else
+    echo "== control: detected (as it must be)"
+fi
+
+[ "$fail" = 0 ] && echo "== kinematic cloud validation: PASS" || { echo "== kinematic cloud validation: FAIL"; exit 1; }

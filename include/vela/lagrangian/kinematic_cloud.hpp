@@ -1,0 +1,278 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// A kinematic particle cloud (OpenFOAM v1912's basicKinematicCloud /
+// basicKinematicCollidingCloud without collisions), read from
+// constant/<name>Properties:
+//   - parcels move by barycentric tracking (vela/lagrangian/tracking.hpp),
+//     one parcel per device thread, with the step split so that a parcel
+//     travels at most maxCo cell lengths per sub-step;
+//   - forces: sphereDrag (coupled, implicit), gravity (explicit); Euler or
+//     analytical integration of the velocity;
+//   - carrier values at the parcel from the cell (`cell`) or the tet
+//     (`cellPoint`, with point values from the cells) interpolation;
+//   - injection: manualInjection (positions file), patchInjection (random
+//     points on a patch); fixedValue or normal size distributions;
+//   - walls: standardWallInteraction (rebound, stick, escape); parcels
+//     reaching other patches escape.
+// Everything that would change the result and is not implemented is refused
+// by name.
+
+#include <memory>
+#include <ostream>
+#include <string>
+#include <vector>
+
+#include "vela/core/memory.hpp"
+#include "vela/io/case.hpp"
+#include "vela/lagrangian/mppic.hpp"
+#include "vela/lagrangian/pair_collision.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
+
+namespace vela::lagrangian {
+
+// Per-patch behaviour when a parcel hits a boundary face.
+// The patch interaction model handles a patch (`handled`) with `kind`
+// 0 escape (deleted), 1 stick, 2 rebound, 3 none; otherwise (or with none)
+// the default applies: a wall keeps the parcel on the face, a constraint
+// patch is refused when hit, any other patch deletes it.
+struct PatchRule {
+    int kind = 3;
+    scalar e = 1, mu = 0;
+    int wall = 0;        // wallPolyPatch
+    int constraint = 0;  // symmetry, wedge, cyclic
+    int handled = 0;
+    int group = -1;  // statistics entry of the interaction model
+};
+
+// A sum kept as OpenFOAM's cloud sub-models keep it: the total at the last
+// write (or restart) plus the part accumulated since, folded at writes.
+struct WriteSum {
+    double base = 0, cur = 0;
+    double total() const { return base + cur; }
+    void fold() {
+        base = total();
+        cur = 0;
+    }
+};
+
+// Parcel data on the host (for injection, compaction, I/O).
+struct HostParcels {
+    std::vector<TrackState> state;
+    std::vector<Vec3> U, f, angularMomentum, torque, UCorrect;
+    std::vector<scalar> d, rho, nParticle, age;
+    std::vector<label> origId, typeId, active;
+    // Collision records: kPairRecords / kWallRecords slots per parcel.
+    std::vector<label> nPair, pairId, nWall;
+    std::vector<Vec3> pairData, wallPRel, wallData;
+    std::size_t size() const { return state.size(); }
+    // Appends parcel k of `o`.
+    void append(const HostParcels& o, std::size_t k);
+};
+
+// Parcel data, one entry per parcel (structure of arrays on the device).
+struct ParcelArrays {
+    Array<TrackState> state;
+    Array<Vec3> U;
+    Array<scalar> d, rho, nParticle, age;
+    Array<label> origId, typeId, active, keep;
+    // Patch interaction of the last move: 0 none, else 1 + 2*group + k with
+    // k = 0 escape, 1 stick (interaction model statistics entry `group`);
+    // sysEscape: hits of non-wall, non-constraint patches (OpenFOAM counts
+    // each as an escaped parcel, whatever the interaction model does).
+    Array<label> fate, sysEscape;
+    // Momentum sources of the last move (coupled clouds): kSourceSlots per
+    // parcel, in the order of its sub-steps (cell, np*dUTrans, np*Spu).
+    Array<label> srcN, srcCell;
+    Array<Vec3> srcU;
+    Array<scalar> srcSp;
+    // CollidingParcel: collision force, angular momentum and torque, and the
+    // collision records (pair: other origId and tangential overlap; wall:
+    // relative position and tangential overlap).
+    Array<Vec3> f, angularMomentum, torque;
+    Array<Vec3> UCorrect;  // MPPICParcel velocity correction
+    Array<label> nPair, pairId, nWall;
+    Array<Vec3> pairData, wallPRel, wallData;
+    label size() const { return state.size(); }
+    HostParcels download() const;
+    void upload(const HostParcels& h);  // keep = 1
+};
+
+// Momentum-source slots per parcel and move (sub-steps of a coupled
+// parcel's track).
+constexpr int kSourceSlots = 32;
+
+class KinematicCloud {
+public:
+    // `phase`: the carrier fields are rho.<phase>, U.<phase> and mu.<phase>
+    // (DPMFoam's continuous phase), as the interpolationSchemes name them.
+    // mppic: an MPPIC cloud (MPPICFoam's basicKinematicMPPICCloud: no
+    // collision model, packing/damping/isotropy corrections after the move).
+    KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
+                   const std::string& phase = "", bool mppic = false);
+    ~KinematicCloud();
+
+    const std::string& name() const { return name_; }
+    // Carrier fields (cell values, OpenFOAM numbering). U point values are
+    // needed for cellPoint interpolation (set with setPointValues).
+    // Ub: U on the boundary faces (the wall velocity of collision models).
+    void setCarrier(const Array<scalar>* rho, const Array<Vec3>* U, const Array<scalar>* mu,
+                    const Array<Vec3>* Ub = nullptr) {
+        rho_ = rho;
+        U_ = U;
+        mu_ = mu;
+        Ub_ = Ub;
+    }
+    bool needsPointValues(const std::string& field) const;
+    // The carrier volume fraction the drag force reads (ErgunWenYuDrag
+    // etc.: their alphac; empty if none) and its cell values.
+    const std::string& alphacName() const { return alphacName_; }
+    void setAlphac(const Array<scalar>* alphac) { alphac_ = alphac; }
+    // The carrier velocity the collision model takes the wall velocity from
+    // (pairCollisionCoeffs U; empty without collisions).
+    std::string collisionUName() const;
+    void setPointValues(const Array<scalar>* rhoP, const Array<Vec3>* UP, const Array<scalar>* muP) {
+        rhoP_ = rhoP;
+        UP_ = UP;
+        muP_ = muP;
+    }
+    // KinematicCloud::evolve for the time step ending at `time`.
+    void evolve(double time, double deltaT);
+    // Reads the cloud of time directory `timeDir` (lagrangian/<name>/ and
+    // uniform/lagrangian/<name>/), if it has one.
+    void readRestart(const std::string& timeDir);
+    // Writes lagrangian/<name>/ in time directory `dir`.
+    void write(const std::string& dir, int precision) const;
+    label size() const { return parcels_.size(); }
+
+    // Two-way coupling (solution coupled): the momentum the parcels gave the
+    // carrier over the last evolve (UTrans, kg m/s) and its implicit
+    // coefficient (UCoeff, kg), per cell, and how the carrier takes them
+    // (sourceTerms schemes U: semi-implicit, relaxation coefficient).
+    bool coupled() const { return coupled_; }
+    bool semiImplicitU() const { return semiImplicitU_; }
+    const Array<Vec3>& UTrans() const { return UTrans_; }
+    const Array<scalar>& UCoeff() const { return UCoeff_; }
+    // Volume fraction of the parcels per cell (KinematicCloud::theta), cell
+    // volumes V.
+    void theta(const Array<scalar>& V, Array<scalar>& out) const;
+    // constantProperties alphaMax (DPMFoam's alphacMin = 1 - alphaMax).
+    scalar alphaMax() const { return alphaMax_; }
+    // An MPPIC cloud with the implicit packing model needs the solver's
+    // volume-fraction equation (mppic.hpp).
+    bool implicitPacking() const { return mppic_ && mppic_->implicitPacking(); }
+    void setImplicitPackingSolver(ImplicitPackingSolver s) {
+        if (mppic_) mppic_->setImplicitPackingSolver(std::move(s));
+    }
+
+    // Moves every parcel (KinematicParcel::move); public for nvcc lambdas.
+    // correct: MPPICParcel's tpCorrectTrack (forces off, the parcels move
+    // with UCorrect, which is then added to their velocity).
+    // trackTimes: each parcel's own track time (injected parcels), instead
+    // of trackTime.
+    void move(ParcelArrays& p, scalar trackTime, bool injection, bool correct = false,
+              const Array<scalar>* trackTimes = nullptr);
+    // Steps of evolve; public because they hold device lambdas (nvcc).
+    void inject(double time, double deltaT);
+    void halfStep(scalar dt);
+    void linearTrack(scalar dt, bool correct = false);
+    void accumulateSources(const ParcelArrays& p);
+
+private:
+    void readProperties();
+    void mppicMotion(scalar dt);
+    void info() const;
+
+    std::string name_, phase_;
+    const io::Case& case_;
+    const TrackMesh& mesh_;
+    Vec3 g_;
+    std::ostream& log_;
+
+    // solution
+    bool active_ = true, transient_ = true;
+    bool coupled_ = false, semiImplicitU_ = true;
+    double sourceCoeffU_ = 1;
+    Array<Vec3> UTrans_;
+    Array<scalar> UCoeff_;
+    Array<label> srcOffsets_, srcList_;
+    scalar alphaMax_ = 1;
+    bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
+    bool mppicCloud_ = false;
+    std::unique_ptr<MPPIC> mppic_;
+    std::unique_ptr<PairCollision> collision_;
+    const Array<Vec3>* Ub_ = nullptr;
+    scalar maxCo_ = 1;
+    int interpRho_ = 0, interpU_ = 0, interpMu_ = 0;  // 0 cell, 1 cellPoint
+    int integration_ = 0;                             // 0 Euler, 1 analytical
+    // constantProperties
+    scalar rho0_ = 0, rhoMin_ = scalar(1e-15);
+    label parcelTypeId_ = -1;
+    // forces
+    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
+    bool gravity_ = false;
+    std::string alphacName_;  // the dense drag models' carrier volume fraction
+    const Array<scalar>* alphac_ = nullptr;
+    // patches
+    // standardWallInteraction or localInteraction (statistics per entry of
+    // groupNames_: every patch, or the localInteraction patch list), or empty
+    std::string interactionModel_;
+    std::vector<PatchRule> rulesHost_;
+    Array<PatchRule> rules_;
+    std::vector<std::string> groupNames_;
+    mutable std::vector<WriteSum> stickMass_, escapeMass_;
+    std::vector<label> stickN_, escapeN_;
+
+    // Injection models (InjectionModelList), in dictionary order.
+    struct Injector {
+        std::string name;
+        int type = 0;  // 0 manualInjection, 1 patchInjection
+        double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
+        double nParticleFixed = 1, minParticlesPerParcel = 1;
+        int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
+        label injectorId = -1;
+        Vec3 U0;
+        label parcelsAddedTotal = 0, nInjections = 0;
+        double massInjected = 0;
+        // sizeDistribution: 0 fixedValue, 1 normal (expectation, variance
+        // (the standard deviation, as OpenFOAM uses it), min, max)
+        int sizeDist = 0;
+        double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0;
+        // manualInjection: positions, their cells and diameters
+        std::vector<Vec3> positions;
+        std::vector<label> cells;
+        std::vector<double> diameters;
+        // patchInjection: patchInjectionBase's triangulated patch, a
+        // constant flowRateProfile
+        double duration = 0, parcelsPerSecond = 0, flowRate = 1, patchArea = 0;
+        std::vector<label> triPts, triToFace, cellOwners;
+        std::vector<double> triCumulative;
+        std::vector<Vec3> patchNormal;
+    };
+    void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    double sampleSize(const Injector& in);
+    std::vector<Injector> injectors_;
+    // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the
+    // injection and MPPIC isotropy models draw from it.
+    CloudRandom rnd_;
+    // solution cellValueSourceCorrection: the carrier velocity a parcel sees
+    // includes the momentum the parcels before it gave the cell, so the
+    // parcels move one after the other (in order, one device thread).
+    bool cellValueSourceCorrection_ = false;
+    Array<scalar> cellV_;
+    label escapedParcels_ = 0;  // through non-wall patches
+    mutable WriteSum escapedMass_;
+    label nextOrigId_ = 0;
+
+    ParcelArrays parcels_;
+    const Array<scalar>* rho_ = nullptr;
+    const Array<Vec3>* U_ = nullptr;
+    const Array<scalar>* mu_ = nullptr;
+    const Array<scalar>* rhoP_ = nullptr;
+    const Array<Vec3>* UP_ = nullptr;
+    const Array<scalar>* muP_ = nullptr;
+    Array<label> failed_;
+};
+
+}  // namespace vela::lagrangian

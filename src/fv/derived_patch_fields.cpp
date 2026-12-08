@@ -723,16 +723,20 @@ InterstitialInletVelocityPatchField::InterstitialInletVelocityPatchField(const F
     if (!d.found("inletVelocity")) {
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": interstitialInletVelocity needs inletVelocity");
     }
-    toDevice(inletVelocity_, readPatchValues<Vec3>(d, "inletVelocity", size_), size_);
+    const std::vector<Vec3> v = readPatchValues<Vec3>(d, "inletVelocity", size_);
+    uniformInlet_ = v.size() == 1;
+    inlet_.assign(v);
     alphaName_ = word(d, "alpha", "alpha");
+    (void)word(d, "phi", "phi");  // the flux name is not used by the condition
 }
 
-void InterstitialInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
-    if (size_ == 0) return;
+void InterstitialInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& /*args*/) {
+    if (size_ == 0 || !ctx_.registry().scalarField(alphaName_)) return;
     const scalar* a = patchValues(alphaName_);
-    const Vec3* u = inletVelocity_.data();
-    Vec3* rv = refValue().data();
-    parallel_for(size_, VELA_LAMBDA(label i) { rv[i] = u[i] / a[i]; });
+    const Vec3* in = inlet_.data();
+    const bool uni = uniformInlet_;
+    Vec3* r = refValue().data();
+    parallel_for(size_, VELA_LAMBDA(label k) { r[k] = (uni ? in[0] : in[k]) / a[k]; });
 }
 
 // ------------------------------------------------- surfaceNormalFixedValue

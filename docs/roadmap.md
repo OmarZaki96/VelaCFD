@@ -141,6 +141,28 @@ case-setup utilities that cases commonly call (`setFields` is done).
 - `sonicLiquidFoam` cases (compressible liquid): done, validated on the
   decompressionTank tutorial.
 
+## Lagrangian particles
+
+- GPU barycentric particle tracking and `icoUncoupledKinematicParcelFoam`
+  cases (kinematic cloud: manual injection, sphere drag, gravity, wall
+  rebound, stick and escape, restarts): done; validated parcel by parcel
+  on the hopper tutorial (see [lagrangian.md](lagrangian.md)).
+- Pair collisions (`pairCollision` with `pairSpringSliderDashpot` and
+  `wallLocalSpringSliderDashpot`): done; the hopper tutorial as it is,
+  exact early on and statistically after that.
+- `DPMFoam` cases (coupled cloud with the carrier volume fraction,
+  `localInteraction`, dense drag models, `wallSpringSliderDashpot`): done;
+  validated on the Goldschmidt tutorial.
+- `MPPICFoam` cases (dual and basic averaging, explicit and implicit
+  packing, relaxation damping, stochastic isotropy with OpenFOAM's random
+  stream): done; validated on the Goldschmidt and
+  column tutorials.
+- `patchInjection`, several injectors, `normal` sizes and
+  `cellValueSourceCorrection`: done, validated on the MPPICFoam column with
+  two patch injectors added.
+- Next: the MPPICFoam cyclone (snappyHexMesh mesh), then `sprayFoam` after
+  the reacting solvers.
+
 ## Release cadence
 
 A minor release is cut when a meaningful batch of work has landed on
