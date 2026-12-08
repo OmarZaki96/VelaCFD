@@ -88,6 +88,10 @@ struct ModelContext {
 
 class ViscosityModel;
 
+// Registry name of the model's effective viscosity (read by
+// fixedShearStress).
+inline constexpr const char* kNuEffRegistryName = "turbulence:nuEff";
+
 class IncompressibleMomentumTransport {
 public:
     explicit IncompressibleMomentumTransport(const ModelContext& mc);
@@ -148,6 +152,8 @@ public:
     virtual bool modelStress() const { return false; }
 
     scalar nu() const { return nu_; }
+    // Set by makeMomentumTransport when nuEff() is in the field registry.
+    bool nuEffRegistered_ = false;
 
 protected:
     fv::volVectorField& U_;

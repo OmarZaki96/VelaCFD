@@ -4,6 +4,7 @@
 // Linear eddy-viscosity base and the standard k-epsilon model, following
 // OpenFOAM v1912 kEpsilon, nutkWallFunction and epsilonWallFunction. All
 // field work runs in device kernels.
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -184,6 +185,7 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
         rhoD->updateGhosts();
     }
     const fv::volScalarField& D = rho ? *rhoD : D0;
+    kLowReWallFunction(psi);
     const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
     const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
     // psi is fixed while its matrix is assembled: convection and the
@@ -200,6 +202,65 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
     M -= fv::fvm::laplacian(D, psi, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
                             schemes_.grad("grad(" + n + ")"));
     return M;
+}
+
+void EddyViscosity::kLowReWallFunction(fv::volScalarField& k) const {
+    if (k.name() != mc_.fieldName("k")) return;
+    if (!kLowReRead_) {
+        kLowReRead_ = true;
+        const io::FieldData kd = mc_.caseRef.readField(mc_.fieldName("k"), mc_.startTime);
+        for (std::size_t i = 0; i < kd.patches.size(); ++i) {
+            if (kd.patches[i].type != "kLowReWallFunction") continue;
+            const io::Dictionary& d = kd.patches[i].dict;
+            const label pi = static_cast<label>(i);
+            if (std::find(nutkPatches_.begin(), nutkPatches_.end(), pi) == nutkPatches_.end() &&
+                std::find(nutLowRePatches_.begin(), nutLowRePatches_.end(), pi) == nutLowRePatches_.end() &&
+                std::find(nutUSpaldingPatches_.begin(), nutUSpaldingPatches_.end(), pi) == nutUSpaldingPatches_.end() &&
+                std::find(nutUBlendedPatches_.begin(), nutUBlendedPatches_.end(), pi) == nutUBlendedPatches_.end() &&
+                std::find(nutUPatches_.begin(), nutUPatches_.end(), pi) == nutUPatches_.end() &&
+                std::find(nutkRoughPatches_.begin(), nutkRoughPatches_.end(), pi) == nutkRoughPatches_.end())
+                throw std::runtime_error("kLowReWallFunction on patch " + k.context().patches()[i].name +
+                                         " needs a nut wall function on the same patch");
+            kLowRePatches_.push_back({pi, coeff(d, "Ceps2", scalar(1.9)), coeff(d, "Ck", scalar(-0.416)),
+                                      coeff(d, "Bk", scalar(8.366)), coeff(d, "C", scalar(11))});
+        }
+    }
+    if (kLowRePatches_.empty()) return;
+    const FvMeshView m = k.context().mesh().view();
+    const scalar* ki = k.internal().data();
+    scalar* kb = k.boundary().data();
+    const scalar nu0 = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
+    const scalar* vf = nuFaces();
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar* y = wall_.y.data();
+    const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    for (const KLowRe& w : kLowRePatches_) {
+        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&k.patchField(w.patch));
+        if (!mp) throw std::runtime_error("kLowReWallFunction: unexpected patch field");
+        scalar* rv = mp->refValue().data();
+        const Patch& p = k.context().patches()[w.patch];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        const KLowRe c = w;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label b = bstart + i;
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar uTau = Cmu25 * std::sqrt(ki[m.owner[start + i]]);
+                const scalar yPlus = uTau * y[b] / nu;
+                scalar kw;
+                if (ypl < yPlus) {
+                    kw = c.Ck / kappa * std::log(yPlus) + c.Bk;
+                } else {
+                    const scalar Cf = scalar(1) / ((yPlus + c.C) * (yPlus + c.C)) +
+                                      scalar(2) * yPlus / (c.C * (c.C * c.C)) - scalar(1) / (c.C * c.C);
+                    kw = scalar(2400) / (c.Ceps2 * c.Ceps2) * Cf;
+                }
+                kw *= uTau * uTau;
+                kw = maxS(kw, small);
+                kb[b] = kw;
+                rv[i] = kw;
+            });
+    }
 }
 
 void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
@@ -1120,7 +1181,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& kt = kData_.patches[i].type;
-        if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
+        if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction" && kt != "kLowReWallFunction") {
             throw std::runtime_error(model + ": k boundary condition " + kt + " is not implemented");
         }
     }

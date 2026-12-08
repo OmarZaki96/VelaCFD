@@ -625,6 +625,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "noSlip",
             "movingWallVelocity",
             "rotatingWallVelocity",
+            "fixedShearStress",
             "cylindricalInletVelocity",
             "inletOutlet",
             "outletInlet",
@@ -686,7 +687,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "turbulentMixingLengthFrequencyInlet",
             "wall functions (nutkWallFunction, nutkRoughWallFunction, nutUWallFunction, nutURoughWallFunction, "
             "nutTabulatedWallFunction, nutUBlendedWallFunction, nutUSpaldingWallFunction, "
-            "nutLowReWallFunction, kqRWallFunction, "
+            "nutLowReWallFunction, kqRWallFunction, kLowReWallFunction, "
             "epsilonWallFunction, omegaWallFunction, v2WallFunction, fWallFunction) as their base types"};
 }
 
@@ -739,6 +740,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "fixedValue" || t == "movingWallVelocity") {
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
     }
+    if (t == "kLowReWallFunction") return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
     if (t == "uniformFixedValue") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -947,6 +949,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "adjointOutletVelocity") return std::make_unique<AdjointOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "SRFFreestreamVelocity") return std::make_unique<SrfFreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "rotatingWallVelocity") return std::make_unique<RotatingWallVelocityPatchField>(ctx, patchi, spec);
+        if (t == "fixedShearStress") return std::make_unique<FixedShearStressPatchField>(ctx, patchi, spec);
         if (t == "cylindricalInletVelocity")
             return std::make_unique<CylindricalInletVelocityPatchField>(ctx, patchi, spec);
     } else {
@@ -954,7 +957,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
             t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" ||
             t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
-            t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity")
+            t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
+            t == "fixedShearStress")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

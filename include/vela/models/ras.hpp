@@ -133,6 +133,11 @@ public:
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
+    // kLowReWallFunction patches of k: the wall k from the cell k (log law
+    // above yPlusLam, the low-Re fit below), evaluated when the k equation
+    // is assembled (OpenFOAM's fvMatrix constructor updates the patch
+    // coefficients; the evaluation after the solve keeps them).
+    void kLowReWallFunction(fv::volScalarField& k) const;
     // Compressible models (OpenFOAM's alpha*rho weighting): a *= rho per
     // cell (nothing when incompressible), and divU = div(phi) or, with a
     // mass flux, div(phi/interpolate(rho)).
@@ -215,6 +220,12 @@ protected:
     std::vector<URough> nutURoughPatches_;
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
+    struct KLowRe {
+        label patch;
+        scalar Ceps2, Ck, Bk, C;
+    };
+    mutable bool kLowReRead_ = false;
+    mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
     Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
 };

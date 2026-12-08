@@ -210,6 +210,17 @@ wfCase pitzDailyKEpsilon_nutURough \
 wfCase pitzDailyKEpsilon_nutTabulated \
     "type nutTabulatedWallFunction; uPlusTable uPlusWallFunctionData; value uniform 0;" \
     "type nutTabulatedWallFunction; uPlusTable uPlusWallFunctionData; value uniform 0;"
+# kLowReWallFunction for k on both walls (log law above yPlusLam, the
+# low-Re fit below), with nutkWallFunction.
+newCase "$c4" "$WORK/pitzDailyKEpsilon_kLowRe"
+bc "$WORK/pitzDailyKEpsilon_kLowRe" k lowerWall "type kLowReWallFunction; value uniform 1e-3;"
+bc "$WORK/pitzDailyKEpsilon_kLowRe" k upperWall "type kLowReWallFunction; Ceps2 1.8; Ck -0.4; Bk 8.5; C 10; value uniform 1e-3;"
+cases+=("pitzDailyKEpsilon_kLowRe simpleFoam velaSimple 10 U p phi k epsilon nut")
+# fixedShearStress on the upper wall: the wall velocity that gives the
+# prescribed (kinematic) shear stress with the model's nuEff.
+newCase "$c4" "$WORK/pitzDailyKEpsilon_fixedShearStress"
+bc "$WORK/pitzDailyKEpsilon_fixedShearStress" U upperWall "type fixedShearStress; tau (-0.05 0 0); value uniform (0 0 0);"
+cases+=("pitzDailyKEpsilon_fixedShearStress simpleFoam velaSimple 10 U p phi k epsilon nut")
 cat > "$WORK/pitzDailyKEpsilon_nutTabulated/constant/wallFunctionDict" <<'DICT'
 FoamFile { version 2.0; format ascii; class dictionary; object wallFunctionDict; }
 tabulatedWallFunction SpaldingsLaw;

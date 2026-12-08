@@ -784,6 +784,41 @@ void SurfaceNormalFixedValuePatchField::updateCoeffs(const PatchUpdateArgs&) {
                        refValue().data());
 }
 
+// -------------------------------------------------------- fixedShearStress
+FixedShearStressPatchField::FixedShearStressPatchField(const FvContext& ctx, label patchi,
+                                                       const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "fixedShearStress") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "fixedShearStress");
+    if (d.found("tau")) tau0_ = d.get<Vec3>("tau");
+}
+
+void FixedShearStressPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const VolField<scalar>* nuEff = ctx_.registry().scalarField("turbulence:nuEff");
+    if (!nuEff)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": fixedShearStress needs a momentum transport model (nuEff)");
+    if (!args.internal) {
+        updated_ = false;
+        return;
+    }
+    const Vec3* Ui = static_cast<const Vec3*>(args.internal);
+    const scalar* nb = nuEff->boundary().data();
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_, bstart = bstart_;
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    const Vec3 tau0 = tau0_;
+    const Vec3 tauHat = tau0 / (mag(tau0) + rootVSmall);
+    Vec3* rv = refValue().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 Uc = Ui[m.owner[f]];
+            const scalar c = scalar(1) / (m.deltaCoeffs[f] * nb[bstart + i]);
+            rv[i] = tauHat * dot(tauHat, tau0 * c + Uc);
+        });
+}
+
 // ---------------------------------------------------- rotatingWallVelocity
 namespace {
 void rotatingWallKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar omega, Vec3* rv) {

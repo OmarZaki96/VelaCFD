@@ -316,6 +316,18 @@ public:
     std::unique_ptr<Function1<scalar>> ramp_;
 };
 
+// fixedShearStress: the wall velocity that gives the shear stress tau
+// (kinematic) with the model's effective viscosity:
+// U = t (t . (tau/(nuEff deltaCoeff) + U_P)), t = tau/|tau|.
+class FixedShearStressPatchField : public MixedPatchField<Vec3> {
+public:
+    FixedShearStressPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 tau0_{};
+};
+
 // rotatingWallVelocity: the velocity of a wall turning at omega(t) about
 // the axis through origin, without its normal component:
 // U = -omega (Cf - origin) x a, minus n (n . U).

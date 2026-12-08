@@ -48,7 +48,9 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
     }
 }
 
-IncompressibleMomentumTransport::~IncompressibleMomentumTransport() = default;
+IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
+    if (nuEffRegistered_) U_.context().registry().remove(kNuEffRegistryName);
+}
 
 void IncompressibleMomentumTransport::correctViscosity() {
     if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
@@ -119,8 +121,10 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
 LaminarStokes::LaminarStokes(const ModelContext& mc)
     : IncompressibleMomentumTransport(mc), nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated") {}
 
-std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
-                                                                       const ModelContext& mc) {
+namespace {
+
+std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::TurbulenceProperties& props,
+                                                             const ModelContext& mc) {
     if (props.simulationType == "laminar" && props.model == "Maxwell") {
         if (mc.services.rho())
             io::refuse("laminarModel",
@@ -294,6 +298,20 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     for (const auto& m : availableMomentumTransportModels()) list += " " + m;
     throw std::runtime_error("momentum transport: simulationType " + props.simulationType + " model '" + props.model +
                              "' is not implemented (available:" + list + ")");
+}
+
+}  // namespace
+
+std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
+                                                                       const ModelContext& mc) {
+    auto m = createModel(props, mc);
+    // The effective viscosity, for boundary conditions that read it
+    // (fixedShearStress: OpenFOAM's turbulenceModel::nuEff(patchi)).
+    if (mc.group.empty()) {
+        mc.U.context().registry().add(kNuEffRegistryName, m->nuEff());
+        m->nuEffRegistered_ = true;
+    }
+    return m;
 }
 
 std::vector<std::string> availableMomentumTransportModels() {

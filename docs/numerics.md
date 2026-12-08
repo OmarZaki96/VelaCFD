@@ -64,6 +64,8 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue on a static mesh; the wall's motion on a moving mesh),
 `rotatingWallVelocity` (`origin`, `axis`, `omega` as a function of time),
+`fixedShearStress` (wall velocity t (t . (tau/(nuEff deltaCoeff) + U_P)),
+t = tau/|tau|, with the momentum transport model's nuEff),
 `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
 `symmetry`, `slip`, `wedge`, `cyclic`, `cyclicAMI`, `cyclicACMI` and `cyclicPeriodicAMI` (translational or rotational, see
