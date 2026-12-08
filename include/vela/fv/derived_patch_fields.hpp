@@ -61,7 +61,6 @@ public:
 private:
     std::vector<double> p0File_;
     std::vector<std::pair<double, double>> curve_;
-    bool clamp_ = true;
     int dir_ = 1;  // 2*direction - 1: in -1, out +1
     bool nonDimensional_ = false;
     double rpm_ = 0, dm_ = 0;
