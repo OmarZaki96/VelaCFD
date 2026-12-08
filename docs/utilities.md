@@ -24,6 +24,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
 | `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
+| `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 
 ## setFields
 
@@ -844,3 +845,38 @@ dictionary; then replays every tutorial Allrun that calls refineMesh
 and discInReversedVortexFlow; the hexRef8, fieldBased, wedge and
 near-vertex calls are refused). Every file of the case must hold the same
 tokens. A must-fail control refines another cellSet.
+
+## setAlphaField
+
+```bash
+vela setAlphaField [-case <dir>]
+```
+
+Sets a volume fraction field from a shape, as OpenFOAM's setAlphaField
+does with `system/setAlphaFieldDict` (`field`, `type` plane, sphere,
+cylinder or sin, `origin`, `direction`, `radius`, `up`, `period`,
+`amplitude`):
+
+- Every mesh point gets a signed distance-like value, positive inside the
+  phase: plane `-(x - o).n`, sphere `r - |x - o|`, cylinder `r - `
+  (distance to the axis), sin `A sin(2 pi (x - o).d / period) - (x - o).up`.
+- Cells entirely inside get 1; cut cells get the volume fraction of their
+  inside part (faces cut along their edges, closed by the cut polygon);
+  cells with no point inside keep their value, as in OpenFOAM.
+- Boundary values: a cut face gets its inside area fraction, a face
+  entirely inside 0 (as OpenFOAM writes it), other faces keep their value.
+  The field is written with 18 significant digits.
+
+Refused: cut cells with warped faces (OpenFOAM's cut differs there by
+about 1e-5), faces cut more than once, a cylinder direction that is not a
+unit vector when OpenFOAM would stop with a floating point exception,
+options other than `-case`.
+
+### Validation
+
+The `setAlphaField` section of `tests/utilities/openfoam_validation.sh`
+sets fields on cubes, skewed and flat (2-D) meshes with every shape,
+including surfaces passing exactly through mesh points, every common
+patch type and a quoted field name; then replays every tutorial Allrun
+that calls setAlphaField (6 calls identical). Values must agree to 1e-10
+relative. A must-fail control uses another radius.

@@ -2505,5 +2505,110 @@ PY
     replay_calls refineMesh refine_pair "$S"
 fi
 
+# Runs both setAlphaField, in subdirectory <sub> of a copy of <dir> (the
+# vela side copies SA_VELA_DIR instead when set); binary cases are switched
+# to ascii in both copies, since the volume fractions agree to round-off.
+alpha_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${SA_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    local t
+    for t in of vela; do
+        if grep -qE '^ *writeFormat +binary' "$WORK/$name.$t/$sub/system/controlDict"; then
+            sed -i -E 's/^( *writeFormat +)binary/\1ascii/' "$WORK/$name.$t/$sub/system/controlDict"; fi
+    done
+    (cd "$WORK/$name.of/$sub" && setAlphaField "$@" >log.setAlphaField 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM setAlphaField failed"; return; fi
+        echo "FAIL $name: OpenFOAM setAlphaField failed"; fail=1; return; }
+    local rc=0
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" setAlphaField "$@" >log.setAlphaField 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.setAlphaField")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela setAlphaField failed:"; tail -3 "$WORK/$name.vela/$sub/log.setAlphaField"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.setAlphaField) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected setAlphaField; then
+    S=$WORK/alpha-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # sa_case <dir> <vertices> <cells> <grading> <dict body>: a one-block
+    # mesh (planar faces), alpha.water with assorted patch types, the dict.
+    sa_case() {
+        mkdir -p "$1/system" "$1/constant" "$1/0"
+        cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$1/system/"
+        sed -i -E 's/^( *writePrecision +).*/\117;/' "$1/system/controlDict"
+        cat >"$1/system/blockMeshDict" <<EOD
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 1;
+vertices ( $2 );
+blocks ( hex (0 1 2 3 4 5 6 7) ($3) simpleGrading ($4) );
+boundary
+(
+    a { type wall; faces ((0 4 7 3)); }
+    b { type patch; faces ((2 6 5 1)); }
+    c { type patch; faces ((1 5 4 0)); }
+    d { type patch; faces ((3 7 6 2)); }
+    e { type ${6:-patch}; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOD
+        cat >"$1/0/alpha.water" <<'EOD'
+FoamFile { version 2.0; format ascii; class volScalarField; object alpha.water; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform 0.25;
+boundaryField
+{
+    a { type zeroGradient; value uniform 7; }
+    b { type calculated; value uniform 3; }
+    c { type inletOutlet; inletValue uniform 0; value uniform 2; }
+    d { type fixedValue; value uniform 4; }
+    e { type zeroGradient; }
+}
+EOD
+        if [ "${6:-patch}" = empty ]; then sed -i 's/e { type zeroGradient; }/e { type empty; }/' "$1/0/alpha.water"; fi
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object setAlphaFieldDict; }\n%s\n' "$5" \
+            >"$1/system/setAlphaFieldDict"
+        (cd "$1" && blockMesh >log.blockMesh 2>&1)
+    }
+    cube="(0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)"
+    # An affine (sheared, rotated) block: planar faces, no axis alignment.
+    skew="(0 0 0) (1 0.2 0.1) (1.3 1.1 0.3) (0.3 0.9 0.2) (0.1 -0.2 1) (1.1 0 1.1) (1.4 0.9 1.3) (0.4 0.7 1.2)"
+    flat="(0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1)"
+    n=0
+    for spec in "cube|7 7 7|1 1 1|type sphere; radius 0.3; origin (0.47 0.52 0.49);" \
+                "cube|9 8 7|3 0.5 2|type sphere; radius 0.41; origin (0.5 0.5 0.5);" \
+                "skew|8 7 6|1 2 0.5|type cylinder; radius 0.27; direction (0 0.6 0.8); origin (0.6 0.5 0.6);" \
+                "cube|8 8 8|1 1 1|type cylinder; radius 0.25; direction (0 1 0); origin (0.5 0 0.5);" \
+                "skew|7 7 7|1 1 1|type plane; direction (0.2 0.3 1); origin (0.6 0.5 0.6);" \
+                "cube|6 6 6|1 1 1|type plane; direction (1 0 1); origin (0.5 0.5 0.5);" \
+                "cube|12 3 6|2 1 1|type sin; direction (1 0 0); up (0 0 1); origin (-0.5 0 0.5); period 0.7; amplitude 0.1;" \
+                "flat|16 16 1|1 1 1|type cylinder; radius 0.3; direction (0 0 1); origin (0.45 0.55 0);|empty" \
+                "flat|20 10 1|1 1 1|type sin; direction (0 1 0); up (1 0 0); origin (0.513 0.021 0); period 0.4; amplitude 0.07;|empty"; do
+        n=$((n + 1))
+        IFS='|' read -r mesh cells grading body etype <<<"$spec"
+        case $mesh in cube) v=$cube ;; skew) v=$skew ;; flat) v=$flat ;; esac
+        sa_case "$S/a$n" "$v" "$cells" "$grading" "field alpha.water; $body" "$etype"
+        alpha_pair "setAlphaField_$(echo "$body" | cut -d' ' -f2 | tr -d ';')_$n" "$S/a$n" . pass
+    done
+    # A quoted field name.
+    cp -r "$S/a1" "$S/bin"
+    sed -i 's/field alpha.water;/field "alpha.water";/' "$S/bin/system/setAlphaFieldDict"
+    alpha_pair setAlphaField_quoted "$S/bin" . pass
+    cp -r "$S/a1" "$S/ctl" && sed -i 's/radius 0.3;/radius 0.31;/' "$S/ctl/system/setAlphaFieldDict"
+    SA_VELA_DIR=$S/ctl alpha_pair setAlphaField_control "$S/a1" . fail
+    rm -rf "${S:?}"/a[0-9]* "${S:?}"/bin "${S:?}"/ctl
+    replay_calls setAlphaField alpha_pair "$S"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail
