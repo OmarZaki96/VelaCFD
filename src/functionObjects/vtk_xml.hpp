@@ -9,10 +9,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <ostream>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
+
+#include "vela/core/vector.hpp"
 
 namespace vela::functionObjects::vtkxml {
 
@@ -53,6 +58,76 @@ void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precis
     std::memcpy(bytes.data(), &n, sizeof(n));  // little-endian hosts
     if (n > 0) std::memcpy(bytes.data() + sizeof(n), v.data(), n);
     os << base64(bytes) << "\n";
+}
+
+// Shared by vtkWrite and `vela foamToVTK`.
+
+struct Array {
+    std::string name;
+    int nc = 1;
+    std::vector<float> values;
+};
+
+inline void openArray(std::ostream& os, const char* type, const std::string& name, int nc, bool ascii) {
+    os << "        <DataArray type='" << type << "' Name='" << name << "'";
+    if (nc > 1) os << " NumberOfComponents='" << nc << "'";
+    os << " format='" << (ascii ? "ascii" : "binary") << "'>\n";
+}
+
+inline void writeArrays(std::ostream& os, const char* tag, const std::vector<Array>& arrays, const char* idName,
+                 const std::vector<std::int32_t>* ids, bool ascii, int P) {
+    if (arrays.empty() && !ids) return;
+    os << "      <" << tag << ">\n";
+    if (ids) {
+        openArray(os, "Int32", idName, 1, ascii);
+        vtkxml::writeData(os, *ids, ascii, P);
+        os << "        </DataArray>\n";
+    }
+    for (const Array& a : arrays) {
+        openArray(os, "Float32", a.name, a.nc, ascii);
+        vtkxml::writeData(os, a.values, ascii, P);
+        os << "        </DataArray>\n";
+    }
+    os << "      </" << tag << ">\n";
+}
+
+inline void writeTimeValue(std::ostream& os, const char* indent, double t, bool ascii, int P) {
+    os << indent << "<FieldData>\n"
+       << indent << "  <DataArray type='Float32' Name='TimeValue' NumberOfTuples='1' format='"
+       << (ascii ? "ascii" : "binary") << "'>\n";
+    vtkxml::writeData(os, std::vector<float>{static_cast<float>(t)}, ascii, P);
+    os << indent << "  </DataArray>\n" << indent << "</FieldData>\n";
+}
+
+inline void writePoints(std::ostream& os, const std::vector<Vec3>& pts, bool ascii, int P) {
+    os << "      <Points>\n";
+    openArray(os, "Float32", "Points", 3, ascii);
+    std::vector<float> xyz;
+    xyz.reserve(3 * pts.size());
+    for (const Vec3& x : pts) {
+        xyz.push_back(static_cast<float>(x.x));
+        xyz.push_back(static_cast<float>(x.y));
+        xyz.push_back(static_cast<float>(x.z));
+    }
+    vtkxml::writeData(os, xyz, ascii, P);
+    os << "        </DataArray>\n      </Points>\n";
+}
+
+inline void writeVtm(const std::filesystem::path& path, const std::string& timeName, double t, const std::string& internal,
+              const std::vector<std::pair<std::string, std::string>>& patches, int P) {
+    std::ofstream os(path);
+    os << "<?xml version='1.0'?>\n<!-- time='" << timeName
+       << "' -->\n<VTKFile type='vtkMultiBlockDataSet' version='1.0' byte_order='LittleEndian' "
+          "header_type='UInt64'>\n  <vtkMultiBlockDataSet>\n";
+    if (!internal.empty()) os << "    <DataSet name='internal' file='" << internal << "' />\n";
+    if (!patches.empty()) {
+        os << "    <Block name='boundary'>\n";
+        for (const auto& [n, f] : patches) os << "      <DataSet name='" << n << "' file='" << f << "' />\n";
+        os << "    </Block>\n";
+    }
+    os << "  </vtkMultiBlockDataSet>\n";
+    writeTimeValue(os, "  ", t, true, P);
+    os << "</VTKFile>\n";
 }
 
 }  // namespace vela::functionObjects::vtkxml

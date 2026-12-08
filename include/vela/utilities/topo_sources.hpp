@@ -15,7 +15,7 @@
 
 namespace vela::utilities {
 
-enum class SetKind { cell, face };
+enum class SetKind { cell, face, point };
 
 // Everything a source may need about the case.
 struct TopoContext {
@@ -33,8 +33,8 @@ SetKind topoSourceKind(const std::string& type);
 // Source types this module implements.
 std::vector<std::string> supportedTopoSources();
 
-// Mark the cells (or faces) the source selects in `selected` (sized
-// nCells or nFaces). Returns the log line OpenFOAM prints for the source,
+// Mark the cells (faces, points) the source selects in `selected` (sized
+// nCells, nFaces or nPoints). Returns the log line OpenFOAM prints for the source,
 // without indentation, e.g. "Adding cells with centre within boxes ...".
 std::string applyTopoSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx,
                             std::vector<char>& selected);
