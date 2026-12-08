@@ -527,7 +527,8 @@ Translational `cyclic` patches are refined as v1912 refines them: when a
 cell next to the cyclic is split, the partner face on the other side is
 split into the same four parts (the partner cell keeps its level), and
 2:1 consistency and the buffer layers reach across the coupling (gates
-cyclicRefine and cyclicRefine3D).
+cyclicRefine and cyclicRefine3D; restarts from a refined cyclic mesh:
+cyclicRefine3DRestart, cyclicRefine3DFromVela).
 
 Function objects follow the refined mesh as v1912's do: `probes` find
 their cells again, `surfaceFieldValue` (patches) writes its header again
@@ -550,7 +551,7 @@ meshes are refined in 3-D, as v1912 does (gates wedgeRefine and
 prismRefine). v1912's wedge refinement is unstable with an unsteady
 inlet; VelaCFD follows it to the blow-up.
 
-Not yet (refused with `[dynamicMesh]`): rotational cyclics, cyclicAMI and other coupled patches, a restart from a refined mesh with cyclic patches, decomposed runs,
+Not yet (refused with `[dynamicMesh]`): rotational cyclics, cyclicAMI and other coupled patches, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
 `correctPhi no`, other turbulence models and
 turbulence in `interFoam`, a `constant/polyMesh` that is itself refined

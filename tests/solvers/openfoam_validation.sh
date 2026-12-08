@@ -2430,6 +2430,10 @@ EOF2
 }
 cyclicRefine cyclicRefine "10 10 1" 0.1 empty empty empty "(0.03 0.03 -1) (0.06 0.07 1)" 0.01 0.05 0.02
 cyclicRefine cyclicRefine3D "8 8 4" 0.5 wall noSlip zeroGradient "(0 0.03 0.01) (0.03 0.07 0.04)" 0.03 0.02 0.01
+# Restarts from the refined cyclic mesh written at the middle time, by
+# OpenFOAM and by VelaCFD.
+amrRestart cyclicRefine3DRestart cyclicRefine3D 0.01 0.03
+amrRestart cyclicRefine3DFromVela cyclicRefine3D 0.01 0.03 vela
 
 # --- run and compare -----------------------------------------------------------
 fail=0

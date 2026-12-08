@@ -378,6 +378,7 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
     std::vector<Key> keys;
     keys.reserve(faces.size());
     std::vector<label> poly;
+    std::unordered_map<Key, label, KeyHash> firstPoint;  // first patch of a cyclic pair: first point per face
     for (auto& pt : mesh_.patches) pt.size = 0;
     for (const Face& f : faces) {
         poly.clear();
@@ -397,6 +398,21 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
             appendEdge(p, q, poly);
         }
         if (f.reverse) std::reverse(poly.begin() + 1, poly.end());
+        // Cyclic faces: the second patch's face starts at the partner of
+        // the first point of its partner face (OpenFOAM's point coupling).
+        if (f.neighbour < 0 && !couples_.empty()) {
+            const label pp = couplePartnerPatch_[static_cast<std::size_t>(f.patch)];
+            if (pp >= 0 && pp > f.patch) {
+                firstPoint[f.key] = poly[0];
+            } else if (pp >= 0) {
+                Key pk;
+                if (!partnerKey(f.key, pk) || !firstPoint.count(pk))
+                    throw std::runtime_error("hex refinement: a cyclic face without its partner");
+                const auto it = std::find(poly.begin(), poly.end(), pointPartner_.at(firstPoint.at(pk)));
+                if (it == poly.end()) throw std::runtime_error("hex refinement: cyclic faces do not match");
+                std::rotate(poly.begin(), it, poly.end());
+            }
+        }
         const label fi = static_cast<label>(mesh_.owner.size());
         mesh_.faceVertices.insert(mesh_.faceVertices.end(), poly.begin(), poly.end());
         mesh_.faceOffsets.push_back(static_cast<label>(mesh_.faceVertices.size()));
@@ -948,8 +964,6 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
         throw std::runtime_error("the refined mesh does not match the starting mesh refined by hexRef8: " + why);
     };
     if (targetPointLevel.size() != target.points.size()) fail("pointLevel has the wrong size");
-    if (!couples_.empty())
-        throw std::runtime_error("restarting a refined mesh with cyclic patches is not supported yet");
     // Point lookup by position: a grid of a tenth of the smallest edge.
     scalar minEdge = std::numeric_limits<scalar>::max();
     for (label f = 0; f < target.nFaces(); ++f) {
