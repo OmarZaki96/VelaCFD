@@ -4,6 +4,7 @@
 // Linear eddy-viscosity base and the standard k-epsilon model, following
 // OpenFOAM v1912 kEpsilon, nutkWallFunction and epsilonWallFunction. All
 // field work runs in device kernels.
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -887,6 +888,18 @@ void KEpsilon::correct(bool finalIter) {
                 gn[c] = gbn;
                 g[c] = ni[c] * gbn;
             });
+    }
+    // epsilon.boundaryFieldRef().updateCoeffs(): patch by patch, the first
+    // epsilonWallFunction patch setting the wall cells' epsilon for all of
+    // them, so a mapped patch before it samples the cells as they were.
+    // (The other conditions' updates do not read the cells.)
+    if (!epsWallPatches_.empty()) {
+        const label first = *std::min_element(epsWallPatches_.begin(), epsWallPatches_.end());
+        fv::PatchUpdateArgs args;
+        args.internal = epsilon_.internal().data();
+        args.boundary = epsilon_.boundary().data();
+        for (label p = 0; p < first; ++p)
+            if (epsilon_.patchField(p).type() == "mapped") epsilon_.patchField(p).update(args);
     }
     epsilonWallFunction(G);
 

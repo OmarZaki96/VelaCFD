@@ -42,6 +42,10 @@
 #                           those cases with faceMomentum yes
 #   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace
 #                           granular particle phases (see below)
+#   wallBoiling, wallBoiling1D
+#                           the RAS wallBoiling tutorials with the heat flux
+#                           of their second stage from time 0 (wall boiling,
+#                           see below), 50 steps
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -639,6 +643,72 @@ for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSw
         [ -z "${tfile[$n]:-}" ] || tfile[${n}Face]=${tfile[$n]}
     done
 done
+
+# Wall boiling: the RAS wallBoiling tutorial (steam and water, mapped
+# inlet, faceMomentum, LaheyKEpsilon water and continuousGasKEpsilon steam,
+# Burns turbulent dispersion, two-resistance heat transfer with a
+# saturation temperature table, alphatPhaseChangeJayatilleke on the
+# adiabatic wall and alphatWallBoiling (RPI partitioning) with
+# fixedMultiPhaseHeatFlux on the heated one) with the heat flux of its second
+# stage (q 1e5) from time 0, 50 steps of 1e-4 s. The tutorial starts with no
+# steam, where OpenFOAM's own steam energy equation does not converge
+# (smoothSolver at maxIter): the steam fraction is seeded to 0.01. The
+# energy solves take a fixed 40 sweeps (the codes normalise the residual of
+# the nearly uniform water energy differently), convection is linear
+# (limitedLinear switches on round-off in the uniform fields), and the
+# settings neither code reads are removed (-strict).
+# wallBoilingCase name tutorial heated-walls q extra-fields
+wallBoilingCase() {
+    local c="$WORK/$1" w
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/RAS/$2" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry endTime -set 0.005 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry deltaT -set 1e-4 "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 10 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "${tightPCG/1e-13/1e-12}" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "${tightPCG/1e-13/1e-12}" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon|Theta).*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(e|h).*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-30; relTol 0; maxIter 40; minIter 1; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/; s/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+    for w in $3; do
+        fd -entry "boundaryField/$w/q" -set "uniform $4" "$c/0/T.liquid"
+        fd -entry "boundaryField/$w/phase" -remove "$c/0/T.liquid"
+    done
+    if [ "$(foamDictionary -entry gas/diameterModel -value "$(pp "$c")")" = isothermal ]; then
+        fd -entry gas/constantCoeffs -remove "$(pp "$c")"
+    fi
+    if [ "$(foamDictionary -entry thermoType/equationOfState -value "$c/constant/thermophysicalProperties.gas")" = perfectGas ]; then
+        fd -entry mixture/equationOfState -remove "$c/constant/thermophysicalProperties.gas"
+    fi
+    fd -entry mixture/equationOfState/R -remove "$c/constant/thermophysicalProperties.liquid"
+    fd -entry mixture/equationOfState/rho0 -remove "$c/constant/thermophysicalProperties.liquid"
+    # phaseFraction partitioning reads no alphaCrit (wallBoiling1D has one).
+    sed -i '/type *phaseFraction;/{n;/alphaCrit/d}' "$c"/0/alphat.*
+    fd -entry internalField -set 'uniform 0.01' "$c/0/alpha.gas"
+    fd -entry boundaryField/inlet/value -set 'uniform 0.01' "$c/0/alpha.gas"
+    fd -entry internalField -set 'uniform 0.99' "$c/0/alpha.liquid"
+    fd -entry boundaryField/inlet/value -set 'uniform 0.99' "$c/0/alpha.liquid"
+    cases+=("$1 0.005")
+    base[$1]="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid"
+    extra[$1]="$5 iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
+    ctrl[$1]='s/^\( *rho  *\)959;/\1960;/'
+    tfile[$1]=constant/thermophysicalProperties.liquid
+}
+wallBoilingCase wallBoiling wallBoiling wall2 1e5 \
+    "k.gas k.liquid epsilon.gas epsilon.liquid nut.gas nut.liquid alphat.gas alphat.liquid"
+# The 1D tutorial: both walls heated (q 5e5, its second stage), laminar
+# steam and kEpsilon water, no turbulent dispersion.
+wallBoilingCase wallBoiling1D wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.liquid nut.liquid alphat.liquid"
 
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

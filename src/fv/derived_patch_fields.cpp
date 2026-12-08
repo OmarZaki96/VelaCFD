@@ -381,6 +381,56 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                        static_cast<scalar>(r.ghRef()), refValue().data());
 }
 
+// --------------------------------------------------------- copiedFixedValue
+namespace {
+PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, const char* type) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
+    if (s.value.empty()) {
+        if (!d.found("value"))
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs value");
+        s.value = readPatchValues<scalar>(d, "value", ctx.patches()[patchi].size);
+    }
+    return s;
+}
+}  // namespace
+
+CopiedFixedValuePatchField::CopiedFixedValuePatchField(const FvContext& ctx, label patchi,
+                                                       const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, needValueSpec(ctx, patchi, spec, "copiedFixedValue"),
+                              "copiedFixedValue") {
+    if (!spec.dict->found("sourceFieldName"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": copiedFixedValue needs sourceFieldName");
+    source_ = spec.dict->get<std::string>("sourceFieldName");
+}
+
+void CopiedFixedValuePatchField::updateCoeffs(const PatchUpdateArgs& /*args*/) {
+    if (size_ == 0) return;
+    const scalar* src = patchValues(source_);
+    scalar* dst = refValue().data();
+    parallel_for(size_, VELA_LAMBDA(label i) { dst[i] = src[i]; });
+}
+
+// ------------------------------------------------- fixedMultiPhaseHeatFlux
+FixedMultiPhaseHeatFluxPatchField::FixedMultiPhaseHeatFluxPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue,
+                              needValueSpec(ctx, patchi, spec, "fixedMultiPhaseHeatFlux"), "fixedMultiPhaseHeatFlux") {
+    const io::Dictionary& d = *spec.dict;
+    if (!d.found("q")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": fixedMultiPhaseHeatFlux needs q");
+    toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
+    relax_ = static_cast<scalar>(d.getOrDefault<double>("relax", 1.0));
+    Tmin_ = static_cast<scalar>(d.getOrDefault<double>("Tmin", 273.0));
+}
+
+void FixedMultiPhaseHeatFluxPatchField::updateCoeffs(const PatchUpdateArgs& /*args*/) {
+    if (!update)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": fixedMultiPhaseHeatFlux needs a multiphase Euler solver "
+                                 "(reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam)");
+    if (size_ == 0) return;
+    update(*this);
+}
+
 // ---------------------------------------------------------- totalTemperature
 namespace {
 PatchFieldSpec<scalar> totalTemperatureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {

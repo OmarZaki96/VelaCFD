@@ -9,6 +9,7 @@
 // settings and do host-side setup (nvcc does not allow device lambdas in
 // constructors), the kernels live in free functions.
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -76,6 +77,40 @@ private:
     Array<scalar> p_;
     std::string rhoName_, UName_, phiName_;
     bool total_ = false;
+};
+
+// copiedFixedValue (reactingEulerFoam): the boundary values of another
+// registered field (sourceFieldName), copied at each update.
+class CopiedFixedValuePatchField : public MixedPatchField<scalar> {
+public:
+    CopiedFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string source_;
+};
+
+// fixedMultiPhaseHeatFlux (reactingEulerFoam): the wall temperature at
+// which the phases together take the heat flux q,
+//   T = (1 - relax) T + relax max(Tmin, (q + A)/B),
+//   A = sum_phases alpha kappaEff deltaCoeffs T_P, B = sum alpha kappaEff
+//   deltaCoeffs (relax default 1, Tmin 273). The sums need the phase
+// system, so the solver sets `update`, which gets q and writes the new
+// values into refValue().
+class FixedMultiPhaseHeatFluxPatchField : public MixedPatchField<scalar> {
+public:
+    FixedMultiPhaseHeatFluxPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    const Array<scalar>& q() const { return q_; }
+    scalar relax() const { return relax_; }
+    scalar Tmin() const { return Tmin_; }
+    std::function<void(FixedMultiPhaseHeatFluxPatchField&)> update;
+
+private:
+    Array<scalar> q_;
+    scalar relax_ = 1, Tmin_ = 273;
 };
 
 // totalTemperature (OpenFOAM totalTemperatureFvPatchScalarField):

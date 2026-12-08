@@ -17,6 +17,7 @@
 #include "euler_io.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -50,8 +51,23 @@ void TwoPhaseEulerSolver::readSaturation(const io::Dictionary& pp, const std::st
         satA_ = entryValue(sd, "A");
         satB_ = entryValue(sd, "B");
         satC_ = entryValue(sd, "C");
+    } else if (st == "function1") {
+        // Tsat = function(p), a table with linear interpolation (table,
+        // csvFile).
+        saturationType_ = 2;
+        const auto f = fv::Function1<scalar>::New("function", sd);
+        std::vector<double> x;
+        std::vector<scalar> y;
+        if (!f->linearTable(x, y))
+            io::refuse("saturationModel", src + ": saturation model function1 with a " + f->type() +
+                                              " function is not implemented yet (linear, clamped table or "
+                                              "csvFile)");
+        std::vector<scalar> xs(x.begin(), x.end());
+        satX_ = Array<scalar>(xs);
+        satY_ = Array<scalar>(y);
     } else {
-        io::refuse("saturationModel", src + ": saturation model " + st + " is not implemented yet (constant, Antoine)");
+        io::refuse("saturationModel",
+                   src + ": saturation model " + st + " is not implemented yet (constant, Antoine, function1)");
     }
     // fieldRelaxationFactor("iDmdt"): required.
     const double r = fv::relaxFactor(case_.fvSolution(), "fields", "iDmdt", false);
@@ -154,15 +170,51 @@ void TwoPhaseEulerSolver::sideHeatTransferK(int side, scalar residualOverride, A
 void TwoPhaseEulerSolver::saturationTemperature(Array<scalar>& Tsat) const {
     const label nc = ctx_->nCells();
     Tsat = Array<scalar>(nc);
-    scalar* o = Tsat.data();
+    saturationTemperature(phases_[static_cast<std::size_t>(pcPhase1_)].thermo->p().internal().data(), nc,
+                          Tsat.data());
+}
+
+void TwoPhaseEulerSolver::saturationTemperature(const scalar* p, label n, scalar* o) const {
     if (saturationType_ == 0) {
         const scalar T = Tsat_;
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = T; });
+        parallel_for(n, VELA_LAMBDA(label c) { o[c] = T; });
         return;
     }
-    const scalar A = satA_, B = satB_, C = satC_;
-    const scalar* p = phases_[static_cast<std::size_t>(pcPhase1_)].thermo->p().internal().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = B / (std::log(p[c]) - A) - C; });
+    if (saturationType_ == 1) {
+        const scalar A = satA_, B = satB_, C = satC_;
+        parallel_for(n, VELA_LAMBDA(label c) { o[c] = B / (std::log(p[c]) - A) - C; });
+        return;
+    }
+    // OpenFOAM's TableBase: clamped at the ends, else the interval of the
+    // last abscissa below p, w0 = (x1 - p)/(x1 - x0), w0 y0 + (1 - w0) y1.
+    const scalar* x = satX_.data();
+    const scalar* y = satY_.data();
+    const label m = satX_.size();
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            const scalar t = p[c];
+            if (t < x[0]) {
+                o[c] = y[0];
+                return;
+            }
+            if (t > x[m - 1]) {
+                o[c] = y[m - 1];
+                return;
+            }
+            label i = -1;
+            while (i + 1 < m && x[i + 1] < t) ++i;
+            if (i < 0) {
+                o[c] = y[0];
+                return;
+            }
+            if (i == m - 1) {
+                o[c] = y[m - 1];
+                return;
+            }
+            const scalar w0 = (x[i + 1] - t) / (x[i + 1] - x[i]);
+            const scalar w1 = scalar(1.0) - w0;
+            o[c] = w0 * y[i] + w1 * y[i + 1];
+        });
 }
 
 void TwoPhaseEulerSolver::initInterfaceThermo() {
@@ -268,13 +320,22 @@ void TwoPhaseEulerSolver::correctInterfaceThermo() {
         const scalar I = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * m[c]; });
         log_ << ", integral = " << num(I) << "\n";
     }
+    correctWallPhaseChange();
+    if (wallPhaseChange_) {
+        const fv::FvView v = ctx_->view();
+        const scalar* w = wDmdt_.data();
+        log_ << "wDmdt." << pcPairName_;
+        stats(w);
+        const scalar I = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * w[c]; });
+        log_ << ", integral = " << num(I) << "\n";
+    }
 }
 
 void TwoPhaseEulerSolver::phaseChangeDmdt(int i, Array<scalar>& dmdt) const {
     const label nc = ctx_->nCells();
     dmdt = Array<scalar>(nc);
     scalar* o = dmdt.data();
-    const scalar* m = iDmdt_.data();
+    const scalar* m = pairDmdt();
     const bool first = i == pcPhase1_;
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = first ? m[c] : -m[c]; });
 }
@@ -309,7 +370,10 @@ void TwoPhaseEulerSolver::phaseChangeHeatTransfer(int i, Array<scalar>& hD, Arra
     const scalar* he = th.he().internal().data();
     const scalar* p = th.p().internal().data();
     const scalar* r = th.rhoField()->internal().data();
-    const scalar* m = iDmdt_.data();
+    const scalar* m = pairDmdt();
+    // ThermalPhaseChangePhaseSystem: phase 1 += negPart(wMDotL), phase 2
+    // -= posPart(wMDotL).
+    const scalar* wl = wallPhaseChange_ ? wMDotL_.data() : nullptr;
     const scalar* K1 = phases_[static_cast<std::size_t>(a)].K->internal().data();
     const scalar* K2 = phases_[static_cast<std::size_t>(b)].K->internal().data();
     hD = Array<scalar>(nc);
@@ -330,12 +394,14 @@ void TwoPhaseEulerSolver::phaseChangeHeatTransfer(int i, Array<scalar>& hD, Arra
                 d = d + -(V * d21);
                 s = s + -(V * (d21 * (K2[c] - K1[c])));
                 s = s - V * (d21 * hTf);
+                if (wl) s = s - V * minS(wl[c], scalar(0));
                 if (e) s = s - V * ((p[c] * md) / r[c]);
             } else {
                 const scalar d12 = minS(md, scalar(0));
                 d = d - -(V * d12);
                 s = s - -(V * (d12 * (K1[c] - K2[c])));
                 s = s + V * (d12 * hTf);
+                if (wl) s = s + V * maxS(wl[c], scalar(0));
                 if (e) s = s + V * ((p[c] * md) / r[c]);
             }
             D[c] = d;

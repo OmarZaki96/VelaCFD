@@ -760,9 +760,21 @@ void TwoPhaseEulerSolver::initFields() {
         ph.alpha0B = ph.alpha->boundary().clone();
         ph.hasAlpha0 = true;
     }
-    // The phase densities, as conditions look them up (thermo:rho.<phase>).
-    if (reacting_)
-        for (Phase& ph : phases_) ctx_->registry().add("thermo:rho." + ph.name, *ph.thermo->rhoField());
+    // The phase densities, as conditions look them up (thermo:rho.<phase>),
+    // and temperatures (copiedFixedValue); fixedMultiPhaseHeatFlux walls
+    // take the phase sums from the solver.
+    if (reacting_) {
+        for (Phase& ph : phases_) {
+            ctx_->registry().add("thermo:rho." + ph.name, *ph.thermo->rhoField());
+            ctx_->registry().add("T." + ph.name, ph.thermo->T());
+        }
+        for (int i = 0; i < nPhases(); ++i) {
+            fv::volScalarField& T = phases_[static_cast<std::size_t>(i)].thermo->T();
+            for (label p = 0; p < T.nPatches(); ++p)
+                if (auto* hf = dynamic_cast<fv::FixedMultiPhaseHeatFluxPatchField*>(&T.patchField(p)))
+                    hf->update = [this, i](fv::FixedMultiPhaseHeatFluxPatchField& pf) { multiPhaseHeatFlux(i, pf); };
+        }
+    }
 
     rho_ = std::make_unique<fv::volScalarField>(calculated(ctx, "rho"));
     mixtureDensity();
@@ -1050,6 +1062,7 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         ph.turbulence->correctViscosity();
         if (reacting_) createPhaseAlphat(i);
     }
+    initWallPhaseChange();
     // continuousGasKEqn and NicenoKEqn: coupled to the other phase's k
     // (and, Niceno, its velocity, fraction, diameter and drag).
     for (int i = 0; i < 2; ++i) {
@@ -1306,6 +1319,58 @@ void TwoPhaseEulerSolver::continuousGasNutEff(int i) {
         parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { dst[c] = src[c]; });
     }
     assignBoundary(nutEff, o.boundary());
+}
+
+void TwoPhaseEulerSolver::multiPhaseHeatFlux(int i, fv::FixedMultiPhaseHeatFluxPatchField& pf) const {
+    // v1912 fixedMultiPhaseHeatFlux::updateCoeffs, over the phases in order:
+    //   A += T_P alpha kappaEff deltaCoeffs, B += alpha kappaEff deltaCoeffs,
+    //   kappaEff = Cp(p_w, T_w) (alpha_thermo + alphat) on the patch;
+    //   T = (1 - relax) T + relax max(Tmin, (q + A)/B).
+    const fv::FvView v = ctx_->view();
+    const label n = pf.size(), b0 = pf.boundaryStart(), s0 = pf.start();
+    Array<scalar> A(n), B(n);
+    scalar* a = A.data();
+    scalar* bb = B.data();
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            a[k] = 0;
+            bb[k] = 0;
+        });
+    const scalar* pw = pStatic_->boundary().data();
+    for (const Phase& ph : phases_) {
+        const thermo::FluidThermo& th = *ph.thermo;
+        const thermo::FluidThermo::MixtureView mv = th.mixtureView();
+        const scalar* al = ph.alpha->boundary().data();
+        const scalar* Tw = th.T().boundary().data();
+        const scalar* Tc = th.T().internal().data();
+        const scalar* at = th.alpha().boundary().data();
+        const scalar* atur = ph.alphat ? ph.alphat->boundary().data() : nullptr;
+        if (atur) {
+            parallel_for(
+                n, VELA_LAMBDA(label k) {
+                    const label b = b0 + k, f = s0 + k;
+                    const scalar kEff = mv.face(b).Cp(pw[b], Tw[b]) * (at[b] + atur[b]);
+                    a[k] += Tc[v.m.owner[f]] * al[b] * kEff * v.m.deltaCoeffs[f];
+                    bb[k] += al[b] * kEff * v.m.deltaCoeffs[f];
+                });
+        } else {
+            parallel_for(
+                n, VELA_LAMBDA(label k) {
+                    const label b = b0 + k, f = s0 + k;
+                    const scalar kEff = mv.face(b).Cp(pw[b], Tw[b]) * at[b];
+                    a[k] += Tc[v.m.owner[f]] * al[b] * kEff * v.m.deltaCoeffs[f];
+                    bb[k] += al[b] * kEff * v.m.deltaCoeffs[f];
+                });
+        }
+    }
+    const scalar* Tp = phases_[static_cast<std::size_t>(i)].thermo->T().boundary().data() + b0;
+    const scalar* q = pf.q().data();
+    const scalar relax = pf.relax(), Tmin = pf.Tmin();
+    scalar* o = pf.refValue().data();
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            o[k] = (scalar(1) - relax) * Tp[k] + relax * maxS(Tmin, (q[k] + a[k]) / bb[k]);
+        });
 }
 
 bool TwoPhaseEulerSolver::hasPhasePressure() const {
@@ -3468,7 +3533,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                 // fvm::Sp(dmdt21, U1), phase 2 -= dmdt12 U1 - fvm::Sp(dmdt12,
                 // U2) (dmdt21 = posPart(dmdt), dmdt12 = negPart(dmdt)).
                 Vec3* S = B.source().data();
-                const scalar* m = iDmdt_.data();
+                const scalar* m = pairDmdt();
                 const Vec3* uo = phases_[static_cast<std::size_t>(1 - i)].U->internal().data();
                 const bool first = i == pcPhase1_;
                 parallel_for(
@@ -3518,6 +3583,12 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
     // OneResistanceHeatTransferPhaseSystem::heatTransfer: per pair
     // K (T_other - T + he/Cpv) - fvm::Sp(K/Cpv, he) (diagonal tD, source tS).
     std::vector<Array<scalar>> tD, tS;
+    std::vector<bool> heUpdated(static_cast<std::size_t>(np), false);
+    // fluid.correctEnergyTransport(): every phase's alphat (with its wall
+    // functions, from the energy conditions as the last corrector left them),
+    // then the interface thermodynamics.
+    if (reacting_)
+        for (int i = 0; i < np; ++i) correctEnergyTransport(i);
     if (multiphaseSystem_) {
         tD.resize(static_cast<std::size_t>(np));
         tS.resize(static_cast<std::size_t>(np));
@@ -3540,7 +3611,8 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                 const scalar* kh = Kp.data();
                 const scalar* To = phases_[static_cast<std::size_t>(j)].thermo->T().internal().data();
                 const scalar* Ti = ph.thermo->T().internal().data();
-                ph.thermo->updateEnergyBoundaries();
+                if (!heUpdated[static_cast<std::size_t>(i)]) ph.thermo->updateEnergyBoundaries();
+                heUpdated[static_cast<std::size_t>(i)] = true;
                 const scalar* h = ph.thermo->he().internal().data();
                 const scalar* cv = cpv.internal().data();
                 parallel_for(
@@ -3559,6 +3631,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         tS.resize(2);
         for (int i = 0; i < 2; ++i) {
             phases_[static_cast<std::size_t>(i)].thermo->updateEnergyBoundaries();
+            heUpdated[static_cast<std::size_t>(i)] = true;
             phaseChangeHeatTransfer(i, tD[static_cast<std::size_t>(i)], tS[static_cast<std::size_t>(i)]);
         }
     } else {
@@ -3574,7 +3647,11 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         const bool enthalpy = th.properties().energy == thermo::ThermoProperties::sensibleEnthalpy;
         // The phase's energy field name, e.<phase> or h.<phase>.
         const std::string hn = (enthalpy ? "h." : "e.") + ph.name;
-        th.updateEnergyBoundaries();
+        // OpenFOAM updates the energy (and so the temperature) conditions
+        // once per energy corrector, at the first fvm term on he (the heat
+        // transfer when there is one): stateful conditions (relaxed wall
+        // temperatures) must not update twice.
+        if (!heUpdated[static_cast<std::size_t>(i)]) th.updateEnergyBoundaries();
         const fv::GradScheme gs = schemes_.grad("grad(" + hn + ")");
         auto M = std::make_unique<fv::fvScalarMatrix>(
             fv::fvm::div(*ph.alphaRhoPhi, he, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")"), gs));
@@ -3636,7 +3713,6 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             // - laplacian(alphaf alphaEff_f, he)
             // thermo.alphaEff(mut): v1912 passes the phase's mut as alphat.
             const auto af = fv::fvc::interpolate(*ph.alpha);
-            if (reacting_) correctEnergyTransport(i);
             const fv::volScalarField ae = [&] {
                 if (!ph.turbulence) return th.alphahe();
                 if (ph.alphat) return th.alphaEff(*ph.alphat);
@@ -4636,10 +4712,16 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             const scalar prtw = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = prtw;
+        } else if (pd.type == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
+                   pd.type == "compressible::alphatWallBoilingWallFunction") {
+            readPhaseChangeWall(i, p, pd.dict, pd.type == "compressible::alphatWallBoilingWallFunction");
+            const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
+            for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
         } else if (pd.type.find("alphat") != std::string::npos) {
             io::refuse("bc", "alphat." + ph.name + " patch " + ctx.patches()[p].name + ": " + pd.type +
                                  " is not implemented in reacting Euler cases "
-                                 "(compressible::alphatWallFunction is)");
+                                 "(compressible::alphatWallFunction, alphatPhaseChangeJayatillekeWallFunction "
+                                 "and alphatWallBoilingWallFunction are)");
         }
     }
     ph.alphatWallPrt.assign(wallPrt);
@@ -4660,7 +4742,12 @@ void TwoPhaseEulerSolver::correctEnergyTransport(int i) {
     scalar* ab = ph.alphat->boundary().data();
     parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { ac[c] = rc[c] * tc[c] / Prt; });
     const label nb = ctx_->nBoundaryFaces();
-    if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
+    // Phase-change wall function faces (wp < 0) keep their values: they
+    // are the previous values the wall functions update from.
+    if (nb > 0)
+        parallel_for(
+            nb, VELA_LAMBDA(label b) { ab[b] = wp[b] < 0 ? ab[b] : rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
+    for (auto& w : ph.pcWalls) phaseChangeWallAlphat(i, *w);
     for (label p = 0; p < ph.alphat->nPatches(); ++p) models::EddyViscosity::fixPatchValues(*ph.alphat, p);
     ph.alphat->correctBoundaryConditions();
 }
@@ -4803,7 +4890,7 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
                 data.push_back(toFieldData(ph.thermo->Y(k), ph.thermo->Ydata(k)));
         if (ph.turbulence)
             for (io::FieldData& f : ph.turbulence->writeData()) data.push_back(std::move(f));
-        if (ph.alphat) data.push_back(toFieldData(*ph.alphat, ph.alphatData));
+        if (ph.alphat) data.push_back(toFieldData(*ph.alphat, alphatWriteData(static_cast<int>(&ph - phases_.data()))));
         if (ph.dStored) data.push_back(toFieldData(*ph.dStored, dimensions(0, 1, 0), "calculated"));
         if (ph.iate) {
             data.push_back(toFieldData(*ph.kappai, ph.kappaiData));
@@ -4826,6 +4913,18 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             m.internal() = iDmdt_.clone();
             m.correctBoundaryConditions();
             data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
+            if (wallPhaseChange_) {
+                // ThermalPhaseChangePhaseSystem's wall mass and latent heat
+                // transfer (AUTO_WRITE).
+                fv::volScalarField wm = calculated(*ctx_, "wDmdt." + pcPairName_);
+                wm.internal() = wDmdt_.clone();
+                wm.correctBoundaryConditions();
+                data.push_back(toFieldData(wm, dimensions(1, -3, -1), "calculated"));
+                fv::volScalarField wl = calculated(*ctx_, "wMDotL." + pcPairName_);
+                wl.internal() = wMDotL_.clone();
+                wl.correctBoundaryConditions();
+                data.push_back(toFieldData(wl, dimensions(1, -1, -3), "calculated"));
+            }
         }
         fv::volScalarField tf = calculated(*ctx_, "Tf." + pcPairName_);
         tf.internal() = Tf_.clone();

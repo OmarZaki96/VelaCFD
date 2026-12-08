@@ -27,9 +27,14 @@
 #include <string>
 #include <vector>
 
+#include "vela/fv/function1.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
+
+namespace vela::fv {
+class FixedMultiPhaseHeatFluxPatchField;
+}
 
 namespace vela::solvers {
 
@@ -45,6 +50,27 @@ public:
 
     // One phase: fraction, velocity, fluxes and thermo, with the old-time
     // levels the equations use.
+    // v1912 compressible::alphatPhaseChangeJayatillekeWallFunction and
+    // alphatWallBoilingWallFunction (reactingEulerFoam): the convective
+    // alphat of the Jayatilleke thermal wall law and, for a boiling liquid,
+    // the RPI wall boiling model's evaporation rate dmdt and latent heat
+    // flux mDotL per face (relaxed, so stateful).
+    struct PhaseChangeWall {
+        label patch = -1;
+        bool boiling = false;
+        scalar Prt = 0.85, Cmu = 0.09, kappa = 0.41, E = 9.8;
+        // Wall boiling: the other phase, liquid (else vapour), the relaxation
+        // factor as a function of time, the partitioning model (0
+        // Lavieville, 1 phaseFraction, 2 linear, 3 cosine) and the liquid
+        // models (LemmertChawla, TolubinskiKostanchuk, Cole).
+        int other = -1;
+        bool liquid = false;
+        std::unique_ptr<fv::Function1<scalar>> relax;
+        int partitioning = 0;
+        scalar alphaCrit = 0.2, alphaLiquid1 = 0, alphaLiquid0 = 0;
+        scalar Cn = 1, dRef = 6e-4, dMax = 0.0014, dMin = 1e-6;
+        Array<scalar> dmdt, mDotL, alphatConv, dDep, qq, AbyV;
+    };
     struct Phase {
         std::string name;
         scalar residualAlpha = 0, alphaMax = 1;
@@ -114,6 +140,10 @@ public:
         scalar Sct = 1;
         label inert = -1;
         Array<scalar> alphatWallPrt;
+        // alphat patches of the phase-change wall functions
+        // (alphatPhaseChangeJayatilleke and alphatWallBoiling), updated with
+        // alphat; their faces carry a negative alphatWallPrt.
+        std::vector<std::unique_ptr<PhaseChangeWall>> pcWalls;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
     // reactingTwoPhaseEulerFoam's algorithm (phaseProperties names a phase
@@ -387,6 +417,17 @@ public:
     void correctDiameters();
     void createPhaseAlphat(int i);
     void correctEnergyTransport(int i);
+    void readPhaseChangeWall(int i, label patch, const io::Dictionary& d, bool boiling);
+    void phaseChangeWallAlphat(int i, PhaseChangeWall& w);
+    // ThermalPhaseChangePhaseSystem wDmdt/wMDotL from the wall functions'
+    // dmdt and mDotL (in correctInterfaceThermo), and the pair's total
+    // dmdt = iDmdt + wDmdt that momentum, energy and pressure use.
+    void correctWallPhaseChange();
+    void initWallPhaseChange();
+    // alphat.<phase>'s file data with the wall functions' state entries
+    // (dmdt, dDep, qQuenching, alphatConv) as they stand.
+    io::FieldData alphatWriteData(int i) const;
+    const scalar* pairDmdt() const { return wallPhaseChange_ ? pcDmdt_.data() : iDmdt_.data(); }
     void correctPhaseTurbulence(bool final);
     void correctMixtureKEpsilon(bool finalIter);
     // Ct2 = (1 + (Ct0 - 1) exp(-f(alpha_g)))^2, the gas-to-liquid turbulence
@@ -411,6 +452,10 @@ public:
     void nicenoNutExtra(int i, fv::volScalarField& extra) const;
     // LaheyKEpsilon / continuousGasKEpsilon of phase i: the k (epsEqn
     // false) or epsilon sources, and continuousGasKEpsilon's nutEff.
+    // fixedMultiPhaseHeatFlux on a wall of phase i's temperature.
+    void multiPhaseHeatFlux(int i, fv::FixedMultiPhaseHeatFluxPatchField& pf) const;
+    // Tsat(p) of the saturation model for n pressures.
+    void saturationTemperature(const scalar* p, label n, scalar* Tsat) const;
     void phaseKEpsilonSource(int i, bool epsEqn, Array<scalar>& su, Array<scalar>& sp) const;
     void continuousGasNutEff(int i);
 
@@ -506,13 +551,18 @@ private:
         scalar Nu = 0;
     };
     bool thermalPhaseChange_ = false, phaseChange_ = false;
-    int saturationType_ = 0;  // 0 constant, 1 Antoine
+    int saturationType_ = 0;  // 0 constant, 1 Antoine, 2 function1 (a linear table)
     scalar Tsat_ = 0, satA_ = 0, satB_ = 0, satC_ = 0;
+    Array<scalar> satX_, satY_;  // function1: the table's points
     std::array<std::array<SideHeatTransfer, 2>, 2> sideHT_{};  // [side][dispersed phase]
     int pcPhase1_ = 0;
     scalar iDmdtRelax_ = 1;
     std::string pcPairName_;
     Array<scalar> iDmdt_, Tf_;
+    // Wall boiling (an alphatWallBoiling patch): wDmdt/wMDotL per cell,
+    // iDmdt + wDmdt, the near-wall distance per boundary face.
+    bool wallPhaseChange_ = false;
+    Array<scalar> wDmdt_, wMDotL_, pcDmdt_, wallY_;
     // interfaceCompositionPhaseChangeTwoPhaseSystem.
     bool interfaceComposition_ = false;
     int nInterfaceCorrectors_ = 1;

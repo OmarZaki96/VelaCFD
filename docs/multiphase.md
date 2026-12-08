@@ -922,7 +922,30 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   Sp(dmdt, U)` on the receiving side) and the pressure equation
   (`dmdt/rho` per phase). `phaseChange off` keeps the two-resistance heat
   transfer without mass transfer. `iDmdt.<pair>` and `Tf.<pair>` are
-  written (pair name as v1912, e.g. `steamAndWater`).
+  written (pair name as v1912, e.g. `steamAndWater`). The saturation model
+  may also be `function1` (`Tsat` as a Function1 of `p`, such as the
+  wallBoiling tutorials' `csvFile` table).
+- **Wall boiling** (the wallBoiling tutorials): `alphat.<phase>` walls may
+  be `compressible::alphatPhaseChangeJayatillekeWallFunction` (the
+  Jayatilleke thermal wall law for the convective alphat, from the wall
+  heat flux of the previous values) or
+  `compressible::alphatWallBoilingWallFunction`, the RPI heat flux
+  partitioning: on the liquid side `Lavieville`, `phaseFraction`, `linear`
+  or `cosine` partitioning, `LemmertChawla` nucleation sites,
+  `TolubinskiKostanchuk` departure diameter and `Cole` departure frequency
+  give the quenching heat flux and the evaporation rate `dmdt` per wall face
+  (both relaxed by `relax`, a Function1 of time); on the vapour side the
+  convective alphat weighted by `1 - fLiquid`. The transition and film
+  boiling regimes (`CHFModel`, `TDNBModel`, ... ) are refused. The wall
+  evaporation enters the pair's mass transfer as `wDmdt.<pair>` (momentum,
+  energy and pressure equations, with `iDmdt`) and the liquid energy as
+  the latent heat `wMDotL.<pair>`; both are written. The wall temperature
+  conditions `fixedMultiPhaseHeatFlux` (the heat flux `q` shared by all
+  phases at the wall, relaxed by `relax`, at least `Tmin`) and
+  `copiedFixedValue` (another field's wall values) come with it. As in
+  v1912 the wall functions update with alphat at the start of every
+  energy corrector and after each turbulence correction, and the energy
+  and temperature conditions update once per energy corrector.
 - **Multi-component phases** (`multiComponentPhaseModel`, two-phase
   systems; `multiComponentMixture` with sutherland/janaf/perfectGas
   species): the mass fraction equations of the active species are solved
@@ -1047,6 +1070,8 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | fluidisedBedRASFace | as fluidisedBedRAS with faceMomentum yes, as the tutorial ships | 0.001 | ~9e-8 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
+| wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
+| wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air` and `phi.water` relative
