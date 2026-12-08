@@ -10,7 +10,9 @@
 # fields that are not fully converged, where the maximum is too sensitive).
 # --skip N leaves out the N cells with the largest difference from the
 # maximum (cells that oscillate from iteration to iteration in both codes),
-# and prints the largest difference it left out.
+# and prints the largest difference it left out. --zero-mean subtracts each
+# field's (cell) average first: pressures without a fixed level, solved
+# singular (dnsFoam), whose level depends on the linear solver's path.
 # Exit code 0 when all fields pass.
 import itertools
 import math
@@ -40,10 +42,18 @@ def read_internal(path):
     return vals
 
 
+def remove_mean(F):
+    means = [sum(c) / len(F) for c in zip(*F)]
+    return [[x - m for x, m in zip(v, means)] for v in F]
+
+
 def main():
     args = sys.argv[1:]
     l2 = args[0] == "--l2"
     if l2:
+        args = args[1:]
+    zero_mean = args[0] == "--zero-mean"
+    if zero_mean:
         args = args[1:]
     skip = 0
     if args[0] == "--skip":
@@ -53,6 +63,8 @@ def main():
     ok = True
     for name in args[3:]:
         A, B = read_internal(f"{a}/{name}"), read_internal(f"{b}/{name}")
+        if zero_mean:
+            A, B = remove_mean(A), remove_mean(B)
         if len(A) != len(B):
             print(f"  {name}: size {len(A)} vs {len(B)}  FAILED")
             ok = False
