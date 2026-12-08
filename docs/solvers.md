@@ -448,7 +448,7 @@ decomposed runs with the Laplacian solvers, and moving meshes in solvers other t
 
 ## Adaptive mesh refinement
 
-`pimpleFoam`, `interFoam` and (laminar) `rhoPimpleFoam` cases with a `constant/dynamicMeshDict` that
+`pimpleFoam`, `interFoam` and `rhoPimpleFoam` cases with a `constant/dynamicMeshDict` that
 selects `dynamicRefineFvMesh` refine and unrefine hexahedral cells as
 OpenFOAM v1912 does:
 
@@ -499,7 +499,8 @@ normalisation, so a `k` solve can stop after one iteration with a result
 that depends on the preconditioner. To compare such a run with OpenFOAM,
 give the `k` solver a `minIter`.
 
-`rhoPimpleFoam` (laminar, single-component thermo) refines as v1912's
+`rhoPimpleFoam` (single-component thermo; laminar or the RAS models
+`kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and `kOmegaSST`) refines as v1912's
 does: `divrhoU` is taken on the mesh before the change and mapped, `phi`
 is rebuilt from the mapped `rhoUf`, and the compressible `correctPhi`
 (`ddt(psi, pcorr)`) makes it match `divrhoU`. The thermo's own fields
@@ -509,7 +510,8 @@ of its children's, not `psi` of the mean temperature. Old-time levels that
 v1912 creates lazily (`K_0` only when the energy equation first asks for
 it, after the momentum predictor has updated `K`) keep their mapped values
 across the change, so a refinement does not act as a restart (gates
-cavityRefineRho and cavityRefineRhoRestart in
+cavityRefineRho, cavityRefineRhoRestart, cavityRefineRho_kOmegaSST and
+cavityRefineRho_kEpsilon in
 `tests/compressible/openfoam_validation.sh`). On the step after a
 refinement, children hold their parent's exact value; a TVD scheme
 (`limitedLinear`, `vanLeer`) between two such equal values picks its
@@ -591,7 +593,7 @@ models that use it match v1912 on refined meshes, also in `interFoam`
 
 Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
 `correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), interFoam with
-`correctPhi no`, other turbulence models, turbulence or multi-component mixtures in `rhoPimpleFoam`, a `constant/polyMesh` that is itself refined
+`correctPhi no`, other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a `constant/polyMesh` that is itself refined
 (with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 

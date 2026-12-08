@@ -781,6 +781,33 @@ tolerance[cavityRefineRhoRestart]=1e-9
 refined[cavityRefineRhoRestart]=1
 cases+=("cavityRefineRhoRestart rhoPimpleFoam 0.0004 U p T rho phi rhoUf dpdt cellLevel")
 
+# The same refinement with the tutorial's k-omega SST model and wall
+# functions (also on the front and back walls), and with k-epsilon on a
+# larger starting epsilon (the tutorial's lets epsilon collapse, which
+# makes nut, and so the run, sensitive to round-off). k, omega and epsilon
+# are convected with linearUpwind for the reason given above.
+rhoRefineTurb() {  # name model
+    local c=$WORK/$1 q e
+    newCase "$WORK/cavityRefineRho" "$c"
+    cp "$TUT/compressible/rhoPimpleFoam/RAS/cavity/constant/turbulenceProperties" "$c/constant/"
+    fd -entry RAS/RASModel -set "$2" "$c/constant/turbulenceProperties"
+    for q in k epsilon omega nut alphat; do
+        cp "$TUT/compressible/rhoPimpleFoam/RAS/cavity/0/$q" "$c/0/"
+        e=$(foamDictionary -entry boundaryField/fixedWalls -value "$c/0/$q")
+        fd -entry boundaryField/frontAndBack -set "$e" "$c/0/$q"
+    done
+    sed -i 's/uniform 0.000765/uniform 0.1/g' "$c/0/epsilon"
+    for q in k epsilon omega; do fd -entry "divSchemes/div(phi,$q)" -set "Gauss linearUpwind grad($q)" "$c/system/fvSchemes"; done
+    tight "$c" '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
+    fd -entry writePrecision -set 16 "$c/system/controlDict"
+    meshCmd[$1]="blockMesh && python3 '$HERE/amr_initial_T.py' ."
+    tolerance[$1]=1e-9
+    refined[$1]=1
+    cases+=("$1 rhoPimpleFoam 0.0004 U p T rho phi k nut alphat cellLevel")
+}
+rhoRefineTurb cavityRefineRho_kOmegaSST kOmegaSST
+rhoRefineTurb cavityRefineRho_kEpsilon kEpsilon
+
 # Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
 # in air: the floatingObject tutorial's mesh with a light body, p in Pa
 # and the compressible viscous stress on its patch.

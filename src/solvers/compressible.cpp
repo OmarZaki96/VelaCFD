@@ -11,6 +11,7 @@
 #include "vela/solvers/compressible.hpp"
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -196,11 +197,15 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         pt_ = p_.get();
     }
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
-    // Refinement is checked against v1912 for laminar single-component
-    // flow so far.
+    // Refinement is checked against v1912 for single-component flow,
+    // laminar or with these RAS models.
     if (refinement_) {
-        if (turbulenceProps_->simulationType != "laminar")
-            io::refuse("dynamicMesh", "dynamicRefineFvMesh in rhoPimpleFoam with turbulence is not supported yet");
+        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "realizableKE", "kOmega", "kOmegaSST"};
+        const io::TurbulenceProperties& tp = *turbulenceProps_;
+        if (tp.simulationType != "laminar" && !(tp.simulationType == "RAS" && ras.count(tp.model)))
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh in rhoPimpleFoam with the " + tp.model +
+                                          " model is not supported yet (laminar, or RAS kEpsilon, RNGkEpsilon, "
+                                          "realizableKE, kOmega and kOmegaSST so far)");
         if (thermo_->nSpecies() > 0)
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with a multi-component mixture is not supported yet");
     }
