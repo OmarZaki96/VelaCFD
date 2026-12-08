@@ -1,1 +1,0 @@
-- `vela surfaceFeatureExtract`: OpenFOAM's surfaceFeatureExtract (extractFromSurface on STL and OBJ surfaces, subsets, trimming, baffles, writeObj), writing `.eMesh` and `.extendedFeatureEdgeMesh` files byte-identical to OpenFOAM v1912 on the gate cases and the tutorial surfaces.

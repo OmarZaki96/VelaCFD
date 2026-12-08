@@ -1,1 +1,0 @@
-- chtMultiRegionFoam: reacting fluid regions (species transport, chemistry and the laminar/PaSR/EDC combustion models, as in the reverseBurner tutorial) and steady (`steadyState`) solid regions in transient runs.

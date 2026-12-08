@@ -1,1 +1,0 @@
-- Adaptive refinement now writes `refinementHistory` and `level0Edge` next to `cellLevel`/`pointLevel`, so OpenFOAM's `dynamicRefineFvMesh` can restart from a mesh refined by VelaCFD.
