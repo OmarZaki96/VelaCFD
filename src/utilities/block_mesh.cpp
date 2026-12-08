@@ -410,7 +410,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         std::cout << "Create time\n\nCreating block mesh from \"" << fs::relative(dictPath, caseDir).string() << "\"\n";
-        const io::Dictionary dict = io::readDictionary(dictPath);
+        io::ParseOptions popts;
+        popts.evalPrecision = wo.precision > 0 ? wo.precision : 6;
+        const io::Dictionary dict = io::readDictionary(dictPath, popts);
 
         for (const char* k : {"geometry", "faces"}) {
             if (!dict.found(k)) continue;
@@ -670,7 +672,26 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         for (std::size_t b1 = 0; b1 < blocks.size(); ++b1) {
             const Block& B1 = blocks[b1];
             std::set<label> distinct(B1.v.begin(), B1.v.end());
-            if (distinct.size() < 8) {
+            // A block is also collapsed when two different vertices sit at
+            // the same place (pipeCyclic's wedge: vertices 0 and 3).
+            bool coincident = false;
+            {
+                std::array<Vec3, 8> c{};
+                double size = 0;
+                for (int lv = 0; lv < 8; ++lv) {
+                    const auto ijk = vertexIJK(B1, lv);
+                    c[static_cast<std::size_t>(lv)] =
+                        B1.points[static_cast<std::size_t>(B1.pointIndex(ijk[0], ijk[1], ijk[2]))];
+                }
+                for (int x = 0; x < 8; ++x)
+                    for (int y = x + 1; y < 8; ++y) size = std::max<double>(size, mag(c[x] - c[y]));
+                for (int x = 0; x < 8; ++x)
+                    for (int y = x + 1; y < 8; ++y)
+                        if (B1.v[static_cast<std::size_t>(x)] != B1.v[static_cast<std::size_t>(y)] &&
+                            mag(c[x] - c[y]) <= 1e-9 * size)
+                            coincident = true;
+            }
+            if (distinct.size() < 8 || coincident) {
                 // Collapsed edges: merge the coincident points of the
                 // block's own faces.
                 for (int f = 0; f < 6; ++f)
@@ -796,18 +817,30 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             return fv;
         };
         std::vector<std::vector<std::vector<label>>> faces(static_cast<std::size_t>(nCells));
-        bool degenerate = false;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
             const Block& b = blocks[bi];
             for (int k = 0; k < b.n[2]; ++k)
                 for (int j = 0; j < b.n[1]; ++j)
                     for (int i = 0; i < b.n[0]; ++i) {
                         auto& cf = faces[static_cast<std::size_t>(b.cellOffset + b.cellIndex(i, j, k))];
-                        for (int f = 0; f < 6; ++f) {
-                            cf.push_back(cellFace(bi, i, j, k, f));
-                            if (cf.back().size() != 4) degenerate = true;
-                        }
-                        (void)degenerate;
+                        for (int f = 0; f < 6; ++f) cf.push_back(cellFace(bi, i, j, k, f));
+                        // A prism (one face collapsed to a line): when the
+                        // collapsed face's edges 0-1 and 2-3 vanished, one
+                        // quad face starts at its last vertex, as in OpenFOAM
+                        // (its prism numbering). Which one was found by
+                        // collapsing each face of a single-cell block.
+                        std::set<label> distinct;
+                        for (int c = 0; c < 8; ++c) distinct.insert(cellPoint(b, i, j, k, c));
+                        if (distinct.size() == 6)
+                            for (int f = 0; f < 6; ++f) {
+                                std::array<label, 4> r{};
+                                for (int q = 0; q < 4; ++q)
+                                    r[static_cast<std::size_t>(q)] = cellPoint(b, i, j, k, kFace[f][q]);
+                                constexpr int kRotated[6] = {1, 3, 3, 5, 5, 1};
+                                auto& opp = cf[static_cast<std::size_t>(kRotated[f])];
+                                if (r[0] == r[1] && r[2] == r[3] && r[0] != r[2] && opp.size() == 4)
+                                    std::rotate(opp.rbegin(), opp.rbegin() + 1, opp.rend());
+                            }
                     }
         }
         // Match faces.

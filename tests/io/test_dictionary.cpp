@@ -221,6 +221,32 @@ boundaryField
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/missingInclude", po); }, "nope"));
 }
 
+// #eval: scalar expressions with $variables (at the eval precision), the
+// brace, quoted and #{ #} forms, functions, and errors.
+static void testEval() {
+    const Dictionary d = parseDictionary(
+        "r 0.5;\nh 45;\n"
+        "y #eval{ $r*sin(degToRad($h)) };\n"
+        "m #eval{ -1*$y };\n"
+        "p #eval \"2^3 + max(1, 2) - pi()/pi()\";\n"
+        "v #eval #{ (1 + 2) * ${r} #};\n"
+        "vec ( 0 #eval{ 2*$r } 3 );\n",
+        "evalDict");
+    const double y = 0.5 * std::sin(45 * (3.14159265358979323846 / 180.0));
+    CHECK(std::abs(d.get<double>("y") - y) < 1e-15);
+    CHECK(std::abs(d.get<double>("m") + 0.353553) < 1e-15);  // $y at 6 digits
+    CHECK(d.get<double>("p") == 9.0);
+    CHECK(d.get<double>("v") == 1.5);
+    CHECK(d.get<Vec3>("vec").y == 1.0);
+    ParseOptions po;
+    po.evalPrecision = 12;
+    CHECK(std::abs(parseDictionary("y 0.123456789123456;\nz #eval{ $y };\n", "p", po).get<double>("z") -
+                   0.123456789123) < 1e-15);
+    CHECK(throwsParseError([] { parseDictionary("a #eval{ foo(1) };", "e"); }, "unknown function foo()"));
+    CHECK(throwsParseError([] { parseDictionary("a #eval{ 1 + };", "e"); }, "#eval"));
+    CHECK(throwsParseError([] { parseDictionary("a #eval{ $nope };", "e"); }, "$nope"));
+}
+
 // Empty nonuniform lists: "0()" in ASCII files, the bare size in binary ones
 // (decomposePar writes "value nonuniform 0;" for a patch with no faces on a
 // processor).
@@ -289,6 +315,7 @@ static void run() {
     testVariables();
     testDirectives();
     testWriteRoundTrip();
+    testEval();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();
 }

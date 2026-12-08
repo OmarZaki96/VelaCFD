@@ -60,6 +60,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/expression.cpp
   src/io/writer.cpp
   src/io/mesh_io.cpp
   src/io/field_io.cpp

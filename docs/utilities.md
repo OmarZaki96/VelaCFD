@@ -425,10 +425,14 @@ does, point for point:
 - Points are numbered block by block, a point shared by blocks keeps its
   first number; cells block by block; internal faces in upper-triangular
   order; boundary faces patch by patch in OpenFOAM's order.
+- Collapsed blocks, whether a vertex is repeated or two vertices sit at the
+  same place, give wedge and prism cells; a prism's faces start where
+  OpenFOAM's do.
+- `#eval` expressions (see io.md), with `$variables` written at
+  `writePrecision` as OpenFOAM does.
 
 Not supported yet (stop with `unsupported`): projection onto `geometry`
-(`project` vertices, edges and faces), `mergePatchPairs`, `#eval` in the
-dictionary, and the `-blockTopology`, `-noClean` and `-sets` options.
+(`project` vertices, edges and faces), `mergePatchPairs`, and the `-blockTopology`, `-noClean` and `-sets` options.
 
 ### Validation
 
@@ -439,5 +443,5 @@ distorted block, arcs, polyLine and spline edges, multi-grading cell
 counts, default faces, arcs whose middle point is off the short arc) and on
 every tutorial blockMeshDict, and compares the whole polyMesh (points to
 1e-9 of the mesh size, everything else exactly; compare_block_mesh.py). It
-matches all 276 tutorials OpenFOAM can build here; 14 use the unsupported
+matches all 281 tutorials OpenFOAM can build here; 9 use the unsupported
 features above. A must-fail control changes one grading ratio.

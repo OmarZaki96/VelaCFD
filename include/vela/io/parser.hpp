@@ -33,6 +33,10 @@ struct ParseOptions {
     std::vector<std::string> etcDirs;
     // Collects non-fatal warnings (ignored directives). May be null.
     std::vector<std::string>* warnings = nullptr;
+    // Significant digits a scalar $variable has inside an #eval expression:
+    // OpenFOAM writes it into the expression at the stream precision, which
+    // is controlDict's writePrecision once the case's Time exists.
+    int evalPrecision = 6;
 };
 
 // Contents of a FoamFile { ... } header.

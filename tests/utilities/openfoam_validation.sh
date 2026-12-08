@@ -1210,7 +1210,7 @@ DICT
     # patches, mapped, overset (generic and loaded) and AMI patches, binary
     # meshes. Skipped: cases OpenFOAM's blockMesh cannot run here (#codeStream
     # needs a compiler) and cases VelaCFD refuses (projection onto geometry,
-    # mergePatchPairs, #eval).
+    # mergePatchPairs).
     n_ok=0 n_skip=0 n_refused=0
     while read -r dict; do
         tut=${dict%/system/blockMeshDict}

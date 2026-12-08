@@ -236,6 +236,43 @@ void Lexer::skipWhitespaceAndComments() {
     }
 }
 
+char Lexer::peekChar() {
+    if (!pushback_.empty()) error("internal: raw peek with pending tokens");
+    skipWhitespaceAndComments();
+    return pos_ < buf_.size() ? buf_[pos_] : 0;
+}
+
+std::string Lexer::readRawBraced() {
+    if (!pushback_.empty()) error("internal: raw read with pending tokens");
+    skipWhitespaceAndComments();
+    const std::size_t n = buf_.size();
+    if (pos_ >= n || buf_[pos_] != '{') error("expected '{'");
+    ++pos_;
+    std::string out;
+    int depth = 0;
+    while (pos_ < n) {
+        const char c = buf_[pos_];
+        if (c == '/' && pos_ + 1 < n && (buf_[pos_ + 1] == '/' || buf_[pos_ + 1] == '*')) {
+            skipWhitespaceAndComments();
+            out += ' ';
+            continue;
+        }
+        if (c == '\n') ++line_;
+        if (c == '{') ++depth;
+        if (c == '}') {
+            if (depth == 0) {
+                ++pos_;
+                return out;
+            }
+            --depth;
+        }
+        out += c;
+        ++pos_;
+    }
+    error("missing '}'");
+    return out;
+}
+
 std::string Lexer::readRestOfLine() {
     if (!pushback_.empty()) error("internal: raw read with pending tokens");
     // Up to the end of the line, or an unbalanced '}' / ';' on it, so that
