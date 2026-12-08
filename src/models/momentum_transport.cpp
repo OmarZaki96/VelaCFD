@@ -137,11 +137,25 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {
-            "kEpsilon",        "buoyantKEpsilon", "kOmegaSST",       "RNGkEpsilon",   "kOmega",
-            "realizableKE",    "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
-            "kEpsilonPhitF",   "kOmegaSSTLM",     "mixtureKEpsilon", "phasePressure", "kineticTheory",
-            "LRR",             "SSG"};
+        static const char* const ok[] = {"kEpsilon",
+                                         "buoyantKEpsilon",
+                                         "kOmegaSST",
+                                         "RNGkEpsilon",
+                                         "kOmega",
+                                         "realizableKE",
+                                         "LaunderSharmaKE",
+                                         "SpalartAllmaras",
+                                         "kOmegaSSTSAS",
+                                         "v2f",
+                                         "kEpsilonPhitF",
+                                         "kOmegaSSTLM",
+                                         "mixtureKEpsilon",
+                                         "phasePressure",
+                                         "kineticTheory",
+                                         "LRR",
+                                         "SSG",
+                                         "LaheyKEpsilon",
+                                         "continuousGasKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",
@@ -187,6 +201,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "RAS" && props.model == "kineticTheory") {
         return std::make_unique<KineticTheory>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && (props.model == "LaheyKEpsilon" || props.model == "continuousGasKEpsilon")) {
+        return std::make_unique<PhaseKEpsilon>(mc, props.coeffs, props.model);
     }
     if (props.simulationType == "RAS" && props.model == "mixtureKEpsilon") {
         return std::make_unique<MixtureKEpsilon>(mc, props.coeffs);
@@ -310,6 +327,8 @@ std::vector<std::string> availableMomentumTransportModels() {
             "RAS kkLOmega",
             "RAS v2f",
             "RAS kEpsilonPhitF",
+            "RAS LaheyKEpsilon",
+            "RAS continuousGasKEpsilon",
             "RAS SpalartAllmaras",
             "RAS LRR",
             "RAS SSG",

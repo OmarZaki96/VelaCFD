@@ -713,6 +713,25 @@ thermophysical model, one dispersed in the other
     drag) and the viscosity `Cmub d_gas alpha_gas |Ur|`. Each needs a model
     with k in the other phase. The gas is corrected first, so it sees the
     liquid's k of the previous step.
+  - RAS `LaheyKEpsilon` (the liquid) and `continuousGasKEpsilon` (the
+    gas): kEpsilon in each phase, with k and epsilon relaxed towards the
+    other phase's where the phase's own fraction is below `alphaInversion`
+    (0.3 liquid, 0.7 gas), at the rate `(alphaInversion - alpha) rho
+    min(epsilon_other/k_other, 1/deltaT)`. Lahey adds the bubble-induced
+    sources `alpha rho bubbleG` (k) and `alpha rho C3 epsilon bubbleG/k`
+    (epsilon), `bubbleG = Cp (|Ur|^3 + (CdRe nu_l/d_g)^(4/3) |Ur|^(5/3))
+    alpha_g/d_g` with the CdRe of the (gas in liquid) drag, and the
+    viscosity `Cmub d_gas alpha_gas |Ur|`. As in v1912, Lahey's `C3`
+    defaults to kEpsilon's (0), not to C2. continuousGas's stress uses
+    `nuEff = blend nut + (1 - blend) rhoEff nutEff/rho + nu`, `blend =
+    clamp((alpha - 0.5)/(alphaInversion - 0.5), 0, 1)`, `rhoEff = rho_g +
+    (Cvm + 3/20) rho_l`, with `nutEff = omega nut_liquid` written as
+    `nutEff.<gas>`. v1912's `omega` is `(1 - x)/(1 + x)` with `x =
+    min(exp(min(theta_l/theta_g, 50)), 1)`, which is 1, so `nutEff` is 0
+    (its fixed-value patches, the nut wall functions, keep their start
+    values, since `nutEff = ...` does not assign them). Each model needs a
+    k-epsilon model in the other phase; Lahey the (gas in liquid) drag,
+    continuousGas the (gas in liquid) virtual mass.
   - LES `Smagorinsky` in a phase, and `SmagorinskyZhang` (Smagorinsky
     plus Niceno's `Cmub d_gas alpha_gas |Ur|` viscosity) for the liquid.
   - RAS `kOmegaSST` and LES `kEqn` in a phase, the single-phase models on
@@ -790,6 +809,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
+| bubbleColumnLahey | as bubbleColumnKEpsilon with LaheyKEpsilon (water) and continuousGasKEpsilon (air), air fraction within [0.01, 0.75], PBiCGStab for k, epsilon and e, 1 ms steps | 0.004 | ~5e-8 |
 | bubbleColumnKOmegaSST | as bubbleColumnKEpsilon with kOmegaSST in both phases | 0.015 | ~1.2e-8 |
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99]; two steps (one ULP moves OpenFOAM's own velocities by 1e-7 after four) | 0.01 | ~1e-9 |
 | bubbleColumnLift | as bubbleColumnLinear with constantCoefficient lift and Antal wall lubrication on the air bubbles | 0.02 | ~1.3e-8 |
@@ -978,8 +998,8 @@ mass, RanzMarshall heat transfer, linear or no blending, constant surface
 tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
 steps, lift, wall lubrication and turbulent dispersion, the Ergun, WenYu
 and GidaspowErgunWenYu drags, and the phase turbulence models RAS
-`kEpsilon`, `kOmegaSST`, `mixtureKEpsilon`, `phasePressure` and
-`kineticTheory` and LES `Smagorinsky`,
+`kEpsilon`, `kOmegaSST`, `mixtureKEpsilon`, `LaheyKEpsilon`,
+`continuousGasKEpsilon`, `phasePressure` and `kineticTheory` and LES `Smagorinsky`,
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 gas phases and saturated interface-composition phase change. Refused:
 other phase systems (population balance, phase change with more than two
@@ -1010,6 +1030,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (NicenoKEqn water, continuousGasKEqn air), linear convection | 0.02 | ~7e-9 |
 | bubbleColumnSmagorinsky | as bubbleColumnLES with SmagorinskyZhang and Smagorinsky | 0.02 | ~2e-8 |
 | bubbleColumnKOmegaSST | as bubbleColumnKEpsilon with kOmegaSST in both phases | 0.01 | ~5e-10 |
+| bubbleColumnLahey | as bubbleColumnKEpsilon with LaheyKEpsilon (water) and continuousGasKEpsilon (air), air fraction within [0.01, 0.75], PBiCGStab for k, epsilon and e, 1 ms steps | 0.004 | ~8e-9 |
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99] | 0.01 | ~5e-10 |
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
 | bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |

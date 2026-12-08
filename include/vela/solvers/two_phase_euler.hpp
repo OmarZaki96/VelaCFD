@@ -409,6 +409,10 @@ public:
     // -laplacian(rho nut, U) - div(rho nut dev2(T(grad U)) + rho lambda div(phi) I).
     void kineticTheoryStress(int i, fv::fvVectorMatrix& M);
     void nicenoNutExtra(int i, fv::volScalarField& extra) const;
+    // LaheyKEpsilon / continuousGasKEpsilon of phase i: the k (epsEqn
+    // false) or epsilon sources, and continuousGasKEpsilon's nutEff.
+    void phaseKEpsilonSource(int i, bool epsEqn, Array<scalar>& su, Array<scalar>& sp) const;
+    void continuousGasNutEff(int i);
 
     // Public (not protected/private) for nvcc's device lambdas, as above.
     void extraWriteData(std::vector<io::FieldData>& data) const override;

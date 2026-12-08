@@ -5,6 +5,8 @@
 // RAS eddy-viscosity models (OpenFOAM incompressible RASModels) and the
 // standard wall functions they use.
 
+#include <functional>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -232,7 +234,10 @@ public:
 
     // Public for nvcc (device lambdas).
     // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
-    void correctNut();
+    virtual void correctNut() { correctNutPlus(nullptr); }
+    // nut = Cmu k^2/epsilon + extra (cells and boundary faces, before the
+    // wall functions), then as correctNut().
+    void correctNutPlus(const fv::volScalarField* extra);
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
@@ -244,6 +249,10 @@ protected:
     // Fields and wall-function setup only (for derived k-epsilon models).
     struct FieldsOnly {};
     KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model);
+    // Further k and epsilon sources of derived models (OpenFOAM's
+    // kSource() and epsilonSource()), added after the standard ones.
+    virtual void addKSource(fv::fvScalarMatrix& /*eqn*/) {}
+    virtual void addEpsilonSource(fv::fvScalarMatrix& /*eqn*/) {}
 
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
@@ -265,6 +274,49 @@ class RNGkEpsilon : public KEpsilon {
 public:
     RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "RNGkEpsilon"; }
+};
+
+// The two-phase k-epsilon variants of OpenFOAM's phase turbulence library
+// (Euler-Euler phases only): LaheyKEpsilon (the liquid; bubble-induced
+// turbulence and viscosity from the gas) and continuousGasKEpsilon (the
+// gas; the effective viscosity nutEff from the liquid's turbulence). The
+// coupling to the other phase is the solver's: it sets the hooks.
+class PhaseKEpsilon : public KEpsilon {
+public:
+    PhaseKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs, std::string type);
+    std::string type() const override { return type_; }
+    bool lahey() const { return type_ == "LaheyKEpsilon"; }
+    scalar alphaInversion() const { return alphaInversion_; }
+    scalar Cp() const { return Cp_; }
+    scalar C3() const { return C3_; }
+    scalar Cmub() const { return Cmub_; }
+    void correctNut() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "nutEff" && nutEff_) return nutEff_.get();
+        return KEpsilon::findField(name);
+    }
+    // continuousGasKEpsilon's nutEff (null for LaheyKEpsilon).
+    fv::volScalarField* nutEff() { return nutEff_.get(); }
+    const fv::volScalarField* nutEff() const { return nutEff_.get(); }
+
+    // The explicit sources su and implicit coefficients sp (- Sp(sp) psi)
+    // of the k and epsilon equations, per cell.
+    std::function<void(Array<scalar>& su, Array<scalar>& sp)> kSource, epsilonSource;
+    // LaheyKEpsilon: the added viscosity on cells and boundary faces.
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+    // continuousGasKEpsilon: updates nutEff after nut.
+    std::function<void()> nutEffUpdate;
+
+protected:
+    void addKSource(fv::fvScalarMatrix& eqn) override;
+    void addEpsilonSource(fv::fvScalarMatrix& eqn) override;
+
+private:
+    std::string type_;
+    scalar alphaInversion_ = 0, Cp_ = 0.25, Cmub_ = 0.6;
+    io::FieldData nutEffData_;
+    std::unique_ptr<fv::volScalarField> nutEff_;
 };
 
 // k-epsilon with buoyancy production from the density gradient, OpenFOAM

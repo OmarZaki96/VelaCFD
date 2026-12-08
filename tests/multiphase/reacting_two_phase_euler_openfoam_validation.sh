@@ -223,6 +223,8 @@ cases+=("bubbleColumnWallDamped 0.02")
 #   bubbleColumnSmagorinsky SmagorinskyZhang (water) and Smagorinsky (air)
 #   bubbleColumnKOmegaSST   kOmegaSST in both phases
 #   bubbleColumnKEqn        kEqn (water) and Smagorinsky (air)
+#   bubbleColumnLahey       LaheyKEpsilon (water) and continuousGasKEpsilon
+#                           (air) on bubbleColumnKEpsilon
 turbFields="k.air k.water nut.air nut.water alphat.air alphat.water"
 c="$WORK/bubbleColumnRAS"
 columnCase "$c" 0.02 0.01 RAS/bubbleColumn
@@ -250,6 +252,39 @@ open(f, "w").write(s[:m.end()] + "\n" + "\n".join(repr(x) for x in v) + "\n" + b
 EOP
 cases+=("bubbleColumnKEpsilon 0.02")
 extra[bubbleColumnKEpsilon]="$turbFields epsilon.air epsilon.water"
+
+c="$WORK/bubbleColumnLahey"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+sed -i 's/^\( *RASModel  *\)kEpsilon;.*/\1continuousGasKEpsilon;/' "$c/constant/turbulenceProperties.air"
+sed -i 's/^\( *RASModel  *\)kEpsilon;.*/\1LaheyKEpsilon;/' "$c/constant/turbulenceProperties.water"
+grep -q "RASModel  *LaheyKEpsilon;" "$c/constant/turbulenceProperties.water" ||
+    { echo "$c: RASModel edit failed"; exit 1; }
+# Lahey's bubble-induced k source, Cp |Ur|^3 alpha_gas/d_gas per unit liquid
+# mass, is meant for bubbles in a continuous liquid: in the tutorial's air
+# head space (water fraction 0.01, |Ur| 12 m/s) it drives nut.water to 1e7
+# within a step, and neither code's k and energy solvers converge any more.
+# So the air fraction is held within [0.01, 0.75] (the gas blend of
+# continuousGasKEpsilon is still exercised above 0.5), with PBiCGStab for
+# k, epsilon and energy and 1 ms steps.
+python3 - "$c/0/alpha.air" <<'EOP'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+m = re.search(r"internalField\s+nonuniform\s+List<scalar>\s*(\d+)\s*\(", s)
+body = s[m.end():]
+j = body.find(")")
+v = [min(max(float(x), 0.01), 0.75) for x in body[:j].split()]
+assert len(v) == int(m.group(1))
+open(f, "w").write(s[:m.end()] + "\n" + "\n".join(repr(x) for x in v) + "\n" + body[j:])
+EOP
+for e in '"(k|epsilon).*"' '"(h|e).*"'; do
+    fd -entry "solvers/$e" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }' "$c/system/fvSolution"
+done
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.004 "$c/system/controlDict"
+fd -entry writeInterval -set 0.002 "$c/system/controlDict"
+cases+=("bubbleColumnLahey 0.004")
+extra[bubbleColumnLahey]="${extra[bubbleColumnKEpsilon]} nutEff.air"
 
 c="$WORK/bubbleColumnLES"
 columnCase "$c" 0.02 0.01 LES/bubbleColumn

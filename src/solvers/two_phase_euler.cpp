@@ -271,7 +271,8 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
                        f + ": laminar model " + t.model + " in twoPhaseEulerFoam cases is not implemented yet");
         const bool ras = t.simulationType == "RAS" &&
                          (t.model == "kEpsilon" || t.model == "kOmegaSST" || t.model == "mixtureKEpsilon" ||
-                          t.model == "phasePressure" || t.model == "kineticTheory");
+                          t.model == "phasePressure" || t.model == "kineticTheory" || t.model == "LaheyKEpsilon" ||
+                          t.model == "continuousGasKEpsilon");
         const bool les = t.simulationType == "LES" &&
                          (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn" || t.model == "Smagorinsky" ||
                           t.model == "SmagorinskyZhang" || t.model == "kEqn");
@@ -280,7 +281,8 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
                        f + ": " + t.simulationType + " model " + t.model +
                            " in twoPhaseEulerFoam cases is not implemented yet "
                            "(laminar Stokes, the RAS kEpsilon, "
-                           "mixtureKEpsilon, phasePressure and kineticTheory, and the LES "
+                           "mixtureKEpsilon, LaheyKEpsilon, continuousGasKEpsilon, phasePressure and "
+                           "kineticTheory, and the LES "
                            "Smagorinsky, "
                            "SmagorinskyZhang, continuousGasKEqn and NicenoKEqn "
                            "are)");
@@ -1067,6 +1069,29 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         auto* m = dynamic_cast<models::SmagorinskyZhang*>(phases_[static_cast<std::size_t>(i)].turbulence.get());
         if (m) m->nutExtra = [this, i](fv::volScalarField& extra) { nicenoNutExtra(i, extra); };
     }
+    // LaheyKEpsilon (the liquid) and continuousGasKEpsilon (the gas):
+    // coupled to the other phase's k, epsilon and nut, the (gas in liquid)
+    // drag (Lahey) and virtual mass (continuousGas) models.
+    for (int i = 0; i < 2; ++i) {
+        auto* m = dynamic_cast<models::PhaseKEpsilon*>(phases_[static_cast<std::size_t>(i)].turbulence.get());
+        if (!m) continue;
+        const std::string& n = phases_[static_cast<std::size_t>(i)].name;
+        const Phase& po = phases_[static_cast<std::size_t>(1 - i)];
+        if (!po.turbulence || !po.turbulence->findField("k") || !po.turbulence->findField("epsilon"))
+            io::refuse(m->type(),
+                       m->type() + " of " + n + " needs a k-epsilon model in the other phase (" + po.name + ")");
+        if (m->lahey() && !drag_[static_cast<std::size_t>(1 - i)].present)
+            io::refuse(m->type(), "LaheyKEpsilon of " + n + " needs the (" + po.name + " in " + n + ") drag model");
+        if (!m->lahey() && !vmPresent_[static_cast<std::size_t>(i)])
+            io::refuse(m->type(), "continuousGasKEpsilon of " + n + " needs the (" + n + " in " + po.name +
+                                      ") virtual mass model");
+        m->kSource = [this, i](Array<scalar>& su, Array<scalar>& sp) { phaseKEpsilonSource(i, false, su, sp); };
+        m->epsilonSource = [this, i](Array<scalar>& su, Array<scalar>& sp) { phaseKEpsilonSource(i, true, su, sp); };
+        if (m->lahey())
+            m->nutExtra = [this, i](fv::volScalarField& extra) { nicenoNutExtra(i, extra); };
+        else
+            m->nutEffUpdate = [this, i] { continuousGasNutEff(i); };
+    }
     // mixtureKEpsilon: both phases, the gas first (OpenFOAM looks the
     // liquid's model up from the gas's), with the (gas in liquid) drag and
     // virtual mass models. The mixture fields are built below.
@@ -1154,7 +1179,10 @@ void TwoPhaseEulerSolver::nicenoNutExtra(int i, fv::volScalarField& extra) const
     const Phase& ph = phases_[static_cast<std::size_t>(i)];
     const Phase& po = phases_[static_cast<std::size_t>(1 - i)];
     const auto* niceno = dynamic_cast<const models::PhaseKEqn*>(ph.turbulence.get());
-    const scalar Cmub = niceno ? niceno->Cmub() : dynamic_cast<const models::SmagorinskyZhang&>(*ph.turbulence).Cmub();
+    const auto* lahey = dynamic_cast<const models::PhaseKEpsilon*>(ph.turbulence.get());
+    const scalar Cmub = niceno  ? niceno->Cmub()
+                        : lahey ? lahey->Cmub()
+                                : dynamic_cast<const models::SmagorinskyZhang&>(*ph.turbulence).Cmub();
     fv::volScalarField d = calculated(ctx, "d");
     phaseDiameter(1 - i, d);
     const SP dd = rd(d);
@@ -1164,6 +1192,120 @@ void TwoPhaseEulerSolver::nicenoNutExtra(int i, fv::volScalarField& extra) const
     const SW o = wr(extra);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = Cmub * dd(k, b) * ao(k, b) * magV(U(k, b) - Uo(k, b)); });
+}
+
+void TwoPhaseEulerSolver::phaseKEpsilonSource(int i, bool epsEqn, Array<scalar>& su, Array<scalar>& sp) const {
+    // v1912 LaheyKEpsilon and continuousGasKEpsilon:
+    //   ptc = max(alphaInversion - alpha, 0) rho min(eps_o/k_o, 1/deltaT),
+    //   k:   (Lahey alpha rho bubbleG +) ptc k_o - Sp(ptc, k),
+    //   eps: (Lahey alpha rho C3 eps bubbleG/k +) ptc eps_o - Sp(ptc, eps),
+    //   bubbleG = Cp (|Ur|^3 + (CdRe nu_l/d_g)^(4/3) |Ur|^(5/3)) alpha_g/d_g.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    const Phase& po = phases_[static_cast<std::size_t>(1 - i)];
+    const auto& m = dynamic_cast<const models::PhaseKEpsilon&>(*ph.turbulence);
+    const scalar* ko = po.turbulence->findField("k")->internal().data();
+    const scalar* eo = po.turbulence->findField("epsilon")->internal().data();
+    const scalar* a = ph.alpha->internal().data();
+    const scalar* r = ph.thermo->rhoField()->internal().data();
+    const scalar aInv = m.alphaInversion();
+    const scalar rdt = static_cast<scalar>(1.0 / time_->deltaT());
+    scalar* s = su.data();
+    scalar* p = sp.data();
+    if (!m.lahey()) {
+        const scalar* xo = epsEqn ? eo : ko;
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar ptc = maxS(aInv - a[c], scalar(0)) * r[c] * minS(eo[c] / ko[c], rdt);
+                s[c] = ptc * xo[c];
+                p[c] = ptc;
+            });
+        return;
+    }
+    fv::volScalarField d = calculated(ctx, "d");
+    fv::volScalarField nul = calculated(ctx, "nu");
+    fv::volScalarField cdRe = calculated(ctx, "CdRe");
+    phaseDiameter(1 - i, d);
+    phaseNu(i, nul);
+    dispersedCdRe(1 - i, cdRe);
+    const scalar* dd = d.internal().data();
+    const scalar* nu = nul.internal().data();
+    const scalar* cd = cdRe.internal().data();
+    const scalar* ao = po.alpha->internal().data();
+    const Vec3* U = ph.U->internal().data();
+    const Vec3* Uo = po.U->internal().data();
+    const scalar* ki = m.k().internal().data();
+    const scalar* ei = m.epsilon().internal().data();
+    const scalar Cp = m.Cp(), C3 = m.C3();
+    if (epsEqn) {
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar magUr = magV(U[c] - Uo[c]);
+                const scalar t = magUr * magUr * magUr + powS(cd[c] * nu[c] / dd[c], scalar(4.0) / scalar(3.0)) *
+                                                             powS(magUr, scalar(5.0) / scalar(3.0));
+                const scalar bubbleG = Cp * t * ao[c] / dd[c];
+                const scalar ptc = maxS(aInv - a[c], scalar(0)) * r[c] * minS(eo[c] / ko[c], rdt);
+                s[c] = a[c] * r[c] * C3 * ei[c] * bubbleG / ki[c] + ptc * eo[c];
+                p[c] = ptc;
+            });
+    } else {
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar magUr = magV(U[c] - Uo[c]);
+                const scalar t = magUr * magUr * magUr + powS(cd[c] * nu[c] / dd[c], scalar(4.0) / scalar(3.0)) *
+                                                             powS(magUr, scalar(5.0) / scalar(3.0));
+                const scalar bubbleG = Cp * t * ao[c] / dd[c];
+                const scalar ptc = maxS(aInv - a[c], scalar(0)) * r[c] * minS(eo[c] / ko[c], rdt);
+                s[c] = a[c] * r[c] * bubbleG + ptc * ko[c];
+                p[c] = ptc;
+            });
+    }
+}
+
+void TwoPhaseEulerSolver::continuousGasNutEff(int i) {
+    // v1912 continuousGasKEpsilon::correctNut, after nut:
+    //   thetal = k_l/eps_l, rhodv = rho_g + Cvm rho_l,
+    //   thetag = rhodv/(18 rho_l nu_l) d_g^2,
+    //   expThetar = min(exp(min(thetal/thetag, 50)), 1),
+    //   nutEff = (1 - expThetar)/(1 + expThetar) nut_l
+    // (expThetar is 1 wherever thetal/thetag >= 0, so nutEff is 0 there).
+    // nutEff = ... assigns: fixed-value patches (the nut wall functions)
+    // keep their values.
+    const fv::FvContext& ctx = *ctx_;
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    const Phase& po = phases_[static_cast<std::size_t>(1 - i)];
+    auto& m = dynamic_cast<models::PhaseKEpsilon&>(*ph.turbulence);
+    fv::volScalarField& nutEff = *m.nutEff();
+    fv::volScalarField d = calculated(ctx, "d");
+    fv::volScalarField nul = calculated(ctx, "nu");
+    fv::volScalarField o = calculated(ctx, "nutEff");
+    phaseDiameter(i, d);
+    phaseNu(1 - i, nul);
+    const SP dd = rd(d);
+    const SP nu = rd(nul);
+    const SP kl = rd(*po.turbulence->findField("k"));
+    const SP el = rd(*po.turbulence->findField("epsilon"));
+    const SP nl = rd(*po.turbulence->findField("nut"));
+    const SP rg = rd(*ph.thermo->rhoField());
+    const SP rl = rd(*po.thermo->rhoField());
+    const scalar Cvm = Cvm_[static_cast<std::size_t>(i)];
+    const SW w = wr(o);
+    cellsAndFaces(
+        ctx, VELA_LAMBDA(label k, bool b) {
+            const scalar thetal = kl(k, b) / el(k, b);
+            const scalar rhodv = rg(k, b) + Cvm * rl(k, b);
+            const scalar thetag = rhodv / (scalar(18) * rl(k, b) * nu(k, b)) * sqrS(dd(k, b));
+            const scalar expThetar = minS(std::exp(minS(thetal / thetag, scalar(50))), scalar(1));
+            const scalar omega = (scalar(1) - expThetar) / (scalar(1) + expThetar);
+            w(k, b) = omega * nl(k, b);
+        });
+    {
+        const scalar* src = o.internal().data();
+        scalar* dst = nutEff.internal().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { dst[c] = src[c]; });
+    }
+    assignBoundary(nutEff, o.boundary());
 }
 
 bool TwoPhaseEulerSolver::hasPhasePressure() const {
@@ -1553,6 +1695,24 @@ void TwoPhaseEulerSolver::phaseNuEff(int i, fv::volScalarField& o) const {
         return;
     }
     const SP n = rd(*nut);
+    const auto* cg = dynamic_cast<const models::PhaseKEpsilon*>(ph.turbulence.get());
+    if (cg && !cg->lahey()) {
+        // continuousGasKEpsilon::nuEff: blend nut + (1 - blend) rhoEff
+        // nutEff/rho + nu, blend = clamp((alpha - 0.5)/(alphaInversion -
+        // 0.5), 0, 1), rhoEff = rho + (Cvm + 3/20) rho_other.
+        const SP ne = rd(*cg->nutEff());
+        const SP a = rd(*ph.alpha);
+        const SP ro = rd(*phases_[static_cast<std::size_t>(1 - i)].thermo->rhoField());
+        const scalar aInv = cg->alphaInversion();
+        const scalar Cvm = Cvm_[static_cast<std::size_t>(i)];
+        cellsAndFaces(
+            *ctx_, VELA_LAMBDA(label k, bool b) {
+                const scalar blend = maxS(minS((a(k, b) - scalar(0.5)) / (aInv - scalar(0.5)), scalar(1)), scalar(0));
+                const scalar rhoEff = r(k, b) + (Cvm + scalar(3.0) / scalar(20.0)) * ro(k, b);
+                w(k, b) = blend * n(k, b) + (scalar(1.0) - blend) * rhoEff * ne(k, b) / r(k, b) + mu(k, b) / r(k, b);
+            });
+        return;
+    }
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { w(k, b) = n(k, b) + mu(k, b) / r(k, b); });
 }
 
