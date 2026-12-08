@@ -26,6 +26,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
+#include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 
@@ -407,7 +408,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // unrefinement (pimpleFoam); the others wait.
     if (refinement_ && turbulenceProps_->simulationType != "laminar") {
         const io::TurbulenceProperties& tp = *turbulenceProps_;
-        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "kOmega", "kOmegaSST", "SpalartAllmaras"};
+        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "realizableKE",
+                                               "kOmega",   "kOmegaSST",   "SpalartAllmaras"};
         static const std::set<std::string> les{"Smagorinsky", "kEqn", "WALE"};
         std::string why;
         if (setup_.twoPhase)
@@ -575,8 +577,13 @@ bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
     return name != "nut" && turbulence_ && turbulence_->findField(name) != nullptr;
 }
 
+functionObjects::Host& IncompressibleSolver::functionObjectHost() {
+    if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    return *foHost_;
+}
+
 void IncompressibleSolver::startFunctionObjects() {
-    foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
     resetProfileMark();
 }
@@ -817,6 +824,23 @@ static void zeroedArray(Array<T>& a, label n) {
     parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
 }
 
+// fvcDdtPhiCoeff: the ddtCorr coupling coefficient is zero on the faces of
+// patches where U fixes its value (1 elsewhere: the coefficient is computed).
+Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
+    const label nb = ctx_->nBoundaryFaces();
+    Array<scalar> fixMask(nb);
+    scalar* fm = fixMask.data();
+    parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
+    const fv::volVectorField& U = *U_;
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U.patchField(i);
+        if (!pf.fixesValue()) continue;
+        const label b0 = pf.boundaryStart();
+        parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
+    }
+    return fixMask;
+}
+
 void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // The flux correction keeps its own Crank-Nicolson time derivatives of
     // U and phi (OpenFOAM's ddtCorrDdt0(U) and ddtCorrDdt0(phi)). They start
@@ -1024,18 +1048,9 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         const scalar* poo = backward ? phiOldOld_.data() : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
-        // Faces of patches where U fixes the value get no correction.
-        Array<scalar> fixMask(nb);
-        {
-            scalar* fm = fixMask.data();
-            parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (!pf.fixesValue()) continue;
-                const label b0 = pf.boundaryStart();
-                parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
-            }
-        }
+        // Faces of patches where U fixes the value, and cyclicAMI faces,
+        // get no correction.
+        const Array<scalar> fixMask = ddtCorrBoundaryMask();
         const scalar* fm = fixMask.data();
         const scalar* gmask = ddtCorrGhostMask();
         const scalar fixedCoeff = ddtU.ddtPhiCoeff;  // backward <coeff> (negative: computed)

@@ -149,10 +149,14 @@ set(VELA_CUDA_SOURCES
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
+  src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
   src/solvers/shallow_water.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/sixdof_motion.cpp
+  src/solvers/body_motion.cpp
+  src/solvers/rigid_body_motion.cpp
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/mesh_refinement.cpp

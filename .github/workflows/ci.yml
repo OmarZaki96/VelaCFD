@@ -241,6 +241,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/heatTransfer/thermo_validation.sh build "$RUNNER_TEMP/thermo"
+      - name: Electromagnetics validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/electromagnetics/em_validation.sh build "$RUNNER_TEMP/em"
       - name: Decomposed-run validation against OpenFOAM -parallel
         run: |
           source /usr/share/openfoam/etc/bashrc || true
