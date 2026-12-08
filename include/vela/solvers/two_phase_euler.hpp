@@ -101,6 +101,11 @@ public:
         io::FieldData alphatData;
         std::unique_ptr<fv::volScalarField> alphat;
         scalar Prt = 1;
+        // multiComponentPhaseModel: the turbulent Schmidt number and the
+        // inert specie (-1: none; the mass fractions are then normalised).
+        bool multiComponent = false;
+        scalar Sct = 1;
+        label inert = -1;
         Array<scalar> alphatWallPrt;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
@@ -309,7 +314,13 @@ public:
     // interfacial mass transfer iDmdt (into pcPhase1_, the pair's first
     // phase as v1912 stores it).
     void readThermalPhaseChange(const io::Dictionary& pp, const std::string& src);
+    void readSaturation(const io::Dictionary& pp, const std::string& src);
+    void readSideHeatTransfer(const io::Dictionary& pp, const std::string& src);
     void sideHeatTransferK(int side, scalar residualOverride, Array<scalar>& K) const;
+    // multiComponentPhaseModel: the species equations (YEqns.H) and the
+    // composition correction of correctThermo.
+    void solveSpecies(bool finalIter);
+    void correctComposition(int i);
     void saturationTemperature(Array<scalar>& Tsat) const;
     void initInterfaceThermo();
     void correctInterfaceThermo();
@@ -318,6 +329,18 @@ public:
     void phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS) const;
     // dmdts()[i]: the mass transfer into phase i (cells).
     void phaseChangeDmdt(int i, Array<scalar>& dmdt) const;
+    // interfaceCompositionPhaseChangeTwoPhaseSystem
+    // (reacting_interface_composition.cpp): the interface composition
+    // (saturated) and mass transfer (spherical, Frossling) models,
+    // the species sources of massTransfer() (Su + Sp Y, kept per model and
+    // specie), the Newton update of Tf and iDmdt = sum (Su + Sp Y).
+    void readInterfaceComposition(const io::Dictionary& pp, const std::string& src);
+    void massTransferK(int side, Array<scalar>& K) const;
+    void compositionSources();
+    void addCompositionTransfer(int i, label k, fv::fvScalarMatrix& M) const;
+    void updateCompositionDmdt();
+    void correctCompositionInterfaceThermo();
+    void resolveCompositionSpecies();
     void updateDpdt();
     void correctDiameters();
     void createPhaseAlphat(int i);
@@ -395,8 +418,8 @@ private:
         scalar f1 = 0, f2 = 0;
     };
     // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer, 3 lift,
-    // 4 wall lubrication, 5 turbulent dispersion.
-    std::array<Blending, 6> blending_;
+    // 4 wall lubrication, 5 turbulent dispersion, 6 mass transfer.
+    std::array<Blending, 7> blending_;
     struct DragModel {
         bool present = false;
         // 0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu.
@@ -443,6 +466,29 @@ private:
     scalar iDmdtRelax_ = 1;
     std::string pcPairName_;
     Array<scalar> iDmdt_, Tf_;
+    // interfaceCompositionPhaseChangeTwoPhaseSystem.
+    bool interfaceComposition_ = false;
+    int nInterfaceCorrectors_ = 1;
+    struct SideMassTransfer {
+        bool present = false;
+        int type = 0;  // 0 spherical, 1 Frossling
+        scalar Le = 1;
+    };
+    std::array<std::array<SideMassTransfer, 2>, 2> sideMT_{};  // [side][dispersed phase]
+    // One model of an ordered pair "(phase in other)": the phase's side.
+    struct CompositionModel {
+        int phase = 0;
+        std::vector<std::string> names;   // the species
+        std::vector<label> species;       // in the phase's thermo
+        std::vector<label> otherSpecies;  // in the other phase's thermo, or -1
+        scalar Le = 1;
+        // saturated: 0 ArdenBuck, 1 Antoine, 2 AntoineExtended, 3 constant.
+        int sat = 0;
+        scalar A = 0, B = 0, C = 0, D = 0, E = 0, F = 0, pSat = 0;
+        // massTransfer(): Su, Sp and the explicit transfer Su + Sp Y.
+        std::vector<Array<scalar>> Su, Sp, Ex;
+    };
+    std::vector<CompositionModel> compModels_;
     // Wall distance and nearest-wall normal (cells, then boundary faces),
     // for wall lubrication.
     std::unique_ptr<fv::volScalarField> yWall_;

@@ -173,6 +173,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_multiphase_alpha.cpp
   src/solvers/reacting_multiphase_pressure.cpp
   src/solvers/reacting_phase_change.cpp
+  src/solvers/reacting_species.cpp
+  src/solvers/reacting_interface_composition.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp

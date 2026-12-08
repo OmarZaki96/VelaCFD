@@ -171,12 +171,18 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
     // reactingTwoPhaseEulerFoam's phaseProperties name the phase system.
     if (pp.findEntry("type")) {
         const std::string t = pp.get<std::string>("type");
-        if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem")
+        if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem" &&
+            t != "interfaceCompositionPhaseChangeTwoPhaseSystem")
             io::refuse("reactingTwoPhaseSystem", file + ": phase system " + t +
                                                      " is not implemented yet (basicTwoPhaseSystem, "
-                                                     "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem)");
+                                                     "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem, "
+                                                     "interfaceCompositionPhaseChangeTwoPhaseSystem)");
         reacting_ = true;
-        thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem";
+        // Both phase-change systems have the two-resistance heat transfer
+        // and the interface temperature (thermalPhaseChange_); the interface
+        // composition one takes its mass transfer from the species.
+        interfaceComposition_ = t == "interfaceCompositionPhaseChangeTwoPhaseSystem";
+        thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem" || interfaceComposition_;
         multiphaseSystem_ = t == "basicMultiphaseSystem";
         if (multiphaseSystem_) {
             if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
@@ -216,12 +222,17 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
 void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     if (reacting_) {
         const std::string t = d.get<std::string>("type");
-        if (t != "purePhaseModel")
+        if (t != "purePhaseModel" && !(t == "multiComponentPhaseModel" && !multiphaseSystem_))
             io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
-                                                 " is not implemented yet (purePhaseModel)");
+                                                 " is not implemented yet (purePhaseModel; "
+                                                 "multiComponentPhaseModel in two-phase systems)");
+        ph.multiComponent = t == "multiComponentPhaseModel";
         // Sct: the turbulent Schmidt number of multi-component phases; pure
-        // phases have no species to diffuse.
-        (void)d.findEntry("Sct");
+        // phases have no species to diffuse and do not read it.
+        if (ph.multiComponent)
+            ph.Sct = entryValue(d, "Sct");
+        else
+            (void)d.findEntry("Sct");
     }
     ph.residualAlpha = entryValue(d, "residualAlpha");
     ph.alphaMax = d.findEntry("alphaMax") ? entryValue(d, "alphaMax") : scalar(1);
@@ -369,6 +380,12 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         if (!d) throw std::runtime_error(src + ": blending: no " + modelNames[m] + " or default method");
         blending_[static_cast<std::size_t>(m)] = readBlending(*d);
     }
+    if (interfaceComposition_) {
+        const io::Dictionary* d = bd->findDict("massTransfer");
+        if (!d) d = def;
+        if (!d) throw std::runtime_error(src + ": blending: no massTransfer or default method");
+        blending_[6] = readBlending(*d);
+    }
     // Lift, wall lubrication and turbulent dispersion: their own method or
     // the default (needed only when the model table has entries).
     const char* forceNames[3] = {"lift", "wallLubrication", "turbulentDispersion"};
@@ -471,7 +488,10 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         readThermalPhaseChange(pp, src);
         // interfaceComposition (InterfaceCompositionPhaseChange systems) is
         // not read by thermal phase change systems.
-        (void)pp.findEntry("interfaceComposition");
+        if (interfaceComposition_)
+            readInterfaceComposition(pp, src);
+        else
+            (void)pp.findEntry("interfaceComposition");
     }
     for (const PairEntry& p :
          thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
@@ -551,7 +571,8 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
     };
     if (reacting_) {
         const euler::PairOrientation po =
-            thermalPhaseChange_ ? euler::reactingPairOrientation(pp, {phases_[0].name, phases_[1].name})
+            thermalPhaseChange_ ? euler::reactingPairOrientation(pp, {phases_[0].name, phases_[1].name},
+                                                                 interfaceComposition_)
                                 : euler::reactingPairOrientation(pp);
         const std::string k = euler::PairOrientation::key(phases_[0].name, phases_[1].name);
         const auto st = po.stored.find(k);
@@ -686,7 +707,55 @@ void TwoPhaseEulerSolver::initFields() {
                            "(sensibleInternalEnergy is)");
         if (reacting_) ph.pressureWorkAlphaLimit = s.dict.getOrDefault<scalar>("pressureWorkAlphaLimit", scalar(0));
         io::FieldData td = case_.readField("T." + ph.name, startTimeName_);
-        ph.thermo = std::make_unique<thermo::FluidThermo>(ctx, std::move(s), std::move(td), *pStatic_);
+        // A pureMixture ignores a species list, its inert specie and the
+        // species' dictionaries (bubbleColumnEvaporating's liquid has them).
+        if (s.species.empty()) {
+            (void)s.dict.findEntry("inertSpecie");
+            if (s.dict.findEntry("species"))
+                for (const std::string& n : s.dict.get<std::vector<std::string>>("species"))
+                    if (const io::Entry* e = s.dict.findEntry(n)) {
+                        // the whole specie dictionary, as nothing reads it
+                        std::vector<const io::Entry*> stack{e};
+                        while (!stack.empty()) {
+                            const io::Entry* x = stack.back();
+                            stack.pop_back();
+                            x->markUsed();
+                            if (x->isDict())
+                                for (const io::Entry* y : x->dict().entries()) stack.push_back(y);
+                        }
+                    }
+        }
+        // multiComponentMixture: <specie>.<phase> files, else Ydefault.<phase>
+        // (time directory, constant, 0).
+        std::vector<io::FieldData> Yd;
+        if (s.species.empty() == ph.multiComponent)
+            io::refuse("reactingPhaseModel",
+                       s.file + ": " + (ph.multiComponent ? "multiComponentPhaseModel needs a multi-component mixture"
+                                                          : "a multi-component mixture needs multiComponentPhaseModel"));
+        for (const std::string& sp : s.species) {
+            const std::string n = sp + "." + ph.name;
+            io::FieldData f;
+            if (case_.hasField(n, startTimeName_)) {
+                f = case_.readField(n, startTimeName_);
+            } else {
+                const std::string yd = "Ydefault." + ph.name;
+                if (case_.hasField(yd, startTimeName_))
+                    f = case_.readField(yd, startTimeName_);
+                else if (case_.hasField(yd, "constant"))
+                    f = case_.readField(yd, "constant");
+                else
+                    f = case_.readField(yd, "0");
+            }
+            f.name = n;
+            Yd.push_back(std::move(f));
+        }
+        const std::string inertName = s.inertSpecie;
+        ph.thermo = std::make_unique<thermo::FluidThermo>(ctx, std::move(s), std::move(td), *pStatic_, std::move(Yd));
+        if (ph.multiComponent) {
+            ph.inert = ph.thermo->inertIndex();
+            if (!inertName.empty() && ph.inert < 0)
+                throw std::runtime_error("inertSpecie " + inertName + " is not a specie of phase " + ph.name);
+        }
         ph.K = std::make_unique<fv::volScalarField>(calculated(ctx, "K." + ph.name));
         zeroedArrayS(ph.contErr, nc);
         ph.DDtU = Array<Vec3>(nc);
@@ -903,12 +972,16 @@ void TwoPhaseEulerSolver::phaseNu(int i, fv::volScalarField& nu) const {
 
 void TwoPhaseEulerSolver::phaseCp(int i, fv::volScalarField& cp, bool cpv) const {
     const thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(i)].thermo;
-    const thermo::ThermoProperties tp = th.properties();
+    // The mixture at the local composition (multi-component phases).
+    const thermo::FluidThermo::MixtureView mv = th.mixtureView();
     const SP p = rd(*pStatic_);
     const SP T = rd(th.T());
     const SW o = wr(cp);
     cellsAndFaces(
-        *ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = cpv ? tp.Cpv(p(k, b), T(k, b)) : tp.Cp(p(k, b), T(k, b)); });
+        *ctx_, VELA_LAMBDA(label k, bool b) {
+            const thermo::ThermoProperties tp = b ? mv.face(k) : mv.cell(k);
+            o(k, b) = cpv ? tp.Cpv(p(k, b), T(k, b)) : tp.Cp(p(k, b), T(k, b));
+        });
 }
 
 void TwoPhaseEulerSolver::phaseKappa(int i, fv::volScalarField& kappa) const {
@@ -3424,6 +3497,12 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
     }
     for (int i = 0; i < np; ++i) {
         thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(i)].thermo;
+        // MultiComponentPhaseModel::correctThermo: the composition first.
+        if (phases_[static_cast<std::size_t>(i)].multiComponent) {
+            correctComposition(i);
+            // The interfacial transfer follows the corrected fractions.
+            if (interfaceComposition_) updateCompositionDmdt();
+        }
         th.correct();
         const scalar* T = th.T().internal().data();
         scalar mn = minOf(nc, T);
@@ -4111,6 +4190,8 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         ph.U->storeOldTime();
         ph.U0B = ph.U->boundary().clone();
         ph.thermo->storeOldTimes();
+        if (ph.multiComponent)
+            for (label k = 0; k < ph.thermo->nSpecies(); ++k) ph.thermo->Y(k).storeOldTime();
         if (ph.kappai) ph.kappai->storeOldTime();
         if (ph.hasAlpha0) {
             ph.alpha0 = ph.alpha->internal().clone();
@@ -4156,6 +4237,7 @@ void TwoPhaseEulerSolver::step() {
             solveAlpha(final);
             correctDiameters();
             for (int i = 0; i < 2; ++i) continuityErrors(i);
+            solveSpecies(final);
             log_ << "Constructing momentum equations\n";
             for (Phase& ph : phases_) ph.U->updateCoeffs();
             fv::volScalarField Kd = calculated(*ctx_, "Kd");
@@ -4413,6 +4495,9 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         f.name = ph.phi->name();
         data.push_back(std::move(f));
         data.push_back(ph.thermo->TwriteData());
+        if (ph.multiComponent)
+            for (label k = 0; k < ph.thermo->nSpecies(); ++k)
+                data.push_back(toFieldData(ph.thermo->Y(k), ph.thermo->Ydata(k)));
         if (ph.turbulence)
             for (io::FieldData& f : ph.turbulence->writeData()) data.push_back(std::move(f));
         if (ph.alphat) data.push_back(toFieldData(*ph.alphat, ph.alphatData));
@@ -4431,10 +4516,14 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     }
     data.push_back(toFieldData(*pStatic_, pData_));
     if (thermalPhaseChange_) {
-        fv::volScalarField m = calculated(*ctx_, "iDmdt." + pcPairName_);
-        m.internal() = iDmdt_.clone();
-        m.correctBoundaryConditions();
-        data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
+        // iDmdt is a field of the thermal system only (the interface
+        // composition system keeps its parts unwritten).
+        if (!interfaceComposition_) {
+            fv::volScalarField m = calculated(*ctx_, "iDmdt." + pcPairName_);
+            m.internal() = iDmdt_.clone();
+            m.correctBoundaryConditions();
+            data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
+        }
         fv::volScalarField tf = calculated(*ctx_, "Tf." + pcPairName_);
         tf.internal() = Tf_.clone();
         tf.correctBoundaryConditions();

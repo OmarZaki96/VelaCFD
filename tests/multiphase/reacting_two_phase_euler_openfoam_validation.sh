@@ -114,7 +114,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate extra base ctrl
+declare -A gate extra base ctrl tfile
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -341,6 +341,92 @@ base[steamInjection]="alpha.steam p_rgh p U.steam U.water T.steam T.water phi.st
 extra[steamInjection]="iDmdt.steamAndWater Tf.steamAndWater"
 ctrl[steamInjection]='s/^\( *rho0  *\)959;/\1960;/'
 
+# Multi-component gas and interface-composition phase change, on the
+# bubbleColumnEvaporating tutorial (gas: air and H2O, janaf/sutherland;
+# water: eConst) with deltaT 0.0025, upwind convection, a seeded vapour
+# fraction (0.005 to 0.035) and smooth temperature variations around 350 K:
+#   bubbleColumnSpecies     as a basicTwoPhaseSystem (Ranz-Marshall heat
+#                           transfer, no mass transfer): the vapour and air
+#                           equations alone, 4 steps (without the mass
+#                           transfer this flow is chaotic: OpenFOAM's own
+#                           result moves by 2e-6 at step 8 when the water
+#                           density changes in the 16th digit)
+#   bubbleColumnEvaporating the tutorial's interfaceCompositionPhaseChange-
+#                           TwoPhaseSystem: saturated H2O (Arden Buck) at
+#                           the gas side, spherical/Frossling mass transfer,
+#                           the Newton-corrected interface temperature;
+#                           evaporation into the warm gas and condensation
+#                           where the interface is colder, 12 steps
+# evaporatingCase dst steps writeInterval basic(0|1)
+evaporatingCase() {
+    local c=$1
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/laminar/bubbleColumnEvaporating" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.gas.orig 0/alpha.gas && cp 0/alpha.liquid.orig 0/alpha.liquid &&
+        blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+        { echo "$c: case generation failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry endTime -set "$(python3 -c "print($2*0.0025)")" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"Yi.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; minIter 1; residualAlpha 1e-8; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+    python3 - "$c" "$4" <<'EOP'
+import math, re, sys
+c, basic = sys.argv[1], sys.argv[2] == "1"
+if basic:
+    f = c + "/constant/phaseProperties"
+    s = open(f).read()
+    s = s.replace("interfaceCompositionPhaseChangeTwoPhaseSystem", "basicTwoPhaseSystem")
+    s = re.sub(r"\n    massTransfer\n    \{.*?\n    \}\n", "\n", s, flags=re.S)
+    for k in ("interfaceComposition", "massTransfer\\.gas", "massTransfer\\.liquid", "heatTransfer\\.liquid"):
+        s = re.sub(r"\n" + k + r"\n\(.*?\n\);", "\n", s, flags=re.S)
+    t = re.sub(r"\nheatTransfer\.gas\n\(.*?\n\);",
+               "\nheatTransfer\n(\n    (gas in liquid) { type RanzMarshall; residualAlpha 1e-4; }\n"
+               "    (liquid in gas) { type RanzMarshall; residualAlpha 1e-4; }\n);", s, flags=re.S)
+    assert t != s and "massTransfer" not in t and "interfaceComposition" not in t
+    open(f, "w").write(t)
+nx, ny = 25, 75  # blockMeshDict: 0.15 x 1 m, (25 75 1) cells
+cs = [((i + 0.5) * 0.15 / nx, (j + 0.5) / ny) for j in range(ny) for i in range(nx)]
+def setf(name, vals):
+    f = c + "/0/" + name
+    s = open(f).read()
+    u = re.search(r"internalField\s+(uniform\s+[^;]+);", s).group(1)
+    head, sep, tail = s.partition("boundaryField")
+    s = head + sep + tail.replace("$internalField", u)
+    body = "nonuniform List<scalar>\n%d\n(\n%s\n)" % (len(vals), "\n".join("%.17g" % v for v in vals))
+    t = re.sub(r"internalField\s+uniform\s+[^;]+;", lambda m: "internalField   " + body + ";", s, count=1)
+    assert t != s, name
+    open(f, "w").write(t)
+y = [0.02 + 0.015 * math.sin(8 * yy + 25 * x) for x, yy in cs]
+setf("H2O.gas", y)
+setf("air.gas", [1 - v for v in y])
+setf("T.gas", [350 + 2 * math.cos(6 * yy - 12 * x) for x, yy in cs])
+setf("T.liquid", [350 + 1.5 * math.sin(5 * yy + 15 * x) for x, yy in cs])
+EOP
+}
+evapFields="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid H2O.gas air.gas"
+
+evaporatingCase "$WORK/bubbleColumnSpecies" 4 2 1
+cases+=("bubbleColumnSpecies 0.01")
+base[bubbleColumnSpecies]="$evapFields"
+tfile[bubbleColumnSpecies]=constant/thermophysicalProperties.liquid
+
+evaporatingCase "$WORK/bubbleColumnEvaporating" 12 4 0
+cases+=("bubbleColumnEvaporating 0.03")
+base[bubbleColumnEvaporating]="$evapFields"
+extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
+tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
+
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
@@ -389,8 +475,9 @@ for entry in "${cases[@]}"; do
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
     # Must-fail control: water density x 1.001 (steamInjection: 959 -> 960).
-    sed -i "${ctrl[$name]:-$waterUp}" "${v}_control/$water"
-    if cmp -s "${v}_control/$water" "$c/$water"; then
+    wf=${tfile[$name]:-$water}
+    sed -i "${ctrl[$name]:-$waterUp}" "${v}_control/$wf"
+    if cmp -s "${v}_control/$wf" "$c/$wf"; then
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }

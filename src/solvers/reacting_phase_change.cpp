@@ -27,6 +27,13 @@ namespace vela::solvers {
 using namespace euler;  // NOLINT(google-build-using-namespace)
 
 void TwoPhaseEulerSolver::readThermalPhaseChange(const io::Dictionary& pp, const std::string& src) {
+    if (!interfaceComposition_) readSaturation(pp, src);
+    // Two-resistance heat transfer: heatTransfer.<phase> names the model of
+    // that phase's side for each ordered pair.
+    readSideHeatTransfer(pp, src);
+}
+
+void TwoPhaseEulerSolver::readSaturation(const io::Dictionary& pp, const std::string& src) {
     phaseChange_ = pp.get<bool>("phaseChange");
     // volatile names a species of multi-component phases; pure phases have
     // none, so it changes nothing here.
@@ -46,8 +53,15 @@ void TwoPhaseEulerSolver::readThermalPhaseChange(const io::Dictionary& pp, const
     } else {
         io::refuse("saturationModel", src + ": saturation model " + st + " is not implemented yet (constant, Antoine)");
     }
-    // Two-resistance heat transfer: heatTransfer.<phase> names the model of
-    // that phase's side for each ordered pair.
+    // fieldRelaxationFactor("iDmdt"): required.
+    const double r = fv::relaxFactor(case_.fvSolution(), "fields", "iDmdt", false);
+    if (r <= 0)
+        throw std::runtime_error(case_.fvSolution().sourceName() +
+                                 ": cannot find the field relaxation factor for 'iDmdt' (relaxationFactors/fields)");
+    iDmdtRelax_ = static_cast<scalar>(r);
+}
+
+void TwoPhaseEulerSolver::readSideHeatTransfer(const io::Dictionary& pp, const std::string& src) {
     const std::vector<std::string> types = {"RanzMarshall", "spherical", "constantNu"};
     for (int side = 0; side < 2; ++side) {
         const std::string key = "heatTransfer." + phases_[static_cast<std::size_t>(side)].name;
@@ -76,12 +90,6 @@ void TwoPhaseEulerSolver::readThermalPhaseChange(const io::Dictionary& pp, const
             throw std::runtime_error(src + ": a heat transfer model for the " +
                                      phases_[static_cast<std::size_t>(side)].name + " side of the (" + phases_[0].name +
                                      " " + phases_[1].name + ") pair is not specified");
-    // fieldRelaxationFactor("iDmdt"): required.
-    const double r = fv::relaxFactor(case_.fvSolution(), "fields", "iDmdt", false);
-    if (r <= 0)
-        throw std::runtime_error(case_.fvSolution().sourceName() +
-                                 ": cannot find the field relaxation factor for 'iDmdt' (relaxationFactors/fields)");
-    iDmdtRelax_ = static_cast<scalar>(r);
 }
 
 void TwoPhaseEulerSolver::sideHeatTransferK(int side, scalar residualOverride, Array<scalar>& K) const {
@@ -173,6 +181,10 @@ void TwoPhaseEulerSolver::initInterfaceThermo() {
     parallel_for(
         nc, VELA_LAMBDA(label c) { o[c] = (h1[c] * T1[c] + h2[c] * T2[c]) / maxS(h1[c] + h2[c], kSmallValue); });
     zeroedArrayS(iDmdt_, nc);
+    if (interfaceComposition_) {
+        resolveCompositionSpecies();
+        return;
+    }
     const std::string name = "iDmdt." + pcPairName_;
     if (case_.hasField(name, startTimeName_)) {
         fv::volScalarField f = makeVolField<scalar>(*ctx_, case_.readField(name, startTimeName_));
@@ -187,6 +199,10 @@ void TwoPhaseEulerSolver::correctInterfaceThermo() {
     //   iDmdtNew = (H1(0) (Tsat - T1) + H2(0) (Tsat - T2))/L,
     //   Tf = (H1 T1 + H2 T2 + iDmdtNew L)/(H1 + H2), H limited to SMALL,
     //   iDmdt = (1 - r) iDmdt + r iDmdtNew.
+    if (interfaceComposition_) {
+        correctCompositionInterfaceThermo();
+        return;
+    }
     const label nc = ctx_->nCells();
     const int a = pcPhase1_, b = 1 - pcPhase1_;
     const thermo::FluidThermo& th1 = *phases_[static_cast<std::size_t>(a)].thermo;
@@ -282,8 +298,10 @@ void TwoPhaseEulerSolver::phaseChangeHeatTransfer(int i, Array<scalar>& hD, Arra
     sideHeatTransferK(i, scalar(-1), K);
     fv::volScalarField cpv = calculated(*ctx_, "Cpv");
     phaseCp(i, cpv, true);
-    const thermo::ThermoProperties P = th.properties();
-    const bool e = P.energy == thermo::ThermoProperties::sensibleInternalEnergy;
+    // he(p, Tf) at the local composition (multi-component phases); the
+    // p dmdt/rho work terms belong to the thermal phase change system only.
+    const thermo::FluidThermo::MixtureView mv = th.mixtureView();
+    const bool e = !interfaceComposition_ && th.properties().energy == thermo::ThermoProperties::sensibleInternalEnergy;
     const scalar* k = K.data();
     const scalar* cv = cpv.internal().data();
     const scalar* tf = Tf_.data();
@@ -306,7 +324,7 @@ void TwoPhaseEulerSolver::phaseChangeHeatTransfer(int i, Array<scalar>& hD, Arra
             scalar d = -(V * kc);
             scalar s = -(V * F);
             const scalar md = m[c];
-            const scalar hTf = P.HE(p[c], tf[c]);
+            const scalar hTf = mv.cell(c).HE(p[c], tf[c]);
             if (first) {
                 const scalar d21 = maxS(md, scalar(0));
                 d = d + -(V * d21);
