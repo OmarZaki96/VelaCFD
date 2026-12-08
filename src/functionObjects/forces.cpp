@@ -219,23 +219,36 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         sideDir_ = cross(liftDir_, dragDir_);
     }
 
+    setFaces();
+
+    host.log() << type() << " " << name_ << ":\n"
+               << "    rho: " << rhoName_ << "\n";
+    if (!rhoField_ || rhoName_ == "rhoInf")
+        host.log() << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
+    if (pRef_ != 0) host.log() << "    Reference pressure (pRef) set to " << host.num(pRef_) << "\n";
+    host.log() << "    Not including porosity effects\n\n";
+}
+
+void Forces::setFaces() {
     std::vector<label> faces;
-    const auto& pl = host.context().patches();
+    const auto& pl = host_.context().patches();
     for (label i : patches_) {
         for (label k = 0; k < pl[i].size; ++k) faces.push_back(pl[i].start + k);
     }
     faces_.assign(faces);
     sums_.resize(12);
     work_.resize(12 * faces_.size());
-
-    host.log() << type() << " " << name_ << ":\n"
-               << "    rho: " << rhoName_ << "\n";
-    if (!rhoField_ || rhoName_ == "rhoInf")
-        host.log() << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
-    if (rhoField_) muEffB_.resize(host.context().nBoundaryFaces());
-    if (pRef_ != 0) host.log() << "    Reference pressure (pRef) set to " << host.num(pRef_) << "\n";
-    host.log() << "    Not including porosity effects\n\n";
+    if (rhoField_) muEffB_.resize(host_.context().nBoundaryFaces());
 }
+
+void Forces::releaseMesh() {
+    faces_ = Array<label>();
+    sums_ = Array<scalar>();
+    work_ = Array<scalar>();
+    muEffB_ = Array<scalar>();
+}
+
+void Forces::attachMesh() { setFaces(); }
 
 void Forces::calculate() {
     const fv::volVectorField& U = host_.U();

@@ -442,6 +442,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     for (label c = 0; c < nC; ++c) d.cells[c] = cellInfo[c].valid() ? std::sqrt(cellInfo[c].distSqr) : kGreat;
     for (label f = nIn; f < nF; ++f)
         d.boundary[f - nIn] = faceInfo[f].valid() ? std::sqrt(faceInfo[f].distSqr) + kSmall : kGreat;
+    d.faces.resize(static_cast<std::size_t>(nF));
+    for (label f = 0; f < nF; ++f) d.faces[f] = faceInfo[f].valid() ? std::sqrt(faceInfo[f].distSqr) : kGreat;
     if (withNormals) {
         d.normals.resize(static_cast<std::size_t>(nC));
         for (label c = 0; c < nC; ++c) d.normals[c] = cellInfo[c].normal;

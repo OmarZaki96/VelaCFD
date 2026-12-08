@@ -1776,6 +1776,71 @@ movingConeDisplacement movingConeQuadratic "quadratic inverseDistance (movingWal
 movingConeDisplacement movingConeExponential "exponential 2000 inverseDistance (movingWall)"
 movingConeDisplacement movingConeInverseVolume "inverseVolume (movingWall)"
 
+# skewedChannel: the deforming channel on an irregular 3-D mesh (a skewed,
+# graded block with the interior points moved pseudo-randomly; walls all
+# round), where OpenFOAM's face-cell and point-edge waves do not find the
+# exact nearest patch face or point and the cellMotion face values differ
+# from the plain point average. inverseFaceDistance / inversePointDistance
+# to the moving top wall.
+skewedChannel() {  # name diffusivity
+    local c=$WORK/$1
+    deformingChannel "$c"
+    sed -i -e 's/^vertices .*/vertices ((0 0 0) (1 0 0) (1.2 0.3 0) (0.1 0.15 0) (0 0 0.2) (1 0.05 0.25) (1.25 0.35 0.2) (0.1 0.2 0.25));/' \
+        -e 's/(40 16 1) simpleGrading (1 1 1)/(12 8 5) simpleGrading (2 0.5 1.5)/' \
+        -e 's/frontAndBack { type empty;/frontAndBack { type wall;/' "$c/system/blockMeshDict"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type noSlip; }/' "$c/0/U"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type zeroGradient; }/' "$c/0/p"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type fixedValue; value uniform (0 0 0); }/' \
+        "$c/0/pointDisplacement"
+    sed -i "s/diffusivity uniform;/diffusivity $2;/" "$c/constant/dynamicMeshDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$c/constant/turbulenceProperties"
+    rm -rf "$c/constant/polyMesh"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && python3 "$HERE/perturb_points.py" . 0.005) ||
+        { echo "$1: mesh failed"; exit 1; }
+    cases+=("$1 pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
+    tolerance[$1]=1e-9
+}
+skewedChannel skewedChannelUniform uniform
+skewedChannel skewedChannelInverseFaceDistance "inverseFaceDistance (top)"
+skewedChannel skewedChannelInversePointDistance "inversePointDistance (top)"
+# skewedChannelSBRStress: displacementSBRStress (the solid-body-rotation
+# stress equation, its explicit part from the gradient of the previous
+# displacement) with the inverseVolume diffusivity.
+skewedChannel skewedChannelSBRStress "inverseVolume (top)"
+sed -i 's/displacementLaplacian; displacementLaplacianCoeffs/displacementSBRStress; displacementSBRStressCoeffs/' \
+    "$WORK/skewedChannelSBRStress/constant/dynamicMeshDict"
+# skewedChannelFile: the file diffusivity, a surfaceScalarField read once
+# from constant/ (smoothly varying internal values, one value per patch).
+skewedChannel skewedChannelFile "file motionWeights"
+python3 - "$WORK/skewedChannelFile" <<'EOF2'
+import math, re, sys
+c = sys.argv[1]
+s = open(c + "/constant/polyMesh/neighbour").read()
+n = int(re.search(r"\n(\d+)\s*\(", s[s.index("}", s.index("FoamFile")):]).group(1))
+vals = "\n".join("%.12g" % (1 + 0.8 * math.sin(0.05 * k)) for k in range(n))
+bf = " ".join("%s { type calculated; value uniform %g; }" % (p, v)
+              for p, v in [("inlet", 2), ("outlet", 0.5), ("bottom", 3), ("top", 1.5), ("frontAndBack", 0.7)])
+open(c + "/constant/motionWeights", "w").write(
+    "FoamFile { version 2.0; format ascii; class surfaceScalarField; object motionWeights; }\n"
+    "dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> %d\n(\n%s\n);\n"
+    "boundaryField { %s }\n" % (n, vals, bf))
+EOF2
+# skewedChannelMotionDirectional: velocityLaplacian (the top wall's point
+# velocity) with motionDirectional, whose diffusivity follows the cell
+# motion velocity of the previous solve (v1912 solves once more, with the
+# uniform diffusivity, before the first step's solve).
+skewedChannel skewedChannelMotionDirectional "motionDirectional (1 200 0)"
+c=$WORK/skewedChannelMotionDirectional
+sed -i 's/displacementLaplacian; displacementLaplacianCoeffs/velocityLaplacian; velocityLaplacianCoeffs/' \
+    "$c/constant/dynamicMeshDict"
+sed -e 's/pointDisplacement/pointMotionU/' -e 's/\[0 1 0 0 0 0 0\]/[0 1 -1 0 0 0 0]/' \
+    -e 's/uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0 -0.05 0)))/fixedValue; value uniform (0 -0.05 0)/' \
+    "$c/0/pointDisplacement" > "$c/0/pointMotionU"
+rm "$c/0/pointDisplacement"
+sed -i 's/cellDisplacement/cellMotionU/' "$c/system/fvSolution"
+cases[-1]="skewedChannelMotionDirectional pimpleFoam velaPimple 0.02 U p phi meshPhi cellMotionU pointMotionU"
+
 # movingConeComponent / movingConeVelocity: the cone moved by
 # displacementComponentLaplacian (x displacement, from the initial points)
 # and by velocityLaplacian (the point velocity vector, moving the current
@@ -1944,6 +2009,70 @@ EOF2
 cases+=("cavityRefine pimpleFoam velaPimple 0.1 U p phi Uf cellLevel")
 tolerance[cavityRefine]=1e-10
 refined[cavityRefine]=1
+# cavityRefine2D: the 2-D cavity (10 x 10 x 1, empty front and back) with
+# the same refinement: v1912 refines 2-D meshes in 3-D (8 children per
+# cell, more cell layers between the empty patches), and so does Vela.
+c2="$WORK/cavityRefine2D"
+newCase "$c" "$c2"
+cp "$TUT/incompressible/icoFoam/cavity/cavity/system/blockMeshDict" "$c2/system/blockMeshDict"
+sed -i 's/(20 20 1)/(10 10 1)/' "$c2/system/blockMeshDict"
+bc "$c2" U frontAndBack "type empty;"
+bc "$c2" p frontAndBack "type empty;"
+fd -entry deltaT -set 0.005 "$c2/system/controlDict"
+fd -entry endTime -set 0.05 "$c2/system/controlDict"
+fd -entry writeInterval -set 2 "$c2/system/controlDict"
+cases+=("cavityRefine2D pimpleFoam velaPimple 0.05 U p phi Uf cellLevel")
+tolerance[cavityRefine2D]=1e-10
+refined[cavityRefine2D]=1
+# cavityRefine2DMRF: the same with a cellZone (a corner box, made by
+# topoSet) holding an MRF zone at 20 rad/s whose walls do not rotate. The
+# zone's cells are refined and unrefined with the rest: children stay in
+# their parent's zone.
+c2m="$WORK/cavityRefine2DMRF"
+newCase "$c2" "$c2m"
+(cd "$c2m" && blockMesh > log.blockMesh 2>&1)
+cat > "$c2m/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name z; type cellSet; action new; source boxToCell; box (0 0 -1) (0.05 0.05 1); }
+ { name z; type cellZoneSet; action new; source setToCellZone; set z; }
+);
+EOF2
+(cd "$c2m" && topoSet > log.topoSet 2>&1) || { echo "cavityRefine2DMRF: topoSet failed"; exit 1; }
+cat > "$c2m/constant/MRFProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone z; active yes; nonRotatingPatches (movingWall fixedWalls); origin (0.025 0.025 0); axis (0 0 1); omega 20; }
+EOF2
+cases+=("cavityRefine2DMRF pimpleFoam velaPimple 0.05 U p phi Uf cellLevel")
+tolerance[cavityRefine2DMRF]=1e-10
+refined[cavityRefine2DMRF]=1
+# Restarts from a refined mesh: OpenFOAM runs cavityRefine (3-D) and
+# cavityRefine2D to the middle time, writing the refined mesh with its
+# cellLevel, pointLevel and refinementHistory; both codes continue from it,
+# refining and unrefining further.
+# cavityRefine2DFromVela starts from VelaCFD's middle-time mesh instead
+# (written with a refinementHistory and level0Edge that OpenFOAM reads).
+amrRestart() {  # name base middle end [vela]
+    local n=$1 c=$WORK/$1
+    rm -rf "$c" && cp -r "$WORK/$2" "$c"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    if [ "${5:-}" = vela ]; then
+        "$BUILD/vela" -strict -case "$c" > "$c/log.start" 2>&1 ||
+            { echo "$n: the VelaCFD start run failed"; tail "$c/log.start"; exit 1; }
+    else
+        (cd "$c" && pimpleFoam > log.start 2>&1) || { echo "$n: the OpenFOAM start run failed"; tail "$c/log.start"; exit 1; }
+    fi
+    rm -rf "$c/0"
+    fd -entry endTime -set "$4" "$c/system/controlDict"
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    cases+=("$n pimpleFoam velaPimple $4 U p phi Uf cellLevel")
+    tolerance[$n]=1e-10
+    refined[$n]=1
+}
+amrRestart cavityRefine2DRestart cavityRefine2D 0.02 0.05
+amrRestart cavityRefineRestart cavityRefine 0.04 0.1
+amrRestart cavityRefine2DFromVela cavityRefine2D 0.02 0.05 vela
 # The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
 # cavity's wall functions on every wall. After an unrefinement nut is the
 # mapped one (not the model's function of k and epsilon) until the model
