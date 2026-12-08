@@ -1219,7 +1219,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             });
     }
     // Once, on every processor: it exchanges the processor halo.
-    if (anyFixedFlux) p.correctBoundaryConditions();
+    if (anyFixedFlux) correctBoundaryKeepingFixedFluxValues(p);
 
     // Non-orthogonal pressure corrector loop.
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);

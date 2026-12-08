@@ -1646,7 +1646,7 @@ void CompressibleSolver::constrainPressureRho(fv::volScalarField& p, const fv::s
     }
     // Once, on every processor: it exchanges the processor halo, so it must
     // not depend on which processors hold faces of the patches.
-    if (any) p.correctBoundaryConditions();
+    if (any) correctBoundaryKeepingFixedFluxValues(p);
 }
 
 void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource) {
