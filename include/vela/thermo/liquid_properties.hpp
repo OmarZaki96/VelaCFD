@@ -88,6 +88,38 @@ struct LiquidMixture {
     std::vector<std::string> names;
     std::vector<LiquidProperties> liquids;
 };
+
+// Device view of a liquid mixture (OpenFOAM liquidMixtureProperties) with
+// at most kMaxLiquids species. Per-species properties are evaluated at
+// min(T, TrMax Tc_i), TrMax = 0.999; mole-fraction weights skip species
+// with X_i <= SMALL (1e-15) where OpenFOAM does.
+constexpr int kMaxLiquids = 8;
+struct LiquidMixtureView {
+    int n = 0;
+    LiquidProperties p[kMaxLiquids];
+
+    static constexpr double TrMax = 0.999;
+    VELA_HD double Ti(int i, double T) const { return T < TrMax * p[i].Tc ? T : TrMax * p[i].Tc; }
+    // Mole fractions from mass fractions and back.
+    VELA_HD void X(const double* Y, double* X) const;
+    VELA_HD void Y(const double* X, double* Y) const;
+    VELA_HD double Tc(const double* X) const;   // Vc-weighted
+    VELA_HD double Tpt(const double* X) const;  // X-weighted triple-point T
+    VELA_HD double Tpc(const double* X) const;
+    VELA_HD double W(const double* X) const;
+    VELA_HD double rho(double p, double T, const double* X) const;
+    VELA_HD double pv(double p, double T, const double* X) const;
+    VELA_HD double hl(double p, double T, const double* X) const;
+    VELA_HD double Cp(double p, double T, const double* X) const;
+    VELA_HD double sigma(double p, double T, const double* X) const;
+    VELA_HD double mu(double p, double T, const double* X) const;
+    VELA_HD double kappa(double p, double T, const double* X) const;
+    VELA_HD double D(double p, double T, const double* X) const;
+    // Mixture saturation temperature: Tc(X) when p >= pv(Tc), -1 below
+    // pv(Tpt), else bisection from the midpoint to 1e-4 K.
+    VELA_HD double pvInvert(double p, const double* X) const;
+};
+LiquidMixtureView mixtureView(const LiquidMixture& m);
 LiquidMixture readLiquidMixture(const io::Dictionary& liquidsDict);
 
 }  // namespace vela::thermo

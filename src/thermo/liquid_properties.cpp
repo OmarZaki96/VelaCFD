@@ -247,4 +247,153 @@ LiquidMixture readLiquidMixture(const io::Dictionary& liquidsDict) {
     return m;
 }
 
+namespace {
+constexpr double kSmall = 1e-15;
+}
+
+VELA_HD void LiquidMixtureView::X(const double* Y, double* X) const {
+    double sum = 0;
+    for (int i = 0; i < n; ++i) {
+        X[i] = Y[i] / p[i].W;
+        sum += X[i];
+    }
+    for (int i = 0; i < n; ++i) X[i] /= sum;
+}
+
+VELA_HD void LiquidMixtureView::Y(const double* X, double* Y) const {
+    double sum = 0;
+    for (int i = 0; i < n; ++i) {
+        Y[i] = X[i] * p[i].W;
+        sum += Y[i];
+    }
+    for (int i = 0; i < n; ++i) Y[i] /= sum;
+}
+
+VELA_HD double LiquidMixtureView::Tc(const double* X) const {
+    double vTc = 0, vc = 0;
+    for (int i = 0; i < n; ++i) {
+        const double x1 = X[i] * p[i].Vc;
+        vc += x1;
+        vTc += x1 * p[i].Tc;
+    }
+    return vTc / vc;
+}
+
+VELA_HD double LiquidMixtureView::Tpt(const double* X) const {
+    double r = 0;
+    for (int i = 0; i < n; ++i) r += X[i] * p[i].Tt;
+    return r;
+}
+
+VELA_HD double LiquidMixtureView::Tpc(const double* X) const {
+    double r = 0;
+    for (int i = 0; i < n; ++i) r += X[i] * p[i].Tc;
+    return r;
+}
+
+VELA_HD double LiquidMixtureView::W(const double* X) const {
+    double r = 0;
+    for (int i = 0; i < n; ++i) r += X[i] * p[i].W;
+    return r;
+}
+
+VELA_HD double LiquidMixtureView::rho(double, double T, const double* X) const {
+    double sumY = 0, v = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!(X[i] > kSmall)) continue;
+        const double r = p[i].rho(Ti(i, T));
+        if (r > kSmall) {
+            const double Yi = X[i] * p[i].W;
+            sumY += Yi;
+            v += Yi / r;
+        }
+    }
+    return sumY / v;
+}
+
+#define VELA_LIQ_YAVG(fn)                                      \
+    double sumY = 0, r = 0;                                    \
+    for (int i = 0; i < n; ++i) {                              \
+        if (!(X[i] > kSmall)) continue;                        \
+        const double Yi = X[i] * p[i].W;                       \
+        sumY += Yi;                                            \
+        r += Yi * p[i].fn(Ti(i, T));                           \
+    }                                                          \
+    return r / sumY;
+
+VELA_HD double LiquidMixtureView::pv(double, double T, const double* X) const { VELA_LIQ_YAVG(pv) }
+VELA_HD double LiquidMixtureView::hl(double, double T, const double* X) const { VELA_LIQ_YAVG(hl) }
+VELA_HD double LiquidMixtureView::Cp(double, double T, const double* X) const { VELA_LIQ_YAVG(Cp) }
+#undef VELA_LIQ_YAVG
+
+VELA_HD double LiquidMixtureView::sigma(double pc, double T, const double* X) const {
+    double Xs[kMaxLiquids];
+    double XsSum = 0;
+    for (int i = 0; i < n; ++i) {
+        Xs[i] = X[i] * p[i].pv(Ti(i, T)) / pc;
+        XsSum += Xs[i];
+    }
+    double r = 0;
+    for (int i = 0; i < n; ++i) {
+        Xs[i] /= XsSum;
+        if (Xs[i] > kSmall) r += Xs[i] * p[i].sigma(Ti(i, T));
+    }
+    return r;
+}
+
+VELA_HD double LiquidMixtureView::mu(double, double T, const double* X) const {
+    double r = 0;
+    for (int i = 0; i < n; ++i)
+        if (X[i] > kSmall) r += X[i] * std::log(p[i].mu(Ti(i, T)));
+    return std::exp(r);
+}
+
+VELA_HD double LiquidMixtureView::kappa(double, double T, const double* X) const {
+    double phi[kMaxLiquids];
+    double pSum = 0;
+    for (int i = 0; i < n; ++i) {
+        phi[i] = X[i] * (p[i].W / p[i].rho(Ti(i, T)));
+        pSum += phi[i];
+    }
+    for (int i = 0; i < n; ++i) phi[i] /= pSum;
+    double K = 0;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            const double Kij = 2.0 / (1.0 / p[i].kappa(Ti(i, T)) + 1.0 / p[j].kappa(Ti(j, T)));
+            K += phi[i] * phi[j] * Kij;
+        }
+    return K;
+}
+
+VELA_HD double LiquidMixtureView::D(double pc, double T, const double* X) const {
+    double Dinv = 0;
+    for (int i = 0; i < n; ++i)
+        if (X[i] > kSmall) Dinv += X[i] / p[i].D(pc, Ti(i, T));
+    return 1.0 / Dinv;
+}
+
+VELA_HD double LiquidMixtureView::pvInvert(double pc, const double* X) const {
+    double Thi = Tc(X), Tlo = Tpt(X);
+    if (pc >= pv(pc, Thi, X)) return Thi;
+    if (pc < pv(pc, Tlo, X)) return -1;
+    double T = (Thi + Tlo) * 0.5;
+    while (Thi - Tlo > 1.0e-4) {
+        if (pv(pc, T, X) - pc <= 0.0)
+            Tlo = T;
+        else
+            Thi = T;
+        T = (Thi + Tlo) * 0.5;
+    }
+    return T;
+}
+
+LiquidMixtureView mixtureView(const LiquidMixture& m) {
+    if (m.liquids.size() > static_cast<std::size_t>(kMaxLiquids))
+        io::refuse("liquidProperties", "more than " + std::to_string(kMaxLiquids) + " liquid species");
+    LiquidMixtureView v;
+    v.n = static_cast<int>(m.liquids.size());
+    for (int i = 0; i < v.n; ++i) v.p[i] = m.liquids[i];
+    return v;
+}
+
 }  // namespace vela::thermo
