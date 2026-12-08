@@ -269,6 +269,61 @@ void ParcelArrays::upload(const HostParcels& h) {
 }
 
 // A new parcel's host data (no collision state).
+namespace {
+
+// KinematicParcel::calcVelocity: drag (implicit coefficient Sp) and gravity
+// (explicit), integrated over dt with the Euler (integ 0) or analytical
+// scheme. Returns the velocity change, the explicit acceleration and Sp.
+struct VelocityUpdate {
+    Vec3 deltaU, ancp;
+    scalar Sp;
+};
+
+VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scalar mass, scalar d, scalar rhoP,
+                                           scalar rhoc, scalar muc, scalar dt, int dragModel, scalar ac, bool grav,
+                                           const Vec3& g, int integ) {
+    const Vec3 dU = Up - Uc;
+    const scalar Re = rhoc * std::sqrt(dotOF(dU, dU)) * d / (muc > kRootVSmallS ? muc : kRootVSmallS);
+    scalar Sp = 0;
+    if (dragModel == 1) {
+        Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
+    } else if (dragModel >= 2) {
+        scalar f;
+        if (dragModel == 2 && ac < scalar(0.8)) {
+            f = (mass / rhoP) * (scalar(150) * (scalar(1) - ac) / ac + scalar(1.75) * Re) * muc /
+                (ac * (d * d));
+        } else if (dragModel <= 3) {
+            f = (mass / rhoP) * scalar(0.75) * CdReWenYu(ac * Re) * muc *
+                std::pow(ac, scalar(-2.65)) / (ac * (d * d));
+        } else {
+            const scalar cb = std::cbrt(scalar(1) - ac);
+            const scalar c2 = cb * cb, q = scalar(1) - c2;
+            const scalar A =
+                scalar(26.8) * (ac * ac * ac) / (c2 * (scalar(1) - cb) * (q * q) + scalar(1e-15));
+            const scalar B = (ac * ac) / (q * q);
+            f = (mass / rhoP) * (A * (scalar(1) - ac) / ac + B * Re) * muc / (ac * (d * d));
+        }
+        Sp = Sp + f;
+    }
+    Vec3 Su{};
+    if (grav) Su = Su + (mass * g) * (scalar(1) - rhoc / rhoP);
+    const scalar massEff = mass;
+    const Vec3 acp = (Sp * Uc + Vec3{}) / massEff;
+    const Vec3 ancp = (Su + Vec3{}) / massEff;
+    const scalar bcp = Sp / massEff;
+    scalar dtEff;
+    if (integ == 0) {
+        dtEff = dt / (1 + bcp * dt);
+    } else {
+        const scalar bdt = bcp * dt;
+        dtEff = (bdt < 0 ? -bdt : bdt) > kTrackSmall ? (1 - std::exp(-bcp * dt)) / bcp : dt;
+    }
+    const Vec3 deltaU = ((acp + ancp) - bcp * Up) * dtEff;
+    return VelocityUpdate{deltaU, ancp, Sp};
+}
+
+}  // namespace
+
 static void pushNewParcel(HostParcels& h, const TrackState& s, const Vec3& U, scalar d, scalar rho, scalar nP,
                           label oid, label tid) {
     h.state.push_back(s);
@@ -622,45 +677,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                         if (seq) Uc = Uc + utS[s.cell] / (rhoc * Vc[s.cell]);
                         // calc: calcVelocity
                         const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
-                        const Vec3 dU = Up - Uc;
-                        const scalar Re =
-                            rhoc * std::sqrt(dotOF(dU, dU)) * d / (muc > kRootVSmallS ? muc : kRootVSmallS);
-                        scalar Sp = 0;
-                        if (dragModel == 1) {
-                            Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
-                        } else if (dragModel >= 2) {
-                            const scalar ac = alc[s.cell];
-                            scalar f;
-                            if (dragModel == 2 && ac < scalar(0.8)) {
-                                f = (mass / rhoP) * (scalar(150) * (scalar(1) - ac) / ac + scalar(1.75) * Re) * muc /
-                                    (ac * (d * d));
-                            } else if (dragModel <= 3) {
-                                f = (mass / rhoP) * scalar(0.75) * CdReWenYu(ac * Re) * muc *
-                                    std::pow(ac, scalar(-2.65)) / (ac * (d * d));
-                            } else {
-                                const scalar cb = std::cbrt(scalar(1) - ac);
-                                const scalar c2 = cb * cb, q = scalar(1) - c2;
-                                const scalar A =
-                                    scalar(26.8) * (ac * ac * ac) / (c2 * (scalar(1) - cb) * (q * q) + scalar(1e-15));
-                                const scalar B = (ac * ac) / (q * q);
-                                f = (mass / rhoP) * (A * (scalar(1) - ac) / ac + B * Re) * muc / (ac * (d * d));
-                            }
-                            Sp = Sp + f;
-                        }
-                        Vec3 Su{};
-                        if (grav) Su = Su + (mass * g) * (scalar(1) - rhoc / rhoP);
+                        const VelocityUpdate vu =
+                            calcVelocity(Up, Uc, mass, d, rhoP, rhoc, muc, dt, dragModel, alc ? alc[s.cell] : scalar(1),
+                                         grav, g, integ);
+                        const Vec3 deltaU = vu.deltaU;
+                        const Vec3 ancp = vu.ancp;
+                        const scalar Sp = vu.Sp;
                         const scalar massEff = mass;
-                        const Vec3 acp = (Sp * Uc + Vec3{}) / massEff;
-                        const Vec3 ancp = (Su + Vec3{}) / massEff;
-                        const scalar bcp = Sp / massEff;
-                        scalar dtEff;
-                        if (integ == 0) {
-                            dtEff = dt / (1 + bcp * dt);
-                        } else {
-                            const scalar bdt = bcp * dt;
-                            dtEff = (bdt < 0 ? -bdt : bdt) > kTrackSmall ? (1 - std::exp(-bcp * dt)) / bcp : dt;
-                        }
-                        const Vec3 deltaU = ((acp + ancp) - bcp * Up) * dtEff;
                         Up = Up + deltaU;
                         // constrainDirection: empty directions
                         if (gd0 == -1 && nGD < 3) Up.x = 0;
