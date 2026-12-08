@@ -214,6 +214,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
   src/utilities/transform_points.cpp
+  src/utilities/extrude_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
   src/utilities/create_patch.cpp

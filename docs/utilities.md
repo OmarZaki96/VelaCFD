@@ -20,6 +20,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
 | `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
+| `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 
 ## setFields
 
@@ -680,3 +681,47 @@ order (Function1 constants as `constant X`, values filled in from
 empty lists, surface fields keep only type and value, and other patch
 types are written back as they are (as OpenFOAM's generic patch fields
 do) unless the controlDict loads libraries, which is refused.
+
+## extrudeMesh
+
+```bash
+vela extrudeMesh [-case <dir>] [-dict <file>]
+```
+
+Reads `system/extrudeMeshDict` (or `-dict`) and builds a new mesh by
+extruding patches of the source case (`sourceCase`, `$FOAM_CASE` for the
+case itself) into layers of cells, as OpenFOAM's extrudeMesh does with
+`constructFrom patch`. The mesh is written to `constant/polyMesh`; fields
+are not touched.
+
+- Models: `linearNormal` (along the point normals), `linearDirection` and
+  `wedge` (one layer turned from -angle/2 to angle/2 about the axis; the
+  source patch and the exposed patch become `wedge` patches). Coefficients
+  come from `<model>Coeffs` (`sectorCoeffs` for wedge), else from the
+  dictionary itself. Layer k sits at thickness (1 - r^k)/(1 - r^n) for
+  expansion ratio r.
+- Layer tops go to the face's own patch, the reversed source faces to
+  `exposedPatchName`, the side faces to the patch of the neighbouring
+  source boundary face. `flipNormals` reverses the faces first.
+- Zones carry over: cells take the zones of the source face's owner cell,
+  point layers the zones of their point, faces the zones of their source
+  face (side faces: the other face on the edge) with OpenFOAM's flips.
+- The mesh is written in the case's `writeFormat` at the source case's
+  `writePrecision` (points too).
+
+Refused: `constructFrom mesh` and `surface`, `mergeFaces`, other models
+(sector, linearRadial, ...), wedges with points on the axis (OpenFOAM
+collapses those edges), and face zones on edges shared by several
+source faces.
+
+### Validation
+
+The `extrudeMesh` section of `tests/utilities/openfoam_validation.sh`
+extrudes a 4x4 cavity with cell, face and point zones (also with its wall
+faces in reverse order) for every model, flips, expansion ratios, several
+source patches and an exposed patch that is also a source patch; three
+wedges of the climbingRod mesh; and replays every tutorial Allrun that
+calls extrudeMesh (snappyHexMesh included) and compares each call (9
+identical; the 3 `constructFrom surface` calls are refused). Every
+file of the case must hold the same tokens. A must-fail control changes
+the thickness by 3%.

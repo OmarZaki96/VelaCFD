@@ -1,0 +1,1 @@
+- `vela extrudeMesh`: OpenFOAM's extrudeMesh from patches (linearNormal, linearDirection and wedge models, flipNormals, expansion ratio, zones carried over), identical to OpenFOAM v1912 on the gate cases and the tutorial calls.

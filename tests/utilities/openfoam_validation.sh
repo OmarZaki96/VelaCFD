@@ -1935,5 +1935,190 @@ SH
     done < <(grep -rl --include='All*' '^[^#]*runApplication.*transformPoints' "$TUT" | sort)
 fi
 
+# Runs both extrudeMesh on copies <name>.of / <name>.vela of <dir>, in its
+# subdirectory <sub>, and compares the whole copies (compare_trees.py).
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
+# must-fail control changes VelaCFD's dictionary with the sed expression
+# EX_EDIT.
+ex_pair() {  # name dir sub expect [extrudeMesh arguments...]
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    [ -z "${EX_EDIT:-}" ] || sed -i "$EX_EDIT" "$WORK/$name.vela/$sub/system/extrudeMeshDict"
+    (cd "$WORK/$name.of/$sub" && extrudeMesh "$@" >log.extrudeMesh 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM extrudeMesh failed"; return; fi
+        echo "FAIL $name: OpenFOAM extrudeMesh failed"; fail=1; return; }
+    local rc=0
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" extrudeMesh "$@" >log.extrudeMesh 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.extrudeMesh")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela extrudeMesh failed:"; tail -3 "$WORK/$name.vela/$sub/log.extrudeMesh"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.extrudeMesh) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected extrudeMesh; then
+    S=$WORK/extrude-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Source: the cavity at 4x4 with cell, face and point zones (face zone
+    # members on internal faces, on extruded faces, both flips).
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/src"
+    sed -i 's/(20 20 1)/(4 4 1)/' "$S/src/system/blockMeshDict"
+    prepare "$S/src"
+    zfile() {  # class object body
+        printf 'FoamFile { version 2.0; format ascii; class regIOobject; location "constant/polyMesh"; object %s; }\n%s\n' "$1" "$2"
+    }
+    zfile faceZones '2(za { type faceZone; faceLabels List<label> 6(0 2 9 28 30 52); flipMap List<bool> 6(1 1 0 0 1 1); }
+        zb { type faceZone; faceLabels List<label> 5(4 7 33 39 41); flipMap List<bool> 5(0 1 1 0 0); })' \
+        >"$S/src/constant/polyMesh/faceZones"
+    zfile cellZones '2(c1 { type cellZone; cellLabels List<label> 3(7 0 5); } c2 { type cellZone; cellLabels List<label> 2(12 15); })' \
+        >"$S/src/constant/polyMesh/cellZones"
+    zfile pointZones '2(p1 { type pointZone; pointLabels List<label> 5(30 0 2 27 13); }
+        p2 { type pointZone; pointLabels List<label> 3(4 9 49); })' >"$S/src/constant/polyMesh/pointZones"
+    # The same mesh with the fixedWalls faces in reverse order (side faces
+    # then sit against the source faces' owners).
+    cp -r "$S/src" "$S/rev"
+    python3 - "$S/rev/constant/polyMesh" <<'PY'
+import re, sys
+d = sys.argv[1] + '/'
+def split(p):
+    s = open(p).read()
+    i = s.index('(', s.index('}', s.index('FoamFile'))); j = s.rindex(')')
+    return s[:i], s[i + 1:j], s[j:]
+h, b, t = split(d + 'faces'); F = re.findall(r'\d+\([^)]*\)', b)
+F[28:40] = F[28:40][::-1]; open(d + 'faces', 'w').write(h + '(\n' + '\n'.join(F) + '\n' + t)
+h, b, t = split(d + 'owner'); O = b.split()
+O[28:40] = O[28:40][::-1]; open(d + 'owner', 'w').write(h + '(\n' + '\n'.join(O) + '\n' + t)
+s = open(d + 'faceZones').read()
+s = re.sub(r'(faceLabels List<label> \d+\()([^)]*)\)',
+           lambda m: m.group(1) + ' '.join(str(67 - int(x) if 28 <= int(x) <= 39 else x) for x in m.group(2).split()) + ')', s)
+open(d + 'faceZones', 'w').write(s)
+PY
+    # Each case extrudes ../src (or ../rev) into a mesh of its own.
+    ex_case() {  # name source dictionary-entries...
+        local name=$1 src=$2
+        shift 2
+        mkdir -p "$S/$name"
+        cp -r "$S/$src" "$S/$name/$src"
+        mkdir -p "$S/$name/case/system" "$S/$name/case/constant"
+        cp "$S/src/system/controlDict" "$S/src/system/fvSchemes" "$S/src/system/fvSolution" "$S/$name/case/system/"
+        { printf 'FoamFile { version 2.0; format ascii; class dictionary; object extrudeMeshDict; }\n'
+          printf 'constructFrom patch;\nsourceCase "../%s";\nflipNormals false;\nmergeFaces false;\nmergeTol 0;\n' "$src"
+          printf '%s\n' "$@"; } >"$S/$name/case/system/extrudeMeshDict"
+    }
+    ln='extrudeModel linearNormal; linearNormalCoeffs { thickness 0.3; }'
+    ex_case ex_walls src 'sourcePatches (fixedWalls); exposedPatchName movingWall;' "$ln" 'nLayers 2; expansionRatio 1.5;'
+    ex_case ex_layers3 src 'sourcePatches (fixedWalls); exposedPatchName movingWall;' "$ln" 'nLayers 3; expansionRatio 1.2;'
+    ex_case ex_lid src 'sourcePatches (movingWall); exposedPatchName fixedWalls;' "$ln" 'nLayers 4; expansionRatio 0.8;'
+    ex_case ex_flip src 'sourcePatches (fixedWalls); exposedPatchName movingWall; flipNormals true;' "$ln" 'nLayers 2;'
+    ex_case ex_exposedSame src 'sourcePatches (fixedWalls); exposedPatchName fixedWalls;' "$ln" 'nLayers 2; expansionRatio 1.5;'
+    ex_case ex_twoPatches src 'sourcePatches (movingWall fixedWalls); exposedPatchName frontAndBack;' "$ln" 'nLayers 2;'
+    ex_case ex_twoPatchesOrder src 'sourcePatches (fixedWalls movingWall); exposedPatchName frontAndBack;' "$ln" 'nLayers 1;'
+    ex_case ex_direction src 'sourcePatches (frontAndBack); exposedPatchName frontAndBack;' \
+        'extrudeModel linearDirection; linearDirectionCoeffs { direction (0 0 -2); thickness 0.1; }' 'nLayers 1;'
+    ex_case ex_directionFlip src 'sourcePatches (frontAndBack); exposedPatchName frontAndBack; flipNormals true;' \
+        'extrudeModel linearDirection; direction (1 1 -2); thickness 0.1;' 'nLayers 2; expansionRatio 2;'
+    ex_case ex_reversed rev 'sourcePatches (fixedWalls); exposedPatchName movingWall;' "$ln" 'nLayers 2;'
+    ex_case ex_reversedFlip rev 'sourcePatches (fixedWalls); exposedPatchName movingWall; flipNormals true;' "$ln" 'nLayers 2;'
+    # Precision comes from the source case, the format from the case.
+    ex_case ex_precision src 'sourcePatches (fixedWalls); exposedPatchName movingWall;' "$ln" 'nLayers 3; expansionRatio 1.1;'
+    sed -i 's/^writePrecision .*/writePrecision 12;/' "$S/ex_precision/case/system/controlDict"
+    cp -r "$S/src" "$S/bin"
+    sed -i 's/^writePrecision .*/writePrecision 8;/; s/^writeFormat .*/writeFormat binary;/' "$S/bin/system/controlDict"
+    ex_case ex_binarySource bin 'sourcePatches (fixedWalls); exposedPatchName movingWall;' "$ln" 'nLayers 3; expansionRatio 1.1;'
+    for c in "$S"/ex_*; do ex_pair "extrudeMesh_$(basename "$c")" "$c" case pass; done
+    EX_EDIT='s/thickness 0.3/thickness 0.31/' ex_pair extrudeMesh_control "$S/ex_walls" case fail
+    # Wedges on the climbingRod mesh (one layer whatever nLayers says;
+    # points lose their normal component about the global origin).
+    cp -r "$TUT/multiphase/compressibleInterFoam/laminar/climbingRod" "$S/rod"
+    prepare "$S/rod"
+    wedge_case() {  # name point angle extra-entries [flip]
+        cp -r "$S/rod" "$S/$1"
+        sed -i "s/^ *point .*/    point $2;/; s/^ *angle .*/    angle $3;/" "$S/$1/system/extrudeMeshDict"
+        [ -z "${5:-}" ] || sed -i 's/^flipNormals .*/flipNormals true;/' "$S/$1/system/extrudeMeshDict"
+        echo "$4" >>"$S/$1/system/extrudeMeshDict"
+        ex_pair "extrudeMesh_$1" "$S/$1" . pass
+    }
+    wedge_case wedge '(0 0 0)' 1 ''
+    wedge_case wedgeOffset '(0 0 0.0005)' 5 'nLayers 3; expansionRatio 1.3; wedgeCoeffs { angle 7; }'
+    wedge_case wedgeFlip '(-0.001 0.01 0)' 2 '' flip
+    rm -rf "${S:?}"/ex_* "${S:?}"/wedge*
+
+    # The tutorials' own extrudeMesh calls: the outermost Allrun script is
+    # replayed with stand-in run functions (meshing tools run, solvers do
+    # not) that save the tutorial tree at each extrudeMesh call.
+    mkdir -p "$S/wm/bin/tools"
+    cat >"$S/wm/bin/tools/RunFunctions" <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    case "$1" in
+        extrudeMesh)
+            local n
+            n=$(find "$CALLS" -maxdepth 1 -name 'call_*' | wc -l)
+            mkdir -p "$CALLS/call_$n"
+            cp -r "$ROOT" "$CALLS/call_$n/tree"
+            realpath --relative-to="$ROOT" . >"$CALLS/call_$n/sub"
+            shift
+            if [ $# -gt 0 ]; then printf '%q ' "$@"; fi >"$CALLS/call_$n/args"
+            WM_PROJECT_DIR=$REAL_WM extrudeMesh "$@" >"log.extrudeMesh.$n" 2>&1 ;;
+        blockMesh|topoSet|setFields|createPatch|surfaceFeatureExtract|surfaceFeatures|snappyHexMesh|transformPoints|\
+        mirrorMesh|refineMesh|createBaffles|mergeOrSplitBaffles|setSet|stitchMesh|mergeMeshes|renumberMesh|\
+        changeDictionary|extrude2DMesh|polyDualMesh)
+            WM_PROJECT_DIR=$REAL_WM "$@" >"log.$1.$RANDOM" 2>&1 ;;
+        *) : ;;
+    esac
+}
+runParallel() { :; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+getApplication() { echo none; }
+foamListRegions() { :; }
+cleanCase() { :; }
+cleanCase0() { :; }
+SH
+    n_ok=0
+    while read -r allrun; do
+        # Climb to the outermost script that runs this one's directory.
+        top=$allrun
+        while :; do
+            d=$(dirname "$top"); up=$(dirname "$d")
+            parent=$(grep -l "$(basename "$d")" "$up"/Allrun* 2>/dev/null | head -1) || true
+            [ -n "$parent" ] || break
+            top=$parent
+        done
+        name=extrudeMesh_call_$(dirname "${top#"$TUT"/}" | tr '/' '_')
+        [ ! -d "$S/$name.calls" ] || continue
+        rm -rf "${S:?}/${name:?}"
+        cp -rL "$(dirname "$top")" "$S/$name"
+        mkdir -p "$S/$name.calls"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            ROOT=$S/$name CALLS=$S/$name.calls REAL_WM=$WM_PROJECT_DIR WM_PROJECT_DIR=$S/wm \
+                timeout 1500 bash "./$(basename "$top")" >replay.log 2>&1 || true
+        )
+        rm -rf "${S:?}/${name:?}"
+        for c in "$S/$name.calls"/call_*; do
+            [ -d "$c" ] || continue
+            before=$fail
+            eval "set -- $(cat "$c/args")"
+            ex_pair "$name.$(basename "$c")" "$c/tree" "$(cat "$c/sub")" tutorial "$@" >"$S/result.txt"
+            cat "$S/result.txt"
+            [ $fail != "$before" ] || grep -q '^refused\|^skipped' "$S/result.txt" || n_ok=$((n_ok + 1))
+        done
+        rm -rf "${S:?}/${name:?}.calls"
+    done < <(grep -rl --include='All*' '^[^#]*runApplication.*extrudeMesh' "$TUT" | sort)
+    echo "ok   extrudeMesh tutorial calls: $n_ok identical"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail
