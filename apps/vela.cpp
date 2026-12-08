@@ -24,6 +24,7 @@
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/dpm.hpp"
 #include "vela/solvers/drift_flux.hpp"
+#include "vela/solvers/electromagnetics.hpp"
 #include "vela/solvers/fire.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
@@ -34,6 +35,7 @@
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
+#include "vela/solvers/shallow_water.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
@@ -70,6 +72,7 @@ enum class Kind {
     nonNewtonianIco,
     ico,
     dns,
+    shallowWater,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -97,7 +100,8 @@ enum class Kind {
     financial,
     icoUncoupledKinematicParcel,
     dpm,
-    mppic
+    mppic,
+    electrostatic
 };
 
 struct Application {
@@ -119,6 +123,7 @@ const std::vector<Application> applications = {
     {"overSimpleFoam", Kind::overSimple, "steady incompressible SIMPLE on overset meshes (inverseDistance)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
     {"dnsFoam", Kind::dns, "isotropic turbulence in a periodic box, icoFoam PISO with a random force"},
+    {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
     {"scalarTransportFoam", Kind::scalarTransport, "passive scalar transport in a given velocity field"},
@@ -131,6 +136,7 @@ const std::vector<Application> applications = {
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"icoUncoupledKinematicParcelFoam", Kind::icoUncoupledKinematicParcel,
      "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
@@ -304,6 +310,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
             case Kind::dns:
                 return apps::runSolver<solvers::DnsSolver>(o, label.c_str());
+            case Kind::shallowWater:
+                return apps::runSolver<solvers::ShallowWaterSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:
@@ -368,6 +376,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
             case Kind::laplacian:
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
+            case Kind::electrostatic:
+                return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str());
             case Kind::financial:
                 return apps::runSolver<solvers::FinancialSolver>(o, label.c_str());
             case Kind::solidDisplacement:

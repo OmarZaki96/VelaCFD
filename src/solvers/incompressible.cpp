@@ -26,6 +26,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
+#include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 
@@ -407,7 +408,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // unrefinement (pimpleFoam); the others wait.
     if (refinement_ && turbulenceProps_->simulationType != "laminar") {
         const io::TurbulenceProperties& tp = *turbulenceProps_;
-        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "kOmega", "kOmegaSST", "SpalartAllmaras"};
+        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "realizableKE",
+                                               "kOmega",   "kOmegaSST",   "SpalartAllmaras"};
         static const std::set<std::string> les{"Smagorinsky", "kEqn", "WALE"};
         std::string why;
         if (setup_.twoPhase)
@@ -575,8 +577,13 @@ bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
     return name != "nut" && turbulence_ && turbulence_->findField(name) != nullptr;
 }
 
+functionObjects::Host& IncompressibleSolver::functionObjectHost() {
+    if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    return *foHost_;
+}
+
 void IncompressibleSolver::startFunctionObjects() {
-    foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
     resetProfileMark();
 }
@@ -817,6 +824,23 @@ static void zeroedArray(Array<T>& a, label n) {
     parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
 }
 
+// fvcDdtPhiCoeff: the ddtCorr coupling coefficient is zero on the faces of
+// patches where U fixes its value (1 elsewhere: the coefficient is computed).
+Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
+    const label nb = ctx_->nBoundaryFaces();
+    Array<scalar> fixMask(nb);
+    scalar* fm = fixMask.data();
+    parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
+    const fv::volVectorField& U = *U_;
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U.patchField(i);
+        if (!pf.fixesValue()) continue;
+        const label b0 = pf.boundaryStart();
+        parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
+    }
+    return fixMask;
+}
+
 void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // The flux correction keeps its own Crank-Nicolson time derivatives of
     // U and phi (OpenFOAM's ddtCorrDdt0(U) and ddtCorrDdt0(phi)). They start
@@ -974,6 +998,99 @@ const scalar* IncompressibleSolver::ddtCorrGhostMask() {
     return ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
 }
 
+void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    const fv::volVectorField& U = *U_;
+    const fv::DdtScheme ddtU = transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
+    if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 && nOldPhi_ >= 2;
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+        const scalar rDt = scalar(1) / dt;
+        scalar c0 = 1, c00 = 0;
+        if (backward) {
+            const scalar ct = 1 + dt / (dt + dt0);
+            c00 = dt * dt / (dt0 * (dt + dt0));
+            c0 = ct + c00;
+        }
+        // Crank-Nicolson: the correction carries the scheme's coefficient and
+        // the off-centred previous time derivatives of phi and U.
+        const bool cn = ddtU.kind == fv::DdtScheme::Kind::CrankNicolson;
+        scalar cnCoef = 1, cnOff = 0;
+        const Vec3* d0 = nullptr;
+        const Vec3* d0b = nullptr;
+        const scalar* pd0 = nullptr;
+        if (cn) {
+            advanceDdtCorrCrankNicolson(ddtU.psi, dt0);
+            cnCoef = cnCorrSteps_ == 1 ? scalar(1) : 1 + ddtU.psi;
+            cnOff = cnCorrSteps_ == 1 ? scalar(0) : ddtU.psi;
+            d0 = cnCorrU_.data();
+            d0b = cnCorrUB_.data();
+            pd0 = cnCorrPhi_.data();
+        }
+        const Vec3* uo = U.oldTime().data();
+        const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
+        const Vec3* uob = UoldB_.data();
+        const Vec3* uoob = backward ? UoldOldB_.data() : uob;
+        // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
+        // mesh-face velocity through the current faces.
+        Array<scalar> phiUf0;
+        if (meshDynamic()) {
+            if (backward || cn) io::refuse("dynamicMesh", "ddt(U): only Euler is supported on a moving mesh so far");
+            phiUf0 = Array<scalar>(nf);
+            const Vec3* uf0 = UfOld_.data();
+            scalar* p0 = phiUf0.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
+        }
+        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
+        const scalar* poo = backward ? phiOldOld_.data() : po;
+        const scalar* ri = rAU.internal().data();
+        const scalar* rb = rAU.boundary().data();
+        // Faces of patches where U fixes the value, and cyclicAMI faces,
+        // get no correction.
+        const Array<scalar> fixMask = ddtCorrBoundaryMask();
+        const scalar* fm = fixMask.data();
+        const scalar* gmask = ddtCorrGhostMask();
+        const scalar fixedCoeff = ddtU.ddtPhiCoeff;  // backward <coeff> (negative: computed)
+        const label nPolyIn = mesh_->nPolyInternalFaces();
+        // With MRF zones the correction is computed separately and zeroed
+        // on the zone faces (MRF.zeroFilter) before it is added.
+        std::unique_ptr<fv::surfaceScalarField> ddtCorr;
+        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                const scalar a = v.active(f);
+                const Vec3 Sf = v.m.Sf[f];
+                // Coupling coefficient from the old-time flux mismatch.
+                const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
+                scalar coeff =
+                    fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
+                if (f >= v.m.nInternalFaces)
+                    coeff *= fm[f - v.m.nInternalFaces];
+                else if (gmask && f >= nPolyIn)
+                    coeff *= gmask[f - nPolyIn];
+                scalar phiCorr = corrOld;
+                if (backward) {
+                    const Vec3 uf = c0 * faceValue(v.m, uo, uob, f) - c00 * faceValue(v.m, uoo, uoob, f);
+                    phiCorr = (c0 * po[f] - c00 * poo[f]) - a * dot(Sf, uf);
+                } else if (cn) {
+                    // Explicit part of ddt(phi) - flux(ddt(U)) under Crank-Nicolson.
+                    phiCorr = cnCoef * corrOld + cnOff * dt * (pd0[f] - a * dot(Sf, faceValue(v.m, d0, d0b, f)));
+                }
+                ph[f] += faceValue(v.m, ri, rb, f) * coeff * rDt * phiCorr;
+            });
+        if (ddtCorr) {
+            mrf_->zeroFilter(*ddtCorr);
+            const scalar* dc = ddtCorr->values().data();
+            scalar* pw = phiHbyA.values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { pw[f] += dc[f]; });
+        }
+    }
+}
+
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -1037,101 +1154,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
 
     // phiHbyA = flux(HbyA) (+ interpolate(rAU)*ddtCorr(U, phi) when transient).
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
-    const fv::DdtScheme ddtU = o.transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
-    if (o.transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 && nOldPhi_ >= 2;
-        const scalar dt = static_cast<scalar>(time_->deltaT());
-        const scalar dt0 = static_cast<scalar>(time_->deltaT0());
-        const scalar rDt = scalar(1) / dt;
-        scalar c0 = 1, c00 = 0;
-        if (backward) {
-            const scalar ct = 1 + dt / (dt + dt0);
-            c00 = dt * dt / (dt0 * (dt + dt0));
-            c0 = ct + c00;
-        }
-        // Crank-Nicolson: the correction carries the scheme's coefficient and
-        // the off-centred previous time derivatives of phi and U.
-        const bool cn = ddtU.kind == fv::DdtScheme::Kind::CrankNicolson;
-        scalar cnCoef = 1, cnOff = 0;
-        const Vec3* d0 = nullptr;
-        const Vec3* d0b = nullptr;
-        const scalar* pd0 = nullptr;
-        if (cn) {
-            advanceDdtCorrCrankNicolson(ddtU.psi, dt0);
-            cnCoef = cnCorrSteps_ == 1 ? scalar(1) : 1 + ddtU.psi;
-            cnOff = cnCorrSteps_ == 1 ? scalar(0) : ddtU.psi;
-            d0 = cnCorrU_.data();
-            d0b = cnCorrUB_.data();
-            pd0 = cnCorrPhi_.data();
-        }
-        const Vec3* uo = U.oldTime().data();
-        const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
-        const Vec3* uob = UoldB_.data();
-        const Vec3* uoob = backward ? UoldOldB_.data() : uob;
-        // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
-        // mesh-face velocity through the current faces.
-        Array<scalar> phiUf0;
-        if (meshDynamic()) {
-            if (backward || cn) io::refuse("dynamicMesh", "ddt(U): only Euler is supported on a moving mesh so far");
-            phiUf0 = Array<scalar>(nf);
-            const Vec3* uf0 = UfOld_.data();
-            scalar* p0 = phiUf0.data();
-            parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
-        }
-        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
-        const scalar* poo = backward ? phiOldOld_.data() : po;
-        const scalar* ri = rAU.internal().data();
-        const scalar* rb = rAU.boundary().data();
-        // Faces of patches where U fixes the value get no correction.
-        Array<scalar> fixMask(nb);
-        {
-            scalar* fm = fixMask.data();
-            parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (!pf.fixesValue()) continue;
-                const label b0 = pf.boundaryStart();
-                parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
-            }
-        }
-        const scalar* fm = fixMask.data();
-        const scalar* gmask = ddtCorrGhostMask();
-        const scalar fixedCoeff = ddtU.ddtPhiCoeff;  // backward <coeff> (negative: computed)
-        const label nPolyIn = mesh_->nPolyInternalFaces();
-        // With MRF zones the correction is computed separately and zeroed
-        // on the zone faces (MRF.zeroFilter) before it is added.
-        std::unique_ptr<fv::surfaceScalarField> ddtCorr;
-        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
-        scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
-        parallel_for(
-            nf, VELA_LAMBDA(label f) {
-                const scalar a = v.active(f);
-                const Vec3 Sf = v.m.Sf[f];
-                // Coupling coefficient from the old-time flux mismatch.
-                const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
-                scalar coeff =
-                    fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
-                if (f >= v.m.nInternalFaces)
-                    coeff *= fm[f - v.m.nInternalFaces];
-                else if (gmask && f >= nPolyIn)
-                    coeff *= gmask[f - nPolyIn];
-                scalar phiCorr = corrOld;
-                if (backward) {
-                    const Vec3 uf = c0 * faceValue(v.m, uo, uob, f) - c00 * faceValue(v.m, uoo, uoob, f);
-                    phiCorr = (c0 * po[f] - c00 * poo[f]) - a * dot(Sf, uf);
-                } else if (cn) {
-                    // Explicit part of ddt(phi) - flux(ddt(U)) under Crank-Nicolson.
-                    phiCorr = cnCoef * corrOld + cnOff * dt * (pd0[f] - a * dot(Sf, faceValue(v.m, d0, d0b, f)));
-                }
-                ph[f] += faceValue(v.m, ri, rb, f) * coeff * rDt * phiCorr;
-            });
-        if (ddtCorr) {
-            mrf_->zeroFilter(*ddtCorr);
-            const scalar* dc = ddtCorr->values().data();
-            scalar* pw = phiHbyA.values().data();
-            parallel_for(nf, VELA_LAMBDA(label f) { pw[f] += dc[f]; });
-        }
-    }
+    addDdtCorr(phiHbyA, rAU, o.transient);
     if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
 
     // adjustPhi: make the boundary flux balance when p has no fixed level

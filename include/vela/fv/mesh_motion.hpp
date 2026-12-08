@@ -81,6 +81,10 @@ public:
     const io::Dictionary& coeffs() const { return *coeffs_; }
     // dynamicOversetFvMesh (overset solvers only).
     bool overset() const { return overset_; }
+    // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
+    // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
+    bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
+    const io::Dictionary& topDict() const { return *top_; }
     // A one-line description for the log.
     const std::string& description() const { return description_; }
 
@@ -112,6 +116,7 @@ private:
     std::string solver_ = "solidBody";
     int component_ = -1;
     const io::Dictionary* coeffs_ = nullptr;
+    const io::Dictionary* top_ = nullptr;
 };
 
 }  // namespace vela::fv
