@@ -205,6 +205,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/par.cpp
   src/utilities/field_files.cpp
   src/utilities/subset_mesh.cpp
+  src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
   src/utilities/create_patch.cpp
   src/utilities/patch_entries.cpp

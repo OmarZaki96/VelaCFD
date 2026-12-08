@@ -6,6 +6,7 @@
 #include <regex>
 #include <set>
 
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -123,6 +124,58 @@ const std::set<std::string>& noValuePatchTypes() {
                                             "processor",
                                             "processorCyclic"};
     return s;
+}
+
+std::vector<std::string> selectTimes(const std::string& caseDir, const io::ControlDict& control, bool latest,
+                                     bool noZero, const std::string& ranges) {
+    const auto times = io::listTimes(caseDir);
+    std::vector<std::string> out;
+    if (latest) {
+        if (!times.empty()) out.push_back(times.back().name);
+        return out;
+    }
+    if (!ranges.empty()) {
+        // "a", "a:b", ":b", "a:" separated by commas or spaces.
+        std::string r = ranges;
+        std::replace(r.begin(), r.end(), ',', ' ');
+        std::vector<std::pair<double, double>> sel;
+        std::size_t pos = 0;
+        while (pos < r.size()) {
+            while (pos < r.size() && r[pos] == ' ') ++pos;
+            std::size_t end = r.find(' ', pos);
+            if (end == std::string::npos) end = r.size();
+            if (end > pos) {
+                const std::string item = r.substr(pos, end - pos);
+                const auto colon = item.find(':');
+                if (colon == std::string::npos) {
+                    const double v = std::stod(item);
+                    sel.push_back({v, v});
+                } else {
+                    const std::string a = item.substr(0, colon), b = item.substr(colon + 1);
+                    sel.push_back({a.empty() ? -1e300 : std::stod(a), b.empty() ? 1e300 : std::stod(b)});
+                }
+            }
+            pos = end;
+        }
+        for (const auto& t : times)
+            for (const auto& [a, b] : sel)
+                if (t.value >= a - 1e-12 * std::max(1.0, std::abs(a)) &&
+                    t.value <= b + 1e-12 * std::max(1.0, std::abs(b))) {
+                    out.push_back(t.name);
+                    break;
+                }
+        return out;
+    }
+    if (noZero) {
+        for (const auto& t : times)
+            if (t.value != 0) out.push_back(t.name);
+        return out;
+    }
+    // Default (as decomposePar): the controlDict start time, if it exists.
+    for (const auto& t : times)
+        if (std::abs(t.value - control.startTime) <= 1e-12 * std::max(1.0, std::abs(control.startTime)))
+            out.push_back(t.name);
+    return out;
 }
 
 }  // namespace vela::utilities

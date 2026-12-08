@@ -1359,5 +1359,164 @@ SH
     echo "ok   subsetMesh tutorials: $n_ok identical"
 fi
 
+# Runs both changeDictionary with the given dictionary and arguments on
+# copies of <dir> and compares the whole case (compare_trees.py). An empty
+# dict keeps the case's own.
+change_pair() {  # name dir dict expect args [vela-args]
+    local name=$1 dir=$2 dict=$3 expect=$4 args=$5 vargs=${6:-$5}
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    [ -z "$dict" ] || cp "$dict" "$WORK/$name.of/system/changeDictionaryDict"
+    cp -r "$WORK/$name.of" "$WORK/$name.vela"
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.of" && changeDictionary $args >log.changeDictionary 2>&1) || {
+        echo "FAIL $name: OpenFOAM changeDictionary failed"; fail=1; return; }
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.vela" && "$BUILD/vela" changeDictionary $vargs >log.changeDictionary 2>&1) || {
+        echo "FAIL $name: vela changeDictionary failed:"; tail -3 "$WORK/$name.vela/log.changeDictionary"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.changeDictionary) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected changeDictionary; then
+    S=$WORK/change-cases
+    rm -rf "$S" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    sed -i 's/(20 20 1)/(5 5 1)/' "$S/cavity/system/blockMeshDict"
+    prepare "$S/cavity"
+    H='FoamFile { version 2.0; format ascii; class dictionary; object changeDictionaryDict; }'
+    # Literal keys, patterns, groups (inGroups and constraint types), new keys.
+    cat >"$S/d1" <<DICT
+$H
+boundary
+{
+    movingWall { type patch; inGroups (lid); }
+    "fixed.*" { type wall; newKey 3; }
+}
+U
+{
+    internalField uniform (1 2 3);
+    boundaryField
+    {
+        movingWall { type fixedValue; value uniform (4 5 6); }
+        "(fixedWalls|frontAndBack)" { extra 1; }
+        newPatch { type zeroGradient; }
+        empty { foo 2; }
+    }
+}
+p
+{
+    boundaryField { ".*" { type fixedValue; value uniform 1; } wall { type zeroGradient; } }
+}
+DICT
+    # Expressions, \$variables kept as written, a file in constant/
+    # (-constant adds constant/ to the times).
+    cat >"$S/d2" <<DICT
+$H
+dictionaryReplacement
+{
+    p
+    {
+        internalField uniform 5;
+        newTop 3;
+        boundaryField
+        {
+            ".*" { type totalPressure; p0 \$internalField; rho none; }
+            "moving.*" { type fixedValue; value \$internalField; }
+            "fixed.*" { gamma 1; }
+            fixedWalls { type zeroGradient; }
+            "nomatch.*" { type zeroGradient; }
+        }
+    }
+    transportProperties { nu 0.02; newKey (1 2 3); }
+}
+DICT
+    # A literal key anywhere wins; groups and expressions apply in order.
+    cat >"$S/d3" <<DICT
+$H
+p
+{
+    boundaryField
+    {
+        movingWall { lit 1; }
+        wall { g 1; type fromGroup; }
+        ".*" { a 2; type fromPattern; }
+        "front.*" { b 1; }
+        empty { c 1; }
+        frontAndBack { d 1; }
+    }
+}
+U { boundaryField { wall { g 1; } "fixed.*" { type slip; } } }
+DICT
+    cp -r "$S/cavity" "$S/times"
+    cp -r "$S/times/0" "$S/times/1"
+    change_pair changeDictionary_cavity "$S/cavity" "$S/d1" pass ""
+    change_pair changeDictionary_order "$S/cavity" "$S/d3" pass ""
+    change_pair changeDictionary_latestTime "$S/times" "$S/d3" pass "-latestTime"
+    change_pair changeDictionary_noZero "$S/times" "$S/d1" pass "-noZero"
+    change_pair changeDictionary_timeRange "$S/times" "$S/d3" pass "-time 0:1"
+    change_pair changeDictionary_subDict "$S/cavity" "$S/d2" pass "-subDict dictionaryReplacement"
+    change_pair changeDictionary_constant "$S/cavity" "$S/d2" pass "-subDict dictionaryReplacement -constant"
+    change_pair changeDictionary_noGroups "$S/cavity" "$S/d1" pass "-disablePatchGroups"
+    change_pair changeDictionary_control "$S/cavity" "$S/d1" fail "" "-disablePatchGroups"
+
+    # Every tutorial that runs changeDictionary: its Allrun with OpenFOAM,
+    # and at each changeDictionary call both run on copies of the case.
+    n_ok=0
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=changeDictionary_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "$S/$name" "$S/$name.calls"
+        cp -rL "$tut" "$S/$name"
+        mkdir -p "$S/$name.calls"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            grep -v 'RunFunctions\|cd "${0\|^cd \|exit' "$(basename "$allrun")" >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    case "$1" in
+        changeDictionary)
+            local n
+            n=$(find "$CALLS" -maxdepth 1 -name 'call_*' | wc -l)
+            mkdir -p "$CALLS/call_$n"
+            cp -r . "$CALLS/call_$n/case"
+            shift
+            echo "$*" >"$CALLS/call_$n/args"
+            changeDictionary "$@" >"log.changeDictionary.$n" 2>&1 ;;
+        # mesh and case setup only; solvers are not needed
+        blockMesh|topoSet|splitMeshRegions|subsetMesh|setFields|extrudeMesh|createPatch|extrudeToRegionMesh|\
+        surfaceFeatureExtract|surfaceFeatures|snappyHexMesh|transformPoints|mirrorMesh|refineMesh|createBaffles|\
+        mergeOrSplitBaffles|setSet|stitchMesh|mergeMeshes|renumberMesh)
+            "$@" >"log.$1.$RANDOM" 2>&1 ;;
+        *) : ;;
+    esac
+}
+runParallel() { :; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+getApplication() { echo none; }
+SH
+            CALLS="$S/$name.calls" bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+        )
+        rm -rf "$S/$name"
+        for c in "$S/$name.calls"/call_*; do
+            [ -d "$c" ] || continue
+            before=$fail
+            change_pair "$name.$(basename "$c")" "$c/case" "" pass "$(cat "$c/args")" >"$S/result.txt"
+            grep -v '^ok' "$S/result.txt" || true
+            [ $fail != "$before" ] || n_ok=$((n_ok + 1))
+        done
+        rm -rf "$S/$name.calls"
+    done < <(grep -rl --include='All*' 'runApplication.*changeDictionary' "$TUT" | sort)
+    echo "ok   changeDictionary tutorial calls: $n_ok identical"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

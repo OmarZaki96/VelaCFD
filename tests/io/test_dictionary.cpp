@@ -247,6 +247,17 @@ static void testEval() {
     CHECK(throwsParseError([] { parseDictionary("a #eval{ $nope };", "e"); }, "$nope"));
 }
 
+// keepVariables leaves $variables in values as written.
+static void testKeepVariables() {
+    ParseOptions po;
+    po.keepVariables = true;
+    const Dictionary d = parseDictionary("a 1;\nb $a;\nsub { c { x 2; } d $c; }\n", "keep", po);
+    const TokenList& b = d.lookupStream("b");
+    CHECK(b.size() == 1 && b[0].isVariable() && b[0].text == "a");
+    CHECK(!d.subDict("sub").isDict("d"));
+    CHECK(parseDictionary("a 1;\nb $a;\n", "expand").get<double>("b") == 1.0);
+}
+
 // Empty nonuniform lists: "0()" in ASCII files, the bare size in binary ones
 // (decomposePar writes "value nonuniform 0;" for a patch with no faces on a
 // processor).
@@ -316,6 +327,7 @@ static void run() {
     testDirectives();
     testWriteRoundTrip();
     testEval();
+    testKeepVariables();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();
 }

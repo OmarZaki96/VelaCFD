@@ -16,6 +16,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createPatch` | createPatch | done |
 | `vela blockMesh` | blockMesh | done (no projection, mergePatchPairs) |
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
+| `vela changeDictionary` | changeDictionary | done |
 
 ## setFields
 
@@ -490,3 +491,42 @@ subsetMesh). The mesh, zones and sets must match exactly and the fields by
 value (`compare_subset_mesh.py`: OpenFOAM writes some patch dictionaries in
 its own form, such as `totalPressure` with `rho`, `psi` and `gamma`). A
 must-fail control puts the exposed faces in another patch.
+
+## changeDictionary
+
+```bash
+vela changeDictionary [-case <dir>] [-dict <file>] [-region <name>] [-subDict <name>]
+                      [-disablePatchGroups] [-time <ranges>] [-latestTime] [-noZero] [-constant]
+```
+
+Changes entries of case files as OpenFOAM's changeDictionary does. Each
+dictionary at the top of `system/changeDictionaryDict` (or of its
+`-subDict`) names a file: `boundary` is the mesh's `polyMesh/boundary`, any
+other name a file of the time directory. The start time is changed unless
+a time option is given; `-constant` adds `constant/` (alone, it selects all
+times too). Entries are merged in:
+
+- A key that exists and is named literally takes that entry alone;
+  dictionaries merge recursively, other values are replaced in place. A new
+  key is appended.
+- Any other existing key takes, in the order written, every quoted key
+  (a regular expression) that matches it and, in `boundary` and
+  `boundaryField`, every patch group it belongs to (an `inGroups` entry or
+  a constraint type such as `wall` or `empty`). Expressions and group names
+  add no keys.
+- `$variables` stay as written (OpenFOAM reads both files with function
+  entries disabled). Only the changed files are written, as plain
+  dictionaries without comments.
+
+Not supported yet: `-literalRE`, `-enableFunctionEntries`, `-instance`,
+`-parallel`.
+
+### Validation
+
+The `changeDictionary` section of `tests/utilities/openfoam_validation.sh`
+runs both tools on a 5x5 cavity (literal keys, expressions and groups in
+several orders, new keys, `$variables`, `-subDict`, `-constant`, the time
+options and `-disablePatchGroups`) and on every changeDictionary call of
+the tutorial Allruns (39 calls, each Allrun replayed with OpenFOAM's mesh
+tools). Every file of the case must hold the same tokens. A must-fail
+control drops the patch groups on one side.

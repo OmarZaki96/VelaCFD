@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/token.hpp"
 #include "vela/io/writer.hpp"
@@ -41,5 +42,10 @@ std::vector<ListEntry> listEntries(const io::Dictionary& d, const char* tool);
 
 // Patch types OpenFOAM writes without a value entry.
 const std::set<std::string>& noValuePatchTypes();
+
+// Times of -time <ranges> / -latestTime / -noZero (all times but 0), else
+// the controlDict start time if it exists.
+std::vector<std::string> selectTimes(const std::string& caseDir, const io::ControlDict& control, bool latest,
+                                     bool noZero, const std::string& ranges);
 
 }  // namespace vela::utilities

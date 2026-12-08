@@ -243,7 +243,7 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
     }
 
     // "key $dictVar;" copies a dictionary.
-    if (t.isVariable()) {
+    if (t.isVariable() && !opts_.keepVariables) {
         Token after;
         const bool haveAfter = lx.next(after);
         if (haveAfter && after.isPunct(';')) {
@@ -286,6 +286,10 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             continue;
         }
         if (t.isVariable()) {
+            if (opts_.keepVariables) {
+                out.push_back(std::move(t));
+                continue;
+            }
             // A dictionary inside a value's braces (a list of dictionaries,
             // "( { a 1; $defaults; } )"): its entries are merged there, as
             // OpenFOAM does when that dictionary is read.
