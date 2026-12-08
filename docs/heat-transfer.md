@@ -438,6 +438,7 @@ fluxes are pure round-off.
 | hotRoomPimpleOuter | the same with the momentum predictor, 2 outer correctors, relaxation | ~1e-10 |
 | hotRoomPimpleRefined | hotRoomPimple with the cells around the heater refined 2:1 (non-orthogonal faces up to 25 degrees, corrected schemes) | ~2e-10 |
 | BenardCells | buoyantBoussinesqPimpleFoam BenardCells, laminar, 40 steps | ~2e-10 |
+| iglooWithFridges | buoyantBoussinesqSimpleFoam iglooWithFridges (snappyHexMesh, kEpsilon), 3 iterations with the Debian v1912 reconstruct aliasing reproduced (`VELA_EMULATE_V1912_ALIASING=tensor`; that build diverges on this case, Vela without the emulation does not) | ~3e-11 |
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |

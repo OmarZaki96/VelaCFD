@@ -21,6 +21,9 @@
 #   hotRoomPimpleRefined hotRoomPimple with the cells around the heater
 #                        refined (non-orthogonal faces, corrected schemes)
 #   BenardCells          buoyantBoussinesqPimpleFoam BenardCells (laminar)
+#   iglooWithFridges     buoyantBoussinesqSimpleFoam iglooWithFridges
+#                        (snappyHexMesh, kEpsilon), 3 iterations with the
+#                        Debian v1912 reconstruct aliasing reproduced
 #   buoyantCavity        buoyantSimpleFoam buoyantCavity (kOmegaSST, closed
 #                        volume, compressible::alphatWallFunction), coarsened,
 #                        continued for 5 iterations from OpenFOAM's
@@ -178,7 +181,7 @@ EOF2
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=() baffleControl=() regionFields=()\
-    sourceControl=() sedControl=()
+    sourceControl=() sedControl=() alias=()
 turbFields="U p_rgh p T phi alphat nut k epsilon"
 
 c="$WORK/hotRoomSimple"
@@ -221,6 +224,19 @@ tutorialCase buoyantBoussinesqPimpleFoam/BenardCells "$c" 40 40
 cases+=("BenardCells 40")
 app[BenardCells]=buoyantBoussinesqPimpleFoam
 fieldList[BenardCells]="U p_rgh p T phi"
+
+# The snappyHexMesh tutorial: the Debian v1912 build's reconstruct aliasing
+# (tensor & vector) gives U ~75 m/s in the polyhedral cells after the first
+# iteration and OpenFOAM diverges within 10; Vela reproduces the defect
+# (VELA_EMULATE_V1912_ALIASING=tensor) for 3 iterations. Without it Vela
+# runs the case normally.
+c="$WORK/iglooWithFridges"
+tutorialCase buoyantBoussinesqSimpleFoam/iglooWithFridges "$c" 3 3
+(cd "$c" && snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) || { echo "$c: snappyHexMesh failed"; exit 1; }
+cases+=("iglooWithFridges 3")
+app[iglooWithFridges]=buoyantBoussinesqSimpleFoam
+fieldList[iglooWithFridges]=$turbFields
+alias[iglooWithFridges]=tensor
 
 c="$WORK/buoyantCavity"
 tutorialCase buoyantSimpleFoam/buoyantCavity "$c" 25 1 "10 40 4"
@@ -565,7 +581,7 @@ perturbAbsorptivity() {  # case-dir factor
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    VELA_EMULATE_V1912_ALIASING=${alias[${name:-}]:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 for entry in "${cases[@]}"; do
     read -r name t <<<"$entry"
