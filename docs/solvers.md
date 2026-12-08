@@ -26,6 +26,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
 | `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit or pressure-implicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
+| `vela` | `dnsFoam` | isotropic turbulence in a periodic box: icoFoam's PISO with v1912's random forcing; see [below](#dnsfoam) | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `SRFSimpleFoam`, `SRFPimpleFoam` | steady SIMPLE / transient PIMPLE in a single rotating frame (`constant/SRFProperties`), solving the relative velocity `Urel`; see [below](#single-rotating-frame-srfsimplefoam-and-srfpimplefoam) | `SIMPLE` / `PIMPLE` |
 | `vela` | `adjointShapeOptimizationFoam` | steady SIMPLE with the adjoint flow (`Ua`, `pa`) and the porosity `alpha` of duct shape optimisation; see [below](#adjointshapeoptimizationfoam) | `SIMPLE` |
@@ -819,6 +820,32 @@ written into `grad(nu)`'s storage and its y and z components read the
 already-updated x (and y). The gate therefore runs Vela with
 `VELA_EMULATE_V1912_ALIASING=1`, which repeats that defect (for validation
 only), and checks that the exact product, Vela's default, does differ.
+
+## dnsFoam
+
+As OpenFOAM v1912's solver: icoFoam's equations in a box of uniform
+hexahedra (the cell count must equal the box's cells per direction
+multiplied, as `Kmesh` requires), with every time step
+
+    ddt(U) + div(phi,U) - laplacian(nu,U) = force
+
+solved before two (`nCorrectors`) PISO correctors. The force is an
+Ornstein-Uhlenbeck process on the wave numbers `UOKlower < |K| < UOKupper`
+(`UOalpha`, `UOsigma` in `constant/turbulenceProperties`), projected normal
+to K and transformed to physical space. Vela draws the same random numbers
+as v1912 (seed 123456, the drand48 engine, its Gaussian sample order), so a
+run reproduces OpenFOAM's. The log shows `Number of forced K` and
+`k(t)`, `epsilon(t)` and `U.f(t)`, and every write time adds the energy
+spectrum `graphs/<time>/Ek.xy` (`graphFormat raw` only). As in dnsFoam, the
+pressure gets no reference cell (its level comes from the linear solver),
+the momentum predictor always runs, and the pressure always uses the `p`
+solver settings (never `pFinal`). The transform runs on the host; decomposed
+runs are refused.
+
+Validation: the boxTurb16 tutorial (16^3 cells, `Gauss cubic` convection,
+initial field from `boxTurb`), 10 steps with tight solvers, matches v1912
+to about 2e-13 in U and phi, p without its mean, the logged k, epsilon and
+U.f, and the spectra. Must-fail controls scale nu and UOsigma by 1.001.
 
 ## Basic solvers: scalarTransportFoam and potentialFoam
 

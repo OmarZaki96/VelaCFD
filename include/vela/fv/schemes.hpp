@@ -33,6 +33,7 @@ enum class Interp {
     MUSCL,
     Minmod,
     vanAlbada,
+    cubic,  // linear weights + the explicit cubic correction
 };
 
 struct InterpScheme {

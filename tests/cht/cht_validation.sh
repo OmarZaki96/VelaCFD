@@ -530,7 +530,8 @@ cases+=("multiRegionHeaterRadiation chtMultiRegionSimpleFoam 2 constant/heater/r
 # porous 20x15x15), one iteration: polynomial air and water, MRF in the
 # air, constantHeatTransfer between the overlapping regions (air cells
 # that only touch the porous block take no heat). Its
-# interRegionExplicitPorositySource is not supported yet and removed; with
+# interRegionExplicitPorositySource is removed here (heatExchangerPorosity
+# below keeps it); with
 # tight tolerances v1912 diverges from the second iteration. The air mesh
 # has curved cells, where v1912's reconstruct aliasing (see
 # tests/solvers/openfoam_validation.sh) changes U: Vela emulates it.
@@ -553,6 +554,14 @@ fd -entry writePrecision -set 15 "$c/system/controlDict"
 for r in air porous; do tightSolvers "$c/system/$r/fvSolution"; done
 velaEnv[heatExchanger]="VELA_EMULATE_V1912_ALIASING=1"
 cases+=("heatExchanger chtMultiRegionSimpleFoam 1 0/porous/htcConst internalField 1.1")
+# The same with the tutorial's porosityBlockage
+# (interRegionExplicitPorositySource): the porous region's DarcyForchheimer
+# resistance applied to the air.
+c="$WORK/heatExchangerPorosity"
+newCase "$WORK/heatExchanger" "$c"
+cp "$TUT/heatTransfer/chtMultiRegionSimpleFoam/heatExchanger/constant/air/fvOptions" "$c/constant/air/fvOptions"
+velaEnv[heatExchangerPorosity]="VELA_EMULATE_V1912_ALIASING=1"
+cases+=("heatExchangerPorosity chtMultiRegionSimpleFoam 1 constant/air/fvOptions d 1.001")
 
 # The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
 # patch geometry comes from the function object): heater minY and topAir
