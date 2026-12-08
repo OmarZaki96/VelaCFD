@@ -1603,6 +1603,25 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenc
     > "$WORK/movingChannelLaminar/constant/turbulenceProperties"
 cases+=("movingChannelLaminar pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
 tolerance[movingChannelLaminar]=1e-9
+# movingChannelMRF: the same with an MRF zone (5 rad/s about the channel's
+# middle) over cells that deform with the top wall; the bottom wall inside
+# the zone rotates with it, the moving top wall is a nonRotatingPatch. The
+# zone's face fluxes follow the moved face centres and areas.
+cp -r "$WORK/movingChannelLaminar" "$WORK/movingChannelMRF"
+cat > "$WORK/movingChannelMRF/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.3 -1 -1) (0.6 0.06 1); } }
+ { name rotor; type cellZoneSet; action new; source setToCellZone; sourceInfo { set rotor; } }
+);
+EOF2
+cat > "$WORK/movingChannelMRF/constant/MRFProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone rotor; active yes; nonRotatingPatches (top); origin (0.45 0.03 0); axis (0 0 1); omega 5; }
+EOF2
+(cd "$WORK/movingChannelMRF" && topoSet > log.topoSet 2>&1) || { echo "movingChannelMRF: topoSet failed"; exit 1; }
+cases+=("movingChannelMRF pimpleFoam velaPimple 0.02 U p phi meshPhi Uf cellDisplacement")
+tolerance[movingChannelMRF]=1e-9
 # movingChannelSolidBody: the same channel turned about its centre
 # (solidBodyDisplacementLaplacian: rotatingMotion at 5 rad/s) while the top
 # wall comes down; the points are the turned initial points plus the
