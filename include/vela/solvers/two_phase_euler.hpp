@@ -303,6 +303,22 @@ public:
     void phaseMut(int i, fv::volScalarField& o) const;
     // mixtureKEpsilon (both phases; phase 1 is the gas): the coupled
     // mixture k and epsilon equations, then the phases' fields from them.
+    // thermalPhaseChangeTwoPhaseSystem (reacting_phase_change.cpp): the
+    // saturation model, the two-resistance heat transfer of each side of the
+    // interface (heatTransfer.<phase>), the interface temperature Tf and the
+    // interfacial mass transfer iDmdt (into pcPhase1_, the pair's first
+    // phase as v1912 stores it).
+    void readThermalPhaseChange(const io::Dictionary& pp, const std::string& src);
+    void sideHeatTransferK(int side, scalar residualOverride, Array<scalar>& K) const;
+    void saturationTemperature(Array<scalar>& Tsat) const;
+    void initInterfaceThermo();
+    void correctInterfaceThermo();
+    // The heat transfer matrix of phase i (diagonal hD and source hS, as
+    // OpenFOAM's heatTransfer()[phase]).
+    void phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS) const;
+    // dmdts()[i]: the mass transfer into phase i (cells).
+    void phaseChangeDmdt(int i, Array<scalar>& dmdt) const;
+    void updateDpdt();
     void correctDiameters();
     void createPhaseAlphat(int i);
     void correctEnergyTransport(int i);
@@ -362,6 +378,9 @@ private:
     // equation asks for it, after p_rgh = p - rho gh of the first corrector.
     Array<scalar> pRghOld_;
     bool hasPRghOld_ = false;
+    // reactingEulerFoam's dpdt (enthalpy phases) and p.oldTime().
+    Array<scalar> dpdt_, pOld_;
+    bool hasPOld_ = false;
     std::vector<std::unique_ptr<fv::fvVectorMatrix>> UEqn_ = std::vector<std::unique_ptr<fv::fvVectorMatrix>>(2);
     label nAlphaSubCycles_ = 1, nAlphaCorr_ = 1;
     fv::mules::Controls mulesControls_;
@@ -409,6 +428,21 @@ private:
     std::array<scalar, 3> forceSign_{1, 1, 1};
     std::array<int, 3> forceFixedPhase_{0, 0, 0};
     bool tdStoredSecond_ = false;
+    // thermalPhaseChangeTwoPhaseSystem.
+    struct SideHeatTransfer {
+        bool present = false;
+        int type = 0;  // 0 RanzMarshall, 1 spherical, 2 constantNu
+        scalar residualAlpha = 0;
+        scalar Nu = 0;
+    };
+    bool thermalPhaseChange_ = false, phaseChange_ = false;
+    int saturationType_ = 0;  // 0 constant, 1 Antoine
+    scalar Tsat_ = 0, satA_ = 0, satB_ = 0, satC_ = 0;
+    std::array<std::array<SideHeatTransfer, 2>, 2> sideHT_{};  // [side][dispersed phase]
+    int pcPhase1_ = 0;
+    scalar iDmdtRelax_ = 1;
+    std::string pcPairName_;
+    Array<scalar> iDmdt_, Tf_;
     // Wall distance and nearest-wall normal (cells, then boundary faces),
     // for wall lubrication.
     std::unique_ptr<fv::volScalarField> yWall_;
