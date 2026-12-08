@@ -1,0 +1,1 @@
+- `#eval` scalar expressions in dictionaries (`#eval{ }`, quoted and `#{ #}` forms, `$variables`, the usual math functions), with `$variables` entering the expression at OpenFOAM's stream precision. `vela blockMesh` now builds the five tutorial meshes that use `#eval`.

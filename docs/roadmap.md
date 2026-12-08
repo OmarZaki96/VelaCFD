@@ -118,7 +118,7 @@ Still to do, roughly in the order they are planned:
 | Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam | planned |
 | Compressible | rhoPimpleAdiabaticFoam, sonicLiquidFoam, overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
-| Heat transfer | thermoFoam, overBuoyantPimpleDyMFoam | planned |
+| Heat transfer | overBuoyantPimpleDyMFoam | planned |
 | Electromagnetics | electrostaticFoam, magneticFoam, mhdFoam | planned |
 | Discrete methods | dsmcFoam, mdFoam, mdEquilibrationFoam | planned |
 | Optimisation | adjointOptimisationFoam | planned |
@@ -141,6 +141,9 @@ case-setup utilities that cases commonly call (`setFields` is done).
   validated on the rutlandVortex2D tutorial.
 - `sonicLiquidFoam` cases (compressible liquid): done, validated on the
   decompressionTank tutorial.
+- `thermoFoam` cases (energy on a frozen flow): done, validated on the
+  flow of the hotRadiationRoom tutorial (v1912 ships no thermoFoam
+  tutorial).
 
 ## Lagrangian particles
 

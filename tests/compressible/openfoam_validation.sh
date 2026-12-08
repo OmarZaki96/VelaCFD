@@ -109,6 +109,8 @@ thermo() {  # case entry value
 cases=()
 declare -A tolerance=()
 declare -A restartFrom=()
+# Cases meshed by their own command instead of blockMesh.
+declare -A meshCmd=()
 
 # Laminar compressible cavity (rhoPimpleFoam, PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -615,6 +617,23 @@ c="$WORK/cavityStretchedNoCorrectPhi"
 newCase "$WORK/cavityStretched" "$c"
 fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
 cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# cavityStretchedMRF: the stretched cavity with an MRF zone (20 rad/s)
+# over its middle cells.
+c="$WORK/cavityStretchedMRF"
+newCase "$WORK/cavityStretched" "$c"
+cat > "$c/system/topoSetDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.3 0.3 -1) (0.7 0.7 1); } }
+ { name rotor; type cellZoneSet; action new; source setToCellZone; sourceInfo { set rotor; } }
+);
+B
+cat > "$c/constant/MRFProperties" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone rotor; active yes; nonRotatingPatches (); origin (0.5 0.5 0); axis (0 0 1); omega 20; }
+B
+meshCmd[cavityStretchedMRF]="blockMesh && topoSet"
+cases+=("cavityStretchedMRF rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
 # k-omega SST (wall distance recomputed after each move).
 # The turbulence fields start uniform: on the deforming cells their
 # gradients are round-off (not zero), whose sign switches a TVD limiter
@@ -714,6 +733,72 @@ restartFrom[boxFastWallRestart]=0.00015
 tolerance[boxFastWallRestart]=1e-9
 cases+=("boxFastWallRestart rhoPimpleFoam 0.0003 U p T rho phi meshPhi rhoUf dpdt")
 
+# Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
+# in air: the floatingObject tutorial's mesh with a light body, p in Pa
+# and the compressible viscous stress on its patch.
+bodyCaseRho() {  # name "dynamicMeshDict entries"
+    local c=$WORK/$1
+    rm -rf "$c" && mkdir -p "$c/constant" "$c/system" "$c/0"
+    cp "$TUT/multiphase/interFoam/RAS/floatingObject/system/"{blockMeshDict,topoSetDict} "$c/system/"
+    cp "$WORK/cavityStretched/system/"{fvSchemes,fvSolution} "$c/system/"
+    cp "$WORK/cavityStretched/constant/"{thermophysicalProperties,turbulenceProperties} "$c/constant/"
+    # Uniform starting fields: linear schemes (a TVD limiter on a field
+    # uniform to round-off decides by round-off).
+    sed -i 's/limitedLinearV 1/linear/; s/limitedLinear 1/linear/g' "$c/system/fvSchemes"
+    cat > "$c/system/controlDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application rhoPimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 0.05; deltaT 0.005;
+writeControl timeStep; writeInterval 5; writeFormat ascii; writePrecision 16; timeFormat general; timePrecision 6;
+EOF2
+    printf 'FoamFile { version 2.0; format ascii; class volVectorField; object U; }\ndimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0);\nboundaryField { stationaryWalls { type noSlip; } atmosphere { type noSlip; } floatingObject { type movingWallVelocity; value uniform (0 0 0); } }\n' \
+        > "$c/0/U"
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object p; }\ndimensions [1 -1 -2 0 0 0 0]; internalField uniform 100000;\nboundaryField { ".*" { type zeroGradient; } }\n' \
+        > "$c/0/p"
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object T; }\ndimensions [0 0 0 1 0 0 0]; internalField uniform 300;\nboundaryField { ".*" { type zeroGradient; } }\n' \
+        > "$c/0/T"
+    printf 'FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }\ndimensions [0 1 0 0 0 0 0]; internalField uniform (0 0 0);\nboundaryField { stationaryWalls { type fixedValue; value uniform (0 0 0); } atmosphere { type fixedValue; value uniform (0 0 0); } floatingObject { type calculated; value uniform (0 0 0); } }\n' \
+        > "$c/0/pointDisplacement"
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+$2
+EOF2
+    meshCmd[$1]="blockMesh && topoSet && subsetMesh -overwrite c0 -patch floatingObject"
+    cases+=("$1 rhoPimpleFoam 0.05 U p T rho phi pointDisplacement")
+    tolerance[$1]=1e-9
+}
+bodyCaseRho sixDoFRho "motionSolverLibs (sixDoFRigidBodyMotion);
+motionSolver sixDoFRigidBodyMotion;
+sixDoFRigidBodyMotionCoeffs
+{
+    patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+    centreOfMass (0.5 0.45 0.35); mass 0.5; momentOfInertia (0.36 0.425 0.1625);
+    velocity (0.1 0 0); angularMomentum (0.01 0.02 0.03); g (0 0 -9.81);
+    rho rho; report on;
+    solver { type Newmark; } accelerationRelaxation 0.7; accelerationDamping 0.9;
+    constraints { fixedLine { sixDoFRigidBodyMotionConstraint line; centreOfRotation (0.5 0.45 0.1); direction (0 0.6 0.8); }
+                  fixedAxis { sixDoFRigidBodyMotionConstraint axis; axis (0 0.6 0.8); } }
+    restraints { spring { sixDoFRigidBodyMotionRestraint linearSpring; anchor (0.5 0.45 0.9); refAttachmentPt (0.5 0.45 0.6); stiffness 500; damping 3; restLength 0.2; } }
+}"
+bodyCaseRho rigidBodyRho "motionSolverLibs (rigidBodyMeshMotion);
+motionSolver rigidBodyMotion;
+rigidBodyMotionCoeffs
+{
+    report on; rho rho; g (1 -3 -9.81);
+    solver { type symplectic; } accelerationRelaxation 0.8;
+    restraints { spring { type linearSpring; body floatingObject; anchor (0.6 0.45 0.9); refAttachmentPt (0.05 0 0.5); stiffness 500; damping 3; restLength 0.2; } }
+    bodies
+    {
+        floatingObject
+        {
+            type rigidBody; mass 0.5; centreOfMass (0.02 -0.01 0.25); inertia (0.36 0.01 -0.02 0.425 0.015 0.1625); parent root;
+            transform (0.936 0.352 0 -0.352 0.936 0 0 0 1) (0.5 0.45 0.1);
+            joint { type composite; joints ( { type Pa; axis (0.6 0 0.8); } { type Ra; axis (0 0.8 0.6); } { type Rz; } ); }
+            patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+        }
+    }
+}"
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -723,7 +808,7 @@ for entry in "${cases[@]}"; do
     read -r name ofSolver t fields <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
-    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    (cd "$c" && eval "${meshCmd[$name]:-blockMesh}" > log.blockMesh 2>&1) || { echo "$name: meshing failed"; exit 1; }
     if [ -n "${restartFrom[$name]:-}" ]; then
         # OpenFOAM runs to the restart time; both codes continue from there.
         fd -entry endTime -set "${restartFrom[$name]}" "$c/system/controlDict"
@@ -742,6 +827,9 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
+    if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
+        python3 "$HERE/../solvers/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
+    fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
     if [ "$a" = "$b" ]; then

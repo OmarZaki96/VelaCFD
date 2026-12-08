@@ -60,6 +60,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/expression.cpp
   src/io/writer.cpp
   src/io/mesh_io.cpp
   src/io/field_io.cpp
@@ -198,6 +199,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/xi.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
+  src/solvers/thermo_foam.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -211,8 +213,23 @@ set(VELA_CUDA_SOURCES
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
   src/utilities/par.cpp
+  src/utilities/field_files.cpp
+  src/utilities/subset_mesh.cpp
+  src/utilities/mesh_subset.cpp
+  src/utilities/split_mesh_regions.cpp
+  src/utilities/create_baffles.cpp
+  src/utilities/transform_points.cpp
+  src/utilities/extrude_mesh.cpp
+  src/utilities/merge_meshes.cpp
+  src/utilities/renumber_mesh.cpp
+  src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
+  src/utilities/create_patch.cpp
+  src/utilities/patch_entries.cpp
+  src/utilities/block_mesh.cpp
   src/utilities/check_mesh.cpp
+  src/utilities/foam_to_vtk.cpp
+  src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp

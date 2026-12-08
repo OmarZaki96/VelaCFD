@@ -139,12 +139,12 @@ void warn(const std::string& msg) { std::cerr << "--> VelaCFD Warning: " << msg 
 const std::vector<std::string>& cellSources() {
     static const std::vector<std::string> v = {"boxToCell",   "rotatedBoxToCell", "sphereToCell", "cylinderToCell",
                                                "labelToCell", "cellToCell",       "zoneToCell",   "nearestToCell",
-                                               "fieldToCell", "nbrToCell",        "faceToCell"};
+                                               "fieldToCell", "nbrToCell",        "faceToCell",   "pointToCell", "regionToCell", "regionsToCell"};
     return v;
 }
 const std::vector<std::string>& faceSources() {
     static const std::vector<std::string> v = {"boxToFace",  "patchToFace",  "labelToFace", "faceToFace",
-                                               "zoneToFace", "normalToFace", "cellToFace"};
+                                               "zoneToFace", "normalToFace", "cellToFace", "pointToFace"};
     return v;
 }
 
@@ -161,9 +161,16 @@ std::string formatVector(const Vec3& v) {
     return "(" + formatNumber(v.x) + " " + formatNumber(v.y) + " " + formatNumber(v.z) + ")";
 }
 
+const std::vector<std::string>& pointSources() {
+    static const std::vector<std::string> v = {"boxToPoint",  "labelToPoint", "pointToPoint", "zoneToPoint",
+                                               "nearestToPoint", "cellToPoint", "faceToPoint"};
+    return v;
+}
+
 std::vector<std::string> supportedTopoSources() {
     std::vector<std::string> all = cellSources();
     all.insert(all.end(), faceSources().begin(), faceSources().end());
+    all.insert(all.end(), pointSources().begin(), pointSources().end());
     return all;
 }
 
@@ -172,10 +179,88 @@ SetKind topoSourceKind(const std::string& type) {
         if (s == type) return SetKind::cell;
     for (const auto& s : faceSources())
         if (s == type) return SetKind::face;
+    for (const auto& s : pointSources())
+        if (s == type) return SetKind::point;
     std::string list;
     for (const auto& s : supportedTopoSources()) list += (list.empty() ? "" : ", ") + s;
     io::refuse("topoSet", "source " + type + " is not supported yet. Supported: " + list);
 }
+
+namespace {
+
+std::string applyPointSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx,
+                             std::vector<char>& selected) {
+    const PolyMesh& mesh = *ctx.mesh;
+    if (type == "boxToPoint") {
+        const auto boxes = readBoxes(dict);
+        for (std::size_t i = 0; i < selected.size(); ++i)
+            for (const auto& b : boxes)
+                if (b.contains(mesh.points[i])) {
+                    selected[i] = 1;
+                    break;
+                }
+        return "Adding points that are within boxes " + boxesText(boxes) + " ...";
+    }
+    if (type == "labelToPoint") {
+        markLabels(dict.get<std::vector<label>>("value"), selected, "point");
+        return "Adding points mentioned in dictionary ...";
+    }
+    if (type == "pointToPoint") {
+        const auto names = readSetNames(dict);
+        for (const auto& n : names) markLabels(readSet(ctx, n), selected, "point");
+        return "Adding all elements of pointSet " + listText(names);
+    }
+    if (type == "zoneToPoint") {
+        const auto names = readNames(dict, firstKey(dict, {"zones", "zone", "name"}));
+        bool any = false;
+        for (const auto& z : ctx.extras->pointZones) {
+            bool hit = false;
+            for (const auto& n : names) hit = hit || n.matches(z.name);
+            if (!hit) continue;
+            any = true;
+            markLabels(z.labels, selected, "point");
+        }
+        if (!any) warn("Cannot find any pointZone matching " + namesText(names));
+        return "Adding all points of point zones " + namesText(names) + " ...";
+    }
+    if (type == "nearestToPoint") {
+        const auto pts = dict.get<std::vector<Vec3>>("points");
+        for (const Vec3& p : pts) {
+            label best = -1;
+            double bestD = std::numeric_limits<double>::max();
+            for (label i = 0; i < mesh.nPoints(); ++i) {
+                const double d = magSqr(mesh.points[i] - p);
+                if (d < bestD) {
+                    bestD = d;
+                    best = i;
+                }
+            }
+            if (best >= 0) selected[best] = 1;
+        }
+        std::string s = "Adding points nearest to " + std::to_string(pts.size()) + "(";
+        for (std::size_t i = 0; i < pts.size(); ++i) s += (i ? " " : "") + formatVector(pts[i]);
+        return s + ")";
+    }
+    if (type == "cellToPoint" || type == "faceToPoint") {
+        const bool cells = type == "cellToPoint";
+        const auto names = readSetNames(dict);
+        const std::string option = dict.getOrDefault<std::string>("option", "all");
+        if (option != "all") throw std::runtime_error(dict.path() + "/option: " + option + " (all)");
+        std::vector<char> in(static_cast<std::size_t>(cells ? mesh.nCells : mesh.nFaces()), 0);
+        for (const auto& n : names) markLabels(readSet(ctx, n), in, cells ? "cell" : "face");
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            const bool hit = cells ? (in[mesh.owner[f]] || (f < mesh.nInternalFaces() && in[mesh.neighbour[f]]))
+                                   : in[f] != 0;
+            if (!hit) continue;
+            for (label k = 0; k < mesh.faceSize(f); ++k) selected[mesh.face(f)[k]] = 1;
+        }
+        return cells ? "Adding points in cellSet " + listText(names)
+                     : "Adding points from face in faceSet " + listText(names);
+    }
+    io::refuse("topoSet", "source " + type + " is not supported yet");
+}
+
+}  // namespace
 
 std::string applyTopoSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx,
                             std::vector<char>& selected) {
@@ -184,7 +269,11 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
     const label nCells = mesh.nCells;
     const label nFaces = mesh.nFaces();
     const SetKind kind = topoSourceKind(type);
-    selected.assign(static_cast<std::size_t>(kind == SetKind::cell ? nCells : nFaces), 0);
+    selected.assign(static_cast<std::size_t>(kind == SetKind::cell   ? nCells
+                                             : kind == SetKind::face ? nFaces
+                                                                     : mesh.nPoints()),
+                    0);
+    if (kind == SetKind::point) return applyPointSource(type, dict, ctx, selected);
 
     if (type == "boxToCell" || type == "boxToFace") {
         const auto boxes = readBoxes(dict);
@@ -393,6 +482,87 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
             }
         }
         return "Adding faces according to cellSet " + listText(names);
+    }
+    if (type == "regionToCell" || type == "regionsToCell") {
+        // The connected regions (through internal faces, within the cells of
+        // `set` when given) holding the inside points.
+        std::vector<char> subset(static_cast<std::size_t>(nCells), 1);
+        std::string setName;
+        if (dict.found("set")) {
+            setName = dict.get<std::string>("set");
+            std::fill(subset.begin(), subset.end(), 0);
+            markLabels(readSet(ctx, setName), subset, "cell");
+        }
+        if (dict.getOrDefault<label>("nErode", 0) != 0) io::refuse("topoSet", type + " with nErode");
+        std::vector<label> parent(static_cast<std::size_t>(nCells));
+        for (label c = 0; c < nCells; ++c) parent[c] = c;
+        auto find = [&](label x) {
+            while (parent[x] != x) x = parent[x] = parent[parent[x]];
+            return x;
+        };
+        for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+            const label a = mesh.owner[f], b = mesh.neighbour[f];
+            if (subset[a] && subset[b]) parent[find(a)] = find(b);
+        }
+        const auto pts = dict.get<std::vector<Vec3>>("insidePoints");
+        std::vector<char> roots(static_cast<std::size_t>(nCells), 0);
+        for (const Vec3& p : pts) {
+            label best = -1;
+            double bestD = std::numeric_limits<double>::max();
+            for (label c = 0; c < nCells; ++c) {
+                if (!subset[c]) continue;  // overset meshes overlap: search the subset only
+                const double d = magSqr(geo.cellCentres[c] - p);
+                if (d < bestD) {
+                    bestD = d;
+                    best = c;
+                }
+            }
+            if (best < 0) {
+                warn("Point " + formatVector(p) + " is not inside the mesh or the cells of the set");
+                continue;
+            }
+            roots[find(best)] = 1;
+        }
+        for (label c = 0; c < nCells; ++c)
+            if (subset[c] && roots[find(c)]) selected[c] = 1;
+        std::string s = "Adding all cells of connected region containing points " + std::to_string(pts.size()) + "(";
+        for (std::size_t i = 0; i < pts.size(); ++i) s += (i ? " " : "") + formatVector(pts[i]);
+        return s + ")";
+    }
+    if (type == "pointToCell" || type == "pointToFace") {
+        const auto names = readSetNames(dict);
+        const std::string option = dict.get<std::string>("option");
+        std::vector<char> pts(static_cast<std::size_t>(mesh.nPoints()), 0);
+        for (const auto& n : names) markLabels(readSet(ctx, n), pts, "point");
+        // Per face: whether any / all of its points are in the set, and
+        // whether one of its edges has both points in it.
+        auto faceTest = [&](label f, const std::string& opt) {
+            const label* v = mesh.face(f);
+            const label n = mesh.faceSize(f);
+            bool any = false, all = true, edge = false;
+            for (label k = 0; k < n; ++k) {
+                const bool a = pts[v[k]] != 0;
+                any = any || a;
+                all = all && a;
+                edge = edge || (a && pts[v[(k + 1) % n]]);
+            }
+            return opt == "any" ? any : opt == "all" ? all : edge;
+        };
+        if (type == "pointToFace") {
+            if (option != "any" && option != "all" && option != "edge")
+                throw std::runtime_error(dict.path() + "/option: " + option + " (any, all or edge)");
+            for (label f = 0; f < nFaces; ++f)
+                if (faceTest(f, option)) selected[f] = 1;
+            return "Adding faces according to pointSet " + listText(names);
+        }
+        if (option != "any" && option != "edge")
+            throw std::runtime_error(dict.path() + "/option: " + option + " (any or edge)");
+        for (label f = 0; f < nFaces; ++f) {
+            if (!faceTest(f, option)) continue;
+            selected[mesh.owner[f]] = 1;
+            if (f < mesh.nInternalFaces()) selected[mesh.neighbour[f]] = 1;
+        }
+        return "Adding cells according to pointSet " + listText(names);
     }
     io::refuse("topoSet", "source " + type + " is not supported yet");
 }

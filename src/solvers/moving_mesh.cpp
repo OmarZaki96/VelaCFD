@@ -70,7 +70,6 @@ void IncompressibleSolver::createMeshMotion(double t0) {
 
 void IncompressibleSolver::setupMeshMotion() {
     if (!meshDynamic()) return;
-    if (!mrf_->empty()) io::refuse("dynamicMesh", "MRF zones on a moving mesh are not supported yet");
     if (motion_) {
         if (turbulence_ && !turbulence_->supportsMeshMotion()) {
             io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
@@ -241,12 +240,6 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
 // step), their weight and their restraints; the mesh points follow them.
 void IncompressibleSolver::moveBodies(bool firstIter) {
     if (!bodyMotion_) {
-        if (decomposedCouplings_) {
-            io::refuse("dynamicMesh", motion_->solver() + " in a decomposed run is not supported yet");
-        }
-        if (compressible_) {
-            io::refuse("dynamicMesh", motion_->solver() + " in the compressible solvers is not supported yet");
-        }
         bodyMotion_ = BodyMotion::New(motion_->solver(), motion_->topDict(), motion_->coeffs(), *movedMesh_,
                                       meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
         log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
@@ -259,7 +252,7 @@ void IncompressibleSolver::moveBodies(bool firstIter) {
             if (id < 0) throw std::runtime_error(motion_->coeffs().path() + "/patches: no patch " + n);
             ids.push_back(id);
         }
-        if (bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
+        if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
             throw std::runtime_error(motion_->coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
                                      ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
         }
