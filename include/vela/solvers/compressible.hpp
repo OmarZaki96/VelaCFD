@@ -197,6 +197,9 @@ public:
     CnDdt0<Vec3>& cnVector(const std::string& key, label nb);
     // fvm::ddt(rho, psi) of a model equation (Euler, backward or localEuler).
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
+    void addRhoDdt(fv::FvMatrix<SymmTensor>& eqn, const fv::VolField<SymmTensor>& psi) override;
+    template <class Type>
+    void addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<Type>& psi);
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
     void writeFieldsRho();
@@ -253,6 +256,9 @@ protected:
     std::unique_ptr<thermo::FluidThermo> thermo_;
     // Thermal radiation (buoyant solvers; null without a model).
     std::unique_ptr<Radiation> radiation_;
+    // fireFoam: radiation->correct() before the energy equation (the
+    // buoyant solvers correct it after thermo.correct()).
+    bool radiationBeforeEnergy_ = false;
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
     bool writePhi_ = true;  // rhoCentralFoam does not write phi

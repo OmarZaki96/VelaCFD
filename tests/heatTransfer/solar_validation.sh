@@ -19,6 +19,9 @@
 #                     constant load
 #   saddle            a block whose top is one warped quad (how quads are
 #                     split into triangles decides its shadow)
+#   finSide           the fin lit from the side (rays through shared edges)
+#   finUncoupled      the fin with wallCoupled false: the absorbed light heats
+#                     the wall cells (Ru); 5 tight iterations, T/U/p_rgh too
 #
 # The tutorial's p_rgh roof condition (prghTotalPressure, not supported yet)
 # is fixedValue in both codes; the solar fluxes do not depend on the flow.
@@ -96,7 +99,7 @@ PYEOF
 }
 
 cases=()
-declare -A app=() times=()
+declare -A app=() times=() flow=()
 
 c="$WORK/carSolarPanel"
 baseCase "$c"
@@ -149,6 +152,31 @@ for n in fin saddle; do
 done
 blackWalls "$WORK/fin" ZMax
 rad sunDirection "(-1 0 -0.5)" "$WORK/fin"
+# The fin lit from the side: rays from the YMax wall cross the opposite
+# wall through edges shared by its triangles (missed by both without a
+# tolerance).
+c="$WORK/finSide"
+rm -rf "${c:?}" && cp -r "$WORK/fin" "$c"
+rad sunDirection "(-1 0.7 -1.5)" "$c"
+cases+=(finSide)
+app[finSide]=buoyantSimpleFoam
+times[finSide]=1
+# The fin with wallCoupled false: the sunlight absorbed by the walls heats
+# their cells (v1912's Ru), so T changes; tight solvers, 5 iterations,
+# the flow compared too.
+c="$WORK/finUncoupled"
+rm -rf "${c:?}" && cp -r "$WORK/fin" "$c"
+rad wallCoupled false "$c"
+fd -entry endTime -set 5 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+fd -entry solvers/p_rgh -set '{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+fd -entry 'solvers/"(U|h|k|epsilon)"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+cases+=(finUncoupled)
+app[finUncoupled]=buoyantSimpleFoam
+times[finUncoupled]=5
+flow[finUncoupled]=1
 blackWalls "$WORK/saddle" "(ZMax|XMax)"
 rad sunDirection "(-1 0 -0.3)" "$WORK/saddle"
 
@@ -172,6 +200,11 @@ for name in "${cases[@]}"; do
     for t in ${times[$name]}; do
         echo "== $name ($a, t = $t)"
         python3 "$PATCHCMP" "$v/$t" "$c/$t" 1e-9 $fields || fail=1
+        # Cases with converged solves: the flow too (absorbed sunlight
+        # heats the cells of walls whose qr is not coupled).
+        if [ -n "${flow[$name]:-}" ]; then
+            python3 "$HERE/../solvers/compare_fields.py" "$v/$t" "$c/$t" 1e-6 T U p_rgh || fail=1
+        fi
     done
     # Must-fail control: every absorptivity x 1.001.
     python3 - "${v}_control/constant/boundaryRadiationProperties" <<'PYEOF'

@@ -38,11 +38,10 @@ DynamicLagrangian::DynamicLagrangian(const ModelContext& mc, const io::Turbulenc
       flm_(readModelField(mc, "flm", flmData_)),
       fmm_(readModelField(mc, "fmm", fmmData_)),
       k_(mc.U.context(), "k", scalar(0), "calculated"),
-      simpleFilter_(mc.U.context(), "dynamicLagrangian") {
+      filter_(mc.U.context(), schemes_, props.coeffs, "dynamicLagrangian") {
     mc.U.context().registry().add(flm_);
     mc.U.context().registry().add(fmm_);
     theta_ = coeff(props.coeffs, "theta", theta_);
-    checkLESFilter(props.coeffs, "dynamicLagrangian");
 }
 
 void DynamicLagrangian::correctNut(const fv::volTensorField& gradU) {
@@ -76,8 +75,11 @@ void DynamicLagrangian::solveAveraged(fv::volScalarField& psi, const Array<scala
     const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
     fv::fvScalarMatrix eqn = fv::fvm::div(phi_, psi, ds, gs);
     if (svc_.transient()) {
-        eqn += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
-                            static_cast<scalar>(svc_.deltaT0()));
+        if (svc_.rho())
+            svc_.addRhoDdt(eqn, psi);  // fvm::ddt(rho, psi)
+        else
+            eqn += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
+                                static_cast<scalar>(svc_.deltaT0()));
     }
     Array<scalar> s(nc);
     {
@@ -102,8 +104,11 @@ void DynamicLagrangian::correct(bool finalIter) {
 
     // filter(U), with extrapolated boundary values, and dev(symm(grad)) of it.
     fv::volVectorField Uf(ctx, "Uf", fv::volVectorField::Unset{}, "calculated");
-    Uf.internal() = simpleFilter_(ui, ub);
-    Uf.boundary() = boundaryFromCells(ctx, Uf.internal().data());
+    {
+        CellBoundary<Vec3> f = filter_(ui, ub, U_.name());
+        Uf.internal() = std::move(f.cells);
+        Uf.boundary() = std::move(f.boundary);
+    }
     const auto gradUf = fv::fvc::grad(Uf, schemes_.grad("grad(" + Uf.name() + ")"));
 
     // filter(sqr(U)) and filter(|S| S), S = dev(symm(grad U)).
@@ -128,8 +133,8 @@ void DynamicLagrangian::correct(bool finalIter) {
                 sb[b] = magS(S) * S;
             });
     }
-    const Array<SymmTensor> fuu = simpleFilter_(uu.data(), uub.data());
-    const Array<SymmTensor> fss = simpleFilter_(ss.data(), ssb.data());
+    const Array<SymmTensor> fuu = filter_(uu.data(), uub.data(), "sqr(" + U_.name() + ")").cells;
+    const Array<SymmTensor> fss = filter_(ss.data(), ssb.data(), "(mag(S)*S)").cells;
 
     // invT, L && M and M && M (cells).
     Array<scalar> invT(nc), LM(nc), MM(nc);
@@ -142,6 +147,8 @@ void DynamicLagrangian::correct(bool finalIter) {
         const scalar* fm = fmm_.internal().data();
         const scalar* d = delta_.data();
         const scalar theta = theta_;
+        // Compressible: invT = alpha*rho*(1/(theta delta))*pow(flm fmm, 1/8).
+        const scalar* rho = svc_.rho() ? svc_.rho()->internal().data() : nullptr;
         scalar* it = invT.data();
         scalar* lm = LM.data();
         scalar* mm = MM.data();
@@ -150,7 +157,8 @@ void DynamicLagrangian::correct(bool finalIter) {
                 const SymmTensor L = dev(f[c] - sqr(uf[c]));
                 const SymmTensor Sf = dev(symm(gf[c]));
                 const SymmTensor M = (scalar(2) * (d[c] * d[c])) * (fs[c] - (scalar(4) * magS(Sf)) * Sf);
-                it[c] = (scalar(1) / (theta * d[c])) * std::pow(fl[c] * fm[c], scalar(1) / scalar(8));
+                const scalar r = scalar(1) / (theta * d[c]);
+                it[c] = (rho ? rho[c] * r : r) * std::pow(fl[c] * fm[c], scalar(1) / scalar(8));
                 lm[c] = ddot(L, M);
                 mm[c] = ddot(M, M);
             });

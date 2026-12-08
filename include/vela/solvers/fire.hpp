@@ -1,0 +1,76 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// fireFoam (OpenFOAM v1912): transient buoyant reacting flow for fires and
+// turbulent diffusion flames, solved for p_rgh with the reference pressure
+// pRef, a singleStepReactingMixture and its combustion models (EDM,
+// infinitelyFastChemistry), radiation (fvDOM, P1) before the energy
+// equation, and the optional hydrostatic initialisation of p_rgh. The
+// Lagrangian clouds, surface film and pyrolysis regions must be inactive.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/solvers/reacting.hpp"
+
+namespace vela::solvers {
+
+// singleStepReactingMixture's reaction data (v1912 calculateqFuel,
+// massAndAirStoichRatios, calculateMaxProducts) and the singleStepCombustion
+// models built on it.
+struct SingleStepReaction {
+    label fuel = -1, O2 = -1, inert = -1;
+    // Stoichiometric coefficients per kg of fuel (negative: reactants).
+    std::vector<scalar> stoich;
+    // Maximum product mass fractions; -1 for products, 1 otherwise.
+    std::vector<scalar> Yprod0;
+    std::vector<int> specieProd;
+    // The species of the reaction's sides (fres).
+    std::vector<label> lhs, rhs;
+    scalar s = 0, stoicRatio = 0, qFuel = 0;
+};
+
+class FireSolver : public ReactingSolver {
+public:
+    FireSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void step();
+
+    // Building blocks. Public because nvcc does not allow device lambdas in
+    // private or protected member functions.
+
+    // combustion->correct() (wFuel) and Qdot = combustion->Qdot().
+    void correctCombustion() override;
+    // == combustion->R(Yi).
+    void addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) override;
+    // EEqn == Qdot.
+    void addEnergySource(fv::fvScalarMatrix& E) override;
+    // fireFoam's pEqn.H.
+    void correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // p = p_rgh + rho gh + pRef (cells and boundary faces).
+    void thermoPressureFromPRgh(const fv::volScalarField& pRgh);
+    // phrghEqn.H: hydrostatic initialisation of p_rgh from ph_rgh.
+    void hydrostaticInitialisation();
+    // singleStepReactingMixture::fresCorrect (semi-implicit models).
+    void fresCorrect();
+
+protected:
+    const fv::volScalarField& pRghDensity() const override { return *rho_; }
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    enum class Model { EDM, infinitelyFast };
+    Model model_ = Model::EDM;
+    bool active_ = true, semiImplicit_ = false;
+    scalar C_ = 1, CEDC_ = 4, Cd_ = 4;
+    SingleStepReaction reaction_;
+    Array<scalar> wFuel_;
+    std::vector<Array<scalar>> fres_;
+    scalar pRef_ = 0;
+    io::FieldData phRghData_;
+    std::unique_ptr<fv::volScalarField> phRgh_;
+};
+
+}  // namespace vela::solvers

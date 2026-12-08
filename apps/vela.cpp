@@ -17,11 +17,13 @@
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/chem.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/drift_flux.hpp"
+#include "vela/solvers/fire.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_condensating_evaporating.hpp"
@@ -37,6 +39,7 @@
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
 
 namespace {
@@ -44,7 +47,9 @@ namespace {
 using namespace vela;
 
 enum class Kind {
+    chem,
     compressibleInter,
+    fire,
     interPhaseChange,
     interCondensatingEvaporating,
     multiphaseInter,
@@ -131,6 +136,9 @@ const std::vector<Application> applications = {
     {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
+    {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
+    {"fireFoam", Kind::fire,
+     "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
@@ -189,7 +197,8 @@ void printHelp() {
               << "Utilities (vela <utility> -help for their options):\n"
               << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n"
               << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
-              << "  reconstructPar   join processor directories back into the case\n\n";
+              << "  reconstructPar   join processor directories back into the case\n"
+              << "  mapFields        map the fields of another case onto this case's mesh\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -228,6 +237,8 @@ int main(int argc, char** argv) {
         return utilities::runDecomposePar(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "reconstructPar")
         return utilities::runReconstructPar(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mapFields")
+        return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
@@ -292,6 +303,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::XiSolver>(o, label.c_str());
             case Kind::xiDyM:
                 return apps::runSolver<solvers::XiDyMSolver>(o, label.c_str());
+            case Kind::chem:
+                return apps::runSolver<solvers::ChemFoamSolver>(o, label.c_str());
+            case Kind::fire:
+                return apps::runSolver<solvers::FireSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
             case Kind::interPhaseChange:

@@ -44,6 +44,19 @@ private:
     bool density_ = false;
 };
 
+// prghTotalHydrostaticPressure (fireFoam): p_rgh = ph_rgh - 0.5 rho |U|^2
+// where the flux enters (ph_rgh is the hydrostatic p_rgh of fireFoam's
+// hydrostatic initialisation; the condition's p0 is not used).
+class PrghTotalHydrostaticPressurePatchField : public MixedPatchField<scalar> {
+public:
+    PrghTotalHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string UName_, phiName_, rhoName_, phRghName_;
+};
+
 // prghPressure (p_rgh solvers): the fixed value p_rgh = p - rho (g.Cf -
 // ghRef) for a given static pressure p (keyword p, uniform or per face),
 // with rho the patch values of the field named by `rho` (default rho) and

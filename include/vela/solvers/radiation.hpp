@@ -72,8 +72,14 @@ public:
     // without one they go to the log stream.
     using SolveLogger = std::function<void(const std::vector<linalg::SolverPerformance>&)>;
     void setSolveLogger(SolveLogger f) { logger_ = std::move(f); }
+    // The heat release rate field Qdot [W/m^3] that
+    // greyMeanAbsorptionEmission's EhrrCoeff turns into emission (v1912
+    // looks it up by name; without it E is zero).
+    void setHeatRelease(const fv::volScalarField* Qdot) { Qdot_ = Qdot; }
 
 protected:
+    const fv::volScalarField* Qdot_ = nullptr;
+
     explicit Radiation(long long solverFreq) : solverFreq_(solverFreq) {}
     virtual void calculate(bool finalIter) = 0;
     void logSolve(const std::vector<linalg::SolverPerformance>& perfs, std::ostream& log, int precision) const;

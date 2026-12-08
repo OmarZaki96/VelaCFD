@@ -17,6 +17,7 @@
 #include <limits>
 #include <ostream>
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
@@ -621,6 +622,8 @@ void CompressibleSolver::storeOldTimesRho() {
 
 fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
     fv::volVectorField& U = *U_;
+    // Reynolds-stress models: the model's rho-weighted stress term.
+    if (turbulence_ && turbulence_->modelStress()) return turbulence_->divDevReff(U);
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     // rho*nuEff with nuEff = nut + mu/rho (laminar Stokes: nut = 0).
@@ -737,6 +740,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
     if (beforeEnergy_) beforeEnergy_();
+    if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     thermo_->updateEnergyBoundaries();
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
@@ -913,7 +917,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
     fvOptions_->correct(he);
     thermo_->correct();
-    if (radiation_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (radiation_ && !radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
     (void)nb;
 }
@@ -2028,7 +2032,25 @@ void CompressibleSolver::setRDeltaT() {
     }
 }
 
-void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) {
+namespace {
+// S += (a f0 + oc d0) V: the Crank-Nicolson source of ddt(rho, psi), for
+// scalar psi only (overloads rather than if constexpr, which CUDA device
+// lambdas cannot first-capture in).
+VELA_HD inline void crankNicolsonRhoSource(scalar& S, scalar a, scalar f0, scalar oc, scalar d0, scalar V) {
+    S += (a * f0 + oc * d0) * V;
+}
+template <class Type>
+VELA_HD inline void crankNicolsonRhoSource(Type&, scalar, const Type&, scalar, scalar, scalar) {}
+}  // namespace
+
+void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) { addRhoDdtT(eqn, psi); }
+
+void CompressibleSolver::addRhoDdt(fv::FvMatrix<SymmTensor>& eqn, const fv::VolField<SymmTensor>& psi) {
+    addRhoDdtT(eqn, psi);
+}
+
+template <class Type>
+void CompressibleSolver::addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<Type>& psi) {
     const FvMeshView m = ctx_->mesh().view();
     rho0_.ensure0(rho_->internal(), rho_->boundary());
     const std::string term = "ddt(rho," + psi.name() + ")";
@@ -2040,13 +2062,18 @@ void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarF
     const scalar* r0 = rho0_.c0.data();
     const scalar* r00 = bw ? rho0_.c00.data() : r0;
     // psi's old levels (the models store them at the start of each step).
-    const scalar* f0 = psi.nOldTimes() > 0 ? psi.oldTime().data() : psi.internal().data();
-    const scalar* f00 = psi.nOldTimes() > 1 ? psi.oldOldTime().data() : f0;
+    const Type* f0 = psi.nOldTimes() > 0 ? psi.oldTime().data() : psi.internal().data();
+    const Type* f00 = psi.nOldTimes() > 1 ? psi.oldOldTime().data() : f0;
     scalar* D = eqn.ldu().diag().data();
-    scalar* S = eqn.source().data();
+    Type* S = eqn.source().data();
     CnStep st;
     const scalar* d0 = nullptr;
-    if (cn) {
+    if constexpr (!std::is_same_v<Type, scalar>) {
+        if (cn)
+            io::refuse("ddtSchemes", "CrankNicolson for " + term +
+                                         " is not implemented (Euler, backward and "
+                                         "localEuler are)");
+    } else if (cn) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho," + psi.name() + ")", 0);
         st = cnStep(term, z.start);
         if (st.evaluate) cnAdvance(z.c, ctx_->nCells(), st.rDtCoef0, st.oc, r0, f0, rho0_.c00.data(), f00);
@@ -2055,10 +2082,12 @@ void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarF
     parallel_for(
         ctx_->nCells(), VELA_LAMBDA(label c) {
             const scalar V = m.V[c];
-            if (d0) {
+            if (d0) {  // Crank-Nicolson (scalar fields only)
                 D[c] += st.rDtCoef * r[c] * V;
-                S[c] += (st.rDtCoef * r0[c] * f0[c] + st.oc * d0[c]) * V;
-            } else if (bw) {
+                crankNicolsonRhoSource(S[c], st.rDtCoef * r0[c], f0[c], st.oc, d0[c], V);
+                return;
+            }
+            if (bw) {
                 D[c] += (k.c * k.cell(c)) * r[c] * V;
                 S[c] += k.cell(c) * V * (k.c0 * r0[c] * f0[c] - k.c00 * r00[c] * f00[c]);
             } else {

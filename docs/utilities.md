@@ -9,7 +9,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 |---|---|---|
 | `vela setFields` | setFields | done |
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual) |
-| mapFields, checkMesh, foamToVTK, topoSet / createPatch, blockMesh | | planned |
+| `vela mapFields` | mapFields | done (`-consistent`) |
+| checkMesh, foamToVTK, topoSet / createPatch, blockMesh | | planned |
 
 ## setFields
 
@@ -164,3 +165,49 @@ into processorCyclic, zones; simple and hierarchical 2x2x2) and a sheared,
 graded 3D box with six simple and hierarchical splits up to 24
 processors; reconstructPar default, `-withZero` and `-latestTime -fields`;
 a must-fail control (a different split) and the refusal of scotch.
+
+## mapFields
+
+```
+vela mapFields <source case> -consistent [-case <dir>]
+               [-sourceTime <time|latestTime>]
+               [-mapMethod interpolate|mapNearest|cellPointInterpolate]
+```
+
+Maps the volume fields of the source case's time (`-sourceTime`, else
+the source's start time) onto the target case's start time, as OpenFOAM
+v1912's mapFields does. The meshes can differ in every way; the patch
+names must match (`-consistent`). A relative source path is relative to
+the target case.
+
+- Each target cell centre is located in the source cell containing it.
+  `mapNearest` takes that cell's value; `interpolate` (the default) the
+  inverse-distance weighted mean of the cell and its face neighbours
+  (a centre closer than 1e-5 m to a source centre takes that value);
+  `cellPointInterpolate` the cellPoint interpolation. Cells outside the
+  source mesh keep the target's values.
+- Each target patch face takes the value of the nearest face of the
+  source patch with the same name. Every patch type with a value is
+  mapped (fixedValue too); the others keep their entries.
+- A field the target time lacks is created with the source's patch types.
+
+Not supported yet (stop with `unsupported`): mapping without
+`-consistent` (system/mapFieldsDict `patchMap` and `cuttingPatches`),
+`-subtract`, regions and decomposed source or target cases.
+
+Where a target cell centre lies exactly on a face between two source
+cells at the same distance (uniform meshes that are refinements of each
+other), round-off picks the cell, and it can be the other one than in
+OpenFOAM. With `cellPointInterpolate` on meshes with cells below about
+0.1 mm, values can differ from OpenFOAM's.
+
+### Validation
+
+The `map` section of `tests/utilities/openfoam_validation.sh` compares
+every field both tools write (compare_trees.py, 1e-10, written with 15
+digits): a cavity solved on a strongly graded mesh mapped onto a uniform
+one and onto a larger one with each method, a field the target lacks,
+the default source time, sub-millimetre cells, pitzDaily after 20
+simpleFoam iterations mapped onto a coarser pitzDaily (wall functions,
+inlet and outlet types), a solved sheared 3D box onto another 3D box, a
+must-fail control and the refusal of non-consistent mapping.

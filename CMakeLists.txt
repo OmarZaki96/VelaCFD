@@ -124,6 +124,10 @@ set(VELA_CUDA_SOURCES
   src/models/k_epsilon.cpp
   src/models/realizable_ke.cpp
   src/models/launder_sharma_ke.cpp
+  src/models/low_re_k_epsilon.cpp
+  src/models/nonlinear_k_epsilon.cpp
+  src/models/q_zeta.cpp
+  src/models/kkl_omega.cpp
   src/models/k_omega_sst_sas.cpp
   src/models/v2f.cpp
   src/models/k_epsilon_phit_f.cpp
@@ -172,6 +176,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/solvers/chem.cpp
+  src/solvers/fire.cpp
   src/solvers/xi.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
@@ -188,6 +194,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
   src/utilities/par.cpp
+  src/utilities/map_fields.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp
