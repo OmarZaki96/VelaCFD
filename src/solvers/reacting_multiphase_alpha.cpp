@@ -172,13 +172,23 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
         for (int i = 0; i < np; ++i) {
             const scalar* c = corrs[static_cast<std::size_t>(i)].values().data();
             const scalar* a = phases_[static_cast<std::size_t>(i)].alpha->internal().data();
-            const bool first = i == 0;
-            parallel_for(
-                ni, VELA_LAMBDA(label f) {
-                    const label cl = ph[f] >= 0 ? v.m.owner[f] : v.m.neighbour[f];
-                    sc[f] = first ? c[f] : sc[f] + c[f];
-                    sa[f] = first ? a[cl] : sa[f] + a[cl];
-                });
+            // The first phase sets the sums and the others add to them: two
+            // kernels, since nvcc 12.6 never finishes compiling this kernel
+            // when the choice is made inside it.
+            if (i == 0) {
+                parallel_for(
+                    ni, VELA_LAMBDA(label f) {
+                        sc[f] = c[f];
+                        sa[f] = a[ph[f] >= 0 ? v.m.owner[f] : v.m.neighbour[f]];
+                    });
+            } else {
+                parallel_for(
+                    ni, VELA_LAMBDA(label f) {
+                        const label cl = ph[f] >= 0 ? v.m.owner[f] : v.m.neighbour[f];
+                        sc[f] = sc[f] + c[f];
+                        sa[f] = sa[f] + a[cl];
+                    });
+            }
         }
         for (int i = 0; i < np; ++i) {
             scalar* c = corrs[static_cast<std::size_t>(i)].values().data();

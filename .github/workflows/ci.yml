@@ -86,16 +86,7 @@ jobs:
       - name: Build
         # Two parallel nvcc jobs: unbounded -j runs every translation unit at
         # once (two architectures each) and exhausts the runner's memory.
-        # TEMPORARY diagnostic (reacting Euler PRs): every 3 minutes, list
-        # the compiler processes still running and how long they have run,
-        # to name the translation unit that stalls under CUDA 12.6.3.
-        run: |
-          ( while sleep 180; do
-              echo "::group::compilers in flight"
-              ps -eo etime,args | grep -E "cicc|cudafe|ptxas|cc1plus|nvcc" | grep -v grep | cut -c1-400
-              echo "::endgroup::"
-            done ) &
-          cmake --build build -j 2
+        run: cmake --build build -j 2
 
   openfoam-compat:
     # Generates the cavity and pitzDaily tutorials with a real OpenFOAM
