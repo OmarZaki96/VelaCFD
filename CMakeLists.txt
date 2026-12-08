@@ -185,6 +185,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/solid_displacement.cpp
   src/lagrangian/track_mesh.cpp
   src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/reacting_settings.cpp
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
   src/lagrangian/mppic.cpp
