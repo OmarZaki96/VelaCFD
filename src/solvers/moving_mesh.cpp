@@ -70,7 +70,6 @@ void IncompressibleSolver::createMeshMotion(double t0) {
 
 void IncompressibleSolver::setupMeshMotion() {
     if (!meshDynamic()) return;
-    if (!mrf_->empty()) io::refuse("dynamicMesh", "MRF zones on a moving mesh are not supported yet");
     if (motion_) {
         if (turbulence_ && !turbulence_->supportsMeshMotion()) {
             io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");

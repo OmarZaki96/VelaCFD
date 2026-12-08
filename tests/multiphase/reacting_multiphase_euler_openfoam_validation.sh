@@ -19,16 +19,39 @@
 #                           settings exercise; this case does not)
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1: the deltaT
 #                           sequence must be identical
+#   column3Phase            bubbleColumnLinear with a third phase (oil, a
+#                           fifth of the liquid): all six ordered drag,
+#                           virtual mass and heat transfer pairs, surface
+#                           tension, a trace of air in the liquid; 0.02 s
+#   column3PhaseLift        column3Phase with lift and wall lubrication on
+#                           every pair
+#   column3PhaseCompression column3Phase with interface compression
+#   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
+#                           middle of the column; 0.06 s
+#   mixerVessel2D           the four-phase MRF tutorial (water, oil, mercury,
+#                           air; rotor zone at 10.472 rad/s), 3 steps of 1e-5
+#                           (see the aliasing note below)
 # The tutorial writes every 10 s, so each case sets its own write interval.
 # The linear solvers are converged to 1e-13.
 #
-# Gates: every written time of the linear-energy cases must agree within
-# 1e-7 of each field's largest reference value (alpha.air, alpha.water,
-# p_rgh, p, U.air, U.water, T.air, T.water, phi.air, phi.water). In the
-# tutorial case the energy starts uniform, and limitedLinear's limiter on a
-# uniform field depends on the last bit of each value, so that case is held
-# to 1e-5 in the L2 norm. VelaCFD runs with -strict (no ignored or unread
-# settings).
+# Gates: every written time must agree within 1e-7 of each field's largest
+# reference value (every phase's alpha, U, T and phi, p_rgh, p), with these
+# exceptions. bubbleColumnLinear and bubbleColumnAdjustable: 5e-7, because
+# v1912's sub-cycled alpha re-advection amplifies round-off. bubbleColumn:
+# the energy starts uniform, and limitedLinear's limiter on a uniform field
+# depends on the last bit of each value, so it is held to 1e-4 in the L2
+# norm. column3Phase and column3PhaseLift: 3e-7 at 0.02 s; from there
+# OpenFOAM's own result moves chaotically (a one-ulp change in the water
+# density grows ~16x per step). column3PhaseCompression: 1e-6 at 0.01 s.
+# VelaCFD runs with -strict (no ignored or unread settings).
+#
+# The Debian OpenFOAM v1912 build computes fvc::reconstruct with a defective
+# tensor & vector product (in every odd cell the y component uses the new
+# x). On the Cartesian columns the tensor is diagonal and nothing changes;
+# on mixerVessel2D's curved mesh it drives OpenFOAM to blow up within a few
+# steps. That case runs VelaCFD with VELA_EMULATE_V1912_ALIASING=1
+# (validation only) over the first three steps, and a control run without
+# it must differ.
 #
 # Must-fail controls: each comparison is repeated with the water density
 # (rho0) raised by 0.1% in the VelaCFD copy, and that comparison must FAIL.
@@ -73,7 +96,7 @@ fd() { foamDictionary "$@" >/dev/null; }
 tight='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
 tightPCG='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
 
-# columnCase dst endTime writeInterval
+# columnCase dst endTime writeInterval [three-phase [mrf]]
 columnCase() {
     local c=$1
     rm -rf "$c"
@@ -81,7 +104,9 @@ columnCase() {
     chmod -R u+w "$c"
     rm -rf "$c"/log.*
     (cd "$c" && { [ ! -f 0/alpha.air.orig ] || cp 0/alpha.air.orig 0/alpha.air; } &&
-        { [ ! -f 0/alpha.water.orig ] || cp 0/alpha.water.orig 0/alpha.water; } && blockMesh > log.blockMesh 2>&1 &&
+        { [ ! -f 0/alpha.water.orig ] || cp 0/alpha.water.orig 0/alpha.water; }) || { echo "$c: case copy failed"; exit 1; }
+    [ -z "${4:-}" ] || threePhase "$c" "${5:-}"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && { [ -z "${5:-}" ] || of topoSet > log.topoSet 2>&1; } &&
         of setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
     fd -entry endTime -set "$2" "$c/system/controlDict"
     fd -entry writeControl -set runTime "$c/system/controlDict"
@@ -94,6 +119,68 @@ columnCase() {
     fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
     fd -entry 'solvers/"e.*"' -set "$tight" "$c/system/fvSolution"
 }
+# threePhase case-dir [mrf]: turns a bubbleColumn copy (before setFields)
+# into an air/water/oil column (oil as a fifth of the water), optionally
+# with an MRF zone in its middle.
+threePhase() {
+    local c=$1 f src p
+    for f in alpha U T; do
+        src=$c/0/$f.water; [ ! -f "$src.orig" ] || src=$src.orig
+        sed -e 's/water/oil/g' "$src" > "$c/0/$f.oil"
+    done
+    # The oil enters with none at the inlet, and as a fifth of the water's
+    # initial column.
+    sed -i '/inlet/,/}/ s/uniform 0.5;/uniform 0;/' "$c/0/alpha.oil"
+    sed -i 's/volScalarFieldValue alpha.water 0$/volScalarFieldValue alpha.water 0\n    volScalarFieldValue alpha.oil 0/;
+            s/volScalarFieldValue alpha.water 1$/volScalarFieldValue alpha.water 0.79\n            volScalarFieldValue alpha.oil 0.2/' \
+        "$c/system/setFieldsDict"
+    # A trace of air in the liquid: where a fraction is exactly zero, v1912's
+    # dilatation terms (divU/max(alpha, 1e-4)) amplify the round-off of
+    # that phase's divU.
+    sed -i 's/volScalarFieldValue alpha.air 0$/volScalarFieldValue alpha.air 0.01/' "$c/system/setFieldsDict"
+    grep -q "alpha.oil 0.2" "$c/system/setFieldsDict" && grep -q "alpha.air 0.01" "$c/system/setFieldsDict" ||
+        { echo "$c: setFieldsDict edit failed"; exit 1; }
+    sed -i 's/^\( *div(phir,alpha.air,alpha.water) *Gauss vanLeer;\)$/\1\n    div(phi,alpha.oil) Gauss vanLeer;\n    "div\\(phir,alpha.*,alpha.oil\\)" Gauss vanLeer;\n    "div\\(phir,alpha.oil,alpha.*\\)" Gauss vanLeer;/' "$c/system/fvSchemes"
+    grep -q "div(phi,alpha.oil)" "$c/system/fvSchemes" || { echo "$c: fvSchemes edit failed"; exit 1; }
+    cp "$c/constant/turbulenceProperties.water" "$c/constant/turbulenceProperties.oil"
+    sed -e 's/molWeight *18;/molWeight   160;/; s/rho0 *1027;/rho0        900;/; s/Cv *4195;/Cv          2000;/;
+            s/mu *3.645e-4;/mu          5e-4;/; s/Pr *2.289;/Pr          5;/' \
+        "$c/constant/thermophysicalProperties.water" > "$c/constant/thermophysicalProperties.oil"
+    grep -q "rho0        900;" "$c/constant/thermophysicalProperties.oil" || { echo "$c: oil thermo edit failed"; exit 1; }
+    local blend=""
+    for p in air water oil; do
+        blend="$blend        minFullyContinuousAlpha.$p 0.7;\n        minPartlyContinuousAlpha.$p 0.5;\n"
+    done
+    sn() { printf '    (%s in %s)\n    {\n        type SchillerNaumann;\n        residualRe 1e-3;\n        swarmCorrection { type none; }\n    }\n' "$1" "$2"; }
+    vm() { printf '    (%s in %s)\n    {\n        type constantCoefficient;\n        Cvm 0.5;\n    }\n' "$1" "$2"; }
+    ht() { printf '    (%s in %s)\n    {\n        type RanzMarshall;\n        residualAlpha 1e-4;\n    }\n' "$1" "$2"; }
+    st() { printf '    (%s and %s)\n    {\n        type constant;\n        sigma %s;\n    }\n' "$1" "$2" "$3"; }
+    {
+        printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    location "constant";\n    object phaseProperties;\n}\n\n'
+        printf 'type basicMultiphaseSystem;\n\nphases (air water oil);\n\n'
+        printf 'air\n{\n    type purePhaseModel;\n    diameterModel isothermal;\n    isothermalCoeffs { d0 3e-3; p0 1e5; }\n    residualAlpha 1e-6;\n}\n\n'
+        printf 'water\n{\n    type purePhaseModel;\n    diameterModel constant;\n    constantCoeffs { d 1e-4; }\n    residualAlpha 1e-6;\n}\n\n'
+        printf 'oil\n{\n    type purePhaseModel;\n    diameterModel constant;\n    constantCoeffs { d 5e-4; }\n    residualAlpha 1e-6;\n}\n\n'
+        printf 'blending\n{\n    default\n    {\n        type linear;\n%b    }\n}\n\n' "$blend"
+        printf 'surfaceTension\n(\n'; st air water 0.07; st air oil 0.03; st water oil 0.02; printf ');\n\n'
+        printf 'interfaceCompression\n(\n    (air and water) 0\n    (air and oil) 0\n    (water and oil) 0\n);\n\n'
+        printf 'aspectRatio\n(\n);\n\n'
+        printf 'drag\n(\n'; sn air water; sn water air; sn air oil; sn oil air; sn oil water; sn water oil
+        printf '    (air and water)\n    {\n        type segregated;\n        m 0.5;\n        n 8;\n        swarmCorrection { type none; }\n    }\n);\n\n'
+        printf 'virtualMass\n(\n'; vm air water; vm air oil; vm oil water; printf ');\n\n'
+        printf 'heatTransfer\n(\n'; ht air water; ht water air; ht air oil; ht oil air; ht oil water; ht water oil; printf ');\n\n'
+        printf 'phaseTransfer\n(\n);\n\nlift\n(\n);\n\nwallLubrication\n(\n);\n\nturbulentDispersion\n(\n);\n\n'
+        printf 'pMin 10000;\n'
+    } > "$c/constant/phaseProperties"
+    if [ -n "${2:-}" ]; then
+        printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    object topoSetDict;\n}\n\nactions\n(\n    { name rotor; type cellSet; action new; source boxToCell; box (0.03 0.2 -1) (0.12 0.5 1); }\n    { name rotor; type cellZoneSet; action new; source setToCellZone; set rotor; }\n);\n' > "$c/system/topoSetDict"
+        printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    location "constant";\n    object MRFProperties;\n}\n\nMRF1\n{\n    cellZone rotor;\n    active yes;\n    nonRotatingPatches ();\n    origin (0.075 0.35 0);\n    axis (0 0 1);\n    omega constant 5;\n}\n' > "$c/constant/MRFProperties"
+    fi
+}
+setTable() {  # file key body: replace the table "key ( ... );"
+    python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\n\(.*?\n\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1, flags=re.S); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
+}
+wallDistMeshWave() { printf '\nwallDist\n{\n    method meshWave;\n    nRequired yes;\n}\n' >> "$1/system/fvSchemes"; }
 linearEnergy() {
     sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$1/system/fvSchemes"
     ! grep -q "limitedLinear 1;" "$1/system/fvSchemes" || { echo "$1: linearEnergy edit failed"; exit 1; }
@@ -101,7 +188,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate
+declare -A gate fieldsOf velaEnv
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -135,18 +222,92 @@ sed -i 's/nAlphaSubCycles 2;/nAlphaSubCycles 1;/' "$c/system/fvSolution"
 grep -q "nAlphaSubCycles 1;" "$c/system/fvSolution" || { echo "$c: sub-cycle edit failed"; exit 1; }
 cases+=("bubbleColumnOneCycle 0.1")
 
+threeFields="alpha.air alpha.water alpha.oil p_rgh p U.air U.water U.oil T.air T.water T.oil
+    phi.air phi.water phi.oil"
+c="$WORK/column3Phase"
+columnCase "$c" 0.02 0.01 3
+linearEnergy "$c"
+cases+=("column3Phase 0.02")
+# OpenFOAM's own round-off growth (see the header) puts U.air near 1e-7
+# relative at 0.02 s; the density control is ~1e-3.
+gate[column3Phase]=3e-7
+fieldsOf[column3Phase]=$threeFields
+
+# column3Phase with lift and wall lubrication on every pair: Tomiyama,
+# constantCoefficient and cosine-damped LegendreMagnaudet lift; Antal,
+# Frank and Tomiyama wall lubrication.
+c="$WORK/column3PhaseLift"
+columnCase "$c" 0.02 0.01 3
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$c/constant/phaseProperties" aspectRatio '    (air in water) { type constant; E0 1.0; }'
+setTable "$c/constant/phaseProperties" lift '    (air in water) { type Tomiyama; }
+    (air in oil) { type constantCoefficient; Cl 0.3; }
+    (oil in water) { type wallDamped; lift { type LegendreMagnaudet; residualRe 1e-3; } wallDamping { type cosine; Cd 2; } }'
+setTable "$c/constant/phaseProperties" wallLubrication '    (air in water) { type Antal; Cw1 -0.01; Cw2 0.05; }
+    (air in oil) { type Frank; Cwd 10; Cwc 10; p 1.7; }
+    (oil in water) { type Tomiyama; Cwd 1; }'
+cases+=("column3PhaseLift 0.02")
+gate[column3PhaseLift]=3e-7
+fieldsOf[column3PhaseLift]=$threeFields
+
+# column3Phase with interface compression (cAlpha 0.5 air/water, 1
+# water/oil), two steps: compression sharpens OpenFOAM's own round-off
+# growth (one ulp of the water density moves its fractions by 2e-8 after
+# two steps and 7e-7 after four), so it is held to 1e-6 at t = 0.01.
+c="$WORK/column3PhaseCompression"
+columnCase "$c" 0.01 0.005 3
+linearEnergy "$c"
+setTable "$c/constant/phaseProperties" interfaceCompression '    (air and water) 0.5
+    (air and oil) 0
+    (water and oil) 1'
+cases+=("column3PhaseCompression 0.01")
+gate[column3PhaseCompression]=1e-6
+fieldsOf[column3PhaseCompression]=$threeFields
+
+c="$WORK/column3PhaseMRF"
+columnCase "$c" 0.06 0.02 3 mrf
+linearEnergy "$c"
+cases+=("column3PhaseMRF 0.06")
+fieldsOf[column3PhaseMRF]=$threeFields
+
+c="$WORK/mixerVessel2D"
+rm -rf "$c"
+cp -r "$TUT/multiphase/$APP/laminar/mixerVessel2D" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.*
+(cd "$c" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1 &&
+    of topoSet > log.topoSet 2>&1 && of setsToZones -noFlipMap > log.setsToZones 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 3e-05 "$c/system/controlDict"
+fd -entry deltaT -set 1e-05 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+tightGAMG='{ solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 1000; }'
+for s in p_rgh p_rghFinal '"pcorr.*"'; do fd -entry "solvers/$s" -set "$tightGAMG" "$c/system/fvSolution"; done
+fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"e.*"' -set "$tight" "$c/system/fvSolution"
+cases+=("mixerVessel2D 3e-05")
+fieldsOf[mixerVessel2D]="alpha.water alpha.oil alpha.mercury alpha.air p_rgh p
+    U.water U.oil U.mercury U.air T.water T.oil T.mercury T.air phi.water phi.oil phi.mercury phi.air"
+velaEnv[mixerVessel2D]="VELA_EMULATE_V1912_ALIASING=1"
+
 # --- run and compare -----------------------------------------------------------
-fields="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water"
+bubbleFields="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
 water=constant/thermophysicalProperties.water
 fail=0
-vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+vela() {  # case-dir log-file [env assignments]
+    env ${3:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 for entry in "${cases[@]}"; do
     read -r name tEnd <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     g=${gate[$name]:-1e-7}
+    fields=${fieldsOf[$name]:-$bubbleFields}
     opt=""
     if [[ $g == --l2:* ]]; then opt=--l2; g=${g#--l2:}; fi
     c="$WORK/$name"
@@ -155,7 +316,7 @@ for entry in "${cases[@]}"; do
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     (cd "$c" && of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
-    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    vela "$v" "$v/log.vela" "${velaEnv[$name]:-}" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($APP)" "$v/log.vela" || { echo "$name: vela did not run $APP"; fail=1; }
     echo "== $name (gate ${opt:+L2 }$g)"
     n=0
@@ -186,13 +347,28 @@ for entry in "${cases[@]}"; do
     if cmp -s "${v}_control/$water" "$c/$water"; then
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
-    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    vela "${v}_control" "${v}_control/log.vela" "${velaEnv[$name]:-}" || { echo "$name: control run failed"; fail=1; continue; }
     # shellcheck disable=SC2086
     if python3 "$COMPARE" $opt "${v}_control/$tEnd" "$c/$tEnd" "$g" $fields > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% density change"
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"
+    fi
+    # Emulation control: without the emulated OpenFOAM defect the result
+    # must differ (the emulation is what the comparison relies on).
+    if [ -n "${velaEnv[$name]:-}" ]; then
+        e="${v}_exact"
+        rm -rf "$e" && cp -r "$WORK/$name" "$e"
+        find "$e" -maxdepth 1 -regex '.*/[0-9.e+-]+' ! -name 0 -exec rm -rf {} +
+        rm -f "$e"/log.*
+        vela "$e" "$e/log.vela" || { echo "$name: exact run failed"; fail=1; continue; }
+        # shellcheck disable=SC2086
+        if python3 "$COMPARE" $opt "$e/$tEnd" "$c/$tEnd" "$g" $fields > "$e/compare.txt"; then
+            echo "  emulation control: the exact product PASSED, so the emulation is not exercised"; fail=1
+        else
+            echo "  emulation control: the exact product differs (as expected)"
+        fi
     fi
 done
 

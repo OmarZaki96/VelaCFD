@@ -63,6 +63,9 @@ struct OptionsHost {
     // viscosity nut (null when laminar), for viscousDissipation.
     const FvSchemes* schemes = nullptr;
     std::function<const volScalarField*()> nut = {};
+    // Compressible solvers: the density's old-time level on the cells (null
+    // before it exists), for fvc::ddt(rho, f) in options.
+    std::function<const scalar*()> rhoOld = {};
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -173,6 +176,7 @@ public:
         host_.nut = std::move(nut);
     }
     const volScalarField* density() const { return rho_; }
+    void setOldDensity(std::function<const scalar*()> rhoOld) { host_.rhoOld = std::move(rhoOld); }
 
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
