@@ -106,7 +106,7 @@ chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
 interCondensatingEvaporatingFoam, multiphaseInterFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
-reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam (two phases), reactingFoam,
+reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
 rhoReactingFoam, XiFoam and XiDyMFoam.
 
 Still to do, roughly in the order they are planned:
@@ -115,7 +115,7 @@ Still to do, roughly in the order they are planned:
 |---|---|---|
 | Incompressible | boundaryFoam, shallowWaterFoam, dnsFoam | in review |
 | Lagrangian particles | icoUncoupledKinematicParcelFoam, uncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
-| Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam, reactingMultiphaseEulerFoam with N phases and MRF | planned |
+| Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam | planned |
 | Compressible | rhoPimpleAdiabaticFoam, sonicLiquidFoam, overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
 | Heat transfer | thermoFoam, overBuoyantPimpleDyMFoam | planned |

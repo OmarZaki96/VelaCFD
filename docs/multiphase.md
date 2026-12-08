@@ -878,8 +878,8 @@ runs and different bytes after a one-ULP density change.
 ## reactingMultiphaseEulerFoam cases
 
 A case whose `system/controlDict` names `application reactingMultiphaseEulerFoam;`
-and whose `constant/phaseProperties` names `type basicMultiphaseSystem;` with
-two phases runs the same solver with OpenFOAM v1912 reactingMultiphaseEulerFoam's
+and whose `constant/phaseProperties` names `type basicMultiphaseSystem;`
+runs the same solver with OpenFOAM v1912 reactingMultiphaseEulerFoam's
 algorithm. It shares the blending, momentum and energy steps of
 [reactingTwoPhaseEulerFoam cases](#reactingtwophaseeulerfoam-cases) and
 differs in these places:
@@ -896,14 +896,32 @@ differs in these places:
   velocities are reconstructed from each phase's own flux.
 - **Courant number** from the largest of the phase and mixture fluxes.
 - `prghTotalPressure` outlets (`p0`, `U`, `phi`, `rho`).
+- **Any number of phases** (`phases (a b c ...)`). Drag, virtual mass and
+  heat transfer are read per ordered pair (`(a in b)`; drag also
+  `segregated` on `(a and b)`), each pair blended by its own blending
+  entry (`linear` with per-phase `minFully/minPartlyContinuousAlpha`, or
+  `none`). Every pair's drag and virtual mass act on both phases; each
+  phase's heat transfer sums over its pairs. `limitSum` balances the
+  limited corrections of all phases.
+- **Surface tension** (`constant` sigma) for every pair with an
+  `interfaceCompression` entry, from the curvature of the pair's interface,
+  in each phase's buoyancy flux. `cAlpha` must be 0 (no compression).
+- **MRF** (`constant/MRFProperties`): the rotating-frame acceleration in
+  the momentum and virtual-mass terms, relative fluxes in the pressure
+  equation and rotating wall velocities, as v1912.
+- `pressureWorkAlphaLimit` in a phase's `thermophysicalProperties` filters
+  its pressure work as v1912 does; `aspectRatio` `constant` entries are
+  accepted (they only feed models Vela refuses).
 
-Refused in this mode: more than two phases, `interfaceCompression`
-entries, `partialElimination`, and everything reactingTwoPhaseEulerFoam
-cases refuse.
+Refused in this mode: `interfaceCompression` cAlpha other than 0,
+`partialElimination`, `lift`, `wallLubrication`, `turbulentDispersion` and
+`phaseTransfer` models, and everything reactingTwoPhaseEulerFoam cases
+refuse except MRF.
 
 `tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `reactingMultiphaseEulerFoam` and `vela -strict` on the
-laminar bubbleColumn tutorial, linear solvers at 1e-13, to t = 0.1:
+laminar bubbleColumn tutorial (to t = 0.1), a three-phase variant of it and
+the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 
 | case | settings | largest difference |
 |---|---|---|
@@ -911,11 +929,19 @@ laminar bubbleColumn tutorial, linear solvers at 1e-13, to t = 0.1:
 | bubbleColumnLinear | linear convection of e, K and the pressure work | ~1e-7 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1 | ~1e-7 |
 | bubbleColumnOneCycle | as bubbleColumnLinear, one alpha sub-cycle | ~2e-9 |
+| column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
+| column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
+| mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 
 The sub-cycled cases are gated at 5e-7 (1e-4 in L2 for the tutorial,
 whose limitedLinear energy follows the last bit; the +0.1% density control
 differs by ~9e-4) because v1912's repeated alpha re-advection amplifies
-round-off; with one sub-cycle the gate is 1e-7. Each
+round-off; with one sub-cycle the gate is 1e-7. In column3Phase OpenFOAM's
+own result grows a one-ulp change ~16x per step after 0.02 s, so it is
+gated there at 3e-7. The Debian v1912 build blows up on mixerVessel2D
+within a few steps through its odd-cell `fvc::reconstruct` defect (see
+[multiphaseEulerFoam cases](#multiphaseeulerfoam-cases)); Vela emulates it
+there, and a control run without the emulation must differ. Each
 comparison has a must-fail control and a determinism gate, as above.
 
 ## multiphaseEulerFoam cases
