@@ -26,8 +26,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <map>
 #include <fstream>
+#include <map>
 #include <ostream>
 #include <random>
 #include <sstream>
@@ -51,8 +51,8 @@ struct MeshRefinement {
     std::unique_ptr<io::Dictionary> dict;
     DynamicRefinementControls controls;
     std::unique_ptr<DynamicRefinement> engine;
-    std::string snapshotDir;      // the rebuilt solvers' fields
-    bool meshWritten = false;     // the current mesh is written
+    std::string snapshotDir;   // the rebuilt solvers' fields
+    bool meshWritten = false;  // the current mesh is written
     // Values OpenFOAM computes once on the starting mesh (interfaceProperties'
     // deltaN), kept for the rebuilt solvers.
     std::map<std::string, scalar> startValues;
@@ -147,8 +147,8 @@ void mapPatchDict(io::Dictionary& d, const std::vector<std::vector<label>>& src,
         if (!e->isStream() || e->keyword() == "value") continue;
         const io::TokenList& t = e->stream();
         if (t.empty() || !t[0].isWord("nonuniform") || t.size() < 2) continue;
-        const int n = t[1].compound ? (t[1].compound->isLabel ? 0 : t[1].compound->nComponents)
-                                    : listComponents(t[1].text);
+        const int n =
+            t[1].compound ? (t[1].compound->isLabel ? 0 : t[1].compound->nComponents) : listComponents(t[1].text);
         if (n == 0) continue;
         const std::vector<double> old = io::readPatchEntry(d, e->keyword(), n, oldSize);
         d.setText(e->keyword(), listText(meanOf(old, src, n), n));
@@ -334,16 +334,45 @@ void IncompressibleSolver::createRefinement() {
     const io::MeshExtras& ex = case_.meshExtras();
     if (!ex.cellZones.empty() || !ex.faceZones.empty() || !ex.pointZones.empty())
         io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with zones is not supported yet");
-    if (io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces") ||
-        io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/cellLevel") ||
-        io::fileExists(case_.dir() + "/constant/polyMesh/cellLevel"))
-        io::refuse("dynamicMesh", "restarting a dynamicRefineFvMesh run from a refined mesh is not supported yet");
+    const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
+    const bool restart = io::fileExists(timeMesh + "/faces");
+    if (io::fileExists(case_.dir() + "/constant/polyMesh/cellLevel"))
+        io::refuse("dynamicMesh",
+                   "dynamicRefineFvMesh starting from a refined constant/polyMesh (with a cellLevel) "
+                   "is not supported yet");
+    if (restart && !io::fileExists(timeMesh + "/pointLevel"))
+        io::refuse("dynamicMesh", "restarting dynamicRefineFvMesh from " + startTimeName_ +
+                                      "/polyMesh without its pointLevel is not supported");
     if (const io::Dictionary* fns = case_.control().dict.findDict("functions"); fns && !fns->empty())
         io::refuse("dynamicMesh", "function objects with dynamicRefineFvMesh are not supported yet");
     try {
         r->engine = std::make_unique<DynamicRefinement>(*polyMesh_, c);
     } catch (const std::runtime_error& e) {
         io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh: ") + e.what());
+    }
+    if (restart) {
+        // A restart from a refined mesh: OpenFOAM reads <time>/polyMesh (and
+        // its refinement levels) and continues refining and unrefining it.
+        // The engine replays the refinement of the starting mesh
+        // (constant/polyMesh) and takes over the written mesh's numbering;
+        // the solver then runs on the written mesh.
+        auto overlay = std::make_shared<io::CaseOverlay>();
+        overlay->time = io::TimeDir{startTimeValue_, startTimeName_};
+        overlay->mesh = io::readPolyMesh(timeMesh, &overlay->extras);
+        overlay->fieldDir = case_.dataDir() + "/" + startTimeName_;
+        try {
+            r->engine->hex().restore(overlay->mesh, io::readSetLabels(timeMesh + "/pointLevel"));
+        } catch (const std::runtime_error& e) {
+            io::refuse("dynamicMesh",
+                       "restarting dynamicRefineFvMesh from " + startTimeName_ + "/polyMesh: " + e.what());
+        }
+        const io::MeshExtras& tex = overlay->extras;
+        if (!tex.cellZones.empty() || !tex.faceZones.empty() || !tex.pointZones.empty())
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with zones is not supported yet");
+        io::setCaseOverlay(overlay);
+        polyMesh_ = &case_.readMesh();
+        io::setCaseOverlay(nullptr);
+        r->meshWritten = true;
     }
     {
         std::random_device rd;

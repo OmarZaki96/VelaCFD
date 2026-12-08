@@ -3,11 +3,15 @@
 #include "vela/mesh/hex_refinement.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
+
+#include "vela/mesh/geometry.hpp"
 
 namespace vela {
 
@@ -275,7 +279,8 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
                 if (i & bit) continue;
                 const std::uint64_t k = edgeKey(a[i], a[i | bit]);
                 if (edgeMid_.count(k)) continue;
-                edgeMid_[k] = addPoint(scalar(0.5) * (mesh_.points[a[i]] + mesh_.points[a[i | bit]]), cellLevel_[c] + 1);
+                edgeMid_[k] =
+                    addPoint(scalar(0.5) * (mesh_.points[a[i]] + mesh_.points[a[i | bit]]), cellLevel_[c] + 1);
             }
         }
     }
@@ -313,7 +318,8 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         std::array<std::array<label, 8>, 8> child{};
         for (int o = 0; o < 8; ++o) {
             for (int q = 0; q < 8; ++q) {
-                child[o][q] = lattice((o & 1) + (q & 1), ((o >> 1) & 1) + ((q >> 1) & 1), ((o >> 2) & 1) + ((q >> 2) & 1));
+                child[o][q] =
+                    lattice((o & 1) + (q & 1), ((o >> 1) & 1) + ((q >> 1) & 1), ((o >> 2) & 1) + ((q >> 2) & 1));
             }
         }
         // Sub-faces of the 6 faces.
@@ -576,6 +582,10 @@ void HexRefinement::compactPoints() {
         lev.push_back(pointLevel_[p]);
     }
     if (static_cast<label>(pts.size()) == nP) return;
+    remapPoints(newIndex, std::move(pts), std::move(lev));
+}
+
+void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<Vec3> pts, std::vector<label> lev) {
     mesh_.points = std::move(pts);
     pointLevel_ = std::move(lev);
     for (auto& a : anchors_) {
@@ -643,6 +653,148 @@ void HexRefinement::compactPoints() {
             s.centre = -1;
         }
     }
+}
+
+void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& targetPointLevel) {
+    const auto fail = [](const std::string& why) {
+        throw std::runtime_error("the refined mesh does not match the starting mesh refined by hexRef8: " + why);
+    };
+    if (targetPointLevel.size() != target.points.size()) fail("pointLevel has the wrong size");
+    // Point lookup by position: a grid of a tenth of the smallest edge.
+    scalar minEdge = std::numeric_limits<scalar>::max();
+    for (label f = 0; f < target.nFaces(); ++f) {
+        const label* v = target.face(f);
+        const label n = target.faceSize(f);
+        for (label k = 0; k < n; ++k)
+            minEdge = std::min(minEdge, mag(target.points[v[k]] - target.points[v[(k + 1) % n]]));
+    }
+    if (!(minEdge > 0)) fail("zero-length edge");
+    const scalar h = minEdge / 10, tol = minEdge / 100;
+    const auto cellOf = [&](const Vec3& x) {
+        return std::array<long long, 3>{static_cast<long long>(std::floor(x.x / h)),
+                                        static_cast<long long>(std::floor(x.y / h)),
+                                        static_cast<long long>(std::floor(x.z / h))};
+    };
+    struct GridHash {
+        std::size_t operator()(const std::array<long long, 3>& k) const {
+            return static_cast<std::size_t>(k[0] * 73856093LL ^ k[1] * 19349663LL ^ k[2] * 83492791LL);
+        }
+    };
+    std::unordered_map<std::array<long long, 3>, std::vector<label>, GridHash> grid;
+    for (std::size_t p = 0; p < target.points.size(); ++p)
+        grid[cellOf(target.points[p])].push_back(static_cast<label>(p));
+    const auto find = [&](const Vec3& x) {
+        const auto c = cellOf(x);
+        label best = -1;
+        scalar bd = tol;
+        for (long long i = -1; i <= 1; ++i)
+            for (long long j = -1; j <= 1; ++j)
+                for (long long k = -1; k <= 1; ++k) {
+                    const auto it = grid.find({c[0] + i, c[1] + j, c[2] + k});
+                    if (it == grid.end()) continue;
+                    for (label p : it->second) {
+                        const scalar d = mag(target.points[p] - x);
+                        if (d < bd) {
+                            bd = d;
+                            best = p;
+                        }
+                    }
+                }
+        return best;
+    };
+    // Replay, one level at a time.
+    for (label level = 0;; ++level) {
+        const MeshGeometry g = computeGeometry(mesh_);
+        std::vector<label> cells;
+        for (label c = 0; c < mesh_.nCells; ++c) {
+            if (cellLevel_[c] != level) continue;
+            const label p = find(g.cellCentres[c]);
+            if (p >= 0 && targetPointLevel[p] == level + 1) cells.push_back(c);
+        }
+        if (cells.empty()) break;
+        refine(cells, g.cellCentres, g.faceCentres);
+    }
+    compactPoints();
+    if (mesh_.nCells != target.nCells || mesh_.points.size() != target.points.size() ||
+        mesh_.nFaces() != target.nFaces())
+        fail(std::to_string(mesh_.nCells) + " cells, " + std::to_string(mesh_.points.size()) +
+             " points after the replay, " + std::to_string(target.nCells) + " cells and " +
+             std::to_string(target.points.size()) + " points in the mesh");
+    // Points: the target's numbering and positions.
+    std::vector<label> pointMap(mesh_.points.size(), -1);
+    std::vector<char> taken(target.points.size(), 0);
+    for (std::size_t p = 0; p < mesh_.points.size(); ++p) {
+        const label q = find(mesh_.points[p]);
+        if (q < 0 || taken[q]) fail("no matching point at a refined point");
+        taken[q] = 1;
+        pointMap[p] = q;
+    }
+    std::vector<label> lev(target.points.size());
+    for (std::size_t p = 0; p < pointMap.size(); ++p) lev[pointMap[p]] = pointLevel_[p];
+    for (std::size_t q = 0; q < lev.size(); ++q) {
+        if (lev[q] != targetPointLevel[q]) fail("point levels differ");
+    }
+    remapPoints(pointMap, target.points, lev);
+    // Cells: matched by their point sets.
+    std::map<std::vector<label>, label> targetCell;
+    {
+        std::vector<std::vector<label>> cp(static_cast<std::size_t>(target.nCells));
+        for (label f = 0; f < target.nFaces(); ++f) {
+            const label* v = target.face(f);
+            for (label k = 0; k < target.faceSize(f); ++k) {
+                cp[target.owner[f]].push_back(v[k]);
+                if (f < target.nInternalFaces()) cp[target.neighbour[f]].push_back(v[k]);
+            }
+        }
+        for (std::size_t c = 0; c < cp.size(); ++c) {
+            std::sort(cp[c].begin(), cp[c].end());
+            cp[c].erase(std::unique(cp[c].begin(), cp[c].end()), cp[c].end());
+            targetCell[cp[c]] = static_cast<label>(c);
+        }
+    }
+    const std::vector<std::vector<label>> mine = cellPoints();
+    std::vector<label> cellMap(mine.size(), -1);
+    std::vector<char> cellTaken(static_cast<std::size_t>(target.nCells), 0);
+    for (std::size_t c = 0; c < mine.size(); ++c) {
+        const auto it = targetCell.find(mine[c]);
+        if (it == targetCell.end() || cellTaken[it->second]) fail("no matching cell");
+        cellTaken[it->second] = 1;
+        cellMap[c] = it->second;
+    }
+    {
+        std::vector<std::array<label, 8>> a(anchors_.size());
+        std::vector<label> cl(anchors_.size()), cs(anchors_.size());
+        for (std::size_t c = 0; c < cellMap.size(); ++c) {
+            a[cellMap[c]] = anchors_[c];
+            cl[cellMap[c]] = cellLevel_[c];
+            cs[cellMap[c]] = cellSplit_[c];
+        }
+        anchors_ = std::move(a);
+        cellLevel_ = std::move(cl);
+        cellSplit_ = std::move(cs);
+    }
+    // Faces: the target's numbering, matched by their point sets.
+    std::map<std::vector<label>, label> targetFace;
+    for (label f = 0; f < target.nFaces(); ++f) {
+        std::vector<label> v(target.face(f), target.face(f) + target.faceSize(f));
+        std::sort(v.begin(), v.end());
+        targetFace[v] = f;
+    }
+    std::unordered_map<Key, label, KeyHash> faces;
+    for (const auto& [key, f] : meshFace_) {
+        std::vector<label> v(mesh_.face(f), mesh_.face(f) + mesh_.faceSize(f));
+        std::sort(v.begin(), v.end());
+        const auto it = targetFace.find(v);
+        if (it == targetFace.end()) fail("no matching face");
+        faces[key] = it->second;
+    }
+    if (faces.size() != static_cast<std::size_t>(target.nFaces())) fail("face counts differ");
+    for (std::size_t pi = 0; pi < target.patches.size() && pi < mesh_.patches.size(); ++pi) {
+        if (target.patches[pi].size != mesh_.patches[pi].size)
+            fail("patch " + target.patches[pi].name + " sizes differ");
+    }
+    meshFace_ = std::move(faces);
+    mesh_ = target;
 }
 
 std::vector<std::vector<label>> HexRefinement::cellPoints() const {

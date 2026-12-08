@@ -2024,6 +2024,25 @@ fd -entry writeInterval -set 2 "$c2/system/controlDict"
 cases+=("cavityRefine2D pimpleFoam velaPimple 0.05 U p phi Uf cellLevel")
 tolerance[cavityRefine2D]=1e-10
 refined[cavityRefine2D]=1
+# Restarts from a refined mesh: OpenFOAM runs cavityRefine (3-D) and
+# cavityRefine2D to the middle time, writing the refined mesh with its
+# cellLevel, pointLevel and refinementHistory; both codes continue from it,
+# refining and unrefining further.
+amrRestart() {  # name base middle end
+    local n=$1 c=$WORK/$1
+    rm -rf "$c" && cp -r "$WORK/$2" "$c"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    (cd "$c" && pimpleFoam > log.start 2>&1) || { echo "$n: the OpenFOAM start run failed"; tail "$c/log.start"; exit 1; }
+    rm -rf "$c/0"
+    fd -entry endTime -set "$4" "$c/system/controlDict"
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    cases+=("$n pimpleFoam velaPimple $4 U p phi Uf cellLevel")
+    tolerance[$n]=1e-10
+    refined[$n]=1
+}
+amrRestart cavityRefine2DRestart cavityRefine2D 0.02 0.05
+amrRestart cavityRefineRestart cavityRefine 0.04 0.1
 # The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
 # cavity's wall functions on every wall. After an unrefinement nut is the
 # mapped one (not the model's function of k and epsilon) until the model
