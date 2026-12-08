@@ -209,6 +209,11 @@ matches OpenFOAM's decomposed run to 1e-11, but no serial run: its walls
 leave p without a fixed level, pRefCell 0 is a different cell on processor
 0, and on a moving mesh the reference cell is not a mere constant
 (OpenFOAM's decomposed run differs from its serial one by 1e-3 in U).
+Rigid bodies moved by the flow (sixDoFRigidBodyMotion and rigidBodyMotion
+on the floatingObject mesh, the body cut between 2 processors) match
+OpenFOAM's decomposed run to about 1e-6 after 5 steps: the flow starting
+from rest amplifies round-off, so the decomposition alone moves either
+code by about 1e-5 and the serial run is not a reference.
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).
