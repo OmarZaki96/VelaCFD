@@ -315,9 +315,13 @@ void IncompressibleSolver::createRefinement() {
         }
         for (std::size_t i = 0; i + 1 < words.size(); i += 2) c.correctFluxes.emplace_back(words[i], words[i + 1]);
         for (const auto& [phiName, UName] : c.correctFluxes) {
+            // OpenFOAM v1912 writes NaN into such a flux at the first
+            // refinement (and stops there with FOAM_SIGFPE), so there is no
+            // reference to follow.
             if (UName != "none")
                 io::refuse("dynamicMesh", "dynamicRefineFvMesh correctFluxes (" + phiName + " " + UName +
-                                              "): only 'none' is supported so far");
+                                              "): only 'none' is supported (OpenFOAM v1912 maps NaN into the "
+                                              "flux otherwise)");
         }
     }
     if (c.maxRefinement <= 0) throw std::runtime_error("dynamicRefineFvMesh: maxRefinement must be positive");

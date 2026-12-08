@@ -563,7 +563,7 @@ prismRefine). v1912's wedge refinement is unstable with an unsteady
 inlet; VelaCFD follows it to the blow-up.
 
 Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
-`correctFluxes` with a velocity field other than `none`, interFoam with
+`correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), interFoam with
 `correctPhi no`, other turbulence models and
 turbulence in `interFoam`, a `constant/polyMesh` that is itself refined
 (with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
