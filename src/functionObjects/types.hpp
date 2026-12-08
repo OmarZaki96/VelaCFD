@@ -442,6 +442,13 @@ public:
     void execute() override;
     void write() override;
 
+    // Results are made again on the new mesh after a refinement.
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override {
+        results_.clear();
+        done_ = false;
+    }
+
 private:
     struct Result {
         std::unique_ptr<fv::volScalarField> s;
@@ -496,6 +503,9 @@ public:
     std::string type() const override { return "PecletNo"; }
     void execute() override;
     void write() override;
+
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override { Pe_.reset(); }
 
 private:
     std::string resultName_;
@@ -695,6 +705,9 @@ public:
     void execute() override;
     void write() override;
 
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override { results_.clear(); }
+
 private:
     struct Result {
         std::string field;
@@ -714,6 +727,14 @@ public:
     void execute() override;
     void write() override;
 
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override {
+        for (Result& r : results_) {
+            r.s.reset();
+            r.v.reset();
+        }
+    }
+
 private:
     struct Result {
         std::string field, result;
@@ -731,6 +752,9 @@ public:
     std::string type() const override { return "flux"; }
     void execute() override;
     void write() override;
+
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override { flux_.reset(); }
 
 private:
     std::string field_, resultName_;
@@ -811,6 +835,9 @@ public:
     void execute() override;
     void write() override;
 
+    bool supportsMeshChange() const override { return true; }
+    void attachMesh() override;
+
 private:
     std::vector<std::string> fields_;
     double threshold_ = 0;
@@ -827,6 +854,9 @@ public:
     std::string type() const override { return "histogram"; }
     void execute() override;
     void write() override;
+
+    bool supportsMeshChange() const override { return true; }
+    void attachMesh() override;
 
 private:
     std::string field_;
@@ -892,6 +922,8 @@ public:
     void execute() override { run(executeCalls_); }
     void write() override { run(writeCalls_); }
     void end() override { run(endCalls_); }
+
+    bool supportsMeshChange() const override { return true; }
 
 private:
     void run(const std::vector<std::string>& calls) const;
@@ -1048,6 +1080,8 @@ public:
     std::string type() const override { return "abort"; }
     void execute() override;
     void end() override;
+
+    bool supportsMeshChange() const override { return true; }
 
 private:
     void removeFile() const;
@@ -1326,6 +1360,7 @@ class WriteDictionary : public FunctionObject {
 public:
     WriteDictionary(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "writeDictionary"; }
+    bool supportsMeshChange() const override { return true; }
     void execute() override {}
     void write() override {}
 };

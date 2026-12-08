@@ -537,8 +537,12 @@ starting mesh, and `fieldAverage` means are mapped like the solver's
 fields. Supported: `probes`, `forces`, `forceCoeffs`, `fieldMinMax`,
 `volFieldValue`, `surfaceFieldValue` (patch), `fieldAverage`,
 `solverInfo`, `residuals`, `vorticity`, `Q`, `CourantNo`, `enstrophy`,
-`pressure`, `wallShearStress`, `yPlus`, `writeObjects`, `timeInfo` and
-`continuityError` (gate cavityRefineFO in
+`pressure`, `wallShearStress`, `yPlus`, `writeObjects`, `timeInfo`,
+`continuityError`, the field operations (`mag`, `magSqr`, `components`,
+`grad`, `div`, `add`, `subtract` and the like), `PecletNo`, `zeroGradient`,
+`surfaceInterpolate`, `flux`, `fieldExtents`, `histogram`,
+`writeDictionary`, `systemCall` and `abort` (gates cavityRefineFO and
+cavityRefineFO2 in
 `tests/functionObjects/openfoam_validation.sh`); other function objects are
 refused.
 
