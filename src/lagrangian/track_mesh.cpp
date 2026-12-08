@@ -216,6 +216,23 @@ TrackMeshView TrackMesh::view() const {
     return v;
 }
 
+TrackMeshView TrackMesh::hostView() const {
+    TrackMeshView v;
+    v.points = mesh_.points.data();
+    v.faceOffsets = mesh_.faceOffsets.data();
+    v.faceVertices = mesh_.faceVertices.data();
+    v.owner = mesh_.owner.data();
+    v.neighbour = mesh_.neighbour.data();
+    v.cellOffsets = cellOffsetsHost_.data();
+    v.cellFaces = cellFacesHost_.data();
+    v.tetBasePt = tetBaseHost_.data();
+    v.cellCentres = geometry_.cellCentres.data();
+    v.facePatch = facePatchHost_.data();
+    v.nInternalFaces = mesh_.nInternalFaces();
+    v.nFaces = mesh_.nFaces();
+    return v;
+}
+
 label TrackMesh::findNearestCell(const Vec3& p) const {
     // Search rings of bins outwards until the best distance is certain.
     label best = -1;

@@ -186,7 +186,10 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
   src/lagrangian/mppic.cpp
+  src/lagrangian/cloud_files.cpp
+  src/lagrangian/dsmc_cloud.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/dsmc.cpp
   src/solvers/dpm.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
