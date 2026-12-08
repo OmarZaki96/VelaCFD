@@ -169,6 +169,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/two_liquid_mixing.cpp
   src/solvers/two_phase_euler.cpp
   src/solvers/reacting_multiphase_euler.cpp
+  src/solvers/reacting_multiphase_alpha.cpp
+  src/solvers/reacting_multiphase_pressure.cpp
   src/solvers/reacting_phase_change.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
