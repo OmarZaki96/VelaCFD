@@ -97,7 +97,7 @@ public:
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
-                       bool premixed = false);
+                       bool premixed = false, bool overset = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -152,7 +152,11 @@ public:
     void legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource);
     // fvc::ddtCorr(rho, U, phi) weighted by rhorAUf, added to phiHbyA (with
     // MRF zones, zeroed on their faces first).
-    void addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv::surfaceScalarField& phiHbyA);
+    // faceMask: the correction times it (overset: the old face mask);
+    // phiOld: the old flux phi.oldTime() even on a moving mesh
+    // (fvc::ddtCorr(rho, U, phi) without rhoUf, overBuoyantPimpleDyMFoam).
+    void addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv::surfaceScalarField& phiHbyA,
+                       const scalar* faceMask = nullptr, bool phiOld = false);
     // constrainPressure: fixedFluxPressure gradients of p from the mass flux
     // phiHbyA, rho and U on the boundary and the face coefficient gammaB
     // (per boundary face).

@@ -375,7 +375,8 @@ namespace {
 enum HeKind : int { heOther = 0, heFixed = 1, heGradient = 2, heMixed = 3 };
 
 int energyKind(const fv::PatchField<scalar>& pf) {
-    if (pf.isEmpty() || pf.coupled()) return heOther;
+    // overset keeps its type (OpenFOAM: not a fixed/gradient/mixed type).
+    if (pf.isEmpty() || pf.coupled() || pf.type() == "overset") return heOther;
     const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
     if (!m) {
         // Symmetry and wedge keep their constraint types.

@@ -67,6 +67,9 @@
 #   circuitBoardCooling  the whole tutorial: the 1D baffle and the 3D baffle
 #                        region (thermalBaffle region model), region T
 #                        compared too; the control scales its heat source Q
+#   movingBox            overBuoyantPimpleDyMFoam movingBox (overset: a box
+#                        oscillating through a background mesh, laminar,
+#                        10 steps of 2 ms), cellTypes, rhoUf and dpdt too
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -420,6 +423,38 @@ fieldList[circuitBoardCooling]="U p_rgh p T phi alphat nut k epsilon"
 regionFields[circuitBoardCooling]="baffle3DRegion T"
 sourceControl[circuitBoardCooling]=baffle3DRegion/Q
 tol[circuitBoardCooling]=1e-6
+
+# overBuoyantPimpleDyMFoam movingBox: a box mesh oscillating through a
+# background mesh, coupled by overset interpolation (inverseDistance stencil
+# recomputed every step), laminar compressible air with gravity, rhoEqn
+# solved with the overset rows, cellMask/faceMask flux masking, rhoUf
+# blending on newly uncovered faces, dpdt with the mesh flux (written, as
+# OpenFOAM does on a dynamic mesh). Ten fixed time steps (Courant number
+# up to 0.45; a fixed step keeps the must-fail control's time names); the
+# old levels of rho and p_rgh are NOT interpolated (OpenFOAM's hash order).
+c="$WORK/movingBox"
+rm -rf "$c" && cp -r "$TUT/overBuoyantPimpleDyMFoam/movingBox" "$c" && chmod -R u+w "$c" && rm -rf "$c"/log.*
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "movingBox: mesh preparation failed"; exit 1; }
+fd -entry libs -remove "$c/system/controlDict"  # OpenFOAM libraries (-strict reports them)
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 0.002 "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+for k in $(foamDictionary -entry solvers -keywords "$c/system/fvSolution"); do
+    fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
+    fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+    fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+done
+cases+=("movingBox 0.02")
+app[movingBox]=overBuoyantPimpleDyMFoam
+fieldList[movingBox]="U p_rgh p T phi rhoUf dpdt cellTypes"
+perturb[movingBox]="$HERE/../compressible/perturb_mu.py"
 
 for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do

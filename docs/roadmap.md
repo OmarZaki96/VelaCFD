@@ -100,7 +100,7 @@ SRFPimpleFoam, adjointShapeOptimizationFoam, overSimpleFoam,
 overPimpleDyMFoam, scalarTransportFoam, potentialFoam, laplacianFoam,
 financialFoam, solidDisplacementFoam, solidEquilibriumDisplacementFoam,
 rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam,
-sonicFoam, buoyantSimpleFoam, buoyantPimpleFoam,
+sonicFoam, buoyantSimpleFoam, buoyantPimpleFoam, overBuoyantPimpleDyMFoam,
 buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
 chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
@@ -118,7 +118,7 @@ Still to do, roughly in the order they are planned:
 | Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam | planned |
 | Compressible | rhoPimpleAdiabaticFoam, sonicLiquidFoam, overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
-| Heat transfer | overBuoyantPimpleDyMFoam | planned |
+| Heat transfer | overBuoyantPimpleDyMFoam | in review |
 | Electromagnetics | electrostaticFoam, magneticFoam, mhdFoam | planned |
 | Discrete methods | dsmcFoam, mdFoam, mdEquilibrationFoam | planned |
 | Optimisation | adjointOptimisationFoam | planned |

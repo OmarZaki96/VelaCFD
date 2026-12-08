@@ -80,6 +80,7 @@ enum class Kind {
     adjointShape,
     pimple,
     overPimple,
+    overBuoyantPimple,
     overSimple,
     nonNewtonianIco,
     ico,
@@ -208,6 +209,8 @@ const std::vector<Application> applications = {
      "transient buoyant incompressible (Boussinesq), PIMPLE, with temperature (laminar, RAS, LES)"},
     {"buoyantSimpleFoam", Kind::buoyantSimple, "steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES)"},
     {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
+    {"overBuoyantPimpleDyMFoam", Kind::overBuoyantPimple,
+     "transient buoyant compressible on moving overset meshes (inverseDistance)"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
@@ -407,6 +410,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str());
             case Kind::buoyantPimple:
                 return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
+            case Kind::overBuoyantPimple:
+                return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str());
             case Kind::rhoPorousSimple:
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:

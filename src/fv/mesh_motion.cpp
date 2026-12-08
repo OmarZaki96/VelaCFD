@@ -335,6 +335,10 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     }
     if (type == "dynamicOversetFvMesh") {
         m->overset_ = true;
+        // dynamicFvMesh keeps the (optional) coefficient dictionary;
+        // dynamicOversetFvMesh reads nothing from it, so an empty one is
+        // used (entries in it stay unread and are reported).
+        dict.findDict(type + "Coeffs");
     } else if (type != "dynamicMotionSolverFvMesh") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
                                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
