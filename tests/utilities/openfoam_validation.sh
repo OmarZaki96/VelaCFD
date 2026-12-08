@@ -1518,5 +1518,125 @@ SH
     echo "ok   changeDictionary tutorial calls: $n_ok identical"
 fi
 
+# Runs both splitMeshRegions with the given arguments on copies of <dir> and
+# compares the whole case (compare_trees.py). A must-fail control may give
+# VelaCFD another case.
+split_pair() {  # name dir expect args [vela-args [vela-dir]]
+    local name=$1 dir=$2 expect=$3 args=$4 vargs=${5:-$4} vdir=${6:-$2}
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$vdir" "$WORK/$name.vela"
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.of" && splitMeshRegions $args >log.splitMeshRegions 2>&1) || {
+        echo "FAIL $name: OpenFOAM splitMeshRegions failed"; fail=1; return; }
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.vela" && "$BUILD/vela" splitMeshRegions $vargs >log.splitMeshRegions 2>&1) || {
+        echo "FAIL $name: vela splitMeshRegions failed:"; tail -3 "$WORK/$name.vela/log.splitMeshRegions"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.splitMeshRegions) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected splitMeshRegions; then
+    S=$WORK/split-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Cavity 6x6 with three cell zones (one split by another) and cells in
+    # no zone, and a nonuniform field on 12 patch types.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/zones"
+    sed -i 's/(20 20 1)/(6 6 1)/' "$S/zones/system/blockMeshDict"
+    prepare "$S/zones"
+    cat >"$S/zones/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name lower; type cellSet; action new; source boxToCell; box (0 0 -1) (1 0.04 1); }
+    { name core; type cellSet; action new; source boxToCell; box (0.03 0.03 -1) (0.07 0.07 1); }
+    { name upper; type cellSet; action new; source boxToCell; box (0 0.08 -1) (1 1 1); }
+    { name lowerZone; type cellZoneSet; action new; source setToCellZone; set lower; }
+    { name coreZone; type cellZoneSet; action new; source setToCellZone; set core; }
+    { name upperZone; type cellZoneSet; action new; source setToCellZone; set upper; }
+    { name lid; type faceSet; action new; source patchToFace; patch movingWall; }
+    { name lidZone; type faceZoneSet; action new; source setToFaceZone; faceSet lid; }
+);
+DICT
+    (cd "$S/zones" && topoSet >log.topoSet 2>&1)
+    python3 - "$S/zones/0" <<'PY'
+import sys
+d = sys.argv[1]
+vals = " ".join(str(i + 1) for i in range(36))
+types = {
+    "fixedValue": "type fixedValue; value uniform 7;",
+    "calculated": "type calculated; value nonuniform List<scalar> 18(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18);",
+    "inletOutlet": "type inletOutlet; inletValue uniform 7; value uniform 7;",
+    "outletInlet": "type outletInlet; outletValue uniform 7;",
+    "fixedGradient": "type fixedGradient; gradient uniform 2; value uniform 7;",
+    "zeroGradient": "type zeroGradient;",
+    "slip": "type slip;",
+    "totalPressure": "type totalPressure; p0 uniform 7;",
+    "uniformFixedValue": "type uniformFixedValue; uniformValue constant 7;",
+    "fixedMean": "type fixedMean; meanValue 7; value uniform 7;",
+    "nutkWallFunction": "type nutkWallFunction; value uniform 7;",
+    "mixed": "type mixed; refValue uniform 1; refGradient uniform 0; valueFraction uniform 1; value uniform 1;",
+}
+for n, t in types.items():
+    with open(f"{d}/f_{n}", "w") as f:
+        f.write("FoamFile { version 2.0; format ascii; class volScalarField; object f_%s; }\n"
+                "dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> 36 (%s);\n"
+                "boundaryField { movingWall { type zeroGradient; } fixedWalls { %s } frontAndBack { type empty; } }\n"
+                % (n, vals, t))
+PY
+    # Every cell in a zone, for -cellZonesOnly.
+    cp -r "$S/zones" "$S/only"
+    sed -i 's/box (0.03 0.03 -1) (0.07 0.07 1)/box (0 0.04 -1) (1 0.08 1)/' "$S/only/system/topoSetDict"
+    (cd "$S/only" && topoSet >log.topoSet 2>&1)
+    split_pair splitMeshRegions_zones "$S/zones" pass "-cellZones -overwrite"
+    split_pair splitMeshRegions_cellZonesOnly "$S/only" pass "-cellZonesOnly -overwrite"
+    # Control: VelaCFD splits the case whose middle band is one zone.
+    split_pair splitMeshRegions_control "$S/zones" fail "-cellZones -overwrite" "-cellZones -overwrite" "$S/only"
+
+    # Every tutorial that runs splitMeshRegions: its Allrun with OpenFOAM up
+    # to splitMeshRegions, then both with the tutorial's arguments.
+    n_ok=0
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=splitMeshRegions_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "$S/$name"
+        cp -rL "$tut" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            awk '/splitMeshRegions/{exit} {print}' "$(basename "$allrun")" | grep -v 'RunFunctions\|cd "${0\|^cd \|exit' >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    case "$1" in
+        blockMesh|topoSet|subsetMesh|setFields|extrudeMesh|createPatch|extrudeToRegionMesh|surfaceFeatureExtract|\
+        surfaceFeatures|snappyHexMesh|transformPoints|mirrorMesh|refineMesh|createBaffles|mergeOrSplitBaffles|setSet|\
+        stitchMesh|mergeMeshes|renumberMesh|changeDictionary)
+            "$@" >"log.$1.$RANDOM" 2>&1 ;;
+        *) : ;;
+    esac
+}
+runParallel() { :; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+SH
+            bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+            rm -f rf.sh pre.sh
+        )
+        args=$(grep -m1 'splitMeshRegions' "$allrun" | sed 's/.*splitMeshRegions//')
+        before=$fail
+        split_pair "$name" "$S/$name" pass "$args" >"$S/result.txt"
+        grep -v '^ok' "$S/result.txt" || true
+        [ $fail != "$before" ] || n_ok=$((n_ok + 1))
+        rm -rf "$S/$name"
+    done < <(grep -rl --include='All*' 'runApplication.*splitMeshRegions' "$TUT" | sort)
+    echo "ok   splitMeshRegions tutorials: $n_ok identical"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

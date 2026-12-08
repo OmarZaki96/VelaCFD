@@ -17,6 +17,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela blockMesh` | blockMesh | done (no projection, mergePatchPairs) |
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
 | `vela changeDictionary` | changeDictionary | done |
+| `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
 
 ## setFields
 
@@ -530,3 +531,47 @@ options and `-disablePatchGroups`) and on every changeDictionary call of
 the tutorial Allruns (39 calls, each Allrun replayed with OpenFOAM's mesh
 tools). Every file of the case must hold the same tokens. A must-fail
 control drops the patch groups on one side.
+
+## splitMeshRegions
+
+```bash
+vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite [-case <dir>]
+```
+
+Splits the mesh into regions for multi-region (conjugate heat transfer)
+cases, as OpenFOAM's splitMeshRegions does:
+
+- With `-cellZones` a region is a set of cells connected without crossing
+  a cell zone boundary (cells in no zone count as one more zone); regions
+  are numbered from the lowest cell. With `-cellZonesOnly` each cell zone is
+  a region. A region takes its zone's name, else `domain<i>`.
+- Each pair of regions that share faces gets two `mappedWall` patches,
+  `<a>_to_<b>` and `<b>_to_<a>` (`sampleMode nearestPatchFace`), after the
+  original patches. Interfaces are numbered in the order OpenFOAM's
+  128-bucket hash table of region pairs lists them.
+- Each region mesh goes to `constant/<region>/polyMesh` with the region's
+  faces of the original patches, then its side of each interface (pointing
+  out of the region); patches without faces are removed. Zones keep their
+  members, sorted. `pointRegionAddressing`, `faceRegionAddressing`
+  (±(face+1), negative when flipped), `cellRegionAddressing` and
+  `boundaryRegionAddressing` (original patch, -1 for interfaces) map back
+  to the original mesh.
+- Volume fields of the start time go to `<time>/<region>`: values are
+  mapped as subsetMesh maps them, interface patches are `calculated` with
+  value 0. `constant/cellToRegion` and `<time>/cellToRegion` hold the
+  region of every cell. Regions without `system/<region>/fvSchemes` or
+  `fvSolution` get empty ones.
+
+Not supported yet: regions from connectivity alone or face zones
+(`-makeCellZones`, `-blockedFaces`, `-useFaceZones`, `-largestOnly`,
+`-insidePoint`, ...), writing to a new time (without `-overwrite`), surface
+and point fields, more than 128 interfaces.
+
+### Validation
+
+The `splitMeshRegions` section of `tests/utilities/openfoam_validation.sh`
+runs both tools on a 6x6 cavity with three cell zones and cells in none
+(nonuniform fields on 12 patch types, `-cellZones` and `-cellZonesOnly`) and
+on every tutorial whose Allrun calls splitMeshRegions (13 runs, each Allrun
+replayed with OpenFOAM up to splitMeshRegions). Every file of the case must
+hold the same tokens. A must-fail control splits a case with other zones.

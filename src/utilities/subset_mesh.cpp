@@ -26,6 +26,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "mesh_subset.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -36,68 +37,6 @@
 namespace vela::utilities {
 
 namespace fs = std::filesystem;
-
-namespace {
-
-bool allSame(const std::vector<double>& v, int nc) {
-    for (std::size_t i = static_cast<std::size_t>(nc); i < v.size(); ++i)
-        if (v[i] != v[i % static_cast<std::size_t>(nc)]) return false;
-    return true;
-}
-
-std::string entryText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts) {
-    if (!v.empty() && allSame(v, nc)) {
-        std::string s = "uniform ";
-        if (nc == 1) {
-            io::appendScalar(s, v[0], opts.precision);
-        } else {
-            s += "(";
-            for (int k = 0; k < nc; ++k) {
-                if (k) s += " ";
-                io::appendScalar(s, v[static_cast<std::size_t>(k)], opts.precision);
-            }
-            s += ")";
-        }
-        return s;
-    }
-    return listText(v, nc, type, opts);
-}
-
-// Per-face entries of a patch: "uniform X" or "nonuniform List<T> ...",
-// value included.
-struct FaceEntry {
-    std::string key;
-    int nc;
-    const char* type;
-};
-
-std::vector<FaceEntry> faceEntries(const io::Dictionary& d, int fieldNc) {
-    std::vector<FaceEntry> out;
-    for (const io::Entry* e : d.entries()) {
-        if (e->isDict()) continue;
-        const io::TokenList& t = e->stream();
-        if (t.size() < 2) continue;
-        if (t[0].isWord("nonuniform")) {
-            const int nc = listComponents(t[1]);
-            if (nc == 0)
-                io::refuse("subsetMesh",
-                           d.path() + "/" + e->keyword() + ": list entries other than scalar/vector/tensor lists");
-            out.push_back({e->keyword(), nc, listType(nc, t[1])});
-        } else if (t[0].isWord("uniform")) {
-            int nc = 1;
-            if (t[1].isPunct('(')) {
-                nc = 0;
-                for (std::size_t i = 2; i < t.size() && !t[i].isPunct(')'); ++i) ++nc;
-            }
-            const char* type = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
-            (void)fieldNc;
-            out.push_back({e->keyword(), nc, type});
-        }
-    }
-    return out;
-}
-
-}  // namespace
 
 int runSubsetMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", setName, exposedPatch, resultTime;
@@ -165,140 +104,58 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
             keep[static_cast<std::size_t>(c)] = 1;
         }
 
-        // Cells.
-        std::vector<label> cellMap, newCell(static_cast<std::size_t>(nCells), -1);
-        for (label c = 0; c < nCells; ++c)
-            if (keep[static_cast<std::size_t>(c)]) {
-                newCell[static_cast<std::size_t>(c)] = static_cast<label>(cellMap.size());
-                cellMap.push_back(c);
-            }
-        std::cout << "Subset " << cellMap.size() << " of " << nCells << " cells\n\n";
+        MeshSubset sub;
+        subsetCells(mesh, keep, sub);
+        std::cout << "Subset " << sub.cellMap.size() << " of " << nCells << " cells\n\n";
 
-        // Faces: internal, then the patches (exposed faces at the end of
-        // their patch). faceMap holds the original face; flip marks exposed
-        // faces whose kept cell was the neighbour.
-        struct NewFace {
-            label orig;
-            bool flip;
-        };
-        std::vector<NewFace> faces;
-        for (label f = 0; f < nInternal; ++f)
-            if (keep[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] &&
-                keep[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
-                faces.push_back({f, false});
-        const label newInternal = static_cast<label>(faces.size());
-        std::vector<NewFace> exposed;
+        // Boundary faces patch by patch; internal faces with one kept cell
+        // ("exposed") go, pointing out of it, to the end of the -patch patch
+        // or of a new patch oldInternalFaces.
+        std::vector<SubsetFace> exposed;
         for (label f = 0; f < nInternal; ++f) {
             const bool o = keep[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
             const bool n = keep[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
             if (o != n) exposed.push_back({f, n});
         }
-        const bool addPatch = exposedIndex < 0;
-        std::vector<Patch> patches;
-        std::vector<io::PatchInfo> infos;
-        std::vector<label> patchFirstExposed;  // index into faces of each patch's first exposed face, or -1
+        auto& faces = sub.faces;
         for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
-            Patch p = mesh.patches[q];
-            p.start = static_cast<label>(faces.size());
+            SubsetPatch sp;
+            sp.patch = mesh.patches[q];
+            sp.info = extras.patches[q];
+            sp.orig = static_cast<int>(q);
+            sp.patch.start = static_cast<label>(faces.size());
             for (label i = 0; i < mesh.patches[q].size; ++i) {
                 const label f = mesh.patches[q].start + i;
                 if (keep[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])
                     faces.push_back({f, false});
             }
-            patchFirstExposed.push_back(-1);
-            if (static_cast<label>(q) == exposedIndex) {
-                patchFirstExposed.back() = static_cast<label>(faces.size());
+            if (static_cast<label>(q) == exposedIndex && !exposed.empty()) {
+                sp.firstExposed = static_cast<label>(faces.size());
                 faces.insert(faces.end(), exposed.begin(), exposed.end());
             }
-            p.size = static_cast<label>(faces.size()) - p.start;
-            patches.push_back(p);
-            infos.push_back(extras.patches[q]);
+            sp.patch.size = static_cast<label>(faces.size()) - sp.patch.start;
+            sub.patches.push_back(sp);
         }
-        if (addPatch) {
-            Patch p;
-            p.name = "oldInternalFaces";
-            p.type = "empty";
-            p.start = static_cast<label>(faces.size());
-            patchFirstExposed.push_back(p.start);
+        if (exposedIndex < 0) {
+            SubsetPatch sp;
+            sp.patch.name = "oldInternalFaces";
+            sp.patch.type = "empty";
+            sp.patch.start = static_cast<label>(faces.size());
             faces.insert(faces.end(), exposed.begin(), exposed.end());
-            p.size = static_cast<label>(faces.size()) - p.start;
-            patches.push_back(p);
-            io::PatchInfo info;
-            info.name = p.name;
-            info.type = p.type;
-            info.groups = {"empty"};
-            info.dict.setText("type", "empty");
-            info.dict.setText("inGroups", "1(empty)");
-            infos.push_back(info);
+            sp.patch.size = static_cast<label>(faces.size()) - sp.patch.start;
+            sp.info.name = sp.patch.name;
+            sp.info.type = sp.patch.type;
+            sp.info.groups = {"empty"};
+            sp.info.dict.setText("type", "empty");
+            sp.info.dict.setText("inGroups", "1(empty)");
+            sub.patches.push_back(sp);
         }
-
-        // Points: the used ones, in original order.
-        std::vector<label> newPoint(static_cast<std::size_t>(mesh.nPoints()), -1), pointMap;
-        for (const NewFace& nf : faces) {
-            const label* v = mesh.face(nf.orig);
-            for (label k = 0; k < mesh.faceSize(nf.orig); ++k) newPoint[static_cast<std::size_t>(v[k])] = 0;
-        }
-        for (label p = 0; p < mesh.nPoints(); ++p)
-            if (newPoint[static_cast<std::size_t>(p)] == 0) {
-                newPoint[static_cast<std::size_t>(p)] = static_cast<label>(pointMap.size());
-                pointMap.push_back(p);
-            }
-
-        PolyMesh out;
-        out.nCells = static_cast<label>(cellMap.size());
-        for (label p : pointMap) out.points.push_back(mesh.points[static_cast<std::size_t>(p)]);
-        out.faceOffsets.push_back(0);
-        for (std::size_t i = 0; i < faces.size(); ++i) {
-            const NewFace& nf = faces[i];
-            const label* v = mesh.face(nf.orig);
-            const label n = mesh.faceSize(nf.orig);
-            out.faceVertices.push_back(newPoint[static_cast<std::size_t>(v[0])]);
-            for (label k = 1; k < n; ++k)
-                out.faceVertices.push_back(newPoint[static_cast<std::size_t>(v[nf.flip ? n - k : k])]);
-            out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
-            const label o = mesh.owner[static_cast<std::size_t>(nf.orig)];
-            if (static_cast<label>(i) < newInternal) {
-                out.owner.push_back(newCell[static_cast<std::size_t>(o)]);
-                out.neighbour.push_back(
-                    newCell[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(nf.orig)])]);
-            } else {
-                const label c = nf.flip ? mesh.neighbour[static_cast<std::size_t>(nf.orig)] : o;
-                out.owner.push_back(newCell[static_cast<std::size_t>(c)]);
-            }
-        }
-        out.patches = patches;
-
-        // Zones.
-        io::MeshExtras outExtras;
-        outExtras.patches = infos;
-        outExtras.binary = extras.binary;
-        std::map<label, std::pair<label, bool>> faceBack;  // original face -> new face, flipped
-        for (std::size_t i = 0; i < faces.size(); ++i) faceBack[faces[i].orig] = {static_cast<label>(i), faces[i].flip};
-        for (const io::Zone& z : extras.cellZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (label c : z.labels)
-                if (newCell[static_cast<std::size_t>(c)] >= 0)
-                    nz.labels.push_back(newCell[static_cast<std::size_t>(c)]);
-            outExtras.cellZones.push_back(nz);
-        }
-        for (const io::Zone& z : extras.faceZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (std::size_t i = 0; i < z.labels.size(); ++i) {
-                auto it = faceBack.find(z.labels[i]);
-                if (it == faceBack.end()) continue;
-                nz.labels.push_back(it->second.first);
-                const bool fl = i < z.flipMap.size() && z.flipMap[i];
-                nz.flipMap.push_back(it->second.second ? !fl : fl);
-            }
-            outExtras.faceZones.push_back(nz);
-        }
-        for (const io::Zone& z : extras.pointZones) {
-            io::Zone nz{z.name, z.type, {}, {}};
-            for (label p : z.labels)
-                if (newPoint[static_cast<std::size_t>(p)] >= 0)
-                    nz.labels.push_back(newPoint[static_cast<std::size_t>(p)]);
-            outExtras.pointZones.push_back(nz);
-        }
+        finishSubset(mesh, extras, sub);
+        const PolyMesh& out = sub.mesh;
+        const io::MeshExtras& outExtras = sub.extras;
+        const auto& newCell = sub.newCell;
+        const auto& newPoint = sub.newPoint;
+        const auto& faceBack = sub.faceBack;
 
         // Output time and mesh.
         std::string outTime;
@@ -328,112 +185,9 @@ int runSubsetMesh(const std::vector<std::string>& argv) {
                 for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
                 const std::string path = (tdir / name).string();
                 io::FieldData f = io::readField(path, &extras.patches, &sizes, nCells);
-                const int nc = f.nComponents;
                 std::cout << "Subsetting " << cls << " (" << name << ")\n";
-                const auto internal = f.internalValues(static_cast<std::size_t>(nCells));
-                io::FieldData o = f;
-                o.internalUniform = false;
-                o.internal.clear();
-                for (label c : cellMap)
-                    for (int k = 0; k < nc; ++k) o.internal.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
-                if (!o.internal.empty() && allSame(o.internal, nc)) {
-                    o.internalUniform = true;
-                    o.internal.resize(static_cast<std::size_t>(nc));
-                }
+                io::FieldData o = subsetField(f, mesh, sub, path, wo, "subsetMesh", false);
                 o.name = name;  // the file name, also for *.orig files
-                o.patches.clear();
-                for (std::size_t q = 0; q < patches.size(); ++q) {
-                    const Patch& pp = patches[q];
-                    io::PatchFieldData pd;
-                    pd.name = pp.name;
-                    if (q >= mesh.patches.size()) {
-                        pd.type = "empty";
-                        pd.dict.setText("type", "empty");
-                        o.patches.push_back(std::move(pd));
-                        continue;
-                    }
-                    const io::PatchFieldData& src = f.patches[q];
-                    pd.type = src.type;
-                    pd.dict = src.dict;
-                    if (src.type == "empty") {
-                        pd.hasValue = src.hasValue;
-                        o.patches.push_back(std::move(pd));
-                        continue;
-                    }
-                    const label o0 = mesh.patches[q].start;
-                    const label nOrig = mesh.patches[q].size;
-                    const label firstExposed = patchFirstExposed[q];
-                    const bool gotExposed = firstExposed >= 0 && !exposed.empty();
-                    std::map<std::string, std::vector<double>> mapped;
-                    for (const FaceEntry& e : faceEntries(src.dict, nc)) {
-                        const std::vector<double> full =
-                            io::readPatchEntry(src.dict, e.key, e.nc, static_cast<std::size_t>(nOrig));
-                        if (gotExposed && e.nc != nc)
-                            io::refuse("subsetMesh", path + ": patch " + pp.name + " entry " + e.key +
-                                                         " has a different type than the field");
-                        std::vector<double> v;
-                        for (label i = 0; i < pp.size; ++i) {
-                            const NewFace& nf = faces[static_cast<std::size_t>(pp.start + i)];
-                            if (gotExposed && pp.start + i >= firstExposed) {
-                                const label c = nf.flip ? mesh.neighbour[static_cast<std::size_t>(nf.orig)]
-                                                        : mesh.owner[static_cast<std::size_t>(nf.orig)];
-                                for (int k = 0; k < nc; ++k)
-                                    v.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
-                            } else {
-                                const label li = nf.orig - o0;
-                                for (int k = 0; k < e.nc; ++k)
-                                    v.push_back(full[static_cast<std::size_t>(li * e.nc + k)]);
-                            }
-                        }
-                        mapped[e.key] = v;
-                        if (e.key == "value") {
-                            pd.hasValue = true;
-                            pd.valueUniform = false;
-                            pd.value = v;
-                            pd.dict.setText("value",
-                                            v.empty() ? listText(v, e.nc, e.type, wo) : entryText(v, e.nc, e.type, wo));
-                        } else {
-                            pd.dict.setText(e.key,
-                                            v.empty() ? listText(v, e.nc, e.type, wo) : entryText(v, e.nc, e.type, wo));
-                        }
-                    }
-                    // The value entry OpenFOAM writes for the type.
-                    if (noValuePatchTypes().count(pd.type)) {
-                        pd.hasValue = false;
-                        pd.value.clear();
-                    } else if (pd.type == "uniformFixedValue") {
-                        // Re-evaluated from uniformValue (a constant).
-                        const io::TokenList& t = src.dict.lookupStream("uniformValue");
-                        std::size_t i = t.size() > 0 && t[0].isWord("constant") ? 1 : 0;
-                        std::vector<double> c;
-                        if (i < t.size() && t[i].isPunct('(')) {
-                            for (++i; i < t.size() && !t[i].isPunct(')'); ++i) c.push_back(t[i].number());
-                        } else if (i < t.size()) {
-                            c.push_back(t[i].number());
-                        }
-                        if (static_cast<int>(c.size()) != nc)
-                            io::refuse("subsetMesh",
-                                       path + ": patch " + pp.name + ": uniformValue other than a constant");
-                        pd.hasValue = true;
-                        pd.valueUniform = false;
-                        pd.value.clear();
-                        for (label i2 = 0; i2 < pp.size; ++i2) pd.value.insert(pd.value.end(), c.begin(), c.end());
-                    } else if (!pd.hasValue) {
-                        const char* key = pd.type == "totalPressure" ? "p0"
-                                          : pd.type == "inletOutlet" ? "inletValue"
-                                          : pd.type == "outletInlet" ? "outletValue"
-                                                                     : nullptr;
-                        if (key && mapped.count(key)) {
-                            pd.hasValue = true;
-                            pd.valueUniform = false;
-                            pd.value = mapped[key];
-                        } else if (pd.type == "fixedFluxPressure") {
-                            io::refuse("subsetMesh",
-                                       path + ": patch " + pp.name + ": fixedFluxPressure without a value");
-                        }
-                    }
-                    o.patches.push_back(std::move(pd));
-                }
                 fields.emplace_back(name, std::move(o));
             }
         }

@@ -42,6 +42,7 @@
 #include "vela/solvers/xi.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
+#include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/decompose_par.hpp"
@@ -228,7 +229,8 @@ void printHelp() {
               << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
               << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
               << "  subsetMesh       keep the cells of a cellSet and the fields on them\n"
-              << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n\n";
+              << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
+              << "  splitMeshRegions split the mesh into one region per cell zone\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -283,6 +285,8 @@ int main(int argc, char** argv) {
         return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "changeDictionary")
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitMeshRegions")
+        return utilities::runSplitMeshRegions(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
