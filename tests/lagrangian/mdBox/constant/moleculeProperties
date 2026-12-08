@@ -1,0 +1,48 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  VelaCFD validation case: water and argon in a 4 x 4 x 3 nm box
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      moleculeProperties;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+water
+{
+    siteIds                     (H H O M);
+    pairPotentialSiteIds        (O);
+    siteReferencePositions
+    (
+        (7.56950327263661e-11 5.85882276618295e-11 0)
+        (-7.56950327263661e-11 5.85882276618295e-11 0)
+        (0 0 0)
+        (0 1.5e-11 0)
+    );
+    siteMasses
+    (
+        1.67353255e-27
+        1.67353255e-27
+        2.6560176e-26
+        0
+    );
+    siteCharges
+    (
+        8.3313177324e-20
+        8.3313177324e-20
+        0
+        -1.66626354648e-19
+    );
+}
+
+Ar
+{
+    siteIds                     (Ar);
+    pairPotentialSiteIds        (Ar);
+    siteReferencePositions      ((0 0 0));
+    siteMasses                  (6.63352033e-26);
+    siteCharges                 (0);
+}

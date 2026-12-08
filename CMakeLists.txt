@@ -192,8 +192,10 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/mppic.cpp
   src/lagrangian/cloud_files.cpp
   src/lagrangian/dsmc_cloud.cpp
+  src/lagrangian/md_cloud.cpp
   src/solvers/lagrangian.cpp
   src/solvers/dsmc.cpp
+  src/solvers/md.cpp
   src/solvers/dpm.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp

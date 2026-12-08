@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/io/dictionary.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 
 namespace vela::lagrangian {
@@ -35,6 +36,9 @@ std::vector<double> readCloudNumbers(const std::string& path, std::size_t n, int
 // that tracks the tangential part first). Throws std::runtime_error when
 // the tracking fails.
 TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& position, label cell);
+// Marks a dictionary entry and everything in it as read (settings that
+// OpenFOAM does not read in this run, so not errors under -strict).
+void markEntryTreeUsed(const io::Entry& e);
 // particleCount of <timeDir>/uniform/lagrangian/<cloud>/cloudProperties (0
 // when absent), and writing that file.
 label readParticleCount(const std::string& caseDir, const std::string& timeDir, const std::string& cloud);

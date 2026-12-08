@@ -305,7 +305,7 @@ bool TrackMesh::insideCellTets(label c, const Vec3& p) const {
     return false;
 }
 
-label TrackMesh::findCell(const Vec3& p) const {
+label TrackMesh::findCell(const Vec3& p, bool exhaustive) const {
     // OpenFOAM's findCellFacePt takes the first cell of the octree leaf that
     // contains p (leaf contents in cell order), i.e. the lowest-numbered cell
     // whose tets contain p: a point on a face between cells goes to the lower
@@ -334,6 +334,7 @@ label TrackMesh::findCell(const Vec3& p) const {
     std::sort(seen.begin(), seen.end());
     for (const label c : seen)
         if (insideCellTets(c, p)) return c;
+    if (!exhaustive) return -1;
     // Last resort: every cell.
     for (label c = 0; c < mesh_.nCells; ++c)
         if (insideCellTets(c, p)) return c;
