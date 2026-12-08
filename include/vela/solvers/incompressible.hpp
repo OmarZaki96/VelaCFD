@@ -164,6 +164,7 @@ public:
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
+    const PolyMesh& polyMeshRef() const { return *polyMesh_; }
     const fv::volScalarField& p() const { return *p_; }
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
