@@ -61,7 +61,7 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=() velaEnv=() refined=()
+declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=()
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -2349,6 +2349,32 @@ pipeRefine wedgeRefine wedge empty "type wedge;" "type wedge;" 0.006 1 \
 pipeRefine prismRefine wall wall "type noSlip;" "type zeroGradient;" 0.04 5 \
     "type uniformFixedValue; uniformValue { type sine; frequency 25; amplitude 0.5; scale (0.1 0 0); level (0.1 0 0); }" \
     "type fixedValue; value uniform 0;" 0.5 0.4
+# prismRefineZones: prismRefine to the first unrefinement, with faceZones
+# (an oriented one across the pipe, the outlet faces, and a copy of the
+# first, which v1912 empties: a face keeps only its first zone) and a
+# pointZone. Split faces keep their zone and flip, merged faces take their
+# parts' zone, new points are in no zone (compare_zones.py).
+pipeRefine prismRefineZones wall wall "type noSlip;" "type zeroGradient;" 0.02 5 \
+    "type uniformFixedValue; uniformValue { type sine; frequency 25; amplitude 0.5; scale (0.1 0 0); level (0.1 0 0); }" \
+    "type fixedValue; value uniform 0;" 0.5 0.4
+cat > "$WORK/prismRefineZones/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c; type cellSet; action new; source boxToCell; box (-1 -1 -1) (0.0975 1 1); }
+    { name f; type faceSet; action new; source boxToFace; box (0.0974 -1 -1) (0.0976 1 1); }
+    { name fz; type faceZoneSet; action new; source setsToFaceZone; faceSet f; cellSet c; }
+    { name f2; type faceSet; action new; source patchToFace; patch outlet; }
+    { name fz2; type faceZoneSet; action new; source setToFaceZone; faceSet f2; }
+    { name fz3; type faceZoneSet; action new; source setToFaceZone; faceSet f; }
+    { name p; type pointSet; action new; source boxToPoint; box (0.096 -1 -1) (1 1 1); }
+    { name pz; type pointZoneSet; action new; source setToPointZone; set p; }
+);
+EOF2
+(cd "$WORK/prismRefineZones" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1) ||
+    { echo "prismRefineZones: blockMesh/topoSet failed"; exit 1; }
+rm -rf "$WORK/prismRefineZones/constant/polyMesh/sets"
+zoneCheck[prismRefineZones]="0.01 0.02"
 
 # --- run and compare -----------------------------------------------------------
 fail=0
@@ -2385,6 +2411,10 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     cmpFields "$v" "$c" "$t" "$tol" $fields || fail=1
+    if [ -n "${zoneCheck[$name]:-}" ]; then
+        # shellcheck disable=SC2086
+        python3 "$HERE/compare_zones.py" "$v" "$c" ${zoneCheck[$name]} || fail=1
+    fi
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
         python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
     fi

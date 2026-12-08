@@ -516,7 +516,12 @@ cellZones are kept through the changes (a refined cell's children stay
 in its zone, a merged cell takes its children's), so MRF zones and zone
 fvOptions work; an MRF zone with rotating walls (boundary faces outside
 `nonRotatingPatches`) is refused, as v1912 sets their velocity
-differently after a refinement.
+differently after a refinement. faceZones and pointZones follow the mesh
+as in v1912: the parts of a split face keep its zone and flip (as they
+are, also where a part's owner and neighbour swap), a merged face takes
+its parts' zone, new faces inside a refined cell and new points are in no
+zone, and a face or point listed in several zones keeps only the first
+(gate prismRefineZones).
 
 Function objects follow the refined mesh as v1912's do: `probes` find
 their cells again, `surfaceFieldValue` (patches) writes its header again
@@ -539,7 +544,7 @@ meshes are refined in 3-D, as v1912 does (gates wedgeRefine and
 prismRefine). v1912's wedge refinement is unstable with an unsteady
 inlet; VelaCFD follows it to the blow-up.
 
-Not yet (refused with `[dynamicMesh]`): coupled patches, face and point zones, decomposed runs,
+Not yet (refused with `[dynamicMesh]`): coupled patches, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
 `correctPhi no`, other turbulence models and
 turbulence in `interFoam`, a `constant/polyMesh` that is itself refined
@@ -1241,6 +1246,7 @@ in solver iteration paths do not hide discretisation differences:
 | cavityRefine, pimpleFoam (adaptive refinement) | the cavity made 3-D (8^3, walls), `dynamicRefineFvMesh` on p with refinement to level 2 and unrefinement, 20 steps | identical time steps; U, p, phi, Uf and cellLevel agree to about 1e-13, compared by cell and face position |
 | cavityRefine2DMRF, pimpleFoam (adaptive refinement, MRF) | cavityRefine2D with an MRF zone (a topoSet cellZone in a corner, 20 rad/s, walls not rotating) refined and unrefined with the mesh | U, p, phi, Uf and cellLevel agree to about 1e-13 |
 | cavityRefineRestart, cavityRefine2DRestart, pimpleFoam (adaptive refinement) | OpenFOAM runs cavityRefine and cavityRefine2D to the middle time; both codes restart from the refined mesh written there and refine and unrefine it further | U, p, phi, Uf and cellLevel agree to about 1e-12 |
+| prismRefineZones, pimpleFoam (adaptive refinement, zones) | prismRefine to the first unrefinement with an oriented faceZone across the pipe, a faceZone on the outlet, an overlapping copy of the first, and a pointZone | fields agree to about 1e-11; zone members and orientations identical |
 | wedgeRefine, prismRefine, pimpleFoam (adaptive refinement) | a 5° pipe slice (40 x 12, prisms at the axis): as a wedge with a steady inlet, 3 steps; and with walls instead of the wedge and axis patches and a pulsing inlet, refined and unrefined over 20 steps | U, p, phi, Uf and cellLevel agree to about 1e-11 |
 | cavityRefine2D, pimpleFoam (adaptive refinement) | the 2-D cavity (10 x 10 x 1, empty front and back) with the same refinement, refined in 3-D as v1912 does, 10 steps | U, p, phi, Uf and cellLevel agree to about 1e-12 |
 | cavityRefine_kEpsilon, cavityRefine_realizableKE, cavityRefine_kOmegaSST, pimpleFoam (adaptive refinement, RAS) | cavityRefine with the pisoFoam RAS cavity's turbulence fields and wall functions, 20 steps (realizableKE: k and epsilon with minIter 40) | U, p, phi, Uf, k and epsilon agree to about 1e-12; omega (up to 3e5 at walls) and nut to about 5e-10 |

@@ -49,6 +49,8 @@ struct HexRefinementMap {
     // New cells of a refinement: the parent's index survives for one child;
     // `addedCell[c]` marks the other 7 (OpenFOAM's reverseCellMap test).
     std::vector<char> addedCell;
+    // New point -> old point (-1 for a new point).
+    std::vector<label> pointMap;
 };
 
 class HexRefinement {
@@ -131,7 +133,8 @@ private:
     // new face its key.
     std::vector<Key> buildMesh();
     // Removes unused points and renumbers everything.
-    void compactPoints();
+    // Drops unused points; returns old -> new point (-1 removed).
+    std::vector<label> compactPoints();
     void markUsedPoints(std::vector<char>& used) const;
     // Renumbers the points (newIndex[old], -1: removed) in every lookup.
     void remapPoints(const std::vector<label>& newIndex, std::vector<Vec3> points, std::vector<label> levels);

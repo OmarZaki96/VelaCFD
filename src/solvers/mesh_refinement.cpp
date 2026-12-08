@@ -330,9 +330,6 @@ void IncompressibleSolver::createRefinement() {
         if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor" || p.type == "cyclicACMI")
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + p.type + " patches is not supported yet");
     }
-    const io::MeshExtras& ex = case_.meshExtras();
-    if (!ex.faceZones.empty() || !ex.pointZones.empty())
-        io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with face or point zones is not supported yet");
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
     const bool restart = io::fileExists(timeMesh + "/faces");
     if (io::fileExists(case_.dir() + "/constant/polyMesh/cellLevel"))
@@ -382,9 +379,6 @@ void IncompressibleSolver::createRefinement() {
             io::refuse("dynamicMesh",
                        "restarting dynamicRefineFvMesh from " + startTimeName_ + "/polyMesh: " + e.what());
         }
-        const io::MeshExtras& tex = overlay->extras;
-        if (!tex.faceZones.empty() || !tex.pointZones.empty())
-            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with face or point zones is not supported yet");
         io::setCaseOverlay(overlay);
         polyMesh_ = &case_.readMesh();
         io::setCaseOverlay(nullptr);
@@ -496,6 +490,66 @@ bool IncompressibleSolver::refineMesh() {
         for (std::size_t c = 0; c < zone.size(); ++c) {
             if (zone[c] >= 0)
                 overlay->extras.cellZones[static_cast<std::size_t>(zone[c])].labels.push_back(static_cast<label>(c));
+        }
+    }
+    // faceZones: a split face's parts take its zone and flip as they are
+    // (also where a part's owner and neighbour are swapped, as v1912 does),
+    // new faces inside a refined cell are in no zone, and a merged face
+    // takes the zone of its first part. pointZones keep their points; new
+    // points are in no zone. A face or point in several zones keeps only
+    // the first (OpenFOAM's whichZone).
+    if (!overlay->extras.faceZones.empty()) {
+        std::vector<label> zone(static_cast<std::size_t>(meshes.front()->nFaces()), -1);
+        std::vector<char> flip(zone.size(), 0);
+        auto& zs = overlay->extras.faceZones;
+        for (std::size_t z = zs.size(); z-- > 0;) {
+            for (std::size_t k = 0; k < zs[z].labels.size(); ++k) {
+                zone[static_cast<std::size_t>(zs[z].labels[k])] = static_cast<label>(z);
+                flip[static_cast<std::size_t>(zs[z].labels[k])] = k < zs[z].flipMap.size() && zs[z].flipMap[k];
+            }
+        }
+        for (const HexRefinementMap& m : maps) {
+            std::vector<label> next(m.faceKind.size(), -1);
+            std::vector<char> nflip(next.size(), 0);
+            for (std::size_t f = 0; f < next.size(); ++f) {
+                label src = -1;
+                if (m.faceKind[f] == HexRefinementMap::FaceKind::copy)
+                    src = m.faceMap[f];
+                else if (m.faceKind[f] == HexRefinementMap::FaceKind::merged)
+                    src = m.faceSources[f][0];
+                if (src < 0) continue;
+                next[f] = zone[static_cast<std::size_t>(src)];
+                nflip[f] = flip[static_cast<std::size_t>(src)];
+            }
+            zone = std::move(next);
+            flip = std::move(nflip);
+        }
+        for (io::Zone& z : zs) {
+            z.labels.clear();
+            z.flipMap.clear();
+        }
+        for (std::size_t f = 0; f < zone.size(); ++f) {
+            if (zone[f] < 0) continue;
+            zs[static_cast<std::size_t>(zone[f])].labels.push_back(static_cast<label>(f));
+            zs[static_cast<std::size_t>(zone[f])].flipMap.push_back(flip[f] != 0);
+        }
+    }
+    if (!overlay->extras.pointZones.empty()) {
+        std::vector<label> zone(meshes.front()->points.size(), -1);
+        auto& zs = overlay->extras.pointZones;
+        for (std::size_t z = zs.size(); z-- > 0;) {
+            for (label p : zs[z].labels) zone[static_cast<std::size_t>(p)] = static_cast<label>(z);
+        }
+        for (const HexRefinementMap& m : maps) {
+            std::vector<label> next(m.pointMap.size(), -1);
+            for (std::size_t p = 0; p < next.size(); ++p) {
+                if (m.pointMap[p] >= 0) next[p] = zone[static_cast<std::size_t>(m.pointMap[p])];
+            }
+            zone = std::move(next);
+        }
+        for (io::Zone& z : zs) z.labels.clear();
+        for (std::size_t p = 0; p < zone.size(); ++p) {
+            if (zone[p] >= 0) zs[static_cast<std::size_t>(zone[p])].labels.push_back(static_cast<label>(p));
         }
     }
     overlay->fieldDir = dir;

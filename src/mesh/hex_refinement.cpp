@@ -328,6 +328,7 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     const label nOldCells = static_cast<label>(anchors_.size());
     const auto oldFace = meshFace_;
     const label nOldFaces = mesh_.nFaces();
+    const label nOldPoints = static_cast<label>(mesh_.points.size());
 
     const auto addPoint = [&](const Vec3& x, label level) {
         mesh_.points.push_back(x);
@@ -493,6 +494,8 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
             }
         }
     }
+    map.pointMap.assign(mesh_.points.size(), -1);
+    for (label p = 0; p < nOldPoints; ++p) map.pointMap[p] = p;
     return map;
 }
 
@@ -630,7 +633,11 @@ HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
         map.faceKind[f] = HexRefinementMap::FaceKind::merged;
         for (const Key& k : ch->second) map.faceSources[f].push_back(oldFace.at(k));
     }
-    compactPoints();
+    const std::vector<label> newIndex = compactPoints();
+    map.pointMap.assign(mesh_.points.size(), -1);
+    for (std::size_t p = 0; p < newIndex.size(); ++p) {
+        if (newIndex[p] >= 0) map.pointMap[newIndex[p]] = static_cast<label>(p);
+    }
     return map;
 }
 
@@ -646,7 +653,7 @@ void HexRefinement::markUsedPoints(std::vector<char>& used) const {
     }
 }
 
-void HexRefinement::compactPoints() {
+std::vector<label> HexRefinement::compactPoints() {
     const label nP = static_cast<label>(mesh_.points.size());
     std::vector<char> used(static_cast<std::size_t>(nP), 0);
     markUsedPoints(used);
@@ -659,8 +666,9 @@ void HexRefinement::compactPoints() {
         pts.push_back(mesh_.points[p]);
         lev.push_back(pointLevel_[p]);
     }
-    if (static_cast<label>(pts.size()) == nP) return;
+    if (static_cast<label>(pts.size()) == nP) return newIndex;
     remapPoints(newIndex, std::move(pts), std::move(lev));
+    return newIndex;
 }
 
 void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<Vec3> pts, std::vector<label> lev) {
