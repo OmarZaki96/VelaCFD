@@ -3,11 +3,14 @@
 #include "vela/io/parser.hpp"
 
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <regex>
 #include <sstream>
+
+#include "vela/io/expression.hpp"
 
 #if defined(VELA_HAVE_ZLIB)
 #include <zlib.h>
@@ -166,6 +169,8 @@ private:
     void expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out);
     // The entries of d as tokens ("key value;" and "key { ... }").
     void appendDictTokens(const Dictionary& d, int line, TokenList& out);
+    Token evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
+    Token evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
     std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
@@ -238,7 +243,7 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
     }
 
     // "key $dictVar;" copies a dictionary.
-    if (t.isVariable()) {
+    if (t.isVariable() && !opts_.keepVariables) {
         Token after;
         const bool haveAfter = lx.next(after);
         if (haveAfter && after.isPunct(';')) {
@@ -281,6 +286,10 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             continue;
         }
         if (t.isVariable()) {
+            if (opts_.keepVariables) {
+                out.push_back(std::move(t));
+                continue;
+            }
             // A dictionary inside a value's braces (a list of dictionaries,
             // "( { a 1; $defaults; } )"): its entries are merged there, as
             // OpenFOAM does when that dictionary is read.
@@ -293,8 +302,12 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             expandVariable(lx, t, ctx, out);
             continue;
         }
+        if (t.isDirective() && t.text == "eval") {
+            out.push_back(evalDirective(lx, t, ctx));
+            continue;
+        }
         if (t.isDirective()) {
-            if (t.text == "calc" || t.text == "codeStream" || t.text == "eval" || t.text == "neg") {
+            if (t.text == "calc" || t.text == "codeStream" || t.text == "neg") {
                 lx.error("#" + t.text +
                          " is not supported (it requires run-time code compilation or expression "
                          "evaluation); replace it with a literal value");
@@ -321,6 +334,62 @@ void Parser::appendDictTokens(const Dictionary& d, int line, TokenList& out) {
             out.push_back(Token::makePunct(';', line));
         }
     }
+}
+
+Token Parser::evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx) {
+    if (lx.peekChar() == '{') return evalText(lx, lx.readRawBraced(), at, ctx);
+    Token t;
+    if (!lx.next(t) || !(t.isString() || t.type == Token::Type::Verbatim))
+        lx.error("#eval: expected '{', #{ or a quoted expression");
+    return evalText(lx, t.text, at, ctx);
+}
+
+Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx) {
+    // Substitute $name / ${name} with the entry's tokens, as text.
+    std::string expr;
+    for (std::size_t i = 0; i < raw.size();) {
+        if (raw[i] != '$') {
+            expr += raw[i++];
+            continue;
+        }
+        ++i;
+        std::string name;
+        if (i < raw.size() && raw[i] == '{') {
+            const std::size_t e = raw.find('}', i);
+            if (e == std::string::npos) lx.error("#eval: unterminated ${");
+            name = raw.substr(i + 1, e - i - 1);
+            i = e + 1;
+        } else {
+            while (i < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[i])) || raw[i] == '_' ||
+                                      raw[i] == '.' || raw[i] == ':' || raw[i] == '/'))
+                ++i, name += raw[i - 1];
+        }
+        const Entry* e = ctx.findScoped(name);
+        if (!e || e->isDict()) lx.error("#eval: $" + name + " is not a value entry");
+        e->markUsed();
+        expr += " (";
+        for (const Token& v : e->stream()) {
+            if (v.isScalar()) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
+                expr += buf;
+            } else if (v.isLabel())
+                expr += std::to_string(v.labelValue);
+            else if (v.isPunct())
+                expr += v.punct;
+            else
+                expr += v.text;
+            expr += ' ';
+        }
+        expr += ") ";
+    }
+    double v = 0;
+    try {
+        v = evaluateExpression(expr);
+    } catch (const std::exception& ex) {
+        lx.error(ex.what());
+    }
+    return Token::makeScalar(v, at.line);
 }
 
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
@@ -402,7 +471,9 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
         }
     }
     fs::path fp(p);
-    if (fp.is_relative() && !fileDir.empty()) fp = fs::path(fileDir) / fp;
+    // A relative path is taken from the including file's directory, except
+    // "./..." which OpenFOAM takes from the working directory.
+    if (fp.is_relative() && !fileDir.empty() && p.rfind("./", 0) != 0) fp = fs::path(fileDir) / fp;
     return fp.lexically_normal().string();
 }
 

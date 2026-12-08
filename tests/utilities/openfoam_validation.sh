@@ -42,12 +42,36 @@
 #                 snappyHexMesh (polyhedra), Fluent and shipped meshes,
 #                 cell/face zones, rotational cyclics, wedges, several regions, high aspect
 #                 ratio and severely non-orthogonal faces, a nanometre mesh
+#   foamToVTK     `vela foamToVTK` against foamToVTK: every file written
+#                 must be identical (binary and ascii): solved cavity with
+#                 symmetric tensor and tensor fields, pitzDaily with the
+#                 time, field and patch selection options, polyhedra
+#                 (snappyHexMesh igloo), translational and rotational
+#                 cyclics
+#   topoSet       `vela topoSet` against topoSet: every set and zone
+#                 (labels, face flips) after every action and source kind
+#                 on pitzDaily (two dictionaries) and the topoSetDicts of
+#                 12 tutorials
+#   createPatch   `vela createPatch` against createPatch: the whole written
+#                 polyMesh (points, faces, owner, neighbour, boundary,
+#                 zones) for patches and face sets on pitzDaily (with and
+#                 without -overwrite), every patch type's boundary entry, a
+#                 reordered cyclic pair and the createPatchDicts of 11
+#                 tutorials
+#   blockMesh     `vela blockMesh` against blockMesh: the whole polyMesh
+#                 (points to 1e-9, faces, owner, neighbour, boundary,
+#                 zones) for 7 synthetic block layouts and every tutorial
+#                 blockMeshDict OpenFOAM can run here
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
 # decomposed (4 1 1) by VelaCFD against (2 2 1) by OpenFOAM, and the cavity
 # mapped by VelaCFD with mapNearest against interpolate by OpenFOAM, and
-# checkMesh of pitzDaily scaled by 1.001 for VelaCFD.
+# checkMesh of pitzDaily scaled by 1.001 for VelaCFD, and foamToVTK of the
+# cavity without point data for VelaCFD, and topoSet of pitzDaily with
+# 0.1 changed to 0.099 in VelaCFD's dictionary, and createPatch of pitzDaily
+# with VelaCFD's first new patch renamed, and blockMesh of the cavity with
+# its first grading ratio changed from 1 to 1.01.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -682,6 +706,1071 @@ CASES
     (cd "$C/pitzDaily" && cp -r 0.orig 0 2>/dev/null || true)
     check_pair checkMesh_pitzDailyStartTime "$C/pitzDaily" pass
     check_pair checkMesh_control "$C/pitzDaily" fail -constant
+fi
+
+# ---------------------------------------------------------------- foamToVTK
+# Runs both foamToVTK on copies of <dir>; every file they write must be
+# identical. With expect = fail, VelaCFD gets -no-point-data in addition.
+vtk_pair() {  # name dir expect [foamToVTK args...]
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    mkdir -p "$WORK/$name.of" "$WORK/$name.vela"
+    # Same case directory name on both sides (it names the files).
+    cp -r "$dir" "$WORK/$name.of/"
+    cp -r "$dir" "$WORK/$name.vela/"
+    local c
+    c=$(basename "$dir")
+    rm -rf "$WORK/$name.of/$c/VTK" "$WORK/$name.vela/$c/VTK"
+    local vargs=("$@") vtk=VTK prev=""
+    for a in "$@"; do [ "$prev" = -name ] && vtk=$a; prev=$a; done
+    if [ "$expect" = fail ]; then vargs+=(-no-point-data); fi
+    (cd "$WORK/$name.of/$c" && foamToVTK "$@" >log.foamToVTK 2>&1) || {
+        echo "FAIL $name: OpenFOAM foamToVTK failed"; fail=1; return; }
+    (cd "$WORK/$name.vela/$c" && "$BUILD/vela" foamToVTK "${vargs[@]}" >log.foamToVTK 2>&1) || {
+        echo "FAIL $name: vela foamToVTK failed:"; tail -3 "$WORK/$name.vela/$c/log.foamToVTK"; fail=1; return; }
+    local out ok=1
+    out=$(diff -r "$WORK/$name.of/$c/$vtk" "$WORK/$name.vela/$c/$vtk" 2>&1) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then
+            echo "ok   $name ($(find "$WORK/$name.of/$c/$vtk" -type f | wc -l) files)"
+        else
+            echo "$out" | head -5; echo "FAIL $name"; fail=1
+        fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected foamToVTK; then
+    V=$WORK/vtk-cases
+    rm -rf "$V" && mkdir -p "$V"
+    run_steps() {  # dir solver endTime writeInterval
+        (
+            cd "$1"
+            foamDictionary -entry functions -remove system/controlDict >/dev/null 2>&1 || true
+            foamDictionary -entry endTime -set "$3" system/controlDict >/dev/null
+            foamDictionary -entry writeInterval -set "$4" system/controlDict >/dev/null
+            "$2" >log.solver 2>&1
+        )
+    }
+    # cavity solved to t = 0.1 (time index from uniform/time), plus
+    # symmetric tensor, tensor and nonuniform scalar fields in 0/.
+    if [ -d "$TUT/incompressible/icoFoam/cavity/cavity" ]; then
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$V/cavity"
+    else
+        cp -r "$TUT/incompressible/icoFoam/cavity" "$V/cavity"
+    fi
+    prepare "$V/cavity"
+    run_steps "$V/cavity" icoFoam 0.1 20
+    python3 - "$V/cavity/0" <<'PY'
+import random, sys
+random.seed(1)
+for cls, n, name in [("volSymmTensorField", 6, "S"), ("volTensorField", 9, "T"), ("volScalarField", 1, "s")]:
+    kind = {1: "scalar", 6: "symmTensor", 9: "tensor"}[n]
+    tup = lambda: ("(%s)" % " ".join("%.6g" % random.uniform(-1, 1) for _ in range(n))) if n > 1 else "%.6g" % random.uniform(-1, 1)
+    one = "(%s)" % " ".join(str(k + 1) for k in range(n)) if n > 1 else "3"
+    with open("%s/%s" % (sys.argv[1], name), "w") as f:
+        f.write("FoamFile { version 2.0; format ascii; class %s; object %s; }\n" % (cls, name))
+        f.write("dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<%s> 400 (\n" % kind)
+        f.write("\n".join(tup() for _ in range(400)))
+        f.write("\n);\nboundaryField { movingWall { type fixedValue; value uniform %s; } "
+                "fixedWalls { type zeroGradient; } frontAndBack { type empty; } }\n" % one)
+PY
+    vtk_pair vtk_cavity "$V/cavity" pass
+    vtk_pair vtk_cavityAscii "$V/cavity" pass -ascii
+    vtk_pair vtk_control "$V/cavity" fail -ascii
+
+    # pitzDaily after 20 simpleFoam iterations (wall functions), with the
+    # selection options.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$V/pitzDaily"
+    prepare "$V/pitzDaily"
+    run_steps "$V/pitzDaily" simpleFoam 20 10
+    vtk_pair vtk_pitzDaily "$V/pitzDaily" pass -ascii
+    vtk_pair vtk_pitzDailyFields "$V/pitzDaily" pass -ascii -noZero -fields '(U k)' -no-point-data
+    vtk_pair vtk_pitzDailyPatches "$V/pitzDaily" pass -latestTime -patches '(inlet outlet)' -no-internal
+    vtk_pair vtk_pitzDailyExclude "$V/pitzDaily" pass -ascii -time '5:15' -excludePatches '(".*Wall")' -fields '("n.*")'
+    vtk_pair vtk_pitzDailyName "$V/pitzDaily" pass -ascii -time ':10' -no-boundary -name out
+
+    # Polyhedra: iglooWithFridges from snappyHexMesh.
+    cp -rL "$TUT/heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges" "$V/igloo"
+    (cd "$V/igloo" && blockMesh >log.blockMesh 2>&1 && snappyHexMesh -overwrite >log.snappyHexMesh 2>&1)
+    vtk_pair vtk_igloo "$V/igloo" pass
+
+    # Translational cyclics (channel395) and rotational ones (SRF mixer
+    # after 5 iterations): point values join both sides.
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$V/channel395"
+    prepare "$V/channel395"
+    vtk_pair vtk_channel395 "$V/channel395" pass -ascii
+    cp -r "$TUT/incompressible/SRFSimpleFoam/mixer" "$V/mixer"
+    prepare "$V/mixer"
+    run_steps "$V/mixer" SRFSimpleFoam 5 5
+    vtk_pair vtk_mixer "$V/mixer" pass -ascii -latestTime
+fi
+
+# ---------------------------------------------------------------- topoSet
+# Runs both topoSet on copies of <dir> (mesh already made) with the given
+# dictionary; every set and zone must hold the same labels and flips
+# (tests/utilities/compare_topo_set.py). With expect = fail, the VelaCFD
+# copy of the dictionary has 0.1 changed to 0.099.
+topo_pair() {  # name dir expect dict
+    local name=$1 dir=$2 expect=$3 dict=$4
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    [ "$expect" = pass ] || sed -i 's/0\.1 /0.099 /g' "$WORK/$name.vela/$dict"
+    (cd "$WORK/$name.of" && topoSet -dict "$dict" >log.topoSet 2>&1) || {
+        echo "FAIL $name: OpenFOAM topoSet failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" topoSet -dict "$dict" >log.topoSet 2>&1) || {
+        echo "FAIL $name: vela topoSet failed:"; tail -3 "$WORK/$name.vela/log.topoSet"; fail=1; return; }
+    local out ok=1
+    out=$(python3 "$HERE/compare_topo_set.py" "$WORK/$name.of/constant/polyMesh" \
+        "$WORK/$name.vela/constant/polyMesh") || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then
+            echo "ok   $name ($(find "$WORK/$name.of/constant/polyMesh/sets" -type f 2>/dev/null | wc -l) sets)"
+        else
+            echo "$out" | head -5; echo "FAIL $name"; fail=1
+        fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected topoSet; then
+    S=$WORK/topo-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Every action and the cell, face, point and zone sources on pitzDaily;
+    # the second dictionary works on the sets and zones of the first.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    prepare "$S/pitzDaily"
+    cat >"$S/pitzDaily/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c1; type cellSet; action new; source boxToCell; box (0 -0.01 -1) (0.1 0.01 1); }
+    { name c1; type cellSet; action add; source sphereToCell; centre (0.2 0 0); radius 0.01; }
+    { name c1; type cellSet; action subtract; source boxToCell; box (0.05 -1 -1) (0.06 1 1); }
+    { name c2; type cellSet; action new; set c1; source cellToCell; }
+    { name c2; type cellSet; action invert; }
+    { name f1; type faceSet; action new; source patchToFace; patch inlet; }
+    { name f2; type faceSet; action new; source cellToFace; set c1; option all; }
+    { name f3; type faceSet; action new; source cellToFace; set c1; option both; }
+    { name p1; type pointSet; action new; source cellToPoint; set c1; option all; }
+    { name p2; type pointSet; action new; source faceToPoint; set f1; option all; }
+    { name p3; type pointSet; action new; source boxToPoint; box (0 -0.01 -1) (0.1 0.01 1); }
+    { name c3; type cellSet; action new; source pointToCell; set p3; option any; }
+    { name c4; type cellSet; action new; source faceToCell; set f1; option owner; }
+    { name z1; type cellZoneSet; action new; source setToCellZone; set c1; }
+    { name fz; type faceZoneSet; action new; source setToFaceZone; faceSet f3; }
+    { name c5; type cellSet; action new; source boxToCell; box (0 -1 -1) (1 1 1); }
+    { name c5; type cellSet; action subset; source boxToCell; box (0.1 -1 -1) (0.2 1 1); }
+    { name c6; type cellSet; action new; source zoneToCell; zone z1; }
+    { name c7; type cellSet; action new; source regionToCell; set c2; insidePoints ((0.25 0 0)); }
+    { name c2; type cellSet; action remove; }
+);
+DICT
+    topo_pair topoSet_pitzDaily "$S/pitzDaily" pass system/topoSetDict
+    topo_pair topoSet_control "$S/pitzDaily" fail system/topoSetDict
+    cp -r "$WORK/topoSet_pitzDaily.of" "$S/pitzDaily2"
+    cat >"$S/pitzDaily2/system/topoSetDict2" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name fz2; type faceZoneSet; action new; source setsToFaceZone; faceSet f3; cellSet c1; }
+    { name fz3; type faceZoneSet; action new; source setsToFaceZone; sourceInfo { faceSet f2; cellSet c1; flip true; } }
+    { name pz; type pointZoneSet; action new; source setToPointZone; set p2; }
+    { name z1; type cellZoneSet; action add; source setToCellZone; set c4; }
+    { name z1; type cellZoneSet; action subtract; source setToCellZone; set c3; }
+    { name fz; type faceZoneSet; action invert; }
+    { name fz4; type faceZoneSet; action new; source faceZoneToFaceZone; zone fz2; }
+    { name p4; type pointSet; action new; source zoneToPoint; zone pz; }
+    { name p4; type pointSet; action add; source nearestToPoint; points ((0.1 0 0) (0.2 0.01 0)); }
+    { name p4; type pointSet; action add; source labelToPoint; value (1 2 3); }
+    { name f5; type faceSet; action new; source pointToFace; set p1; option all; }
+    { name f6; type faceSet; action new; source pointToFace; set p1; option edge; }
+    { name c7; type cellSet; action new; source pointToCell; set p2; option edge; }
+    { name p5; type pointSet; action new; source pointToPoint; set p2; }
+    { name p5; type pointSet; action clear; }
+    { name z2; type cellZoneSet; action new; source setToCellZone; set c3; }
+    { name z2; type cellZoneSet; action remove; }
+);
+DICT
+    topo_pair topoSet_pitzDailyZones "$S/pitzDaily2" pass system/topoSetDict2
+
+    # Tutorial dictionaries (meshes from blockMesh): zones in binary cases,
+    # empty zones, regionToCell on overset meshes, faceZones for baffles.
+    while IFS='|' read -r name tut dict; do
+        cp -rL "$TUT/$tut" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            if [ -d 0.orig ]; then rm -rf 0 && cp -r 0.orig 0; fi
+            blockMesh >log.blockMesh 2>&1
+        )
+        topo_pair "topoSet_$name" "$S/$name" pass "system/$dict"
+    done <<'CASES'
+smallPoolFire3D|combustion/fireFoam/LES/smallPoolFire3D|topoSetDict
+multiRegionHeater|heatTransfer/chtMultiRegionFoam/multiRegionHeater|topoSetDict
+simpleCar|incompressible/simpleFoam/simpleCar|topoSetDict
+throttle|multiphase/cavitatingFoam/LES/throttle|topoSetDict.1
+filter|lagrangian/reactingParcelFoam/filter|topoSetDict
+turbineSiting|incompressible/simpleFoam/turbineSiting|topoSetDict
+twoSimpleRotors|incompressible/overPimpleDyMFoam/twoSimpleRotors|topoSetDict
+overHeatTransfer|basic/overLaplacianDyMFoam/heatTransfer|topoSetDict
+addLayersToFaceZone|mesh/snappyHexMesh/addLayersToFaceZone|topoSetDict
+porousBlockage|incompressible/pisoFoam/laminar/porousBlockage|topoSetDict
+TJunctionFan|incompressible/pimpleFoam/RAS/TJunctionFan|topoSetDict
+oscillatingInletACMI2D|incompressible/pimpleFoam/RAS/oscillatingInletACMI2D|topoSetDict
+CASES
+fi
+
+# Runs both createPatch on copies <name>.of / <name>.vela of <dir> and
+# compares the polyMesh they write (in <out>, relative to the case).
+# expect = fail renames the first patch the VelaCFD dictionary creates.
+patch_pair() {  # name dir expect out [createPatch arguments...]
+    local name=$1 dir=$2 expect=$3 out=$4
+    shift 4
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    [ "$expect" = pass ] || sed -i '0,/name \+[A-Za-z]\+;/s/name \+\([A-Za-z]\+\);/name \1X;/' \
+        "$WORK/$name.vela/system/createPatchDict"
+    (cd "$WORK/$name.of" && createPatch "$@" >log.createPatch 2>&1) || {
+        echo "FAIL $name: OpenFOAM createPatch failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" createPatch "$@" >log.createPatch 2>&1) || {
+        echo "FAIL $name: vela createPatch failed:"; tail -3 "$WORK/$name.vela/log.createPatch"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_create_patch.py" "$WORK/$name.of/$out" "$WORK/$name.vela/$out") || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then
+            echo "ok   $name ($(sed -n '/^[0-9]/{p;q}' "$WORK/$name.of/$out/boundary") patches)"
+        else
+            echo "$res" | head -5; echo "FAIL $name"; fail=1
+        fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected createPatch; then
+    S=$WORK/patch-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # pitzDaily: patches merged into a new wall patch, a face set (from
+    # topoSet) into a new patch, emptied patches removed.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    prepare "$S/pitzDaily"
+    cat >"$S/pitzDaily/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name fs; type faceSet; action new; source boxToFace; box (0.1 -1 -1) (0.2 1 1); }
+    { name fs; type faceSet; action subset; source patchToFace; patch frontAndBack; }
+);
+DICT
+    cat >"$S/pitzDaily/system/createPatchDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name walls; patchInfo { type wall; } constructFrom patches; patches (upperWall "lower.*"); }
+    { name mid; patchInfo { type patch; } constructFrom set; set fs; }
+);
+DICT
+    (cd "$S/pitzDaily" && topoSet >log.topoSet 2>&1)
+    patch_pair createPatch_pitzDaily "$S/pitzDaily" pass constant/polyMesh -overwrite
+    patch_pair createPatch_control "$S/pitzDaily" fail constant/polyMesh -overwrite
+    patch_pair createPatch_pitzDailyTime "$S/pitzDaily" pass 1/polyMesh
+
+    # Patch types: the boundary entries each type writes back.
+    mkdir -p "$S/types/system" "$S/types/constant"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/types/system/"
+    cat >"$S/types/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (3 3 3) simpleGrading (1 1 1));
+boundary
+(
+    x0 { type patch; faces ((0 4 7 3)); }
+    x1 { type patch; faces ((1 2 6 5)); }
+    y0 { type patch; faces ((0 1 5 4)); }
+    y1 { type patch; faces ((3 7 6 2)); }
+    z0 { type patch; faces ((0 3 2 1)); }
+    z1 { type patch; faces ((4 5 6 7)); }
+);
+DICT
+    (cd "$S/types" && blockMesh >log.blockMesh 2>&1)
+    cp -r "$S/types" "$S/types2"
+    cat >"$S/types/system/createPatchDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name A; patchInfo { type patch; junk 1; physicalType foo; transform rotational; inGroups (g1 g2); } constructFrom patches; patches (x0); }
+    { name B; patchInfo { type wall; junk 1; inGroups (g1); } constructFrom patches; patches (y0); }
+    { name C; patchInfo { type cyclicAMI; neighbourPatch D; transform noOrdering; junk 2; } constructFrom patches; patches (x1); }
+    { name D; patchInfo { type cyclicAMI; neighbourPatch C; transform noOrdering; matchTolerance 0.001; } constructFrom patches; patches (y1); }
+    { name E; patchInfo { type overset; junk 1; } constructFrom patches; patches (z0); }
+    { name z1; patchInfo { type wall; } constructFrom patches; patches (); }
+);
+DICT
+    cat >"$S/types2/system/createPatchDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name A; patchInfo { type cyclicAMI; neighbourPatch B; transform rotational; rotationAxis (0 0 1); rotationCentre (0.5 0.5 0); inGroups (g1); lowWeightCorrection 0.2; requireMatch false; method mapNearestAMI; junk 3; } constructFrom patches; patches (x0); }
+    { name B; patchInfo { type cyclicAMI; neighbourPatch A; transform rotational; rotationAxis (0 0 1); rotationCentre (0.5 0.5 0); } constructFrom patches; patches (y0); }
+    { name C; patchInfo { type symmetry; junk 1; } constructFrom patches; patches (x1); }
+    { name D; patchInfo { type mappedPatch; sampleMode nearestCell; samplePatch C; offsetMode uniform; offset (0 0 0); junk 2; } constructFrom patches; patches (y1); }
+    { name E; patchInfo { type symmetryPlane; inGroups (g3); } constructFrom patches; patches (z0); }
+    { name F; patchInfo { type mappedWall; sampleMode nearestPatchFace; sampleRegion r; samplePatch C; } constructFrom patches; patches (z1); }
+);
+DICT
+    patch_pair createPatch_types "$S/types" pass constant/polyMesh -overwrite
+    patch_pair createPatch_types2 "$S/types2" pass constant/polyMesh -overwrite
+
+    # Cyclic pair from two patches of a two-block box whose neighbour half
+    # is in another order and starts its faces at other vertices: the
+    # neighbour faces are reordered and rotated to match the owner half.
+    mkdir -p "$S/cyclic/system" "$S/cyclic/constant"
+    cp "$S/types/system/"{controlDict,fvSchemes,fvSolution} "$S/cyclic/system/"
+    cat >"$S/cyclic/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+          (0 2 0) (1 2 0) (0 2 1) (1 2 1));
+blocks (hex (0 1 2 3 4 5 6 7) (4 3 2) simpleGrading (2 1.5 1)
+        hex (2 9 8 3 6 11 10 7) (2 4 2) simpleGrading (1 0.5 1));
+boundary
+(
+    left { type patch; faces ((0 4 7 3) (3 7 10 8)); }
+    right { type patch; faces ((9 11 6 2) (2 6 5 1)); }
+    walls { type wall; faces ((8 10 11 9) (1 5 4 0) (0 3 2 1) (4 5 6 7) (3 8 9 2) (7 6 11 10)); }
+);
+DICT
+    cat >"$S/cyclic/system/createPatchDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name cycL; patchInfo { type cyclic; neighbourPatch cycR; } constructFrom patches; patches (left); }
+    { name cycR; patchInfo { type cyclic; neighbourPatch cycL; } constructFrom patches; patches (right); }
+);
+DICT
+    (cd "$S/cyclic" && blockMesh >log.blockMesh 2>&1)
+    python3 - "$S/cyclic/constant/polyMesh/faces" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().split("\n")
+idx = [k for k, l in enumerate(lines) if re.match(r"^\d+\(", l)]
+for j, k in enumerate(idx[92:102]):  # patch right: faces 92-101
+    v = re.findall(r"\d+", lines[k][2:])
+    r = j % 3 + 1
+    lines[k] = "4(" + " ".join(v[r:] + v[:r]) + ")"
+open(sys.argv[1], "w").write("\n".join(lines))
+PY
+    patch_pair createPatch_cyclic "$S/cyclic" pass constant/polyMesh -overwrite
+
+    # Tutorial dictionaries, on the mesh the tutorial builds before
+    # createPatch: binary cases, face sets, zones, rotational cyclicSlip,
+    # meshes that are not yet upper-triangular (extrudeMesh).
+    while IFS='|' read -r name tut prep args; do
+        cp -rL "$TUT/$tut" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            if [ -d 0.orig ]; then rm -rf 0 && cp -r 0.orig 0; fi
+            eval "$prep" >log.prep 2>&1
+        ) || { echo "FAIL createPatch_$name: preparing the mesh failed"; fail=1; continue; }
+        # shellcheck disable=SC2086
+        patch_pair "createPatch_$name" "$S/$name" pass constant/polyMesh $args
+    done <<'CASES'
+iobasin|multiphase/interIsoFoam/iobasin|blockMesh|-overwrite
+smallPoolFire2D|combustion/fireFoam/LES/smallPoolFire2D|blockMesh && topoSet|-overwrite
+smallPoolFire3D|combustion/fireFoam/LES/smallPoolFire3D|blockMesh && topoSet|-overwrite
+simpleCar|incompressible/simpleFoam/simpleCar|blockMesh && topoSet|-overwrite
+flameSpreadPanel|combustion/fireFoam/LES/flameSpreadWaterSuppressionPanel|blockMesh && topoSet|-overwrite
+sphereDrop|multiphase/compressibleInterDyMFoam/laminar/sphereDrop|blockMesh && topoSet|-overwrite
+twoPhasePachuka|multiphase/MPPICInterFoam/twoPhasePachuka|m4 system/pachuka.m4 > system/blockMeshDict && blockMesh && topoSet|-overwrite
+ellipsekkLOmega|incompressible/pimpleFoam/RAS/ellipsekkLOmega|blockMesh && transformPoints -scale '(1.6666 1 1)' && mirrorMesh -dict system/mirrorMeshDict.X -overwrite && mirrorMesh -dict system/mirrorMeshDict.Y -overwrite && topoSet|-overwrite
+oscillatingBox|multiphase/potentialFreeSurfaceDyMFoam/oscillatingBox|blockMesh && topoSet && subsetMesh -overwrite c0 -patch floatingObject && topoSet -dict system/topoSetDict-selectBottom|-overwrite
+cylinderMesh|incompressible/overPimpleDyMFoam/cylinder/cylinderMesh|extrudeMesh|-overwrite
+annularCombustor|combustion/XiDyMFoam/annularCombustorTurbine|blockMesh|-dict system/createPatchDict.cyclic -overwrite
+CASES
+fi
+
+# Runs both blockMesh on copies <name>.of / <name>.vela of <dir> and
+# compares the polyMesh they write. expect = fail changes the first
+# simpleGrading ratio of VelaCFD's dictionary by 1%.
+block_pair() {  # name dir expect
+    local name=$1 dir=$2 expect=$3
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -rL "$dir" "$WORK/$name.of"
+    (
+        cd "$WORK/$name.of"
+        find . -name '*.gz' -exec gunzip -f {} +
+        rm -rf constant/polyMesh
+        sed -i '/^functions/,$d' system/controlDict
+    )
+    cp -r "$WORK/$name.of" "$WORK/$name.vela"
+    [ "$expect" = pass ] || sed -i '0,/simpleGrading (1 /s/simpleGrading (1 /simpleGrading (1.01 /' \
+        "$WORK/$name.vela/system/blockMeshDict"
+    (cd "$WORK/$name.of" && blockMesh >log.blockMesh 2>&1) || {
+        echo "FAIL $name: OpenFOAM blockMesh failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1) || {
+        echo "FAIL $name: vela blockMesh failed:"; tail -3 "$WORK/$name.vela/log.blockMesh"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_block_mesh.py" "$WORK/$name.of/constant/polyMesh" \
+        "$WORK/$name.vela/constant/polyMesh") || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name (${res##*(}"; else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected blockMesh; then
+    S=$WORK/block-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Synthetic blocks: point numbering across blocks, boundary face order
+    # on every block face, a distorted block with 12 edge gradings, curved
+    # edges (arcs, polyLine, spline), multi-grading cell counts, default
+    # faces and arcs whose middle point is off the short arc.
+    newcase() {  # name; blockMeshDict body on stdin
+        mkdir -p "$S/$1/system" "$S/$1/constant"
+        cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/$1/system/"
+        { echo 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }'; cat; } \
+            >"$S/$1/system/blockMeshDict"
+    }
+    newcase twoBlocks <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1) (2 0 0) (2 1 0) (2 0 1) (2 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (2 2 1) simpleGrading (1 1 1) hex (1 8 9 2 5 10 11 6) zone1 (2 2 1) simpleGrading (1 1 1));
+boundary
+(
+    left { type patch; faces ((0 4 7 3)); }
+    right { type patch; faces ((8 9 11 10)); }
+    rest { type wall; faces ((0 1 5 4) (1 8 10 5) (3 7 6 2) (2 6 11 9) (0 3 2 1) (1 2 9 8) (4 5 6 7) (5 10 11 6)); }
+);
+DICT
+    newcase faces <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (2 3 4) simpleGrading (1 1 1));
+boundary
+(
+    xm { type patch; faces ((7 3 0 4)); }
+    xp { type patch; faces ((1 2 6 5)); }
+    yp { type patch; faces ((3 7 6 2)); }
+    zm { type patch; faces ((0 3 2 1)); }
+);
+DICT
+    newcase edgeGrading <<'DICT'
+vertices ((0 0 0) (1.2 0.1 0) (1.3 1.1 0.2) (0.1 0.9 0) (0 0.1 1) (1.1 0 1.3) (1.4 1.2 1.1) (0.2 1 0.9));
+blocks (hex (0 1 2 3 4 5 6 7) (4 5 6) edgeGrading (2 3 0.5 4  1.5 0.3 5 2.5  3 0.7 1.8 6));
+boundary ();
+DICT
+    newcase curvedEdges <<'DICT'
+vertices ((0 0 0) (1.2 0.1 0) (1.3 1.1 0.2) (0.1 0.9 0) (0 0.1 1) (1.1 0 1.3) (1.4 1.2 1.1) (0.2 1 0.9));
+blocks (hex (0 1 2 3 4 5 6 7) (4 5 6) edgeGrading (2 3 0.5 4  1.5 0.3 5 2.5  3 0.7 1.8 6));
+edges
+(
+    arc 0 1 (0.6 -0.2 0.05)
+    arc 2 3 (0.7 1.3 0.1)
+    polyLine 1 5 ((1.3 0.05 0.4) (1.25 0.1 0.8))
+    spline 4 7 ((0.1 0.4 1.1) (0.15 0.7 0.95))
+);
+boundary ();
+DICT
+    newcase multiGrading <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (17 13 10) simpleGrading
+    (((0.2 0.3 4) (0.6 0.4 1) (0.2 0.3 0.25)) ((1 0.27 3) (2 0.5 1) (1 0.23 0.5)) ((0.3 0.44 1) (0.3 0.12 1) (0.4 0.44 1)))
+);
+boundary ();
+DICT
+    newcase arcSides <<'DICT'
+vertices ((1 0 0) (2 0 0) (0 2 0) (0 1 0) (1 0 1) (2 0 1) (0 2 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (1 8 1) simpleGrading (1 1 1));
+edges ( arc 0 3 (-1 0 0) arc 4 7 (0 -1 1) );
+boundary ( walls { type wall; faces ((0 4 7 3)); } );
+DICT
+    newcase defaultFaces <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (2 3 4) simpleGrading (1 1 1));
+defaultPatch { name sides; type wall; }
+boundary ( top { type patch; faces ((4 5 6 7)); } );
+DICT
+    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces; do
+        block_pair "blockMesh_$c" "$S/$c" pass
+    done
+    block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail
+
+    # Every tutorial blockMeshDict: multi-block meshes, curved edges,
+    # collapsed (wedge and prism) blocks, cyclic halves ordered, default
+    # patches, mapped, overset (generic and loaded) and AMI patches, binary
+    # meshes. Skipped: cases OpenFOAM's blockMesh cannot run here (#codeStream
+    # needs a compiler) and cases VelaCFD refuses (projection onto geometry,
+    # mergePatchPairs).
+    n_ok=0 n_skip=0 n_refused=0
+    while read -r dict; do
+        tut=${dict%/system/blockMeshDict}
+        name=blockMesh_$(echo "${tut#"$TUT"/}" | tr '/' '_')
+        [ -f "$tut/system/controlDict" ] || { n_skip=$((n_skip + 1)); continue; }
+        case "$tut" in */lumpedPointMotion/*) n_skip=$((n_skip + 1)); continue ;; esac  # controlDict uses ${FOAM_EXECUTABLE}
+        rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        cp -rL "$tut" "$WORK/$name.of"
+        (
+            cd "$WORK/$name.of"
+            find . -name '*.gz' -exec gunzip -f {} +
+            rm -rf constant/polyMesh
+            sed -i '/^functions/,$d' system/controlDict
+        )
+        cp -r "$WORK/$name.of" "$WORK/$name.vela"
+        if ! (cd "$WORK/$name.of" && blockMesh >log.blockMesh 2>&1); then
+            n_skip=$((n_skip + 1)); continue
+        fi
+        rc=0
+        (cd "$WORK/$name.vela" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1) || rc=$?
+        if [ $rc != 0 ]; then
+            if grep -q "not supported" "$WORK/$name.vela/log.blockMesh"; then
+                n_refused=$((n_refused + 1)); continue
+            fi
+            echo "FAIL $name: vela blockMesh failed:"; tail -3 "$WORK/$name.vela/log.blockMesh"; fail=1; continue
+        fi
+        if res=$(python3 "$HERE/compare_block_mesh.py" "$WORK/$name.of/constant/polyMesh" \
+            "$WORK/$name.vela/constant/polyMesh"); then
+            n_ok=$((n_ok + 1))
+            rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else
+            echo "$res" | head -5; echo "FAIL $name"; fail=1
+        fi
+    done < <(find "$TUT" -path '*/system/blockMeshDict' | sort)
+    echo "ok   blockMesh tutorials: $n_ok identical, $n_refused refused (unsupported features), $n_skip skipped"
+fi
+
+# Runs both subsetMesh with the given arguments on copies of <dir> and
+# compares the whole case (compare_subset_mesh.py). expect = pass | fail;
+# a fail control gives VelaCFD <vela-args> instead.
+subset_pair() {  # name dir expect args [vela-args]
+    local name=$1 dir=$2 expect=$3 args=$4 vargs=${5:-$4}
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.of" && subsetMesh $args >log.subsetMesh 2>&1) || {
+        echo "FAIL $name: OpenFOAM subsetMesh failed"; fail=1; return; }
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.vela" && "$BUILD/vela" subsetMesh $vargs >log.subsetMesh 2>&1) || {
+        echo "FAIL $name: vela subsetMesh failed:"; tail -3 "$WORK/$name.vela/log.subsetMesh"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_subset_mesh.py" "$WORK/$name.of" "$WORK/$name.vela" log.subsetMesh pre.log) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected subsetMesh; then
+    S=$WORK/subset-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Cavity 5x5: a box of cells off the walls (exposed faces only), and one
+    # touching the bottom wall (exposed faces appended to kept wall faces),
+    # with a nonuniform field on 14 patch types.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/inner"
+    sed -i 's/(20 20 1)/(5 5 1)/' "$S/inner/system/blockMeshDict"
+    prepare "$S/inner"
+    cp -r "$S/inner" "$S/wall"
+    for c in inner:"(0.02 0.02 -1)" wall:"(0.02 -1 -1)"; do
+        cat >"$S/${c%%:*}/system/topoSetDict" <<DICT
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c0; type cellSet; action new; source boxToCell; box ${c#*:} (0.08 0.07 1); }
+    { name keep; type cellSet; action new; source boxToCell; box (0 0 -1) (0.05 0.05 1); }
+    { name f0; type faceSet; action new; source cellToFace; set keep; option all; }
+    { name p0; type pointSet; action new; source cellToPoint; set keep; option all; }
+);
+DICT
+        (cd "$S/${c%%:*}" && topoSet >log.topoSet 2>&1)
+    done
+    python3 - "$S/wall/0" <<'PY'
+import sys
+d = sys.argv[1]
+vals = " ".join(str(i + 1) for i in range(25))
+types = {
+    "fixedValue": "type fixedValue; value uniform 7;",
+    "calculated": "type calculated; value uniform 7;",
+    "inletOutlet": "type inletOutlet; inletValue uniform 7; value uniform 7;",
+    "outletInlet": "type outletInlet; outletValue uniform 7;",
+    "fixedGradient": "type fixedGradient; gradient uniform 2; value uniform 7;",
+    "zeroGradient": "type zeroGradient;",
+    "slip": "type slip;",
+    "totalPressure": "type totalPressure; p0 uniform 7;",
+    "uniformFixedValue": "type uniformFixedValue; uniformValue constant 7;",
+    "fixedMean": "type fixedMean; meanValue 7; value uniform 7;",
+    "nutkWallFunction": "type nutkWallFunction; value uniform 7;",
+    "kqRWallFunction": "type kqRWallFunction; value uniform 7;",
+}
+for n, t in types.items():
+    with open(f"{d}/f_{n}", "w") as f:
+        f.write("FoamFile { version 2.0; format ascii; class volScalarField; object f_%s; }\n"
+                "dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> 25 (%s);\n"
+                "boundaryField { movingWall { type zeroGradient; } fixedWalls { %s } frontAndBack { type empty; } }\n"
+                % (n, vals, t))
+PY
+    subset_pair subsetMesh_inner "$S/inner" pass "c0 -patch movingWall -overwrite"
+    subset_pair subsetMesh_wallTypes "$S/wall" pass "c0 -patch fixedWalls"
+    subset_pair subsetMesh_oldInternalFaces "$S/wall" pass "c0 -overwrite"
+    subset_pair subsetMesh_resultTime "$S/wall" pass "c0 -patch fixedWalls -resultTime 3"
+    subset_pair subsetMesh_control "$S/wall" fail "c0 -patch fixedWalls" "c0 -patch movingWall"
+
+    # Every tutorial that runs subsetMesh: its Allrun up to subsetMesh with
+    # OpenFOAM, then both subsetMesh with the tutorial's arguments.
+    n_ok=0
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=subsetMesh_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "$S/$name"
+        cp -rL "$tut" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            awk '/subsetMesh/{exit} {print}' "$(basename "$allrun")" | grep -v 'RunFunctions\|cd "${0' >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    "$@" >"log.$1.$RANDOM" 2>&1
+}
+runParallel() { runApplication "$@"; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+SH
+            bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+            rm -f rf.sh pre.sh
+        )
+        args=$(grep -m1 subsetMesh "$allrun" | sed 's/.*subsetMesh//')
+        before=$fail
+        subset_pair "$name" "$S/$name" pass "$args" >"$S/result.txt"
+        grep -v '^ok' "$S/result.txt" || true
+        [ $fail != "$before" ] || n_ok=$((n_ok + 1))
+        rm -rf "$S/$name"
+    done < <(grep -rl --include='All*' 'runApplication.*subsetMesh' "$TUT" | sort)
+    echo "ok   subsetMesh tutorials: $n_ok identical"
+fi
+
+# Runs both changeDictionary with the given dictionary and arguments on
+# copies of <dir> and compares the whole case (compare_trees.py). An empty
+# dict keeps the case's own.
+change_pair() {  # name dir dict expect args [vela-args]
+    local name=$1 dir=$2 dict=$3 expect=$4 args=$5 vargs=${6:-$5}
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    [ -z "$dict" ] || cp "$dict" "$WORK/$name.of/system/changeDictionaryDict"
+    cp -r "$WORK/$name.of" "$WORK/$name.vela"
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.of" && changeDictionary $args >log.changeDictionary 2>&1) || {
+        echo "FAIL $name: OpenFOAM changeDictionary failed"; fail=1; return; }
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.vela" && "$BUILD/vela" changeDictionary $vargs >log.changeDictionary 2>&1) || {
+        echo "FAIL $name: vela changeDictionary failed:"; tail -3 "$WORK/$name.vela/log.changeDictionary"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.changeDictionary) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected changeDictionary; then
+    S=$WORK/change-cases
+    rm -rf "$S" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    sed -i 's/(20 20 1)/(5 5 1)/' "$S/cavity/system/blockMeshDict"
+    prepare "$S/cavity"
+    H='FoamFile { version 2.0; format ascii; class dictionary; object changeDictionaryDict; }'
+    # Literal keys, patterns, groups (inGroups and constraint types), new keys.
+    cat >"$S/d1" <<DICT
+$H
+boundary
+{
+    movingWall { type patch; inGroups (lid); }
+    "fixed.*" { type wall; newKey 3; }
+}
+U
+{
+    internalField uniform (1 2 3);
+    boundaryField
+    {
+        movingWall { type fixedValue; value uniform (4 5 6); }
+        "(fixedWalls|frontAndBack)" { extra 1; }
+        newPatch { type zeroGradient; }
+        empty { foo 2; }
+    }
+}
+p
+{
+    boundaryField { ".*" { type fixedValue; value uniform 1; } wall { type zeroGradient; } }
+}
+DICT
+    # Expressions, \$variables kept as written, a file in constant/
+    # (-constant adds constant/ to the times).
+    cat >"$S/d2" <<DICT
+$H
+dictionaryReplacement
+{
+    p
+    {
+        internalField uniform 5;
+        newTop 3;
+        boundaryField
+        {
+            ".*" { type totalPressure; p0 \$internalField; rho none; }
+            "moving.*" { type fixedValue; value \$internalField; }
+            "fixed.*" { gamma 1; }
+            fixedWalls { type zeroGradient; }
+            "nomatch.*" { type zeroGradient; }
+        }
+    }
+    transportProperties { nu 0.02; newKey (1 2 3); }
+}
+DICT
+    # A literal key anywhere wins; groups and expressions apply in order.
+    cat >"$S/d3" <<DICT
+$H
+p
+{
+    boundaryField
+    {
+        movingWall { lit 1; }
+        wall { g 1; type fromGroup; }
+        ".*" { a 2; type fromPattern; }
+        "front.*" { b 1; }
+        empty { c 1; }
+        frontAndBack { d 1; }
+    }
+}
+U { boundaryField { wall { g 1; } "fixed.*" { type slip; } } }
+DICT
+    cp -r "$S/cavity" "$S/times"
+    cp -r "$S/times/0" "$S/times/1"
+    change_pair changeDictionary_cavity "$S/cavity" "$S/d1" pass ""
+    change_pair changeDictionary_order "$S/cavity" "$S/d3" pass ""
+    change_pair changeDictionary_latestTime "$S/times" "$S/d3" pass "-latestTime"
+    change_pair changeDictionary_noZero "$S/times" "$S/d1" pass "-noZero"
+    change_pair changeDictionary_timeRange "$S/times" "$S/d3" pass "-time 0:1"
+    change_pair changeDictionary_subDict "$S/cavity" "$S/d2" pass "-subDict dictionaryReplacement"
+    change_pair changeDictionary_constant "$S/cavity" "$S/d2" pass "-subDict dictionaryReplacement -constant"
+    change_pair changeDictionary_noGroups "$S/cavity" "$S/d1" pass "-disablePatchGroups"
+    change_pair changeDictionary_control "$S/cavity" "$S/d1" fail "" "-disablePatchGroups"
+
+    # Every tutorial that runs changeDictionary: its Allrun with OpenFOAM,
+    # and at each changeDictionary call both run on copies of the case.
+    n_ok=0
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=changeDictionary_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "$S/$name" "$S/$name.calls"
+        cp -rL "$tut" "$S/$name"
+        mkdir -p "$S/$name.calls"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            grep -v 'RunFunctions\|cd "${0\|^cd \|exit' "$(basename "$allrun")" >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    case "$1" in
+        changeDictionary)
+            local n
+            n=$(find "$CALLS" -maxdepth 1 -name 'call_*' | wc -l)
+            mkdir -p "$CALLS/call_$n"
+            cp -r . "$CALLS/call_$n/case"
+            shift
+            echo "$*" >"$CALLS/call_$n/args"
+            changeDictionary "$@" >"log.changeDictionary.$n" 2>&1 ;;
+        # mesh and case setup only; solvers are not needed
+        blockMesh|topoSet|splitMeshRegions|subsetMesh|setFields|extrudeMesh|createPatch|extrudeToRegionMesh|\
+        surfaceFeatureExtract|surfaceFeatures|snappyHexMesh|transformPoints|mirrorMesh|refineMesh|createBaffles|\
+        mergeOrSplitBaffles|setSet|stitchMesh|mergeMeshes|renumberMesh)
+            "$@" >"log.$1.$RANDOM" 2>&1 ;;
+        *) : ;;
+    esac
+}
+runParallel() { :; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+getApplication() { echo none; }
+SH
+            CALLS="$S/$name.calls" bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+        )
+        rm -rf "$S/$name"
+        for c in "$S/$name.calls"/call_*; do
+            [ -d "$c" ] || continue
+            before=$fail
+            change_pair "$name.$(basename "$c")" "$c/case" "" pass "$(cat "$c/args")" >"$S/result.txt"
+            grep -v '^ok' "$S/result.txt" || true
+            [ $fail != "$before" ] || n_ok=$((n_ok + 1))
+        done
+        rm -rf "$S/$name.calls"
+    done < <(grep -rl --include='All*' 'runApplication.*changeDictionary' "$TUT" | sort)
+    echo "ok   changeDictionary tutorial calls: $n_ok identical"
+fi
+
+# Runs both splitMeshRegions with the given arguments on copies of <dir> and
+# compares the whole case (compare_trees.py). A must-fail control may give
+# VelaCFD another case.
+split_pair() {  # name dir expect args [vela-args [vela-dir]]
+    local name=$1 dir=$2 expect=$3 args=$4 vargs=${5:-$4} vdir=${6:-$2}
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$vdir" "$WORK/$name.vela"
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.of" && splitMeshRegions $args >log.splitMeshRegions 2>&1) || {
+        echo "FAIL $name: OpenFOAM splitMeshRegions failed"; fail=1; return; }
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.vela" && "$BUILD/vela" splitMeshRegions $vargs >log.splitMeshRegions 2>&1) || {
+        echo "FAIL $name: vela splitMeshRegions failed:"; tail -3 "$WORK/$name.vela/log.splitMeshRegions"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.splitMeshRegions) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected splitMeshRegions; then
+    S=$WORK/split-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Cavity 6x6 with three cell zones (one split by another) and cells in
+    # no zone, and a nonuniform field on 12 patch types.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/zones"
+    sed -i 's/(20 20 1)/(6 6 1)/' "$S/zones/system/blockMeshDict"
+    prepare "$S/zones"
+    cat >"$S/zones/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name lower; type cellSet; action new; source boxToCell; box (0 0 -1) (1 0.04 1); }
+    { name core; type cellSet; action new; source boxToCell; box (0.03 0.03 -1) (0.07 0.07 1); }
+    { name upper; type cellSet; action new; source boxToCell; box (0 0.08 -1) (1 1 1); }
+    { name lowerZone; type cellZoneSet; action new; source setToCellZone; set lower; }
+    { name coreZone; type cellZoneSet; action new; source setToCellZone; set core; }
+    { name upperZone; type cellZoneSet; action new; source setToCellZone; set upper; }
+    { name lid; type faceSet; action new; source patchToFace; patch movingWall; }
+    { name lidZone; type faceZoneSet; action new; source setToFaceZone; faceSet lid; }
+);
+DICT
+    (cd "$S/zones" && topoSet >log.topoSet 2>&1)
+    python3 - "$S/zones/0" <<'PY'
+import sys
+d = sys.argv[1]
+vals = " ".join(str(i + 1) for i in range(36))
+types = {
+    "fixedValue": "type fixedValue; value uniform 7;",
+    "calculated": "type calculated; value nonuniform List<scalar> 18(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18);",
+    "inletOutlet": "type inletOutlet; inletValue uniform 7; value uniform 7;",
+    "outletInlet": "type outletInlet; outletValue uniform 7;",
+    "fixedGradient": "type fixedGradient; gradient uniform 2; value uniform 7;",
+    "zeroGradient": "type zeroGradient;",
+    "slip": "type slip;",
+    "totalPressure": "type totalPressure; p0 uniform 7;",
+    "uniformFixedValue": "type uniformFixedValue; uniformValue constant 7;",
+    "fixedMean": "type fixedMean; meanValue 7; value uniform 7;",
+    "nutkWallFunction": "type nutkWallFunction; value uniform 7;",
+    "mixed": "type mixed; refValue uniform 1; refGradient uniform 0; valueFraction uniform 1; value uniform 1;",
+}
+for n, t in types.items():
+    with open(f"{d}/f_{n}", "w") as f:
+        f.write("FoamFile { version 2.0; format ascii; class volScalarField; object f_%s; }\n"
+                "dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> 36 (%s);\n"
+                "boundaryField { movingWall { type zeroGradient; } fixedWalls { %s } frontAndBack { type empty; } }\n"
+                % (n, vals, t))
+PY
+    # Every cell in a zone, for -cellZonesOnly.
+    cp -r "$S/zones" "$S/only"
+    sed -i 's/box (0.03 0.03 -1) (0.07 0.07 1)/box (0 0.04 -1) (1 0.08 1)/' "$S/only/system/topoSetDict"
+    (cd "$S/only" && topoSet >log.topoSet 2>&1)
+    split_pair splitMeshRegions_zones "$S/zones" pass "-cellZones -overwrite"
+    split_pair splitMeshRegions_cellZonesOnly "$S/only" pass "-cellZonesOnly -overwrite"
+    # Control: VelaCFD splits the case whose middle band is one zone.
+    split_pair splitMeshRegions_control "$S/zones" fail "-cellZones -overwrite" "-cellZones -overwrite" "$S/only"
+
+    # Every tutorial that runs splitMeshRegions: its Allrun with OpenFOAM up
+    # to splitMeshRegions, then both with the tutorial's arguments.
+    n_ok=0
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=splitMeshRegions_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "$S/$name"
+        cp -rL "$tut" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            awk '/splitMeshRegions/{exit} {print}' "$(basename "$allrun")" | grep -v 'RunFunctions\|cd "${0\|^cd \|exit' >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    case "$1" in
+        blockMesh|topoSet|subsetMesh|setFields|extrudeMesh|createPatch|extrudeToRegionMesh|surfaceFeatureExtract|\
+        surfaceFeatures|snappyHexMesh|transformPoints|mirrorMesh|refineMesh|createBaffles|mergeOrSplitBaffles|setSet|\
+        stitchMesh|mergeMeshes|renumberMesh|changeDictionary)
+            "$@" >"log.$1.$RANDOM" 2>&1 ;;
+        *) : ;;
+    esac
+}
+runParallel() { :; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+SH
+            bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+            rm -f rf.sh pre.sh
+        )
+        args=$(grep -m1 'splitMeshRegions' "$allrun" | sed 's/.*splitMeshRegions//')
+        before=$fail
+        split_pair "$name" "$S/$name" pass "$args" >"$S/result.txt"
+        grep -v '^ok' "$S/result.txt" || true
+        [ $fail != "$before" ] || n_ok=$((n_ok + 1))
+        rm -rf "$S/$name"
+    done < <(grep -rl --include='All*' 'runApplication.*splitMeshRegions' "$TUT" | sort)
+    echo "ok   splitMeshRegions tutorials: $n_ok identical"
+fi
+
+# Runs both createBaffles with the given arguments on copies of <dir> and
+# compares the whole case (compare_trees.py). expect = pass | fail |
+# tutorial (skipped when OpenFOAM itself fails); a must-fail control may give
+# VelaCFD another case.
+baffle_pair() {  # name dir expect args [vela-dir]
+    local name=$1 dir=$2 expect=$3 args=$4 vdir=${5:-$2}
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$vdir" "$WORK/$name.vela"
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.of" && createBaffles $args >log.createBaffles 2>&1) || {
+        # A tutorial step OpenFOAM cannot run here (missing inputs) is skipped.
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM createBaffles failed"; return; fi
+        echo "FAIL $name: OpenFOAM createBaffles failed"; fail=1; return; }
+    local rc=0
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.vela" && "$BUILD/vela" createBaffles $args >log.createBaffles 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "refused $name: $(tail -1 "$WORK/$name.vela/log.createBaffles")"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela createBaffles failed:"; tail -3 "$WORK/$name.vela/log.createBaffles"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.createBaffles) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected createBaffles; then
+    S=$WORK/baffle-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Cavity 4x4 with a vertical face zone (oriented by a cell set) and a
+    # horizontal one (unoriented), a nonuniform field and pressure patch
+    # types OpenFOAM writes back in its own form.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/base"
+    sed -i 's/(20 20 1)/(4 4 1)/' "$S/base/system/blockMeshDict"
+    prepare "$S/base"
+    cat >"$S/base/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name bf; type faceSet; action new; source boxToFace; box (0.049 0 -1) (0.051 0.1 1); }
+    { name side; type cellSet; action new; source boxToCell; box (0.05 0 -1) (1 1 1); }
+    { name bz; type faceZoneSet; action new; source setsToFaceZone; faceSet bf; cellSet side; }
+    { name hf; type faceSet; action new; source boxToFace; box (0 0.049 -1) (0.05 0.051 1); }
+    { name hz; type faceZoneSet; action new; source setToFaceZone; faceSet hf; }
+);
+DICT
+    (cd "$S/base" && topoSet >log.topoSet 2>&1)
+    printf '(\n (0 10)\n (1 20)\n)\n' >"$S/base/constant/table.dat"
+    sed -i 's/internalField   uniform 0;/internalField   nonuniform List<scalar> 16(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);/' \
+        "$S/base/0/p"
+    n=0
+    for t in "fixedFluxPressure;" "prghPressure; p uniform 5;" "totalPressure; p0 uniform 3;" \
+        "fanPressure; file \"<constant>/table.dat\"; outOfBounds clamp; direction in; p0 uniform 3; readerType openFoam; hasHeaderLine true;" \
+        "uniformTotalPressure; p0 constant 4;" "inletOutlet; inletValue uniform 3;" "uniformFixedValue; uniformValue constant 3;" \
+        "mixed; refValue uniform 1; refGradient uniform 0; valueFraction uniform 0.5;" "fixedMean; meanValue 3; value uniform 1;" \
+        "fixedValue; value nonuniform List<scalar> 12(1 2 3 4 5 6 7 8 9 10 11 12);"; do
+        n=$((n + 1))
+        printf 'FoamFile { version 2.0; format ascii; class volScalarField; object f%s; }\ndimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> 16(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);\nboundaryField { movingWall { type zeroGradient; } fixedWalls { type %s } frontAndBack { type empty; } }\n' \
+            "$n" "$t" >"$S/base/0/f$n"
+    done
+    H='FoamFile { version 2.0; format ascii; class dictionary; object createBafflesDict; }'
+    mk() {  # name dict-body
+        rm -rf "$S/$1" && cp -r "$S/base" "$S/$1"
+        printf '%s\ninternalFacesOnly true;\nbaffles\n{\n%s\n}\n' "$H" "$2" >"$S/$1/system/createBafflesDict"
+    }
+    mk pairs 'b1 { type faceZone; zoneName bz; patchPairs { type wall; patchFields {
+        U { type fixedValue; value uniform (1 2 3); } p { type kqRWallFunction; value uniform 2; } } } }
+    b2 { type faceZone; zoneName hz; patches { master { name fixedWalls; type wall; }
+        slave { name newWall; type wall; patchFields { U { type noSlip; } } } } }'
+    mk cyclic 'bz { type faceZone; zoneName bz; patchPairs { type cyclic; patchFields {
+        p { type fan; patchType cyclic; jump uniform 0; value uniform 0; jumpTable polynomial 1((100 0)); } } } }'
+    mk plate 'pl { type searchableSurface; surface plate; origin (0.05 0 -1); span (0 0.06 2);
+        patches { master { name m1; type patch; } slave { name s1; type patch; } } }'
+    baffle_pair createBaffles_pairs "$S/pairs" pass "-overwrite"
+    baffle_pair createBaffles_newTime "$S/pairs" pass ""
+    baffle_pair createBaffles_cyclic "$S/cyclic" pass "-overwrite"
+    baffle_pair createBaffles_plate "$S/plate" pass "-overwrite"
+    baffle_pair createBaffles_control "$S/pairs" fail "-overwrite" "$S/cyclic"
+
+    # Every tutorial that runs createBaffles: its Allrun with OpenFOAM, and
+    # at each createBaffles call both run on copies of the case.
+    n_ok=0
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=createBaffles_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "$S/$name" "$S/$name.calls"
+        cp -rL "$tut" "$S/$name"
+        mkdir -p "$S/$name.calls"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            grep -v 'RunFunctions\|cd "${0\|^cd \|exit' "$(basename "$allrun")" >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    case "$1" in
+        createBaffles)
+            local n
+            n=$(find "$CALLS" -maxdepth 1 -name 'call_*' | wc -l)
+            mkdir -p "$CALLS/call_$n"
+            cp -r . "$CALLS/call_$n/case"
+            shift
+            echo "$*" >"$CALLS/call_$n/args"
+            createBaffles "$@" >"log.createBaffles.$n" 2>&1 ;;
+        blockMesh|topoSet|splitMeshRegions|subsetMesh|setFields|extrudeMesh|createPatch|extrudeToRegionMesh|\
+        surfaceFeatureExtract|surfaceFeatures|snappyHexMesh|transformPoints|mirrorMesh|refineMesh|mergeOrSplitBaffles|\
+        setSet|stitchMesh|mergeMeshes|renumberMesh|changeDictionary)
+            "$@" >"log.$1.$RANDOM" 2>&1 ;;
+        *) : ;;
+    esac
+}
+runParallel() { :; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+getApplication() { echo none; }
+foamListRegions() { :; }
+SH
+            CALLS="$S/$name.calls" bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+        )
+        rm -rf "$S/$name"
+        for c in "$S/$name.calls"/call_*; do
+            [ -d "$c" ] || continue
+            before=$fail
+            baffle_pair "$name.$(basename "$c")" "$c/case" tutorial "$(cat "$c/args")" >"$S/result.txt"
+            grep -v '^ok' "$S/result.txt" || true
+            [ $fail != "$before" ] || grep -q '^refused\|^skipped' "$S/result.txt" || n_ok=$((n_ok + 1))
+        done
+        rm -rf "$S/$name.calls"
+    done < <(grep -rl --include='All*' 'runApplication.*createBaffles' "$TUT" | sort)
+    echo "ok   createBaffles tutorial calls: $n_ok identical"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
