@@ -50,6 +50,8 @@ public:
     virtual const fv::volScalarField* rho() const { return nullptr; }
     virtual const fv::volScalarField* mu() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // The same for the Reynolds-stress equations (fvm::ddt(rho, R)).
+    virtual void addRhoDdt(fv::FvMatrix<SymmTensor>& /*eqn*/, const fv::VolField<SymmTensor>& /*psi*/) {}
     // Two-phase (interFoam) solvers: the mixture's laminar kinematic
     // viscosity field, which the (incompressible) model uses as its nu.
     virtual const fv::volScalarField* laminarNu() const { return nullptr; }
@@ -140,6 +142,10 @@ public:
     // (OpenFOAM linearViscousStress::divDevReff / Stokes::divDevReff).
     // Reynolds-stress models override it.
     virtual fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const;
+    // True when divDevReff is not the eddy-viscosity form (Reynolds-stress
+    // models): compressible solvers then take the rho-weighted momentum
+    // stress (OpenFOAM divDevRhoReff) from the model's divDevReff.
+    virtual bool modelStress() const { return false; }
 
     scalar nu() const { return nu_; }
 

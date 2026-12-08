@@ -49,7 +49,9 @@ struct ArrheniusCoeffs {
 // kr = kf/max(Kc, 1e-6), Kc from the reaction thermo (rhs minus lhs,
 // OpenFOAM's specie/janaf operator==).
 struct ReactionData {
-    enum Rate : int { Arrhenius = 0, ThirdBody = 1, Lindemann = 2, Troe = 3 };
+    // Infinite: infiniteReaction (singleStepReactingMixture's combustion
+    // models only; the chemistry solvers refuse it).
+    enum Rate : int { Arrhenius = 0, ThirdBody = 1, Lindemann = 2, Troe = 3, Infinite = 4 };
     int nl = 0, nr = 0;
     ReactionTerm lhs[kMaxReactionTerms];
     ReactionTerm rhs[kMaxReactionTerms];
@@ -97,7 +99,9 @@ struct ChemistrySettings {
 // Reads constant/chemistryProperties and combustionProperties; refuses
 // what is not implemented. on = false when the chemistry is off or the
 // combustion model is none or inactive.
-ChemistrySettings readChemistrySettings(const io::Case& c);
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true);
+// constant/chemistryProperties alone (chemFoam: no combustion model), into s.
+ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s);
 
 // Parses the reactions of a foamChemistryFile (its "reactions" dictionary)
 // against the species and their thermo; refuses unsupported reaction types.
@@ -115,6 +119,12 @@ public:
     // The same with a time span per cell (EDC: the residence time of the
     // fine structures).
     void solve(const scalar* deltaTCells);
+    // The return value of v1912's StandardChemistryModel::solve after the
+    // last solve: the smallest chemical time step over the reacting cells
+    // (before the deltaTChemMax clamp), GREAT if none reacted.
+    scalar deltaTMin() const;
+    // deltaTChem of one cell (initially initialChemicalTimeStep).
+    scalar deltaTChem(label cell) const;
     // Chemical time scale per cell (StandardChemistryModel::tc): nReaction
     // sum(c) / sum over reactions and products of stoich pf cf; SMALL
     // without chemistry.
@@ -138,6 +148,7 @@ private:
     Array<ReactionData> reactions_;
     Array<scalar> efficiencies_;
     Array<scalar> deltaTChem_;
+    Array<scalar> dtMin_;
     Array<scalar> work_;
     Array<int> iwork_;
     Array<int> failed_;

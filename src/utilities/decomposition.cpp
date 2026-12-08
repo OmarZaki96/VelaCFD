@@ -1,0 +1,446 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Processor meshes, laid out as OpenFOAM v1912's decomposePar writes them
+// (checked face by face against its output):
+//  - cells keep their relative order; points are the points the
+//    processor's faces use, sorted by original index;
+//  - faces: the internal faces of the processor in original order, then
+//    every original patch (also those left with no faces) in original
+//    order, then the processor patches procBoundary<me>to<nbr> by
+//    neighbour, then processorCyclic patches procBoundary<me>to<nbr>through
+//    <cyclic> (cyclic faces whose other side is on another processor);
+//    faces within a patch by original index;
+//  - a processor face seen from the neighbour cell's side is the original
+//    face reversed (first vertex kept), and its faceProcAddressing entry is
+//    negative.
+//
+// Cell distribution: simple and hierarchical sort cell centres rotated by
+// `delta` and split the sorted list into n groups (simple: the first
+// N mod n groups get one cell more; hierarchical: every group N/n cells and
+// the last the rest). This reproduces v1912's split of structured 2D and 3D
+// meshes (ties broken by the delta terms) and of general meshes. Only where
+// cell centres differ by about delta times the mesh size along a split
+// direction, or tie exactly in all three directions (a uniform cube), can a
+// cell next to a split plane go to the other processor than in OpenFOAM
+// (both are valid decompositions).
+#include "decomposition.hpp"
+
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <map>
+#include <numeric>
+#include <set>
+#include <stdexcept>
+
+#ifdef VELA_HAVE_SCOTCH
+#include <cstdint>
+#include <cstdio>
+extern "C" {
+#include <scotch.h>
+}
+#endif
+
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
+
+namespace vela::utilities {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+const io::Dictionary* methodCoeffs(const io::Dictionary& dict, const std::string& method) {
+    if (const io::Dictionary* d = dict.findDict(method + "Coeffs")) return d;
+    return dict.findDict("coeffs");
+}
+
+std::array<label, 3> readN(const io::Dictionary& c, int nProcs, const std::string& method) {
+    const auto n = c.get<std::vector<label>>("n");
+    if (n.size() != 3) throw std::runtime_error(c.path() + "/n: expected (nx ny nz)");
+    if (static_cast<long long>(n[0]) * n[1] * n[2] != nProcs) {
+        throw std::runtime_error(c.path() + "/n: " + method + " (" + std::to_string(n[0]) + " " + std::to_string(n[1]) +
+                                 " " + std::to_string(n[2]) + ") does not make numberOfSubdomains " +
+                                 std::to_string(nProcs));
+    }
+    return {n[0], n[1], n[2]};
+}
+
+// Centres as the geometric methods sort them: OpenFOAM perturbs the sort
+// keys by a small multiple of `delta` of the other two coordinates so that
+// cells in one grid plane get a definite order. The coefficients below were
+// fitted to v1912's splits of sheared and graded boxes:
+//   x' = x - d y + d z,  y' = y + d x - 2d z,  z' = z + d x + d y.
+std::vector<std::array<double, 3>> rotated(const MeshGeometry& geo, double d) {
+    std::vector<std::array<double, 3>> p(geo.cellCentres.size());
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        const Vec3& c = geo.cellCentres[i];
+        p[i] = {c.x - d * c.y + d * c.z, d * c.x + c.y - 2 * d * c.z, d * c.x + d * c.y + c.z};
+    }
+    return p;
+}
+
+#ifdef VELA_HAVE_SCOTCH
+// Scotch graph partitioning of the cell graph (cells joined by internal
+// faces), every cell weight 1. The random seed is fixed so a case always
+// gets the same split. OpenFOAM v1912 builds its graph and strategy its own
+// way, so the split is balanced and valid but not OpenFOAM's.
+std::vector<label> scotchCells(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs) {
+    const label nCells = mesh.nCells;
+    std::vector<SCOTCH_Num> xadj(static_cast<std::size_t>(nCells) + 1, 0), adj;
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        ++xadj[mesh.owner[f] + 1];
+        ++xadj[mesh.neighbour[f] + 1];
+    }
+    for (label c = 0; c < nCells; ++c) xadj[c + 1] += xadj[c];
+    adj.resize(static_cast<std::size_t>(xadj[nCells]));
+    std::vector<SCOTCH_Num> fill(xadj.begin(), xadj.end() - 1);
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        adj[fill[mesh.owner[f]]++] = mesh.neighbour[f];
+        adj[fill[mesh.neighbour[f]]++] = mesh.owner[f];
+    }
+    std::string strategy;
+    if (const io::Dictionary* c = methodCoeffs(dict, "scotch")) c->readIfPresent("strategy", strategy);
+    io::notices().approximated(dict, "method",
+                               "scotch: VelaCFD's Scotch split is balanced and valid but not the cells "
+                               "OpenFOAM's scotch would choose; results differ from an OpenFOAM-decomposed run "
+                               "only by solver round-off");
+    SCOTCH_Graph graph;
+    SCOTCH_Strat strat;
+    if (SCOTCH_graphInit(&graph) != 0) throw std::runtime_error("scotch: SCOTCH_graphInit failed");
+    if (SCOTCH_graphBuild(&graph, 0, nCells, xadj.data(), nullptr, nullptr, nullptr, xadj[nCells], adj.data(),
+                          nullptr) != 0) {
+        SCOTCH_graphExit(&graph);
+        throw std::runtime_error("scotch: SCOTCH_graphBuild failed");
+    }
+    SCOTCH_stratInit(&strat);
+    if (!strategy.empty() && SCOTCH_stratGraphMap(&strat, strategy.c_str()) != 0) {
+        SCOTCH_stratExit(&strat);
+        SCOTCH_graphExit(&graph);
+        throw std::runtime_error(dict.path() + "/scotchCoeffs/strategy: Scotch rejected \"" + strategy + "\"");
+    }
+    // A deterministic context with a fixed seed: the same case always gets
+    // the same split, whatever the thread scheduling.
+    SCOTCH_Context context;
+    SCOTCH_Graph bound;
+    SCOTCH_contextInit(&context);
+    SCOTCH_contextOptionSetNum(&context, SCOTCH_OPTIONNUMDETERMINISTIC, 1);
+    SCOTCH_contextOptionSetNum(&context, SCOTCH_OPTIONNUMRANDOMFIXEDSEED, 1);
+    SCOTCH_contextRandomSeed(&context, 1);
+    SCOTCH_graphInit(&bound);
+    std::vector<SCOTCH_Num> part(static_cast<std::size_t>(nCells), 0);
+    int rc = SCOTCH_contextBindGraph(&context, &graph, &bound);
+    if (rc == 0) rc = SCOTCH_graphPart(&bound, nProcs, &strat, part.data());
+    SCOTCH_graphExit(&bound);
+    SCOTCH_contextExit(&context);
+    SCOTCH_stratExit(&strat);
+    SCOTCH_graphExit(&graph);
+    if (rc != 0) throw std::runtime_error("scotch: SCOTCH_graphPart failed");
+    return std::vector<label>(part.begin(), part.end());
+}
+#endif
+
+}  // namespace
+
+std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
+                                  const MeshGeometry& geo, int nProcs, std::string& methodName) {
+    methodName = dict.get<std::string>("method");
+    const label nCells = mesh.nCells;
+    std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
+    if (nProcs == 1) return proc;
+    if (methodName == "simple" || methodName == "hierarchical") {
+        const io::Dictionary* c = methodCoeffs(dict, methodName);
+        if (!c) throw std::runtime_error(dict.path() + ": " + methodName + " needs coeffs { n (nx ny nz); }");
+        const auto n = readN(*c, nProcs, methodName);
+        const double delta = c->getOrDefault<double>("delta", 0.001);
+        const auto pts = rotated(geo, delta);
+        const label mult[3] = {1, n[0], n[0] * n[1]};
+        if (methodName == "simple") {
+            std::vector<label> order(static_cast<std::size_t>(nCells));
+            for (int a = 0; a < 3; ++a) {
+                std::iota(order.begin(), order.end(), 0);
+                std::stable_sort(order.begin(), order.end(), [&](label i, label j) { return pts[i][a] < pts[j][a]; });
+                const label each = nCells / n[a], extra = nCells - n[a] * each;
+                label k = 0;
+                for (label g = 0; g < n[a]; ++g)
+                    for (label m = 0; m < each + (g < extra ? 1 : 0); ++m) proc[order[k++]] += g * mult[a];
+            }
+        } else {
+            const std::string ord = c->getOrDefault<std::string>("order", "xyz");
+            if (ord.size() != 3 || !std::is_permutation(ord.begin(), ord.end(), std::string("xyz").begin()))
+                throw std::runtime_error(c->path() + "/order: " + ord + " (a permutation of xyz)");
+            std::vector<label> all(static_cast<std::size_t>(nCells));
+            std::iota(all.begin(), all.end(), 0);
+            // Recursive split: level by level in `ord`.
+            struct Item {
+                std::vector<label> cells;
+                label base;
+            };
+            std::vector<Item> items{{all, 0}};
+            for (char axis : ord) {
+                const int a = axis - 'x';
+                std::vector<Item> next;
+                for (auto& it : items) {
+                    std::stable_sort(it.cells.begin(), it.cells.end(),
+                                     [&](label i, label j) { return pts[i][a] < pts[j][a]; });
+                    const label N = static_cast<label>(it.cells.size());
+                    const label each = N / n[a];
+                    for (label g = 0; g < n[a]; ++g) {
+                        const label b = g * each, e = g + 1 == n[a] ? N : (g + 1) * each;
+                        next.push_back(
+                            {std::vector<label>(it.cells.begin() + b, it.cells.begin() + e), it.base + g * mult[a]});
+                    }
+                }
+                items = std::move(next);
+            }
+            for (const auto& it : items)
+                for (label c2 : it.cells) proc[c2] = it.base;
+        }
+        return proc;
+    }
+    if (methodName == "manual") {
+        const io::Dictionary* c = methodCoeffs(dict, methodName);
+        std::string file = c ? c->getOrDefault<std::string>("dataFile", "") : "";
+        if (file.empty()) file = dict.get<std::string>("dataFile");
+        std::string path = file;
+        if (!fs::path(file).is_absolute()) {
+            path = (fs::path(caseDir) / "constant" / file).string();
+            if (!io::fileExists(path) && !io::fileExists(path + ".gz")) path = (fs::path(caseDir) / file).string();
+        }
+        const auto labels = io::readSetLabels(path);
+        if (static_cast<label>(labels.size()) != nCells)
+            throw std::runtime_error(path + ": " + std::to_string(labels.size()) + " entries for " +
+                                     std::to_string(nCells) + " cells");
+        for (label i = 0; i < nCells; ++i) {
+            if (labels[i] < 0 || labels[i] >= nProcs)
+                throw std::runtime_error(path + ": processor " + std::to_string(labels[i]) + " out of range");
+            proc[i] = labels[i];
+        }
+        return proc;
+    }
+    if (methodName == "scotch") {
+#ifdef VELA_HAVE_SCOTCH
+        return scotchCells(dict, mesh, nProcs);
+#else
+        io::refuse("decomposePar",
+                   "method scotch needs VelaCFD built with Scotch (apt install libscotch-dev, then rebuild); "
+                   "use hierarchical with coeffs { n (nx ny nz); } instead");
+#endif
+    }
+    io::refuse("decomposePar",
+               "method " + methodName +
+                   " is not supported yet (simple, hierarchical, manual and scotch are). Use scotch or hierarchical "
+                   "with coeffs { n (nx ny nz); } for a geometric split.");
+}
+
+std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
+                                int nProcs) {
+    const label nInt = mesh.nInternalFaces();
+    const std::size_t nPatches = mesh.patches.size();
+    std::vector<ProcMesh> out(static_cast<std::size_t>(nProcs));
+    std::vector<label> newCell(static_cast<std::size_t>(mesh.nCells));
+    for (label c = 0; c < mesh.nCells; ++c) {
+        ProcMesh& pm = out[cellProc[c]];
+        newCell[c] = static_cast<label>(pm.cellAddr.size());
+        pm.cellAddr.push_back(c);
+    }
+    auto patchIndex = [&](const std::string& name) -> label {
+        for (std::size_t i = 0; i < nPatches; ++i)
+            if (mesh.patches[i].name == name) return static_cast<label>(i);
+        return -1;
+    };
+    auto isCyclic = [](const std::string& t) { return t == "cyclic" || t == "cyclicSlip"; };
+
+    // Per processor: internal faces, faces per original patch, processor
+    // faces per neighbour, processorCyclic faces per (neighbour, patch).
+    struct Lists {
+        std::vector<label> internal;
+        std::vector<std::vector<label>> patch;
+        std::map<label, std::vector<ProcFace>> proc;
+        std::map<std::pair<label, label>, std::vector<ProcFace>> procCyclic;
+    };
+    std::vector<Lists> lists(static_cast<std::size_t>(nProcs));
+    for (auto& l : lists) l.patch.resize(nPatches);
+    for (label f = 0; f < nInt; ++f) {
+        const label o = mesh.owner[f], n = mesh.neighbour[f];
+        const label po = cellProc[o], pn = cellProc[n];
+        if (po == pn) {
+            lists[po].internal.push_back(f);
+        } else {
+            lists[po].proc[pn].push_back({f, false, n});
+            lists[pn].proc[po].push_back({f, true, o});
+        }
+    }
+    for (std::size_t p = 0; p < nPatches; ++p) {
+        const Patch& patch = mesh.patches[p];
+        label nbrPatch = -1;
+        if (isCyclic(patch.type)) {
+            nbrPatch = patchIndex(patch.coupling.neighbourPatch);
+            if (nbrPatch < 0 || mesh.patches[nbrPatch].size != patch.size)
+                throw std::runtime_error("cyclic patch " + patch.name + ": neighbour patch " +
+                                         patch.coupling.neighbourPatch + " not found or of another size");
+            if (patch.coupling.transform == "rotational") {
+                io::refuse("decomposePar", "rotational cyclic patch " + patch.name +
+                                               " (processorCyclic patches need transformed values)");
+            }
+        }
+        if (patch.type == "processor" || patch.type == "processorCyclic")
+            throw std::runtime_error("the mesh is already decomposed (patch " + patch.name + ")");
+        for (label i = 0; i < patch.size; ++i) {
+            const label f = patch.start + i;
+            const label po = cellProc[mesh.owner[f]];
+            if (nbrPatch >= 0) {
+                const label g = mesh.patches[nbrPatch].start + i;
+                const label pn = cellProc[mesh.owner[g]];
+                if (pn != po) {
+                    lists[po].procCyclic[{pn, static_cast<label>(p)}].push_back({f, false, mesh.owner[g]});
+                    continue;
+                }
+            }
+            lists[po].patch[p].push_back(f);
+        }
+    }
+
+    for (int p = 0; p < nProcs; ++p) {
+        ProcMesh& pm = out[p];
+        Lists& L = lists[p];
+        // Face list in processor order.
+        for (label f : L.internal) pm.faces.push_back({f, false, -1});
+        const label nIntP = static_cast<label>(pm.faces.size());
+        std::vector<std::pair<label, label>> ranges;  // start,size per output patch
+        for (std::size_t q = 0; q < nPatches; ++q) {
+            const label start = static_cast<label>(pm.faces.size());
+            for (label f : L.patch[q]) pm.faces.push_back({f, false, -1});
+            ranges.push_back({start, static_cast<label>(pm.faces.size()) - start});
+            pm.patchAddr.push_back(static_cast<label>(q));
+            pm.referPatch.push_back(-1);
+        }
+        // processor patches: by neighbour, the plain one first, then the
+        // processorCyclic ones by cyclic patch.
+        std::set<label> nbrs;
+        for (const auto& [n, v] : L.proc) nbrs.insert(n);
+        for (const auto& [k, v] : L.procCyclic) nbrs.insert(k.first);
+        struct NewPatch {
+            std::string name, type;
+            label nbr, refer;
+        };
+        std::vector<NewPatch> newPatches;
+        for (label n : nbrs) {
+            auto it = L.proc.find(n);
+            if (it != L.proc.end()) {
+                auto& v = it->second;
+                std::sort(v.begin(), v.end(), [](const ProcFace& a, const ProcFace& b) { return a.orig < b.orig; });
+                const label start = static_cast<label>(pm.faces.size());
+                pm.faces.insert(pm.faces.end(), v.begin(), v.end());
+                ranges.push_back({start, static_cast<label>(v.size())});
+                newPatches.push_back(
+                    {"procBoundary" + std::to_string(p) + "to" + std::to_string(n), "processor", n, -1});
+            }
+            for (auto& [k, v] : L.procCyclic) {
+                if (k.first != n) continue;
+                const label start = static_cast<label>(pm.faces.size());
+                pm.faces.insert(pm.faces.end(), v.begin(), v.end());
+                ranges.push_back({start, static_cast<label>(v.size())});
+                newPatches.push_back({"procBoundary" + std::to_string(p) + "to" + std::to_string(n) + "through" +
+                                          mesh.patches[k.second].name,
+                                      "processorCyclic", n, k.second});
+            }
+        }
+        for (const auto& np : newPatches) {
+            pm.patchAddr.push_back(-1);
+            pm.referPatch.push_back(np.refer);
+        }
+
+        // Points: used ones, sorted by original index.
+        std::vector<char> used(static_cast<std::size_t>(mesh.nPoints()), 0);
+        for (const auto& pf : pm.faces)
+            for (label k = 0; k < mesh.faceSize(pf.orig); ++k) used[mesh.face(pf.orig)[k]] = 1;
+        std::vector<label> newPoint(used.size(), -1);
+        for (label i = 0; i < mesh.nPoints(); ++i) {
+            if (!used[i]) continue;
+            newPoint[i] = static_cast<label>(pm.pointAddr.size());
+            pm.pointAddr.push_back(i);
+            pm.mesh.points.push_back(mesh.points[i]);
+        }
+        // Topology.
+        PolyMesh& m = pm.mesh;
+        m.nCells = static_cast<label>(pm.cellAddr.size());
+        m.faceOffsets.push_back(0);
+        for (const auto& pf : pm.faces) {
+            const label* v = mesh.face(pf.orig);
+            const label n = mesh.faceSize(pf.orig);
+            if (!pf.flip) {
+                for (label k = 0; k < n; ++k) m.faceVertices.push_back(newPoint[v[k]]);
+            } else {
+                m.faceVertices.push_back(newPoint[v[0]]);
+                for (label k = n - 1; k >= 1; --k) m.faceVertices.push_back(newPoint[v[k]]);
+            }
+            m.faceOffsets.push_back(static_cast<label>(m.faceVertices.size()));
+            const label ownerCell = pf.flip ? mesh.neighbour[pf.orig] : mesh.owner[pf.orig];
+            m.owner.push_back(newCell[ownerCell]);
+        }
+        for (label f = 0; f < nIntP; ++f) m.neighbour.push_back(newCell[mesh.neighbour[pm.faces[f].orig]]);
+        for (std::size_t q = 0; q < ranges.size(); ++q) {
+            Patch patch;
+            io::PatchInfo info;
+            if (q < nPatches) {
+                patch = mesh.patches[q];
+                if (q < extras.patches.size()) info = extras.patches[q];
+            } else {
+                const auto& np = newPatches[q - nPatches];
+                patch.name = np.name;
+                patch.type = np.type;
+                info.name = np.name;
+                info.type = np.type;
+                info.dict.setText("inGroups", "1(" + np.type + ")");
+                info.dict.setText("matchTolerance", "0.0001");
+                info.dict.setText("transform", "unknown");
+                info.dict.setText("myProcNo", std::to_string(p));
+                info.dict.setText("neighbProcNo", std::to_string(np.nbr));
+                if (np.refer >= 0) info.dict.setText("referPatch", mesh.patches[np.refer].name);
+            }
+            patch.start = ranges[q].first;
+            patch.size = ranges[q].second;
+            m.patches.push_back(patch);
+            pm.extras.patches.push_back(info);
+        }
+        // Zones: members on this processor, in zone order.
+        std::vector<label> newFace(static_cast<std::size_t>(mesh.nFaces()), -1);
+        std::vector<char> faceFlip(static_cast<std::size_t>(mesh.nFaces()), 0);
+        for (std::size_t i = 0; i < pm.faces.size(); ++i) {
+            // A processor face appears once per processor; keep the first.
+            if (newFace[pm.faces[i].orig] < 0) {
+                newFace[pm.faces[i].orig] = static_cast<label>(i);
+                faceFlip[pm.faces[i].orig] = pm.faces[i].flip;
+            }
+        }
+        for (const auto& z : extras.cellZones) {
+            io::Zone nz{z.name, z.type, {}, {}};
+            for (label c : z.labels)
+                if (cellProc[c] == p) nz.labels.push_back(newCell[c]);
+            pm.extras.cellZones.push_back(std::move(nz));
+        }
+        for (const auto& z : extras.faceZones) {
+            io::Zone nz{z.name, z.type, {}, {}};
+            for (std::size_t i = 0; i < z.labels.size(); ++i) {
+                const label f = z.labels[i];
+                if (newFace[f] < 0) continue;
+                nz.labels.push_back(newFace[f]);
+                const bool fl = i < z.flipMap.size() && z.flipMap[i];
+                nz.flipMap.push_back(faceFlip[f] ? !fl : fl);
+            }
+            pm.extras.faceZones.push_back(std::move(nz));
+        }
+        for (const auto& z : extras.pointZones) {
+            io::Zone nz{z.name, z.type, {}, {}};
+            for (label q : z.labels)
+                if (newPoint[q] >= 0) nz.labels.push_back(newPoint[q]);
+            pm.extras.pointZones.push_back(std::move(nz));
+        }
+    }
+    return out;
+}
+
+}  // namespace vela::utilities

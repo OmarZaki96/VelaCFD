@@ -38,7 +38,7 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   `inv(symmTensorField)` does (the empty direction is decided by the first
   cell). It is therefore exact for linear fields only away from the boundary.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
-  `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
+  `LUST grad(...)`, `cubic` (scalar and vector fields), `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
   their parent), and the `bounded` prefix. TVD limiters use OpenFOAM's
   `NVDTVD` / `NVDVTVDV` gradient ratio; for vectors without the `V` suffix the
@@ -90,7 +90,12 @@ OpenFOAM v1912 unless noted:
 - `surfaceNormalFixedValue`: `refValue` along the face normal, optional
   Function1 `ramp`.
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
-  value from the flux for inflow (directionMixed).
+  value from the flux for inflow (directionMixed). As in v1912 the first
+  boundary value is the file's `value`, not an evaluation of the condition.
+- `cylindricalInletVelocity`: `axialVelocity`, `radialVelocity` and `rpm`
+  (Function1s of time) about `origin` (or `centre`) and `axis`:
+  `U = (omega a) x d + axialVelocity a + radialVelocity d/|d|`, with `d` the
+  face centre's distance from the axis and `omega = rpm pi/30`.
 - `fluxCorrectedVelocity`: the zero-gradient value with its normal
   component replaced by `phi / |Sf|` (flux named by `phi`).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
@@ -291,6 +296,15 @@ These change iteration counts slightly but not the converged solution:
    the CPU backend, where the OpenMP reduction order differs).
 5. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
+
+Items 1 and 2 change the answer of a loosely converged solve. With a
+tutorial's own tolerances, a transient run therefore differs from
+OpenFOAM by about what those tolerances allow: the pisoFoam LES pitzDaily
+tutorial (U `smoothSolver` to 1e-5, p GAMG with relTol 0.1, fixed inlet)
+differs by 8e-4 in U after 20 steps, identically for `laminar` and
+`SpalartAllmarasDDES`. Most of it comes from the U solve (with p at 1e-12 the
+gap is still 8e-4; with U at 1e-12 it is 2e-4). With every solver at
+1e-12 the same run matches to 1e-10, which the validation gates check.
 
 Boundary `deltaCoeffs` follow OpenFOAM's `fvPatch::delta()` (normal distance
 from the cell centre to the face).

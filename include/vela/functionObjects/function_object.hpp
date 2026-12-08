@@ -273,6 +273,30 @@ private:
     std::vector<std::unique_ptr<Item>> items_;
 };
 
+// The fluid force and moment on a set of patches, integrated as the forces
+// function object does (pressure and viscous parts), about a point given at
+// each call: for motion solvers (sixDoFRigidBodyMotion). rhoName "rhoInf":
+// p and nuEff are kinematic and scaled by rhoInf; otherwise p is in Pa and
+// the viscous stress is rho nuEff with the given density field. The
+// pressure is the solver's field "p" (the static pressure of p_rgh solvers).
+class PatchForces {
+public:
+    // rho: the density field (used unless rhoName is "rhoInf").
+    PatchForces(Host& host, const std::vector<label>& patches, const std::string& rhoName, scalar rhoInf,
+                const fv::volScalarField* rho);
+    ~PatchForces();
+    // Total (pressure + viscous) force and moment about CofR.
+    void compute(const Vec3& CofR, Vec3& force, Vec3& moment);
+
+private:
+    Host& host_;
+    std::string rhoName_;
+    scalar rhoInf_;
+    const fv::volScalarField* rho_;
+    Array<label> faces_;
+    Array<scalar> sums_, work_, visc_;
+};
+
 // Names of the implemented function object types.
 std::vector<std::string> availableTypes();
 

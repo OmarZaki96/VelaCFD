@@ -119,6 +119,7 @@ sub
         fromTop2    $!nu;        // Foundation top-level scope
         dotted      $..a;        // parent scope (ESI)
         slashed     $../a;       // parent scope (Foundation)
+        deep { a 2; deeper { a 3; up3 $....a; up1 $..a; up2 $...fromParent; slashed3 $../../../a; } }
     }
     braces      ${..nu};
 }
@@ -130,6 +131,7 @@ defaults
     value       uniform 0;
 }
 copied      $defaults;
+listOfDicts ( p { ${defaults} b 2; } );
 merged
 {
     $defaults;
@@ -144,9 +146,15 @@ merged
     CHECK(inner.get<double>("fromTop2") == 1e-5);
     CHECK(inner.get<int>("dotted") == 1);
     CHECK(inner.get<int>("slashed") == 1);
+    const Dictionary& deeper = inner.subDict("deep").subDict("deeper");
+    CHECK(deeper.get<int>("up3") == 1);  // deeper -> deep -> inner -> sub
+    CHECK(deeper.get<int>("up1") == 2);
+    CHECK(deeper.get<int>("up2") == 1);
+    CHECK(deeper.get<int>("slashed3") == 1);
     CHECK(d.subDict("sub").get<double>("braces") == 1e-5);
     CHECK(d.get<int>("scopedDot") == 1);
     CHECK(d.get<double>("scopedSlash") == 1e-5);
+    CHECK(toString(d.lookupStream("listOfDicts")).find("type fixedValue ;") != std::string::npos);
     CHECK(d.isDict("copied"));
     CHECK(d.subDict("copied").get<std::string>("type") == "fixedValue");
     CHECK(d.subDict("merged").get<std::string>("type") == "fixedValue");
@@ -211,6 +219,43 @@ boundaryField
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/recursive", po); }, "too deep"));
     writeText(tmp / "case/system/missingInclude", "#include \"nope\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/missingInclude", po); }, "nope"));
+}
+
+// #eval: scalar expressions with $variables (at the eval precision), the
+// brace, quoted and #{ #} forms, functions, and errors.
+static void testEval() {
+    const Dictionary d = parseDictionary(
+        "r 0.5;\nh 45;\n"
+        "y #eval{ $r*sin(degToRad($h)) };\n"
+        "m #eval{ -1*$y };\n"
+        "p #eval \"2^3 + max(1, 2) - pi()/pi()\";\n"
+        "v #eval #{ (1 + 2) * ${r} #};\n"
+        "vec ( 0 #eval{ 2*$r } 3 );\n",
+        "evalDict");
+    const double y = 0.5 * std::sin(45 * (3.14159265358979323846 / 180.0));
+    CHECK(std::abs(d.get<double>("y") - y) < 1e-15);
+    CHECK(std::abs(d.get<double>("m") + 0.353553) < 1e-15);  // $y at 6 digits
+    CHECK(d.get<double>("p") == 9.0);
+    CHECK(d.get<double>("v") == 1.5);
+    CHECK(d.get<Vec3>("vec").y == 1.0);
+    ParseOptions po;
+    po.evalPrecision = 12;
+    CHECK(std::abs(parseDictionary("y 0.123456789123456;\nz #eval{ $y };\n", "p", po).get<double>("z") -
+                   0.123456789123) < 1e-15);
+    CHECK(throwsParseError([] { parseDictionary("a #eval{ foo(1) };", "e"); }, "unknown function foo()"));
+    CHECK(throwsParseError([] { parseDictionary("a #eval{ 1 + };", "e"); }, "#eval"));
+    CHECK(throwsParseError([] { parseDictionary("a #eval{ $nope };", "e"); }, "$nope"));
+}
+
+// keepVariables leaves $variables in values as written.
+static void testKeepVariables() {
+    ParseOptions po;
+    po.keepVariables = true;
+    const Dictionary d = parseDictionary("a 1;\nb $a;\nsub { c { x 2; } d $c; }\n", "keep", po);
+    const TokenList& b = d.lookupStream("b");
+    CHECK(b.size() == 1 && b[0].isVariable() && b[0].text == "a");
+    CHECK(!d.subDict("sub").isDict("d"));
+    CHECK(parseDictionary("a 1;\nb $a;\n", "expand").get<double>("b") == 1.0);
 }
 
 // Empty nonuniform lists: "0()" in ASCII files, the bare size in binary ones
@@ -281,6 +326,8 @@ static void run() {
     testVariables();
     testDirectives();
     testWriteRoundTrip();
+    testEval();
+    testKeepVariables();
     testEmptyNonuniformLists();
     testOpenFoamNumberReading();
 }

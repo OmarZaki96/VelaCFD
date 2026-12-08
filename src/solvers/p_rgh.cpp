@@ -48,6 +48,7 @@ void IncompressibleSolver::readGravity() {
     gd = io::readDictionary(gFile, po);
     io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
     g_ = gd.get<Vec3>("value");
+    gravityRead_ = true;
     log_ << "\nReading hRef\n";
     const std::string hFile = case_.dir() + "/constant/hRef";
     if (io::fileExists(hFile)) {
@@ -412,23 +413,10 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 g[k] = (ph[f] - ubf) / (v.m.magSf[f] * ra[f]);
             });
     }
-    // The other conditions take their values for this step (updateCoeffs).
-    // In the step after a mesh refinement, fixedFluxPressure keeps its
-    // mapped value until the solve (setSnGrad sets only the gradient), which
-    // the non-orthogonal correction's gradient sees.
-    std::vector<std::pair<label, Array<scalar>>> kept;
-    for (label i = 0; i < p.nPatches() && topoChanged_; ++i) {
-        const fv::PatchField<scalar>& pf = p.patchField(i);
-        if (pf.type() != "fixedFluxPressure" || pf.size() == 0) continue;
-        Array<scalar> vals(pf.size());
-        mem::copyBackendToBackend(vals.data(), p.boundary().data() + pf.boundaryStart(), sizeof(scalar) * pf.size());
-        kept.emplace_back(i, std::move(vals));
-    }
-    p.correctBoundaryConditions();
-    for (const auto& [i, vals] : kept) {
-        const fv::PatchField<scalar>& pf = p.patchField(i);
-        mem::copyBackendToBackend(p.boundary().data() + pf.boundaryStart(), vals.data(), sizeof(scalar) * pf.size());
-    }
+    // The other conditions take their values for this step (updateCoeffs);
+    // fixedFluxPressure keeps its previous (or, after a mesh refinement,
+    // mapped) value until the solve.
+    correctBoundaryKeepingFixedFluxValues(p);
     return out;
 }
 

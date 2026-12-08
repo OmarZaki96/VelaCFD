@@ -54,7 +54,7 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
                            const WriteOptions& opts) {
     const std::size_t nc = static_cast<std::size_t>(nComp);
     std::string s;
-    if (uniform || (v.size() > nc && allEqual(v, nComp)) || (v.size() == nc && uniform)) {
+    if (uniform || (v.size() >= nc && allEqual(v, nComp)) || (v.size() == nc && uniform)) {
         s = "uniform ";
         if (nComp == 1) {
             appendScalar(s, v.empty() ? 0.0 : v[0], opts.precision);
@@ -141,7 +141,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     FileHeader h;
     Dictionary d = readDictionary(path, opts, &h);
     FieldData f;
-    f.name = h.object.empty() ? fs::path(path).filename().string() : h.object;
+    // OpenFOAM names a field by its file (the IOobject), not by the header's
+    // object entry: the MPPICFoam column tutorial's 0/U.air says "object U".
+    f.name = fs::path(path).filename().string();
     if (f.name.size() > 3 && f.name.compare(f.name.size() - 3, 3, ".gz") == 0) f.name.resize(f.name.size() - 3);
     f.className = h.className;
     f.nComponents = fieldComponents(h.className);
@@ -251,9 +253,19 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
 void writeField(const std::string& path, const FieldData& f, const std::string& location, const WriteOptions& opts) {
     std::string s = fileHeader(f.className, location, f.name, opts);
     s += "dimensions      " + f.dimensions.toString() + ";\n\n";
+    // OpenFOAM writes `oriented` (surface fields) between dimensions and
+    // internalField, other top-level entries after internalField.
+    Dictionary rest = f.extra;
+    if (const Entry* e = f.extra.findEntry("oriented")) {
+        Dictionary o;
+        o.set("oriented", e->stream());
+        writeDictionary(s, o, 0, opts);
+        s += "\n";
+        rest.remove("oriented");
+    }
     s += "internalField   " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) + ";\n\n";
-    if (!f.extra.empty()) {
-        writeDictionary(s, f.extra, 0, opts);
+    if (!rest.empty()) {
+        writeDictionary(s, rest, 0, opts);
         s += "\n";
     }
     s += "boundaryField\n{\n";
@@ -263,14 +275,14 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
             Dictionary d;
             d.setText("type", p.type.empty() ? p.dict.getOrDefault<std::string>("type", "calculated") : p.type);
             for (const Entry* e : p.dict.entries()) {
-                if (e->keyword() == "type" || e->keyword() == "value") continue;
+                if (e->keyword() == "type" || (e->keyword() == "value" && !p.valueInPlace)) continue;
                 if (e->isDict())
                     d.set(e->keyword(), e->dict());
                 else
                     d.set(e->keyword(), e->stream());
             }
             writeDictionary(s, d, 8, opts);
-            if (p.hasValue) {
+            if (p.hasValue && !p.valueInPlace) {
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";
             }

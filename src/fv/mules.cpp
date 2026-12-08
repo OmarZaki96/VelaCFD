@@ -488,7 +488,8 @@ void limitSum(const std::vector<surfaceScalarField*>& phiCorrs) {
         });
 }
 
-void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi) {
+void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi,
+                    const scalar* Sp, const scalar* Su) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     const Array<int> kinds = boundaryKinds(psi);
@@ -508,7 +509,13 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
                 }
             }
             s /= v.m.V[cell];
-            p[cell] = (p0[cell] * rDeltaT - s) / rDeltaT;
+            if (Sp || Su) {
+                const scalar su = Su ? Su[cell] : scalar(0);
+                const scalar sp = Sp ? Sp[cell] : scalar(0);
+                p[cell] = (p0[cell] * rDeltaT + su - s) / (rDeltaT - sp);
+            } else {
+                p[cell] = (p0[cell] * rDeltaT - s) / rDeltaT;
+            }
         });
     psi.correctBoundaryConditions();
 }

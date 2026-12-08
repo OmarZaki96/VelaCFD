@@ -44,19 +44,38 @@ private:
     bool density_ = false;
 };
 
+// prghTotalHydrostaticPressure (fireFoam): p_rgh = ph_rgh - 0.5 rho |U|^2
+// where the flux enters (ph_rgh is the hydrostatic p_rgh of fireFoam's
+// hydrostatic initialisation; the condition's p0 is not used).
+class PrghTotalHydrostaticPressurePatchField : public MixedPatchField<scalar> {
+public:
+    PrghTotalHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string UName_, phiName_, rhoName_, phRghName_;
+};
+
 // prghPressure (p_rgh solvers): the fixed value p_rgh = p - rho (g.Cf -
 // ghRef) for a given static pressure p (keyword p, uniform or per face),
 // with rho the patch values of the field named by `rho` (default rho) and
 // g, ghRef the solver's gravity.
+//
+// prghTotalPressure (total = true): p_rgh = p0 - 0.5 rho (1 - pos0(phi))
+// |U|^2 - rho (g.Cf - ghRef), keywords p0, U, phi, rho (defaults U, phi,
+// rho).
 class PrghPressurePatchField : public MixedPatchField<scalar> {
 public:
-    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                           bool total = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
     Array<scalar> p_;
-    std::string rhoName_;
+    std::string rhoName_, UName_, phiName_;
+    bool total_ = false;
 };
 
 // totalTemperature (OpenFOAM totalTemperatureFvPatchScalarField):
@@ -211,7 +230,9 @@ public:
     // As OpenFOAM's directionMixed base: counts as fixing the value (flux
     // correction coupling, pressure reference decisions).
     bool fixesValue() const override { return true; }
-    bool initialValueFromFile() const override { return false; }
+    // OpenFOAM starts from the file's value (the initial flux of the outlet
+    // faces comes from it), not from the cells.
+    bool initialValueFromFile() const override { return true; }
     // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
     // after the update (grad(U) in the stress) see the new value fraction.
     bool valueSetOnUpdate() const override { return true; }
@@ -271,15 +292,16 @@ private:
     scalar rho0() const;                 // constant density (1 when volumetric)
 };
 
-// interstitialInletVelocity: the velocity of a phase entering through a
-// bed, U = inletVelocity / alpha, alpha the face value of the phase fraction
-// named by `alpha` (default alpha).
+// interstitialInletVelocity: the interstitial velocity of a phase with
+// volume fraction alpha (registered field `alpha`, the patch values):
+// U = inletVelocity/alpha. Until that field exists the file value is kept.
 class InterstitialInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     InterstitialInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
-    Array<Vec3> inletVelocity_;
+    Array<Vec3> inlet_;
+    bool uniformInlet_ = true;
     std::string alphaName_ = "alpha";
 };
 
@@ -305,6 +327,20 @@ public:
 private:
     Vec3 origin_{}, axis_{};
     std::unique_ptr<Function1<scalar>> omega_;
+};
+
+// cylindricalInletVelocity: axial, radial and swirl (rpm) velocity about
+// the axis through origin, each a Function1 of time:
+// U = omega a x d + axialVelocity a + radialVelocity d/|d|, with d the face
+// centre's distance vector from the axis.
+class CylindricalInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    CylindricalInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> axial_, radial_, rpm_;
 };
 
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.

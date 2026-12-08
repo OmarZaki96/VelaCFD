@@ -9,6 +9,8 @@
 #   carSolarPanel     buoyantSimpleFoam simpleCarSolarPanel tutorial (snappy
 #                     mesh, fair-weather sun, two bands, transparent roof),
 #                     without reflected rays, 1 iteration
+#   carSolarPanelReflected  the same with the tutorial's reflected rays
+#                     (qreflective_0/1 compared too)
 #   twistedBoxTracking  the tutorial's block mesh with three corners moved
 #                     (warped quads), buoyantPimpleFoam over 800 s with sun
 #                     tracking every 300 s; compared at 300, 600 and 800 s
@@ -19,12 +21,14 @@
 #                     constant load
 #   saddle            a block whose top is one warped quad (how quads are
 #                     split into triangles decides its shadow)
+#   finSide           the fin lit from the side (rays through shared edges)
+#   finUncoupled      the fin with wallCoupled false: the absorbed light heats
+#                     the wall cells (Ru); 5 tight iterations, T/U/p_rgh too
 #
 # The tutorial's p_rgh roof condition (prghTotalPressure, not supported yet)
 # is fixedValue in both codes; the solar fluxes do not depend on the flow.
 # Must-fail controls scale every absorptivity by 1.001 in the VelaCFD copy;
-# that comparison must FAIL. The unmodified tutorial (useReflectedRays true)
-# must be refused by name.
+# that comparison must FAIL.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/heatTransfer/solar_validation.sh <build-dir> [work-dir]
 
@@ -96,7 +100,7 @@ PYEOF
 }
 
 cases=()
-declare -A app=() times=()
+declare -A app=() times=() flow=() extra=()
 
 c="$WORK/carSolarPanel"
 baseCase "$c"
@@ -106,6 +110,13 @@ blockMeshCase "$c"
 cases+=(carSolarPanel)
 app[carSolarPanel]=buoyantSimpleFoam
 times[carSolarPanel]=1
+c="$WORK/carSolarPanelReflected"
+rm -rf "${c:?}" && cp -r "$WORK/carSolarPanel" "$c"
+rad useReflectedRays true "$c"
+cases+=(carSolarPanelReflected)
+app[carSolarPanelReflected]=buoyantSimpleFoam
+times[carSolarPanelReflected]=1
+extra[carSolarPanelReflected]="qreflective_0 qreflective_1"
 
 c="$WORK/twistedBoxTracking"
 twistedBox "$c"
@@ -149,14 +160,39 @@ for n in fin saddle; do
 done
 blackWalls "$WORK/fin" ZMax
 rad sunDirection "(-1 0 -0.5)" "$WORK/fin"
+# The fin lit from the side: rays from the YMax wall cross the opposite
+# wall through edges shared by its triangles (missed by both without a
+# tolerance).
+c="$WORK/finSide"
+rm -rf "${c:?}" && cp -r "$WORK/fin" "$c"
+rad sunDirection "(-1 0.7 -1.5)" "$c"
+cases+=(finSide)
+app[finSide]=buoyantSimpleFoam
+times[finSide]=1
+# The fin with wallCoupled false: the sunlight absorbed by the walls heats
+# their cells (v1912's Ru), so T changes; tight solvers, 5 iterations,
+# the flow compared too.
+c="$WORK/finUncoupled"
+rm -rf "${c:?}" && cp -r "$WORK/fin" "$c"
+rad wallCoupled false "$c"
+fd -entry endTime -set 5 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+fd -entry solvers/p_rgh -set '{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+fd -entry 'solvers/"(U|h|k|epsilon)"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+cases+=(finUncoupled)
+app[finUncoupled]=buoyantSimpleFoam
+times[finUncoupled]=5
+flow[finUncoupled]=1
 blackWalls "$WORK/saddle" "(ZMax|XMax)"
 rad sunDirection "(-1 0 -0.3)" "$WORK/saddle"
 
 # --- run and compare -----------------------------------------------------------
 fail=0
-fields="qr qprimaryRad_0 qprimaryRad_1"
 for name in "${cases[@]}"; do
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    fields="qr qprimaryRad_0 qprimaryRad_1 ${extra[$name]:-}"
     c="$WORK/$name"
     v="$WORK/${name}_vela"
     a=${app[$name]}
@@ -172,6 +208,11 @@ for name in "${cases[@]}"; do
     for t in ${times[$name]}; do
         echo "== $name ($a, t = $t)"
         python3 "$PATCHCMP" "$v/$t" "$c/$t" 1e-9 $fields || fail=1
+        # Cases with converged solves: the flow too (absorbed sunlight
+        # heats the cells of walls whose qr is not coupled).
+        if [ -n "${flow[$name]:-}" ]; then
+            python3 "$HERE/../solvers/compare_fields.py" "$v/$t" "$c/$t" 1e-6 T U p_rgh || fail=1
+        fi
     done
     # Must-fail control: every absorptivity x 1.001.
     python3 - "${v}_control/constant/boundaryRadiationProperties" <<'PYEOF'
@@ -198,26 +239,6 @@ PYEOF
         echo "  must-fail control: detected (as required)"
     fi
 done
-
-# Reflected rays are refused by name.
-if [ -z "${VELA_CASES:-}" ] || [[ refusal =~ $VELA_CASES ]]; then
-    r="$WORK/carSolarPanel_reflected"
-    rm -rf "$r"
-    cp -r "$WORK/carSolarPanel" "$r"
-    rm -rf "$r"/[1-9]*
-    rad useReflectedRays true "$r"
-    echo "== refusal (useReflectedRays true)"
-    if "$BUILD/vela" -strict -case "$r" > "$r/log.vela" 2>&1; then
-        echo "  vela ran a case with reflected rays"
-        fail=1
-    elif grep -q "useReflectedRays" "$r/log.vela"; then
-        echo "  refused by name (as required)"
-    else
-        echo "  vela failed without naming useReflectedRays"
-        tail -5 "$r/log.vela"
-        fail=1
-    fi
-fi
 
 if [ "$fail" -ne 0 ]; then
     echo "== solarLoad validation FAILED"

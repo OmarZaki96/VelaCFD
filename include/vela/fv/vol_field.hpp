@@ -116,7 +116,8 @@ public:
         long long index = -1;  // timeIndex() of the last update
         long long steps = 0;
     };
-    // Advanced once per time step by fvm::crankNicolsonState().
+    // Advanced by fvm::crankNicolsonState() (on every call from the second
+    // step on, as OpenFOAM v1912 does).
     CrankNicolson& crankNicolsonState() { return cn_; }
     const CrankNicolson& crankNicolsonState() const { return cn_; }
 
@@ -150,6 +151,7 @@ public:
 
     const FvContext& context() const { return *ctx_; }
     const std::string& name() const { return name_; }
+    void setName(std::string name) { name_ = std::move(name); }
     Array<T>& values() { return values_; }
     const Array<T>& values() const { return values_; }
     // Pointer to boundary-face values (index f - nInternalFaces).

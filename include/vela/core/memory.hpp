@@ -33,6 +33,8 @@ const char* backendName();
 // any allocation; decomposed runs start one process per GPU. Returns the
 // device index, or -1 on the CPU backend.
 int selectDevice(int localRank);
+// Total memory of the current GPU in bytes (0 on the CPU backend).
+std::size_t deviceMemoryBytes();
 // Decomposed runs: splits the host's cores between the processes on this
 // node (OpenMP threads = cores / processes), unless OMP_NUM_THREADS is set.
 // Oversubscribed OpenMP threads make the processes' halo exchanges wait on
@@ -59,6 +61,7 @@ void orderFreeBlocks();
 // processor halo exchanges, and the wall time spent inside MPI calls.
 struct ExecCounters {
     long long kernels = 0, graphs = 0, hostReductions = 0;
+    long long graphNodeUpdates = 0;  // kernel nodes of automatic graphs pointed at new arguments
     long long mpiCollectives = 0, haloExchanges = 0;
     double mpiSeconds = 0;
 };

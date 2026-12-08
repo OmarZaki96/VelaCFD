@@ -76,6 +76,9 @@ void limitSum(const std::vector<surfaceScalarField*>& phiCorrs);
 
 // OpenFOAM's three-argument MULES::explicitSolve(rho = 1, psi, phiPsi),
 // unlimited: psi = psi0 - dt div(phiPsi), then the boundary conditions.
-void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi);
+// With Sp and Su (per cell; null is zero):
+// psi = (psi0 rDeltaT + Su - div(phiPsi))/(rDeltaT - Sp).
+void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi,
+                    const scalar* Sp = nullptr, const scalar* Su = nullptr);
 
 }  // namespace vela::fv::mules

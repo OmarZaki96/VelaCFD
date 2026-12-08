@@ -139,7 +139,25 @@ sootModel       none;
 - **fvDOM energy source**: as P1 with `Rp = 4 a sigma`: v1912's fvDOM uses
   the absorptivity for emission too and ignores `emissivity`. Before the
   first radiation solve (also after a restart) only `-E` remains.
-- **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_0`.
+- **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_<band>`.
+- **fvDOM bands** (`multiBandZoneAbsorptionEmission`: per-band
+  `absorptivity`, replaced in the cellZones of its `zones`): every ray
+  solves one intensity per band, with `wideBandDiffusiveRadiation` walls
+  (per-band emissivities from `multiBandAbsorption` in
+  `boundaryRadiationProperties`; `transparent` patches transmit). As
+  v1912 only the first band's absorption coefficient is ever set: the
+  other bands' gas neither absorbs nor emits, and each band's walls emit
+  the full `sigma Tw^4`. `G` and the wall fluxes add over the bands.
+- **fvDOM sun beam** (`useExternalBeam true`, `spectralDistribution` and
+  `solarCalculatorCoeffs` with a fixed or tracked sun and the
+  constant, fair-weather or theoretical-maximum load; 3-D meshes): the rays
+  are turned so that one points along the sunlight, as v1912 (first the
+  rotation taking y onto the sun direction, then, at start-up and each
+  time the tracked sun moves, the one taking the nearest ray onto it), and
+  on that ray every wall face emits `t Edn f_band/|dAve|` on top of its
+  diffuse part, `t` its transmissivity. The sun direction follows v1912's
+  arithmetic exactly, because several rays are equally close to it and
+  round-off picks the beam ray.
 - **viewFactor** (grey diffuse surface-to-surface exchange,
   `viewFactorCoeffs { smoothing; constantEmissivity; }`): between the
   agglomerated wall faces of OpenFOAM's `faceAgglomerate` and
@@ -159,6 +177,15 @@ sootModel       none;
   wall. Solved after the energy equation on the first iteration and then
   every `solverFreq`, like the other models; `qr` is written with its
   conditions. Serial runs only for now.
+  With several bands (`nBands`, emissivities per band from
+  `multiBandAbsorption`) each band's system is solved in turn and the
+  fluxes add up, as v1912 (every band emits the full `sigma T^4`; with
+  `constantEmissivity` the system is factorised once from band 0). With
+  `useSolarLoad true` (the externalSolarLoad tutorial) a solarLoad model
+  (`solarLoadCoeffs`) runs inside: each band's absorbed direct and
+  reflected sunlight (`qprimaryRad_<band>`, `qreflective_<band>`) is added
+  to that band's external flux on the walls, as v1912. The walls are the
+  patches of the `viewFactorWall` group.
 - **solarLoad** (sunlight on the walls, `solarLoadCoeffs`): the direct
   beam, sky-diffuse and ground-reflected flux on every wall, split into
   the bands of `spectralDistribution` (normalised) and absorbed with each
@@ -177,17 +204,28 @@ sootModel       none;
   `groundReflectivity`). A face facing the sun is lit unless the ray from
   its centre towards the sun crosses an opaque face; as in v1912 the ray
   starts 0.5% of the mesh's bounding-box diagonal away from the face, and
-  quads are split along their shorter diagonal, which decides shadows
-  cast by warped faces. The total is written as `qr` on wall patches when
+  faces are split into triangles from their largest internal angle (as
+  OpenFOAM's `face::triangles`), which decides shadows cast by warped
+  faces. Reflected rays (`useReflectedRays true`, `reflecting { nPhi;
+  nTheta; }`): sunlight hitting `opaqueReflective` walls (specular part
+  `(1 - fd)(1 - absorptivity)`) leaves in the nearest of `4 nPhi nTheta`
+  discrete directions; every absorbing, non-reflecting opaque face looks
+  back along each used direction it faces and, if the first wall it sees
+  is a reflecting face sending light in that direction, absorbs
+  `Edn r a (d.n)` per band, written as `qreflective_<band>` and added to
+  `qr` (or to `Ru` where `qr` is not coupled), as v1912. The total is written as `qr` on wall patches when
   `wallCoupled` is true (zero otherwise) and the direct part of each band
-  as `qprimaryRad_<band>`. As v1912 with a fixed sun direction, the
+  as `qprimaryRad_<band>`. Light absorbed by any other surface (every
+  wall when `wallCoupled` is false, and non-wall patches) heats the cell
+  next to the face, as OpenFOAM's `Ru` source in the energy equation. As v1912 with a fixed sun direction, the
   theoretical-maximum load leaves the sun's altitude out of the
-  ground-reflected part. The gas absorbs nothing. Serial runs only.
+  ground-reflected part. The gas itself absorbs nothing. Serial runs only.
 
-Reflected rays (`useReflectedRays true`), solarLoad in multi-region
-cases, non-zero `qro`, fvDOM's
-`useSolarLoad`, `useExternalBeam` and `cacheDiv`, 2-D meshes whose empty
-direction is not z, absorption/emission models, scatter and soot models
+solarLoad in multi-region cases other than inside viewFactor
+(`useSolarLoad`), non-zero `qro`, fvDOM's
+`useSolarLoad` and `cacheDiv`, the sun beam in decomposed runs, 2-D meshes
+whose empty direction is not z, other absorption/emission models, scatter
+and soot models
 are refused by name,
 and so is radiation in the Boussinesq solvers (which have none in
 OpenFOAM either).
@@ -234,13 +272,32 @@ sides are coupled by mixed conditions as `turbulentTemperatureCoupledBaffleMixed
 regions, other extrude models, `expansionRatio` other than 1, other
 solid transports and decomposed runs are refused by name.
 
+## thermoFoam: energy on a frozen flow
+
+`application thermoFoam;` runs VelaCFD's frozen-flow energy solver
+(`src/solvers/thermo_foam.cpp`, a fluid thermo with `h` or `e`). As
+OpenFOAM v1912's thermoFoam:
+
+- U, the mass flux phi (read, else `interpolate(rho U) & Sf`), rho
+  (`thermo.rho()` at the start) and `K = 0.5|U|^2` never change, and dpdt
+  is zero.
+- The turbulence model is created but never corrected, so `alphat` keeps
+  the values read from `0/alphat`, wall functions included. Without a
+  `constant/turbulenceProperties` file the equation has no diffusion term
+  at all.
+- The energy equation is the transient one (`fvc::ddt(rho, K)` and
+  `div(phi,K)`, or `div(phiv,p)` for `e`); with a `SIMPLE` dictionary in
+  `fvSolution` the run is steady and its time derivatives vanish, otherwise
+  it is transient with a fixed time step. The equation is solved once per
+  non-orthogonal corrector with the field's own solver and relaxation
+  (never the `Final` ones), followed by `thermo.correct()` and the radiation
+  update; fvOptions act on it as usual.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
-  [above](#radiation)), and solarLoad's reflected rays, so the
-  simpleCarSolarPanel tutorial runs only with `useReflectedRays false`
-  (and a supported roof pressure condition instead of
-  `prghTotalPressure`) and solarBeamWithTrees does not run.
+  [above](#radiation)); the simpleCarSolarPanel tutorial needs a
+  supported roof pressure condition instead of `prghTotalPressure`.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
@@ -270,14 +327,23 @@ circuitBoardCooling runs the whole tutorial (1D baffle and 3D baffle
 region) for 10 iterations and also compares the region's T (~1e-9); its
 control scales the region's heat source by 0.1%.
 
+`tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
+both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,
+40 iterations) with the heater raised to 600 K: SIMPLE with kEpsilon and P1
+radiation, PIMPLE with `h` and with `e`, no turbulenceProperties (no
+diffusion) and a `semiImplicitSource` on `h`. T agrees to ~1e-13 (gate
+1e-8) and the frozen U, phi and alphat are identical; each control raises
+the heater to 600.6 K (the no-diffusion case changes the `h` relaxation
+factor instead).
+
 `tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
 fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree
-to ~1e-14): the simpleCarSolarPanel tutorial without reflected rays, the
+to ~1e-14): the simpleCarSolarPanel tutorial with and without reflected
+rays (`qreflective_<band>` compared too), the
 tutorial's block mesh with three corners moved (warped faces) under sun
 tracking over 800 s and under the theoretical-maximum load, a fin whose
 shadow edge sits within the rays' start distance, and a block topped by
-one warped quad. Each control scales every absorptivity by 0.1%, and the
-unmodified tutorial must be refused for its reflected rays.
+one warped quad. Each control scales every absorptivity by 0.1%.
 
 The compressible solvers solve for p_rgh around 1e5 Pa, so a converged
 pressure solve is only defined to ~1e-9 Pa (VelaCFD's DIC is a multicolour
@@ -292,10 +358,20 @@ fluxes are pure round-off.
 | hotRoomSimple | buoyantBoussinesqSimpleFoam hotRoom, kEpsilon, Jayatilleke walls, 20 iterations | ~1e-12 |
 | hotRoomPimple | buoyantBoussinesqPimpleFoam hotRoom, PISO with 2 correctors, 20 steps | ~7e-10 |
 | hotRoomPimpleOuter | the same with the momentum predictor, 2 outer correctors, relaxation | ~1e-10 |
+| hotRoomPimpleRefined | hotRoomPimple with the cells around the heater refined 2:1 (non-orthogonal faces up to 25 degrees, corrected schemes) | ~2e-10 |
 | BenardCells | buoyantBoussinesqPimpleFoam BenardCells, laminar, 40 steps | ~2e-10 |
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |
+| hotRoomBuoyantKEpsilon | hotRoomCompressible with buoyantKEpsilon (max k 0.37 against 0.026 with kEpsilon) | ~7e-9 |
+| hotRoomCompressibleRefined | hotRoomCompressible with the cells around the heater refined 2:1 (non-orthogonal, corrected schemes) | ~1e-8 |
+
+`constrainPressure` sets only the `fixedFluxPressure` gradient: as in
+OpenFOAM, the patch values stay as the previous pressure solve left them
+until the next solve evaluates the patch, and those stale values enter
+`grad(p_rgh)` in the laplacian's non-orthogonal correction. On the refined
+hotRoomCompressible, re-evaluating them (as VelaCFD did before) changes U
+by 6e-3 of its maximum after 10 steps.
 
 `test_buoyant` (ctest, also run by the GPU workflow) checks a still fluid at
 the reference temperature (hydrostatic `p`), a heated square cavity (the

@@ -88,6 +88,22 @@ fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$cCN/system/fvSchemes"
 fd -entry endTime -set 0.05 "$cCN/system/controlDict"
 fd -entry writeInterval -set 10 "$cCN/system/controlDict"
 cases+=("cavityCrankNicolson pimpleFoam velaPimple 0.05 U p phi")
+# Crank-Nicolson with three PIMPLE outer correctors: v1912 re-evaluates
+# each field's ddt0 on every assembly of its equation, not once per step.
+cCNP="$WORK/cavityCrankNicolsonPimple"
+newCase "$cCN" "$cCNP"
+fd -entry PIMPLE/nOuterCorrectors -set 3 "$cCNP/system/fvSolution"
+cases+=("cavityCrankNicolsonPimple pimpleFoam velaPimple 0.05 U p phi")
+
+# Same cavity with Gauss cubic convection on a graded mesh (unequal
+# interpolation weights, so both parts of the cubic correction count).
+cCub="$WORK/cavityCubic"
+newCase "$c" "$cCub"
+sed -i 's/simpleGrading (1 1 1)/simpleGrading (3 0.5 1)/' "$cCub/system/blockMeshDict"
+fd -entry "divSchemes/div(phi,U)" -set "Gauss cubic" "$cCub/system/fvSchemes"
+fd -entry endTime -set 0.1 "$cCub/system/controlDict"
+fd -entry writeInterval -set 20 "$cCub/system/controlDict"
+cases+=("cavityCubic pimpleFoam velaPimple 0.1 U p phi")
 
 # Same cavity with backward ddt, PIMPLE outer correctors, SIMPLEC,
 # relaxation, linearUpwind and an adjustable time step.
@@ -211,6 +227,30 @@ fd -entry endTime -set 10 "$c7/system/controlDict"
 fd -entry writeInterval -set 10 "$c7/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam velaSimple 10 U p phi k omega nut")
 
+# pitzDaily with the k-kl-omega transition model from the k-omega SST
+# start: kt and kl both start from k (zero on the walls), omega is
+# zeroGradient on the walls, nutLowReWallFunction. OpenFOAM starts from the
+# nut of the file.
+c7k="$WORK/pitzDailyKkLOmega"
+newCase "$c7" "$c7k"
+fd -entry RAS/RASModel -set kkLOmega "$c7k/constant/turbulenceProperties"
+for q in kt kl; do
+    cp "$c7k/0/k" "$c7k/0/$q"
+    fd -entry FoamFile/object -set $q "$c7k/0/$q"
+    fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss limitedLinear 1" "$c7k/system/fvSchemes"
+done
+rm "$c7k/0/k"
+for w in upperWall lowerWall; do
+    bc "$c7k" kt $w "type fixedValue; value uniform 0;"
+    bc "$c7k" kl $w "type fixedValue; value uniform 0;"
+    bc "$c7k" omega $w "type zeroGradient;"
+    bc "$c7k" nut $w "type nutLowReWallFunction; value uniform 0;"
+done
+sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|k|epsilon|omega|f|v2|kt|kl)"/' "$c7k/system/fvSolution"
+fd -entry endTime -set 5 "$c7k/system/controlDict"
+fd -entry writeInterval -set 5 "$c7k/system/controlDict"
+cases+=("pitzDailyKkLOmega simpleFoam velaSimple 5 U p phi kt kl omega nut")
+
 # The same two pitzDaily cases from the tutorial's uniform initial fields.
 # Where k, epsilon or omega is uniform, the limitedLinear limiter takes its
 # branch from the sign of a round-off-sized gradient, so these match only
@@ -307,6 +347,40 @@ for w in upperWall lowerWall; do
     fd -entry "boundaryField/$w" -set "{ type nutLowReWallFunction; value uniform 0; }" "$c20l/0/nut"
 done
 cases+=("pitzDailyLaunderSharmaKE simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# pitzDaily with the wall-damped low-Reynolds k-epsilon models of
+# OpenFOAM's incompressible library (wall distance in fMu, f1, f2 and the
+# LienLeschziner extra source), from the same low-Re start.
+for m in LamBremhorstKE LienLeschziner; do
+    newCase "$c20l" "$WORK/pitzDaily$m"
+    fd -entry RAS/RASModel -set $m "$WORK/pitzDaily$m/constant/turbulenceProperties"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut")
+done
+
+# pitzDaily with q-zeta (q = sqrt(k) and zeta = epsilon/(2q) take k's and
+# epsilon's boundary types), isotropic and anisotropic fMu, from the low-Re
+# start.
+for m in qZeta qZetaAnisotropic; do
+    cq="$WORK/pitzDaily$m"
+    newCase "$c20l" "$cq"
+    fd -entry RAS/RASModel -set qZeta "$cq/constant/turbulenceProperties"
+    [ $m = qZetaAnisotropic ] && fd -entry RAS/qZetaCoeffs -set "{ anisotropic true; }" "$cq/constant/turbulenceProperties"
+    for q in q zeta; do fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss limitedLinear 1" "$cq/system/fvSchemes"; done
+    sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|k|epsilon|omega|f|v2|q|zeta)"/' "$cq/system/fvSolution"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut q zeta")
+done
+
+# pitzDaily with the nonlinear eddy-viscosity k-epsilon models (the
+# nonlinear stress enters G and the momentum equation): ShihQuadraticKE from
+# the k-epsilon start (wall functions), LienCubicKE (wall-damped) from the
+# low-Re start.
+newCase "$c4" "$WORK/pitzDailyShihQuadraticKE"
+newCase "$c20l" "$WORK/pitzDailyLienCubicKE"
+for m in ShihQuadraticKE LienCubicKE; do
+    fd -entry RAS/RASModel -set $m "$WORK/pitzDaily$m/constant/turbulenceProperties"
+    fd -entry "divSchemes/div(nonlinearStress)" -set "Gauss linear" "$WORK/pitzDaily$m/system/fvSchemes"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut")
+done
 
 # pitzDaily with v2-f (the tutorial's v2 and f fields with v2WallFunction
 # and fWallFunction): 3 OpenFOAM iterations with upwind k, epsilon and v2
@@ -469,6 +543,13 @@ for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol dynamicKEqn
     case $model in kEqn | dynamicKEqn) fields="$fields k" ;; esac
     cases+=("$n pisoFoam velaPimple 0.0002 $fields")
 done
+# dynamicKEqn with the laplace test filter (laplaceCoeffs widthCoeff 24; with
+# 2 OpenFOAM itself blows up within 4 steps on this mesh).
+cs="$WORK/pitzDailyLES_dynamicKEqn_laplace"
+newCase "$WORK/pitzDailyLES_dynamicKEqn_cubeRootVol" "$cs"
+fd -entry LES/dynamicKEqnCoeffs/filter -set laplace "$cs/constant/turbulenceProperties"
+fd -entry LES/dynamicKEqnCoeffs/laplaceCoeffs -add "{ widthCoeff 24; }" "$cs/constant/turbulenceProperties"
+cases+=("pitzDailyLES_dynamicKEqn_laplace pisoFoam velaPimple 0.0002 U p phi nut k")
 
 # dynamicLagrangian on the same set-up: flm and fmm start uniform (zero
 # gradient on all patches) on the kEqn start, 20 OpenFOAM steps with the
@@ -501,6 +582,11 @@ for steps in 1 20; do
     fd -entry endTime -set "$t" "$cs/system/controlDict"
     fd -entry writeInterval -set "$steps" "$cs/system/controlDict"
 done
+# The laplace test filter, one step from the same start.
+cs="$WORK/pitzDailyLES_dynamicLagrangian_laplace"
+newCase "$WORK/pitzDailyLES_dynamicLagrangian_1" "$cs"
+fd -entry LES/dynamicLagrangianCoeffs -set "{ filter laplace; widthCoeff 24; theta 1.5; }" "$cs/constant/turbulenceProperties"
+cases+=("pitzDailyLES_dynamicLagrangian_laplace pisoFoam velaPimple 1e-05 U p phi nut flm fmm")
 cases+=("pitzDailyLES_dynamicLagrangian_1 pisoFoam velaPimple 1e-05 U p phi nut flm fmm")
 cases+=("pitzDailyLES_dynamicLagrangian_20 pisoFoam velaPimple 0.0002 U p phi")
 tolerance[pitzDailyLES_dynamicLagrangian_20]=5e-6
@@ -736,6 +822,23 @@ fd -entry writeInterval -set 10 "$cpor/system/controlDict"
 fd -entry writeFormat -set ascii "$cpor/system/controlDict"
 fd -entry writePrecision -set 15 "$cpor/system/controlDict"
 cases+=("angledDuctPorous porousSimpleFoam vela 10 U p phi k epsilon nut")
+# The pisoFoam LES tutorial's own SpalartAllmarasDDES set-up from t = 0
+# (nuTilda 0 everywhere, zeroGradient nut walls, fixed inlet), as the
+# function-object checks use it. With the tutorial's loose tolerances the run
+# differs from OpenFOAM by 8e-4 in U, laminar or DDES alike (multicolour
+# Gauss-Seidel and Vela's GAMG, see docs/numerics.md); tightened, it matches.
+c25s="$WORK/pitzDailyLES_SADDES_tutorial"
+newCase "$TUT/incompressible/pisoFoam/LES/pitzDaily" "$c25s"
+fd -entry functions -remove "$c25s/system/controlDict" || true
+bc "$c25s" U inlet "type fixedValue; value uniform (10 0 0);"
+fd -entry LES/LESModel -set SpalartAllmarasDDES "$c25s/constant/turbulenceProperties"
+tight "$c25s" p pFinal '"(U|k|B|nuTilda|s)"'
+fd -entry "divSchemes/div(phi,nuTilda)" -add "Gauss limitedLinear 1" "$c25s/system/fvSchemes"
+fd -entry wallDist -add "{ method meshWave; }" "$c25s/system/fvSchemes"
+fd -entry endTime -set 0.0002 "$c25s/system/controlDict"
+fd -entry writeInterval -set 20 "$c25s/system/controlDict"
+cases+=("pitzDailyLES_SADDES_tutorial pisoFoam velaPimple 0.0002 U p phi nut nuTilda")
+
 # The same with pressure-implicit porosity (the implicit tutorial:
 # SIMPLE/nUCorrectors 2, U = trTU & (H - grad(p)) without a momentum solve,
 # laplacian(trTU, p)). The Debian v1912 build's aliased tensor & tmp<vector>
@@ -754,6 +857,60 @@ fd -entry porosity1/coordinateSystem/e1 -set "(1 0 0)" "$cpa/constant/porosityPr
 fd -entry porosity1/coordinateSystem/e2 -set "(0 1 0)" "$cpa/constant/porosityProperties"
 fd -entry porosity1/f -set "(20 10 5)" "$cpa/constant/porosityProperties"
 cases+=("angledDuctPorousImplicitAligned porousSimpleFoam vela 10 U p phi k epsilon nut")
+
+# boundaryFoam tutorials (1D channel between two walls, cyclic in the flow
+# direction, mean velocity Ubar): kEpsilon with wall functions and the
+# low-Reynolds LaunderSharmaKE, 400 steps. k and epsilon run a fixed 100
+# sweeps per solve (tolerance 1e-30): Vela normalises the epsilon residual
+# differently on the wall-function cells (the solution agrees to 1e-14 once
+# converged), so a residual tolerance would stop the two codes at different
+# points. R and the raw graphs are compared too (below).
+for bft in boundaryWallFunctions boundaryLaunderSharma; do
+    cb="$WORK/$bft"
+    newCase "$TUT/incompressible/boundaryFoam/$bft" "$cb"
+    rm -f "$cb"/0/*.xy "$cb"/constant/*.xy
+    tight "$cb" U
+    fd -entry 'solvers/"(k|epsilon|R|nuTilda)"/tolerance' -set 1e-30 "$cb/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon|R|nuTilda)"/maxIter' -set 100 "$cb/system/fvSolution"
+    fd -entry endTime -set 400 "$cb/system/controlDict"
+    cases+=("$bft boundaryFoam vela 400 U k epsilon nut R")
+done
+
+# laplacianFoam flange tutorial (ANSYS tetrahedral mesh, 2 non-orthogonal
+# correctors), 20 steps; DT from transportProperties. The write-time fields
+# gradTx, gradTy, gradTz and flux are compared too.
+clap="$WORK/flangeLaplacian"
+newCase "$TUT/basic/laplacianFoam/flange" "$clap"
+(cd "$clap" && ansysToFoam flange.ans -scale 0.001 > log.ansysToFoam 2>&1)
+tight "$clap" T
+fd -entry endTime -set 0.1 "$clap/system/controlDict"
+fd -entry writeInterval -set 0.05 "$clap/system/controlDict"
+cases+=("flangeLaplacian laplacianFoam vela 0.1 T DT gradTx gradTy gradTz flux")
+# The same with a non-uniform DT field (0/DT, read in place of
+# transportProperties).
+clap2="$WORK/flangeLaplacianDTField"
+newCase "$clap" "$clap2"
+python3 - "$clap2" <<'EOF2'
+import sys
+case = sys.argv[1]
+with open(case + "/constant/polyMesh/owner") as f:
+    text = f.read()
+n = int([w for w in text.split() if w.startswith("nCells:")][0].split(":")[1])
+vals = "\n".join(repr(4e-05 * (1 + 0.5 * ((7 * i) % 11) / 10)) for i in range(n))
+with open(case + "/0/DT", "w") as f:
+    f.write("FoamFile { version 2.0; format ascii; class volScalarField; object DT; }\n"
+            "dimensions [0 2 -1 0 0 0 0];\n"
+            f"internalField nonuniform List<scalar> {n}\n(\n{vals}\n)\n;\n"
+            "boundaryField { \".*\" { type zeroGradient; } }\n")
+EOF2
+cases+=("flangeLaplacianDTField laplacianFoam vela 0.1 T DT gradTx gradTy gradTz flux")
+
+# financialFoam europeanCall tutorial (1D Black-Scholes), 250 steps. The raw
+# graphs it writes (graphs/<time>/V.xy and delta.xy) are compared below.
+cfin="$WORK/europeanCall"
+newCase "$TUT/financial/financialFoam/europeanCall" "$cfin"
+tight "$cfin" V
+cases+=("europeanCall financialFoam vela 0.5 V delta")
 
 # adjointShapeOptimizationFoam pitzDaily tutorial (k-epsilon, porosity
 # alpha from the sensitivity Ua & U, adjointOutletPressure/Velocity), 10
@@ -1446,6 +1603,25 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenc
     > "$WORK/movingChannelLaminar/constant/turbulenceProperties"
 cases+=("movingChannelLaminar pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
 tolerance[movingChannelLaminar]=1e-9
+# movingChannelMRF: the same with an MRF zone (5 rad/s about the channel's
+# middle) over cells that deform with the top wall; the bottom wall inside
+# the zone rotates with it, the moving top wall is a nonRotatingPatch. The
+# zone's face fluxes follow the moved face centres and areas.
+cp -r "$WORK/movingChannelLaminar" "$WORK/movingChannelMRF"
+cat > "$WORK/movingChannelMRF/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.3 -1 -1) (0.6 0.06 1); } }
+ { name rotor; type cellZoneSet; action new; source setToCellZone; sourceInfo { set rotor; } }
+);
+EOF2
+cat > "$WORK/movingChannelMRF/constant/MRFProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone rotor; active yes; nonRotatingPatches (top); origin (0.45 0.03 0); axis (0 0 1); omega 5; }
+EOF2
+(cd "$WORK/movingChannelMRF" && topoSet > log.topoSet 2>&1) || { echo "movingChannelMRF: topoSet failed"; exit 1; }
+cases+=("movingChannelMRF pimpleFoam velaPimple 0.02 U p phi meshPhi Uf cellDisplacement")
+tolerance[movingChannelMRF]=1e-9
 # movingChannelSolidBody: the same channel turned about its centre
 # (solidBodyDisplacementLaplacian: rotatingMotion at 5 rad/s) while the top
 # wall comes down; the points are the turned initial points plus the
@@ -1768,14 +1944,18 @@ EOF2
 cases+=("cavityRefine pimpleFoam velaPimple 0.1 U p phi Uf cellLevel")
 tolerance[cavityRefine]=1e-10
 refined[cavityRefine]=1
-# The same with turbulence: kEpsilon and kOmegaSST with the RAS cavity's
-# wall functions on every wall. After an unrefinement nut is the mapped one
-# (not the model's function of k and epsilon) until the model corrects it.
-for m in kEpsilon kOmegaSST; do
+# The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
+# cavity's wall functions on every wall. After an unrefinement nut is the
+# mapped one (not the model's function of k and epsilon) until the model
+# corrects it. realizableKE drives k to kMin in some cells, where epsilon/k
+# swamps the residual's normalisation: k then "converges" in one iteration
+# and the result depends on the preconditioner's ordering, so its gate
+# forces 40 iterations (minIter).
+for m in kEpsilon realizableKE kOmegaSST; do
     cs="$WORK/cavityRefine_$m"
     newCase "$c" "$cs"
     ras="$TUT/incompressible/pisoFoam/RAS/cavity/0"
-    if [ $m = kEpsilon ]; then turb="k epsilon nut"; else turb="k omega nut"; fi
+    if [ $m = kOmegaSST ]; then turb="k omega nut"; else turb="k epsilon nut"; fi
     for f in $turb; do
         cp "$ras/$f" "$cs/0/$f"
         wf=$(sed -n '/fixedWalls/,/}/p' "$ras/$f" | grep -E 'type|value' | tr -s ' ' | tr '\n' ' ')
@@ -1785,14 +1965,149 @@ for m in kEpsilon kOmegaSST; do
         $m > "$cs/constant/turbulenceProperties"
     for f in k epsilon omega; do fd -entry "divSchemes/div(phi,$f)" -add "Gauss upwind" "$cs/system/fvSchemes"; done
     fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
-    fd -entry 'solvers/"(k|epsilon|omega).*"' -add '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' \
-        "$cs/system/fvSolution"
+    minIter=""
+    [ $m = realizableKE ] && minIter=" minIter 40;"
+    fd -entry 'solvers/"(k|epsilon|omega).*"' \
+        -add "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0;$minIter }" "$cs/system/fvSolution"
     cases+=("cavityRefine_$m pimpleFoam velaPimple 0.1 U p phi Uf $turb cellLevel")
     tolerance[cavityRefine_$m]=1e-10
     # omega reaches 3e5 at the walls: its round-off is ~5e-10 relative
     [ "$m" = kOmegaSST ] && tolerance[cavityRefine_$m]=1e-9
     refined[cavityRefine_$m]=1
 done
+
+# sixDoFRigidBodyMotion with pimpleFoam: the floatingObject tutorial's mesh
+# (a box cut out of a tank) filled with one fluid (rhoInf 1000 scales the
+# kinematic pressure and viscous stress of the force on the box), the box
+# moving under that force, its weight and its restraints, the mesh points
+# following it within the inner and outer distances. Three cases cover the
+# Newmark (relaxed and damped accelerations, line and axis constraints,
+# moveMeshOuterCorrectors), symplectic and Crank-Nicolson integrators and
+# every restraint; the body state file is compared too.
+bodyCase() {  # name "dynamicMeshDict entries"
+    local c=$WORK/$1
+    rm -rf "$c" && mkdir -p "$c/constant" "$c/system" "$c/0"
+    cp "$TUT/multiphase/interFoam/RAS/floatingObject/system/"{blockMeshDict,topoSetDict} "$c/system/"
+    cat > "$c/system/controlDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application pimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 0.05; deltaT 0.005;
+writeControl timeStep; writeInterval 5; writeFormat ascii; writePrecision 16; timeFormat general; timePrecision 6;
+EOF2
+    cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+    cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "(p|pcorr)(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "U(|Final)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { correctPhi yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF2
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }\ntransportModel Newtonian;\nnu [0 2 -1 0 0 0 0] 1e-4;\n' \
+        > "$c/constant/transportProperties"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$c/constant/turbulenceProperties"
+    printf 'FoamFile { version 2.0; format ascii; class volVectorField; object U; }\ndimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0);\nboundaryField { stationaryWalls { type noSlip; } atmosphere { type noSlip; } floatingObject { type movingWallVelocity; value uniform (0 0 0); } }\n' \
+        > "$c/0/U"
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object p; }\ndimensions [0 2 -2 0 0 0 0]; internalField uniform 0;\nboundaryField { ".*" { type zeroGradient; } }\n' \
+        > "$c/0/p"
+    printf 'FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }\ndimensions [0 1 0 0 0 0 0]; internalField uniform (0 0 0);\nboundaryField { stationaryWalls { type fixedValue; value uniform (0 0 0); } atmosphere { type fixedValue; value uniform (0 0 0); } floatingObject { type calculated; value uniform (0 0 0); } }\n' \
+        > "$c/0/pointDisplacement"
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+$2
+EOF2
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1) ||
+        { echo "$c: mesh generation failed"; exit 1; }
+    cases+=("$1 pimpleFoam velaPimple 0.05 U p phi meshPhi Uf pointDisplacement")
+    tolerance[$1]=1e-9
+}
+sixDoFCase() {  # name "solver and constraints" "restraints"
+    bodyCase "$1" "motionSolverLibs (sixDoFRigidBodyMotion);
+motionSolver sixDoFRigidBodyMotion;
+sixDoFRigidBodyMotionCoeffs
+{
+    patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+    centreOfMass (0.5 0.45 0.35); mass 15; momentOfInertia (0.36 0.425 0.1625);
+    velocity (0.1 0 0); angularMomentum (0.01 0.02 0.03); g (0 0 -9.81);
+    rho rhoInf; rhoInf 1000; report on;
+    $2
+    restraints { $3 }
+}"
+}
+spring='spring { sixDoFRigidBodyMotionRestraint linearSpring; anchor (0.5 0.45 0.9); refAttachmentPt (0.5 0.45 0.6); stiffness 500; damping 3; restLength 0.2; }'
+axial='axial { sixDoFRigidBodyMotionRestraint linearAxialAngularSpring; axis (0 0 1); stiffness 7; damping 0.5; referenceOrientation (1 0 0 0 1 0 0 0 1); }'
+damper='damper { sixDoFRigidBodyMotionRestraint linearDamper; coeff 2; }'
+sdamper='sdamper { sixDoFRigidBodyMotionRestraint sphericalAngularDamper; coeff 0.05; }'
+sspring='sspring { sixDoFRigidBodyMotionRestraint sphericalAngularSpring; referenceOrientation (1 0 0 0 1 0 0 0 1); stiffness 0.3; damping 0.01; }'
+sixDoFCase sixDoFNewmark "solver { type Newmark; } accelerationRelaxation 0.7; accelerationDamping 0.9;
+    constraints { fixedLine { sixDoFRigidBodyMotionConstraint line; centreOfRotation (0.5 0.45 0.1); direction (0 0.6 0.8); }
+                  fixedAxis { sixDoFRigidBodyMotionConstraint axis; axis (0 0.6 0.8); } }" "$spring"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$WORK/sixDoFNewmark/system/fvSolution"
+fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/sixDoFNewmark/system/fvSolution"
+sixDoFCase sixDoFSymplectic "solver { type symplectic; }" "$spring $axial $damper $sdamper $sspring"
+sixDoFCase sixDoFCrankNicolson "solver { type CrankNicolson; }" "$axial $damper"
+# Restart from the state written at the middle time (uniform/sixDoFRigidBodyMotionState).
+restartGate sixDoFRestart sixDoFSymplectic 0.025 0.05 Uf pointDisplacement
+tolerance[sixDoFRestart]=1e-9
+
+# rigidBodyMotion with pimpleFoam: the same box as a rigid body on a chain
+# of joints (rhoInf, which v1912 reads from the top level of
+# dynamicMeshDict). Newmark: a cuboid on Px, Pz and Rzyx joints with relaxed
+# accelerations, a spring, a linear and a spherical angular damper, and
+# moveMeshOuterCorrectors; symplectic: a general rigid body (inertia
+# tensor, offset centre of mass, rotated initial transform) on Pa, Ra and Rz
+# joints with an axial angular spring; Crank-Nicolson: a sphere on Pxyz and
+# Rxyz joints. The rigidBodyMotionState file is compared too.
+rigidBodyCase() {  # name "solver" "body type and inertia" "transform" "joints" "restraints"
+    bodyCase "$1" "motionSolverLibs (rigidBodyMeshMotion);
+motionSolver rigidBodyMotion;
+rhoInf 1000;
+rigidBodyMotionCoeffs
+{
+    report on; rho rhoInf; g (1 -3 -9.81);
+    $2
+    restraints { $6 }
+    bodies
+    {
+        floatingObject
+        {
+            $3 parent root;
+            transform $4;
+            joint { type composite; joints ( $5 ); }
+            patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+        }
+    }
+}"
+}
+rbSpring='spring { type linearSpring; body floatingObject; anchor (0.6 0.45 0.9); refAttachmentPt (0.05 0 0.5); stiffness 500; damping 3; restLength 0.2; }'
+rigidBodyCase rigidBodyNewmark "solver { type Newmark; } accelerationRelaxation 0.8;" \
+    "type cuboid; mass 15; L (0.3 0.2 0.5); centreOfMass (0 0 0.25);" "(1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Px; } { type Pz; } { type Rzyx; }" \
+    "$rbSpring ld { type linearDamper; body floatingObject; coeff 20; } sd { type sphericalAngularDamper; body floatingObject; coeff 2; }"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$WORK/rigidBodyNewmark/system/fvSolution"
+fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/rigidBodyNewmark/system/fvSolution"
+rigidBodyCase rigidBodySymplectic "solver { type symplectic; } accelerationRelaxation 0.8;" \
+    "type rigidBody; mass 15; centreOfMass (0.02 -0.01 0.25); inertia (0.36 0.01 -0.02 0.425 0.015 0.1625);" \
+    "(0.936 0.352 0 -0.352 0.936 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Pa; axis (0.6 0 0.8); } { type Ra; axis (0 0.8 0.6); } { type Rz; }" \
+    "$rbSpring ax { type linearAxialAngularSpring; body floatingObject; referenceOrientation (0.936 0.352 0 -0.352 0.936 0 0 0 1); axis (0 0 1); stiffness 7; damping 0.5; }"
+rigidBodyCase rigidBodyCrankNicolson "solver { type CrankNicolson; }" \
+    "type sphere; mass 15; radius 0.2; centreOfMass (0.03 0.02 0.25);" "(1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Pxyz; } { type Rxyz; }" "$rbSpring"
+# Restart from the state written at the middle time (uniform/rigidBodyMotionState).
+restartGate rigidBodyRestart rigidBodySymplectic 0.025 0.05 Uf pointDisplacement
+tolerance[rigidBodyRestart]=1e-9
 
 # --- run and compare -----------------------------------------------------------
 fail=0
@@ -1829,6 +2144,9 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     cmpFields "$v" "$c" "$t" "$tol" $fields || fail=1
+    if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
+        python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
+    fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
     if [ "$a" = "$b" ]; then
@@ -1931,6 +2249,146 @@ boundary
 );
 EOF
 potentialGate potentialBackwardStep "$potentialStep" "-writePhi -writephi -writep" p U Phi phi
+
+# dnsFoam: boxTurb16 (16^3 periodic box, initial field from boxTurb, Gauss
+# cubic convection) for 10 steps. Vela reproduces v1912's random forcing
+# (seed, drand48 engine, Gaussian sample order), so U, phi, the logged
+# k/epsilon/U.f and the energy spectrum graphs/<time>/Ek.xy are compared.
+# The box has no pressure level (all patches cyclic, no reference cell),
+# so p is compared without its mean. Must-fail controls: nu x 1.001 and
+# the forcing amplitude UOsigma x 1.001.
+dnsGate() {
+    local name=boxTurb16
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    local c="$WORK/$name" v="$WORK/${name}_vela" k t
+    newCase "$TUT/DNS/dnsFoam/boxTurb16" "$c"
+    for k in p U; do
+        fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+    fd -entry endTime -set 0.25 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.125 "$c/system/controlDict"
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && boxTurb > log.boxTurb 2>&1) || { echo "$name: blockMesh/boxTurb failed"; exit 1; }
+    for k in "$v" "${v}_control" "${v}_sigma"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    python3 "$HERE/perturb_nu.py" "${v}_control" 1.001
+    fd -entry UOsigma -set 0.0903853 "${v}_sigma/constant/turbulenceProperties"
+    (cd "$c" && dnsFoam > log.dnsFoam 2>&1) || { echo "$name: dnsFoam failed"; tail "$c/log.dnsFoam"; exit 1; }
+    for k in "$v" "${v}_control" "${v}_sigma"; do
+        vela "$k" "$k/log.vela" || { echo "$name: vela failed"; tail "$k/log.vela"; fail=1; return; }
+    done
+    grep -q "^VelaCFD .* vela (dnsFoam)" "$v/log.vela" || { echo "$name: vela did not run dnsFoam"; fail=1; }
+    echo "== $name (vela as dnsFoam, 10 steps)"
+    for t in 0.125 0.25; do
+        python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-9 U phi || fail=1
+        python3 "$HERE/compare_fields.py" --zero-mean "$v/$t" "$c/$t" 1e-9 p || fail=1
+    done
+    python3 - "$v" "$c" <<'PY' || fail=1
+import re, sys
+v, c = sys.argv[1:]
+def logged(path):
+    return [float(m) for m in re.findall(r"^(?:k|epsilon|U\.f)\([^)]*\) = (\S+)$", open(path).read(), re.M)]
+a, b = logged(f"{v}/log.vela"), logged(f"{c}/log.dnsFoam")
+ok = len(a) == len(b) == 30 and all(abs(x - y) <= 1e-9 * abs(y) for x, y in zip(a, b))
+print(f"  k, epsilon, U.f logs: {len(a)} values" + ("" if ok else "  FAILED"))
+for t in ("0.125", "0.25"):
+    A = [list(map(float, l.split())) for l in open(f"{v}/graphs/{t}/Ek.xy")]
+    B = [list(map(float, l.split())) for l in open(f"{c}/graphs/{t}/Ek.xy")]
+    ref = max(abs(r[1]) for r in B)
+    err = max(max(abs(p[0] - q[0]), abs(p[1] - q[1])) for p, q in zip(A, B)) / ref if len(A) == len(B) else 1
+    good = err <= 1e-9
+    ok = ok and good
+    print(f"  graphs/{t}/Ek.xy: {len(A)} points, rel {err:.2e}" + ("" if good else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+    for k in control sigma; do
+        if python3 "$HERE/compare_fields.py" "${v}_$k/0.25" "$c/0.25" 1e-9 U phi > "${v}_$k/compare.txt"; then
+            echo "  must-fail control ($k): PASSED the comparison"; cat "${v}_$k/compare.txt"; fail=1
+        else
+            echo "  must-fail control ($k): detected (as required)"
+        fi
+    done
+}
+dnsGate
+
+# boundaryFoam graphs: the same cells and values (to the comparison
+# tolerance) as OpenFOAM's raw makeGraph files.
+for bft in boundaryWallFunctions boundaryLaunderSharma; do
+    [ -d "$WORK/${bft}_vela/graphs" ] || continue
+    for g in 0/nu 400/Uf 400/k 400/epsilon 400/Rff 400/Rww 400/Rfw 400/u 400/v 400/w 400/uv 400/gammaDot; do
+        python3 - "$WORK/$bft/graphs/$g.xy" "$WORK/${bft}_vela/graphs/$g.xy" <<'EOF2' || fail=1
+import sys
+a = [list(map(float, l.split())) for l in open(sys.argv[1])]
+b = [list(map(float, l.split())) for l in open(sys.argv[2])]
+assert len(a) == len(b) and all(len(r) == 2 for r in b), "graph shapes differ"
+scale = max(max(abs(r[1]) for r in a), 1e-300)
+dx = max(abs(p[0] - q[0]) for p, q in zip(a, b))
+dy = max(abs(p[1] - q[1]) for p, q in zip(a, b)) / scale
+ok = dx <= 1e-12 * max(abs(r[0]) for r in a) and dy < 1e-6
+print(f"  graph {'/'.join(sys.argv[2].split('/')[-3:])}: rel diff {dy:.2e}{'' if ok else '  FAILED'}")
+sys.exit(0 if ok else 1)
+EOF2
+    done
+done
+
+# financialFoam graphs: the same cells and values (to the comparison
+# tolerance) as OpenFOAM's raw writeCellGraph files.
+if [ -d "$WORK/europeanCall_vela/graphs" ]; then
+    for g in V delta; do
+        python3 - "$WORK/europeanCall/graphs/0.5/$g.xy" "$WORK/europeanCall_vela/graphs/0.5/$g.xy" <<'EOF2' || fail=1
+import sys
+a = [list(map(float, l.split())) for l in open(sys.argv[1])]
+b = [list(map(float, l.split())) for l in open(sys.argv[2])]
+assert len(a) == len(b) and all(len(r) == 2 for r in b), "graph shapes differ"
+scale = max(abs(r[1]) for r in a)
+dx = max(abs(p[0] - q[0]) for p, q in zip(a, b))
+dy = max(abs(p[1] - q[1]) for p, q in zip(a, b)) / scale
+print(f"  graph {sys.argv[2].split('/')[-1]}: x identical: {dx == 0}, rel diff {dy:.2e}")
+sys.exit(0 if dx == 0 and dy < 1e-6 else 1)
+EOF2
+    done
+fi
+
+# shallowWaterFoam: the squareBump tutorial (CrankNicolson 0.9, LUST, three
+# PIMPLE outer correctors, rotating) for 10 steps with tight solvers.
+# Must-fail controls: g and Omega scaled by 1.001.
+shallowWaterGate() {
+    local name=squareBump
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    local c="$WORK/$name" v="$WORK/${name}_vela" k t
+    newCase "$TUT/incompressible/shallowWaterFoam/squareBump" "$c"
+    for k in hU hUFinal; do
+        fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+    done
+    for k in h hFinal; do
+        fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+    done
+    fd -entry endTime -set 1 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.5 "$c/system/controlDict"
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    for k in "$v" "${v}_g" "${v}_Omega"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    fd -entry g -set "g [0 1 -2 0 0 0 0] (0 0 -9.81981)" "${v}_g/constant/gravitationalProperties"
+    fd -entry Omega -set "Omega [0 0 -1 0 0 0 0] (0 0 7.299292e-5)" "${v}_Omega/constant/gravitationalProperties"
+    (cd "$c" && shallowWaterFoam > log.shallowWaterFoam 2>&1) || { echo "$name: shallowWaterFoam failed"; tail "$c/log.shallowWaterFoam"; exit 1; }
+    for k in "$v" "${v}_g" "${v}_Omega"; do
+        vela "$k" "$k/log.vela" || { echo "$name: vela failed"; tail "$k/log.vela"; fail=1; return; }
+    done
+    grep -q "^VelaCFD .* vela (shallowWaterFoam)" "$v/log.vela" || { echo "$name: vela did not run shallowWaterFoam"; fail=1; }
+    echo "== $name (vela as shallowWaterFoam, 10 steps)"
+    for t in 0.5 1; do
+        python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-9 h hU phi U hTotal || fail=1
+    done
+    for k in g Omega; do
+        if python3 "$HERE/compare_fields.py" "${v}_$k/1" "$c/1" 1e-9 h hU phi > "${v}_$k/compare.txt"; then
+            echo "  must-fail control ($k x 1.001): PASSED the comparison"; cat "${v}_$k/compare.txt"; fail=1
+        else
+            echo "  must-fail control ($k x 1.001): detected (as required)"
+        fi
+    done
+}
+shallowWaterGate
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

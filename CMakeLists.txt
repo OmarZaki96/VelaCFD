@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.2.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.3.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -60,6 +60,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/expression.cpp
   src/io/writer.cpp
   src/io/mesh_io.cpp
   src/io/field_io.cpp
@@ -124,6 +125,10 @@ set(VELA_CUDA_SOURCES
   src/models/k_epsilon.cpp
   src/models/realizable_ke.cpp
   src/models/launder_sharma_ke.cpp
+  src/models/low_re_k_epsilon.cpp
+  src/models/nonlinear_k_epsilon.cpp
+  src/models/q_zeta.cpp
+  src/models/kkl_omega.cpp
   src/models/k_omega_sst_sas.cpp
   src/models/v2f.cpp
   src/models/k_epsilon_phit_f.cpp
@@ -143,8 +148,16 @@ set(VELA_CUDA_SOURCES
   src/solvers/srf.cpp
   src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
+  src/solvers/boundary.cpp
+  src/solvers/basic_more.cpp
+  src/solvers/electromagnetics.cpp
+  src/solvers/dns.cpp
+  src/solvers/shallow_water.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/sixdof_motion.cpp
+  src/solvers/body_motion.cpp
+  src/solvers/rigid_body_motion.cpp
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/mesh_refinement.cpp
@@ -156,6 +169,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
   src/solvers/two_phase_euler.cpp
+  src/solvers/reacting_multiphase_euler.cpp
+  src/solvers/reacting_multiphase_alpha.cpp
+  src/solvers/reacting_multiphase_pressure.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
@@ -164,12 +180,23 @@ set(VELA_CUDA_SOURCES
   src/solvers/thermal_baffle.cpp
   src/solvers/external_coupled.cpp
   src/solvers/solid_displacement.cpp
+  src/lagrangian/track_mesh.cpp
+  src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/point_interpolation.cpp
+  src/lagrangian/pair_collision.cpp
+  src/lagrangian/mppic.cpp
+  src/solvers/lagrangian.cpp
+  src/solvers/dpm.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/solvers/chem.cpp
+  src/solvers/fire.cpp
   src/solvers/xi.cpp
   src/thermo/chemistry.cpp
+  src/solvers/sonic_liquid.cpp
+  src/solvers/thermo_foam.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -179,6 +206,27 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_utilities.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
+  src/utilities/topo_sources.cpp
+  src/utilities/set_fields.cpp
+  src/utilities/decomposition.cpp
+  src/utilities/par.cpp
+  src/utilities/field_files.cpp
+  src/utilities/subset_mesh.cpp
+  src/utilities/mesh_subset.cpp
+  src/utilities/split_mesh_regions.cpp
+  src/utilities/create_baffles.cpp
+  src/utilities/transform_points.cpp
+  src/utilities/extrude_mesh.cpp
+  src/utilities/merge_meshes.cpp
+  src/utilities/renumber_mesh.cpp
+  src/utilities/change_dictionary.cpp
+  src/utilities/map_fields.cpp
+  src/utilities/create_patch.cpp
+  src/utilities/patch_entries.cpp
+  src/utilities/block_mesh.cpp
+  src/utilities/check_mesh.cpp
+  src/utilities/foam_to_vtk.cpp
+  src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp
@@ -225,6 +273,19 @@ else()
   message(STATUS "zlib not found: compressed (*.gz) case files are not supported")
 endif()
 
+# Scotch (CeCILL-C) is optional: it enables `vela decomposePar` method scotch.
+find_path(SCOTCH_INCLUDE_DIR scotch.h PATH_SUFFIXES scotch)
+find_library(SCOTCH_LIBRARY NAMES scotch)
+find_library(SCOTCHERR_LIBRARY NAMES scotcherr)
+if(SCOTCH_INCLUDE_DIR AND SCOTCH_LIBRARY AND SCOTCHERR_LIBRARY)
+  set_source_files_properties(src/utilities/decomposition.cpp PROPERTIES INCLUDE_DIRECTORIES "${SCOTCH_INCLUDE_DIR}"
+                                                                         COMPILE_DEFINITIONS VELA_HAVE_SCOTCH)
+  target_link_libraries(vela PRIVATE ${SCOTCH_LIBRARY} ${SCOTCHERR_LIBRARY})
+  message(STATUS "Scotch found: decomposePar method scotch enabled")
+else()
+  message(STATUS "Scotch not found (apt install libscotch-dev): decomposePar method scotch is refused")
+endif()
+
 # MPI is optional: without it, decomposed cases (-parallel) are refused.
 if(VELA_ENABLE_MPI)
   enable_language(C)  # FindMPI probes the MPI C library with the C compiler
@@ -264,7 +325,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaSonic velaInter velaRhoCentral
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaIcoUncoupledKinematicParcel velaDPM velaMPPIC velaInter velaRhoCentral
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)

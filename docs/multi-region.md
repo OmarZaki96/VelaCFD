@@ -112,7 +112,22 @@ condition updated whenever the region's energy equation is assembled:
   fluid, `kappa + Cp alphat` (the turbulent conductivity at the wall);
 - contact resistance: `thicknessLayers` and `kappaLayers` on a patch put
   layers between its region and the neighbour: the neighbour's `KDelta`
-  becomes `1/(1/nbrKDelta + sum(thickness/kappa))`.
+  becomes the layers' conductance `1/sum(thickness/kappa)` and the
+  reference value the neighbour's wall temperature (as v1912);
+- `thermalInertia true` (`turbulentTemperatureRadCoupledMixed`, transient
+  runs): the wall layers' heat capacity on both sides, `mCpDt = rho Cp /
+  deltaCoeffs / deltaT`, pulls the wall towards its temperature of the
+  previous time step: value fraction `alpha/(alpha + KDelta)` and reference
+  value `(nbrKDelta Tnbr + (mCpDt + mCpDtNbr) Told)/alpha`, with `alpha =
+  nbrKDelta + mCpDt + mCpDtNbr`.
+
+Outer walls can take `externalWallHeatFluxTemperature` (`kappaMethod` of
+the region, `qr` or `none`): `mode power` (`Q` in W over the patch), `flux`
+(`q`, W/m2) or `coefficient` (`h`, `Ta` a constant or a Function1 of time,
+optional `thicknessLayers`/`kappaLayers` and `emissivity` for radiation to
+the ambient), with `relaxation` and `qrRelaxation`, as v1912 (including its
+quirk that the wall temperature is recomputed from the enthalpy after each
+solve).
 
 The enthalpy takes the corresponding `mixedEnergy` condition. Regions solved
 later in an iteration see the temperatures the earlier ones just computed.
@@ -125,6 +140,9 @@ Each region reads its own options, `constant/<region>/fvOptions` or else
 `limitTemperature` and `fixedTemperatureConstraint` (validated below), and
 `jouleHeatingSource`. Options that need a flow field (`buoyancyEnergy`,
 `viscousDissipation`, momentum sources) have nothing to act on in a solid.
+Fluid regions take every option of the compressible solvers; a region of
+melting ice (the windshieldDefrost tutorial) is a fluid region with
+`solidificationMeltingSource`.
 
 `jouleHeatingSource` (as the `jouleHeatingSolid` tutorial) heats a solid
 by an electric current. Each time the energy equation is assembled it
@@ -154,20 +172,55 @@ two regions each list one option, naming the other with `nbrRegion` and
   volumes, normalised by their sum, so a partly covered cell gets the full
   mapped value. A cell that overlaps nothing keeps its own temperature, so
   its source is zero.
-- The master's heat transfer coefficient is `htcConst*AoV` (two cell
-  fields of the master region's start time, W/m^2/K and 1/m). The slave
-  maps the master's coefficient with the same weights.
+- The master's heat transfer coefficient (W/m^3/K) is `AoV` (a cell field
+  of the master region's start time, 1/m) times a coefficient in W/m^2/K:
+  - `constantHeatTransfer`: `htcConst`, a cell field of the start time.
+  - `variableHeatTransfer`: the neighbour region's `Nu*kappaEff/ds`,
+    mapped, with `Nu = a*Re^b*Pr^c`, `Re = |U|*ds*rho/mut` and
+    `kappaEff = Cp*(alpha + alphat)` of the neighbour (a turbulent fluid
+    region). `a`, `b`, `c`, `ds` and `Pr` are read by the master.
+  - `tabulatedHeatTransfer`: a 2-D table (`file`, OpenFOAM's
+    interpolation2DTable list `( (x ((y value) ...)) ...)`, `$FOAM_CASE`
+    expanded) of the region's own `|U|` (x) and the neighbour's mapped
+    `|U|` (y), interpolated linearly and held at the end values outside
+    the table (`outOfBounds` `warn` or `clamp`). Both regions are fluids.
+
+  The variable and tabulated coefficients are recomputed once per time step
+  (iteration), when the first of the two regions assembles its energy
+  equation, from the fields as they are at that moment. The slave maps the
+  master's coefficient with the same weights. A cell of the master that
+  overlaps nothing gets a mapped value of 0.
 - Each region's energy equation gets `htc*(Tmapped - T)` per unit
   volume, explicit. With `semiImplicit yes` it is
   `htc*(Tmapped - T) + htc/Cp*h - fvm::Sp(htc/Cp, h)`.
 - Regions are solved in order (fluids, then solids), so a later region
   sees the temperatures an earlier one just computed, as OpenFOAM does.
 
-`tabulatedHeatTransfer`, `variableHeatTransfer`,
-`tabulatedNTUHeatTransfer` and `interRegionExplicitPorositySource` are
-refused by name, as is `Tnbr` other than `T`. The `heatExchanger` tutorial
-itself also needs the polynomial thermophysical models and MRF in a
-region, which are not supported yet.
+`tabulatedNTUHeatTransfer` is refused by name, as are `Tnbr`, `U` and
+`UNbr` other than `T` and `U`. Cells that only touch a cell of the other region (a shared face, no
+common volume) are not mapped, as in OpenFOAM: overlaps below 1e-6 of the
+smaller cell's volume are dropped.
+
+`interRegionExplicitPorositySource` (in a fluid region, `nbrRegion` a
+fluid region) applies a `DarcyForchheimer` porosity model that lives in
+the neighbour region to this region's momentum equation, as OpenFOAM
+v1912 does at every assembly:
+
+- this region's `U`, `rho` and `mu` are mapped to the neighbour's cells
+  (cell-volume weights; 0 where a cell overlaps nothing);
+- the resistance (`d`, `f`, negative components replaced by
+  `-value*max`, `coordinateSystem`) is assembled in the neighbour region
+  over the cell zone v1912 creates for it, which lists the neighbour cell
+  of every internal face: a cell counts once per internal face it is the
+  neighbour of, and a cell that is the neighbour of none (such as cell 0)
+  gets no resistance;
+- the diagonal and source, both volume-integrated in the neighbour
+  region, are mapped back with this region's weights.
+
+Other porosity models, field names other than `U` and `thermo:mu`, and
+incompressible use are refused. The `heatExchanger` tutorial runs with
+polynomial air and water, MRF in the air, `constantHeatTransfer` and its
+`porosityBlockage`.
 
 ## Coupling with an external program (externalCoupled)
 
@@ -249,7 +302,7 @@ is refused in decomposed runs for now.
 Refused by name until implemented: the other `interRegion` options (see
 above), and `constantHeatTransfer` in decomposed runs; radiation models
 other than `opaqueSolid` in solids and other than P1, fvDOM and viewFactor in
-fluids; `thermalInertia` in `turbulentTemperatureRadCoupledMixed`; `kappaMethod` other than the region's own
+fluids; `thermalInertia` in decomposed runs; `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
 anisotropic solids; offsets between mapped
 patches; cyclic patches in regions; time schemes other than Euler; the
@@ -286,10 +339,21 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | interRegionSolids (two overlapping solids, constantHeatTransfer, 20 iterations) | chtMultiRegionSimpleFoam | 4e-14 |
 | interRegionTransient (the same, semiImplicit, part of one region outside the other, 40 steps) | chtMultiRegionFoam | 4e-13 |
 | interRegionFluid (a hot solid block, the master, inside the hotRoom air) | chtMultiRegionFoam | air U 4e-9, T 3e-11; block 1e-14 |
+| interRegionVariable (the same block with variableHeatTransfer from the air's turbulent flow; semiImplicit in the air) | chtMultiRegionFoam | air U 5e-9, T 8e-11; block 1e-11 |
+| interRegionTabulated (the hotRoom air and a shifted copy of it, tabulatedHeatTransfer on both velocities) | chtMultiRegionFoam | U 3e-8, T 3e-11 |
 | multiRegionHeater (the tutorial to t = 0.02: two fluids, three solids, contact layers, adjustable time step) | chtMultiRegionFoam | 2e-9 (air U), else below 4e-11; identical time steps |
 | externalCoupledSolids (heater wall `fixedValue` and rightSolid end `mixed` coupled to an external program every 3 iterations, `initByExternal`) | chtMultiRegionSimpleFoam | 2e-12; exchanged files 1e-11, geometry identical |
 | externalCoupledTransient (the same in time, 20 steps of 50 s) | chtMultiRegionFoam | 2e-12; exchanged files 1e-11, identical time steps |
+| heatExchanger (the tutorial on a coarser mesh without its porosity source, 1 iteration: MRF, polynomial thermo, constantHeatTransfer next to touching cells) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
+| heatExchangerPorosity (the same with the tutorial's interRegionExplicitPorositySource) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
+| fluidRoomPolynomial (fluidRoom with polynomial air) | chtMultiRegionFoam | 2e-8 |
 | externalCoupledHeater (the tutorial without `energyCoupling`, 9 iterations, 3 exchanges) | chtMultiRegionSimpleFoam | 2e-7; exchanged files 2e-8, geometry identical |
+| wallSolids (external walls in all three modes, layers and emissivity, contact layers between two solids) | chtMultiRegionSimpleFoam | 3e-12 |
+| wallSolidsInertia (multiRegionHeaterRadiation-like, `thermalInertia` on every coupled wall) | chtMultiRegionFoam | 3e-12 |
+| externalSolarLoad (the tutorial: viewFactor with two bands, solarLoad inside with reflected rays, external walls; 3 steps) | chtMultiRegionFoam | 4e-9 |
+| externalSolarLoadSolar (the same with `radiationModel solarLoad`) | chtMultiRegionFoam | 4e-9 |
+| solarBeamWithTrees (the tutorial: fvDOM in two bands, absorbing tree zones, the sun's beam through the open sides; 3 steps) | chtMultiRegionFoam | 1e-9 (air T deviation 1e-10) |
+| iceMelting (windshieldDefrost's cabin and ice dictionaries on a 2-D box: warm air next to ice at 274 K, `solidificationMeltingSource`; 20 steps. v1912 blows up on the tutorial's own mesh) | chtMultiRegionFoam | ice 1e-11 (alpha1 3e-12), air 6e-8 |
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run

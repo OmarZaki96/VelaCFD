@@ -17,6 +17,7 @@
 #include <limits>
 #include <ostream>
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
@@ -194,8 +195,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
     if (thermo_->unburnt() != premixed)
-        io::refuse("thermophysicalProperties", premixed ? "XiFoam needs heheuPsiThermo"
-                                                        : "heheuPsiThermo is the thermo of XiFoam only");
+        io::refuse("thermophysicalProperties",
+                   premixed ? "XiFoam needs heheuPsiThermo" : "heheuPsiThermo is the thermo of XiFoam only");
     {
         const thermo::ThermoSettings& s = thermo_->settings();
         const io::Dictionary& tt = s.dict.subDict("thermoType");
@@ -247,6 +248,13 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     updateK();
     if (transient_) {
         dpdt_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "dpdt"));
+        // createDpdt.H: read when present (written with the fields, so a
+        // restart continues with the previous step's dp/dt).
+        if (thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
+            const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
+            dpdt_->internal().assign(r.internalToHost());
+            dpdt_->boundary().assign(r.boundaryToHost());
+        }
         // createDpdt.H takes fvc::ddt(p), which creates p's old level (the
         // buoyant solvers do it once p has its reference level).
         if (!buoyant_) p0_.ensure0(p_->internal(), p_->boundary());
@@ -256,6 +264,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     fvOptions_->setDensity(rho_.get(), &thermo_->mu(), thermo_.get(), &schemes_, [this]() -> const fv::volScalarField* {
         return turbulence_ ? turbulence_->findField("nut") : nullptr;
     });
+    fvOptions_->setOldDensity([this]() -> const scalar* { return rho0_.has0 ? rho0_.c0.data() : nullptr; });
     if (transient_) {
         // Local time stepping: ddtSchemes default localEuler (OpenFOAM
         // fv::localEulerDdt::enabled); then every term must be localEuler.
@@ -621,6 +630,8 @@ void CompressibleSolver::storeOldTimesRho() {
 
 fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
     fv::volVectorField& U = *U_;
+    // Reynolds-stress models: the model's rho-weighted stress term.
+    if (turbulence_ && turbulence_->modelStress()) return turbulence_->divDevReff(U);
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     // rho*nuEff with nuEff = nut + mu/rho (laminar Stokes: nut = 0).
@@ -737,6 +748,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
     if (beforeEnergy_) beforeEnergy_();
+    if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     thermo_->updateEnergyBoundaries();
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
@@ -754,92 +766,94 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         return fv::fvc::div(flux, f, s, g);
     };
 
-    if (transient_) {
-        // fvm::ddt(rho, he)
-        he0_.ensure0(he.internal(), he.boundary());
-        rho0_.ensure0(rho_->internal(), rho_->boundary());
-        K0_.ensure0(K_->internal(), K_->boundary());
-        const std::string hTerm = "ddt(rho," + hn + ")";
-        const DdtCoeffs k = ddtCoeffs(hTerm);
-        const bool cn = crankNicolson(hTerm);
-        if (k.backward || cn) {
-            he0_.ensure00();
-            rho0_.ensure00();
-        }
-        const bool bw = k.backward;
-        const scalar* r = rho_->internal().data();
-        const scalar* r0 = rho0_.c0.data();
-        const scalar* r00 = bw ? rho0_.c00.data() : r0;
-        {
-            const scalar* h0 = he0_.c0.data();
-            const scalar* h00 = bw ? he0_.c00.data() : h0;
-            scalar* D = E.ldu().diag().data();
-            scalar* S = E.source().data();
-            CnStep st;
-            const scalar* d0 = nullptr;
-            if (cn) {
-                CnDdt0<scalar>& z = cnScalar("ddt0(rho," + hn + ")", 0);
-                st = cnStep(hTerm, z.start);
-                if (st.evaluate) cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, h0, rho0_.c00.data(), he0_.c00.data());
-                d0 = z.c.data();
-            }
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    const scalar V = m.V[c];
-                    if (d0) {
-                        D[c] += st.rDtCoef * r[c] * V;
-                        S[c] += (st.rDtCoef * r0[c] * h0[c] + st.oc * d0[c]) * V;
-                    } else if (bw) {
-                        D[c] += (k.c * k.cell(c)) * r[c] * V;
-                        S[c] += k.cell(c) * V * (k.c0 * r0[c] * h0[c] - k.c00 * r00[c] * h00[c]);
-                    } else {
-                        D[c] += k.cell(c) * r[c] * V;
-                        S[c] += k.cell(c) * r0[c] * h0[c] * m.V0[c];
-                    }
-                });
-        }
-        // + fvc::ddt(rho, K)
-        {
-            const DdtCoeffs kK = ddtCoeffs("ddt(rho,K)");
-            const bool bwK = kK.backward;
-            const bool cnK = crankNicolson("ddt(rho,K)");
-            if (bwK) {
+    if (transient_ || frozenFlow_) {
+        if (transient_) {
+            // fvm::ddt(rho, he)
+            he0_.ensure0(he.internal(), he.boundary());
+            rho0_.ensure0(rho_->internal(), rho_->boundary());
+            K0_.ensure0(K_->internal(), K_->boundary());
+            const std::string hTerm = "ddt(rho," + hn + ")";
+            const DdtCoeffs k = ddtCoeffs(hTerm);
+            const bool cn = crankNicolson(hTerm);
+            if (k.backward || cn) {
+                he0_.ensure00();
                 rho0_.ensure00();
-                K0_.ensure00();
             }
-            const scalar* rr00 = bwK ? rho0_.c00.data() : r0;
-            Array<scalar> ddtK(nc);
-            scalar* o = ddtK.data();
-            const scalar* K = K_->internal().data();
-            const scalar* K0 = K0_.c0.data();
-            CnStep st;
-            const scalar* d0 = nullptr;
-            if (cnK) {
-                // fvc form: the old-old levels are first needed (and
-                // created) when ddt0 is first advanced.
-                CnDdt0<scalar>& z = cnScalar("ddt0(rho,K)", 0);
-                st = cnStep("ddt(rho,K)", z.start);
-                if (st.evaluate) {
+            const bool bw = k.backward;
+            const scalar* r = rho_->internal().data();
+            const scalar* r0 = rho0_.c0.data();
+            const scalar* r00 = bw ? rho0_.c00.data() : r0;
+            {
+                const scalar* h0 = he0_.c0.data();
+                const scalar* h00 = bw ? he0_.c00.data() : h0;
+                scalar* D = E.ldu().diag().data();
+                scalar* S = E.source().data();
+                CnStep st;
+                const scalar* d0 = nullptr;
+                if (cn) {
+                    CnDdt0<scalar>& z = cnScalar("ddt0(rho," + hn + ")", 0);
+                    st = cnStep(hTerm, z.start);
+                    if (st.evaluate) cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, h0, rho0_.c00.data(), he0_.c00.data());
+                    d0 = z.c.data();
+                }
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = m.V[c];
+                        if (d0) {
+                            D[c] += st.rDtCoef * r[c] * V;
+                            S[c] += (st.rDtCoef * r0[c] * h0[c] + st.oc * d0[c]) * V;
+                        } else if (bw) {
+                            D[c] += (k.c * k.cell(c)) * r[c] * V;
+                            S[c] += k.cell(c) * V * (k.c0 * r0[c] * h0[c] - k.c00 * r00[c] * h00[c]);
+                        } else {
+                            D[c] += k.cell(c) * r[c] * V;
+                            S[c] += k.cell(c) * r0[c] * h0[c] * m.V0[c];
+                        }
+                    });
+            }
+            // + fvc::ddt(rho, K)
+            {
+                const DdtCoeffs kK = ddtCoeffs("ddt(rho,K)");
+                const bool bwK = kK.backward;
+                const bool cnK = crankNicolson("ddt(rho,K)");
+                if (bwK) {
                     rho0_.ensure00();
                     K0_.ensure00();
-                    cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, K0, rho0_.c00.data(), K0_.c00.data());
                 }
-                d0 = z.c.data();
+                const scalar* rr00 = bwK ? rho0_.c00.data() : r0;
+                Array<scalar> ddtK(nc);
+                scalar* o = ddtK.data();
+                const scalar* K = K_->internal().data();
+                const scalar* K0 = K0_.c0.data();
+                CnStep st;
+                const scalar* d0 = nullptr;
+                if (cnK) {
+                    // fvc form: the old-old levels are first needed (and
+                    // created) when ddt0 is first advanced.
+                    CnDdt0<scalar>& z = cnScalar("ddt0(rho,K)", 0);
+                    st = cnStep("ddt(rho,K)", z.start);
+                    if (st.evaluate) {
+                        rho0_.ensure00();
+                        K0_.ensure00();
+                        cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, K0, rho0_.c00.data(), K0_.c00.data());
+                    }
+                    d0 = z.c.data();
+                }
+                const scalar* K00 = bwK ? K0_.c00.data() : K0;
+                const bool moving = meshMoving();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        if (d0)
+                            o[c] = st.rDtCoef * (r[c] * K[c] - r0[c] * K0[c]) - st.oc * d0[c];
+                        else if (moving)
+                            o[c] = kK.cell(c) * (r[c] * K[c] - r0[c] * K0[c] * m.V0[c] / m.V[c]);
+                        else
+                            o[c] = bwK ? kK.cell(c) *
+                                             (kK.c * r[c] * K[c] - kK.c0 * r0[c] * K0[c] + kK.c00 * rr00[c] * K00[c])
+                                       : kK.cell(c) * (r[c] * K[c] - r0[c] * K0[c]);
+                    });
+                E.addSource(ddtK, -1);
             }
-            const scalar* K00 = bwK ? K0_.c00.data() : K0;
-            const bool moving = meshMoving();
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    if (d0)
-                        o[c] = st.rDtCoef * (r[c] * K[c] - r0[c] * K0[c]) - st.oc * d0[c];
-                    else if (moving)
-                        o[c] = kK.cell(c) * (r[c] * K[c] - r0[c] * K0[c] * m.V0[c] / m.V[c]);
-                    else
-                        o[c] =
-                            bwK ? kK.cell(c) * (kK.c * r[c] * K[c] - kK.c0 * r0[c] * K0[c] + kK.c00 * rr00[c] * K00[c])
-                                : kK.cell(c) * (r[c] * K[c] - r0[c] * K0[c]);
-                });
-            E.addSource(ddtK, -1);
         }
         // + fvc::div(phi, K)
         {
@@ -867,7 +881,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
             E.addSource(divp.internal(), -1);
         } else {
             // - dpdt
-            E.addSource(dpdt_->internal(), 1);
+            if (dpdt_) E.addSource(dpdt_->internal(), 1);
         }
     } else {
         // Steady: + fvc::div(phi, Ekp) (e) or + fvc::div(phi, K) (h), with
@@ -898,7 +912,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     }
     // - fvm::laplacian(alphaEff, he); laminar alphaEff = thermo.alphahe(),
     // RAS thermo.alphaEff(alphat).
-    {
+    if (energyDiffusion_) {
         const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
         E -= fv::fvm::laplacian(alphaEff, he, schemes_.laplacian("laplacian(" + alphaEff.name() + "," + hn + ")"),
                                 schemes_.grad("grad(" + hn + ")"));
@@ -913,7 +927,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
     fvOptions_->correct(he);
     thermo_->correct();
-    if (radiation_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (radiation_ && !radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
     (void)nb;
 }
@@ -1412,6 +1426,8 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             if (limitPressure()) p.correctBoundaryConditions();
             rhoFromThermo();
         }
+        // XiDyMFoam: rhoUf from the rho of the continuity equation.
+        if (meshMoving()) correctRhoUf();
         updateDpdt();
     } else if (o.consistent) {
         solveContinuity();
@@ -1464,7 +1480,7 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
         nc, VELA_LAMBDA(label c) {
             dr[c] = 0;
             D[c] = rDt * ps[c] * m.V[c];
-            S[c] = rDt * ps0[c] * p0[c] * m.V[c];
+            S[c] = rDt * ps0[c] * p0[c] * m.V0[c];
         });
 }
 
@@ -1575,13 +1591,19 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
+    const scalar fixedCoeff = schemes_.ddt("ddt(rho,U)").ddtPhiCoeff;  // backward <coeff>
+    // No correction on cyclicAMI faces either (ddtCouplingCoeff).
+    const scalar* gmask = ddtCorrGhostMask();
+    const label nPolyIn = mesh_->nPolyInternalFaces();
     parallel_for(
         nf, VELA_LAMBDA(label f) {
             if (v.active(f) <= 0) return;
             const Vec3 Sf = mv.Sf[f];
             const scalar phiCorr = p0[f] - dot(Sf, r0f[f]);
-            const scalar coeff =
-                f < nInt ? scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1)) : scalar(0);
+            scalar coeff = f >= nInt         ? scalar(0)
+                           : fixedCoeff >= 0 ? fixedCoeff
+                                             : scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+            if (gmask && f < nInt && f >= nPolyIn) coeff *= gmask[f - nPolyIn];
             scalar corr;
             if (cnPhi)
                 corr = coeff * ((a0 * p0[f] + ocf * cnPhi[f]) - dot(Sf, xf[f]));
@@ -1635,7 +1657,7 @@ void CompressibleSolver::constrainPressureRho(fv::volScalarField& p, const fv::s
     }
     // Once, on every processor: it exchanges the processor halo, so it must
     // not depend on which processors hold faces of the patches.
-    if (any) p.correctBoundaryConditions();
+    if (any) correctBoundaryKeepingFixedFluxValues(p);
 }
 
 void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource) {
@@ -2020,7 +2042,25 @@ void CompressibleSolver::setRDeltaT() {
     }
 }
 
-void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) {
+namespace {
+// S += (a f0 + oc d0) V: the Crank-Nicolson source of ddt(rho, psi), for
+// scalar psi only (overloads rather than if constexpr, which CUDA device
+// lambdas cannot first-capture in).
+VELA_HD inline void crankNicolsonRhoSource(scalar& S, scalar a, scalar f0, scalar oc, scalar d0, scalar V) {
+    S += (a * f0 + oc * d0) * V;
+}
+template <class Type>
+VELA_HD inline void crankNicolsonRhoSource(Type&, scalar, const Type&, scalar, scalar, scalar) {}
+}  // namespace
+
+void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) { addRhoDdtT(eqn, psi); }
+
+void CompressibleSolver::addRhoDdt(fv::FvMatrix<SymmTensor>& eqn, const fv::VolField<SymmTensor>& psi) {
+    addRhoDdtT(eqn, psi);
+}
+
+template <class Type>
+void CompressibleSolver::addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<Type>& psi) {
     const FvMeshView m = ctx_->mesh().view();
     rho0_.ensure0(rho_->internal(), rho_->boundary());
     const std::string term = "ddt(rho," + psi.name() + ")";
@@ -2032,13 +2072,18 @@ void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarF
     const scalar* r0 = rho0_.c0.data();
     const scalar* r00 = bw ? rho0_.c00.data() : r0;
     // psi's old levels (the models store them at the start of each step).
-    const scalar* f0 = psi.nOldTimes() > 0 ? psi.oldTime().data() : psi.internal().data();
-    const scalar* f00 = psi.nOldTimes() > 1 ? psi.oldOldTime().data() : f0;
+    const Type* f0 = psi.nOldTimes() > 0 ? psi.oldTime().data() : psi.internal().data();
+    const Type* f00 = psi.nOldTimes() > 1 ? psi.oldOldTime().data() : f0;
     scalar* D = eqn.ldu().diag().data();
-    scalar* S = eqn.source().data();
+    Type* S = eqn.source().data();
     CnStep st;
     const scalar* d0 = nullptr;
-    if (cn) {
+    if constexpr (!std::is_same_v<Type, scalar>) {
+        if (cn)
+            io::refuse("ddtSchemes", "CrankNicolson for " + term +
+                                         " is not implemented (Euler, backward and "
+                                         "localEuler are)");
+    } else if (cn) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho," + psi.name() + ")", 0);
         st = cnStep(term, z.start);
         if (st.evaluate) cnAdvance(z.c, ctx_->nCells(), st.rDtCoef0, st.oc, r0, f0, rho0_.c00.data(), f00);
@@ -2047,10 +2092,12 @@ void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarF
     parallel_for(
         ctx_->nCells(), VELA_LAMBDA(label c) {
             const scalar V = m.V[c];
-            if (d0) {
+            if (d0) {  // Crank-Nicolson (scalar fields only)
                 D[c] += st.rDtCoef * r[c] * V;
-                S[c] += (st.rDtCoef * r0[c] * f0[c] + st.oc * d0[c]) * V;
-            } else if (bw) {
+                crankNicolsonRhoSource(S[c], st.rDtCoef * r0[c], f0[c], st.oc, d0[c], V);
+                return;
+            }
+            if (bw) {
                 D[c] += (k.c * k.cell(c)) * r[c] * V;
                 S[c] += k.cell(c) * V * (k.c0 * r0[c] * f0[c] - k.c00 * r00[c] * f00[c]);
             } else {
@@ -2077,12 +2124,14 @@ void CompressibleSolver::writeFieldsRho() {
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
+    if (dpdt_ && thermo_->dpdt()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     addWriteData(data);
     // Option fields (rotorDisk force per unit volume: [kg/m^2/s^2] here).
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(1, -2, -2)));
+    for (auto& f : fvOptions_->writeData()) data.push_back(std::move(f));
     appendMeshMotionData(data);
     if (functionObjects_) {
         for (auto& f : functionObjects_->writeData()) data.push_back(std::move(f));
@@ -2930,6 +2979,550 @@ int SonicSolver::run() {
             }
             break;
         }
+        if (nIterations_ == 1) reportNotices(true);
+    }
+    endFunctionObjects();
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+// ===================================================== rhoPimpleAdiabaticFoam
+
+RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, std::ostream& log)
+    : CompressibleSolver(caseDir, log, "PIMPLE") {
+    const fv::FvContext& ctx = *ctx_;
+    if (thermo_->solidThermo())
+        io::refuse("thermophysicalProperties", "rhoPimpleAdiabaticFoam needs a fluid thermo (h or e)");
+    if (algorithmDict().getOrDefault<bool>("transonic", false))
+        io::refuse("PIMPLE", "transonic: not available for rhoPimpleAdiabaticFoam (as OpenFOAM)");
+    if (lts_) io::refuse("ddtSchemes", "rhoPimpleAdiabaticFoam has no local time stepping (localEuler)");
+    for (const std::string& term :
+         std::vector<std::string>{"ddt(rho)", "ddt(rho,U)", "ddt(psi,p)", "ddt(" + U_->name() + ")"}) {
+        const auto k = schemes_.ddt(term).kind;
+        if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::backward)
+            io::refuse("ddtSchemes", "rhoPimpleAdiabaticFoam cases support Euler and backward only (" + term + ")");
+    }
+    if (parallel::active())
+        io::refuse("parallel", "rhoPimpleAdiabaticFoam cases are not supported in decomposed runs yet");
+    for (label i = 0; i < U_->nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U_->patchField(i);
+        const std::string t = pf.type();
+        if (pf.coupled() || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" ||
+            t == "pressureInletOutletVelocity" || t == "directionMixed")
+            io::refuse("boundaryField", "U patch " + polyMesh_->patches[static_cast<std::size_t>(i)].name + ": type " +
+                                            t + " is not supported in rhoPimpleAdiabaticFoam cases yet");
+    }
+    for (const auto& o : fvOptions_->options()) {
+        if (o->applyToField(p_->name()) >= 0)
+            io::refuse("fvOptions",
+                       "fvOptions on the pressure equation of rhoPimpleAdiabaticFoam cases are not supported yet");
+    }
+    // The isentropic reference state, from the equation of state dictionary.
+    {
+        const io::Dictionary& eos = thermo_->settings().dict.subDict("mixture").subDict("equationOfState");
+        bool local = false;
+        eos.readIfPresent("local", local);
+        if (local)
+            io::refuse("thermophysicalProperties",
+                       "equationOfState local yes (T0 and p0 from the old time level) is not supported yet");
+        T0_ = static_cast<scalar>(eos.get<double>("T0"));
+        p0Eos_ = static_cast<scalar>(eos.get<double>("p0"));
+    }
+    initAdiabaticFluxes();
+    // psi = 1/((Cp - Cv) T); its old and old-old levels start equal to it.
+    psiA_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "psi"));
+    {
+        Array<scalar> CpC, CpB, CvC, CvB;
+        heatCapacities(CpC, CpB, CvC, CvB);
+        updatePsi(CpC, CpB, CvC, CvB);
+    }
+    psiA0_ = psiA_->internal().clone();
+    psiA00_ = psiA_->internal().clone();
+}
+
+void RhoPimpleAdiabaticSolver::initAdiabaticFluxes() {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nf = ctx.nFaces();
+    // phi = (interpolate(rho)*interpolate(U)) & Sf unless read.
+    if (!case_.hasField("phi", startTimeName_)) {
+        const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
+        const fv::surfaceVectorField uf = fv::fvc::interpolate(*U_);
+        const scalar* r = rf.values().data();
+        const Vec3* u = uf.values().data();
+        scalar* ph = phi_->values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? dot(r[f] * u[f], v.m.Sf[f]) : scalar(0); });
+    }
+    // phiByRho = phi/interpolate(rho) unless read.
+    if (case_.hasField("phiByRho", startTimeName_)) {
+        phiByRho_ = std::make_unique<fv::surfaceScalarField>(
+            makeSurfaceField(ctx, case_.readField("phiByRho", startTimeName_)));
+    } else {
+        phiByRho_ = std::make_unique<fv::surfaceScalarField>(ctx, "phiByRho", scalar(0));
+        const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
+        const scalar* r = rf.values().data();
+        const scalar* ph = phi_->values().data();
+        scalar* o = phiByRho_->values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) > 0 ? ph[f] / r[f] : scalar(0); });
+    }
+}
+
+void RhoPimpleAdiabaticSolver::heatCapacities(Array<scalar>& CpC, Array<scalar>& CpB, Array<scalar>& CvC,
+                                              Array<scalar>& CvB) const {
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    const thermo::ThermoProperties tp = thermo_->properties();
+    CpC.resize(nc);
+    CpB.resize(nb);
+    const scalar* pc = p_->internal().data();
+    const scalar* pb = p_->boundary().data();
+    const scalar* Tc = thermo_->T().internal().data();
+    const scalar* Tb = thermo_->T().boundary().data();
+    scalar* oc = CpC.data();
+    scalar* ob = CpB.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = tp.Cp(pc[c], Tc[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = tp.Cp(pb[b], Tb[b]); });
+    thermo_->Cv(CvC, CvB);
+}
+
+void RhoPimpleAdiabaticSolver::updatePsi(const Array<scalar>& CpC, const Array<scalar>& CpB, const Array<scalar>& CvC,
+                                         const Array<scalar>& CvB) {
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    const scalar* Tc = thermo_->T().internal().data();
+    const scalar* Tb = thermo_->T().boundary().data();
+    const scalar* cpc = CpC.data();
+    const scalar* cpb = CpB.data();
+    const scalar* cvc = CvC.data();
+    const scalar* cvb = CvB.data();
+    scalar* oc = psiA_->internal().data();
+    scalar* ob = psiA_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = scalar(1) / ((cpc[c] - cvc[c]) * Tc[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = scalar(1) / ((cpb[b] - cvb[b]) * Tb[b]); });
+}
+
+void RhoPimpleAdiabaticSolver::addWriteData(std::vector<io::FieldData>& data) const {
+    data.push_back(toFieldData(*phiByRho_, dimensions(0, 3, -1)));
+}
+
+void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& rhorAUf,
+                                                  const fv::surfaceScalarField& rhof, fv::surfaceScalarField& phiHbyA) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const FvMeshView& mv = v.m;
+    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    const fv::volVectorField& U = *U_;
+    // phiByRho's old level is created by this first use.
+    if (!hasPbr0_) {
+        pbr0_ = phiByRho_->values().clone();
+        hasPbr0_ = true;
+    }
+    U0_.ensure0(U.internal(), U.boundary());
+    const std::string term = "ddt(" + U.name() + ")";
+    const scalar fixedCoeff = schemes_.ddt(term).ddtPhiCoeff;
+    const DdtCoeffs k = ddtCoeffs(term);
+    const bool bw = k.backward;
+    if (bw) {
+        U0_.ensure00();
+        if (!hasPbr00_) {
+            pbr00_ = pbr0_.clone();
+            hasPbr00_ = true;
+        }
+    }
+    const scalar rDt = k.rDt, c0 = k.c0, c00 = k.c00;
+    // X = c0 U0 - c00 U00 (backward) or U0 (Euler), cells and boundary.
+    Array<Vec3> Xc(nc), Xb(nb);
+    {
+        const Vec3* u0 = U0_.c0.data();
+        const Vec3* u0b = U0_.b0.data();
+        const Vec3* u00 = bw ? U0_.c00.data() : u0;
+        const Vec3* u00b = bw ? U0_.b00.data() : u0b;
+        Vec3* xc = Xc.data();
+        Vec3* xb = Xb.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { xc[c] = bw ? c0 * u0[c] - c00 * u00[c] : u0[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { xb[b] = bw ? c0 * u0b[b] - c00 * u00b[b] : u0b[b]; });
+    }
+    // No coupling on the patches where U fixes the value.
+    Array<scalar> fixMask(nb);
+    {
+        scalar* fm = fixMask.data();
+        parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (!pf.fixesValue()) continue;
+            const label b0 = pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label q) { fm[b0 + q] = 0; });
+        }
+    }
+    const scalar* fm = fixMask.data();
+    const Vec3* u0 = U0_.c0.data();
+    const Vec3* u0b = U0_.b0.data();
+    const Vec3* xc = Xc.data();
+    const Vec3* xb = Xb.data();
+    const scalar* p0 = pbr0_.data();
+    const scalar* p00 = bw ? pbr00_.data() : p0;
+    const scalar* rr = rhorAUf.values().data();
+    const scalar* rf = rhof.values().data();
+    scalar* ph = phiHbyA.values().data();
+    const label nInt = mv.nInternalFaces;
+    parallel_for(
+        nf, VELA_LAMBDA(label f) {
+            if (v.active(f) <= 0) return;
+            const Vec3 Sf = mv.Sf[f];
+            Vec3 u0f, xf;
+            if (f < nInt) {
+                const label o = mv.owner[f], n = mv.neighbour[f];
+                const scalar w = mv.weights[f];
+                u0f = w * (u0[o] - u0[n]) + u0[n];
+                xf = w * (xc[o] - xc[n]) + xc[n];
+            } else {
+                u0f = u0b[f - nInt];
+                xf = xb[f - nInt];
+            }
+            scalar coeff = fixedCoeff;
+            if (coeff < 0) {
+                const scalar phiCorr = p0[f] - dot(Sf, u0f);
+                coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+            }
+            if (f >= nInt) coeff = fm[f - nInt] > 0 ? coeff : scalar(0);
+            const scalar d = bw ? (c0 * p0[f] - c00 * p00[f]) - dot(Sf, xf) : p0[f] - dot(Sf, xf);
+            ph[f] = ph[f] + (rr[f] * rf[f]) * ((coeff * rDt) * d);
+        });
+}
+
+void RhoPimpleAdiabaticSolver::correctPressureAdiabatic(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const FvMeshView& mv = v.m;
+    const label nc = ctx.nCells(), nf = ctx.nFaces();
+    const label nInt = mv.nInternalFaces;
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+    const std::string pName = p.name();
+    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
+
+    // rAU = 1/A, and A, both extrapolated to the boundary.
+    fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
+    fv::volScalarField AU(ctx, "A(U)", scalar(0), "zeroGradient");
+    {
+        const Array<scalar> A = UEqn.A();
+        const scalar* pa = A.data();
+        scalar* r = rAU.internal().data();
+        scalar* a = AU.internal().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                r[c] = scalar(1) / pa[c];
+                a[c] = pa[c];
+            });
+        rAU.correctBoundaryConditions();
+        AU.correctBoundaryConditions();
+    }
+    // HbyA: a copy of U assigned rAU*H. Fixed-value patches keep U's values,
+    // slip and symmetry patches evaluate on the new cell values, the others
+    // take rAU*H of their face cell.
+    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "calculated");
+    {
+        const Array<Vec3> H = UEqn.H();
+        const Vec3* ph = H.data();
+        const scalar* r = rAU.internal().data();
+        Vec3* hc = HbyA.internal().data();
+        Vec3* hb = HbyA.boundary().data();
+        const Vec3* ub = U.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { hc[c] = r[c] * ph[c]; });
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.isEmpty() || pf.size() == 0) continue;
+            const std::string t = pf.type();
+            int mode = 0;  // 0: rAU*H, 1: U, 2: symmetry
+            if (t == "slip" || t == "symmetry" || t == "symmetryPlane") {
+                mode = 2;
+            } else if (const auto* mp = dynamic_cast<const fv::MixedPatchField<Vec3>*>(&pf)) {
+                mode = mp->kind() == fv::MixedPatchField<Vec3>::Kind::fixedValue ? 1 : 0;
+            } else {
+                mode = pf.fixesValue() ? 1 : 0;
+            }
+            const label b0 = pf.boundaryStart(), s0 = pf.start();
+            parallel_for(
+                pf.size(), VELA_LAMBDA(label q) {
+                    const label b = b0 + q, f = s0 + q;
+                    const Vec3 iF = hc[mv.owner[f]];
+                    if (mode == 1) {
+                        hb[b] = ub[b];
+                    } else if (mode == 2) {
+                        // (iF + transform(I - 2 n n, iF))/2
+                        const Vec3 n = mv.Sf[f] / mv.magSf[f];
+                        const Tensor T = Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1} - scalar(2) * outer(n, n);
+                        hb[b] = (iF + dot(T, iF)) / scalar(2);
+                    } else {
+                        hb[b] = iF;
+                    }
+                });
+        }
+    }
+    // Rhie-Chow face fields: rhorAUf = interpolate(rho)/interpolate(A),
+    // rhoHbyAf = interpolate(rho)*interpolate(U) + rhorAUf*interpolate(grad(p));
+    // on the (non-coupled) boundary rho*rAU and rho*HbyA.
+    const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
+    fv::surfaceScalarField rhorAUf(ctx, "rhorAUf", scalar(0));
+    fv::surfaceScalarField phiHbyA(ctx, "phiHbyA", scalar(0));
+    {
+        const fv::surfaceScalarField Af = fv::fvc::interpolate(AU);
+        const fv::surfaceVectorField Uf = fv::fvc::interpolate(U);
+        const auto gp = fv::fvc::grad(p, gradP);
+        const fv::surfaceVectorField gpf = fv::fvc::interpolate(gp);
+        const scalar* rf = rhof.values().data();
+        const scalar* af = Af.values().data();
+        const Vec3* uf = Uf.values().data();
+        const Vec3* gf = gpf.values().data();
+        const scalar* rb = rho_->boundary().data();
+        const scalar* rab = rAU.boundary().data();
+        const Vec3* hbb = HbyA.boundary().data();
+        scalar* ra = rhorAUf.values().data();
+        scalar* ph = phiHbyA.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                if (v.active(f) <= 0) {
+                    ra[f] = 0;
+                    ph[f] = 0;
+                    return;
+                }
+                if (f < nInt) {
+                    const scalar r = rf[f] / af[f];
+                    ra[f] = r;
+                    ph[f] = dot(rf[f] * uf[f] + r * gf[f], mv.Sf[f]);
+                } else {
+                    const label b = f - nInt;
+                    ra[f] = rb[b] * rab[b];
+                    ph[f] = dot(rb[b] * hbb[b], mv.Sf[f]);
+                }
+            });
+    }
+    // + rhorAUf*interpolate(rho)*ddtCorr(U, phiByRho)
+    addDdtCorrPhiByRho(rhorAUf, rhof, phiHbyA);
+    // + interpolate(rho)*alphaCorr(U, phiByRho): (1 - alpha)(phiByRho_prev -
+    // interpolate(U_prev) & Sf), alpha the momentum relaxation factor.
+    {
+        const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), false);
+        if (alpha >= 0 && alpha != 1 && UPrevC_.size() == U.internal().size()) {
+            const scalar am = static_cast<scalar>(1 - alpha);
+            const Vec3* uc = UPrevC_.data();
+            const Vec3* ubp = UPrevB_.data();
+            const scalar* pp = pbrPrev_.data();
+            const scalar* rf = rhof.values().data();
+            scalar* ph = phiHbyA.values().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) <= 0) return;
+                    Vec3 u;
+                    if (f < nInt) {
+                        const label ow = mv.owner[f], n = mv.neighbour[f];
+                        const scalar w = mv.weights[f];
+                        u = w * (uc[ow] - uc[n]) + uc[n];
+                    } else {
+                        u = ubp[f - nInt];
+                    }
+                    ph[f] = ph[f] + rf[f] * (am * (pp[f] - dot(u, mv.Sf[f])));
+                });
+        }
+    }
+    if (!mrf_->empty()) mrf_->makeRelative(rhof, phiHbyA);
+
+    // fvm::ddt(psi, p) + fvc::div(phiHbyA) - fvm::laplacian(rhorAUf, p) = 0
+    p0_.ensure0(p.internal(), p.boundary());
+    const DdtCoeffs k = ddtCoeffs("ddt(psi," + pName + ")");
+    if (k.backward) p0_.ensure00();
+    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rhorAUf," + pName + ")");
+    const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
+        const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
+        fv::fvScalarMatrix pEqn(p);
+        {
+            scalar* D = pEqn.ldu().diag().data();
+            scalar* S = pEqn.source().data();
+            const scalar* ps = psiA_->internal().data();
+            const scalar* ps0 = psiA0_.data();
+            const scalar* ps00 = psiA00_.data();
+            const scalar* pp0 = p0_.c0.data();
+            const scalar* pp00 = k.backward ? p0_.c00.data() : pp0;
+            const scalar rDt = k.rDt, c = k.c, c0 = k.c0, c00 = k.c00;
+            const bool bw = k.backward;
+            parallel_for(
+                nc, VELA_LAMBDA(label i) {
+                    const scalar V = mv.V[i];
+                    if (bw) {
+                        D[i] = (c * rDt) * ps[i] * V;
+                        S[i] = (rDt * V) * (c0 * ps0[i] * pp0[i] - c00 * ps00[i] * pp00[i]);
+                    } else {
+                        D[i] = rDt * ps[i] * V;
+                        S[i] = rDt * ps0[i] * pp0[i] * V;
+                    }
+                });
+        }
+        pEqn.addSource(divPhiHbyA.internal(), -1);
+        pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
+        // pimpleControl::finalInnerIter: the last corrector and
+        // non-orthogonal corrector of every outer iteration.
+        const bool finalInner = o.finalCorrector && finalNonOrth;
+        profileMark("pressure assembly");
+        logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+        profileMark("pressure solve");
+        if (finalNonOrth) {
+            const auto fl = pEqn.flux();
+            const scalar* a = phiHbyA.values().data();
+            const scalar* b = fl.values().data();
+            scalar* out = phi_->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { out[f] = v.active(f) > 0 ? a[f] + b[f] : scalar(0); });
+        }
+    }
+    // phiByRho = phi/interpolate(rho)
+    {
+        const scalar* ph = phi_->values().data();
+        const scalar* rf = rhof.values().data();
+        scalar* out = phiByRho_->values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { out[f] = v.active(f) > 0 ? ph[f] / rf[f] : scalar(0); });
+    }
+
+    solveContinuity();
+    compressibleContinuityErrors();
+
+    // p.relax()
+    {
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", pName, o.finalOuter);
+        if (a >= 0 && pPrevIter_.size() == p.internal().size() && pPrevB_.size() == p.boundary().size())
+            relaxField(p, pPrevIter_, pPrevB_, static_cast<scalar>(a));
+    }
+    // U = HbyA - rAU*grad(p)
+    {
+        const auto gp = fv::fvc::grad(p, gradP);
+        const Vec3* g = gp.internal().data();
+        const Vec3* hb = HbyA.internal().data();
+        const scalar* r = rAU.internal().data();
+        Vec3* u = U.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - r[c] * g[c]; });
+        U.correctBoundaryConditions();
+        fvOptions_->correct(U);
+    }
+    // rho = thermo.rho(): psi p with the thermo's psi, after every corrector.
+    rhoFromThermo();
+}
+
+void RhoPimpleAdiabaticSolver::solveAdiabaticEnergy(bool finalIter) {
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    // Cp and Cv before the update (OpenFOAM keeps them for psi).
+    Array<scalar> CpC, CpB, CvC, CvB;
+    heatCapacities(CpC, CpB, CvC, CvB);
+    // gamma = Cp/Cv, which must be uniform.
+    scalar gmax, gmin;
+    {
+        const scalar* a = CpC.data();
+        const scalar* b = CvC.data();
+        const scalar* ab = CpB.data();
+        const scalar* bb = CvB.data();
+        gmax = maxS(parallel_max<scalar>(
+                        nc, VELA_LAMBDA(label c) { return a[c] / b[c]; }, -kGreat),
+                    parallel_max<scalar>(nb, VELA_LAMBDA(label c) { return ab[c] / bb[c]; }, -kGreat));
+        gmin = -maxS(parallel_max<scalar>(
+                         nc, VELA_LAMBDA(label c) { return -(a[c] / b[c]); }, -kGreat),
+                     parallel_max<scalar>(nb, VELA_LAMBDA(label c) { return -(ab[c] / bb[c]); }, -kGreat));
+    }
+    if (absS(gmax - gmin) > scalar(1e-300))
+        io::refuse("thermophysicalProperties", "rhoPimpleAdiabaticFoam: gamma not constant in space");
+    const scalar gamma = gmax;
+    // T = T0 (p/p0)^((gamma - 1)/gamma); he = he(p, T); thermo.correct().
+    {
+        fv::volScalarField Tn = scalarTemp(ctx, "T");
+        const scalar* pc = p_->internal().data();
+        const scalar* pb = p_->boundary().data();
+        scalar* tc = Tn.internal().data();
+        scalar* tb = Tn.boundary().data();
+        const scalar ex = (gamma - scalar(1)) / gamma, T0 = T0_, p0 = p0Eos_;
+        parallel_for(nc, VELA_LAMBDA(label c) { tc[c] = pow(pc[c] / p0, ex) * T0; });
+        parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = pow(pb[b] / p0, ex) * T0; });
+        thermo_->setEnergyFrom(Tn);
+    }
+    thermo_->correct();
+    updatePsi(CpC, CpB, CvC, CvB);
+    // rho = thermo.rho(); rho.relax()
+    rhoFromThermo();
+    {
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), finalIter);
+        if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
+            relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+    }
+    {
+        const scalar* r = rho_->internal().data();
+        const scalar* rb = rho_->boundary().data();
+        const scalar mx = maxS(parallel_max<scalar>(
+                                   nc, VELA_LAMBDA(label c) { return r[c]; }, -kGreat),
+                               parallel_max<scalar>(nb, VELA_LAMBDA(label c) { return rb[c]; }, -kGreat));
+        const scalar mn = -maxS(parallel_max<scalar>(
+                                    nc, VELA_LAMBDA(label c) { return -r[c]; }, -kGreat),
+                                parallel_max<scalar>(nb, VELA_LAMBDA(label c) { return -rb[c]; }, -kGreat));
+        log_ << "min/max(rho) = " << num(mn) << ", " << num(mx) << "\n";
+    }
+}
+
+void RhoPimpleAdiabaticSolver::step() {
+    clearSolverRecords();
+    storeOldTimesRho();
+    psiA00_ = std::move(psiA0_);
+    psiA0_ = psiA_->internal().clone();
+    if (hasPbr0_) {
+        if (hasPbr00_) pbr00_ = std::move(pbr0_);
+        pbr0_ = phiByRho_->values().clone();
+    }
+    const io::Dictionary& d = algorithmDict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    if (nOuter <= 1) solveContinuity();
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        storePrevIterRho();
+        UPrevC_ = U_->internal().clone();
+        UPrevB_ = U_->boundary().clone();
+        pbrPrev_ = phiByRho_->values().clone();
+        auto UEqn = assembleMomentumRho(final);
+        if (momentumPredictor) solveMomentum(*UEqn, final);
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPressureAdiabatic(*UEqn, o);
+            profileMark("pressure correction");
+        }
+        solveAdiabaticEnergy(final);
+        if (!turbFinalOnly || final) correctTurbulence(final);
+        profileMark("turbulence");
+    }
+}
+
+int RhoPimpleAdiabaticSolver::run() {
+    scalar mean = 0, co = 0;
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    startFunctionObjects();
+    while (time_->running()) {
+        courantNumberRho(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        adjustDeltaT(false, co);
+        time_->increment();
+        ctx_->registry().setTime(time_->value());
+        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        profileMark("other (logging, time control)");
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
+        step();
+        ++nIterations_;
+        if (time_->writeTime()) writeFieldsRho();
+        logExecutionTime();
+        executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();

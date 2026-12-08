@@ -29,7 +29,9 @@
 
 namespace vela::functionObjects {
 class FunctionObjectList;
-}
+class PatchForces;
+class Host;
+}  // namespace vela::functionObjects
 
 namespace vela::thermo {
 class FluidThermo;
@@ -38,6 +40,7 @@ class FluidThermo;
 namespace vela::solvers {
 
 class LaplacianMotion;
+class BodyMotion;
 struct MeshRefinement;
 
 // OpenFOAM's Time: current time, step and write control.
@@ -155,6 +158,10 @@ public:
 
     // Runs the time / iteration loop to the end. Returns 0 on success.
     virtual int run() = 0;
+
+    // Public only because it holds extended __device__ lambdas (nvcc
+    // refuses those in private or protected member functions).
+    Array<scalar> ddtCorrBoundaryMask() const;
     // Runs the controlDict function objects on the fields of each of the
     // given time directories (the first is the start time the solver was
     // built at), as write times, without solving (OpenFOAM's -postProcess).
@@ -164,6 +171,7 @@ public:
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
+    const PolyMesh& polyMeshRef() const { return *polyMesh_; }
     const fv::volScalarField& p() const { return *p_; }
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
@@ -243,6 +251,9 @@ public:
     // Crank-Nicolson history of the pressure equation's flux correction
     // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
+    // phiHbyA += interpolate(rAU)*ddtCorr(U, phi) for transient runs (the
+    // ddt(U) scheme's form: Euler, backward or Crank-Nicolson).
+    void addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient);
     void storePrevIter();
     virtual void courantNumber(scalar& mean, scalar& max) const;
     void writeFields();
@@ -365,6 +376,11 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // No pressure field (boundaryFoam): p() is an unwritten zero
+        // placeholder, the rest (transport, turbulence) is read as usual.
+        bool readP = true;
+        // phi is written with U (boundaryFoam's phi is never written).
+        bool writePhi = true;
         // The solved velocity field (SRF solvers: Urel).
         std::string velocityName = "U";
         // The derived solver creates the momentum transport model itself
@@ -373,10 +389,20 @@ protected:
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
+        // A pressure without a fixed level gets no reference cell
+        // (setRefCell): dnsFoam sets none and solves the singular equation.
+        bool noPressureReference = false;
+        // dnsFoam's PISO loop: always a momentum predictor, no
+        // non-orthogonal correctors, and never the "Final" pressure solver
+        // (its loop never completes pisoControl's non-orthogonal count).
+        bool plainPiso = false;
         // Overset solvers (overPimpleDyMFoam): dynamicOversetFvMesh meshes.
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The velocity and flux of one phase of a multiphase solver
+        // (DPMFoam's continuous phase): U.<phase> and phi.<phase>.
+        std::string phase = {};
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -387,6 +413,9 @@ protected:
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
+    // Further files written into the time directory at write times
+    // (lagrangian clouds).
+    virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
@@ -399,7 +428,12 @@ protected:
     // equations (models::TransportServices).
     virtual const fv::volScalarField* densityField() const { return nullptr; }
     virtual const fv::volScalarField* dynamicViscosityField() const { return nullptr; }
+    // The density of the forces on moving bodies (sixDoFRigidBodyMotion's
+    // rho): the density field, also in solvers whose transport models see
+    // none (interFoam).
+    virtual const fv::volScalarField* forceDensityField() const { return densityField(); }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    virtual void addRhoDdt(fv::FvMatrix<SymmTensor>& /*eqn*/, const fv::VolField<SymmTensor>& /*psi*/) {}
     // Two-phase solvers: the mixture's laminar kinematic viscosity.
     virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
     // p_rgh solvers: the density of p = p_rgh + rho gh and of the buoyancy
@@ -412,10 +446,14 @@ protected:
     // The flux of the momentum transport model's equations: phi, or the
     // mass flux rhoPhi of compressibleInterFoam's mixture model.
     virtual const fv::surfaceScalarField& turbulenceFlux() const { return *phi_; }
+    // Phase models (DPMFoam): the volumetric flux of the model's divU.
+    virtual const fv::surfaceScalarField* turbulenceVolumetricFlux() const { return nullptr; }
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
-    // Uturb: the velocity the model sees (default: the solved U).
-    void createTurbulence(fv::volVectorField* Uturb = nullptr);
+    // Uturb: the velocity the model sees (default: the solved U). Phase
+    // models of Euler-Lagrange solvers are never validated (nut keeps its
+    // file values until the first correct).
+    void createTurbulence(fv::volVectorField* Uturb = nullptr, bool validate = true);
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
@@ -423,8 +461,15 @@ protected:
     // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
     // for a solid body).
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
-    std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
-    std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
+    // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
+    // force on its patches.
+    std::unique_ptr<BodyMotion> bodyMotion_;
+    std::unique_ptr<functionObjects::PatchForces> bodyForces_;
+    void moveBodies(bool firstIter);
+    functionObjects::Host& functionObjectHost();
+    void writeBodyState() const;
+    std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
+    std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
@@ -451,6 +496,7 @@ protected:
     class SolverServices;
     class FunctionObjectHost;
     Setup setup_;
+    bool hasPressure() const { return !setup_.passive && setup_.readP; }
     bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
@@ -483,6 +529,7 @@ protected:
     std::unique_ptr<fv::OptionsHost> optionsHost_;
     // Gravity (p_rgh solvers): g, hRef, gh, ghf and the static pressure p.
     Vec3 g_{};
+    bool gravityRead_ = false;  // constant/g read (p_rgh solvers)
     scalar hRef_ = 0;
     std::unique_ptr<fv::volScalarField> gh_, pStatic_;
     std::unique_ptr<fv::surfaceScalarField> ghf_;
@@ -497,6 +544,9 @@ protected:
     // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
     Array<scalar> ddtCorrGhostMask_;
     bool ddtCorrGhostMaskSet_ = false;
+    // ddtCorrGhostMask_ (built on first use), or null without such ghosts.
+    // Coupled faces are FvMesh faces from nPolyInternalFaces on, in ghost order.
+    const scalar* ddtCorrGhostMask();
     label nOldPhi_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
@@ -527,7 +577,7 @@ protected:
     struct Phase {
         std::string name;
         double seconds = 0;
-        long long kernels = 0, graphs = 0, hostReductions = 0;
+        long long kernels = 0, graphs = 0, graphNodeUpdates = 0, hostReductions = 0;
         long long copiesIn = 0, copiesOut = 0, bytesIn = 0, bytesOut = 0, allocations = 0;
         long long mpiCollectives = 0, haloExchanges = 0;
         double mpiSeconds = 0;
@@ -629,6 +679,9 @@ class NonNewtonianIcoSolver : public PimpleSolver {
 public:
     NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log);
     fv::fvVectorMatrix momentumStress(fv::volVectorField& U) override;
+
+protected:
+    NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
 };
 
 // SRFSimpleFoam / SRFPimpleFoam: the relative velocity Urel in the single
@@ -693,6 +746,9 @@ private:
 class IcoSolver : public NonNewtonianIcoSolver {
 public:
     IcoSolver(const std::string& caseDir, std::ostream& log);
+
+protected:
+    IcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
 };
 
 // overPimpleDyMFoam: pimpleFoam on overset meshes (dynamicOversetFvMesh,

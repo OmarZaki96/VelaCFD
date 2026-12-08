@@ -231,19 +231,19 @@ const Entry* Dictionary::findScoped(std::string_view key) const {
         rest.remove_prefix(1);
         first = false;
     }
-    // Parent anchors: ".." / "../" (repeated).
-    while (rest.size() >= 2 && rest[0] == '.' && rest[1] == '.') {
-        if (!d->parent_) return nullptr;
-        d = d->parent_;
-        rest.remove_prefix(2);
-        if (!rest.empty() && rest[0] == '/') rest.remove_prefix(1);
-        first = false;
-        // ESI spelling "$..a" means parent's a; "$...a" grandparent's a.
-        while (!rest.empty() && rest[0] == '.' && !(rest.size() >= 2 && rest[1] == '.')) {
+    // Parent anchors. Foundation: "../" per level ("$../../a"). ESI: n dots
+    // go up n - 1 levels ("$..a" parent, "$....a" three levels up).
+    while (!rest.empty() && rest[0] == '.') {
+        std::size_t n = 0;
+        while (n < rest.size() && rest[n] == '.') ++n;
+        const bool slashed = n == 2 && rest.size() > 2 && rest[2] == '/';
+        for (std::size_t k = 0; k + 1 < n; ++k) {
             if (!d->parent_) return nullptr;
             d = d->parent_;
-            rest.remove_prefix(1);
         }
+        rest.remove_prefix(slashed ? 3 : n);
+        first = false;
+        if (!slashed) break;
     }
 
     while (!rest.empty()) {

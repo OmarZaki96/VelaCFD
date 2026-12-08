@@ -33,6 +33,7 @@ enum class Interp {
     MUSCL,
     Minmod,
     vanAlbada,
+    cubic,  // linear weights + the explicit cubic correction
 };
 
 struct InterpScheme {
@@ -82,6 +83,9 @@ struct DdtScheme {
     enum class Kind { steadyState, Euler, backward, CrankNicolson, localEuler };
     Kind kind = Kind::Euler;
     scalar psi = 0.9;  // CrankNicolson off-centering coefficient
+    // backward <coeff>: the ddtCorr coupling coefficient (OpenFOAM's
+    // ddtPhiCoeff); negative (the default) computes it from the old fluxes.
+    scalar ddtPhiCoeff = -1;
 };
 DdtScheme parseDdtScheme(const std::string& entry);
 

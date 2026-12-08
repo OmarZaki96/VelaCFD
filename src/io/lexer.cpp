@@ -236,6 +236,43 @@ void Lexer::skipWhitespaceAndComments() {
     }
 }
 
+char Lexer::peekChar() {
+    if (!pushback_.empty()) error("internal: raw peek with pending tokens");
+    skipWhitespaceAndComments();
+    return pos_ < buf_.size() ? buf_[pos_] : 0;
+}
+
+std::string Lexer::readRawBraced() {
+    if (!pushback_.empty()) error("internal: raw read with pending tokens");
+    skipWhitespaceAndComments();
+    const std::size_t n = buf_.size();
+    if (pos_ >= n || buf_[pos_] != '{') error("expected '{'");
+    ++pos_;
+    std::string out;
+    int depth = 0;
+    while (pos_ < n) {
+        const char c = buf_[pos_];
+        if (c == '/' && pos_ + 1 < n && (buf_[pos_ + 1] == '/' || buf_[pos_ + 1] == '*')) {
+            skipWhitespaceAndComments();
+            out += ' ';
+            continue;
+        }
+        if (c == '\n') ++line_;
+        if (c == '{') ++depth;
+        if (c == '}') {
+            if (depth == 0) {
+                ++pos_;
+                return out;
+            }
+            --depth;
+        }
+        out += c;
+        ++pos_;
+    }
+    error("missing '}'");
+    return out;
+}
+
 std::string Lexer::readRestOfLine() {
     if (!pushback_.empty()) error("internal: raw read with pending tokens");
     // Up to the end of the line, or an unbalanced '}' / ';' on it, so that
@@ -445,6 +482,8 @@ void Lexer::lexDirective(Token& tok) {
         pos_ = close + 2;
         return;
     }
+    // "# include" is read as "#include" (OpenFOAM reads the word after '#').
+    while (pos_ < n && (buf_[pos_] == ' ' || buf_[pos_] == '\t')) ++pos_;
     Token w;
     lexWord(w, pos_);
     tok.type = Token::Type::Directive;
@@ -631,6 +670,12 @@ std::vector<std::int64_t> Lexer::readLabelList() {
         return out;
     }
     const std::int64_t count = readListSize();
+    // OpenFOAM writes an empty list as its size alone (e.g. the
+    // neighbour file of a mesh without internal faces).
+    if (count == 0) {
+        skipWhitespaceAndComments();
+        if (pos_ >= buf_.size() || (buf_[pos_] != '(' && buf_[pos_] != '{')) return {};
+    }
     const char open = expectOpen();
     if (open == '{') {
         std::int64_t v = 0;
@@ -686,6 +731,12 @@ std::vector<double> Lexer::readScalarList(int nComp) {
     }
 
     const std::int64_t count = readListSize();
+    // OpenFOAM writes an empty list as its size alone (e.g. the
+    // neighbour file of a mesh without internal faces).
+    if (count == 0) {
+        skipWhitespaceAndComments();
+        if (pos_ >= buf_.size() || (buf_[pos_] != '(' && buf_[pos_] != '{')) return {};
+    }
     const char open = expectOpen();
     if (open == '{') {
         std::vector<double> elem(nc);
@@ -712,9 +763,18 @@ std::vector<double> Lexer::readScalarList(int nComp) {
 void Lexer::readFaceList(std::vector<std::int64_t>& offsets, std::vector<std::int64_t>& vertices) {
     if (format_.binary) error("binary faceList is not supported (OpenFOAM writes faceCompactList)");
     const std::int64_t count = readListSize();
-    expectPunct('(');
     offsets.clear();
     vertices.clear();
+    // OpenFOAM writes an empty list as its size alone (e.g. the
+    // neighbour file of a mesh without internal faces).
+    if (count == 0) {
+        skipWhitespaceAndComments();
+        if (pos_ >= buf_.size() || (buf_[pos_] != '(' && buf_[pos_] != '{')) {
+            offsets.push_back(0);
+            return;
+        }
+    }
+    expectPunct('(');
     offsets.reserve(static_cast<std::size_t>(count) + 1);
     vertices.reserve(static_cast<std::size_t>(count) * 4);
     offsets.push_back(0);
