@@ -25,6 +25,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
 | `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
+| `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 
 ## setFields
 
@@ -880,3 +881,49 @@ including surfaces passing exactly through mesh points, every common
 patch type and a quoted field name; then replays every tutorial Allrun
 that calls setAlphaField (6 calls identical). Values must agree to 1e-10
 relative. A must-fail control uses another radius.
+
+## surfaceFeatureExtract
+
+```bash
+vela surfaceFeatureExtract [-case <dir>]
+```
+
+Extracts the feature edges of every surface named in
+`system/surfaceFeatureExtractDict`, as OpenFOAM's surfaceFeatureExtract
+does, and writes `constant/triSurface/<name>.eMesh` and
+`constant/extendedFeatureEdgeMesh/<name>.extendedFeatureEdgeMesh` (and the
+OBJ files of `writeObj yes`). Surfaces are read from `constant/triSurface`
+(ASCII or binary STL, OBJ, gzipped or not). Entries: `extractionMethod
+extractFromSurface`, `includedAngle` (also in `extractFromSurfaceCoeffs`),
+`subsetFeatures` (`nonManifoldEdges`, `openEdges`, `plane`),
+`trimFeatures` (`minElem`, `minLen`), `baffles`, `writeObj`.
+
+- STL points are merged as OpenFOAM merges them (single-precision
+  coordinates, 1e-13 tolerance); OBJ `g` groups and STL solids are regions.
+- Features: open edges, edges of more than two faces and edges between
+  regions, then edges whose faces meet at an angle sharper than
+  `includedAngle`, split into external and internal; points with three or
+  more feature edges, or two at a sharp angle, are feature points (convex,
+  concave or mixed).
+- The files are written in OpenFOAM's order and layout, in the case's
+  `writeFormat` and `writePrecision`.
+
+Refused: other extraction methods, `geometricTestOnly yes`, `insideBox` and
+`outsideBox` subsets, intersections, `closeness`/`curvature`/
+`featureProximity`/`writeVTK`, `nonManifoldEdges no` on a surface with
+edges of more than two faces, polygon faces, binary STL facet attributes,
+`trimFeatures` together with a subset that removes edges, and trimming
+decisions on feature lines made only of sharp corners where OpenFOAM's
+rule is not known; options other than `-case`.
+
+### Validation
+
+The `surfaceFeatureExtract` section of
+`tests/utilities/openfoam_validation.sh` runs synthetic cases
+(`make_feature_surfaces.py`: STL solids and OBJ groups, mixed feature
+points, a non-manifold fin, open edges, a degenerate face, merged STL
+points, plane and open-edge subsets, baffles, binary output and binary STL,
+trimFeatures on flat grids), then replays every tutorial Allrun that calls
+surfaceFeatureExtract. The outputs must agree byte for byte after their
+headers (OBJ files after their date line). A must-fail control uses
+another included angle.

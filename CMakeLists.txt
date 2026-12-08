@@ -221,6 +221,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/merge_meshes.cpp
   src/utilities/refine_mesh.cpp
   src/utilities/set_alpha_field.cpp
+  src/utilities/surface_feature_extract.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
