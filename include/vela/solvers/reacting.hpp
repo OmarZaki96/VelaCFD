@@ -25,7 +25,9 @@ namespace vela::solvers {
 
 class ReactingSolver : public CompressibleSolver {
 public:
-    ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false);
+    // fire: fireFoam (FireSolver): the p_rgh form, and the combustion model
+    // set up by the derived class instead of the chemistry.
+    ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false, bool fire = false);
     int run() override;
     void step();
 
@@ -45,6 +47,19 @@ public:
     void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
     // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
     void correctReaction();
+    // combustion->correct() and Qdot before the species equations
+    // (reactingFoam: the chemistry, when on).
+    virtual void correctCombustion() {
+        if (chemistry_) correctReaction();
+    }
+    // == R(Yi) of the combustion model other than the chemistry's.
+    virtual void addSpecieReactionRate(fv::fvScalarMatrix& /*eqn*/, label /*specie*/) {}
+
+protected:
+    // Species diffusivity: muEff (reactingFoam) or alphaEff (fireFoam).
+    bool alphaEffDiffusion_ = false;
+    fv::volScalarField& Qdot() { return *Qdot_; }
+    label inertIndex() const { return inert_; }
 
 private:
     label inert_ = -1;

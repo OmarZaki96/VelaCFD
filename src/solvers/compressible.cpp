@@ -737,6 +737,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
     if (beforeEnergy_) beforeEnergy_();
+    if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     thermo_->updateEnergyBoundaries();
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
@@ -913,7 +914,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
     fvOptions_->correct(he);
     thermo_->correct();
-    if (radiation_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (radiation_ && !radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
     (void)nb;
 }
