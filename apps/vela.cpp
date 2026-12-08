@@ -23,6 +23,7 @@
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/drift_flux.hpp"
+#include "vela/solvers/electromagnetics.hpp"
 #include "vela/solvers/fire.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
@@ -91,7 +92,8 @@ enum class Kind {
     potential,
     boundary,
     laplacian,
-    financial
+    financial,
+    electrostatic
 };
 
 struct Application {
@@ -125,6 +127,7 @@ const std::vector<Application> applications = {
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
@@ -348,6 +351,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
             case Kind::laplacian:
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
+            case Kind::electrostatic:
+                return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str());
             case Kind::financial:
                 return apps::runSolver<solvers::FinancialSolver>(o, label.c_str());
             case Kind::solidDisplacement:
