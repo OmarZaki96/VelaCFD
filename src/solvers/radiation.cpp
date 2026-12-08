@@ -1172,10 +1172,13 @@ private:
         const double inv = 1.0 / det;
         const P tv{o[0] - t.a[0], o[1] - t.a[1], o[2] - t.a[2]};
         const double u = (tv[0] * p[0] + tv[1] * p[1] + tv[2] * p[2]) * inv;
-        if (u < 0 || u > 1) return -1;
+        // A little tolerance so that a ray through an edge shared by two
+        // triangles is not missed by both through round-off.
+        constexpr double eps = 1e-9;
+        if (u < -eps || u > 1 + eps) return -1;
         const P q{tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]};
         const double v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv;
-        if (v < 0 || u + v > 1) return -1;
+        if (v < -eps || u + v > 1 + eps) return -1;
         const double tt = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
         return tt >= 0 ? tt : -1;
     }
@@ -1184,12 +1187,23 @@ private:
     std::vector<Node> nodes_;
 };
 
+// E.source += V*Ru (an explicit energy source per cell, W/m^3).
+void addCellSource(fv::fvScalarMatrix& E, const scalar* Ru) {
+    const fv::FvView v = E.context().view();
+    scalar* src = E.source().data();
+    parallel_for(E.context().nCells(), VELA_LAMBDA(label c) { src[c] += v.m.V[c] * Ru[c]; });
+}
+
 class SolarLoad final : public Radiation {
 public:
     SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
               long long solverFreq);
 
-    void addSh(fv::fvScalarMatrix& /*E*/) const override {}
+    // EEqn += Ru: the sunlight absorbed by walls whose qr is not coupled
+    // (v1912 deposits it in the wall's cell).
+    void addSh(fv::fvScalarMatrix& E) const override {
+        if (RuDev_.size() > 0) addCellSource(E, RuDev_.data());
+    }
     std::vector<io::FieldData> writeData() const override {
         std::vector<io::FieldData> out;
         out.push_back(toFieldData(*qr_, dimensions(1, 0, -3)));
@@ -1205,7 +1219,7 @@ private:
     enum class Load { constant, fairWeather, theoreticalMaximum };
     struct Surface {
         label patch = -1;
-        bool wall = false;
+        bool coupled = false;              // qr set on the wall (wallCoupled), else the flux heats the wall's cell (Ru)
         std::vector<double> absorptivity;  // per band
     };
     void updateSun(double t);
@@ -1230,6 +1244,8 @@ private:
     double rayStart_ = 0;                        // shading rays start this far from the face centre
     std::vector<char> lit_;                      // boundary faces
     bool computed_ = false;
+    Array<scalar> RuDev_;          // W/m^3 per cell
+    std::vector<label> faceCell_;  // boundary faces
 };
 
 SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
@@ -1339,6 +1355,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
     faceCentre_.assign(nB, Vec3{});
     faceNormal_.assign(nB, Vec3{});
+    faceCell_.assign(nB, -1);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
         if (p.type == "empty" || fv::isConstraintPatchType(p.type) || ctx.mesh().coupledPatch(static_cast<label>(i)))
@@ -1361,7 +1378,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
                                         " with solarLoad (multiBandAbsorption is supported)");
         Surface s;
         s.patch = static_cast<label>(i);
-        s.wall = p.type == "wall";
+        s.coupled = p.type == "wall" && wallCoupled_;
         if (p.type == "mappedWall")
             io::refuse("radiation", "solarLoad on the mapped wall " + p.name + " of a multi-region case");
         s.absorptivity = wm->get<std::vector<double>>("absorptivity");
@@ -1378,6 +1395,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
             faceCentre_[b] = Cf[f];
             faceNormal_[b] = Sf[f] / mag(Sf[f]);
             const label pf = pp.start + k;
+            faceCell_[b] = pm.owner[static_cast<std::size_t>(pf)];
             const label nv = pm.faceSize(pf);
             const label* v = pm.face(pf);
             const auto pt = [&](label j) { return pm.points[static_cast<std::size_t>(v[j % nv])]; };
@@ -1484,6 +1502,24 @@ void SolarLoad::calculate(bool /*finalIter*/) {
     // the theoretical-maximum load (it is set only by sun tracking or the
     // fair-weather load), which drops the direct part of the ground term.
     const double sinB = load_ == Load::theoreticalMaximum && !tracking_ ? 0.0 : sun_.sinBeta;
+    const auto& Vc = ctx_.mesh().hostGeometry().cellVolumes;
+    const auto& Sf = ctx_.mesh().hostGeometry().faceAreas;
+    std::vector<double> Ru(Vc.size(), 0.0);
+    const Vec3 qPrim = scalar(Edn_) * sun_.dir;
+    // As v1912: the direct beam of every band on every lit face first, then
+    // the diffuse sky and ground light.
+    for (std::size_t j = 0; j < nb; ++j)
+        for (const Surface& s : surfaces_) {
+            if (s.coupled) continue;
+            const Patch& p = patches[static_cast<std::size_t>(s.patch)];
+            for (label k = 0; k < p.size; ++k) {
+                const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
+                if (!lit_[b]) continue;
+                const std::size_t f = static_cast<std::size_t>(p.start + k);
+                const std::size_t c = static_cast<std::size_t>(faceCell_[b]);
+                Ru[c] += static_cast<double>(dot(qPrim, Sf[f])) * spectral_[j] * s.absorptivity[j] / Vc[c];
+            }
+        }
     for (const Surface& s : surfaces_) {
         const Patch& p = patches[static_cast<std::size_t>(s.patch)];
         double weight = 0;  // sum over bands of spectral fraction x absorptivity
@@ -1517,11 +1553,19 @@ void SolarLoad::calculate(bool /*finalIter*/) {
                 diffuse += rhoGround_ * (Edn_ * sinB + Edh) * (1.0 - cosEps) / 2.0;
             }
             q += diffuse * weight;
-            if (s.wall && wallCoupled_) qr[b] = static_cast<scalar>(q);
+            if (s.coupled) {
+                qr[b] = static_cast<scalar>(q);
+            } else {
+                const std::size_t f = static_cast<std::size_t>(p.start + k);
+                const std::size_t c = static_cast<std::size_t>(faceCell_[b]);
+                const double area = static_cast<double>(mag(Sf[f]));
+                for (std::size_t j = 0; j < nb; ++j) Ru[c] += diffuse * spectral_[j] * s.absorptivity[j] * area / Vc[c];
+            }
         }
     }
     qr_->boundary().assign(qr);
     for (std::size_t j = 0; j < nb; ++j) qprimary_[j]->boundary().assign(qp[j]);
+    RuDev_.assign(std::vector<scalar>(Ru.begin(), Ru.end()));
 }
 
 }  // namespace

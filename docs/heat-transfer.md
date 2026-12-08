@@ -180,9 +180,11 @@ sootModel       none;
   quads are split along their shorter diagonal, which decides shadows
   cast by warped faces. The total is written as `qr` on wall patches when
   `wallCoupled` is true (zero otherwise) and the direct part of each band
-  as `qprimaryRad_<band>`. As v1912 with a fixed sun direction, the
+  as `qprimaryRad_<band>`. Light absorbed by any other surface (every
+  wall when `wallCoupled` is false, and non-wall patches) heats the cell
+  next to the face, as OpenFOAM's `Ru` source in the energy equation. As v1912 with a fixed sun direction, the
   theoretical-maximum load leaves the sun's altitude out of the
-  ground-reflected part. The gas absorbs nothing. Serial runs only.
+  ground-reflected part. The gas itself absorbs nothing. Serial runs only.
 
 Reflected rays (`useReflectedRays true`), solarLoad in multi-region
 cases, non-zero `qro`, fvDOM's
@@ -297,6 +299,7 @@ fluxes are pure round-off.
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |
+| hotRoomBuoyantKEpsilon | hotRoomCompressible with buoyantKEpsilon (max k 0.37 against 0.026 with kEpsilon) | ~7e-9 |
 | hotRoomCompressibleRefined | hotRoomCompressible with the cells around the heater refined 2:1 (non-orthogonal, corrected schemes) | ~1e-8 |
 
 `constrainPressure` sets only the `fixedFluxPressure` gradient: as in

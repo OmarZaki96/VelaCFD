@@ -11,11 +11,14 @@
 // extrapolated, so their boundary value is the adjacent cell's
 // (boundaryFromCells).
 
+#include <memory>
 #include <string>
 
 #include "vela/core/memory.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/fv/fv_context.hpp"
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 
 namespace vela::models {
@@ -49,9 +52,38 @@ private:
     Array<scalar> sumMagSf_;  // [nCells]
 };
 
-// The LES filter of a model's `filter` entry. Only `simple` is implemented;
-// laplace and anisotropic are refused.
-void checkLESFilter(const io::Dictionary& coeffs, const std::string& model);
+// The LES filter of a model's `filter` entry (OpenFOAM LESfilter::New):
+// `simple`, or `laplace` (f + laplacian(V^(2/3)/widthCoeff, f), the
+// coefficient zero on boundary faces). `anisotropic` is refused.
+//
+// The result carries OpenFOAM's boundary values: simple gives each boundary
+// face its owner cell's filtered value; laplace gives f_b + the owner cell's
+// laplacian. Both results have extrapolated patch types, which a later
+// filter evaluates (to the owner cell values) when it gets an expression
+// that reused them.
+class LESFilter {
+public:
+    LESFilter(const fv::FvContext& ctx, const fv::FvSchemes& schemes, const io::Dictionary& coeffs,
+              const std::string& model);
+    // After the mesh moved: the simple filter's face-area sums. OpenFOAM's
+    // laplace coefficient is computed once, in the constructor, so it stays.
+    void meshMoved() { simple_.meshMoved(); }
+    // `name` is the name of OpenFOAM's expression, for the scheme lookups.
+    template <class T>
+    CellBoundary<T> operator()(const T* cells, const T* boundary, const std::string& name) const;
+    template <class T>
+    CellBoundary<T> operator()(const CellBoundary<T>& f, const std::string& name) const {
+        return (*this)(f.cells.data(), f.boundary.data(), name);
+    }
+
+private:
+    enum class Kind { Simple, Laplace };
+    Kind kind_;
+    const fv::FvContext& ctx_;
+    const fv::FvSchemes& schemes_;
+    SimpleFilter simple_;
+    std::unique_ptr<fv::volScalarField> coeff_;  // laplace: V^(2/3)/widthCoeff, 0 on the boundary
+};
 
 // The boundary values of an extrapolated (filtered) field: each boundary face
 // takes its owner cell's value.

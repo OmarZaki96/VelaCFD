@@ -221,6 +221,30 @@ fd -entry endTime -set 10 "$c7/system/controlDict"
 fd -entry writeInterval -set 10 "$c7/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam velaSimple 10 U p phi k omega nut")
 
+# pitzDaily with the k-kl-omega transition model from the k-omega SST
+# start: kt and kl both start from k (zero on the walls), omega is
+# zeroGradient on the walls, nutLowReWallFunction. OpenFOAM starts from the
+# nut of the file.
+c7k="$WORK/pitzDailyKkLOmega"
+newCase "$c7" "$c7k"
+fd -entry RAS/RASModel -set kkLOmega "$c7k/constant/turbulenceProperties"
+for q in kt kl; do
+    cp "$c7k/0/k" "$c7k/0/$q"
+    fd -entry FoamFile/object -set $q "$c7k/0/$q"
+    fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss limitedLinear 1" "$c7k/system/fvSchemes"
+done
+rm "$c7k/0/k"
+for w in upperWall lowerWall; do
+    bc "$c7k" kt $w "type fixedValue; value uniform 0;"
+    bc "$c7k" kl $w "type fixedValue; value uniform 0;"
+    bc "$c7k" omega $w "type zeroGradient;"
+    bc "$c7k" nut $w "type nutLowReWallFunction; value uniform 0;"
+done
+sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|k|epsilon|omega|f|v2|kt|kl)"/' "$c7k/system/fvSolution"
+fd -entry endTime -set 5 "$c7k/system/controlDict"
+fd -entry writeInterval -set 5 "$c7k/system/controlDict"
+cases+=("pitzDailyKkLOmega simpleFoam velaSimple 5 U p phi kt kl omega nut")
+
 # The same two pitzDaily cases from the tutorial's uniform initial fields.
 # Where k, epsilon or omega is uniform, the limitedLinear limiter takes its
 # branch from the sign of a round-off-sized gradient, so these match only
@@ -317,6 +341,40 @@ for w in upperWall lowerWall; do
     fd -entry "boundaryField/$w" -set "{ type nutLowReWallFunction; value uniform 0; }" "$c20l/0/nut"
 done
 cases+=("pitzDailyLaunderSharmaKE simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# pitzDaily with the wall-damped low-Reynolds k-epsilon models of
+# OpenFOAM's incompressible library (wall distance in fMu, f1, f2 and the
+# LienLeschziner extra source), from the same low-Re start.
+for m in LamBremhorstKE LienLeschziner; do
+    newCase "$c20l" "$WORK/pitzDaily$m"
+    fd -entry RAS/RASModel -set $m "$WORK/pitzDaily$m/constant/turbulenceProperties"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut")
+done
+
+# pitzDaily with q-zeta (q = sqrt(k) and zeta = epsilon/(2q) take k's and
+# epsilon's boundary types), isotropic and anisotropic fMu, from the low-Re
+# start.
+for m in qZeta qZetaAnisotropic; do
+    cq="$WORK/pitzDaily$m"
+    newCase "$c20l" "$cq"
+    fd -entry RAS/RASModel -set qZeta "$cq/constant/turbulenceProperties"
+    [ $m = qZetaAnisotropic ] && fd -entry RAS/qZetaCoeffs -set "{ anisotropic true; }" "$cq/constant/turbulenceProperties"
+    for q in q zeta; do fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss limitedLinear 1" "$cq/system/fvSchemes"; done
+    sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|k|epsilon|omega|f|v2|q|zeta)"/' "$cq/system/fvSolution"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut q zeta")
+done
+
+# pitzDaily with the nonlinear eddy-viscosity k-epsilon models (the
+# nonlinear stress enters G and the momentum equation): ShihQuadraticKE from
+# the k-epsilon start (wall functions), LienCubicKE (wall-damped) from the
+# low-Re start.
+newCase "$c4" "$WORK/pitzDailyShihQuadraticKE"
+newCase "$c20l" "$WORK/pitzDailyLienCubicKE"
+for m in ShihQuadraticKE LienCubicKE; do
+    fd -entry RAS/RASModel -set $m "$WORK/pitzDaily$m/constant/turbulenceProperties"
+    fd -entry "divSchemes/div(nonlinearStress)" -set "Gauss linear" "$WORK/pitzDaily$m/system/fvSchemes"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut")
+done
 
 # pitzDaily with v2-f (the tutorial's v2 and f fields with v2WallFunction
 # and fWallFunction): 3 OpenFOAM iterations with upwind k, epsilon and v2
@@ -479,6 +537,13 @@ for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol dynamicKEqn
     case $model in kEqn | dynamicKEqn) fields="$fields k" ;; esac
     cases+=("$n pisoFoam velaPimple 0.0002 $fields")
 done
+# dynamicKEqn with the laplace test filter (laplaceCoeffs widthCoeff 24; with
+# 2 OpenFOAM itself blows up within 4 steps on this mesh).
+cs="$WORK/pitzDailyLES_dynamicKEqn_laplace"
+newCase "$WORK/pitzDailyLES_dynamicKEqn_cubeRootVol" "$cs"
+fd -entry LES/dynamicKEqnCoeffs/filter -set laplace "$cs/constant/turbulenceProperties"
+fd -entry LES/dynamicKEqnCoeffs/laplaceCoeffs -add "{ widthCoeff 24; }" "$cs/constant/turbulenceProperties"
+cases+=("pitzDailyLES_dynamicKEqn_laplace pisoFoam velaPimple 0.0002 U p phi nut k")
 
 # dynamicLagrangian on the same set-up: flm and fmm start uniform (zero
 # gradient on all patches) on the kEqn start, 20 OpenFOAM steps with the
@@ -511,6 +576,11 @@ for steps in 1 20; do
     fd -entry endTime -set "$t" "$cs/system/controlDict"
     fd -entry writeInterval -set "$steps" "$cs/system/controlDict"
 done
+# The laplace test filter, one step from the same start.
+cs="$WORK/pitzDailyLES_dynamicLagrangian_laplace"
+newCase "$WORK/pitzDailyLES_dynamicLagrangian_1" "$cs"
+fd -entry LES/dynamicLagrangianCoeffs -set "{ filter laplace; widthCoeff 24; theta 1.5; }" "$cs/constant/turbulenceProperties"
+cases+=("pitzDailyLES_dynamicLagrangian_laplace pisoFoam velaPimple 1e-05 U p phi nut flm fmm")
 cases+=("pitzDailyLES_dynamicLagrangian_1 pisoFoam velaPimple 1e-05 U p phi nut flm fmm")
 cases+=("pitzDailyLES_dynamicLagrangian_20 pisoFoam velaPimple 0.0002 U p phi")
 tolerance[pitzDailyLES_dynamicLagrangian_20]=5e-6
@@ -746,6 +816,23 @@ fd -entry writeInterval -set 10 "$cpor/system/controlDict"
 fd -entry writeFormat -set ascii "$cpor/system/controlDict"
 fd -entry writePrecision -set 15 "$cpor/system/controlDict"
 cases+=("angledDuctPorous porousSimpleFoam vela 10 U p phi k epsilon nut")
+# The pisoFoam LES tutorial's own SpalartAllmarasDDES set-up from t = 0
+# (nuTilda 0 everywhere, zeroGradient nut walls, fixed inlet), as the
+# function-object checks use it. With the tutorial's loose tolerances the run
+# differs from OpenFOAM by 8e-4 in U, laminar or DDES alike (multicolour
+# Gauss-Seidel and Vela's GAMG, see docs/numerics.md); tightened, it matches.
+c25s="$WORK/pitzDailyLES_SADDES_tutorial"
+newCase "$TUT/incompressible/pisoFoam/LES/pitzDaily" "$c25s"
+fd -entry functions -remove "$c25s/system/controlDict" || true
+bc "$c25s" U inlet "type fixedValue; value uniform (10 0 0);"
+fd -entry LES/LESModel -set SpalartAllmarasDDES "$c25s/constant/turbulenceProperties"
+tight "$c25s" p pFinal '"(U|k|B|nuTilda|s)"'
+fd -entry "divSchemes/div(phi,nuTilda)" -add "Gauss limitedLinear 1" "$c25s/system/fvSchemes"
+fd -entry wallDist -add "{ method meshWave; }" "$c25s/system/fvSchemes"
+fd -entry endTime -set 0.0002 "$c25s/system/controlDict"
+fd -entry writeInterval -set 20 "$c25s/system/controlDict"
+cases+=("pitzDailyLES_SADDES_tutorial pisoFoam velaPimple 0.0002 U p phi nut nuTilda")
+
 # The same with pressure-implicit porosity (the implicit tutorial:
 # SIMPLE/nUCorrectors 2, U = trTU & (H - grad(p)) without a momentum solve,
 # laplacian(trTU, p)). The Debian v1912 build's aliased tensor & tmp<vector>

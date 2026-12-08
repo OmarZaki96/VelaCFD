@@ -480,6 +480,25 @@ fd -entry PIMPLE/maxDeltaT -set 5e-05 "$c/system/fvSolution"
 fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
 cases+=("ductLTSTransonic rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
 
+# Reynolds-stress models on the cavity: LRR (with wall reflection) and SSG
+# from R = 2/3 k I of the tutorial's k (kqRWallFunction walls). They bring their own rho-weighted momentum
+# stress (div((rho*R)), OpenFOAM's divDevRhoReff).
+rStart() {  # case wall-type
+    printf 'FoamFile { version 2.0; format ascii; class volSymmTensorField; object R; }\n' > "$1/0/R"
+    printf 'dimensions [0 2 -2 0 0 0 0];\ninternalField uniform (0.00216666666667 0 0 0.00216666666667 0 0.00216666666667);\n' >> "$1/0/R"
+    printf 'boundaryField { ".*Wall.*" { type %s; value uniform (0 0 0 0 0 0); } frontAndBack { type empty; } }\n' "$2" >> "$1/0/R"
+    fd -entry "divSchemes/div(((rho*(thermo:mu|rho))*dev2(T(grad(U)))))" -add "Gauss linear" "$1/system/fvSchemes"
+}
+for m in LRR SSG; do
+    c="$WORK/cavity$m"
+    newCase "$WORK/cavityKOmegaSST" "$c"
+    rm -f "$c/0/omega"
+    fd -entry RAS/RASModel -set "$m" "$c/constant/turbulenceProperties"
+    fd -entry wallDist -add "{ method meshWave; }" "$c/system/fvSchemes"
+    rStart "$c" kqRWallFunction
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi R epsilon nut alphat")
+done
+
 # LES and DES models on the cavity (cube-root-volume delta).
 lesCase() {  # source-case name model
     c="$WORK/$2"
@@ -500,6 +519,24 @@ for m in Smagorinsky WALE kEqn; do
     [ "$m" = kEqn ] && f="k nut alphat" || f="nut alphat"
     cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi $f")
 done
+# Dynamic LES models (simple test filter): dynamicKEqn, and dynamicLagrangian
+# with flm and fmm starting uniform.
+lesCase cavityKOmegaSST cavitydynamicKEqn dynamicKEqn
+rm -f "$c/0/omega"
+fd -entry LES/dynamicKEqnCoeffs -add "{ filter simple; }" "$c/constant/turbulenceProperties"
+cases+=("cavitydynamicKEqn rhoPimpleFoam 0.1 U p T rho phi k nut alphat")
+lesCase cavityKOmegaSST cavitydynamicLagrangian dynamicLagrangian
+rm -f "$c/0/omega" "$c/0/k"
+fd -entry LES/dynamicLagrangianCoeffs -add "{ filter simple; theta 1.5; }" "$c/constant/turbulenceProperties"
+for f in flm:1e-6 fmm:1e-4; do
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object %s; }\n' "${f%%:*}" > "$c/0/${f%%:*}"
+    printf 'dimensions [0 4 -4 0 0 0 0];\ninternalField uniform %s;\n' "${f##*:}" >> "$c/0/${f%%:*}"
+    printf 'boundaryField { ".*" { type zeroGradient; } frontAndBack { type empty; } }\n' >> "$c/0/${f%%:*}"
+    fd -entry "divSchemes/div(phi,${f%%:*})" -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+done
+fd -entry 'solvers/"(flm|fmm).*"' -add "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+    "$c/system/fvSolution"
+cases+=("cavitydynamicLagrangian rhoPimpleFoam 0.1 U p T rho phi nut alphat flm fmm")
 for m in kOmegaSSTDES kOmegaSSTDDES kOmegaSSTIDDES; do
     lesCase cavityKOmegaSST "cavity$m" "$m"
     cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")

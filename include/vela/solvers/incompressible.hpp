@@ -424,6 +424,7 @@ protected:
     // none (interFoam).
     virtual const fv::volScalarField* forceDensityField() const { return densityField(); }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    virtual void addRhoDdt(fv::FvMatrix<SymmTensor>& /*eqn*/, const fv::VolField<SymmTensor>& /*psi*/) {}
     // Two-phase solvers: the mixture's laminar kinematic viscosity.
     virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
     // p_rgh solvers: the density of p = p_rgh + rho gh and of the buoyancy

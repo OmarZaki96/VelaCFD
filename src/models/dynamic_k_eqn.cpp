@@ -39,9 +39,9 @@ VELA_HD inline scalar posPart(scalar x) { return scalar(0.5) * (std::abs(x) + x)
 DynamicKEqn::DynamicKEqn(const ModelContext& mc, const io::TurbulenceProperties& props)
     : LESEddyViscosity(mc, props, "dynamicKEqn"),
       k_(readModelField(mc, "k", kData_)),
-      simpleFilter_(mc.U.context(), "dynamicKEqn") {
+      simpleFilter_(mc.U.context(), "dynamicKEqn"),
+      filter_(mc.U.context(), schemes_, props.coeffs, "dynamicKEqn") {
     mc.U.context().registry().add(k_);
-    checkLESFilter(props.coeffs, "dynamicKEqn");
     bound(k_, kMin_);
 }
 
@@ -61,7 +61,8 @@ DynamicKEqn::Resolved DynamicKEqn::resolve(const fv::volTensorField& gradU, bool
     }
     const Vec3* ui = U_.internal().data();
     const Vec3* ub = U_.boundary().data();
-    r.fU = simpleFilter_(ui, ub);
+    r.DName = devD ? "dev(symm(grad(" + U_.name() + ")))" : "symm(grad(" + U_.name() + "))";
+    r.fU = filter_(ui, ub, U_.name());
     // filter(magSqr(U))
     Array<scalar> m2(nc), m2b(nb);
     {
@@ -70,20 +71,31 @@ DynamicKEqn::Resolved DynamicKEqn::resolve(const fv::volTensorField& gradU, bool
         parallel_for(nc, VELA_LAMBDA(label c) { mi[c] = magSqr(ui[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { mb[b] = magSqr(ub[b]); });
     }
-    const Array<scalar> fm2 = simpleFilter_(m2.data(), m2b.data());
-    r.KK.resize(nc);
+    const CellBoundary<scalar> fm2 = filter_(m2.data(), m2b.data(), "magSqr(" + U_.name() + ")");
+    // KK on cells and boundary faces (the boundary from the filters'
+    // boundary values).
+    r.KK.cells.resize(nc);
+    r.KK.boundary.resize(nb);
     {
-        const scalar* f = fm2.data();
-        const Vec3* fu = r.fU.data();
-        scalar* kk = r.KK.data();
         const scalar small = boundKK ? kSmall : -std::numeric_limits<scalar>::max();
+        const scalar* f = fm2.cells.data();
+        const scalar* fb = fm2.boundary.data();
+        const Vec3* fu = r.fU.cells.data();
+        const Vec3* fub = r.fU.boundary.data();
+        scalar* kk = r.KK.cells.data();
+        scalar* kkb = r.KK.boundary.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar v = scalar(0.5) * (f[c] - magSqr(fu[c]));
                 kk[c] = v > small ? v : small;
             });
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                const scalar v = scalar(0.5) * (fb[b] - magSqr(fub[b]));
+                kkb[b] = v > small ? v : small;
+            });
     }
-    r.fD = simpleFilter_(r.D);
+    r.fD = filter_(r.D, r.DName);
     return r;
 }
 
@@ -100,13 +112,13 @@ Array<scalar> DynamicKEqn::Ck(const Resolved& r) const {
         parallel_for(nc, VELA_LAMBDA(label c) { a[c] = sqr(ui[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = sqr(ub[b]); });
     }
-    const Array<SymmTensor> fuu = simpleFilter_(uu.data(), uub.data());
+    const Array<SymmTensor> fuu = filter_(uu.data(), uub.data(), "sqr(" + U_.name() + ")").cells;
     Array<SymmTensor> l(nc), m(nc);
     {
         const SymmTensor* f = fuu.data();
-        const Vec3* fu = r.fU.data();
-        const SymmTensor* fd = r.fD.data();
-        const scalar* kk = r.KK.data();
+        const Vec3* fu = r.fU.cells.data();
+        const SymmTensor* fd = r.fD.cells.data();
+        const scalar* kk = r.KK.cells.data();
         const scalar* d = delta_.data();
         SymmTensor* li = l.data();
         SymmTensor* mi = m.data();
@@ -164,13 +176,15 @@ Array<scalar> DynamicKEqn::Ce(const Resolved& r) const {
         parallel_for(nc, VELA_LAMBDA(label c) { a[c] = magSqr(di[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = magSqr(db[b]); });
     }
-    const Array<scalar> fd2 = simpleFilter_(d2.data(), d2b.data());
+    const CellBoundary<scalar> fd2 = filter_(d2.data(), d2b.data(), "magSqr(" + r.DName + ")");
     Array<scalar> num(nc), numb(nb), den(nc), denb(nb);
     {
-        const fv::FvView v = ctx.view();
-        const scalar* f2 = fd2.data();
-        const SymmTensor* fd = r.fD.data();
-        const scalar* kk = r.KK.data();
+        const scalar* f2 = fd2.cells.data();
+        const scalar* f2b = fd2.boundary.data();
+        const SymmTensor* fd = r.fD.cells.data();
+        const SymmTensor* fdb = r.fD.boundary.data();
+        const scalar* kk = r.KK.cells.data();
+        const scalar* kkb = r.KK.boundary.data();
         const scalar* d = delta_.data();
         const scalar* ne = nuEff_.internal().data();
         const scalar* neb = nuEff_.boundary().data();
@@ -186,9 +200,8 @@ Array<scalar> DynamicKEqn::Ce(const Resolved& r) const {
             });
         parallel_for(
             nb, VELA_LAMBDA(label b) {
-                const label c = v.m.owner[v.m.nInternalFaces + b];
-                nbv[b] = neb[b] * (f2[c] - magSqr(fd[c]));
-                ddb[b] = std::pow(kk[c], scalar(1.5)) / (scalar(2) * dB);
+                nbv[b] = neb[b] * (f2b[b] - magSqr(fdb[b]));
+                ddb[b] = std::pow(kkb[b], scalar(1.5)) / (scalar(2) * dB);
             });
     }
     const Array<scalar> fn = simpleFilter_(num.data(), numb.data());
@@ -221,6 +234,7 @@ void DynamicKEqn::correctNut() {
 void DynamicKEqn::correct(bool finalIter) {
     correctDelta();
     const label nc = k_.context().nCells();
+    // div(phi) or, compressible, div(phi/interpolate(rho)).
     const auto divU = this->divU();
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Resolved r = resolve(gradU, true, true);
@@ -234,14 +248,22 @@ void DynamicKEqn::correct(bool finalIter) {
         const scalar* dU = divU.internal().data();
         const scalar* d = delta_.data();
         const scalar* cep = ce.data();
+        // Compressible: alpha*rho*G, (2/3)*alpha*rho*divU and Ce*alpha*rho*sqrt(k)/delta.
+        const scalar* rho = svc_.rho() ? svc_.rho()->internal().data() : nullptr;
         scalar* g = G.data();
         scalar* spp = sp.data();
         scalar* sus = susp.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 g[c] = (scalar(2) * ni[c]) * ddot(gu[c], D[c]);
-                sus[c] = (scalar(2) / scalar(3)) * dU[c];
-                spp[c] = cep[c] * std::sqrt(ki[c]) / d[c];
+                if (rho) {
+                    g[c] = rho[c] * g[c];
+                    sus[c] = ((scalar(2) / scalar(3)) * rho[c]) * dU[c];
+                    spp[c] = (cep[c] * rho[c]) * std::sqrt(ki[c]) / d[c];
+                } else {
+                    sus[c] = (scalar(2) / scalar(3)) * dU[c];
+                    spp[c] = cep[c] * std::sqrt(ki[c]) / d[c];
+                }
             });
     }
     const auto Dk = diffusivity("DkEff", 1);

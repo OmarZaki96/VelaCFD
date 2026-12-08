@@ -286,6 +286,11 @@ RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log
                    "rhoCentralFoam solves for the internal energy: give energy "
                    "sensibleInternalEnergy");
 
+    // The viscous terms below use muEff = mu + rho nut.
+    if (turbulence_ && turbulence_->modelStress())
+        io::refuse("turbulenceProperties", "rhoCentralFoam with Reynolds-stress models (" + turbulence_->type() +
+                                               ") is not implemented (the eddy-viscosity models are)");
+
     // fluxScheme (fvSchemes, default Kurganov).
     std::string flux = "Kurganov";
     schemes_.dict().readIfPresent("fluxScheme", flux);
