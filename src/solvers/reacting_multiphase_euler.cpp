@@ -517,6 +517,8 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     for (int i = 0; i < np; ++i) substantiveDerivative(i, false);
     for (int i = 0; i < np; ++i) updateKineticEnergy(i);
     updateDpdt();
+    // if (pimple.turbCorr()) fluid.correctTurbulence();
+    if (final) correctPhaseTurbulence(final);
 }
 
 // ============================================================== Courant

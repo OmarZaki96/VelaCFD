@@ -715,6 +715,10 @@ thermophysical model, one dispersed in the other
     liquid's k of the previous step.
   - LES `Smagorinsky` in a phase, and `SmagorinskyZhang` (Smagorinsky
     plus Niceno's `Cmub d_gas alpha_gas |Ur|` viscosity) for the liquid.
+  - RAS `kOmegaSST` and LES `kEqn` in a phase, the single-phase models on
+    the phase's fraction, density and flux (`omega.<phase>`, the wall
+    distance from `wallDist`). Like kEpsilon, kEqn's equation vanishes
+    where the phase is absent, and OpenFOAM then divides by zero.
   - RAS `phasePressure` for a granular phase: no stress (`nut` zero), the
     particle pressure gradient `pPrime = g0 min(exp(preAlphaExp (alpha -
     alphaMax)), expMax)` (zero on the boundaries) as the flux
@@ -786,6 +790,8 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
+| bubbleColumnKOmegaSST | as bubbleColumnKEpsilon with kOmegaSST in both phases | 0.015 | ~1.2e-8 |
+| bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99]; two steps (one ULP moves OpenFOAM's own velocities by 1e-7 after four) | 0.01 | ~1e-9 |
 | bubbleColumnLift | as bubbleColumnLinear with constantCoefficient lift and Antal wall lubrication on the air bubbles | 0.02 | ~1.3e-8 |
 | bubbleColumnTomiyama | as bubbleColumnLinear with Tomiyama lift and Frank wall lubrication on the bubbles, constantCoefficient lift and Tomiyama wall lubrication on the water droplets | 0.02 | ~8e-9 |
 | bubbleColumnBurns | as bubbleColumnKEpsilon with Burns (air in water) and LopezDeBertodano (water in air) turbulent dispersion | 0.01 | ~8e-10 |
@@ -951,8 +957,8 @@ mass, RanzMarshall heat transfer, linear or no blending, constant surface
 tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
 steps, lift, wall lubrication and turbulent dispersion, and the phase
 turbulence models RAS
-`kEpsilon` and `mixtureKEpsilon` and LES `Smagorinsky`, `SmagorinskyZhang`,
-`continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
+`kEpsilon`, `kOmegaSST` and `mixtureKEpsilon` and LES `Smagorinsky`,
+`SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 gas phases and saturated interface-composition phase change. Refused:
 other phase systems (population balance, phase change with more than two
 phases), multi-component phases in N-phase systems, multi-component
@@ -981,6 +987,8 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnKEpsilon | as bubbleColumnRAS with kEpsilon in both phases, initial air fraction within [0.01, 0.99] | 0.02 | ~5e-8 |
 | bubbleColumnLES | LES tutorial (NicenoKEqn water, continuousGasKEqn air), linear convection | 0.02 | ~7e-9 |
 | bubbleColumnSmagorinsky | as bubbleColumnLES with SmagorinskyZhang and Smagorinsky | 0.02 | ~2e-8 |
+| bubbleColumnKOmegaSST | as bubbleColumnKEpsilon with kOmegaSST in both phases | 0.01 | ~5e-10 |
+| bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99] | 0.01 | ~5e-10 |
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
 | bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
@@ -1050,8 +1058,15 @@ differs in these places:
   its pressure work as v1912 does; `aspectRatio` is `constant` (E0, for
   Tomiyama lift).
 
+- Phase turbulence: v1912's N-phase library has only the generic models,
+  RAS `kEpsilon` and `kOmegaSST` and LES `Smagorinsky` and `kEqn`, each on
+  its phase's fraction, density and flux, corrected after the final
+  outer corrector's pressure solution as in the two-phase solver.
+
 Refused in this mode: `partialElimination`, `turbulentDispersion` and
-`phaseTransfer` models, phase turbulence, and everything
+`phaseTransfer` models, the two-phase turbulence models (mixtureKEpsilon,
+continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
+kineticTheory), and everything
 reactingTwoPhaseEulerFoam cases refuse except MRF.
 
 `tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh <build-dir>`
@@ -1066,6 +1081,9 @@ the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1 | ~1e-7 |
 | bubbleColumnOneCycle | as bubbleColumnLinear, one alpha sub-cycle | ~2e-9 |
 | bubbleColumnSource | as bubbleColumnOneCycle with fvOptions mass, momentum and energy point sources of the air | ~2e-8 |
+| bubbleColumnKEpsilon | as bubbleColumnOneCycle with kEpsilon in both phases, fractions within [0.01, 0.99], six steps of 1e-3 s | ~2e-9 |
+| bubbleColumnKOmegaSST | the same with kOmegaSST | ~2e-9 |
+| bubbleColumnLES | the same with kEqn (water) and Smagorinsky (air) | ~2e-9 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
