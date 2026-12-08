@@ -140,6 +140,9 @@ Each region reads its own options, `constant/<region>/fvOptions` or else
 `limitTemperature` and `fixedTemperatureConstraint` (validated below), and
 `jouleHeatingSource`. Options that need a flow field (`buoyancyEnergy`,
 `viscousDissipation`, momentum sources) have nothing to act on in a solid.
+Fluid regions take every option of the compressible solvers; a region of
+melting ice (the windshieldDefrost tutorial) is a fluid region with
+`solidificationMeltingSource`.
 
 `jouleHeatingSource` (as the `jouleHeatingSolid` tutorial) heats a solid
 by an electric current. Each time the energy equation is assembled it
@@ -350,6 +353,7 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | externalSolarLoad (the tutorial: viewFactor with two bands, solarLoad inside with reflected rays, external walls; 3 steps) | chtMultiRegionFoam | 4e-9 |
 | externalSolarLoadSolar (the same with `radiationModel solarLoad`) | chtMultiRegionFoam | 4e-9 |
 | solarBeamWithTrees (the tutorial: fvDOM in two bands, absorbing tree zones, the sun's beam through the open sides; 3 steps) | chtMultiRegionFoam | 1e-9 (air T deviation 1e-10) |
+| iceMelting (windshieldDefrost's cabin and ice dictionaries on a 2-D box: warm air next to ice at 274 K, `solidificationMeltingSource`; 20 steps. v1912 blows up on the tutorial's own mesh) | chtMultiRegionFoam | ice 1e-11 (alpha1 3e-12), air 6e-8 |
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run

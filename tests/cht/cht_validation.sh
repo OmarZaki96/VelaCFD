@@ -637,6 +637,74 @@ fd -entry radiationModel -set solarLoad "$c2/constant/air/radiationProperties"
 sed -i 's/greyDiffusiveRadiationViewFactor;/calculated;/' "$c2/0/air/qr"
 offsetT[externalSolarLoadSolar]="air:300 floor:300"
 cases+=("externalSolarLoadSolar chtMultiRegionFoam 3 constant/air/radiationProperties A 1.001")
+# Ice melting (solidificationMeltingSource). OpenFOAM v1912 itself blows
+# up in the first step of the windshieldDefrost tutorial (its 0.5 mm
+# windshield of sheared cells), so this case takes the tutorial's cabin and
+# ice dictionaries onto a 2-D box: warm air (heater 320 K) next to a slab of
+# ice at 274 K, both fluid regions (laminar), the far wall at 276 K, 20
+# steps of 0.01 s. The ice melts from the first step: liquid fraction
+# (compared too), latent heat, Carman-Kozeny drag and Boussinesq buoyancy.
+c="$WORK/iceMelting"
+W="$TUT/heatTransfer/chtMultiRegionFoam/windshieldDefrost"
+rm -rf "${c:?}" && mkdir -p "$c/system/air" "$c/system/ice" "$c/constant/air" "$c/constant/ice"
+cp "$W/constant/g" "$c/constant/"
+cat > "$c/constant/regionProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object regionProperties; }
+regions ( fluid (air ice) solid () );
+EOF
+cp "$W/system/fvSchemes" "$W/system/fvSolution" "$c/system/"
+cat > "$c/system/controlDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application chtMultiRegionFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime 0.2; deltaT 0.01;
+writeControl timeStep; writeInterval 20; purgeWrite 0; writeFormat ascii; writePrecision 15;
+writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
+adjustTimeStep no; maxCo 5; maxDi 10; maxDeltaT 1;
+EOF
+cat > "$c/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.01;
+vertices ( (0 0 0) (8 0 0) (10 0 0) (10 10 0) (8 10 0) (0 10 0)
+           (0 0 1) (8 0 1) (10 0 1) (10 10 1) (8 10 1) (0 10 1) );
+blocks ( hex (0 1 4 5 6 7 10 11) air (16 20 1) simpleGrading (1 1 1)
+         hex (1 2 3 4 7 8 9 10) ice (8 20 1) simpleGrading (1 1 1) );
+boundary (
+    heater { type wall; faces ((0 6 11 5)); }
+    cold { type wall; faces ((2 3 9 8)); }
+    walls { type wall; faces ((0 1 7 6) (1 2 8 7) (5 11 10 4) (4 10 9 3)); }
+    frontAndBack { type empty; faces ((0 5 4 1) (1 4 3 2) (6 7 10 11) (7 8 9 10)); }
+);
+EOF
+cp "$W/constant/cabin/thermophysicalProperties" "$c/constant/air/"
+cp "$W/constant/ice/thermophysicalProperties" "$c/constant/ice/"
+cp "$W/system/ice/fvSchemes" "$W/system/ice/fvSolution" "$W/system/ice/fvOptions" "$c/system/ice/"
+cp "$W/system/ice/fvSchemes" "$W/system/ice/fvSolution" "$c/system/air/"
+for r in air ice; do
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$c/constant/$r/turbulenceProperties"
+    tightSolvers "$c/system/$r/fvSolution"
+done
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1) ||
+    { echo "iceMelting: case setup failed"; exit 1; }
+rm -rf "${c:?}/0"
+iceField() {  # region class name dimensions value patch-entries
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\ndimensions %s;\ninternalField uniform %s;\nboundaryField\n{\n    frontAndBack { type empty; }\n%s\n}\n' \
+        "$2" "$3" "$4" "$5" "$6" > "$c/0/$1/$3"
+}
+for r in air ice; do
+    mkdir -p "$c/0/$r"
+    if [ $r = air ]; then T0=300 o=ice; else T0=274 o=air; fi
+    iceField $r volScalarField T "[0 0 0 1 0 0 0]" $T0 "    heater { type fixedValue; value uniform 320; }
+    cold { type fixedValue; value uniform 276; }
+    walls { type zeroGradient; }
+    ${r}_to_$o { type compressible::turbulentTemperatureCoupledBaffleMixed; value uniform $T0; Tnbr T;
+        kappaMethod fluidThermo; kappa none; }"
+    iceField $r volVectorField U "[0 1 -1 0 0 0 0]" "(0 0 0)" '    ".*" { type noSlip; }'
+    iceField $r volScalarField p "[1 -1 -2 0 0 0 0]" 1e5 '    ".*" { type calculated; value uniform 1e5; }'
+    iceField $r volScalarField p_rgh "[1 -1 -2 0 0 0 0]" 1e5 '    ".*" { type fixedFluxPressure; value uniform 1e5; }'
+done
+offsetT[iceMelting]="air:274 ice:274"
+cases+=("iceMelting chtMultiRegionFoam 0.2 system/ice/fvOptions L 1.001")
 # The solarBeamWithTrees tutorial (Allrun.pre without RunFunctions): fvDOM
 # in two bands with wideBandDiffusiveRadiation walls, absorbing tree zones
 # (multiBandZoneAbsorptionEmission) and the sun's beam entering through
@@ -930,6 +998,8 @@ compareRegions() {  # vela-time-dir openfoam-time-dir [region:T-offset ...]
         f=T
         for o in ${3:-}; do [ "${o%%:*}" = "$r" ] && f="T@${o#*:}"; done
         [ -f "$2/$r/jouleHeatingSource:V" ] && f="T jouleHeatingSource:V"
+        # solidificationMeltingSource: the liquid fraction.
+        for x in "$2/$r"/*:alpha1; do [ -f "$x" ] && f="$f $(basename "$x")"; done
         if [ -f "$2/$r/U" ]; then
             f="$f U p_rgh p"
             for x in alphat nut k epsilon omega G; do [ -f "$2/$r/$x" ] && f="$f $x"; done

@@ -624,7 +624,8 @@ std::vector<std::string> supportedFvOptionTypes() {
             "jouleHeatingSource",
             "constantHeatTransfer",
             "variableHeatTransfer",
-            "tabulatedHeatTransfer"};
+            "tabulatedHeatTransfer",
+            "solidificationMeltingSource"};
 }
 
 namespace {

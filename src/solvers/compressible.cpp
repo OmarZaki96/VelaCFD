@@ -264,6 +264,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     fvOptions_->setDensity(rho_.get(), &thermo_->mu(), thermo_.get(), &schemes_, [this]() -> const fv::volScalarField* {
         return turbulence_ ? turbulence_->findField("nut") : nullptr;
     });
+    fvOptions_->setOldDensity([this]() -> const scalar* { return rho0_.has0 ? rho0_.c0.data() : nullptr; });
     if (transient_) {
         // Local time stepping: ddtSchemes default localEuler (OpenFOAM
         // fv::localEulerDdt::enabled); then every term must be localEuler.
@@ -2130,6 +2131,7 @@ void CompressibleSolver::writeFieldsRho() {
     // Option fields (rotorDisk force per unit volume: [kg/m^2/s^2] here).
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(1, -2, -2)));
+    for (auto& f : fvOptions_->writeData()) data.push_back(std::move(f));
     appendMeshMotionData(data);
     if (functionObjects_) {
         for (auto& f : functionObjects_->writeData()) data.push_back(std::move(f));
