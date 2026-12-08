@@ -44,6 +44,7 @@
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/create_patch.hpp"
@@ -238,7 +239,8 @@ void printHelp() {
               << "  subsetMesh       keep the cells of a cellSet and the fields on them\n"
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
-              << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n\n";
+              << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -295,6 +297,8 @@ int main(int argc, char** argv) {
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "transformPoints")
+        return utilities::runTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "splitMeshRegions")
         return utilities::runSplitMeshRegions(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;

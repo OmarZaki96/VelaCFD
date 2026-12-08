@@ -1,0 +1,1 @@
+- `vela transformPoints`: OpenFOAM's transformPoints (translate, rotate by vectors, axis and angle or roll/pitch/yaw, scale, about an origin; `-rotateFields` rotates volume and surface fields), identical to OpenFOAM v1912 on the gate cases and the tutorial meshes.
