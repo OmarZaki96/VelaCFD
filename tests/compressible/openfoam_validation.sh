@@ -617,6 +617,23 @@ c="$WORK/cavityStretchedNoCorrectPhi"
 newCase "$WORK/cavityStretched" "$c"
 fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
 cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# cavityStretchedMRF: the stretched cavity with an MRF zone (20 rad/s)
+# over its middle cells.
+c="$WORK/cavityStretchedMRF"
+newCase "$WORK/cavityStretched" "$c"
+cat > "$c/system/topoSetDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.3 0.3 -1) (0.7 0.7 1); } }
+ { name rotor; type cellZoneSet; action new; source setToCellZone; sourceInfo { set rotor; } }
+);
+B
+cat > "$c/constant/MRFProperties" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone rotor; active yes; nonRotatingPatches (); origin (0.5 0.5 0); axis (0 0 1); omega 20; }
+B
+meshCmd[cavityStretchedMRF]="blockMesh && topoSet"
+cases+=("cavityStretchedMRF rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
 # k-omega SST (wall distance recomputed after each move).
 # The turbulence fields start uniform: on the deforming cells their
 # gradients are round-off (not zero), whose sign switches a TVD limiter

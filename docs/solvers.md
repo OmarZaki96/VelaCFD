@@ -423,7 +423,7 @@ solver).
 Not yet: the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
 functions, time-varying `omega`, `backward` and `CrankNicolson`
-time schemes, MRF zones and `cyclicACMI` patches on a moving mesh,
+time schemes and `cyclicACMI` patches on a moving mesh,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 
@@ -1189,6 +1189,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
 | movingChannelSolidBody | the deforming channel turned about its centre at 5 rad/s by `solidBodyDisplacementLaplacian` while its top wall comes down, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
 | movingChannelMulti | the deforming channel as two cellZones under `dynamicMultiMotionSolverFvMesh`: displacementLaplacian on the left, a translating solid body on the right, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
+| movingChannelMRF | the deforming channel with an MRF zone (5 rad/s) over cells that deform with the top wall; the bottom wall inside the zone rotates with it, 20 steps | U, p, phi, meshPhi, Uf and cellDisplacement agree to about 3e-11 |
 | sixDoFNewmark, sixDoFSymplectic, sixDoFCrankNicolson, pimpleFoam (rigid body) | the floatingObject tutorial's box in a closed tank of one fluid (rhoInf 1000), `sixDoFRigidBodyMotion` with each integrator: Newmark with relaxation, damping, line and axis constraints, a spring and `moveMeshOuterCorrectors`; symplectic with all five restraints; Crank-Nicolson with an axial spring and a damper; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the body state (`uniform/sixDoFRigidBodyMotionState`) to about 1e-12 |
 | rigidBodyNewmark, rigidBodySymplectic, rigidBodyCrankNicolson, pimpleFoam (rigid body on joints) | the same box under `rigidBodyMotion` (rhoInf 1000): Newmark with a cuboid on Px, Pz and Rzyx joints, relaxation, a spring, a linear and a spherical angular damper and `moveMeshOuterCorrectors`; symplectic with a general rigid body (inertia tensor, offset centre of mass, rotated transform) on Pa, Ra and Rz joints and an axial angular spring; Crank-Nicolson with a sphere on Pxyz and Rxyz joints; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the joint state (`uniform/rigidBodyMotionState`) to about 1e-11 |
 | movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
