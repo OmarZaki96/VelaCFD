@@ -154,7 +154,8 @@ public:
     void dragOrCdRe(int disp, fv::volScalarField& out, bool cdReOnly) const;
     // The same for phase disp dispersed in phase cont with the given model
     // (0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu).
-    void dragOrCdRe(int disp, int cont, int type, scalar residualRe, fv::volScalarField& out, bool cdReOnly) const;
+    // mode 0: K = max(alpha_d, residualAlpha_d) Ki, 1: CdRe, 2: Ki.
+    void dragOrCdRe(int disp, int cont, int type, scalar residualRe, fv::volScalarField& out, int mode) const;
     // Lift plus wall lubrication (blended, zero on the faces where phase
     // 1's flux is fixed), the force on phase 1 (twoPhaseSystem::F).
     void interfacialForce(fv::volVectorField& F);
@@ -165,8 +166,13 @@ public:
     // cont: alpha_d Fi (lift, model 3) or the wall lubrication (model 4),
     // wall-damped where the lift model asks for it, with the wall values
     // of Fi taken from the wall cells in reacting cases (zeroGradWalls).
-    void pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma,
-                   fv::volVectorField& F);
+    // fiOnly: Fi, without the alpha_d factor and the wall damping.
+    void pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma, fv::volVectorField& F,
+                   bool fiOnly = false);
+    // faceMomentum: the blended face force Ff of lift (3) or wall
+    // lubrication (4) on the stored pair's first phase, interpolate(alpha_d)
+    // flux(Fi) per model; false if neither direction has a model.
+    bool blendedFaceForce(int model, fv::surfaceScalarField& Ff);
     // The lift coefficient of lift model type t (not wallDamped).
     void liftCoefficient(const ForceModel& m, int t, int disp, int cont, scalar E0, scalar sigma,
                          fv::volScalarField& Cl);
@@ -289,6 +295,19 @@ public:
     void solveEnergy(bool finalIter);
     // pEqn.H. Kd: the drag of the momentum equations.
     void correctPressure(const fv::volScalarField& Kd, bool finalIter);
+    // faceMomentum yes (reacting two-phase cases): pUf/pEqn.H, and the face
+    // drag and virtual-mass coefficients (Kdf, Vmf: blended, zero on the
+    // faces where phase 1's flux is fixed).
+    void correctPressureFace(bool finalIter);
+    // The rest of a PIMPLE outer corrector with faceMomentum: pUf/UEqns.H,
+    // EEqns.H, pUf/pEqn.H, correctKinematics, turbulence.
+    void stepFaceMomentum(bool finalIter, const io::Dictionary& pimple);
+    void faceDragCoefficient(fv::surfaceScalarField& Kdf) const;
+    void faceVirtualMassCoefficient(fv::surfaceScalarField& Vmf) const;
+    // byDt(phi_i - phi_i.oldTime()), cached as MovingPhaseModel::DUDtf
+    // (recomputed by correctKinematics once it exists).
+    const Array<scalar>& faceDUDt(int i);
+    void refuseFaceMomentum() const;
     // max(surfaceSum|phi|, surfaceSum|phi_i|) Courant number.
     void courantMultiphase(scalar& mean, scalar& co) const;
     void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
@@ -499,6 +518,15 @@ private:
     // Df1 + Df2 of the last pressure corrector (faces), once there is one.
     bool implicitPhasePressure_ = false;
     std::unique_ptr<fv::surfaceScalarField> pPrimeByA_;
+    // faceMomentum: the face drag and virtual mass of the momentum
+    // equations (momentumTransfer's Kdfs_, Vmfs_) and DUDtf.
+    bool faceMomentum_ = false;
+    bool alpha1OldEvaluated_ = false;
+    std::unique_ptr<fv::surfaceScalarField> KdfU_, VmfU_;
+    std::array<Array<scalar>, 2> dudtf_;
+    std::array<bool, 2> dudtfValid_ = {false, false};
+    // (UgradU_i & U_i), UgradU_i = fvm::div(phi_i, U_i) - fvm::Sp(div(phi_i), U_i).
+    std::array<Array<Vec3>, 2> ugradUPsi_;
 };
 
 }  // namespace vela::solvers

@@ -28,6 +28,12 @@
 #                           its injection source and with faceMomentum no,
 #                           from a seeded steam cloud in water around the
 #                           saturation temperature, 30 steps
+#   steamInjectionFace      the same with faceMomentum yes (face momentum
+#                           equations, face drag and virtual mass), as the
+#                           tutorial runs
+#   bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace,
+#   bubbleColumnDispersionSwappedFace
+#                           those cases with faceMomentum yes
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -341,6 +347,17 @@ base[steamInjection]="alpha.steam p_rgh p U.steam U.water T.steam T.water phi.st
 extra[steamInjection]="iDmdt.steamAndWater Tf.steamAndWater"
 ctrl[steamInjection]='s/^\( *rho0  *\)959;/\1960;/'
 
+# The same with faceMomentum yes, as the tutorial ships it (pUf: face
+# momentum equations, face drag and virtual mass).
+c2="$WORK/steamInjectionFace"
+rm -rf "$c2"
+cp -r "$c" "$c2"
+fd -entry PIMPLE/faceMomentum -set yes "$c2/system/fvSolution"
+cases+=("steamInjectionFace 0.03")
+base[steamInjectionFace]=${base[steamInjection]}
+extra[steamInjectionFace]=${extra[steamInjection]}
+ctrl[steamInjectionFace]=${ctrl[steamInjection]}
+
 # Multi-component gas and interface-composition phase change, on the
 # bubbleColumnEvaporating tutorial (gas: air and H2O, janaf/sutherland;
 # water: eConst) with deltaT 0.0025, upwind convection, a seeded vapour
@@ -426,6 +443,25 @@ cases+=("bubbleColumnEvaporating 0.03")
 base[bubbleColumnEvaporating]="$evapFields"
 extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
+
+# faceMomentum yes variants of the interfacial-force cases (face lift, wall
+# lubrication with the swapped pair orientation, wall-damped lift, face
+# turbulent dispersion).
+for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSwapped; do
+    for e in "${cases[@]}"; do
+        read -r name tEnd <<<"$e"
+        [ "$name" = "$n" ] || continue
+        rm -rf "$WORK/${n}Face"
+        cp -r "$WORK/$n" "$WORK/${n}Face"
+        fd -entry PIMPLE/faceMomentum -set yes "$WORK/${n}Face/system/fvSolution"
+        cases+=("${n}Face $tEnd")
+        [ -z "${base[$n]:-}" ] || base[${n}Face]=${base[$n]}
+        [ -z "${extra[$n]:-}" ] || extra[${n}Face]=${extra[$n]}
+        [ -z "${ctrl[$n]:-}" ] || ctrl[${n}Face]=${ctrl[$n]}
+        [ -z "${gate[$n]:-}" ] || gate[${n}Face]=${gate[$n]}
+        [ -z "${tfile[$n]:-}" ] || tfile[${n}Face]=${tfile[$n]}
+    done
+done
 
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

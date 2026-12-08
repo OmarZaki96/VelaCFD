@@ -843,6 +843,49 @@ Array<T> FvMatrix<T>::H() const {
 }
 
 template <class T>
+Array<T> FvMatrix<T>::applyToPsi() const {
+    psi_->updateGhosts();
+    const FvView v = context().view();
+    const linalg::LduMatrixView A = A_.view();
+    Array<T> out(context().nCells());
+    T* o = out.data();
+    const T* psi = psi_->internal().data();
+    const T* src = source_.data();
+    const T* ic = internalCoeffs_.data();
+    const T* bc = boundaryCoeffs_.data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            // -(diag + internalCoeffs) psi + (H(psi) + source) + boundaryCoeffs,
+            // divided by -V (fvMatrix operator&).
+            T bd = FieldTraits<T>::uniform(A.diag[c]);
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces && v.boundaryActive[fc - v.m.nInternalFaces] != 0)
+                    bd = bd + ic[fc - v.m.nInternalFaces];
+            }
+            T h{};
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                const label e = A.addr.rowEntries[k];
+                if (A.addr.isInterfaceEntry(e)) continue;
+                h -= A.offDiag(e) * psi[A.addr.rowCols[k]];
+            }
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces - v.m.nGhosts && fc < v.m.nInternalFaces)
+                    h -= A.upper[fc] * psi[v.m.neighbour[fc]];
+            }
+            T m = -cmptMultiply(bd, psi[c]) + (h + src[c]);
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces && v.boundaryActive[fc - v.m.nInternalFaces] != 0)
+                    m += bc[fc - v.m.nInternalFaces];
+            }
+            o[c] = m / (-v.m.V[c]);
+        });
+    return out;
+}
+
+template <class T>
 Array<scalar> FvMatrix<T>::H1() const {
     const FvView v = context().view();
     const linalg::LduMatrixView A = A_.view();
