@@ -75,6 +75,8 @@
 #   movingBoxRealizableKE  the same with realizableKE
 #   TJunctionHeat        rhoPimpleFoam TJunction: outletMappedUniformInletHeatAddition
 #                        inlet temperature (40 steps; control: Q x 1.001)
+#   hotRoomWallHeatTransfer  hotRoomCompressible with a wallHeatTransfer
+#                        ceiling (control: alphaWall x 1.001)
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -531,6 +533,19 @@ app[TJunctionHeat]=rhoPimpleFoam
 fieldList[TJunctionHeat]="U p T rho phi k epsilon nut alphat"
 tol[TJunctionHeat]=1e-6
 sedControl[TJunctionHeat]="0/T s/Q  *5;/Q 5.005;/"
+
+# wallHeatTransfer: hotRoom's ceiling exchanges heat with 280 K air through
+# alphaWall 5 (kappaEff = Cp (alpha + alphat) of the turbulent wall). The
+# value entry is needed: without it OpenFOAM evaluates the condition while
+# the thermo is built, before the turbulence model exists, and aborts.
+c="$WORK/hotRoomWallHeatTransfer"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry boundaryField/ceiling -set "{ type wallHeatTransfer; Tinf uniform 280; alphaWall uniform 5; value uniform 300; }" "$c/0/T"
+cases+=("hotRoomWallHeatTransfer 20")
+app[hotRoomWallHeatTransfer]=buoyantPimpleFoam
+fieldList[hotRoomWallHeatTransfer]=${fieldList[hotRoomCompressible]}
+tol[hotRoomWallHeatTransfer]=1e-6
+sedControl[hotRoomWallHeatTransfer]="0/T s/(alphaWall +uniform +)5;/\\15.005;/"
 
 for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do

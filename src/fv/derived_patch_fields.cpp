@@ -627,6 +627,47 @@ void OutletMappedUniformInletHeatAdditionPatchField::updateCoeffs(const PatchUpd
     fillArray(refValue(), size_, static_cast<scalar>(value));
 }
 
+// ------------------------------------------------------- wallHeatTransfer
+namespace {
+PatchFieldSpec<scalar> wallHeatTransferSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "wallHeatTransfer");
+    // As OpenFOAM's constructor: refValue = Tinf, refGrad 0, valueFraction
+    // 0 (so without a value entry the face takes the cell value).
+    s.refValue = readPatchValues<scalar>(d, "Tinf", ctx.patches()[patchi].size);
+    s.refGradient = {scalar(0)};
+    s.valueFraction = {scalar(0)};
+    for (const char* key : {"refValue", "refGradient", "valueFraction"})
+        if (const io::Entry* e = d.findEntry(key)) e->markUsed();
+    return s;
+}
+
+void wallHeatTransferKernel(const FvMeshView m, label n, label start, label bstart, const scalar* kappaEff,
+                            const scalar* alphaWall, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            vf[i] = scalar(1) / (scalar(1) + kappaEff[bstart + i] * m.deltaCoeffs[start + i] / alphaWall[i]);
+        });
+}
+}  // namespace
+
+WallHeatTransferPatchField::WallHeatTransferPatchField(const FvContext& ctx, label patchi,
+                                                       const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, wallHeatTransferSpec(ctx, patchi, spec), "wallHeatTransfer") {
+    valueGiven_ = !spec.value.empty();
+    toDevice(alphaWall_, readPatchValues<scalar>(*spec.dict, "alphaWall", size_), size_);
+}
+
+void WallHeatTransferPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    const auto& fn = ctx_.registry().boundaryKappaEff();
+    if (!fn)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": wallHeatTransfer needs a compressible thermophysical model");
+    if (size_ == 0) return;
+    const Array<scalar> ke = fn();
+    wallHeatTransferKernel(ctx_.mesh().view(), size_, start_, bstart_, ke.data(), alphaWall_.data(),
+                           valueFraction().data());
+}
+
 // ---------------------------------------------- constantAlphaContactAngle
 namespace {
 

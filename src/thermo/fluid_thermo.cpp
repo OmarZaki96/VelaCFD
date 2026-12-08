@@ -1062,6 +1062,15 @@ Array<scalar> FluidThermo::CpBoundary() const {
     return out;
 }
 
+Array<scalar> FluidThermo::kappaEffBoundary(const fv::volScalarField* alphat) const {
+    Array<scalar> out = CpBoundary();
+    scalar* o = out.data();
+    const scalar* a = alpha_->boundary().data();
+    const scalar* at = alphat ? alphat->boundary().data() : nullptr;
+    parallel_for(out.size(), VELA_LAMBDA(label b) { o[b] = o[b] * (at ? a[b] + at[b] : a[b]); });
+    return out;
+}
+
 void FluidThermo::storeOldTimes() {
     he_->storeOldTime();
     T_->storeOldTime();

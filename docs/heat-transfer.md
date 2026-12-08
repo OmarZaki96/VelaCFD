@@ -338,6 +338,16 @@ plain mean of the thermo's Cp over its faces. While the outlet flux is
 not positive the inlet takes the area-weighted outlet mean. As in
 OpenFOAM v1912 it is updated when the energy equation is assembled.
 
+## Wall heat transfer coefficient
+
+`wallHeatTransfer` (temperature, compressible solvers) couples a wall to
+an ambient temperature `Tinf` through a heat transfer coefficient
+`alphaWall` (W/m^2/K): a mixed condition with refValue `Tinf`, zero
+refGradient and valueFraction `1/(1 + kappaEff deltaCoeffs/alphaWall)`,
+where `kappaEff = Cp (alpha + alphat)` on the wall face. Give a `value`
+entry: OpenFOAM v1912 aborts without one (it evaluates the condition before
+the turbulence model exists); Vela starts from the cell values then.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
@@ -389,6 +399,9 @@ totalPressure inlet ramp, viscous dissipation) with its
 fields agree to ~1e-11 and the inlet temperature (304.07 K at the end) to
 1e-14; its control scales Q by 0.1%. h, k and epsilon use upwind there:
 limitedLinear on their nearly uniform fields amplifies round-off.
+hotRoomWallHeatTransfer is hotRoomCompressible with a `wallHeatTransfer`
+ceiling (Tinf 280 K, alphaWall 5): all fields agree to ~2e-8 of their
+largest value; its control scales alphaWall by 0.1%.
 
 `tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
 both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,

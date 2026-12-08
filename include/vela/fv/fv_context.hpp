@@ -166,10 +166,14 @@ public:
     // (outletMappedUniformInletHeatAddition). Unset without a thermo.
     void setBoundaryCp(std::function<Array<scalar>()> f) { boundaryCp_ = std::move(f); }
     const std::function<Array<scalar>()>& boundaryCp() const { return boundaryCp_; }
+    // Effective conductivity Cp (alpha + alphat) of the solver's thermo and
+    // turbulence on all boundary faces (wallHeatTransfer). Unset without.
+    void setBoundaryKappaEff(std::function<Array<scalar>()> f) { boundaryKappaEff_ = std::move(f); }
+    const std::function<Array<scalar>()>& boundaryKappaEff() const { return boundaryKappaEff_; }
 
 private:
     const io::Dictionary* thermoDict_ = nullptr;
-    std::function<Array<scalar>()> boundaryCp_;
+    std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;

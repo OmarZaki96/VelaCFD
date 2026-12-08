@@ -526,6 +526,9 @@ public:
     Array<scalar> CpCells() const;
     // Cp at the boundary faces' p and T (all boundary faces).
     Array<scalar> CpBoundary() const;
+    // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));
+    // alphat may be null (laminar).
+    Array<scalar> kappaEffBoundary(const fv::volScalarField* alphat) const;
 
     // heheuPsiThermo: the unburnt-gas temperature Tu and energy heu
     // ("hau"), with heu's boundary conditions derived from Tu's
