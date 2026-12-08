@@ -5,6 +5,7 @@
 // LES eddy-viscosity models (OpenFOAM incompressible LESModels) and the LES
 // filter width (LESdelta).
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -63,6 +64,10 @@ class LESEddyViscosity : public EddyViscosity {
 public:
     LESEddyViscosity(const ModelContext& mc, const io::TurbulenceProperties& props, const std::string& model);
     ~LESEddyViscosity() override;
+    bool supportsMeshMotion() const override { return true; }
+    // The filter width follows the mesh (OpenFOAM's LESdelta on a changing
+    // mesh), with the wall distances of the wall functions and van Driest.
+    void meshMoved() override;
     void validate() override { correctNut(); }
     // Start of correct() (OpenFOAM LESModel::correct, delta().correct()):
     // recomputes a flow-dependent filter width (vanDriest).
@@ -71,13 +76,15 @@ public:
     virtual void correctNut() = 0;
     const Array<scalar>& delta() const { return delta_; }
 
-    // Public for nvcc. Sets nut = 0 on active boundary faces (OpenFOAM's
-    // delta is 0 there), applies the wall functions with `k` and evaluates
-    // the remaining nut boundary conditions.
-    void finishNut(const fv::volScalarField& k);
+    // Public for nvcc. Sets nut = 0 (or the given values) on active
+    // boundary faces (OpenFOAM's delta is 0 there), applies the wall
+    // functions with `k` and evaluates the remaining nut boundary
+    // conditions.
+    void finishNut(const fv::volScalarField& k, const Array<scalar>* boundaryValues = nullptr);
 
 protected:
     std::string model_;
+    io::Dictionary les_;  // the LES dictionary (delta entries)
     scalar Ce_ = 1.048;
     scalar kMin_ = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     Array<scalar> delta_;  // [nCells]
@@ -100,9 +107,24 @@ public:
     }
     std::vector<io::FieldData> writeData() const override;
 
-private:
+protected:
     scalar Ck_ = 0.094;
     fv::volScalarField k_;  // subgrid k (cells), for wall functions
+};
+
+// SmagorinskyZhang (twoPhaseEulerFoam's liquid, OpenFOAM SmagorinskyZhang):
+// Smagorinsky plus the bubble-induced viscosity Cmub d_gas alpha_gas |Ur|,
+// which the solver supplies.
+class SmagorinskyZhang : public Smagorinsky {
+public:
+    SmagorinskyZhang(const ModelContext& mc, const io::TurbulenceProperties& props);
+    std::string type() const override { return "SmagorinskyZhang"; }
+    scalar Cmub() const { return Cmub_; }
+    void correctNut() override;
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+
+private:
+    scalar Cmub_ = 0.6;
 };
 
 // WALE (Nicoud & Ducros 1999), OpenFOAM WALE.
@@ -132,16 +154,58 @@ public:
     std::string type() const override { return "kEqn"; }
     void correct(bool finalIter) override;
     void correctNut() override;
+    // OpenFOAM kEqn::epsilon(): Ce k^1.5/delta, cells and boundary faces.
+    // delta keeps OpenFOAM's construction value SMALL on uncoupled patches
+    // (its calculated boundary is never set) and is interpolated on coupled
+    // ones.
+    fv::volScalarField epsilon() const;
     void storeOldTimes() override { k_.storeOldTime(); }
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }
     std::vector<io::FieldData> writeData() const override;
+    scalar Ck() const { return Ck_; }
+    scalar Ce() const { return Ce_; }
+    fv::volScalarField& kRef() { return k_; }
 
-private:
+protected:
+    // Model-specific terms of the k equation (OpenFOAM's kSource()).
+    virtual void addKSource(fv::fvScalarMatrix&) {}
+
     scalar Ck_ = 0.094;
     io::FieldData kData_;
     fv::volScalarField k_;
+};
+
+// The kEqn variants of twoPhaseEulerFoam's phases (OpenFOAM
+// continuousGasKEqn and NicenoKEqn): k moves towards the other phase's
+// where this phase's fraction is below alphaInversion, with the rate
+// max(alphaInversion - alpha, 0) rho min(Ce sqrt(k_other)/delta, 1/deltaT); Niceno
+// (the liquid) adds the bubble-induced source alpha rho Cp |Ur|^2 K/rho and
+// the viscosity Cmub d_gas alpha_gas |Ur|. The solver supplies the coupling
+// to the other phase.
+class PhaseKEqn : public KEqn {
+public:
+    PhaseKEqn(const ModelContext& mc, const io::TurbulenceProperties& props, std::string type);
+    std::string type() const override { return type_; }
+    bool niceno() const { return type_ == "NicenoKEqn"; }
+    scalar alphaInversion() const { return alphaInversion_; }
+    scalar Cp() const { return Cp_; }
+    scalar Cmub() const { return Cmub_; }
+    void correctNut() override;
+
+    // The explicit source su and implicit coefficient sp (- Sp(sp) k) of
+    // the k equation, per cell.
+    std::function<void(Array<scalar>& su, Array<scalar>& sp)> kSource;
+    // Niceno's added viscosity on cells and boundary faces.
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+
+protected:
+    void addKSource(fv::fvScalarMatrix& eqn) override;
+
+private:
+    std::string type_;
+    scalar alphaInversion_ = 0, Cp_ = 0, Cmub_ = 0.6;
 };
 
 // Dynamic one-equation subgrid k model (Kim & Menon), OpenFOAM dynamicKEqn:
@@ -151,6 +215,10 @@ class DynamicKEqn : public LESEddyViscosity {
 public:
     DynamicKEqn(const ModelContext& mc, const io::TurbulenceProperties& props);
     std::string type() const override { return "dynamicKEqn"; }
+    void meshMoved() override {
+        LESEddyViscosity::meshMoved();
+        simpleFilter_.meshMoved();
+    }
     void correct(bool finalIter) override;
     // nut with the dynamic Ck from symm(grad U) (no dev) and KK without its
     // lower bound, as OpenFOAM's correctNut().
@@ -187,6 +255,10 @@ class DynamicLagrangian : public LESEddyViscosity {
 public:
     DynamicLagrangian(const ModelContext& mc, const io::TurbulenceProperties& props);
     std::string type() const override { return "dynamicLagrangian"; }
+    void meshMoved() override {
+        LESEddyViscosity::meshMoved();
+        simpleFilter_.meshMoved();
+    }
     void correct(bool finalIter) override;
     void correctNut() override;
     void storeOldTimes() override {
@@ -224,6 +296,9 @@ public:
     DeardorffDiffStress(const ModelContext& mc, const io::TurbulenceProperties& props);
     ~DeardorffDiffStress() override;
     std::string type() const override { return "DeardorffDiffStress"; }
+    bool supportsMeshMotion() const override { return true; }
+    // The filter width follows the mesh.
+    void meshMoved() override;
     void validate() override { correctNut(); }
     void correct(bool finalIter) override;
     void storeOldTimes() override { R_.storeOldTime(); }
@@ -240,6 +315,7 @@ public:
 
 private:
     scalar Ck_ = 0.094, Cm_ = 4.13, Ce_ = 1.05, Cs_ = 0.25;
+    io::Dictionary les_;  // the LES dictionary (delta entries)
     Array<scalar> delta_;
     std::unique_ptr<VanDriestDelta> vanDriest_;
     fv::volScalarField eps_;  // Ce k^1.5/delta (not solved)

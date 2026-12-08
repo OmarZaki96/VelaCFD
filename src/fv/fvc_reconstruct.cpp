@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // fvc::reconstruct (vela/fv/fvc.hpp): face fluxes to cell vectors.
+#include <cstdlib>
+#include <string>
+
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 
@@ -25,7 +28,7 @@ VELA_HD inline Tensor invT(const Tensor& t) {
 
 }  // namespace
 
-volVectorField reconstruct(const surfaceScalarField& ssf) {
+volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing) {
     const FvContext& ctx = ssf.context();
     const FvView v = ctx.view();
     volVectorField out(ctx, "volIntegrate(" + ssf.name() + ")", Vec3{}, "zeroGradient");
@@ -36,6 +39,15 @@ volVectorField reconstruct(const surfaceScalarField& ssf) {
 #else
     const scalar small = 1e-15;
 #endif
+    // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces the Debian
+    // OpenFOAM v1912 build's `tmp<symmTensorField> & tmp<vectorField>`,
+    // which writes into the vector's storage: in every odd cell, y and z use
+    // the already-updated x (and y). It matters where the faces are not
+    // aligned with the axes (a deforming mesh).
+    const char* aliasEnv = std::getenv("VELA_EMULATE_V1912_ALIASING");
+    // multiphaseEulerFoam's MRF validation asks for it with v1912Aliasing.
+    const bool alias = v1912Aliasing || (aliasEnv && *aliasEnv && std::string(aliasEnv) != "0");
+    const label parity = aliasEnv && std::string(aliasEnv) == "even" ? 0 : 1;
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             Tensor T;
@@ -64,6 +76,12 @@ volVectorField reconstruct(const surfaceScalarField& ssf) {
             if (rx) I.xx -= 1;
             if (ry) I.yy -= 1;
             if (rz) I.zz -= 1;
+            if (alias && c % 2 == parity) {
+                const scalar x = I.xx * b.x + I.xy * b.y + I.xz * b.z;
+                const scalar y = I.yx * x + I.yy * b.y + I.yz * b.z;
+                r[c] = Vec3{x, y, I.zx * x + I.zy * y + I.zz * b.z};
+                return;
+            }
             r[c] = Vec3{I.xx * b.x + I.xy * b.y + I.xz * b.z, I.yx * b.x + I.yy * b.y + I.yz * b.z,
                         I.zx * b.x + I.zy * b.y + I.zz * b.z};
         });

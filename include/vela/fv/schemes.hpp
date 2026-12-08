@@ -41,6 +41,9 @@ struct InterpScheme {
     // ...V variants: TVD limiter from the direction of steepest change;
     // linearUpwindV: correction limited to the linear-interpolation one.
     bool vectorLimiter = false;
+    // ...01 variants (limitedLinear01 etc., OpenFOAM's Limited01Limiter):
+    // upwind on faces whose upwind/downwind values leave [0, 1].
+    bool bounded01 = false;
     std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
@@ -79,6 +82,9 @@ struct DdtScheme {
     enum class Kind { steadyState, Euler, backward, CrankNicolson, localEuler };
     Kind kind = Kind::Euler;
     scalar psi = 0.9;  // CrankNicolson off-centering coefficient
+    // backward <coeff>: the ddtCorr coupling coefficient (OpenFOAM's
+    // ddtPhiCoeff); negative (the default) computes it from the old fluxes.
+    scalar ddtPhiCoeff = -1;
 };
 DdtScheme parseDdtScheme(const std::string& entry);
 

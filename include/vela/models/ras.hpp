@@ -89,6 +89,7 @@ struct WallDistance {
     std::vector<scalar> cells;     // [nCells]
     std::vector<scalar> boundary;  // [nBoundaryFaces]
     std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
+    std::vector<Vec3> boundaryNormals;  // [nBoundaryFaces] the same for boundary faces (if requested)
     std::vector<scalar> data;      // [nCells] wallData of the nearest wall face (if given)
 };
 // withNormals: also carry the wall-face normals (OpenFOAM wallDist n).
@@ -115,6 +116,8 @@ public:
     // The near-wall distances of the wall functions follow the mesh
     // (OpenFOAM nearWallDist::movePoints).
     void meshMoved() override;
+    // Keeps the mapped nut (cells and patches) over validate().
+    void validateMapped() override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "nut" ? &nut_ : IncompressibleMomentumTransport::findField(name);
     }
@@ -175,6 +178,9 @@ public:
 protected:
     io::FieldData nutData_;
     fv::volScalarField nut_;
+    // nut was mapped onto a refined mesh (validateMapped) and is not yet
+    // the model's own function of k, epsilon, ... (until the next correct).
+    bool nutMapped_ = false;
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
@@ -228,6 +234,9 @@ public:
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
+    // buoyantKEpsilon: per cell, Gcoef (k equation) or
+    // C1 tanh(|v|/u) Gcoef (epsilon equation); empty without gravity.
+    Array<scalar> buoyancyCoeff(bool epsilonEqn) const;
 
 protected:
     // Fields and wall-function setup only (for derived k-epsilon models).
@@ -238,6 +247,11 @@ protected:
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
+    // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
+    // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))
+    // /(epsilon + epsilonMin), v the velocity along g and u across it.
+    bool buoyant_ = false;
+    scalar Cg_ = 1;
     scalar eta0_ = 4.38, beta_ = 0.012;
     io::FieldData kData_, epsData_;
     fv::volScalarField k_, epsilon_;
@@ -249,6 +263,98 @@ class RNGkEpsilon : public KEpsilon {
 public:
     RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "RNGkEpsilon"; }
+};
+
+// k-epsilon with buoyancy production from the density gradient, OpenFOAM
+// buoyantKEpsilon (compressible models only).
+class BuoyantKEpsilon : public KEpsilon {
+public:
+    BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "buoyantKEpsilon"; }
+};
+
+// One phase of the two-phase mixture k-epsilon model (Behzadi et al. 2004),
+// phasePressure (twoPhaseEulerFoam's particle phase): no stress and nut 0;
+// the particle pressure derivative pPrime = g0 min(exp(preAlphaExp (alpha -
+// alphaMax)), expMax), zero on the boundary, enters the solver's pressure
+// and phase-fraction equations.
+class PhasePressure : public EddyViscosity {
+public:
+    PhasePressure(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "phasePressure"; }
+    void correct(bool) override {}
+    std::vector<io::FieldData> writeData() const override;
+    scalar alphaMax() const { return alphaMax_; }
+    scalar preAlphaExp() const { return preAlphaExp_; }
+    scalar expMax() const { return expMax_; }
+    scalar g0() const { return g0_; }
+
+private:
+    scalar alphaMax_ = 0, preAlphaExp_ = 0, expMax_ = 0, g0_ = 0;
+};
+
+// kineticTheory (twoPhaseEulerFoam's particle phase): the granular
+// temperature Theta.<phase>, the particle viscosity nut (kinetic plus
+// frictional) and bulk viscosity lambda. The equations need the other
+// phase and the drag, so the two-phase solver corrects them (correct()
+// does nothing here); this holds the fields and coefficients. Submodels:
+// viscosity and conductivity Gidaspow, granular pressure Lun, radial
+// distribution SinclairJackson, frictional stress JohnsonJackson.
+class KineticTheory : public EddyViscosity {
+public:
+    KineticTheory(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kineticTheory"; }
+    void correct(bool) override {}
+    void storeOldTimes() override { Theta_.storeOldTime(); }
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "Theta") return &Theta_;
+        return EddyViscosity::findField(name);
+    }
+
+    fv::volScalarField& Theta() { return Theta_; }
+    fv::volScalarField& nutField() { return nut_; }
+    fv::volScalarField& lambda() { return lambda_; }
+    fv::volScalarField& nuFric() { return nuFric_; }
+    const fv::volScalarField& lambda() const { return lambda_; }
+
+    bool equilibrium = false;
+    scalar e = 0, alphaMax = 0, alphaMinFriction = 0, residualAlpha = 0, maxNut = 1000;
+    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin.
+    scalar Fr = 0, eta = 0, pExp = 0, phiFric = 0, alphaDeltaMin = 0;
+
+private:
+    io::FieldData thetaData_, nuFricData_;
+    fv::volScalarField Theta_, lambda_, nuFric_;
+};
+
+// OpenFOAM mixtureKEpsilon (Euler-Euler phases only). The model holds the
+// phase's k, epsilon and nut with their wall functions; the coupled
+// mixture equations need both phases and the interfacial models, so the
+// two-phase solver solves them (correct() does nothing here).
+class MixtureKEpsilon : public KEpsilon {
+public:
+    MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "mixtureKEpsilon"; }
+    void correct(bool /*finalIter*/) override {}
+
+    fv::volScalarField& kRef() { return k_; }
+    fv::volScalarField& epsilonRef() { return epsilon_; }
+    fv::volScalarField& nutRef() { return nut_; }
+    const io::FieldData& kData() const { return kData_; }
+    const io::FieldData& epsilonData() const { return epsData_; }
+    scalar Cmu() const { return Cmu_; }
+    scalar C1() const { return C1_; }
+    scalar C2() const { return C2_; }
+    scalar C3() const { return C3_; }
+    scalar Cp() const { return Cp_; }
+    scalar sigmak() const { return sigmak_; }
+    scalar sigmaEps() const { return sigmaEps_; }
+    scalar kMin() const { return kMin_; }
+    scalar epsilonMin() const { return epsilonMin_; }
+
+private:
+    scalar Cp_ = 0.25;
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
@@ -329,12 +435,14 @@ class KOmegaSSTSAS : public KOmegaSST {
 public:
     KOmegaSSTSAS(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSSTSAS"; }
-    bool supportsMeshMotion() const override { return false; }
+    // The LES delta follows the mesh (OpenFOAM's LESdelta on a changing mesh).
+    void meshMoved() override;
     bool omegaExtraSource(const fv::volScalarField& S2, const fv::volScalarField& F1,
                           Array<scalar>& out) const override;
 
 private:
     scalar Cs_ = 0.11, kappa_ = 0.41, zeta2_ = 3.51, sigmaPhi_ = scalar(2.0 / 3.0), C_ = 2;
+    io::Dictionary coeffs_;  // the delta entries
     Array<scalar> delta_;
 };
 
@@ -362,7 +470,6 @@ class KOmegaSSTLM : public KOmegaSST {
 public:
     KOmegaSSTLM(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSSTLM"; }
-    bool supportsMeshMotion() const override { return false; }
     void correct(bool finalIter) override;
     void storeOldTimes() override;
     std::vector<io::FieldData> writeData() const override;
@@ -416,7 +523,6 @@ class V2f : public KEpsilon {
 public:
     V2f(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "v2f"; }
-    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -453,7 +559,6 @@ class KEpsilonPhitF : public KEpsilon {
 public:
     KEpsilonPhitF(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kEpsilonPhitF"; }
-    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -488,7 +593,6 @@ class LaunderSharmaKE : public KEpsilon {
 public:
     LaunderSharmaKE(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "LaunderSharmaKE"; }
-    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
 
@@ -507,6 +611,9 @@ class SpalartAllmaras : public EddyViscosity {
 public:
     SpalartAllmaras(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "SpalartAllmaras"; }
+    bool supportsMeshMotion() const override { return true; }
+    // The wall distance follows the mesh.
+    void meshMoved() override;
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -592,6 +699,9 @@ class LRR : public ReynoldsStress {
 public:
     LRR(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return ssg_ ? "SSG" : "LRR"; }
+    bool supportsMeshMotion() const override { return true; }
+    // The wall distance and normals of the wall reflection follow the mesh.
+    void meshMoved() override;
     void validate() override { correctNut(); }
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -629,8 +739,8 @@ protected:
     io::FieldData epsData_;
     fv::volScalarField epsilon_;
     std::vector<label> epsWallPatches_;
-    Array<scalar> yWall_;     // wall distance of the cells (wall reflection)
-    Array<Vec3> nWall_;       // nearest-wall normal of the cells (wall reflection)
+    Array<scalar> yWall_;      // wall distance of the cells (wall reflection)
+    Array<Vec3> nWall_;        // nearest-wall normal of the cells (wall reflection)
     Array<label> nWallFaces_;  // wall faces of each cell
 
 private:

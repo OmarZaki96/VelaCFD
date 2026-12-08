@@ -13,6 +13,8 @@
 # OpenFOAM), so the runs would differ by ~1e-3 after one iteration.
 # The tolerance (1e-10) is one the pressure solve reaches: an unreachable one
 # ends every solve at maxIter with a slightly different residual in each run.
+#   multiRegionHeater2: the chtMultiRegionFoam tutorial decomposed in 2
+#   (all regions), gated on the fields listed in its FIELDS file.
 #   pitzDaily_k<k>_np<n>: the tutorial's own solver settings on a finer
 #   blockMesh (SIZES, see below), 100 iterations, decomposed for each process count in NPROCS (e.g. "2 4")
 #   GPUs, for timing only. Written in binary; the gated case stays ASCII
@@ -88,6 +90,50 @@ method simple;
 simpleCoeffs { n (1 2 1); delta 0.001; }
 DICT
 (cd "$c" && decomposePar > log.decomposePar)
+touch "$c/GATE"
+echo "prepared $c"
+
+# The multiRegionHeater tutorial (chtMultiRegionFoam: two fluids, three
+# solids) decomposed in 2 (decomposePar -allRegions), tight tolerances, to
+# t = 0.01, gated on every region's fields (FIELDS: region/field).
+c="$OUT/multiRegionHeater2"
+cp -r "$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done
+)
+fd -entry functions -remove "$c/system/controlDict" || true
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+for r in bottomWater topAir heater leftSolid rightSolid; do
+    for k in $(foamDictionary -entry solvers -keywords "$c/system/$r/fvSolution" 2>/dev/null); do
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/$r/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/$r/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/$r/fvSolution"
+    done
+done
+# The air's pressure solve stalls between 1e-8 and 1e-9 (p_rgh ~ 1e5 Pa).
+for k in p_rgh p_rghFinal; do fd -entry "solvers/$k/tolerance" -set 1e-7 "$c/system/topAir/fvSolution"; done
+cat > "$c/system/decomposeParDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+simpleCoeffs { n (2 1 1); delta 0.001; }
+DICT
+for r in bottomWater topAir heater leftSolid rightSolid; do
+    [ -d "$c/system/$r" ] && rm -f "$c/system/$r/decomposeParDict" && cp "$c/system/decomposeParDict" "$c/system/$r/"
+done
+(cd "$c" && decomposePar -allRegions > log.decomposePar)
+echo "bottomWater/T bottomWater/U bottomWater/p_rgh topAir/T topAir/U topAir/p_rgh heater/T leftSolid/T rightSolid/T" \
+    > "$c/FIELDS"
 touch "$c/GATE"
 echo "prepared $c"
 

@@ -41,7 +41,10 @@ jobs:
           cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_SINGLE_PRECISION=$SP \
                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
       - name: Build
-        run: cmake --build build -j
+        # One compile per core: an unbounded -j starts every translation
+        # unit at once and runs the 16 GB runner out of memory (the runner
+        # is then shut down).
+        run: cmake --build build -j "$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
@@ -104,7 +107,7 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
-          cmake --build build -j
+          cmake --build build -j "$(nproc)"
       - name: Compatibility checks
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -121,6 +124,30 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/compressible/rho_central_validation.sh build "$RUNNER_TEMP/rhoCentral"
+      - name: Trans-sonic solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/sonic_validation.sh build "$RUNNER_TEMP/sonic"
+      - name: Porous-media solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/porous_validation.sh build "$RUNNER_TEMP/porous"
+      - name: Multi-species solver (reactingFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/combustion/reacting_validation.sh build "$RUNNER_TEMP/reacting"
+      - name: Premixed combustion (XiFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/combustion/xi_validation.sh build "$RUNNER_TEMP/xi"
+      - name: Isentropic aeroacoustics solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/adiabatic_validation.sh build "$RUNNER_TEMP/adiabatic"
+      - name: Compressible-liquid solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/sonic_liquid_validation.sh build "$RUNNER_TEMP/sonicLiquid"
       - name: Multi-region solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -129,6 +156,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/functionObjects/openfoam_validation.sh build "$RUNNER_TEMP/functionObjects"
+      - name: Pre-processing utilities validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/utilities/openfoam_validation.sh build "$RUNNER_TEMP/utilities"
       - name: fvOptions and MRF validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -149,14 +180,46 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/phase_change_openfoam_validation.sh build "$RUNNER_TEMP/phaseChange"
+      - name: Condensation/evaporation (interCondensatingEvaporatingFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/condensating_evaporating_openfoam_validation.sh build "$RUNNER_TEMP/condensatingEvaporating"
       - name: N-phase (multiphaseInterFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/multiphase_openfoam_validation.sh build "$RUNNER_TEMP/multiphaseN"
+      - name: Drift-flux (driftFluxFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/drift_flux_openfoam_validation.sh build "$RUNNER_TEMP/driftFlux"
+      - name: Two-liquid mixing (twoLiquidMixingFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/two_liquid_openfoam_validation.sh build "$RUNNER_TEMP/twoLiquid"
+      - name: Euler-Euler two-phase (twoPhaseEulerFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/two_phase_euler_openfoam_validation.sh build "$RUNNER_TEMP/twoPhaseEuler"
+      - name: Euler-Euler two-phase (reactingTwoPhaseEulerFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh build "$RUNNER_TEMP/reactingTwoPhaseEuler"
+      - name: Euler-Euler N-phase (multiphaseEulerFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/multiphase_euler_openfoam_validation.sh build "$RUNNER_TEMP/multiphaseEuler"
+      - name: Stress-analysis validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/stressAnalysis/openfoam_validation.sh build "$RUNNER_TEMP/stressAnalysis"
       - name: Buoyant heat-transfer validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/heatTransfer/openfoam_validation.sh build "$RUNNER_TEMP/heatTransfer"
+      - name: Solar radiation validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/heatTransfer/solar_validation.sh build "$RUNNER_TEMP/solar"
       - name: Decomposed-run validation against OpenFOAM -parallel
         run: |
           source /usr/share/openfoam/etc/bashrc || true

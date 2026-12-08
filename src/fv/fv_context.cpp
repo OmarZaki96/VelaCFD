@@ -145,16 +145,20 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
     computeCorrVecs(mesh.view(), corrVecs_.data());
 }
 
-void FvContext::meshMoved() {
-    if (halo_ || amiHalo_) throw std::logic_error("FvContext::meshMoved: decomposed runs cannot move the mesh");
+void FvContext::meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo) {
     // The addressing object keeps its address (matrices point to it); its
-    // interface entries follow the new AMI donors.
+    // interface entries follow the new AMI donors, and the halo exchanges
+    // (processor patches, split AMI patches with their new weights) are set
+    // on it again.
     buildAddressing();
+    if (amiHalo) amiHalo_ = std::move(amiHalo);
+    setLduHalo();
     corrVecs_ = Array<Vec3>(mesh_.nFaces());
     computeCorrVecs(mesh_.view(), corrVecs_.data());
     lsInvDd_ = Array<scalar>();
     detail::invalidateGraphs();
     ++meshMoves_;
+    wedgeCache_.clear();
 }
 
 label FvContext::patchIndex(const std::string& name) const {
@@ -288,10 +292,12 @@ template void FvContext::fillGhosts<SymmTensorGrad>(SymmTensorGrad*) const;
 void FieldRegistry::add(const VolField<scalar>& f) { scalars_[f.name()] = &f; }
 void FieldRegistry::add(const VolField<Vec3>& f) { vectors_[f.name()] = &f; }
 void FieldRegistry::add(const SurfaceField<scalar>& f) { surfaces_[f.name()] = &f; }
+void FieldRegistry::add(const VolField<Tensor>& f) { tensors_[f.name()] = &f; }
 void FieldRegistry::remove(const std::string& name) {
     scalars_.erase(name);
     vectors_.erase(name);
     surfaces_.erase(name);
+    tensors_.erase(name);
 }
 const VolField<scalar>* FieldRegistry::scalarField(const std::string& name) const {
     const auto it = scalars_.find(name);
@@ -304,6 +310,10 @@ const VolField<Vec3>* FieldRegistry::vectorField(const std::string& name) const 
 const SurfaceField<scalar>* FieldRegistry::surfaceScalar(const std::string& name) const {
     const auto it = surfaces_.find(name);
     return it == surfaces_.end() ? nullptr : it->second;
+}
+const VolField<Tensor>* FieldRegistry::tensorField(const std::string& name) const {
+    const auto it = tensors_.find(name);
+    return it == tensors_.end() ? nullptr : it->second;
 }
 
 }  // namespace vela::fv

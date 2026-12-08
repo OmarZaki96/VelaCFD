@@ -8,8 +8,10 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -243,6 +245,22 @@ struct CycleLevel {
     const label* ellLen = nullptr;
     const label* ellCols = nullptr;
     bool postForward = true;
+    // Block incomplete-Cholesky sweeps before the Gauss-Seidel sweeps
+    // (DICGaussSeidel) or instead of them (DIC); see dicSweep.
+    bool dic = false, dicOnly = false;
+    const V* rD = nullptr;  // reciprocal factor diagonal
+    const label* dicCells = nullptr;
+    const label* dicWaveStart = nullptr;
+    const label* dicBlockWaves = nullptr;
+    label dicBlocks = 0, dicBlockSize = 0;
+    // Neighbour entries in schedule order (BlockSchedule::ent*) and their
+    // coefficients; dicShared > 0: the bytes of shared memory a block of
+    // dicSweepShared needs (0: dicSweep, from global memory).
+    const V* dicCoef = nullptr;
+    const label* dicEntStart = nullptr;
+    const label* dicUpperStart = nullptr;
+    const label* dicEntPos = nullptr;
+    std::size_t dicShared = 0;
     // Restriction from the next finer level into this one (unused on the
     // finest level): coarse cell -> fine cells, fine cell -> coarse cell.
     const label* cellOffsets = nullptr;
@@ -335,14 +353,199 @@ void blockLocalSweep(const CycleLevel<V>& L, bool forward, const V* xIn, V* xOut
     });
 }
 
+// Reciprocal diagonal of the incomplete-Cholesky factor of a symmetric
+// matrix, as OpenFOAM's DIC (rD[c] = 1 / (diag[c] - sum a^2 rD[d]) over
+// the lower neighbours d), with the factorisation restricted to the blocks
+// of the schedule: like OpenFOAM's DIC on a decomposed case, couplings
+// between blocks are left out.
+inline void dicFactor(const LduMatrixView& M, const BlockSchedule& S, scalar* rD) {
+    const label* cells = S.cells.data();
+    const label* waveStart = S.waveStart.data();
+    const label* blockWaves = S.blockWaves.data();
+    const label B = S.blockSize;
+    parallel_blocks(
+        S.nBlocks, VELA_LAMBDA(const BlockContext& ctx, label j) {
+            const label lo = j * B;
+            for (label w = blockWaves[j]; w < blockWaves[j + 1]; ++w) {
+                const label p0 = waveStart[w];
+                ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
+                    const label c = cells[p0 + i];
+                    scalar d = M.diag[c];
+                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                        const label col = M.addr.rowCols[k];
+                        if (col >= lo && col < c && M.addr.rowEntries[k] < M.addr.nFaces) {
+                            const scalar a = M.rowCoeff(k);
+                            d -= a * a * rD[col];
+                        }
+                    }
+                    rD[c] = 1 / d;
+                });
+            }
+        });
+}
+
+// One DIC smoothing sweep, as OpenFOAM's DICSmoother: r = rD (b - A x),
+// forward and backward substitution with the factor, x += r. The
+// substitutions run in natural cell order within each block of the
+// schedule (wavefront by wavefront, one thread block per block of cells);
+// r is the work vector.
+template <class V>
+void dicSweep(const CycleLevel<V>& L, V* r) {
+    const LduMatrixViewT<V> M = L.M;
+    const V* pb = L.b;
+    const V* rD = L.rD;
+    V* x = L.x;
+    updateLevelHalo(L, static_cast<const V*>(x));
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) { r[c] = rD[c] * (pb[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x)); });
+    const label* cells = L.dicCells;
+    const label* waveStart = L.dicWaveStart;
+    const label* blockWaves = L.dicBlockWaves;
+    const label n = M.addr.nCells;
+    const label B = L.dicBlockSize;
+    parallel_blocks(
+        L.dicBlocks, VELA_LAMBDA(const BlockContext& ctx, label j) {
+            const label lo = j * B, hi = lo + B < n ? lo + B : n;
+            const label w0 = blockWaves[j], w1 = blockWaves[j + 1];
+            // Forward substitution (lower neighbours), wavefront by wavefront.
+            for (label w = w0; w < w1; ++w) {
+                const label p0 = waveStart[w];
+                ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
+                    const label c = cells[p0 + i];
+                    V s = 0;
+                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                        const label col = M.addr.rowCols[k];
+                        if (col >= lo && col < c && M.addr.rowEntries[k] < M.addr.nFaces) s += M.rowCoeff(k) * r[col];
+                    }
+                    r[c] -= rD[c] * s;
+                });
+            }
+            // Backward substitution (upper neighbours), wavefronts in reverse.
+            for (label w = w1 - 1; w >= w0; --w) {
+                const label p0 = waveStart[w];
+                ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
+                    const label c = cells[p0 + i];
+                    V s = 0;
+                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                        const label col = M.addr.rowCols[k];
+                        if (col > c && col < hi && M.addr.rowEntries[k] < M.addr.nFaces) s += M.rowCoeff(k) * r[col];
+                    }
+                    r[c] -= rD[c] * s;
+                });
+            }
+            ctx.forEach(hi - lo, [&](label i) { x[lo + i] += r[lo + i]; });
+        });
+}
+
 template <class V>
 void copyV(label n, const V* src, V* dst) {
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
 }
 
-// nSweeps sweeps of x, alternating between x and the work vector t.
+// coef[k] = the coefficient of row entry entRow[k].
+inline void gatherRowCoeffs(const LduMatrixView& M, label n, const label* entRow, scalar* coef) {
+    parallel_for(n, VELA_LAMBDA(label k) { coef[k] = M.rowCoeff(entRow[k]); });
+}
+
+// Threads per block of dicSweepShared (VELA_GAMG_DIC_THREADS, default 32):
+// a wavefront holds a few cells, and a one-warp block's barriers are cheap.
+inline int dicThreads() {
+    static const int t = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC_THREADS");
+        const int v = e && *e ? std::atoi(e) : 32;
+        return std::min(std::max(v / 32 * 32, 32), static_cast<int>(BlockContext::maxThreads));
+    }();
+    return t;
+}
+
+// Shared memory dicSweepShared needs per block (16-byte aligned parts).
 template <class V>
-void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
+std::size_t dicSharedBytes(label B, label maxEntries, label maxWaves) {
+    auto al = [](std::size_t b) { return (b + 15) / 16 * 16; };
+    return al(sizeof(V) * B) * 2 + al(sizeof(V) * maxEntries) + al(sizeof(label) * maxEntries) +
+           al(sizeof(label) * (2 * B + 1)) + al(sizeof(label) * (maxWaves + 1));
+}
+
+// dicSweep with each block's part of r, rD, the neighbour entries and their
+// coefficients in shared memory: a wavefront then waits for shared-memory
+// loads only. Same operations in the same order as dicSweep.
+template <class V>
+void dicSweepShared(const CycleLevel<V>& L, V* r) {
+    const LduMatrixViewT<V> M = L.M;
+    const V* pb = L.b;
+    const V* rD = L.rD;
+    V* x = L.x;
+    updateLevelHalo(L, static_cast<const V*>(x));
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) { r[c] = rD[c] * (pb[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x)); });
+    const label* cells = L.dicCells;
+    const label* waveStart = L.dicWaveStart;
+    const label* blockWaves = L.dicBlockWaves;
+    const label* entStart = L.dicEntStart;
+    const label* upperStart = L.dicUpperStart;
+    const label* entPos = L.dicEntPos;
+    const V* coef = L.dicCoef;
+    const label n = M.addr.nCells;
+    const label B = L.dicBlockSize;
+    parallel_blocks_shared(
+        L.dicBlocks, L.dicShared,
+        VELA_LAMBDA(const BlockContext& ctx, label j, unsigned char* sm) {
+            const label lo = j * B, nb = (lo + B < n ? lo + B : n) - lo;
+            const label w0 = blockWaves[j], w1 = blockWaves[j + 1];
+            const label e0 = entStart[lo], ne = entStart[lo + nb] - e0;
+            auto al = [](std::size_t b) { return (b + 15) / 16 * 16; };
+            V* rs = reinterpret_cast<V*>(sm);
+            V* ds = reinterpret_cast<V*>(sm + al(sizeof(V) * B));
+            V* cs = reinterpret_cast<V*>(sm + 2 * al(sizeof(V) * B));
+            unsigned char* q = sm + 2 * al(sizeof(V) * B) + al(sizeof(V) * ne);
+            label* ps = reinterpret_cast<label*>(q);
+            q += al(sizeof(label) * ne);
+            label* es = reinterpret_cast<label*>(q);  // [nb+1] entry starts, then [nb] upper starts
+            label* us = es + nb + 1;
+            q += al(sizeof(label) * (2 * nb + 1));
+            label* ws = reinterpret_cast<label*>(q);  // wave starts relative to lo
+            ctx.forEach(nb, [&](label i) {
+                const label c = cells[lo + i];
+                rs[i] = r[c];
+                ds[i] = rD[c];
+                es[i] = entStart[lo + i] - e0;
+                us[i] = upperStart[lo + i] - e0;
+            });
+            if (ctx.thread() == 0) es[nb] = ne;
+            ctx.forEach(ne, [&](label k) {
+                cs[k] = coef[e0 + k];
+                ps[k] = entPos[e0 + k];
+            });
+            ctx.forEach(w1 - w0 + 1, [&](label w) { ws[w] = waveStart[w0 + w] - lo; });
+            // Forward substitution (lower neighbours), wavefront by wavefront.
+            for (label w = 0; w < w1 - w0; ++w) {
+                const label p0 = ws[w];
+                ctx.forEach(ws[w + 1] - p0, [&](label i) {
+                    const label p = p0 + i;
+                    V s = 0;
+                    for (label k = es[p]; k < us[p]; ++k) s += cs[k] * rs[ps[k]];
+                    rs[p] -= ds[p] * s;
+                });
+            }
+            // Backward substitution (upper neighbours), wavefronts in reverse.
+            for (label w = w1 - w0 - 1; w >= 0; --w) {
+                const label p0 = ws[w];
+                ctx.forEach(ws[w + 1] - p0, [&](label i) {
+                    const label p = p0 + i;
+                    V s = 0;
+                    for (label k = us[p]; k < es[p + 1]; ++k) s += cs[k] * rs[ps[k]];
+                    rs[p] -= ds[p] * s;
+                });
+            }
+            ctx.forEach(nb, [&](label i) { x[cells[lo + i]] += rs[i]; });
+        },
+        dicThreads());
+}
+
+// nSweeps Gauss-Seidel sweeps of x (block-local ones alternate between x
+// and the work vector t).
+template <class V>
+void gsSmooth(const CycleLevel<V>& L, label nSweeps, bool forward) {
     if (!L.blockLocal) {
         for (label s = 0; s < nSweeps; ++s) gsSweep(L, forward);
         return;
@@ -355,6 +558,26 @@ void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
         }
     }
     if (nSweeps % 2 == 1) copyV(L.M.addr.nCells, static_cast<const V*>(L.t), L.x);
+}
+
+// nSweeps sweeps of the level's smoother. DICGaussSeidel: DIC sweeps, then
+// Gauss-Seidel sweeps (OpenFOAM's order); in reverse for the backward
+// (adjoint) post-smoothing of a symmetric cycle.
+template <class V>
+void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
+    if (!L.dic) {
+        gsSmooth(L, nSweeps, forward);
+        return;
+    }
+    if (!forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
+    for (label s = 0; s < nSweeps; ++s) {
+        if (L.dicShared > 0) {
+            dicSweepShared(L, L.r);
+        } else {
+            dicSweep(L, L.r);
+        }
+    }
+    if (forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
 }
 
 template <class V>
@@ -863,10 +1086,11 @@ void residualSumMagTo(const LduMatrix& A, scalar* r, const scalar* x, const scal
 
 }  // namespace
 
-struct GAMGHierarchy::Level {
-    // Levels >= 1 own their addressing and matrix.
+// The structure of a coarse level: the same for every GAMG solver that
+// agglomerates the same mesh with the same settings, so it is shared
+// between them (see agglomerationCache).
+struct GAMGHierarchy::LevelMaps {
     std::unique_ptr<LduAddressing> addr;
-    LduMatrix A;
 
     // Transfer from the finer level (l-1) to this level (l >= 1).
     Array<label> agg;                       // fine cell -> coarse cell
@@ -877,6 +1101,12 @@ struct GAMGHierarchy::Level {
     Array<label> ifaceDiagOffsets, ifaceDiagEntries, ifaceFaceOffsets, ifaceFaceEntries;
     // Processor (halo) entries of the finer level, see GalerkinLevel.
     Array<label> haloEntries;
+};
+
+struct GAMGHierarchy::Level {
+    // Levels >= 1: their structure and own matrix.
+    std::shared_ptr<const LevelMaps> m;
+    LduMatrix A;
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
@@ -885,6 +1115,12 @@ struct GAMGHierarchy::Level {
     // row-ordered off-diagonals) and work vectors.
     Array<float> diagF, rowF;
     Array<float> xf, bf, rf, tf, qf;
+
+    // DIC smoothers: reciprocal factor diagonal and the in-block neighbour
+    // coefficients in schedule order (BlockSchedule::entRow), and their
+    // single-precision copies.
+    Array<scalar> rD, dicCoef;
+    Array<float> rDF, dicCoefF;
 };
 
 // The gathered coarse level of a decomposed run and the serial hierarchy
@@ -908,17 +1144,120 @@ struct GAMGHierarchy::Agglomerated {
     std::vector<int> counts;  // cells of each process
 };
 
-GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {}
+namespace {
+
+// Block size of the DIC smoothers' factorisation (VELA_GAMG_DIC_BLOCK,
+// default 1024 cells), or 0 when DIC and DICGaussSeidel run as Gauss-Seidel.
+// On by default on the CPU backend only: on an A100 the wavefront sweeps
+// cost far more than the V-cycles they save (pimpleFoam pitzDaily 110k
+// cells: 6x fewer V-cycles, 3x the time per step). VELA_GAMG_DIC=1 turns
+// them on for GPUs, 0 off everywhere.
+#if defined(VELA_ENABLE_CUDA)
+constexpr bool gpuBackend = true;
+#else
+constexpr bool gpuBackend = false;
+#endif
+
+label dicBlockSize() {
+    static const label b = [] {
+        bool on = !gpuBackend;
+        if (const char* e = std::getenv("VELA_GAMG_DIC"); e && *e) on = std::atoi(e) != 0;
+        if (!on) return label(0);
+        const char* s = std::getenv("VELA_GAMG_DIC_BLOCK");
+        return s && *s ? std::max<label>(std::atol(s), 1) : label(1024);
+    }();
+    return b;
+}
+
+// DIC sweeps from shared memory (dicSweepShared) where a block's data fits
+// (VELA_GAMG_DIC_SHARED=0: always from global memory).
+bool dicSharedKernel() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC_SHARED");
+        return !(e && *e && std::atoi(e) == 0);
+    }();
+    return on;
+}
+
+// Levels that get DIC sweeps (VELA_GAMG_DIC_LEVELS; default all levels
+// swept with separate kernels).
+label dicLevels() {
+    static const label n = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC_LEVELS");
+        return e && *e ? static_cast<label>(std::atol(e)) : label(1 << 30);
+    }();
+    return n;
+}
+
+}  // namespace
+
+GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {
+    if (dicBlockSize() > 0) {
+        if (c.smoother == "DICGaussSeidel") dicMode_ = 1;
+        if (c.smoother == "DIC") dicMode_ = 2;
+    }
+}
+
+void GAMGHierarchy::updateDic() {
+    dicActive_ = dicMode_ > 0 && !fine_->asymmetric();
+    if (!dicActive_) return;
+    const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG DIC factor" : std::string());
+    const label nL = static_cast<label>(levels_.size());
+    for (label l = 0; l < std::min({fuseStart_, nL - 1, dicLevels()}); ++l) {
+        const LduMatrix& A = matrix(l);
+        Level& lev = *levels_[l];
+        ensureSize(lev.rD, A.nCells());
+        const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize());
+        dicFactor(A.view(), bs, lev.rD.data());
+        const label nE = bs.entStart.size() > 0 ? static_cast<label>(bs.entPos.size()) : 0;
+        ensureSize(lev.dicCoef, nE);
+        gatherRowCoeffs(A.view(), nE, bs.entRow.data(), lev.dicCoef.data());
+    }
+}
 GAMGHierarchy::~GAMGHierarchy() = default;
 
 label GAMGHierarchy::nCells(label level) const {
-    return level == 0 ? fineAddr_->nCells() : levels_[level]->addr->nCells();
+    return level == 0 ? fineAddr_->nCells() : levels_[level]->m->addr->nCells();
 }
 
 const LduMatrix& GAMGHierarchy::matrix(label l) const { return l == 0 ? *fine_ : levels_[l]->A; }
 
+namespace {
+struct AgglomerationKey {
+    const LduAddressing* addr;
+    std::uint64_t id;
+    label target, maxLevels;
+    bool magnitude;
+    bool operator<(const AgglomerationKey& o) const {
+        return std::tie(addr, id, target, maxLevels, magnitude) <
+               std::tie(o.addr, o.id, o.target, o.maxLevels, o.magnitude);
+    }
+};
+}  // namespace
+
+// Shared coarse levels, held while some solver uses them.
+struct GAMGHierarchy::AgglomerationCache {
+    using Levels = std::vector<std::shared_ptr<const LevelMaps>>;
+    std::map<AgglomerationKey, std::weak_ptr<const Levels>> entries;
+    std::shared_ptr<const Levels> find(const AgglomerationKey& k) {
+        auto it = entries.find(k);
+        return it == entries.end() ? nullptr : it->second.lock();
+    }
+    void insert(const AgglomerationKey& k, std::shared_ptr<const Levels> v) {
+        for (auto it = entries.begin(); it != entries.end();)
+            it = it->second.expired() ? entries.erase(it) : std::next(it);
+        entries[k] = std::move(v);
+    }
+};
+
+GAMGHierarchy::AgglomerationCache& GAMGHierarchy::agglomerationCache() {
+    static AgglomerationCache c;
+    return c;
+}
+
 void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     levels_.clear();
+    sharedLevels_.reset();
     agglomerated_ = false;
     aggFaceAreas_.clear();
     agg_.reset();
@@ -928,6 +1267,33 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
 
     const label target =
         std::max(controls_.nCellsInCoarsestLevel, fuseThreshold() > 0 ? fusedCoarsestTarget : gpuCoarsestTarget);
+
+    // Levels agglomerated on face areas alone depend only on the mesh and
+    // the settings: solvers of the same mesh share them (OpenFOAM keeps one
+    // agglomeration per mesh too), which matters when the mesh moves and
+    // every solver would agglomerate again each time step.
+    const bool magWeights = magnitudeFaceWeights(controls_);
+    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas(magWeights);
+    const bool areaWeights =
+        controls_.agglomerator != "algebraicPair" && areas.size() >= static_cast<std::size_t>(fineAddr_->nFaces());
+    // Interface entries weighted by their face area too when every coupled
+    // face has one.
+    const bool ifcAreaWeights = areaWeights && areas.size() == static_cast<std::size_t>(fineAddr_->nCoeffs());
+    const bool shareable = !dist::active() && areaWeights && (!fineAddr_->hasInterfaces() || ifcAreaWeights);
+    const AgglomerationKey key{fineAddr_, fineId_, target, controls_.maxLevels, magWeights};
+    if (shareable) {
+        if (auto shared = agglomerationCache().find(key)) {
+            sharedLevels_ = shared;
+            for (const auto& maps : *shared) {
+                auto lev = std::make_unique<Level>();
+                lev->m = maps;
+                lev->A = LduMatrix(*maps->addr);
+                levels_.push_back(std::move(lev));
+            }
+            finishLevels();
+            return;
+        }
+    }
 
     // Host copies of the current level's addressing and face weights.
     std::vector<label> lower = fineAddr_->hostLower(), upper = fineAddr_->hostUpper();
@@ -943,13 +1309,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     // faceAreaPair: geometric weights where the matrix comes from a mesh.
     // On the pitzDaily cases they need 15-30% fewer V-cycles than the
     // coefficient magnitudes (algebraicPair).
-    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas(magnitudeFaceWeights(controls_));
-    const bool areaWeights =
-        controls_.agglomerator != "algebraicPair" && areas.size() >= static_cast<std::size_t>(fineAddr_->nFaces());
     if (areaWeights) weight.assign(areas.begin(), areas.begin() + fineAddr_->nFaces());
-    // Interface entries weighted by their face area too when every coupled
-    // face has one.
-    const bool ifcAreaWeights = areaWeights && areas.size() == static_cast<std::size_t>(fineAddr_->nCoeffs());
     label nFine = fineAddr_->nCells();
 
     // Interface entries of the finest level (coupled patches) between local
@@ -1043,11 +1403,12 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         }
 
         auto lev = std::make_unique<Level>();
+        auto maps = std::make_shared<LevelMaps>();
         // Processor (halo) entries of the finer level: each stays one
         // coarse interface entry from the coarse cell of its row to the same
         // halo slot, filled by the coarsened halo exchange (no merging, so
         // both sides keep the processor-face order).
-        const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->addr;
+        const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->m->addr;
         if (fa.nHalo() > 0) {
             InterfaceAddressing hifc;
             std::vector<label> hk;
@@ -1066,21 +1427,22 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
             if (!fa.haloExchange()) throw std::logic_error("GAMG: halo columns without a halo exchange");
             auto ex = fa.haloExchange()->coarsened(agg, nCoarse);
             if (!ex) throw std::logic_error("GAMG: this halo exchange cannot be coarsened");
-            lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
-            lev->addr->setHaloExchange(std::move(ex));
-            lev->haloEntries.assign(hk);
+            maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
+            maps->addr->setHaloExchange(std::move(ex));
+            maps->haloEntries.assign(hk);
         } else {
-            lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
+            maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
         }
-        lev->A = LduMatrix(*lev->addr);
+        lev->A = LduMatrix(*maps->addr);
+        lev->m = maps;
 
         std::vector<label> cells(nFine);
         for (label c = 0; c < nFine; ++c) cells[c] = c;
         std::vector<label> off, items;
         groupBy(nCoarse, agg, cells, off, items);
-        lev->agg.assign(agg);
-        lev->cellOffsets.assign(off);
-        lev->fineCells.assign(items);
+        maps->agg.assign(agg);
+        maps->cellOffsets.assign(off);
+        maps->fineCells.assign(items);
 
         std::vector<label> innerKey, innerItem, faceKey, faceItem;
         for (label f = 0; f < static_cast<label>(f2c.size()); ++f) {
@@ -1094,11 +1456,11 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
             }
         }
         groupBy(nCoarse, innerKey, innerItem, off, items);
-        lev->innerOffsets.assign(off);
-        lev->innerFaces.assign(items);
+        maps->innerOffsets.assign(off);
+        maps->innerFaces.assign(items);
         groupBy(static_cast<label>(cLower.size()), faceKey, faceItem, off, items);
-        lev->faceOffsets.assign(off);
-        lev->fineFaces.assign(items);
+        maps->faceOffsets.assign(off);
+        maps->fineFaces.assign(items);
 
         std::vector<scalar> cw(cLower.size(), 0);
         for (std::size_t f = 0; f < f2c.size(); ++f) {
@@ -1119,11 +1481,11 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
                 }
             }
             groupBy(nCoarse, dKey, dItem, off, items);
-            lev->ifaceDiagOffsets.assign(off);
-            lev->ifaceDiagEntries.assign(items);
+            maps->ifaceDiagOffsets.assign(off);
+            maps->ifaceDiagEntries.assign(items);
             groupBy(static_cast<label>(cLower.size()), fKey, fItem, off, items);
-            lev->ifaceFaceOffsets.assign(off);
-            lev->ifaceFaceEntries.assign(items);
+            maps->ifaceFaceOffsets.assign(off);
+            maps->ifaceFaceEntries.assign(items);
         }
         lower = std::move(cLower);
         upper = std::move(cUpper);
@@ -1131,7 +1493,16 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         nFine = nCoarse;
         levels_.push_back(std::move(lev));
     }
+    if (shareable && !agglomerated_) {
+        auto shared = std::make_shared<std::vector<std::shared_ptr<const LevelMaps>>>();
+        for (std::size_t l = 1; l < levels_.size(); ++l) shared->push_back(levels_[l]->m);
+        sharedLevels_ = shared;
+        agglomerationCache().insert(key, std::move(shared));
+    }
+    finishLevels();
+}
 
+void GAMGHierarchy::finishLevels() {
     for (std::size_t l = 0; l < levels_.size(); ++l) {
         Level& lev = *levels_[l];
         const label n = nCells(static_cast<label>(l));
@@ -1177,23 +1548,23 @@ void GAMGHierarchy::update(const LduMatrix& A) {
         g.diag = lev.A.diag().data();
         g.upper = lev.A.upper().data();
         g.lower = lev.A.asymmetric() ? lev.A.lower().data() : nullptr;
-        g.nCells = lev.addr->nCells();
-        g.nFaces = lev.addr->nFaces();
-        g.cellOffsets = lev.cellOffsets.data();
-        g.fineCells = lev.fineCells.data();
-        g.innerOffsets = lev.innerOffsets.data();
-        g.innerFaces = lev.innerFaces.data();
-        g.faceOffsets = lev.faceOffsets.data();
-        g.fineFaces = lev.fineFaces.data();
-        if (!lev.ifaceDiagOffsets.empty()) {
-            g.ifaceDiagOffsets = lev.ifaceDiagOffsets.data();
-            g.ifaceDiagEntries = lev.ifaceDiagEntries.data();
-            g.ifaceFaceOffsets = lev.ifaceFaceOffsets.data();
-            g.ifaceFaceEntries = lev.ifaceFaceEntries.data();
+        g.nCells = lev.m->addr->nCells();
+        g.nFaces = lev.m->addr->nFaces();
+        g.cellOffsets = lev.m->cellOffsets.data();
+        g.fineCells = lev.m->fineCells.data();
+        g.innerOffsets = lev.m->innerOffsets.data();
+        g.innerFaces = lev.m->innerFaces.data();
+        g.faceOffsets = lev.m->faceOffsets.data();
+        g.fineFaces = lev.m->fineFaces.data();
+        if (!lev.m->ifaceDiagOffsets.empty()) {
+            g.ifaceDiagOffsets = lev.m->ifaceDiagOffsets.data();
+            g.ifaceDiagEntries = lev.m->ifaceDiagEntries.data();
+            g.ifaceFaceOffsets = lev.m->ifaceFaceOffsets.data();
+            g.ifaceFaceEntries = lev.m->ifaceFaceEntries.data();
         }
-        if (lev.haloEntries.size() > 0) {
-            g.haloEntries = lev.haloEntries.data();
-            g.nHaloEntries = static_cast<label>(lev.haloEntries.size());
+        if (lev.m->haloEntries.size() > 0) {
+            g.haloEntries = lev.m->haloEntries.data();
+            g.nHaloEntries = static_cast<label>(lev.m->haloEntries.size());
         }
         // Coarse diagonal: fine diagonals + both coefficients of faces inside
         // the aggregate. Coarse off-diagonals: sums of fine face coefficients,
@@ -1214,6 +1585,7 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     // Build the lazily computed colourings now: the V-cycle is recorded as
     // a graph, and nothing may allocate or copy to the device while recording.
     for (label l = 0; l < nL; ++l) (void)matrix(l).addressing().coloring();
+    updateDic();
     // (Decomposed runs have an iterative coarsest level, so no mixed precision.)
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
     if (mixed_) refreshSingle();
@@ -1234,14 +1606,14 @@ void GAMGHierarchy::updateDiagonal(const LduMatrix& A) {
         GalerkinLevel g;
         g.fine = matrix(l - 1).view();
         g.diag = lev.A.diag().data();
-        g.nCells = lev.addr->nCells();
-        g.cellOffsets = lev.cellOffsets.data();
-        g.fineCells = lev.fineCells.data();
-        g.innerOffsets = lev.innerOffsets.data();
-        g.innerFaces = lev.innerFaces.data();
-        if (!lev.ifaceDiagOffsets.empty()) {
-            g.ifaceDiagOffsets = lev.ifaceDiagOffsets.data();
-            g.ifaceDiagEntries = lev.ifaceDiagEntries.data();
+        g.nCells = lev.m->addr->nCells();
+        g.cellOffsets = lev.m->cellOffsets.data();
+        g.fineCells = lev.m->fineCells.data();
+        g.innerOffsets = lev.m->innerOffsets.data();
+        g.innerFaces = lev.m->innerFaces.data();
+        if (!lev.m->ifaceDiagOffsets.empty()) {
+            g.ifaceDiagOffsets = lev.m->ifaceDiagOffsets.data();
+            g.ifaceDiagEntries = lev.m->ifaceDiagEntries.data();
         }
         if (l - 1 >= fuseStart_) {
             fused.lv[fused.n++] = g;
@@ -1251,6 +1623,7 @@ void GAMGHierarchy::updateDiagonal(const LduMatrix& A) {
     }
     if (fused.n > 0) galerkinDiagonalFused(fused);
     updateCoarsest();
+    updateDic();
     if (mixed_) refreshSingle();
 }
 
@@ -1804,11 +2177,33 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         // ping-pong vector has no halo slots.
         d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() && A.addressing().nHalo() == 0;
         d.postForward = !symmetric;
+        if (dicActive_ && l < std::min({fuseStart_, L, dicLevels()})) {
+            const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize());
+            d.dic = true;
+            d.dicOnly = dicMode_ == 2;
+            if constexpr (std::is_same_v<V, scalar>) {
+                d.rD = lev.rD.data();
+                d.dicCoef = lev.dicCoef.data();
+            } else {
+                d.rD = lev.rDF.data();
+                d.dicCoef = lev.dicCoefF.data();
+            }
+            d.dicEntStart = bs.entStart.data();
+            d.dicUpperStart = bs.upperStart.data();
+            d.dicEntPos = bs.entPos.data();
+            const std::size_t bytes = dicSharedBytes<V>(bs.blockSize, bs.maxEntries, bs.maxWaves);
+            d.dicShared = dicSharedKernel() && bytes <= maxSingleBlockSharedBytes() ? bytes : 0;
+            d.dicCells = bs.cells.data();
+            d.dicWaveStart = bs.waveStart.data();
+            d.dicBlockWaves = bs.blockWaves.data();
+            d.dicBlocks = bs.nBlocks;
+            d.dicBlockSize = bs.blockSize;
+        }
         if (A.addressing().nHalo() > 0) d.halo = &A.addressing();
         if (l > 0) {
-            d.cellOffsets = lev.cellOffsets.data();
-            d.fineCells = lev.fineCells.data();
-            d.agg = lev.agg.data();
+            d.cellOffsets = lev.m->cellOffsets.data();
+            d.fineCells = lev.m->fineCells.data();
+            d.agg = lev.m->agg.data();
         }
     }
     S.fuseStart = fuseStart_;
@@ -1850,6 +2245,12 @@ void GAMGHierarchy::refreshSingle() {
         ensureSize(lev.tf, n);
         ensureSize(lev.qf, n);
         toSingle(M, matrix(l).addressing().nEntries(), lev.diagF.data(), lev.rowF.data());
+        if (dicActive_ && lev.rD.size() == n) {
+            ensureSize(lev.rDF, n);
+            convertTo(n, lev.rDF.data(), lev.rD.data(), false);
+            ensureSize(lev.dicCoefF, lev.dicCoef.size());
+            convertTo(lev.dicCoef.size(), lev.dicCoefF.data(), lev.dicCoef.data(), false);
+        }
     }
     const label nn = coarseDenseN_ * coarseDenseN_;
     ensureSize(coarseInvF_, nn);

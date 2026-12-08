@@ -10,6 +10,8 @@
 //   diffusivity     directional (1 200 0);        // or uniform
 //
 //   motionSolver    displacementLaplacian;        // the displacement vector
+//   (velocityLaplacian: the velocity vector; displacementComponentLaplacian:
+//   one displacement component)
 //   displacementLaplacianCoeffs { diffusivity uniform; }
 //
 // Each move solves laplacian(diffusivity, cellMotionUx) = 0 for the cell
@@ -52,8 +54,12 @@ struct MotionSolveServices {
 class LaplacianMotion {
 public:
     // The solver selected by `motion` (not a solid-body motion), on the
-    // current mesh.
-    static std::unique_ptr<LaplacianMotion> New(const fv::FvContext& ctx, const PolyMesh& mesh, const io::Case& c,
+    // current mesh (mesh.points, those of the start time); points0 are the
+    // initial points (constant/polyMesh), to which displacements are added.
+    // The point field and, if present, the cell field are read from the
+    // start time.
+    static std::unique_ptr<LaplacianMotion> New(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                                const std::vector<Vec3>& points0, const io::Case& c,
                                                 const std::string& startTime, const fv::MeshMotion& motion);
     virtual ~LaplacianMotion() = default;
 

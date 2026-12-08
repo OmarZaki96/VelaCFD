@@ -28,7 +28,7 @@ on:
         description: "VelaCFD commit to benchmark (empty = this branch)"
         default: ""
       codes:
-        description: "Codes to run: 'vela brae', 'vela' or 'brae'"
+        description: "Codes to run, any of 'vela brae spuma openfoam' (spuma and openfoam: the full benchmark, see ci/gpu/bench/README.md)"
         default: "vela brae"
       profile_cases:
         description: "Cases also run with VELA_PROFILE=1 (e.g. pitzDailyLaminar_r9)"
@@ -38,6 +38,12 @@ on:
         default: ""
       extra_runs:
         description: "Extra VelaCFD runs, ';'-separated 'case variant VAR=value ...'"
+        default: ""
+      vela_alt_refs:
+        description: "Extra VelaCFD commits built into the same pod (space-separated); pick one per extra run with BIN=<ref> in extra_runs"
+        default: ""
+      more_cases:
+        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps)"
         default: ""
       provider:
         description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"
@@ -59,6 +65,8 @@ concurrency:
 env:
   BRAE_REPO: https://github.com/simd-ai/brae.git
   BRAE_COMMIT: 8a5e8ded13d27d74e13342706ef9536687a20412
+  SPUMA_REPO: https://gitlab.hpc.cineca.it/exafoam/spuma.git
+  SPUMA_REF: ${{ vars.SPUMA_REF || '' }}
   FACTORS: ${{ inputs.factors || '1 3 9 20' }}
   TRANSIENT: ${{ github.event_name == 'workflow_dispatch' && inputs.transient || '3 9' }}
   PROVIDER: ${{ inputs.provider || (github.event.label.name == 'gpu-compare' && 'packet') || 'runpod' }}
@@ -70,6 +78,8 @@ env:
   PROFILE_CASES: ${{ inputs.profile_cases || '' }}
   CASE_VARIANTS: ${{ inputs.case_variants || '' }}
   EXTRA_RUNS: ${{ inputs.extra_runs || '' }}
+  VELA_ALT_REFS: ${{ inputs.vela_alt_refs || '' }}
+  MORE_CASES: ${{ inputs.more_cases || '' }}
 
 jobs:
   build-vela:
@@ -94,21 +104,41 @@ jobs:
           fi
           cmake -S "$src" -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
             -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
-          cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple
+          cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
+          cmake --build /opt/vela/build -j"$(nproc)" --target vela_cli || echo "no vela_cli target (older ref)"
+          for ref in $VELA_ALT_REFS; do
+            apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
+            mkdir -p "/opt/vela/src-$ref" && curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$ref" |
+              tar -xz -C "/opt/vela/src-$ref" --strip-components=1
+            echo "Building VelaCFD at $ref (alternative build)"
+            cmake -S "/opt/vela/src-$ref" -B "/opt/vela/build-$ref" -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
+              -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
+            cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
+            cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target vela_cli || echo "no vela_cli target in $ref"
+          done
       - name: Generate cases
         run: |
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
+          if [ "$FACTORS" = none ]; then FACTORS=""; fi       # "none": no pitzDaily steady cases
           if [ "$TRANSIENT" = none ]; then TRANSIENT=""; fi   # a blank dispatch input falls back to the default
           args=("$FACTORS"); [ -n "$TRANSIENT" ] && args+=(--transient "$TRANSIENT")
           bash ci/gpu/compare/prepare.sh /opt/vela/cases "${args[@]}"
       - name: Package
         run: |
           mkdir -p /opt/vela/pkg/build
-          cp /opt/vela/build/velaSimple /opt/vela/build/velaPimple /opt/vela/pkg/build/
+          cp /opt/vela/build/{velaSimple,velaPimple,velaRhoSimple,velaInter} /opt/vela/pkg/build/
+          [ ! -x /opt/vela/build/vela ] || cp /opt/vela/build/vela /opt/vela/pkg/build/
+          dirs="build"
+          for ref in $VELA_ALT_REFS; do
+            mkdir -p "/opt/vela/pkg/build-$ref"
+            cp "/opt/vela/build-$ref"/{velaSimple,velaPimple,velaRhoSimple,velaInter} "/opt/vela/pkg/build-$ref/"
+            [ ! -x "/opt/vela/build-$ref/vela" ] || cp "/opt/vela/build-$ref/vela" "/opt/vela/pkg/build-$ref/"
+            dirs="$dirs build-$ref"
+          done
           mv /opt/vela/cases /opt/vela/pkg/cases
-          tar -C /opt/vela/pkg -czf vela-build.tgz build cases && ls -la vela-build.tgz
+          tar -C /opt/vela/pkg -czf vela-build.tgz $dirs cases && ls -la vela-build.tgz
       - uses: actions/upload-artifact@v4
         with: { name: vela-build, path: vela-build.tgz, retention-days: 1, compression-level: 0 }
 
@@ -128,7 +158,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: brae-bundle.tgz
-          key: brae-${{ env.BRAE_COMMIT }}-cuda13.0.2-sm80-v1
+          key: brae-${{ env.BRAE_COMMIT }}-cuda13.0.2-sm80-v2
       - name: Build brae (unmodified, pinned commit)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -137,12 +167,12 @@ jobs:
           git clone -q "$BRAE_REPO" /opt/brae-src && git -C /opt/brae-src checkout -q "$BRAE_COMMIT"
           cmake -S /opt/brae-src -B /opt/brae-src/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=80
           # About 210 compile jobs at up to 1 GB each: -j4 fits the 16 GB runner.
-          cmake --build /opt/brae-src/build -j4 --target brae brae_pimpleFoam
+          cmake --build /opt/brae-src/build -j4 --target brae brae_pimpleFoam brae_rhoSimpleFoam brae_interFoam
       - name: Bundle binaries and CUDA libraries
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           b=/opt/brae-src/build; p=/opt/brae-pkg; mkdir -p $p/bin $p/lib
-          cp $b/brae $b/brae_pimpleFoam $p/bin/
+          cp $b/brae $b/brae_pimpleFoam $b/brae_rhoSimpleFoam $b/brae_interFoam $p/bin/
           # The pods run a CUDA 12 image: ship the CUDA 13 libraries brae links (not the
           # driver's libcuda). OpenMPI and SCOTCH are installed on the pod from apt.
           for f in $p/bin/*; do ldd "$f"; done | awk '/=> \//{print $3}' | sort -u |
@@ -152,8 +182,72 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: brae-bundle, path: brae-bundle.tgz, retention-days: 1, compression-level: 0 }
 
+  # SPUMA (GPL, unmodified, only built and run) for the full benchmark. A full
+  # OpenFOAM build with the NVIDIA compilers outlasts one job on a 4-core
+  # runner, so the build resumes from the cache: dispatch again (codes
+  # including spuma) until this job succeeds; no GPU is rented before then.
+  build-spuma:
+    if: github.event_name == 'workflow_dispatch' && contains(inputs.codes, 'spuma')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: ci/gpu }
+      - name: Restore SPUMA bundle
+        id: bundle
+        uses: actions/cache/restore@v4
+        with:
+          path: spuma-bundle.tgz
+          key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-v1
+      - name: Restore partial build
+        if: steps.bundle.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: spuma-src
+          key: spuma-src-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
+          restore-keys: spuma-src-${{ env.SPUMA_REF || 'default' }}-
+      - name: Free disk space (the NVHPC image is large)
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af > /dev/null; df -h /
+      - name: Build SPUMA
+        id: build
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: |
+          rc=0
+          docker run --rm -v "$PWD:/w" -w /w -e SPUMA_REPO -e SPUMA_REF \
+            nvcr.io/nvidia/nvhpc:25.7-devel-cuda12.9-ubuntu24.04 \
+            bash ci/gpu/bench/build-spuma.sh /w/spuma-src /w/spuma-bundle.tgz 300 || rc=$?
+          sudo chown -R "$(id -u)" spuma-src 2>/dev/null || true
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          [ $rc -eq 0 ] || [ $rc -eq 75 ]
+      - name: Save partial build
+        if: steps.build.outputs.rc == '75'
+        uses: actions/cache/save@v4
+        with:
+          path: spuma-src
+          key: spuma-src-${{ env.SPUMA_REF || 'default' }}-${{ github.run_id }}
+      - name: Stop here until the build completes
+        if: steps.build.outputs.rc == '75'
+        run: |
+          echo "::error::SPUMA is not fully built yet; the partial build is cached. Dispatch again to continue."
+          exit 1
+      - name: Save SPUMA bundle
+        if: steps.build.outputs.rc == '0'
+        uses: actions/cache/save@v4
+        with:
+          path: spuma-bundle.tgz
+          key: spuma-bundle-${{ env.SPUMA_REF || 'default' }}-nvhpc-sm80-v1
+      - uses: actions/upload-artifact@v4
+        with: { name: spuma-bundle, path: spuma-bundle.tgz, retention-days: 1, compression-level: 0 }
+
   gpu:
-    needs: [build-vela, build-brae]
+    needs: [build-vela, build-brae, build-spuma]
+    # build-spuma is skipped unless spuma is asked for.
+    if: >
+      always() && needs.build-vela.result == 'success' && needs.build-brae.result == 'success' &&
+      needs.build-spuma.result != 'failure' && needs.build-spuma.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 170
     env:
@@ -169,6 +263,9 @@ jobs:
         with: { name: vela-build }
       - uses: actions/download-artifact@v4
         with: { name: brae-bundle }
+      - uses: actions/download-artifact@v4
+        if: needs.build-spuma.result == 'success'
+        with: { name: spuma-bundle }
 
       - name: Launch pod
         id: launch
@@ -229,6 +326,7 @@ jobs:
         timeout-minutes: 140
         run: |
           $SCP vela-build.tgz brae-bundle.tgz ci/gpu/compare/run.sh "$DEST:/tmp/"
+          [ ! -f spuma-bundle.tgz ] || $SCP spuma-bundle.tgz "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "RUN_CODES='$RUN_CODES' PROFILE_CASES='$PROFILE_CASES' CASE_VARIANTS='$CASE_VARIANTS' EXTRA_RUNS='$EXTRA_RUNS' timeout 8100 bash /tmp/run.sh"
 
       - name: Fetch results

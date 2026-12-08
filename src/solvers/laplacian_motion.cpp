@@ -3,7 +3,9 @@
 #include "vela/solvers/laplacian_motion.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <type_traits>
@@ -16,6 +18,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -95,6 +99,85 @@ struct PointConstraint {
     }
 };
 
+// A motion diffusivity (constant/dynamicMeshDict diffusivity entry):
+//   uniform | directional (dx dy dz) | inverseDistance (patches) |
+//   inverseVolume (patches) | quadratic <diffusivity> |
+//   exponential <alpha> <diffusivity>
+struct Diffusivity {
+    std::string type = "uniform";
+    Vec3 direction{1, 1, 1};
+    std::vector<std::string> patches;
+    double alpha = 0;
+    std::shared_ptr<Diffusivity> base;
+    std::string description() const {
+        if (type == "quadratic") return "quadratic " + base->description();
+        if (type == "exponential") return "exponential " + base->description();
+        return type;
+    }
+};
+
+Diffusivity parseDiffusivity(const io::TokenList& t, std::size_t& i, const std::string& where,
+                             const std::vector<Patch>& patches) {
+    if (i >= t.size() || t[i].type != io::Token::Type::Word) {
+        throw std::runtime_error(where + ": expected a diffusivity type");
+    }
+    Diffusivity d;
+    d.type = t[i++].text;
+    const auto isPunct = [&](char c) { return i < t.size() && t[i].isPunct(c); };
+    // A parenthesised list starting at t[i] (or nothing).
+    const auto list = [&]() {
+        std::vector<io::Token> out;
+        if (!isPunct('(')) return out;
+        ++i;
+        while (i < t.size() && !isPunct(')')) out.push_back(t[i++]);
+        if (!isPunct(')')) throw std::runtime_error(where + ": unterminated list");
+        ++i;
+        return out;
+    };
+    const auto number = [](const io::Token& k, double& x) {
+        if (k.type == io::Token::Type::Label)
+            x = static_cast<double>(k.labelValue);
+        else if (k.type == io::Token::Type::Scalar)
+            x = k.scalarValue;
+        else
+            return false;
+        return true;
+    };
+    if (d.type == "uniform") {
+    } else if (d.type == "directional") {
+        std::vector<double> v;
+        for (const io::Token& k : list()) {
+            double x = 0;
+            if (number(k, x)) v.push_back(x);
+        }
+        if (v.size() != 3) throw std::runtime_error(where + ": directional needs a vector, e.g. directional (1 200 0)");
+        d.direction = Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
+    } else if (d.type == "inverseDistance" || d.type == "inverseVolume") {
+        for (const io::Token& k : list()) {
+            if (k.type == io::Token::Type::Word || k.type == io::Token::Type::String) d.patches.push_back(k.text);
+        }
+        for (const std::string& n : d.patches) {
+            bool found = false;
+            for (const Patch& p : patches) found = found || p.name == n;
+            if (!found) throw std::runtime_error(where + ": no patch " + n);
+        }
+    } else if (d.type == "quadratic") {
+        d.base = std::make_shared<Diffusivity>(parseDiffusivity(t, i, where, patches));
+    } else if (d.type == "exponential") {
+        if (i >= t.size() || !number(t[i], d.alpha)) {
+            throw std::runtime_error(where +
+                                     ": exponential needs a coefficient, e.g. exponential 0.5 inverseDistance (wall)");
+        }
+        ++i;
+        d.base = std::make_shared<Diffusivity>(parseDiffusivity(t, i, where, patches));
+    } else {
+        io::refuse("dynamicMesh", where + ": " + io::toString(t) +
+                                      " is not supported yet (uniform, directional, inverseDistance, inverseVolume, "
+                                      "quadratic and exponential are)");
+    }
+    return d;
+}
+
 // OpenFOAM's twoDPointCorrector (wedge: the first wedge patch; planar: the
 // first non-empty empty patch), set up on the initial mesh.
 class TwoDCorrector {
@@ -165,25 +248,36 @@ private:
     std::vector<std::pair<label, label>> normalEdges_;
 };
 
-// The motion solver for a scalar (velocityComponentLaplacian: one
-// component of the point velocity) or vector (displacementLaplacian: the
-// point displacement) field.
+// The motion solver for a scalar (velocityComponentLaplacian and
+// displacementComponentLaplacian: one component of the point velocity or
+// displacement) or vector (velocityLaplacian and displacementLaplacian: the
+// point velocity or displacement) field.
 template <class T>
 class LaplacianMotionImpl : public LaplacianMotion {
 public:
-    LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const io::Case& c, const std::string& startTime,
-                        const io::Dictionary& coeffs, int component);
+    LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const std::vector<Vec3>& points0,
+                        const io::Case& c, const std::string& startTime, const io::Dictionary& coeffs, int component,
+                        bool displacement);
     std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                 bool finalIter, const MotionSolveServices& services) override;
     std::vector<io::FieldData> writeData() const override;
     std::string description() const override;
+    void setSolidBody(const fv::MeshMotion& m) {
+        solidBody_ = &m;
+        solverName_ = "solidBodyDisplacementLaplacian";
+    }
 
 private:
     static constexpr bool kVector = std::is_same_v<T, Vec3>;
+    // The point field is a displacement from points0 (else a velocity that
+    // moves the current points by deltaT times it).
+    bool displacement_ = false;
     void updatePointBoundary(double t);
     // pg: the geometry in PolyMesh face numbering (computeGeometry(mesh)).
     void correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh, const MeshGeometry& pg) const;
+    std::vector<scalar> diffusivityValues(const Diffusivity& d, const PolyMesh& mesh, const MeshGeometry& pg) const;
     void interpolateToPoints(const PolyMesh& mesh, const MeshGeometry& pg);
+    void buildCoupledPoints(const PolyMesh& mesh);
     void constrainPoints(const PolyMesh& mesh, const MeshGeometry& pg);
 
     const fv::FvContext& ctx_;
@@ -201,71 +295,82 @@ private:
     std::vector<PointPatch> pointPatches_;
     std::vector<T> pointValues_;  // one per point
     std::unique_ptr<fv::VolField<T>> cellMotion_;
-    std::string diffusivityType_ = "uniform";
-    Vec3 diffusivityVector_{1, 1, 1};
-    std::vector<std::string> diffusivityPatches_;  // inverseDistance
-    std::vector<Vec3> points0_;                    // displacement: the initial points
+    Diffusivity diffusivity_;
+    std::vector<Vec3> points0_;        // displacement: the initial points
+    // solidBodyDisplacementLaplacian: the solid-body motion of points0.
+    const fv::MeshMotion* solidBody_ = nullptr;
+    std::vector<label> frozenPoints_;  // displacement: frozenPointsZone
+    // Points shared through cyclic patches: groups of the same point seen
+    // from each side (each group holds two or more points).
+    std::vector<std::vector<label>> coupledPoints_;
+    std::vector<label> coupledGroup_;  // per point: its group, or -1
+    // Decomposed runs: the points on processor patches, each with its index
+    // among all such points of all processes (the same point on every
+    // process that holds it).
+    std::vector<std::pair<label, label>> procPoints_;
+    label nProcPoints_ = 0;
     TwoDCorrector twoD_;
 };
 
 template <class T>
-LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const io::Case& c,
-                                            const std::string& startTime, const io::Dictionary& coeffs, int component)
-    : ctx_(ctx), cmpt_(component), twoD_(mesh) {
-    if constexpr (kVector) {
-        solverName_ = "displacementLaplacian";
-        cellName_ = "cellDisplacement";
-        pointName_ = "pointDisplacement";
+LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                            const std::vector<Vec3>& points0, const io::Case& c,
+                                            const std::string& startTime, const io::Dictionary& coeffs, int component,
+                                            bool displacement)
+    : displacement_(displacement), ctx_(ctx), cmpt_(component), twoD_(mesh) {
+    const std::string cmptName = kVector ? std::string() : std::string(kCmptNames[cmpt_]);
+    if (displacement_) {
+        solverName_ = kVector ? "displacementLaplacian" : "displacementComponentLaplacian";
+        cellName_ = "cellDisplacement" + cmptName;
+        pointName_ = "pointDisplacement" + cmptName;
         schemeField_ = "cellDisplacement";
-        points0_ = mesh.points;
+        points0_ = points0;
+        if constexpr (!kVector) {
+            // v1912 then reads the points from a pointLocation field.
+            if (coeffs.getOrDefault<bool>("applyPointLocation", true)) {
+                io::refuse("dynamicMesh", coeffs.path() +
+                                              "/applyPointLocation: only false is supported so far (set "
+                                              "applyPointLocation false;)");
+            }
+        }
     } else {
-        solverName_ = "velocityComponentLaplacian";
-        cellName_ = std::string("cellMotionU") + kCmptNames[cmpt_];
-        pointName_ = std::string("pointMotionU") + kCmptNames[cmpt_];
+        solverName_ = kVector ? "velocityLaplacian" : "velocityComponentLaplacian";
+        cellName_ = "cellMotionU" + cmptName;
+        pointName_ = "pointMotionU" + cmptName;
         schemeField_ = "cellMotionU";
     }
-    if (ctx.mesh().nGhosts() > 0) {
-        io::refuse("dynamicMesh",
-                   "Laplacian mesh motion with coupled (cyclic, AMI or processor) patches is not "
-                   "supported yet");
-    }
     const std::vector<Patch>& patches = mesh.patches;
+    if (ctx.mesh().nGhosts() > 0 || parallel::active()) buildCoupledPoints(mesh);
 
-    // Diffusivity: "uniform" or "directional (dx dy dz)".
     if (const io::Entry* e = coeffs.findEntry("diffusivity")) {
         const io::TokenList& t = e->stream();
-        if (t.empty() || t[0].type != io::Token::Type::Word) {
-            throw std::runtime_error(coeffs.path() + "/diffusivity: expected a diffusivity type");
-        }
-        diffusivityType_ = t[0].text;
-        if (diffusivityType_ == "directional") {
-            std::vector<double> v;
-            for (std::size_t i = 1; i < t.size(); ++i) {
-                if (t[i].type == io::Token::Type::Label) v.push_back(static_cast<double>(t[i].labelValue));
-                if (t[i].type == io::Token::Type::Scalar) v.push_back(t[i].scalarValue);
-            }
-            if (v.size() != 3) {
-                throw std::runtime_error(coeffs.path() +
-                                         "/diffusivity: directional needs a vector, e.g. directional (1 200 0)");
-            }
-            diffusivityVector_ = Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
-        } else if (diffusivityType_ == "inverseDistance") {
-            for (std::size_t i = 1; i < t.size(); ++i) {
-                if (t[i].type == io::Token::Type::Word || t[i].type == io::Token::Type::String)
-                    diffusivityPatches_.push_back(t[i].text);
-            }
-            for (const std::string& n : diffusivityPatches_) {
-                bool found = false;
-                for (const Patch& p : patches) found = found || p.name == n;
-                if (!found) throw std::runtime_error(coeffs.path() + "/diffusivity: no patch " + n);
-            }
-        } else if (diffusivityType_ != "uniform" || t.size() != 1) {
-            io::refuse("dynamicMesh", coeffs.path() + "/diffusivity: " + io::toString(t) +
-                                          " is not supported yet (uniform, directional and inverseDistance are)");
+        std::size_t i = 0;
+        diffusivity_ = parseDiffusivity(t, i, coeffs.path() + "/diffusivity", patches);
+        // OpenFOAM's motionDiffusivity::New reads what the model needs and
+        // leaves the rest of the stream unread (the cylinder overset
+        // tutorial has "uniform 1").
+        if (i != t.size()) {
+            io::notices().ignored("constant/dynamicMeshDict", coeffs.path() + "/diffusivity",
+                                  "the tokens after " + diffusivity_.description() + " (" + io::toString(t) +
+                                      "), as OpenFOAM does");
         }
     }
-    for (const char* k : {"frozenPointsZone", "fvOptions"}) {
-        if (coeffs.found(k)) io::refuse("dynamicMesh", coeffs.path() + "/" + k + " is not supported yet");
+    if (coeffs.found("fvOptions")) io::refuse("dynamicMesh", coeffs.path() + "/fvOptions is not supported yet");
+    if (const io::Entry* e = coeffs.findEntry("frozenPointsZone")) {
+        if (displacement_ && kVector) {
+            // Points of the zone keep their initial position; the
+            // displacement equation itself is unchanged.
+            const std::string name = io::toString(e->stream());
+            const std::vector<io::Zone>& zones = c.meshExtras().pointZones;
+            auto it = std::find_if(zones.begin(), zones.end(), [&](const io::Zone& z) { return z.name == name; });
+            if (it == zones.end()) {
+                throw std::runtime_error(coeffs.path() + "/frozenPointsZone: no pointZone '" + name + "'");
+            }
+            frozenPoints_ = it->labels;
+        } else {
+            // OpenFOAM v1912's other Laplacian solvers do not read it.
+            io::notices().ignored(coeffs, "frozenPointsZone", solverName_ + " moves every point, as OpenFOAM v1912 does");
+        }
     }
 
     // The point field: point patch sizes are their point counts.
@@ -294,8 +399,9 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         pp.points = std::move(pts[i]);
         specs[i].fieldName = cellName_;
         const std::string& mt = patches[i].type;
-        if (isConstraintType(mt)) {
-            if (pp.type != mt && pp.type != "calculated") {
+        if (isConstraintType(mt) || ctx.coupledPatch(static_cast<label>(i))) {
+            // decomposePar writes point fields on processorCyclic patches as processor.
+            if (pp.type != mt && pp.type != "calculated" && !(mt == "processorCyclic" && pp.type == "processor")) {
                 throw std::runtime_error(path + ": patch " + patches[i].name + " of type " + mt + " needs a " + mt +
                                          " condition, not " + pp.type);
             }
@@ -304,7 +410,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         }
         if (pp.type == "fixedValue") {
             const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
-            if (v.empty()) throw std::runtime_error(path + ": patch " + patches[i].name + ": fixedValue needs a value");
+            if (v.empty() && !pp.points.empty())
+                throw std::runtime_error(path + ": patch " + patches[i].name + ": fixedValue needs a value");
             pp.value.resize(pp.points.size());
             for (std::size_t k = 0; k < pp.value.size(); ++k) pp.value[k] = fromDoubles<T>(v, k);
         } else if (pp.type == "uniformFixedValue") {
@@ -318,15 +425,237 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         specs[i].type = pp.fixed() ? "fixedValue" : pp.type == "slip" ? "slip" : "zeroGradient";
         if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(patches[i].size), T{});
     }
-    cellMotion_ = std::make_unique<fv::VolField<T>>(ctx, cellName_,
-                                                    std::vector<T>(static_cast<std::size_t>(ctx.nCells()), T{}), specs);
+    // The cell field: its values at the start time if written (the solver's
+    // initial guess), else zero.
+    std::vector<T> cells(static_cast<std::size_t>(ctx.nCells()), T{});
+    if (c.hasField(cellName_, startTime)) {
+        const io::FieldData cd = c.readField(cellName_, startTime);
+        if (cd.nComponents != (kVector ? 3 : 1)) {
+            throw std::runtime_error(startTime + "/" + cellName_ + ": expected a " +
+                                     (kVector ? "volVectorField" : "volScalarField"));
+        }
+        const std::vector<double> v = cd.internalValues(cells.size());
+        for (std::size_t i = 0; i < cells.size(); ++i) cells[i] = fromDoubles<T>(v, i);
+    }
+    cellMotion_ = std::make_unique<fv::VolField<T>>(ctx, cellName_, std::move(cells), specs);
 }
 
 template <class T>
 std::string LaplacianMotionImpl<T>::description() const {
     std::string d = solverName_ + " (";
     if constexpr (!kVector) d += std::string(kCmptNames[cmpt_]) + ", ";
-    return d + "diffusivity " + diffusivityType_ + ")" + twoD_.description();
+    if (solidBody_) d += solidBody_->description() + ", ";
+    return d + "diffusivity " + diffusivity_.description() + ")" + twoD_.description();
+}
+
+template <class T>
+void LaplacianMotionImpl<T>::buildCoupledPoints(const PolyMesh& mesh) {
+    // Each cyclic face's points matched to its partner face's points (the
+    // partner's points less the separation are this face's points).
+    const Couplings& cp = ctx_.mesh().couplings();
+    const MeshGeometry g = computeGeometry(mesh);
+    std::vector<label> parent(static_cast<std::size_t>(mesh.nPoints()));
+    for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = static_cast<label>(i);
+    const auto find = [&](label a) {
+        while (parent[a] != a) a = parent[a] = parent[parent[a]];
+        return a;
+    };
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& p = mesh.patches[pi];
+        const label g0 = cp.patchGhostStart[pi];
+        if (g0 < 0) continue;
+        if (p.type == "processor" || p.type == "processorCyclic") continue;
+        if (p.type != "cyclic") {
+            io::refuse("dynamicMesh", "Laplacian mesh motion with " + p.type + " patches (" + p.name +
+                                          ") is not supported yet (cyclic, processor and processorCyclic patches are)");
+        }
+        for (label k = 0; k < p.size; ++k) {
+            const auto gi = static_cast<std::size_t>(g0 + k);
+            if (cp.ghostTransform[gi] >= 0) {
+                io::refuse("dynamicMesh", "Laplacian mesh motion with rotational cyclic patches (" + p.name +
+                                              ") is not supported yet");
+            }
+            const label f = p.start + k;
+            const label nb = cp.donorFaces[static_cast<std::size_t>(cp.donorOffsets[gi])];
+            const Vec3 sep = g.faceCentres[nb] - g.faceCentres[f];
+            const label* v = mesh.face(f);
+            const label* w = mesh.face(nb);
+            const scalar tol = scalar(1e-3) * std::sqrt(mag(g.faceAreas[f]));
+            for (label a = 0; a < mesh.faceSize(f); ++a) {
+                label best = -1;
+                scalar bestD = 0;
+                for (label b = 0; b < mesh.faceSize(nb); ++b) {
+                    const scalar d = mag(mesh.points[w[b]] - sep - mesh.points[v[a]]);
+                    if (best < 0 || d < bestD) best = w[b], bestD = d;
+                }
+                if (bestD > tol) {
+                    throw std::runtime_error("cyclic patch " + p.name + ": the points of face " + std::to_string(f) +
+                                             " do not match its neighbour face's");
+                }
+                parent[find(v[a])] = find(best);
+            }
+        }
+    }
+    coupledGroup_.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+    std::vector<label> rootGroup(static_cast<std::size_t>(mesh.nPoints()), -1);
+    std::vector<std::vector<label>> groups;
+    for (label q = 0; q < mesh.nPoints(); ++q) {
+        const label r = find(q);
+        if (rootGroup[r] < 0) {
+            rootGroup[r] = static_cast<label>(groups.size());
+            groups.emplace_back();
+        }
+        groups[rootGroup[r]].push_back(q);
+    }
+    for (std::vector<label>& gr : groups) {
+        if (gr.size() < 2) continue;
+        const auto id = static_cast<label>(coupledPoints_.size());
+        for (label q : gr) coupledGroup_[q] = id;
+        coupledPoints_.push_back(std::move(gr));
+    }
+
+    // Decomposed runs: the points shared between processes (on processor
+    // and processorCyclic patches) and those of the local cyclic groups get
+    // one global id per physical point, so that every copy, on any process
+    // and on either side of a cyclic, takes the same value. Every process
+    // gathers all such points: the same coordinates are the same point
+    // (decomposePar copies them exactly), a local cyclic group joins its
+    // members, and a processorCyclic face's points join the neighbouring
+    // face's points (found at the point plus the separation of the two face
+    // centres).
+    std::vector<parallel::ProcessorPatch> procs;
+    std::vector<char> onProc(static_cast<std::size_t>(mesh.nPoints()), 0);
+    if (!cp.patchNeighbProc.empty()) {
+        label slot = 0;
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            if (cp.patchNeighbProc[pi] < 0) continue;
+            const Patch& p = mesh.patches[pi];
+            parallel::ProcessorPatch pp;
+            pp.patchi = static_cast<label>(pi);
+            pp.neighbProcNo = cp.patchNeighbProc[pi];
+            pp.start = p.start;
+            pp.size = p.size;
+            pp.ghostStart = slot;
+            if (!cp.patchProcTag.empty()) pp.tag = cp.patchProcTag[pi];
+            slot += pp.size;
+            procs.push_back(pp);
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) onProc[v[k]] = 1;
+            }
+        }
+    }
+    if (!parallel::any(!procs.empty())) return;
+    std::vector<label> localIndex(static_cast<std::size_t>(mesh.nPoints()), -1);
+    std::vector<scalar> xyz;
+    std::vector<label> local;
+    for (label q = 0; q < mesh.nPoints(); ++q) {
+        if (!onProc[q] && coupledGroup_[q] < 0) continue;
+        localIndex[q] = static_cast<label>(local.size());
+        local.push_back(q);
+        xyz.insert(xyz.end(), {mesh.points[q].x, mesh.points[q].y, mesh.points[q].z});
+    }
+    // Links (local index, local index) and targets (local index, x, y, z, tol).
+    std::vector<scalar> links;
+    for (const std::vector<label>& gr : coupledPoints_) {
+        for (std::size_t k = 1; k < gr.size(); ++k) {
+            links.push_back(static_cast<scalar>(localIndex[gr[0]]));
+            links.push_back(static_cast<scalar>(localIndex[gr[k]]));
+        }
+    }
+    std::vector<scalar> targets;
+    {
+        std::vector<Vec3> fc;
+        for (const auto& pp : procs)
+            for (label k = 0; k < pp.size; ++k) fc.push_back(g.faceCentres[pp.start + k]);
+        const std::vector<Vec3> nfc = procs.empty() ? std::vector<Vec3>() : parallel::exchangeFaceVectors(procs, fc);
+        for (const auto& pp : procs) {
+            if (mesh.patches[static_cast<std::size_t>(pp.patchi)].type != "processorCyclic") continue;
+            for (label k = 0; k < pp.size; ++k) {
+                const label f = pp.start + k;
+                const auto gi = static_cast<std::size_t>(cp.patchGhostStart[pp.patchi] + k);
+                if (cp.ghostTransform[gi] >= 0) {
+                    io::refuse("dynamicMesh", "Laplacian mesh motion with rotational cyclic patches (" +
+                                                  mesh.patches[pp.patchi].name + ") is not supported yet");
+                }
+                const Vec3 sep = nfc[static_cast<std::size_t>(pp.ghostStart + k)] - g.faceCentres[f];
+                const scalar tol = scalar(1e-3) * std::sqrt(mag(g.faceAreas[f]));
+                const label* v = mesh.face(f);
+                for (label a = 0; a < mesh.faceSize(f); ++a) {
+                    const Vec3 x = mesh.points[v[a]] + sep;
+                    targets.insert(targets.end(), {static_cast<scalar>(localIndex[v[a]]), x.x, x.y, x.z, tol});
+                }
+            }
+        }
+    }
+    std::vector<int> nPts, nLinks, nTargets;
+    const std::vector<scalar> allXyz = parallel::allGatherv(xyz, &nPts);
+    const std::vector<scalar> allLinks = parallel::allGatherv(links, &nLinks);
+    const std::vector<scalar> allTargets = parallel::allGatherv(targets, &nTargets);
+    const auto nAll = static_cast<label>(allXyz.size() / 3);
+    std::vector<label> offset(nPts.size() + 1, 0);
+    for (std::size_t r = 0; r < nPts.size(); ++r) offset[r + 1] = offset[r] + nPts[r] / 3;
+    std::vector<label> gp(static_cast<std::size_t>(nAll));
+    for (label i = 0; i < nAll; ++i) gp[i] = i;
+    const auto gfind = [&](label a) {
+        while (gp[a] != a) a = gp[a] = gp[gp[a]];
+        return a;
+    };
+    const auto join = [&](label a, label b) {
+        a = gfind(a), b = gfind(b);
+        if (a != b) gp[std::max(a, b)] = std::min(a, b);
+    };
+    std::map<std::array<scalar, 3>, label> exact;
+    for (label i = 0; i < nAll; ++i) {
+        const auto [it, fresh] = exact.emplace(std::array<scalar, 3>{allXyz[3 * i], allXyz[3 * i + 1], allXyz[3 * i + 2]}, i);
+        if (!fresh) join(it->second, i);
+    }
+    {
+        std::size_t at = 0;
+        for (std::size_t r = 0; r < nLinks.size(); ++r) {
+            for (int k = 0; k < nLinks[r]; k += 2, at += 2) {
+                join(offset[r] + static_cast<label>(allLinks[at]), offset[r] + static_cast<label>(allLinks[at + 1]));
+            }
+        }
+    }
+    {
+        // Points sorted by x for the target search.
+        std::vector<label> byX(static_cast<std::size_t>(nAll));
+        for (label i = 0; i < nAll; ++i) byX[i] = i;
+        std::sort(byX.begin(), byX.end(), [&](label a, label b) { return allXyz[3 * a] < allXyz[3 * b]; });
+        std::size_t at = 0;
+        for (std::size_t r = 0; r < nTargets.size(); ++r) {
+            for (int k = 0; k < nTargets[r]; k += 5, at += 5) {
+                const label me = offset[r] + static_cast<label>(allTargets[at]);
+                const Vec3 x{allTargets[at + 1], allTargets[at + 2], allTargets[at + 3]};
+                const scalar tol = allTargets[at + 4];
+                auto lo = std::lower_bound(byX.begin(), byX.end(), x.x - tol,
+                                           [&](label a, scalar v) { return allXyz[3 * a] < v; });
+                label best = -1;
+                scalar bestD = tol;
+                for (; lo != byX.end() && allXyz[3 * *lo] <= x.x + tol; ++lo) {
+                    const Vec3 y{allXyz[3 * *lo], allXyz[3 * *lo + 1], allXyz[3 * *lo + 2]};
+                    const scalar d = mag(y - x);
+                    if (d <= bestD) best = *lo, bestD = d;
+                }
+                if (best < 0) {
+                    throw std::runtime_error("processorCyclic patch: a point has no partner across the cyclic");
+                }
+                join(me, best);
+            }
+        }
+    }
+    std::vector<label> id(static_cast<std::size_t>(nAll), -1);
+    nProcPoints_ = 0;
+    for (label i = 0; i < nAll; ++i) {
+        const label r = gfind(i);
+        if (id[r] < 0) id[r] = nProcPoints_++;
+        id[i] = id[r];
+    }
+    const label me = offset[static_cast<std::size_t>(parallel::myRank())];
+    for (std::size_t i = 0; i < local.size(); ++i) procPoints_.push_back({local[i], id[me + static_cast<label>(i)]});
+    // The groups are joined through the global ids.
+    coupledPoints_.clear();
 }
 
 template <class T>
@@ -340,48 +669,120 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t) {
 }
 
 template <class T>
-void LaplacianMotionImpl<T>::correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh,
-                                                const MeshGeometry& pg) const {
-    const MeshGeometry& g = ctx_.mesh().hostGeometry();
-    std::vector<scalar> v(static_cast<std::size_t>(ctx_.nFaces()), scalar(1));
-    if (diffusivityType_ == "inverseDistance") {
+std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity& d, const PolyMesh& mesh,
+                                                              const MeshGeometry& pg) const {
+    const label nIn = mesh.nInternalFaces();
+    const auto nF = static_cast<std::size_t>(mesh.nFaces());
+    std::vector<scalar> v(nF, scalar(1));
+    // Linear interpolation of a cell value to the internal faces.
+    const auto interpolate = [&](const std::vector<scalar>& cell, label f) {
+        const label o = mesh.owner[f], n = mesh.neighbour[f];
+        const Vec3 Sf = pg.faceAreas[f];
+        const scalar dO = std::abs(dot(Sf, pg.faceCentres[f] - pg.cellCentres[o]));
+        const scalar dN = std::abs(dot(Sf, pg.cellCentres[n] - pg.faceCentres[f]));
+        const scalar w = dN / (dO + dN);
+        return w * cell[o] + (1 - w) * cell[n];
+    };
+    // Linear interpolation to the coupled faces (cyclic: the cell across;
+    // processor: the neighbouring process's cell), with the patch weights.
+    // Calls every process (processor exchange). Returns false if there are
+    // none.
+    const Couplings& cp = ctx_.mesh().couplings();
+    const auto interpolateCoupled = [&](const std::vector<scalar>& cell, std::vector<scalar>& out) {
+        std::vector<parallel::ProcessorPatch> procs;
+        if (!cp.patchNeighbProc.empty()) {
+            label slot = 0;
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                if (cp.patchNeighbProc[pi] < 0) continue;
+                parallel::ProcessorPatch pp;
+                pp.patchi = static_cast<label>(pi);
+                pp.neighbProcNo = cp.patchNeighbProc[pi];
+                pp.start = mesh.patches[pi].start;
+                pp.size = mesh.patches[pi].size;
+                pp.ghostStart = slot;
+                if (!cp.patchProcTag.empty()) pp.tag = cp.patchProcTag[pi];
+                slot += pp.size;
+                procs.push_back(pp);
+            }
+        }
+        std::vector<Vec3> send;
+        for (const auto& pp : procs)
+            for (label k = 0; k < pp.size; ++k) send.push_back(Vec3{cell[mesh.owner[pp.start + k]], 0, 0});
+        const std::vector<Vec3> recv = procs.empty() ? std::vector<Vec3>() : parallel::exchangeFaceVectors(procs, send);
+        std::vector<label> procSlot(mesh.patches.size(), -1);
+        for (const auto& pp : procs) procSlot[static_cast<std::size_t>(pp.patchi)] = pp.ghostStart;
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            const label g0 = pi < cp.patchGhostStart.size() ? cp.patchGhostStart[pi] : -1;
+            if (g0 < 0) continue;
+            const Patch& p = mesh.patches[pi];
+            for (label k = 0; k < p.size; ++k) {
+                const auto gi = static_cast<std::size_t>(g0 + k);
+                const scalar w = cp.weight[gi];
+                scalar nb;
+                if (procSlot[pi] >= 0) {
+                    nb = recv[static_cast<std::size_t>(procSlot[pi] + k)].x;
+                } else {
+                    if (cp.donorOffsets[gi + 1] - cp.donorOffsets[gi] != 1) {
+                        io::refuse("dynamicMesh", "the " + d.type + " motion diffusivity with patch " + p.name +
+                                                      " (" + p.type + ") is not supported yet");
+                    }
+                    nb = cell[cp.donorCells[static_cast<std::size_t>(cp.donorOffsets[gi])]];
+                }
+                out[static_cast<std::size_t>(p.start + k)] = w * cell[mesh.owner[p.start + k]] + (1 - w) * nb;
+            }
+        }
+    };
+    if (d.type == "inverseDistance") {
         // 1/distance to the listed patches: the meshWave distance with
         // exact near-wall values (cells and boundary faces; the listed
         // patches' faces get SMALL), interpolated linearly to the internal
         // faces.
         PolyMesh m = mesh;
         for (Patch& p : m.patches) {
-            const bool sel =
-                std::find(diffusivityPatches_.begin(), diffusivityPatches_.end(), p.name) != diffusivityPatches_.end();
+            const bool sel = std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end();
             if (sel)
                 p.type = "wall";
             else if (p.type == "wall")
                 p.type = "patch";
         }
-        const models::WallDistance y = models::meshWaveWallDistance(m, pg, true);
-        const label nIn = mesh.nInternalFaces();
-        std::vector<scalar> pv(static_cast<std::size_t>(mesh.nFaces()), scalar(1));
-        for (label f = 0; f < mesh.nFaces(); ++f) {
-            if (f < nIn) {
-                const label o = mesh.owner[f], n = mesh.neighbour[f];
-                const Vec3 Sf = pg.faceAreas[f];
-                const scalar dO = std::abs(dot(Sf, pg.faceCentres[f] - pg.cellCentres[o]));
-                const scalar dN = std::abs(dot(Sf, pg.cellCentres[n] - pg.faceCentres[f]));
-                const scalar w = dN / (dO + dN);
-                pv[f] = scalar(1) / (w * y.cells[o] + (1 - w) * y.cells[n]);
-            } else {
-                pv[f] = scalar(1) / y.boundary[f - nIn];
-            }
+        const models::WallDistance y = models::meshWaveWallDistance(m, pg, true, cp.empty() ? nullptr : &cp);
+        std::vector<scalar> yf(nF);
+        for (label f = 0; f < mesh.nFaces(); ++f) yf[f] = f < nIn ? interpolate(y.cells, f) : y.boundary[f - nIn];
+        interpolateCoupled(y.cells, yf);
+        for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
+    } else if (d.type == "inverseVolume") {
+        // 1/(cell volume), linearly interpolated; boundary faces take the
+        // adjacent cell's.
+        std::vector<scalar> iv(pg.cellVolumes.size());
+        for (std::size_t c = 0; c < iv.size(); ++c) iv[c] = pg.cellVolumes[c];
+        std::vector<scalar> vf(nF);
+        for (label f = 0; f < mesh.nFaces(); ++f) vf[f] = f < nIn ? interpolate(iv, f) : iv[mesh.owner[f]];
+        // Coupled faces: interpolated with the cell across.
+        interpolateCoupled(iv, vf);
+        for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / vf[f];
+    } else if (d.type == "directional") {
+        const Vec3 dir = d.direction;
+        for (std::size_t f = 0; f < nF; ++f) {
+            const Vec3 n = pg.faceAreas[f] / mag(pg.faceAreas[f]);
+            v[f] = dot(n, Vec3{dir.x * n.x, dir.y * n.y, dir.z * n.z});
         }
-        const std::vector<label>& pf = ctx_.mesh().polyFaces();
-        for (std::size_t f = 0; f < v.size(); ++f) v[f] = pv[static_cast<std::size_t>(pf[f])];
-    } else if (diffusivityType_ == "directional") {
-        const Vec3 d = diffusivityVector_;
-        for (std::size_t f = 0; f < v.size(); ++f) {
-            const Vec3 n = g.faceAreas[f] / mag(g.faceAreas[f]);
-            v[f] = dot(n, Vec3{d.x * n.x, d.y * n.y, d.z * n.z});
-        }
+    } else if (d.type == "quadratic") {
+        v = diffusivityValues(*d.base, mesh, pg);
+        for (scalar& x : v) x = x * x;
+    } else if (d.type == "exponential") {
+        v = diffusivityValues(*d.base, mesh, pg);
+        for (scalar& x : v) x = static_cast<scalar>(std::exp(-d.alpha / static_cast<double>(x)));
     }
+    return v;
+}
+
+template <class T>
+void LaplacianMotionImpl<T>::correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh,
+                                                const MeshGeometry& pg) const {
+    const std::vector<scalar> pv = diffusivityValues(diffusivity_, mesh, pg);
+    const std::vector<label>& pf = ctx_.mesh().polyFaces();
+    std::vector<scalar> v(static_cast<std::size_t>(ctx_.nFaces()));
+    for (std::size_t f = 0; f < v.size(); ++f) v[f] = pv[static_cast<std::size_t>(pf[f])];
     gamma.values().assign(v);
 }
 
@@ -399,17 +800,34 @@ void LaplacianMotionImpl<T>::interpolateToPoints(const PolyMesh& mesh, const Mes
     const std::vector<T> bnd = cellMotion_->boundary().toHost();
     const label nP = mesh.nPoints();
     std::vector<char> onBoundary(static_cast<std::size_t>(nP), 0);
-    // Boundary points: faces of the patches with values (not empty).
-    for (const Patch& p : mesh.patches) {
-        if (p.type == "empty") continue;
+    // Boundary points: faces of the patches with values (not empty, not
+    // coupled). Coupled points take part on every side.
+    const auto skipPatch = [&](std::size_t i) {
+        return mesh.patches[i].type == "empty" || ctx_.coupledPatch(static_cast<label>(i));
+    };
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        if (skipPatch(i)) continue;
+        const Patch& p = mesh.patches[i];
         for (label f = p.start; f < p.start + p.size; ++f) {
             const label* v = mesh.face(f);
             for (label k = 0; k < mesh.faceSize(f); ++k) onBoundary[v[k]] = 1;
         }
     }
+    for (const std::vector<label>& gr : coupledPoints_) {
+        char any = 0;
+        for (label q : gr) any |= onBoundary[q];
+        for (label q : gr) onBoundary[q] = any;
+    }
+    if (nProcPoints_ > 0) {
+        std::vector<scalar> b(static_cast<std::size_t>(nProcPoints_), scalar(0));
+        for (const auto& [q, id] : procPoints_) b[id] = onBoundary[q];
+        parallel::max(b.data(), nProcPoints_);
+        for (const auto& [q, id] : procPoints_) onBoundary[q] = b[id] > 0;
+    }
     std::vector<std::vector<std::pair<scalar, T>>> terms(static_cast<std::size_t>(nP));
-    for (const Patch& p : mesh.patches) {
-        if (p.type == "empty") continue;
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        if (skipPatch(i)) continue;
+        const Patch& p = mesh.patches[i];
         for (label f = p.start; f < p.start + p.size; ++f) {
             const label* v = mesh.face(f);
             for (label k = 0; k < mesh.faceSize(f); ++k) {
@@ -438,6 +856,13 @@ void LaplacianMotionImpl<T>::interpolateToPoints(const PolyMesh& mesh, const Mes
             for (label cc : pc) terms[pi].push_back({scalar(1) / mag(mesh.points[pi] - g.cellCentres[cc]), cells[cc]});
         }
     }
+    // A coupled point gathers the terms of every copy (each copy's own
+    // distances), so the copies get the same value.
+    for (const std::vector<label>& gr : coupledPoints_) {
+        std::vector<std::pair<scalar, T>> all;
+        for (label q : gr) all.insert(all.end(), terms[q].begin(), terms[q].end());
+        for (label q : gr) terms[q] = all;
+    }
     for (label pi = 0; pi < nP; ++pi) {
         const auto& t = terms[pi];
         if (t.empty()) continue;
@@ -447,23 +872,87 @@ void LaplacianMotionImpl<T>::interpolateToPoints(const PolyMesh& mesh, const Mes
         for (const auto& e : t) v = v + (e.first / s) * e.second;
         pointValues_[pi] = v;
     }
+    // Processor points: the weights and weighted values summed over the
+    // processes that hold the point.
+    if (nProcPoints_ > 0) {
+        constexpr int nc = kVector ? 3 : 1;
+        std::vector<scalar> b(static_cast<std::size_t>(nProcPoints_) * (nc + 1), scalar(0));
+        for (const auto& [q, id] : procPoints_) {
+            scalar* r = &b[static_cast<std::size_t>(id) * (nc + 1)];
+            for (const auto& e : terms[q]) {
+                r[0] += e.first;
+                if constexpr (kVector) {
+                    r[1] += e.first * e.second.x;
+                    r[2] += e.first * e.second.y;
+                    r[3] += e.first * e.second.z;
+                } else {
+                    r[1] += e.first * e.second;
+                }
+            }
+        }
+        parallel::sum(b.data(), static_cast<int>(b.size()));
+        for (const auto& [q, id] : procPoints_) {
+            const scalar* r = &b[static_cast<std::size_t>(id) * (nc + 1)];
+            if (r[0] <= 0) continue;
+            if constexpr (kVector) {
+                pointValues_[q] = Vec3{r[1] / r[0], r[2] / r[0], r[3] / r[0]};
+            } else {
+                pointValues_[q] = r[1] / r[0];
+            }
+        }
+    }
 }
 
 template <class T>
 void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeometry& g) {
     if constexpr (kVector) {
-        // Constraint patches constrain their points to the patch plane
-        // (wedge, symmetryPlane, empty: the patch's mean normal) and slip
-        // patches to the plane normal to the point normal. Applied after the
-        // fixed values, to every point of the patch.
+        // The point normals of a patch (sum of its unit face normals).
+        const auto pointNormals = [&](const Patch& p) {
+            std::vector<Vec3> pn(static_cast<std::size_t>(mesh.nPoints()), Vec3{});
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const scalar a = mag(g.faceAreas[f]);
+                if (a <= 0) continue;  // degenerate (wedge axis) faces
+                const Vec3 n = g.faceAreas[f] / a;
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) pn[v[k]] = pn[v[k]] + n;
+            }
+            return pn;
+        };
+        // The fixed-value and slip conditions in patch order, as OpenFOAM
+        // evaluates them: on a point shared by two such patches the later
+        // patch wins (a slip wall projects the value it finds, a fixed
+        // value overwrites it).
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            const Patch& p = mesh.patches[i];
+            const PointPatch& pp = pointPatches_[i];
+            if (p.size == 0 || isConstraintType(p.type)) continue;
+            if (pp.fixed()) {
+                for (std::size_t k = 0; k < pp.points.size(); ++k)
+                    pointValues_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
+            } else if (pp.type == "slip") {
+                const std::vector<Vec3> pn = pointNormals(p);
+                for (label q : pp.points) {
+                    const Vec3 n = pn[static_cast<std::size_t>(q)];
+                    if (mag(n) <= 0) continue;
+                    const Vec3 u = unit(n);
+                    Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                    v = v - u * dot(u, v);
+                }
+            }
+        }
+        // Constraint patches then constrain their points to the patch plane
+        // (wedge, symmetryPlane: the patch's mean normal; symmetry and empty:
+        // the plane normal to the point normal, as an empty patch usually
+        // holds both the front and the back planes), to every point of the
+        // patch, fixed ones included.
         std::vector<PointConstraint> pc(static_cast<std::size_t>(mesh.nPoints()));
         bool any = false;
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
             const PointPatch& pp = pointPatches_[i];
             if (p.size == 0) continue;
-            const bool planar = p.type == "wedge" || p.type == "symmetryPlane" || p.type == "empty";
-            const bool slip = pp.type == "slip" || p.type == "symmetry";
+            const bool planar = p.type == "wedge" || p.type == "symmetryPlane";
+            const bool slip = p.type == "symmetry" || p.type == "empty";
             if (!planar && !slip) continue;
             any = true;
             if (planar) {
@@ -472,13 +961,10 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
                 const Vec3 n = unit(s);
                 for (label q : pp.points) pc[static_cast<std::size_t>(q)].apply(n);
             } else {
-                std::vector<Vec3> pn(static_cast<std::size_t>(mesh.nPoints()), Vec3{});
-                for (label f = p.start; f < p.start + p.size; ++f) {
-                    const Vec3 n = g.faceAreas[f] / mag(g.faceAreas[f]);
-                    const label* v = mesh.face(f);
-                    for (label k = 0; k < mesh.faceSize(f); ++k) pn[v[k]] = pn[v[k]] + n;
+                const std::vector<Vec3> pn = pointNormals(p);
+                for (label q : pp.points) {
+                    if (mag(pn[q]) > 0) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));
                 }
-                for (label q : pp.points) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));
             }
         }
         if (!any) return;
@@ -525,16 +1011,27 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     updatePointBoundary(t);
     constrainPoints(mesh, pg);
     std::vector<Vec3> p;
+    const scalar dt = static_cast<scalar>(deltaT);
     if constexpr (kVector) {
-        (void)deltaT;
-        p = points0_;
-        for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + pointValues_[i];
+        if (displacement_) {
+            const std::vector<Vec3> base = solidBody_ ? solidBody_->points(t) : points0_;
+            p = base;
+            for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + pointValues_[i];
+            for (const label i : frozenPoints_) p[static_cast<std::size_t>(i)] = base[static_cast<std::size_t>(i)];
+        } else {
+            p = mesh.points;
+            for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + dt * pointValues_[i];
+        }
     } else {
         p = mesh.points;
-        const scalar dt = static_cast<scalar>(deltaT);
         for (label i = 0; i < mesh.nPoints(); ++i) {
             scalar& x = cmpt_ == 0 ? p[i].x : cmpt_ == 1 ? p[i].y : p[i].z;
-            x = x + dt * pointValues_[i];
+            if (displacement_) {
+                const Vec3& q0 = points0_[static_cast<std::size_t>(i)];
+                x = (cmpt_ == 0 ? q0.x : cmpt_ == 1 ? q0.y : q0.z) + pointValues_[i];
+            } else {
+                x = x + dt * pointValues_[i];
+            }
         }
     }
     if (twoD_.active()) twoD_.correct(p);
@@ -544,7 +1041,7 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
 template <class T>
 std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
     std::vector<io::FieldData> out;
-    io::FieldData c = toFieldData(*cellMotion_, kVector ? dimensions(0, 1, 0) : dimensions(0, 1, -1));
+    io::FieldData c = toFieldData(*cellMotion_, displacement_ ? dimensions(0, 1, 0) : dimensions(0, 1, -1));
     for (std::size_t i = 0; i < c.patches.size() && i < pointPatches_.size(); ++i) {
         if (pointPatches_[i].fixed()) {
             c.patches[i].type = "cellMotion";
@@ -573,12 +1070,20 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
 
 }  // namespace
 
-std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, const PolyMesh& mesh, const io::Case& c,
+std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                                      const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
-    if (motion.solver() == "displacementLaplacian") {
-        return std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, c, startTime, motion.coeffs(), -1);
+    const std::string& s = motion.solver();
+    const bool sbd = s == "solidBodyDisplacementLaplacian";
+    const bool displacement = sbd || s == "displacementLaplacian" || s == "displacementComponentLaplacian";
+    if (sbd || s == "displacementLaplacian" || s == "velocityLaplacian") {
+        auto m = std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, points0, c, startTime, motion.coeffs(), -1,
+                                                             displacement);
+        if (sbd) m->setSolidBody(motion);
+        return m;
     }
-    return std::make_unique<LaplacianMotionImpl<scalar>>(ctx, mesh, c, startTime, motion.coeffs(), motion.component());
+    return std::make_unique<LaplacianMotionImpl<scalar>>(ctx, mesh, points0, c, startTime, motion.coeffs(),
+                                                         motion.component(), displacement);
 }
 
 }  // namespace vela::solvers

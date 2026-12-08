@@ -51,6 +51,10 @@ public:
 
     Array<T>& internal() { return internal_; }
     const Array<T>& internal() const { return internal_; }
+    // Sets the owned cells' values (nCells entries; the ghost slots are
+    // kept, filled by the next operator or updateGhosts()). Use this, not
+    // internal().assign(), which would drop the ghost slots.
+    void setInternal(const std::vector<T>& owned);
     Array<T>& boundary() { return boundary_; }
     const Array<T>& boundary() const { return boundary_; }
 
@@ -64,6 +68,9 @@ public:
     // the patch coefficients first where that has not happened since the
     // last evaluation (OpenFOAM's evaluate()).
     void correctBoundaryConditions();
+    // The same for the patches that fix the value only (OpenFOAM's
+    // correctUphiBCs after a mesh motion).
+    void correctFixedValueBoundaries();
     // Coefficient updates (flux, other fields, time) of patches not yet
     // updated since their last evaluation; fvm operators call this.
     void updateCoeffs(const PatchUpdateArgs& args = {});
@@ -91,6 +98,7 @@ public:
     void storeOldTime();
     label nOldTimes() const { return nOld_; }
     const Array<T>& oldTime() const { return old_; }
+    Array<T>& oldTimeRef() { return old_; }
     const Array<T>& oldOldTime() const { return oldOld_; }
     // Boundary values at the old-time levels (stored with the internal ones).
     const Array<T>& oldTimeBoundary() const { return oldB_; }
@@ -158,6 +166,7 @@ private:
 using volScalarField = VolField<scalar>;
 using volVectorField = VolField<Vec3>;
 using volTensorField = VolField<Tensor>;
+using volSymmTensorField = VolField<SymmTensor>;
 using surfaceScalarField = SurfaceField<scalar>;
 using surfaceVectorField = SurfaceField<Vec3>;
 

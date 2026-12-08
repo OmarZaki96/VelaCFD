@@ -281,7 +281,7 @@ functions { readURef { type readFields; libs ("libfieldFunctionObjects.so"); fie
 EOF
 cat > "$c/constant/fvOptions" <<EOF
 $H
-damping { type acousticDampingSource; selectionMode cellZone; cellZone dampZone; fields (U);
+damping { type acousticDampingSource; selectionMode cellZone; cellZone dampZone;
     frequency 2; w 15; URef URef; origin (0.2 0.1 0.1); radius1 0.2; radius2 0.6; }
 EOF
 cases+=("acousticDamping|5|constant/fvOptions|s/radius2 0.6/radius2 0.6006/|U p phi")

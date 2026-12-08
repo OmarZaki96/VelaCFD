@@ -1,0 +1,558 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Adaptive mesh refinement of the incompressible transient solvers
+// (pimpleFoam and interFoam with a dynamicRefineFvMesh), following
+// OpenFOAM v1912:
+//
+//  - at the start of every refineInterval-th time step (after the time
+//    increment) the refinement field selects cells to split into 8 and
+//    split cells to merge back (vela/mesh/dynamic_refinement.hpp);
+//  - the fields are mapped to the new mesh as v1912's mapPolyMesh does:
+//    new cells copy their parent, merged cells take the volume-weighted
+//    mean of their children; a face split by a refinement copies its
+//    parent face's value (the whole flux, no flip), a merged face takes the
+//    mean of its parts, and a new face inside a refined cell takes the mean
+//    over the other faces of its two cells (fluxes: of the flux velocities
+//    phi Sf/|Sf|^2, dotted with its own Sf);
+//  - the solver is rebuilt on the new mesh from the mapped fields (served
+//    through an io::CaseOverlay) and continues the time step: with
+//    correctPhi (the default), phi becomes the flux of the mapped Uf, made
+//    divergence free by CorrectPhi.
+//  Between changes the mesh is static, but as a dynamic mesh the pressure
+//  equation's flux correction uses Uf's old time level.
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
+#include <fstream>
+#include <ostream>
+#include <random>
+#include <sstream>
+#include <type_traits>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/mesh/dynamic_refinement.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/incompressible.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::solvers {
+
+struct MeshRefinement {
+    std::unique_ptr<io::Dictionary> dict;
+    DynamicRefinementControls controls;
+    std::unique_ptr<DynamicRefinement> engine;
+    std::string snapshotDir;      // the rebuilt solvers' fields
+    bool meshWritten = false;     // the current mesh is written
+    // Values OpenFOAM computes once on the starting mesh (interfaceProperties'
+    // deltaN), kept for the rebuilt solvers.
+    std::map<std::string, scalar> startValues;
+    MeshRefinement() = default;
+    MeshRefinement(const MeshRefinement&) = delete;
+    MeshRefinement& operator=(const MeshRefinement&) = delete;
+    ~MeshRefinement() {
+        if (snapshotDir.empty()) return;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(snapshotDir, ec)) fs::remove(e.path(), ec);
+        fs::remove(snapshotDir, ec);
+    }
+};
+
+namespace {
+
+// The refinement a solver built from an overlay continues with.
+std::shared_ptr<MeshRefinement>& carriedRefinement() {
+    static std::shared_ptr<MeshRefinement> r;
+    return r;
+}
+
+// ---- field mapping ----------------------------------------------------------------
+
+// Number of components of a "List<type>" token.
+int listComponents(const std::string& t) {
+    if (t.find("List<scalar>") != std::string::npos) return 1;
+    if (t.find("List<vector>") != std::string::npos) return 3;
+    if (t.find("List<symmTensor>") != std::string::npos) return 6;
+    if (t.find("List<sphericalTensor>") != std::string::npos) return 1;
+    if (t.find("List<tensor>") != std::string::npos) return 9;
+    return 0;
+}
+
+std::string listText(const std::vector<double>& v, int n) {
+    const char* type = n == 1 ? "scalar" : n == 3 ? "vector" : n == 6 ? "symmTensor" : "tensor";
+    std::ostringstream os;
+    os.precision(17);
+    os << "nonuniform List<" << type << "> " << v.size() / static_cast<std::size_t>(n) << " (";
+    for (std::size_t i = 0; i < v.size(); i += static_cast<std::size_t>(n)) {
+        if (n == 1) {
+            os << v[i] << " ";
+        } else {
+            os << "(";
+            for (int c = 0; c < n; ++c) os << (c ? " " : "") << v[i + static_cast<std::size_t>(c)];
+            os << ") ";
+        }
+    }
+    os << ")";
+    return os.str();
+}
+
+// One topology change: the meshes before and after and the map.
+struct MeshChange {
+    const PolyMesh* oldMesh;
+    const PolyMesh* newMesh;
+    const HexRefinementMap* map;
+};
+
+// Per new boundary face of patch `pi`, the old boundary faces (patch-local
+// indices of the same patch) whose mean it takes (one for a copy).
+std::vector<std::vector<label>> patchSources(const MeshChange& ch, std::size_t pi) {
+    const Patch& np = ch.newMesh->patches[pi];
+    const Patch& op = ch.oldMesh->patches[pi];
+    std::vector<std::vector<label>> out(static_cast<std::size_t>(np.size));
+    for (label k = 0; k < np.size; ++k) {
+        const label f = np.start + k;
+        if (ch.map->faceKind[f] == HexRefinementMap::FaceKind::merged) {
+            for (label g : ch.map->faceSources[f]) out[k].push_back(g - op.start);
+        } else {
+            out[k].push_back(ch.map->faceMap[f] - op.start);
+        }
+    }
+    return out;
+}
+
+std::vector<double> meanOf(const std::vector<double>& old, const std::vector<std::vector<label>>& src, int n) {
+    std::vector<double> out(src.size() * static_cast<std::size_t>(n), 0.0);
+    for (std::size_t i = 0; i < src.size(); ++i) {
+        for (int c = 0; c < n; ++c) {
+            double s = 0;
+            for (label j : src[i]) s += old[static_cast<std::size_t>(j) * n + c];
+            out[i * n + c] = s / static_cast<double>(src[i].size());
+        }
+    }
+    return out;
+}
+
+// Maps the non-uniform entries of a patch dictionary (refValue, gradient, ...).
+void mapPatchDict(io::Dictionary& d, const std::vector<std::vector<label>>& src, std::size_t oldSize) {
+    for (const io::Entry* e : d.entries()) {
+        if (!e->isStream() || e->keyword() == "value") continue;
+        const io::TokenList& t = e->stream();
+        if (t.empty() || !t[0].isWord("nonuniform") || t.size() < 2) continue;
+        const int n = t[1].compound ? (t[1].compound->isLabel ? 0 : t[1].compound->nComponents)
+                                    : listComponents(t[1].text);
+        if (n == 0) continue;
+        const std::vector<double> old = io::readPatchEntry(d, e->keyword(), n, oldSize);
+        d.setText(e->keyword(), listText(meanOf(old, src, n), n));
+    }
+}
+
+template <class T>
+void fillBoundaryValues(const fv::VolField<T>& field, io::FieldData& d) {
+    if (d.className.rfind("vol", 0) != 0) return;
+    const std::vector<T> b = field.boundaryToHost();
+    for (label i = 0; i < field.nPatches() && static_cast<std::size_t>(i) < d.patches.size(); ++i) {
+        io::PatchFieldData& pd = d.patches[static_cast<std::size_t>(i)];
+        const fv::PatchField<T>& pf = field.patchField(i);
+        if (pd.hasValue || pf.isEmpty() || pf.coupled()) continue;
+        pd.hasValue = true;
+        pd.valueUniform = false;
+        pd.value.clear();
+        for (label k = 0; k < pf.size(); ++k) {
+            if constexpr (std::is_same_v<T, scalar>) {
+                pd.value.push_back(static_cast<double>(b[pf.boundaryStart() + k]));
+            } else {
+                const Vec3& v = b[pf.boundaryStart() + k];
+                pd.value.insert(pd.value.end(), {double(v.x), double(v.y), double(v.z)});
+            }
+        }
+    }
+}
+
+void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>& oldVolumes,
+              const MeshGeometry* newGeometry) {
+    const int n = f.nComponents;
+    const PolyMesh& om = *ch.oldMesh;
+    const PolyMesh& nm = *ch.newMesh;
+    const HexRefinementMap& map = *ch.map;
+    const bool vol = f.className.rfind("vol", 0) == 0;
+    const bool surface = f.className.rfind("surface", 0) == 0;
+    if (!vol && !surface) throw std::runtime_error("adaptive refinement: cannot map field " + f.name);
+    std::vector<std::vector<std::vector<label>>> bsrc(nm.patches.size());
+    for (std::size_t pi = 0; pi < nm.patches.size(); ++pi) bsrc[pi] = patchSources(ch, pi);
+
+    if (vol) {
+        if (!f.internalUniform) {
+            std::vector<double> out(map.cellMap.size() * static_cast<std::size_t>(n));
+            for (std::size_t c = 0; c < map.cellMap.size(); ++c) {
+                for (int k = 0; k < n; ++k) {
+                    if (map.cellMap[c] >= 0) {
+                        out[c * n + k] = f.internal[static_cast<std::size_t>(map.cellMap[c]) * n + k];
+                    } else {
+                        double s = 0, v = 0;
+                        for (label o : map.cellSources[c]) {
+                            s += oldVolumes[o] * f.internal[static_cast<std::size_t>(o) * n + k];
+                            v += oldVolumes[o];
+                        }
+                        out[c * n + k] = s / v;
+                    }
+                }
+            }
+            f.internal = std::move(out);
+        }
+    } else {
+        // All face values of the old mesh: internal, then the patches.
+        const label nOldF = om.nFaces(), nOldI = om.nInternalFaces();
+        std::vector<double> oldAll(static_cast<std::size_t>(nOldF) * n, 0.0);
+        const std::vector<double> oi = f.internalValues(static_cast<std::size_t>(nOldI));
+        std::copy(oi.begin(), oi.end(), oldAll.begin());
+        for (std::size_t pi = 0; pi < om.patches.size() && pi < f.patches.size(); ++pi) {
+            const Patch& p = om.patches[pi];
+            const std::vector<double> pv = f.patchValues(pi, static_cast<std::size_t>(p.size));
+            if (pv.empty()) continue;
+            std::copy(pv.begin(), pv.end(), oldAll.begin() + static_cast<std::ptrdiff_t>(p.start) * n);
+        }
+        const label nF = nm.nFaces(), nI = nm.nInternalFaces();
+        std::vector<double> all(static_cast<std::size_t>(nF) * n, 0.0);
+        for (label fi = 0; fi < nF; ++fi) {
+            const auto kind = map.faceKind[fi];
+            for (int k = 0; k < n; ++k) {
+                if (kind == HexRefinementMap::FaceKind::copy) {
+                    all[fi * n + k] = oldAll[static_cast<std::size_t>(map.faceMap[fi]) * n + k];
+                } else if (kind == HexRefinementMap::FaceKind::merged) {
+                    double s = 0;
+                    for (label g : map.faceSources[fi]) s += oldAll[static_cast<std::size_t>(g) * n + k];
+                    all[fi * n + k] = s / static_cast<double>(map.faceSources[fi].size());
+                }
+            }
+        }
+        for (label fi = 0; fi < nF; ++fi) {
+            if (map.faceKind[fi] != HexRefinementMap::FaceKind::newInternal) continue;
+            const auto& src = map.faceSources[fi];
+            if (n == 1) {
+                // A flux: of the mean flux velocity of the source faces.
+                Vec3 u{};
+                for (label g : src) {
+                    const Vec3& Sg = newGeometry->faceAreas[g];
+                    u += (static_cast<scalar>(all[g]) / dot(Sg, Sg)) * Sg;
+                }
+                u /= static_cast<scalar>(src.size());
+                all[fi] = dot(newGeometry->faceAreas[fi], u);
+            } else {
+                for (int k = 0; k < n; ++k) {
+                    double s = 0;
+                    for (label g : src) s += all[static_cast<std::size_t>(g) * n + k];
+                    all[fi * n + k] = s / static_cast<double>(src.size());
+                }
+            }
+        }
+        if (!f.internalUniform) f.internal.assign(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(nI) * n);
+        for (std::size_t pi = 0; pi < nm.patches.size() && pi < f.patches.size(); ++pi) {
+            io::PatchFieldData& pd = f.patches[pi];
+            if (!pd.hasValue || pd.valueUniform) continue;
+            const Patch& p = nm.patches[pi];
+            pd.value.assign(all.begin() + static_cast<std::ptrdiff_t>(p.start) * n,
+                            all.begin() + static_cast<std::ptrdiff_t>(p.start + p.size) * n);
+        }
+        // Other patch entries map like volume fields' (below).
+    }
+    for (std::size_t pi = 0; pi < nm.patches.size() && pi < f.patches.size(); ++pi) {
+        io::PatchFieldData& pd = f.patches[pi];
+        const std::size_t oldSize = static_cast<std::size_t>(om.patches[pi].size);
+        if (vol && pd.hasValue && !pd.valueUniform) pd.value = meanOf(pd.value, bsrc[pi], n);
+        (void)oldSize;
+        mapPatchDict(pd.dict, bsrc[pi], oldSize);
+    }
+}
+
+}  // namespace
+
+// ---- set-up -------------------------------------------------------------------------
+
+void IncompressibleSolver::createRefinement() {
+    if (io::caseOverlay()) {
+        refinement_ = carriedRefinement();
+        return;
+    }
+    const std::string file = case_.dir() + "/constant/dynamicMeshDict";
+    if (!io::fileExists(file)) return;
+    io::ParseOptions po;
+    po.caseDir = case_.dir();
+    auto dict = std::make_unique<io::Dictionary>(io::readDictionary(file, po));
+    std::string type = "staticFvMesh";
+    if (const io::Entry* e = dict->findEntry("dynamicFvMesh"); e && e->isStream() && e->stream().size() == 1)
+        type = e->stream()[0].text;
+    if (type != "dynamicRefineFvMesh") return;
+    io::notices().watch(*dict, "constant/dynamicMeshDict");
+    dict->findEntry("dynamicFvMesh");
+    auto r = std::make_shared<MeshRefinement>();
+    const io::Dictionary* sub = dict->findDict("dynamicRefineFvMeshCoeffs");
+    const io::Dictionary& d = sub ? *sub : *dict;
+    DynamicRefinementControls& c = r->controls;
+    c.refineInterval = d.get<label>("refineInterval");
+    c.field = d.get<std::string>("field");
+    c.lowerRefineLevel = d.get<scalar>("lowerRefineLevel");
+    c.upperRefineLevel = d.get<scalar>("upperRefineLevel");
+    c.unrefineLevel = d.getOrDefault<scalar>("unrefineLevel", std::numeric_limits<scalar>::max());
+    c.nBufferLayers = d.get<label>("nBufferLayers");
+    c.maxRefinement = d.get<label>("maxRefinement");
+    c.maxCells = d.get<label>("maxCells");
+    c.dumpLevel = d.getOrDefault<bool>("dumpLevel", false);
+    if (const io::Entry* e = d.findEntry("correctFluxes")) {
+        // ((phi none) (nHatf none) ...)
+        const io::TokenList& t = e->stream();
+        std::vector<std::string> words;
+        for (const auto& tok : t) {
+            if (tok.isStringOrWord()) words.push_back(tok.text);
+        }
+        for (std::size_t i = 0; i + 1 < words.size(); i += 2) c.correctFluxes.emplace_back(words[i], words[i + 1]);
+        for (const auto& [phiName, UName] : c.correctFluxes) {
+            if (UName != "none")
+                io::refuse("dynamicMesh", "dynamicRefineFvMesh correctFluxes (" + phiName + " " + UName +
+                                              "): only 'none' is supported so far");
+        }
+    }
+    if (c.maxRefinement <= 0) throw std::runtime_error("dynamicRefineFvMesh: maxRefinement must be positive");
+    if (parallel::active()) io::refuse("dynamicMesh", "dynamicRefineFvMesh in a decomposed run is not supported yet");
+    for (const Patch& p : polyMesh_->patches) {
+        if (p.type == "empty" || p.type == "wedge")
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a 2-D mesh (patch " + p.name + " is " + p.type +
+                                          "): OpenFOAM v1912 refines it in 3-D");
+        if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor" || p.type == "cyclicACMI")
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + p.type + " patches is not supported yet");
+    }
+    const io::MeshExtras& ex = case_.meshExtras();
+    if (!ex.cellZones.empty() || !ex.faceZones.empty() || !ex.pointZones.empty())
+        io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with zones is not supported yet");
+    if (io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces") ||
+        io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/cellLevel") ||
+        io::fileExists(case_.dir() + "/constant/polyMesh/cellLevel"))
+        io::refuse("dynamicMesh", "restarting a dynamicRefineFvMesh run from a refined mesh is not supported yet");
+    if (const io::Dictionary* fns = case_.control().dict.findDict("functions"); fns && !fns->empty())
+        io::refuse("dynamicMesh", "function objects with dynamicRefineFvMesh are not supported yet");
+    try {
+        r->engine = std::make_unique<DynamicRefinement>(*polyMesh_, c);
+    } catch (const std::runtime_error& e) {
+        io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh: ") + e.what());
+    }
+    {
+        std::random_device rd;
+        const fs::path dir =
+            fs::temp_directory_path() / ("vela-refine-" + std::to_string(::getpid()) + "-" + std::to_string(rd()));
+        fs::create_directories(dir);
+        r->snapshotDir = dir.string();
+    }
+    r->dict = std::move(dict);
+    refinement_ = std::move(r);
+}
+
+const fv::volScalarField* IncompressibleSolver::refinementField(const std::string& name) const {
+    if (!setup_.passive && name == p_->name()) return p_.get();
+    if (const fv::volScalarField* f = findExtraScalarField(name)) return f;
+    return turbulence_ ? turbulence_->findField(name) : nullptr;
+}
+
+scalar IncompressibleSolver::startValue(const std::string& name, scalar value) {
+    if (!refinement_) return value;
+    return refinement_->startValues.emplace(name, value).first->second;
+}
+
+// ---- the update ---------------------------------------------------------------------
+
+bool IncompressibleSolver::refineMesh() {
+    if (!refinement_) return false;
+    const DynamicRefinementControls& c = refinement_->controls;
+    if (c.refineInterval <= 0 || time_->timeIndex() % c.refineInterval != 0) return false;
+    const fv::volScalarField* field = refinementField(c.field);
+    if (!field) throw std::runtime_error("dynamicRefineFvMesh: no field " + c.field);
+    mem::synchronize();
+    const std::vector<scalar> values = field->internal().toHost();
+
+    std::vector<std::unique_ptr<PolyMesh>> meshes;
+    std::vector<HexRefinementMap> maps;
+    std::vector<std::vector<scalar>> oldVolumes;
+    meshes.push_back(std::make_unique<PolyMesh>(refinement_->engine->hex().mesh()));
+    const auto geometry = [](const PolyMesh& m, std::vector<Vec3>& cc, std::vector<Vec3>& fc) {
+        MeshGeometry g = computeGeometry(m);
+        cc = std::move(g.cellCentres);
+        fc = std::move(g.faceCentres);
+    };
+    const bool changed = refinement_->engine->update(
+        values, geometry,
+        [&](const HexRefinementMap& map) {
+            oldVolumes.push_back(computeGeometry(*meshes.back()).cellVolumes);
+            maps.push_back(map);
+            meshes.push_back(std::make_unique<PolyMesh>(refinement_->engine->hex().mesh()));
+        },
+        log_);
+    if (!changed) return false;
+
+    // The fields mapped to the new mesh, written for the rebuilt solver.
+    std::vector<io::FieldData> data = collectFieldData(true);
+    // OpenFOAM maps every boundary value and evaluates the conditions only
+    // when the solver next corrects them, so the snapshot keeps the current
+    // values of conditions that do not write one (zeroGradient), and the
+    // rebuilt solver restores the mapped values (resume()).
+    for (io::FieldData& f : data) {
+        if (const fv::volScalarField* sf = ctx_->registry().scalarField(f.name)) {
+            fillBoundaryValues(*sf, f);
+        } else if (const fv::volVectorField* vf = ctx_->registry().vectorField(f.name)) {
+            fillBoundaryValues(*vf, f);
+        }
+    }
+    for (std::size_t i = 0; i < maps.size(); ++i) {
+        const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
+        const MeshGeometry g = computeGeometry(*meshes[i + 1]);
+        for (io::FieldData& f : data) mapField(f, ch, oldVolumes[i], &g);
+    }
+    const std::string& dir = refinement_->snapshotDir;
+    {
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(dir, ec)) fs::remove(e.path(), ec);
+    }
+    io::WriteOptions wo;
+    wo.binary = true;
+    for (const io::FieldData& f : data) io::writeField(dir + "/" + f.name, f, time_->timeName(), wo);
+
+    auto overlay = std::make_shared<io::CaseOverlay>();
+    overlay->time = io::TimeDir{time_->value(), time_->timeName()};
+    overlay->mesh = refinement_->engine->hex().mesh();
+    overlay->extras = case_.meshExtras();
+    overlay->fieldDir = dir;
+    refinement_->meshWritten = false;
+
+    auto st = std::make_unique<ResumeState>();
+    st->time = std::move(time_);
+    st->refinement = refinement_;
+    st->overlay = std::move(overlay);
+    st->nIterations = nIterations_;
+    st->cumulativeContErr = cumulativeContErr_;
+    st->unreadScanned = unreadScanned_;
+    st->setupSeconds = setupSeconds_;
+    st->writeSeconds = writeSeconds_;
+    st->cpu0 = cpu0_;
+    st->start = start_;
+    st->loopStart = loopStart_;
+    st->lastMark = lastMark_;
+    resumeOut_ = std::move(st);
+    return true;
+}
+
+std::unique_ptr<ResumeState> IncompressibleSolver::takeResumeState() {
+    if (resumeOut_) {
+        io::setCaseOverlay(resumeOut_->overlay);
+        carriedRefinement() = resumeOut_->refinement;
+    } else {
+        io::setCaseOverlay(nullptr);
+        carriedRefinement().reset();
+    }
+    return std::move(resumeOut_);
+}
+
+namespace {
+// OpenFOAM maps the boundary values with the fields and evaluates them only
+// when the field is next corrected: the rebuilt solver's fields take the
+// mapped values (a zeroGradient face of a merged cell keeps the mean of
+// its parts' values, not the merged cell's value).
+template <class T>
+void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
+    std::vector<T> b = f.boundary().toHost();
+    bool any = false;
+    for (label i = 0; i < f.nPatches() && static_cast<std::size_t>(i) < d.patches.size(); ++i) {
+        const fv::PatchField<T>& pf = f.patchField(i);
+        if (pf.isEmpty() || pf.coupled() || pf.size() == 0 || !d.patches[i].hasValue) continue;
+        const std::vector<double> v = d.patchValues(static_cast<std::size_t>(i), static_cast<std::size_t>(pf.size()));
+        for (label k = 0; k < pf.size(); ++k) {
+            if constexpr (std::is_same_v<T, scalar>) {
+                b[pf.boundaryStart() + k] = static_cast<scalar>(v[k]);
+            } else {
+                b[pf.boundaryStart() + k] = Vec3{static_cast<scalar>(v[3 * k]), static_cast<scalar>(v[3 * k + 1]),
+                                                 static_cast<scalar>(v[3 * k + 2])};
+            }
+        }
+        any = true;
+    }
+    if (any) f.boundary().assign(b);
+}
+}  // namespace
+
+void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
+    time_ = std::move(st->time);
+    nIterations_ = st->nIterations;
+    cumulativeContErr_ = st->cumulativeContErr;
+    unreadScanned_ = st->unreadScanned;
+    setupSeconds_ = st->setupSeconds;
+    writeSeconds_ = st->writeSeconds;
+    cpu0_ = st->cpu0;
+    start_ = st->start;
+    loopStart_ = st->loopStart;
+    lastMark_ = st->lastMark;
+    ctx_->registry().setTime(time_->value());
+    ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+    resuming_ = true;
+    topoChanged_ = true;
+    for (const auto& e : fs::directory_iterator(st->overlay->fieldDir)) {
+        const std::string name = e.path().filename().string();
+        const fv::FieldRegistry& reg = ctx_->registry();
+        if (const fv::volScalarField* f = reg.scalarField(name)) {
+            restoreBoundaryValues(const_cast<fv::volScalarField&>(*f), case_.readField(name, time_->timeName()));
+        } else if (const fv::volVectorField* v = reg.vectorField(name)) {
+            restoreBoundaryValues(const_cast<fv::volVectorField&>(*v), case_.readField(name, time_->timeName()));
+        }
+    }
+}
+
+void IncompressibleSolver::correctPhiTopoChange() {
+    const fv::FvView v = ctx_->view();
+    const Vec3* uf = Uf_.data();
+    scalar* ph = phi_->values().data();
+    parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf[f]) : scalar(0); });
+    U_->correctFixedValueBoundaries();
+    correctPhiAfterMotion();
+}
+
+// ---- output -------------------------------------------------------------------------
+
+namespace {
+void writeLabelList(const std::string& path, const std::string& location, const std::string& object,
+                    const std::vector<label>& values, const io::WriteOptions& opts) {
+    std::ofstream os(path);
+    io::WriteOptions ascii = opts;
+    ascii.binary = false;
+    os << io::fileHeader("labelList", location, object, ascii);
+    os << values.size() << "\n(\n";
+    for (label v : values) os << v << "\n";
+    os << ")\n" << io::fileFooter();
+}
+}  // namespace
+
+void IncompressibleSolver::writeRefinedMesh() const {
+    if (!refinement_) return;
+    const std::string tname = time_->timeName();
+    const std::string tdir = case_.dataDir() + "/" + tname;
+    const HexRefinement& hex = refinement_->engine->hex();
+    const io::WriteOptions opts = case_.control().writeOptions();
+    if (!refinement_->meshWritten) {
+        io::writePolyMesh(hex.mesh(), tdir + "/polyMesh", opts);
+        writeLabelList(tdir + "/polyMesh/cellLevel", tname + "/polyMesh", "cellLevel", hex.cellLevel(), opts);
+        writeLabelList(tdir + "/polyMesh/pointLevel", tname + "/polyMesh", "pointLevel", hex.pointLevel(), opts);
+        refinement_->meshWritten = true;
+    }
+    if (refinement_->controls.dumpLevel) {
+        // dumpLevel: the refinement level as a cell field.
+        fv::volScalarField level(*ctx_, "cellLevel", scalar(0), "calculated");
+        std::vector<scalar> lv(hex.cellLevel().begin(), hex.cellLevel().end());
+        level.setInternal(lv);
+        io::writeField(tdir + "/cellLevel", toFieldData(level, dimensions(0, 0, 0), "calculated"), tname, opts);
+    }
+}
+
+}  // namespace vela::solvers

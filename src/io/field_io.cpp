@@ -54,7 +54,7 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
                            const WriteOptions& opts) {
     const std::size_t nc = static_cast<std::size_t>(nComp);
     std::string s;
-    if (uniform || (v.size() > nc && allEqual(v, nComp)) || (v.size() == nc && uniform)) {
+    if (uniform || (v.size() >= nc && allEqual(v, nComp)) || (v.size() == nc && uniform)) {
         s = "uniform ";
         if (nComp == 1) {
             appendScalar(s, v.empty() ? 0.0 : v[0], opts.precision);
@@ -68,6 +68,9 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
         }
         return s;
     }
+    // An empty list (a patch with no faces on this processor), as OpenFOAM
+    // writes it at run time.
+    if (v.empty() && !opts.binary) return "nonuniform 0()";
     s = "nonuniform List<";
     s += elementTypeName(nComp, className);
     s += "> ";
@@ -159,10 +162,25 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         }
     }
 
+    // referenceLevel: OpenFOAM adds it to the internal values and forces
+    // it onto every patch value (fixed values included) after reading, and
+    // does not write it back.
+    std::vector<double> refLevel;
+    if (d.found("referenceLevel")) {
+        TokenStream ts(d.lookupStream("referenceLevel"), ctx + ": referenceLevel");
+        bool uniform = true;
+        readFieldValue(ts, f.nComponents, uniform, refLevel);
+        ts.expectEnd();
+        if (refLevel.size() != static_cast<std::size_t>(f.nComponents))
+            throw ParseError(ctx + ": referenceLevel must be a single value");
+        for (std::size_t j = 0; j < f.internal.size(); ++j)
+            f.internal[j] += refLevel[j % static_cast<std::size_t>(f.nComponents)];
+    }
+
     f.boundaryField = d.subDict("boundaryField");
     for (const Entry* e : d.entries()) {
         const std::string& k = e->keyword();
-        if (k == "dimensions" || k == "internalField" || k == "boundaryField") continue;
+        if (k == "dimensions" || k == "internalField" || k == "boundaryField" || k == "referenceLevel") continue;
         if (e->isDict())
             f.extra.set(k, e->dict());
         else
@@ -173,7 +191,19 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         for (std::size_t i = 0; i < patches->size(); ++i) {
             const PatchInfo& pi = (*patches)[i];
             const Dictionary* pd = findPatchEntry(f.boundaryField, pi);
-            if (!pd && pi.type == "empty") {
+            // OpenFOAM's GeometricBoundaryField::readField applies wildcard
+            // entries (".*") to empty patches as the empty condition; only a
+            // literal name or group entry sets another type there.
+            const auto literal = [&] {
+                if (const Entry* e = f.boundaryField.findEntry(pi.name, false, false); e && e->isDict()) return true;
+                for (const auto& g : pi.groups)
+                    if (const Entry* e = f.boundaryField.findEntry(g, false, false); e && e->isDict()) return true;
+                return false;
+            };
+            if (pi.type == "empty" && (!pd || !literal())) {
+                // A wildcard entry used this way counts as read.
+                if (pd)
+                    for (const std::string& k : pd->keys()) pd->findEntry(k);
                 // OpenFOAM gives an empty patch without an entry the empty
                 // condition (e.g. blockMesh's defaultFaces).
                 PatchFieldData p;
@@ -200,6 +230,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 readFieldValue(ts, f.nComponents, p.valueUniform, p.value);
                 ts.expectEnd();
                 p.hasValue = true;
+                if (!refLevel.empty())
+                    for (std::size_t j = 0; j < p.value.size(); ++j)
+                        p.value[j] += refLevel[j % static_cast<std::size_t>(f.nComponents)];
                 // Fields on empty patches have no values ("nonuniform 0()").
                 if (patchSizes && i < patchSizes->size() && !p.valueUniform && p.type != "empty" &&
                     p.value.size() !=
@@ -218,9 +251,19 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
 void writeField(const std::string& path, const FieldData& f, const std::string& location, const WriteOptions& opts) {
     std::string s = fileHeader(f.className, location, f.name, opts);
     s += "dimensions      " + f.dimensions.toString() + ";\n\n";
+    // OpenFOAM writes `oriented` (surface fields) between dimensions and
+    // internalField, other top-level entries after internalField.
+    Dictionary rest = f.extra;
+    if (const Entry* e = f.extra.findEntry("oriented")) {
+        Dictionary o;
+        o.set("oriented", e->stream());
+        writeDictionary(s, o, 0, opts);
+        s += "\n";
+        rest.remove("oriented");
+    }
     s += "internalField   " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) + ";\n\n";
-    if (!f.extra.empty()) {
-        writeDictionary(s, f.extra, 0, opts);
+    if (!rest.empty()) {
+        writeDictionary(s, rest, 0, opts);
         s += "\n";
     }
     s += "boundaryField\n{\n";

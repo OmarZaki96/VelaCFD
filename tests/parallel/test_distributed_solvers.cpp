@@ -226,6 +226,9 @@ int main(int argc, char** argv) {
     // GAMG fuses its small levels only in serial runs; switch fusing off so
     // the serial reference takes the same path as the distributed solve.
     setenv("VELA_GAMG_FUSE_CELLS", "0", 1);
+    // The distributed solvers themselves; the gathered solve of small
+    // systems is tested on the coupled grid below.
+    setenv("VELA_GATHER_SOLVE_CELLS", "0", 1);
     parallel::init(argc, argv, true);
     mem::selectDevice(parallel::localRank());  // one GPU per rank
     const std::string ex = parallel::initDeviceComm();
@@ -251,11 +254,16 @@ int main(int argc, char** argv) {
                                                                           {"smoothSolver", "symGaussSeidel"},
                                                                           {"GAMG", "GaussSeidel"},
                                                                           {"PCG", "GAMG"}};
-        for (const auto& sp2 : coupled) {
-            SolverControls c = controls(sp2.first, sp2.second);
-            c.tolerance = test::tol(1e-12, 1e-5);
-            c.nCellsInCoarsestLevel = 4;
-            coupledGrid(c);
+        for (const char* gather : {"0", "100000"}) {
+            // "100000": the system is gathered and solved on every process.
+            setenv("VELA_GATHER_SOLVE_CELLS", gather, 1);
+            if (parallel::master()) std::printf(" VELA_GATHER_SOLVE_CELLS=%s\n", gather);
+            for (const auto& sp2 : coupled) {
+                SolverControls c = controls(sp2.first, sp2.second);
+                c.tolerance = test::tol(1e-12, 1e-5);
+                c.nCellsInCoarsestLevel = 4;
+                coupledGrid(c);
+            }
         }
     }
     const long long fails = parallel::sum(static_cast<long long>(vela::test::failures()));

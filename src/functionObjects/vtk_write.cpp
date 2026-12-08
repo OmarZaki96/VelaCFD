@@ -11,8 +11,8 @@
 #include <map>
 #include <set>
 
-#include "point_interpolation.hpp"
 #include "cell_shapes.hpp"
+#include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -31,7 +31,6 @@ constexpr std::uint8_t vtkTetra = 10, vtkHexahedron = 12, vtkWedge = 13, vtkPyra
 
 VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": vtkWrite in parallel runs");
     if (dict.getOrDefault<bool>("legacy", false))
         io::refuse("functionObjects", dict.path() + ": vtkWrite legacy format");
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
@@ -74,13 +73,21 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
         const std::vector<label>& cf = cellFaces[static_cast<std::size_t>(c)];
         std::uint8_t type = 0;
         switch (shapes::shape(mesh, c, cf, pts)) {
-            case shapes::Kind::hex: type = vtkHexahedron; break;
-            case shapes::Kind::prism: type = vtkWedge; break;
-            case shapes::Kind::pyramid: type = vtkPyramid; break;
-            case shapes::Kind::tet: type = vtkTetra; break;
+            case shapes::Kind::hex:
+                type = vtkHexahedron;
+                break;
+            case shapes::Kind::prism:
+                type = vtkWedge;
+                break;
+            case shapes::Kind::pyramid:
+                type = vtkPyramid;
+                break;
+            case shapes::Kind::tet:
+                type = vtkTetra;
+                break;
             case shapes::Kind::poly:
-                io::refuse("functionObjects", dict.path() + ": vtkWrite of polyhedral cells (cell " + std::to_string(c) +
-                                                  " has " + std::to_string(cf.size()) + " faces)");
+                io::refuse("functionObjects", dict.path() + ": vtkWrite of polyhedral cells (cell " +
+                                                  std::to_string(c) + " has " + std::to_string(cf.size()) + " faces)");
         }
         if (std::find(pts.begin(), pts.end(), label(-1)) != pts.end()) {
             io::refuse("functionObjects", dict.path() + ": vtkWrite of a degenerate cell " + std::to_string(c));
@@ -145,6 +152,35 @@ void writePoints(std::ostream& os, const std::vector<Vec3>& pts, bool ascii, int
     os << "        </DataArray>\n      </Points>\n";
 }
 
+// A piece of a file: points, cells (or polygons) and their data.
+struct Piece {
+    std::vector<Vec3> points;
+    std::vector<std::int32_t> conn, offsets;
+    std::vector<std::uint8_t> types;
+    std::vector<Array> cells, pointData;
+};
+
+// Decomposed runs: the processors' pieces one after the other, in rank
+// order, points not merged (as OpenFOAM v1912). Collective.
+void gather(Piece& p) {
+    if (parallel::nRanks() == 1) return;
+    const std::vector<long long> nPts = parallel::allGather(static_cast<long long>(p.points.size()));
+    const std::vector<long long> nConn = parallel::allGather(static_cast<long long>(p.conn.size()));
+    long long po = 0, co = 0;
+    for (int r = 0; r < parallel::myRank(); ++r) {
+        po += nPts[static_cast<std::size_t>(r)];
+        co += nConn[static_cast<std::size_t>(r)];
+    }
+    for (std::int32_t& c : p.conn) c += static_cast<std::int32_t>(po);
+    for (std::int32_t& o : p.offsets) o += static_cast<std::int32_t>(co);
+    p.points = parallel::allGathervOf(p.points);
+    p.conn = parallel::allGathervOf(p.conn);
+    p.offsets = parallel::allGathervOf(p.offsets);
+    p.types = parallel::allGathervOf(p.types);
+    for (Array& a : p.cells) a.values = parallel::allGathervOf(a.values);
+    for (Array& a : p.pointData) a.values = parallel::allGathervOf(a.values);
+}
+
 void append(std::vector<float>& out, scalar v) { out.push_back(static_cast<float>(v)); }
 void append(std::vector<float>& out, const Vec3& v) {
     out.push_back(static_cast<float>(v.x));
@@ -173,7 +209,6 @@ void writeVtm(const fs::path& path, const std::string& timeName, double t, const
 
 void VtkWrite::write() {
     const PolyMesh& mesh = host_.polyMesh();
-    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
     const auto& pl = host_.context().patches();
     const label nIntFv = host_.context().nInternalFaces();
     const bool A = ascii_;
@@ -185,7 +220,8 @@ void VtkWrite::write() {
     std::snprintf(idx, sizeof(idx), "%08lld", host_.timeIndex());
     const std::string base = caseName + "_" + idx;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_;
-    fs::create_directories(dir / base);
+    const bool master = parallel::master();
+    if (master) fs::create_directories(dir / base);
     const std::string& tn = host_.timeName();
     const double t = host_.time();
 
@@ -231,52 +267,84 @@ void VtkWrite::write() {
         if (log_)
             host_.log() << "    Internal  : \"" << (fs::path("postProcessing") / name_ / internalFile).string()
                         << "\"\n";
-        std::ofstream os(dir / internalFile);
-        os << "<?xml version='1.0'?>\n<!-- case='" << caseName << "' region='region0' time='" << tn << "' index='"
-           << host_.timeIndex()
-           << "' -->\n<VTKFile type='UnstructuredGrid' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
-              "  <UnstructuredGrid>\n";
-        writeTimeValue(os, "    ", t, A, P);
-        os << "    <Piece NumberOfPoints='" << mesh.points.size() << "' NumberOfCells='" << types_.size() << "'>\n";
-        writePoints(os, mesh.points, A, P);
-        os << "      <Cells>\n";
-        openArray(os, "Int32", "connectivity", 1, A);
-        vtkxml::writeData(os, conn_, A, P);
-        os << "        </DataArray>\n";
-        openArray(os, "Int32", "offsets", 1, A);
-        vtkxml::writeData(os, offsets_, A, P);
-        os << "        </DataArray>\n";
-        openArray(os, "UInt8", "types", 1, A);
-        vtkxml::writeData(os, types_, A, P);
-        os << "        </DataArray>\n      </Cells>\n";
-        std::vector<Array> cellArrays, pointArrays;
+        Piece piece{mesh.points, conn_, offsets_, types_, {}, {}};
         for (const Host2& h : data) {
             Array a{h.name, h.nc, {}};
             if (h.nc == 1)
                 for (scalar v : h.sc) append(a.values, v);
             else
                 for (const Vec3& v : h.vc) append(a.values, v);
-            cellArrays.push_back(std::move(a));
+            piece.cells.push_back(std::move(a));
             if (interpolate_) {
                 Array p{h.name, h.nc, {}};
                 if (h.nc == 1)
                     for (scalar v : h.sp) append(p.values, v);
                 else
                     for (const Vec3& v : h.vp) append(p.values, v);
-                pointArrays.push_back(std::move(p));
+                piece.pointData.push_back(std::move(p));
             }
         }
-        std::vector<std::int32_t> ids;
-        if (writeIds_)
-            for (std::size_t c = 0; c < types_.size(); ++c) ids.push_back(static_cast<std::int32_t>(c));
-        writeArrays(os, "CellData", cellArrays, "cellID", writeIds_ ? &ids : nullptr, A, P);
-        writeArrays(os, "PointData", pointArrays, "", nullptr, A, P);
-        os << "    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
+        // Ids: the global running cell index, and in decomposed runs the processor.
+        std::vector<std::int32_t> ids, procs;
+        if (writeIds_) {
+            const long long nc = static_cast<long long>(types_.size());
+            long long first = 0;
+            const std::vector<long long> counts = parallel::allGather(nc);
+            for (int r = 0; r < parallel::myRank(); ++r) first += counts[static_cast<std::size_t>(r)];
+            for (long long c = 0; c < nc; ++c) ids.push_back(static_cast<std::int32_t>(first + c));
+            if (parallel::nRanks() > 1) {
+                procs.assign(types_.size(), static_cast<std::int32_t>(parallel::myRank()));
+                ids = parallel::allGathervOf(ids);
+                procs = parallel::allGathervOf(procs);
+            }
+        }
+        gather(piece);
+        if (master) {
+            std::ofstream os(dir / internalFile);
+            os << "<?xml version='1.0'?>\n<!-- case='" << caseName << "' region='region0' time='" << tn << "' index='"
+               << host_.timeIndex()
+               << "' -->\n<VTKFile type='UnstructuredGrid' version='0.1' byte_order='LittleEndian' "
+                  "header_type='UInt64'>\n  <UnstructuredGrid>\n";
+            writeTimeValue(os, "    ", t, A, P);
+            os << "    <Piece NumberOfPoints='" << piece.points.size() << "' NumberOfCells='" << piece.types.size()
+               << "'>\n";
+            writePoints(os, piece.points, A, P);
+            os << "      <Cells>\n";
+            openArray(os, "Int32", "connectivity", 1, A);
+            vtkxml::writeData(os, piece.conn, A, P);
+            os << "        </DataArray>\n";
+            openArray(os, "Int32", "offsets", 1, A);
+            vtkxml::writeData(os, piece.offsets, A, P);
+            os << "        </DataArray>\n";
+            openArray(os, "UInt8", "types", 1, A);
+            vtkxml::writeData(os, piece.types, A, P);
+            os << "        </DataArray>\n      </Cells>\n";
+            if (!procs.empty()) {
+                // procID follows cellID (writeIds in decomposed runs).
+                os << "      <CellData>\n";
+                openArray(os, "Int32", "cellID", 1, A);
+                vtkxml::writeData(os, ids, A, P);
+                os << "        </DataArray>\n";
+                openArray(os, "Int32", "procID", 1, A);
+                vtkxml::writeData(os, procs, A, P);
+                os << "        </DataArray>\n";
+                for (const Array& a : piece.cells) {
+                    openArray(os, "Float32", a.name, a.nc, A);
+                    vtkxml::writeData(os, a.values, A, P);
+                    os << "        </DataArray>\n";
+                }
+                os << "      </CellData>\n";
+            } else {
+                writeArrays(os, "CellData", piece.cells, "cellID", writeIds_ ? &ids : nullptr, A, P);
+            }
+            writeArrays(os, "PointData", piece.pointData, "", nullptr, A, P);
+            os << "    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
+        }
     }
 
     std::vector<std::pair<std::string, std::string>> patchFiles;
     if (boundary_) {
-        fs::create_directories(dir / base / "boundary");
+        if (master) fs::create_directories(dir / base / "boundary");
         for (label pi : patches_) {
             const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
             const std::string file = base + "/boundary/" + p.name + ".vtp";
@@ -317,7 +385,8 @@ void VtkWrite::write() {
                     std::vector<Vec3> v(global.size(), Vec3{});
                     for (label k = 0; k < p.size; ++k) {
                         const label f = p.start + k;
-                        const Vec3 cf = geo.faceCentres[static_cast<std::size_t>(f)];
+                        Vec3 cf, sf;
+                        faceCentreAndArea(mesh, f, cf, sf);
                         const std::size_t b = static_cast<std::size_t>(fvStart + k);
                         for (std::int32_t i = k ? offs[static_cast<std::size_t>(k - 1)] : 0;
                              i < offs[static_cast<std::size_t>(k)]; ++i) {
@@ -340,29 +409,36 @@ void VtkWrite::write() {
                     pointArrays.push_back(std::move(q));
                 }
             }
+            // Decomposed runs: each processor's faces with its own point
+            // values (patch points are not shared between processors).
+            Piece piece{std::move(pts),        std::move(conn),       std::move(offs), {},
+                        std::move(cellArrays), std::move(pointArrays)};
+            gather(piece);
+            if (!master) continue;
             std::ofstream os(dir / file);
             os << "<?xml version='1.0'?>\n<!-- patch='" << p.name << "' time='" << tn << "' index='"
                << host_.timeIndex()
                << "' -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
                   "  <PolyData>\n";
             writeTimeValue(os, "    ", t, A, P);
-            os << "    <Piece NumberOfPoints='" << pts.size() << "' NumberOfPolys='" << offs.size() << "'>\n";
-            writePoints(os, pts, A, P);
+            os << "    <Piece NumberOfPoints='" << piece.points.size() << "' NumberOfPolys='" << piece.offsets.size()
+               << "'>\n";
+            writePoints(os, piece.points, A, P);
             os << "      <Polys>\n";
             openArray(os, "Int32", "connectivity", 1, A);
-            vtkxml::writeData(os, conn, A, P);
+            vtkxml::writeData(os, piece.conn, A, P);
             os << "        </DataArray>\n";
             openArray(os, "Int32", "offsets", 1, A);
-            vtkxml::writeData(os, offs, A, P);
+            vtkxml::writeData(os, piece.offsets, A, P);
             os << "        </DataArray>\n      </Polys>\n";
-            std::vector<std::int32_t> ids(offs.size(), static_cast<std::int32_t>(pi));
-            writeArrays(os, "CellData", cellArrays, "patchID", writeIds_ ? &ids : nullptr, A, P);
-            writeArrays(os, "PointData", pointArrays, "", nullptr, A, P);
+            std::vector<std::int32_t> ids(piece.offsets.size(), static_cast<std::int32_t>(pi));
+            writeArrays(os, "CellData", piece.cells, "patchID", writeIds_ ? &ids : nullptr, A, P);
+            writeArrays(os, "PointData", piece.pointData, "", nullptr, A, P);
             os << "    </Piece>\n  </PolyData>\n</VTKFile>\n";
         }
         std::vector<std::pair<std::string, std::string>> inner;
         for (const auto& [n, f] : patchFiles) inner.push_back({n, f.substr(base.size() + 1)});
-        writeVtm(dir / base / "boundary.vtm", tn, t, "", inner, P);
+        if (master) writeVtm(dir / base / "boundary.vtm", tn, t, "", inner, P);
     }
     if (log_) {
         auto list = [&](const char* type, const std::vector<std::string>& names) {
@@ -378,6 +454,7 @@ void VtkWrite::write() {
             list("volVectorField->point", vectors);
         }
     }
+    if (!master) return;
     writeVtm(dir / (base + ".vtm"), tn, t, internalFile, patchFiles, P);
 
     // The series of this run's files.

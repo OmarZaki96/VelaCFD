@@ -36,8 +36,10 @@ std::string fmtNum(const OptionsHost& h, double x) { return h.num ? h.num(x) : s
 namespace options_detail {
 
 label findCell(const OptionsHost& host, const Vec3& pt) {
-    const MeshGeometry& g = host.ctx.mesh().hostGeometry();
+    // The polyMesh's own geometry: the FvMesh numbers the faces of coupled
+    // (processor, cyclic) patches differently.
     const PolyMesh& pm = host.polyMesh;
+    const MeshGeometry g = computeGeometry(pm);
     const label nc = pm.nCells;
     std::vector<label> order(nc);
     std::iota(order.begin(), order.end(), 0);
@@ -199,6 +201,24 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     globalSumInPlace(&V);  // over all processes of a decomposed run
     dev.assign(cells);
     host.log << "    - selected " << cells.size() << " cell(s) with volume " << fmtNum(host, V) << "\n";
+}
+
+void CellSelection::readZone(const std::string& zone, const std::string& where, const OptionsHost& host) {
+    mode = "cellZone";
+    const io::Zone* z = nullptr;
+    for (const auto& cz : host.extras.cellZones)
+        if (cz.name == zone) z = &cz;
+    if (!z) throw std::runtime_error(where + ": cannot find cellZone " + zone);
+    cells = z->labels;
+    const label nc = host.ctx.nCells();
+    for (label c : cells)
+        if (c < 0 || c >= nc) throw std::runtime_error(where + ": selected cell index out of range");
+    const auto& vol = host.ctx.mesh().hostGeometry().cellVolumes;
+    double sum = 0;
+    for (label c : cells) sum += vol[c];
+    V = static_cast<scalar>(sum);
+    globalSumInPlace(&V);  // over all processes of a decomposed run
+    dev.assign(cells);
 }
 
 // ============================================================== option base
@@ -601,10 +621,21 @@ std::vector<std::string> supportedFvOptionTypes() {
             "viscousDissipation",
             "scalarCodedSource",
             "vectorCodedSource",
-            "jouleHeatingSource"};
+            "jouleHeatingSource",
+            "constantHeatTransfer",
+            "variableHeatTransfer",
+            "tabulatedHeatTransfer"};
 }
 
+namespace {
+thread_local OptionFactory scopedFactory;
+}
+
+ScopedOptionFactory::ScopedOptionFactory(OptionFactory f) { scopedFactory = std::move(f); }
+ScopedOptionFactory::~ScopedOptionFactory() { scopedFactory = {}; }
+
 FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
+    if (!host_.extraOptions) host_.extraOptions = scopedFactory;
     // constant/fvOptions, else system/fvOptions (in a region's directories
     // for multi-region cases; OpenFOAM's log names the file without them).
     std::string file, path;
@@ -623,7 +654,15 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         host.region.empty() ? file : file.substr(0, file.find('/')) + "/" + host.region + "/fvOptions";
     io::notices().watch(dict_, where);
     host_.log << "Creating finite volume options from \"" << file << "\"\n\n";
-    for (const io::Entry* e : dict_.entries()) {
+    // As OpenFOAM's optionList::optionsDict: an "options" sub-dictionary,
+    // when present, holds the options (the other entries are only there to
+    // be expanded into them).
+    const io::Dictionary* od = &dict_;
+    if (const io::Entry* oe = dict_.findEntry("options"); oe && oe->isDict()) {
+        oe->markUsed();
+        od = &oe->dict();
+    }
+    for (const io::Entry* e : od->entries()) {
         if (!e->isDict()) continue;
         e->markUsed();
         const io::Dictionary& d = e->dict();
@@ -634,6 +673,9 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         const std::string& n = e->keyword();
         if (host_.extraOptions) o = host_.extraOptions(n, type, d, host_);
         if (o) {
+        } else if (type == "constantHeatTransfer" || type == "variableHeatTransfer" ||
+                   type == "tabulatedHeatTransfer") {
+            io::refuse("fvOptions", where + ": " + n + ": " + type + " couples the regions of chtMultiRegion cases");
         } else if (type == "jouleHeatingSource") {
             io::refuse("fvOptions", where + ": " + n +
                                         ": jouleHeatingSource is supported in the solid regions of "

@@ -30,6 +30,7 @@ public:
     void reconstruct();
     void courantNumberCentral(scalar& mean, scalar& max) const;
     void setDeltaTCentral();
+    void setRDeltaTCentral();
     void step();
     // Conserved fields from the primitive ones (cells and boundary faces).
     void conservedFromPrimitive();
@@ -41,6 +42,7 @@ private:
     bool inviscid_ = true;
     std::unique_ptr<fv::volVectorField> rhoU_;
     std::unique_ptr<fv::volScalarField> rhoE_;
+    std::unique_ptr<fv::volTensorField> tauMC_;
     std::unique_ptr<FaceStates> faces_;
 };
 

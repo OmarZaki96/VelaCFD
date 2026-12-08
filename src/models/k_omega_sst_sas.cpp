@@ -35,7 +35,13 @@ KOmegaSSTSAS::KOmegaSSTSAS(const ModelContext& mc, const io::Dictionary& coeffs)
     C_ = coeff(coeffs, "C", C_);
     // The LES delta is read from the coefficient dictionary (delta and
     // <delta>Coeffs), as OpenFOAM's LESdelta::New(..., coeffDict).
+    coeffs_ = coeffs;
     delta_.assign(lesDelta(mc, coeffs, "kOmegaSSTSAS"));
+}
+
+void KOmegaSSTSAS::meshMoved() {
+    KOmegaSST::meshMoved();
+    delta_.assign(lesDelta(mc_, coeffs_, "kOmegaSSTSAS"));
 }
 
 bool KOmegaSSTSAS::omegaExtraSource(const fv::volScalarField& S2, const fv::volScalarField& F1,

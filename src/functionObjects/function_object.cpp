@@ -225,7 +225,7 @@ std::vector<label> FunctionObject::wallPatches() const {
     std::vector<label> out;
     const auto& patches = host_.context().patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
-        if (patches[i].type == "wall") out.push_back(static_cast<label>(i));
+        if (isWallPatchType(patches[i].type)) out.push_back(static_cast<label>(i));
     }
     return out;
 }
@@ -424,6 +424,7 @@ std::vector<std::string> availableTypes() {
                                   "ddt2",
                                   "derivedFields",
                                   "div",
+                                  "energySpectrum",
                                   "energyTransport",
                                   "ensightWrite",
                                   "enstrophy",
@@ -480,6 +481,7 @@ std::vector<std::string> availableTypes() {
                                   "volFieldValue",
                                   "vorticity",
                                   "vtkWrite",
+                                  "wallBoundedStreamLine",
                                   "wallHeatFlux",
                                   "wallShearStress",
                                   "writeCellCentres",
@@ -502,6 +504,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "systemCall") return std::make_unique<SystemCall>(host, name, dict);
     if (type == "mapFields") return std::make_unique<MapFields>(host, name, dict);
     if (type == "AMIWeights") return std::make_unique<AMIWeights>(host, name, dict);
+    if (type == "energySpectrum") return std::make_unique<EnergySpectrum>(host, name, dict);
     if (type == "thermoCoupleProbes") return std::make_unique<ThermoCoupleProbes>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);
@@ -552,6 +555,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     }
     if (type == "surfaces") return std::make_unique<Surfaces>(host, name, dict);
     if (type == "streamLine") return std::make_unique<StreamLine>(host, name, dict);
+    if (type == "wallBoundedStreamLine") return std::make_unique<WallBoundedStreamLine>(host, name, dict);
     if (type == "sets") return std::make_unique<Sets>(host, name, dict);
     if (type == "fieldMinMax") return std::make_unique<FieldMinMax>(host, name, dict);
     if (type == "probes") return std::make_unique<Probes>(host, name, dict);
