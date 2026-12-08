@@ -205,6 +205,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp
   src/thermo/fluid_thermo.cpp
+  src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
