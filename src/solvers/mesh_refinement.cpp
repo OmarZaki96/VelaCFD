@@ -596,6 +596,32 @@ void IncompressibleSolver::writeRefinedMesh() const {
         io::writePolyMesh(hex.mesh(), tdir + "/polyMesh", opts, &case_.meshExtras(), tname + "/polyMesh");
         writeLabelList(tdir + "/polyMesh/cellLevel", tname + "/polyMesh", "cellLevel", hex.cellLevel(), opts);
         writeLabelList(tdir + "/polyMesh/pointLevel", tname + "/polyMesh", "pointLevel", hex.pointLevel(), opts);
+        // refinementHistory and level0Edge, so that OpenFOAM can restart
+        // from this mesh too.
+        {
+            std::vector<std::pair<label, std::vector<label>>> splitCells;
+            std::vector<label> visible;
+            hex.refinementHistory(splitCells, visible);
+            std::ostringstream os;
+            io::WriteOptions ascii = opts;
+            ascii.binary = false;
+            os << io::fileHeader("refinementHistory", tname + "/polyMesh", "refinementHistory", ascii);
+            os << "// splitCells\n\n" << splitCells.size() << "\n(\n";
+            for (const auto& [parent, children] : splitCells) {
+                os << parent << " " << children.size() << "(";
+                for (std::size_t k = 0; k < children.size(); ++k) os << (k ? " " : "") << children[k];
+                os << ")\n";
+            }
+            os << ")\n\n// visibleCells\n\n" << visible.size() << "\n(\n";
+            for (label v : visible) os << v << "\n";
+            os << ")\n" << io::fileFooter();
+            std::ofstream(tdir + "/polyMesh/refinementHistory") << os.str();
+            std::ostringstream ls;
+            ls << io::fileHeader("uniformDimensionedScalarField", tname + "/polyMesh", "level0Edge", ascii);
+            ls.precision(16);
+            ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n" << io::fileFooter();
+            std::ofstream(tdir + "/polyMesh/level0Edge") << ls.str();
+        }
         refinement_->meshWritten = true;
     }
     if (refinement_->controls.dumpLevel) {

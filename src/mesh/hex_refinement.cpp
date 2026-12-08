@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -110,6 +111,13 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
             if (q != a[1] && q != a[2]) a[7] = q;
         }
         anchors_[c] = a;
+        for (int i = 0; i < 8; ++i) {
+            for (int bit = 1; bit < 8; bit <<= 1) {
+                if (i & bit) continue;
+                const scalar e = mag(mesh.points[a[i | bit]] - mesh.points[a[i]]);
+                if (level0Edge_ == 0 || e < level0Edge_) level0Edge_ = e;
+            }
+        }
     }
     mesh_.points = mesh.points;
     mesh_.patches = mesh.patches;
@@ -795,6 +803,36 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
     }
     meshFace_ = std::move(faces);
     mesh_ = target;
+}
+
+void HexRefinement::refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
+                                      std::vector<label>& visibleCells) const {
+    // Entries in use: the leaves below a split and their ancestors,
+    // renumbered in their order here.
+    std::vector<label> index(splits_.size(), -1);
+    std::vector<label> order;
+    const std::function<label(label)> use = [&](label n) -> label {
+        if (index[n] >= 0) return index[n];
+        if (splits_[n].parent >= 0) use(splits_[n].parent);
+        index[n] = static_cast<label>(order.size());
+        order.push_back(n);
+        return index[n];
+    };
+    visibleCells.assign(anchors_.size(), -1);
+    for (std::size_t c = 0; c < anchors_.size(); ++c) {
+        const label n = cellSplit_[c];
+        if (n >= 0 && splits_[n].parent >= 0) visibleCells[c] = use(n);
+    }
+    // (Every child of a split entry leads to a cell, so all are numbered.)
+    splitCells.clear();
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        const Split& s = splits_[order[k]];
+        std::vector<label> children;
+        if (s.split) {
+            for (label ch : s.children) children.push_back(use(ch));
+        }
+        splitCells.emplace_back(s.parent >= 0 ? index[s.parent] : label(-1), std::move(children));
+    }
 }
 
 std::vector<std::vector<label>> HexRefinement::cellPoints() const {

@@ -55,6 +55,8 @@ public:
     const PolyMesh& mesh() const { return mesh_; }
     const std::vector<label>& cellLevel() const { return cellLevel_; }
     const std::vector<label>& pointLevel() const { return pointLevel_; }
+    // The shortest edge of the starting (level-0) cells.
+    scalar level0Edge() const { return level0Edge_; }
 
     // hexRef8::consistentRefinement with maxSet: adds cells to `refine`
     // (one flag per cell) until no face separates cells whose levels after
@@ -82,6 +84,12 @@ public:
     // cell, face and point numbering and its point positions. Throws
     // std::runtime_error if the meshes do not match.
     void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel);
+
+    // The split tree in OpenFOAM's refinementHistory form: per split entry
+    // its parent entry (-1: a level-0 cell) and its 8 children (none for a
+    // leaf); per cell its entry (-1: an unrefined level-0 cell).
+    void refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
+                           std::vector<label>& visibleCells) const;
 
     // Points of each cell (the face points, sorted) and cells of each point.
     std::vector<std::vector<label>> cellPoints() const;
@@ -128,6 +136,7 @@ private:
     std::unordered_map<Key, label, KeyHash> boundaryPatch_;              // boundary hex faces
     std::unordered_map<Key, label, KeyHash> meshFace_;                   // current mesh face of a key
     std::vector<std::string> patchNames_;
+    scalar level0Edge_ = 0;
 };
 
 }  // namespace vela

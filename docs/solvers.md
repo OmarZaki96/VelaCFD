@@ -509,6 +509,8 @@ refinement tree by refining `constant/polyMesh` again, cell by cell, to
 the written mesh (a cell was split if the written mesh has a point of the
 next level at its centre), then continues on the written mesh's own
 numbering.
+VelaCFD writes `refinementHistory` and `level0Edge` too, so OpenFOAM can
+restart from a mesh refined by VelaCFD (gate cavityRefine2DFromVela).
 
 cellZones are kept through the changes (a refined cell's children stay
 in its zone, a merged cell takes its children's), so MRF zones and zone

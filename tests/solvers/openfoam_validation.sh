@@ -2050,12 +2050,19 @@ refined[cavityRefine2DMRF]=1
 # cavityRefine2D to the middle time, writing the refined mesh with its
 # cellLevel, pointLevel and refinementHistory; both codes continue from it,
 # refining and unrefining further.
-amrRestart() {  # name base middle end
+# cavityRefine2DFromVela starts from VelaCFD's middle-time mesh instead
+# (written with a refinementHistory and level0Edge that OpenFOAM reads).
+amrRestart() {  # name base middle end [vela]
     local n=$1 c=$WORK/$1
     rm -rf "$c" && cp -r "$WORK/$2" "$c"
     (cd "$c" && blockMesh > log.blockMesh 2>&1)
     fd -entry endTime -set "$3" "$c/system/controlDict"
-    (cd "$c" && pimpleFoam > log.start 2>&1) || { echo "$n: the OpenFOAM start run failed"; tail "$c/log.start"; exit 1; }
+    if [ "${5:-}" = vela ]; then
+        "$BUILD/vela" -strict -case "$c" > "$c/log.start" 2>&1 ||
+            { echo "$n: the VelaCFD start run failed"; tail "$c/log.start"; exit 1; }
+    else
+        (cd "$c" && pimpleFoam > log.start 2>&1) || { echo "$n: the OpenFOAM start run failed"; tail "$c/log.start"; exit 1; }
+    fi
     rm -rf "$c/0"
     fd -entry endTime -set "$4" "$c/system/controlDict"
     fd -entry startFrom -set latestTime "$c/system/controlDict"
@@ -2065,6 +2072,7 @@ amrRestart() {  # name base middle end
 }
 amrRestart cavityRefine2DRestart cavityRefine2D 0.02 0.05
 amrRestart cavityRefineRestart cavityRefine 0.04 0.1
+amrRestart cavityRefine2DFromVela cavityRefine2D 0.02 0.05 vela
 # The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
 # cavity's wall functions on every wall. After an unrefinement nut is the
 # mapped one (not the model's function of k and epsilon) until the model
