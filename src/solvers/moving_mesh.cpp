@@ -241,9 +241,6 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
 // step), their weight and their restraints; the mesh points follow them.
 void IncompressibleSolver::moveBodies(bool firstIter) {
     if (!bodyMotion_) {
-        if (decomposedCouplings_) {
-            io::refuse("dynamicMesh", motion_->solver() + " in a decomposed run is not supported yet");
-        }
         bodyMotion_ = BodyMotion::New(motion_->solver(), motion_->topDict(), motion_->coeffs(), *movedMesh_,
                                       meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
         log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";

@@ -7,6 +7,7 @@
 
 #include "body_motion_detail.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/sixdof_motion.hpp"
 
 namespace vela::solvers {
@@ -39,6 +40,8 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             }
         }
     }
+    // Decomposed runs: the body points of every processor.
+    if (parallel::nRanks() > 1) bodyPts = parallel::allGathervOf(bodyPts);
     // Nearest body point: a uniform grid over the body points.
     Vec3 lo = bodyPts.empty() ? Vec3{} : bodyPts[0], hi = lo;
     for (const Vec3& p : bodyPts) {
@@ -97,7 +100,7 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
                 fixedPoint[q] = 1;
                 if (!v.empty()) fixedValue[q] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
             }
-        } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient") {
+        } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
                                           " is not supported with " + what +
                                           " yet (fixedValue, "
