@@ -72,6 +72,13 @@ void integrateForces(const fv::FvView v, const Array<label>& faces, const scalar
     }
 }
 
+// rho nuEff on the boundary faces.
+void densityTimesViscosity(const fv::volScalarField& rho, const fv::volScalarField& nuEff, scalar* out) {
+    const scalar* rb = rho.boundary().data();
+    const scalar* nb = nuEff.boundary().data();
+    parallel_for(rho.boundary().size(), VELA_LAMBDA(label b) { out[b] = rb[b] * nb[b]; });
+}
+
 // rho (nut + mu/rho) on the boundary faces (OpenFOAM's rho*nuEff of
 // devRhoReff, compressible nu = mu/rho); empty-patch faces hold rho = 0.
 void dynamicEffectiveViscosity(const fv::volScalarField& rho, const fv::volScalarField& mu,
@@ -87,6 +94,53 @@ void dynamicEffectiveViscosity(const fv::volScalarField& rho, const fv::volScala
 }
 
 }  // namespace
+
+// ============================================================== PatchForces
+
+PatchForces::PatchForces(Host& host, const std::vector<label>& patches, const std::string& rhoName, scalar rhoInf,
+                         const fv::volScalarField* rho)
+    : host_(host), rhoName_(rhoName), rhoInf_(rhoInf), rho_(rho) {
+    std::vector<label> faces;
+    const auto& pl = host.context().patches();
+    for (label i : patches) {
+        for (label k = 0; k < pl[i].size; ++k) faces.push_back(pl[i].start + k);
+    }
+    faces_.assign(faces);
+    sums_.resize(12);
+    work_.resize(12 * faces_.size());
+    if (rhoName_ != "rhoInf") {
+        if (!rho_) throw std::runtime_error("rho " + rhoName_ + ": the solver has no density field");
+        visc_.resize(host.context().nBoundaryFaces());
+    }
+}
+
+PatchForces::~PatchForces() = default;
+
+void PatchForces::compute(const Vec3& CofR, Vec3& force, Vec3& moment) {
+    const fv::volVectorField& U = host_.U();
+    const fv::volScalarField* pp = host_.findScalarField("p");
+    if (!pp) throw std::runtime_error("patch forces: no pressure field p");
+    const fv::volScalarField& p = *pp;
+    const fv::volScalarField& nuEff = host_.turbulence().nuEff();
+    const auto gradU = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+    const scalar* visc = nuEff.boundary().data();
+    scalar rho = rhoInf_;
+    if (rhoName_ != "rhoInf") {
+        // rho nuEff on the boundary faces (OpenFOAM's rho*devReff).
+        densityTimesViscosity(*rho_, nuEff, visc_.data());
+        visc = visc_.data();
+        rho = 1;
+    }
+    std::vector<scalar> s(12, scalar(0));
+    if (faces_.size() > 0) {
+        integrateForces(host_.context().view(), faces_, p.boundary().data(), visc, gradU.boundary().data(), rho, 0,
+                        CofR, work_.data(), sums_.data());
+        s = sums_.toHost();
+    }
+    parallel::sum(s.data(), 12);
+    force = Vec3{s[0] + s[3], s[1] + s[4], s[2] + s[5]};
+    moment = Vec3{s[6] + s[9], s[7] + s[10], s[8] + s[11]};
+}
 
 // ============================================================== Forces
 

@@ -76,11 +76,11 @@ FvMatrix<T> SuSp(const Array<scalar>& susp, VolField<T>& psi);
 template <class T>
 FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& scheme = {}, scalar dt0 = -1);
 
-// Crank-Nicolson state of psi for the current time step: on the first call
-// of a step, ddt0 becomes the time derivative of the previous step and the
-// step coefficients are set (Euler on the first step after the start, then
-// coef = 1 + psiCoeff, offCentre = psiCoeff). Used by fvm::ddt and by the
-// pressure equation's ddtCorr.
+// Crank-Nicolson state of psi for the current time step (Euler on the first
+// step after the start, then coef = 1 + psiCoeff, offCentre = psiCoeff).
+// From the second step on every call advances ddt0, as OpenFOAM v1912's
+// CrankNicolsonDdtScheme does: an equation assembled in several PIMPLE outer
+// correctors advances it once per assembly. Used by fvm::ddt.
 template <class T>
 const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& psi, scalar psiCoeff, scalar dt0);
 

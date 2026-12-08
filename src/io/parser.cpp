@@ -326,7 +326,16 @@ void Parser::appendDictTokens(const Dictionary& d, int line, TokenList& out) {
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
     const std::string& name = var.text;
     if (const Entry* e = ctx.findScoped(name)) {
-        if (e->isDict()) lx.error("$" + name + " is a dictionary and cannot be used inside a value");
+        if (e->isDict()) {
+            // As in OpenFOAM, a dictionary inside a value (e.g. a list of
+            // dictionaries) expands to its entries, without the braces.
+            Lexer sub(e->dict().toString(), lx.sourceName());
+            for (Token t; sub.next(t);) {
+                t.line = var.line;
+                out.push_back(std::move(t));
+            }
+            return;
+        }
         for (Token t : e->stream()) {
             t.line = var.line;
             out.push_back(std::move(t));

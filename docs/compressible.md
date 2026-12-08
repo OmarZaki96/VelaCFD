@@ -97,7 +97,7 @@ other equations of state, mixtures) is refused with the name of the entry. The
 gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
 constants). Temperature follows from the energy by OpenFOAM's Newton
 iteration (relative tolerance 1e-4), on every cell and boundary face, in a
-kernel. `dpdt` (default yes) adds dp/dt to the enthalpy equation.
+kernel. `dpdt` (default yes) adds dp/dt to the enthalpy equation; the field is written with the others and read on a restart, as OpenFOAM does.
 
 The energy field takes its boundary conditions from `T` as OpenFOAM does:
 fixed-value `T` patches give a fixed energy, `zeroGradient` and
@@ -218,6 +218,8 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityStretchedNoCorrectPhi | rhoPimpleFoam | `correctPhi no` |
 | cavityKOmegaSSTStretched | rhoPimpleFoam | k-omega SST on the deforming mesh (upwind k and omega: their uniform start gives round-off gradients that switch TVD limiters) |
 | cavityRotating | rhoPimpleFoam | solidBody rotatingMotion of the whole cavity (PBiCGStab for U and h) |
+| cavityFastWall | rhoPimpleFoam | the right wall recedes at 10 m/s (dt 2.5e-5, correctPhi); h convected linearly, since h is uniform to round-off after the first step and a TVD limiter would be picked by round-off (~1e-11) |
+| boxFastWall, -Restart | rhoPimpleFoam | a 70 x 35 mm box of 1 mm cells, symmetry planes, a wall receding at 10 m/s, 2 outer correctors; -Restart continues from a written time, reading dpdt (~2e-11) |
 
 Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output

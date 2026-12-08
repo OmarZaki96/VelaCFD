@@ -43,8 +43,15 @@ rc=0
 (cd "$SRC" && timeout "${MINUTES}m" ./Allwmake -j "$(nproc)" -s -q) > "$SRC/log.Allwmake" 2>&1 || rc=$?
 tail -n 20 "$SRC/log.Allwmake"
 if [ $rc -eq 124 ]; then echo "time budget used up; run again to continue"; exit 75; fi
-for app in simpleFoam pimpleFoam interFoam rhoSimpleFoam; do
+# simpleFoam and pimpleFoam are required; SPUMA does not port every solver
+# (no interFoam as of 1ff2d45), so the others are optional: run.sh reports
+# their cases as "not available" for spuma.
+for app in simpleFoam pimpleFoam; do
   command -v $app >/dev/null || { echo "$app was not built"; exit 1; }
+done
+apps="simpleFoam pimpleFoam decomposePar"
+for app in interFoam rhoSimpleFoam; do
+  if command -v $app >/dev/null; then apps="$apps $app"; else echo "WARNING: $app was not built (optional)"; fi
 done
 
 # Bundle: the install, and every non-system library the solvers link.
@@ -53,7 +60,7 @@ mkdir -p "$pkg/spuma" "$pkg/spuma/nvlib"
 cp -a "$SRC/etc" "$SRC/bin" "$pkg/spuma/"
 mkdir -p "$pkg/spuma/platforms/$WM_OPTIONS"
 cp -a "$SRC/platforms/$WM_OPTIONS/bin" "$SRC/platforms/$WM_OPTIONS/lib" "$pkg/spuma/platforms/$WM_OPTIONS/"
-for app in simpleFoam pimpleFoam interFoam rhoSimpleFoam decomposePar; do ldd "$(command -v $app)"; done |
+for app in $apps; do ldd "$(command -v $app)"; done |
   awk '/=> \//{print $3}' | sort -u | grep -E '/opt/nvidia|/hpc_sdk|/cuda' | xargs -r -I{} cp -L {} "$pkg/spuma/nvlib/"
 { echo "SPUMA $(git -C "$SRC" rev-parse HEAD) ($WM_PROJECT_VERSION, $WM_OPTIONS, NVARCH $NVARCH)";
   nvc++ --version | head -2; ls "$pkg/spuma/nvlib"; } | tee "$pkg/spuma/BUILD_INFO"

@@ -139,7 +139,25 @@ sootModel       none;
 - **fvDOM energy source**: as P1 with `Rp = 4 a sigma`: v1912's fvDOM uses
   the absorptivity for emission too and ignores `emissivity`. Before the
   first radiation solve (also after a restart) only `-E` remains.
-- **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_0`.
+- **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_<band>`.
+- **fvDOM bands** (`multiBandZoneAbsorptionEmission`: per-band
+  `absorptivity`, replaced in the cellZones of its `zones`): every ray
+  solves one intensity per band, with `wideBandDiffusiveRadiation` walls
+  (per-band emissivities from `multiBandAbsorption` in
+  `boundaryRadiationProperties`; `transparent` patches transmit). As
+  v1912 only the first band's absorption coefficient is ever set: the
+  other bands' gas neither absorbs nor emits, and each band's walls emit
+  the full `sigma Tw^4`. `G` and the wall fluxes add over the bands.
+- **fvDOM sun beam** (`useExternalBeam true`, `spectralDistribution` and
+  `solarCalculatorCoeffs` with a fixed or tracked sun and the
+  constant, fair-weather or theoretical-maximum load; 3-D meshes): the rays
+  are turned so that one points along the sunlight, as v1912 (first the
+  rotation taking y onto the sun direction, then, at start-up and each
+  time the tracked sun moves, the one taking the nearest ray onto it), and
+  on that ray every wall face emits `t Edn f_band/|dAve|` on top of its
+  diffuse part, `t` its transmissivity. The sun direction follows v1912's
+  arithmetic exactly, because several rays are equally close to it and
+  round-off picks the beam ray.
 - **viewFactor** (grey diffuse surface-to-surface exchange,
   `viewFactorCoeffs { smoothing; constantEmissivity; }`): between the
   agglomerated wall faces of OpenFOAM's `faceAgglomerate` and
@@ -205,8 +223,9 @@ sootModel       none;
 
 solarLoad in multi-region cases other than inside viewFactor
 (`useSolarLoad`), non-zero `qro`, fvDOM's
-`useSolarLoad`, `useExternalBeam` and `cacheDiv`, 2-D meshes whose empty
-direction is not z, absorption/emission models, scatter and soot models
+`useSolarLoad` and `cacheDiv`, the sun beam in decomposed runs, 2-D meshes
+whose empty direction is not z, other absorption/emission models, scatter
+and soot models
 are refused by name,
 and so is radiation in the Boussinesq solvers (which have none in
 OpenFOAM either).
@@ -257,8 +276,7 @@ solid transports and decomposed runs are refused by name.
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
   [above](#radiation)); the simpleCarSolarPanel tutorial needs a
-  supported roof pressure condition instead of `prghTotalPressure`, and
-  solarBeamWithTrees does not run.
+  supported roof pressure condition instead of `prghTotalPressure`.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
