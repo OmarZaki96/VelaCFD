@@ -1,2 +1,0 @@
-- rhoPimpleFoam, rhoReactingFoam and the buoyant solvers: the ddtCorr flux correction is now zero on cyclicAMI faces, as OpenFOAM's.
-- Compressible and buoyant transient solvers write `dpdt` with the fields and read it on a restart, as OpenFOAM does; restarts used to start from dp/dt = 0.

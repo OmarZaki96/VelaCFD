@@ -1,1 +1,0 @@
-- `sixDoFRigidBodyMotion` and `rigidBodyMotion` in `rhoPimpleFoam`: the fluid force takes the pressure in Pa and the compressible viscous stress, matching OpenFOAM v1912.

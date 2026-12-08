@@ -1,1 +1,0 @@
-- `vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite`: OpenFOAM's splitMeshRegions (one region per cell zone with mappedWall interfaces and mapped fields), identical to OpenFOAM v1912 on all 13 tutorial runs that use it.

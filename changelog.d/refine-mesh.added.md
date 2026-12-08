@@ -1,1 +1,0 @@
-- `vela refineMesh`: OpenFOAM's refineMesh (directional splitting of a cellSet with topological or geometric cuts, zones, refinedCells set and cellMap), identical to OpenFOAM v1912 on the gate cases and the tutorial calls; hexRef8 three-direction refinement is refused.

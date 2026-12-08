@@ -1,3 +1,0 @@
-- `fireFoam`: buoyant fires and turbulent diffusion flames (singleStepReactingMixture with the EDM and infinitelyFastChemistry combustion models, explicit or semi-implicit), fvDOM/P1 radiation before the energy equation, the hydrostatic initialisation of `p_rgh` from `ph_rgh`, `pRef`, and fireFoam's adjustable time step. Validated against OpenFOAM v1912 on smallPoolFire2D (`tests/combustion/fire_validation.sh`).
-- `greyMeanAbsorptionEmission` for fvDOM radiation (species polynomial absorption, `EhrrCoeff` emission from the heat release).
-- `prghTotalHydrostaticPressure` boundary condition.

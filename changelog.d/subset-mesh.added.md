@@ -1,1 +1,0 @@
-- `vela subsetMesh`: OpenFOAM's subsetMesh (keep the cells of a cellSet with their volume fields, zones and sets), identical to OpenFOAM v1912 on all 20 tutorial runs that use it.

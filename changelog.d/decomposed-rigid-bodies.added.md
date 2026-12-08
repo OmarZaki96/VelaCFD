@@ -1,1 +1,0 @@
-- `sixDoFRigidBodyMotion` and `rigidBodyMotion` in decomposed runs: the body force is summed over the processors and the mesh motion weight uses the nearest body point on any processor.
