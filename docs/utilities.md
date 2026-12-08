@@ -22,6 +22,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
+| `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
 
 ## setFields
 
@@ -763,3 +764,39 @@ regions, start times, precisions, `-resultTime` and an absolute add-case
 path; then replays every tutorial Allrun that calls mergeMeshes (all 6
 identical). Every file of the
 case must hold the same tokens. A must-fail control merges another mesh.
+
+## renumberMesh
+
+```bash
+vela renumberMesh [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]
+```
+
+Renumbers the cells to reduce the bandwidth, as OpenFOAM's renumberMesh
+does with its default `CuthillMcKee` method:
+
+- Cells are numbered breadth first from the first cell with the fewest
+  neighbours (again for each separate piece of the mesh), each cell's
+  neighbours taken in index order.
+- Internal faces follow in upper-triangular order of the new cells, turned
+  round where needed; boundary faces and points keep their order.
+- Zones and sets are renumbered (zones sorted, face zone flips following
+  turned faces); snappyHexMesh's `cellLevel` follows its cells.
+- The start time's volume, surface and point fields are mapped (surface
+  values are not negated on turned faces) and written back as OpenFOAM
+  writes them. The mesh and fields go to the start time with
+  `-overwrite`, else to the start time plus deltaT.
+
+Refused: other methods and dictionary options (`random`, `reverse`,
+`sortCoupledFaceCells`, ...), time options, `-parallel`, processor
+patches.
+
+### Validation
+
+The `renumberMesh` section of `tests/utilities/openfoam_validation.sh`
+renumbers the cavity with its cells shuffled (five seeds) with zones,
+sets and volume, surface and point fields, a mesh of two separate pieces,
+the 20x20 cavity and a case with a renumberMeshDict; then replays every
+tutorial Allrun that calls renumberMesh serially (the 4 calls the replay
+reaches are identical). Every file of the case
+must hold the same tokens. A must-fail control renumbers another
+shuffle.

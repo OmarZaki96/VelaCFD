@@ -2243,5 +2243,123 @@ PY
     replay_calls mergeMeshes merge_pair "$S"
 fi
 
+# Runs both renumberMesh with the given arguments, in subdirectory <sub> of
+# copies of <dir>, and compares the whole copies (compare_trees.py).
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
+# must-fail control gives VelaCFD another case (RN_VELA_DIR).
+renumber_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${RN_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    (cd "$WORK/$name.of/$sub" && renumberMesh "$@" >log.renumberMesh 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM renumberMesh failed"; return; fi
+        echo "FAIL $name: OpenFOAM renumberMesh failed"; fail=1; return; }
+    local rc=0
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" renumberMesh "$@" >log.renumberMesh 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.renumberMesh")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela renumberMesh failed:"; tail -3 "$WORK/$name.vela/$sub/log.renumberMesh"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.renumberMesh) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected renumberMesh; then
+    S=$WORK/renumber-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # The cavity at 4x3 with its cells shuffled (seeds), zones, sets and
+    # volume, surface and point fields; two cavities side by side (two
+    # separate pieces); the cavity at 20x20.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/base"
+    sed -i 's/(20 20 1)/(4 3 1)/' "$S/base/system/blockMeshDict"
+    prepare "$S/base"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/fine"
+    prepare "$S/fine"
+    cp -r "$S/base" "$S/two"
+    cp -r "$S/base" "$S/two-add"
+    (cd "$S/two-add" && transformPoints -translate '(0.2 0 0)' >log.transformPoints 2>&1)
+    (cd "$S/two" && mergeMeshes . ../two-add -overwrite >log.mergeMeshes 2>&1)
+    rm -rf "${S:?}/two-add" "${S:?}/two/0"
+    shuffle() {  # case seed: renumber the cells at random, add zones, sets and fields
+        python3 - "$1" "$2" <<'PY'
+import os, random, re, sys
+case, seed = sys.argv[1], int(sys.argv[2])
+d = case + '/constant/polyMesh/'
+random.seed(seed)
+def split(p):
+    s = open(p).read()
+    i = s.index('(', s.index('}', s.index('FoamFile'))); j = s.rindex(')')
+    return re.sub(r'note\s+"[^"]*";', '', s[:i]), s[i + 1:j], s[j:]
+h, b, t = split(d + 'faces'); F = re.findall(r'\d+\([^)]*\)', b)
+ho, bo, to = split(d + 'owner'); O = list(map(int, bo.split()))
+hn, bn, tn = split(d + 'neighbour'); N = list(map(int, bn.split()))
+nc = max(O + N) + 1; perm = list(range(nc)); random.shuffle(perm)
+nI = len(N); fl = []
+for f in range(nI):
+    o, n, fv = perm[O[f]], perm[N[f]], F[f]
+    if o > n:
+        o, n = n, o
+        m = re.match(r'(\d+)\(([^)]*)\)', fv); v = m.group(2).split()
+        fv = '%s(%s)' % (m.group(1), ' '.join([v[0]] + v[:0:-1]))
+    fl.append((o, n, f, fv))
+fl.sort(key=lambda x: (x[0], x[1]))
+F[:nI] = [x[3] for x in fl]
+open(d + 'faces', 'w').write(h + '(\n' + '\n'.join(F) + '\n' + t)
+open(d + 'owner', 'w').write(ho + '(\n' + '\n'.join(map(str, [x[0] for x in fl] + [perm[o] for o in O[nI:]])) + '\n' + to)
+open(d + 'neighbour', 'w').write(hn + '(\n' + '\n'.join(map(str, [x[1] for x in fl])) + '\n' + tn)
+def w(p, cls, obj, loc, body):
+    open(p, 'w').write('FoamFile { version 2.0; format ascii; class %s; location "%s"; object %s; }\n%s\n' % (cls, loc, obj, body))
+pick = lambda n, k: random.sample(range(n), k)
+nF = len(O)
+w(d + 'cellZones', 'regIOobject', 'cellZones', 'constant/polyMesh',
+  '1(cz { type cellZone; cellLabels List<label> 4(%s); })' % ' '.join(map(str, pick(nc, 4))))
+fz = pick(nF, 5)
+w(d + 'faceZones', 'regIOobject', 'faceZones', 'constant/polyMesh',
+  '1(fz { type faceZone; faceLabels List<label> 5(%s); flipMap List<bool> 5(%s); })'
+  % (' '.join(map(str, fz)), ' '.join(str(random.randint(0, 1)) for _ in fz)))
+w(d + 'pointZones', 'regIOobject', 'pointZones', 'constant/polyMesh', '1(pz { type pointZone; pointLabels List<label> 2(5 3); })')
+os.makedirs(d + 'sets', exist_ok=True)
+w(d + 'sets/cs', 'cellSet', 'cs', 'constant/polyMesh/sets', '3(%s)' % ' '.join(map(str, pick(nc, 3))))
+w(d + 'sets/fs', 'faceSet', 'fs', 'constant/polyMesh/sets', '3(%s)' % ' '.join(map(str, pick(nF, 3))))
+w(d + 'sets/ps', 'pointSet', 'ps', 'constant/polyMesh/sets', '2(7 1)')
+if os.path.isdir(case + '/0'):
+    w(case + '/0/phi', 'surfaceScalarField', 'phi', '0', 'dimensions [0 3 -1 0 0 0 0];\ninternalField nonuniform List<scalar> %d(%s);\n'
+      'boundaryField { movingWall { type calculated; value uniform 0; } fixedWalls { type calculated; value uniform 0; } '
+      'frontAndBack { type empty; value nonuniform List<scalar> 0(); } }' % (nI, ' '.join(str(i + 1) for i in range(nI))))
+    w(case + '/0/T', 'volScalarField', 'T', '0', 'dimensions [0 0 0 1 0 0 0];\ninternalField nonuniform List<scalar> %d(%s);\n'
+      'boundaryField { movingWall { type fixedValue; value uniform 1; } fixedWalls { type zeroGradient; } frontAndBack { type empty; } }'
+      % (nc, ' '.join(str(10 + i) for i in range(nc))))
+    w(case + '/0/pp', 'pointScalarField', 'pp', '0', 'dimensions [0 0 0 0 0 0 0];\ninternalField uniform 1;\n'
+      'boundaryField { movingWall { type fixedValue; value uniform 1; } fixedWalls { type zeroGradient; } frontAndBack { type empty; } }')
+PY
+    }
+    for seed in 1 2 3 4 5; do
+        cp -r "$S/base" "$S/shuffled$seed"
+        shuffle "$S/shuffled$seed" "$seed"
+        renumber_pair "renumberMesh_shuffled$seed" "$S/shuffled$seed" . pass -overwrite
+    done
+    renumber_pair renumberMesh_newTime "$S/shuffled1" . pass
+    cp -r "$S/shuffled2" "$S/dict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object renumberMeshDict; }\nmethod CuthillMcKee;\n' \
+        >"$S/dict/system/renumberMeshDict"
+    renumber_pair renumberMesh_dict "$S/dict" . pass -overwrite
+    shuffle "$S/two" 7
+    renumber_pair renumberMesh_twoPieces "$S/two" . pass -overwrite
+    shuffle "$S/fine" 8
+    renumber_pair renumberMesh_fine "$S/fine" . pass -overwrite
+    RN_VELA_DIR=$S/shuffled2 renumber_pair renumberMesh_control "$S/shuffled1" . fail -overwrite
+    rm -rf "${S:?}"/shuffled* "${S:?}/dict" "${S:?}/two" "${S:?}/fine" "${S:?}/base"
+    replay_calls renumberMesh renumber_pair "$S"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail
