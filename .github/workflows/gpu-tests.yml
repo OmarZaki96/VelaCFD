@@ -44,6 +44,10 @@ on:
         type: choice
         options: [packet, runpod]
         default: packet
+      debug_cases:
+        description: "Debug mode: refine factors (e.g. '9 12 20'). Builds RelWithDebInfo, skips ctest and runs velaSimple on pitzDailyLaminar_r<N> (endTime 2) under gdb"
+        required: false
+        default: ""
   # PRs run only when labelled "gpu-test" (RTX 4090), "gpu-bench" (A100) or
   # "gpu-profile" (A100, fixed 100-iteration cases also run with VELA_PROFILE=1, 2 and 3). There is
   # deliberately no push-to-main trigger: every GPU run costs money, so runs are
@@ -93,7 +97,7 @@ jobs:
           # Fixed path so the build tree works unchanged on the GPU pod.
           mkdir -p /opt/vela/src
           tar -C "$GITHUB_WORKSPACE" --exclude=.git -cf - . | tar -C /opt/vela/src -xf -
-          cmake -S /opt/vela/src -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release \
+          cmake -S /opt/vela/src -B /opt/vela/build -DCMAKE_BUILD_TYPE=${{ inputs.debug_cases != '' && 'RelWithDebInfo' || 'Release' }} \
             -DVELA_ENABLE_CUDA=ON -DVELA_BUILD_TESTS=ON \
             -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHS" -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
           cmake --build /opt/vela/build -j"$(nproc)"
@@ -113,12 +117,16 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
+          if [ -n "${{ inputs.debug_cases }}" ]; then
+            bash ci/gpu/compare/prepare.sh /opt/vela/dbg "${{ inputs.debug_cases }}"
+            exit 0
+          fi
           fixed=""; [ "$PROFILE" = true ] && fixed=--fixed100
           bash ci/gpu/prepare-cases.sh /opt/vela/cases --baseline $fixed
       - name: Package
         if: steps.count.outputs.ntests != '0'
         run: |
-          dirs="src build"; [ -s /opt/vela/cases/cases.txt ] && dirs="$dirs cases"
+          dirs="src build"; [ -s /opt/vela/cases/cases.txt ] && dirs="$dirs cases"; [ -d /opt/vela/dbg ] && dirs="$dirs dbg"
           tar -C /opt/vela -czf vela-build.tgz $dirs
       - uses: actions/upload-artifact@v4
         if: steps.count.outputs.ntests != '0'
@@ -215,7 +223,7 @@ jobs:
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
+            "DEBUG_CASES='${{ inputs.debug_cases }}' PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'

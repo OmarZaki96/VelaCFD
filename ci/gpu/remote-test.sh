@@ -22,6 +22,18 @@ if [ -n "$pkgs" ]; then
   $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
 fi
 
+if [ -n "${DEBUG_CASES:-}" ]; then  # debug mode: gdb backtraces, no ctest
+  command -v gdb >/dev/null || { $SUDO apt-get update -qq; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gdb >/dev/null; }
+  for f in $DEBUG_CASES; do
+    c=/opt/vela/dbg/pitzDailyLaminar_r$f
+    sed -i 's/^\(endTime[[:space:]]\+\).*;/\12;/' "$c/system/controlDict"
+    echo "== gdb pitzDailyLaminar_r$f ($(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh"))"
+    timeout 600 gdb -batch -ex run -ex bt -ex "info threads" -ex "thread apply all bt 8" \
+      --args /opt/vela/build/velaSimple -case "$c" 2>&1 | tail -n 400
+  done
+  exit 0
+fi
+
 echo "== Tests"
 cd /opt/vela/build
 ctest --output-on-failure --timeout "${TEST_TIMEOUT:-900}" ${CTEST_ARGS:-}
