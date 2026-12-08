@@ -69,6 +69,8 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::Minmod;
     else if (n == "vanAlbada")
         s.kind = Interp::vanAlbada;
+    else if (n == "cubic" && !s.vectorLimiter)
+        s.kind = Interp::cubic;
     else
         bad("interpolation", entry);
 
@@ -176,9 +178,10 @@ DdtScheme parseDdtScheme(const std::string& entry) {
         d.kind = DdtScheme::Kind::steadyState;
     else if (t[0] == "Euler")
         d.kind = DdtScheme::Kind::Euler;
-    else if (t[0] == "backward")
+    else if (t[0] == "backward") {
         d.kind = DdtScheme::Kind::backward;
-    else if (t[0] == "localEuler")
+        if (t.size() > 1) d.ddtPhiCoeff = toScalar(t[1], entry);
+    } else if (t[0] == "localEuler")
         d.kind = DdtScheme::Kind::localEuler;
     else if (t[0] == "CrankNicolson") {
         d.kind = DdtScheme::Kind::CrankNicolson;
@@ -192,10 +195,11 @@ DdtScheme parseDdtScheme(const std::string& entry) {
 
 std::vector<std::string> supportedSchemes() {
     return {
-        "ddtSchemes: steadyState, Euler, backward, CrankNicolson <psi>, localEuler (interFoam, rhoPimpleFoam)",
+        "ddtSchemes: steadyState, Euler, backward [ddtPhiCoeff], CrankNicolson <psi>, localEuler (interFoam, "
+        "rhoPimpleFoam)",
         "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
-        "linearUpwindV <grad>, LUST <grad>, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V "
+        "linearUpwindV <grad>, LUST <grad>, cubic, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V "
         "forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod)",
         "laplacianSchemes: Gauss linear <snGrad>",
         "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected] <k>",

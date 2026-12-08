@@ -19,7 +19,7 @@ export NVARCH=${NVARCH:-80}
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends git ca-certificates flex bison make cmake m4 \
+apt-get install -y -qq --no-install-recommends git ca-certificates flex libfl-dev bison make cmake m4 \
   zlib1g-dev libfftw3-dev libscotch-dev libptscotch-dev libboost-system-dev libreadline-dev >/dev/null
 
 if [ ! -f "$SRC/etc/bashrc" ]; then

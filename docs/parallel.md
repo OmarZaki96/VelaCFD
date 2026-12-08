@@ -6,10 +6,14 @@ against OpenFOAM v1912 run with `-parallel` (see Validation below).
 ## Usage
 
 ```
-decomposePar
+vela decomposePar          # or OpenFOAM's decomposePar
 mpirun -np <n> vela -parallel
-reconstructPar
+vela reconstructPar        # or OpenFOAM's reconstructPar
 ```
+
+`vela decomposePar` and `vela reconstructPar` write the same files as
+OpenFOAM's (see [utilities.md](utilities.md)), so no OpenFOAM installation
+is needed.
 
 One process per `processor*` directory and per GPU: rank r uses GPU
 `localRank % nGPUs`, where localRank is the rank among the processes on the

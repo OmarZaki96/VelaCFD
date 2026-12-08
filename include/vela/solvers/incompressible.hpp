@@ -164,6 +164,7 @@ public:
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
+    const PolyMesh& polyMeshRef() const { return *polyMesh_; }
     const fv::volScalarField& p() const { return *p_; }
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
@@ -365,6 +366,11 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // No pressure field (boundaryFoam): p() is an unwritten zero
+        // placeholder, the rest (transport, turbulence) is read as usual.
+        bool readP = true;
+        // phi is written with U (boundaryFoam's phi is never written).
+        bool writePhi = true;
         // The solved velocity field (SRF solvers: Urel).
         std::string velocityName = "U";
         // The derived solver creates the momentum transport model itself
@@ -373,6 +379,13 @@ protected:
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
+        // A pressure without a fixed level gets no reference cell
+        // (setRefCell): dnsFoam sets none and solves the singular equation.
+        bool noPressureReference = false;
+        // dnsFoam's PISO loop: always a momentum predictor, no
+        // non-orthogonal correctors, and never the "Final" pressure solver
+        // (its loop never completes pisoControl's non-orthogonal count).
+        bool plainPiso = false;
         // Overset solvers (overPimpleDyMFoam): dynamicOversetFvMesh meshes.
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
@@ -423,8 +436,8 @@ protected:
     // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
     // for a solid body).
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
-    std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
-    std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
+    std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
+    std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
@@ -451,6 +464,7 @@ protected:
     class SolverServices;
     class FunctionObjectHost;
     Setup setup_;
+    bool hasPressure() const { return !setup_.passive && setup_.readP; }
     bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
@@ -497,6 +511,9 @@ protected:
     // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
     Array<scalar> ddtCorrGhostMask_;
     bool ddtCorrGhostMaskSet_ = false;
+    // ddtCorrGhostMask_ (built on first use), or null without such ghosts.
+    // Coupled faces are FvMesh faces from nPolyInternalFaces on, in ghost order.
+    const scalar* ddtCorrGhostMask();
     label nOldPhi_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
@@ -629,6 +646,9 @@ class NonNewtonianIcoSolver : public PimpleSolver {
 public:
     NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log);
     fv::fvVectorMatrix momentumStress(fv::volVectorField& U) override;
+
+protected:
+    NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
 };
 
 // SRFSimpleFoam / SRFPimpleFoam: the relative velocity Urel in the single
@@ -693,6 +713,9 @@ private:
 class IcoSolver : public NonNewtonianIcoSolver {
 public:
     IcoSolver(const std::string& caseDir, std::ostream& log);
+
+protected:
+    IcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
 };
 
 // overPimpleDyMFoam: pimpleFoam on overset meshes (dynamicOversetFvMesh,

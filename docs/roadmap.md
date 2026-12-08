@@ -81,112 +81,51 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 `surfaceFieldValue` and `fieldMinMax` (these four, with `vorticity` and
 `Q`, are now done).
 
-## 0.3: periodic flows, turbulence, sources and multi-GPU
+## 0.3: most of OpenFOAM's solver families (released 2026-12-07)
 
-- The 0.2 items listed above as moved.
-- `cyclic` and `cyclicAMI` patches (done: ghost-cell coupling, translational
-  and rotational, validated against OpenFOAM v1912 on periodic channel and
-  duct cases and on the pipeCyclic tutorial with cyclic, matching and
-  non-matching cyclicAMI sides), and `cyclicACMI` (validated on the
-  oscillatingInletACMI2D tutorial with a static mesh, laminar and
-  k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
-  oscillatingInletPeriodicAMI2D with the inlet block offset; rotational
-  period, validated on a sliding rotor/stator sector and on
-  annularCombustorTurbine's mesh).
-- RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
-  Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
-- LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras
-  and k-omega SST based), with `pimpleFoam`.
-- Generalised Newtonian viscosity models.
-- `fvOptions`/`fvConstraints`: explicit porosity, actuator disk, rotor disk,
-  mean velocity force, velocity limit and damping, semi-implicit sources,
-  fixed-value constraints; MRF. Done ([fv-options.md](fv-options.md));
-  `rotorDisk` `targetCoeffTrim` remains.
-- `codedFixedValue` and `codedMixed` boundary conditions and coded fvOptions
-  sources, compiled at run time against a subset of the OpenFOAM interface.
-  Done ([coded.md](coded.md)); `codeDict` code and `codedMixed`-style
-  conditions beyond these remain.
-- The motorBike tutorial as the flagship validation case.
-- Multi-GPU domain decomposition with CUDA-aware MPI, reading `decomposePar`
-  cases (`processor*` directories) and writing them back (done for
-  incompressible cases, validated against OpenFOAM `-parallel`; see
-  [parallel.md](parallel.md)).
+The work planned for 0.3 to 0.6 shipped together in 0.3.0. That covers
+periodic and AMI patches, the RAS/LES/DES turbulence models, fvOptions and
+MRF, multi-GPU decomposed runs, the compressible solvers (rhoSimpleFoam,
+rhoPimpleFoam, rhoCentralFoam, sonicFoam, rhoPorousSimpleFoam), the VOF and
+Euler-Euler multiphase solvers, heat transfer with radiation and multi-region
+CHT, reacting flow, moving and overset meshes, and adaptive refinement. The
+full list is in [CHANGELOG.md](../CHANGELOG.md#030---2026-12-07). `vela -help`
+lists what a build supports.
 
-## 0.4: compressible steady and transient flow
+## Toward full OpenFOAM v1912 coverage
 
-- `rhoSimpleFoam` and `rhoPimpleFoam` cases: `hePsiThermo` and
-  `heRhoThermo`, perfect gas, constant and Sutherland transport, constant
-  heat capacity, liquid properties, the transonic formulation. Laminar
-  flow done and validated against OpenFOAM v1912
-  ([compressible.md](compressible.md)), with kEpsilon and kOmegaSST; other
-  compressible RAS models, MRF, fvOptions, liquid properties and the
-  compressible pressure and mass-flow conditions remain.
-- `limitTemperature` and `externalWallHeatFluxTemperature`.
+v1912 applications that `vela` runs (as of 0.3.0): simpleFoam, pimpleFoam,
+pisoFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam,
+SRFPimpleFoam, adjointShapeOptimizationFoam, overSimpleFoam,
+overPimpleDyMFoam, scalarTransportFoam, potentialFoam, laplacianFoam,
+financialFoam, solidDisplacementFoam, solidEquilibriumDisplacementFoam,
+rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam,
+sonicFoam, buoyantSimpleFoam, buoyantPimpleFoam,
+buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
+chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
+compressibleInterFoam, interPhaseChangeFoam,
+interCondensatingEvaporatingFoam, multiphaseInterFoam, driftFluxFoam,
+twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
+reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam (two phases), reactingFoam,
+rhoReactingFoam, XiFoam and XiDyMFoam.
 
-## 0.5: two-phase flow (VOF)
+Still to do, roughly in the order they are planned:
 
-- Done: laminar `interFoam` cases with MULES and semi-implicit MULES, alpha
-  sub-cycling, interface compression, surface tension and `p_rgh` with
-  gravity, validated against OpenFOAM on damBreak (see multiphase.md).
-- Done: contact angle (`constantAlphaContactAngle`), turbulence in
-  two-phase cases, local time stepping, and fvOptions.
-- Done: local time stepping with turbulence, and decomposed two-phase runs.
-- Done: laminar `compressibleInterFoam` cases (per-phase thermo with
-  `perfectFluid` and `rPolynomial` liquids, temperature equation,
-  compressible `p_rgh`), validated against OpenFOAM on depthCharge2D/3D.
-- Done: `interPhaseChangeFoam` cases (Kunz, Merkle and SchnerrSauer
-  cavitation), validated against OpenFOAM on a boiling-tank case (the
-  cavitatingBullet tutorial diverges in OpenFOAM on CI-sized meshes).
-- Done: `interCondensatingEvaporatingFoam` cases (temperature-driven
-  condensation and evaporation, constant model), validated against OpenFOAM
-  on the condensatingVessel tutorial.
-- Done: laminar `multiphaseInterFoam` cases (any number of phases,
-  pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
-- Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
-  `interPhaseChangeFoam` and `multiphaseInterFoam`.
-- Done: `driftFluxFoam` cases (settling of a dispersed phase: simple and
-  general relative velocity, plastic, BinghamPlastic and slurry mixture
-  viscosity, kEpsilon and buoyantKEpsilon), validated against OpenFOAM on
-  the dahl tutorial.
-- Done: `twoLiquidMixingFoam` cases (two miscible liquids), validated
-  against OpenFOAM on the lockExchange tutorial.
-- Done: `twoPhaseEulerFoam` cases (Euler-Euler, two compressible
-  phases: SchillerNaumann and segregated drag, constant virtual mass,
-  Ranz-Marshall heat transfer, linear blending, MRF, semi-implicit
-  fvOptions sources, RAS `kEpsilon` and `mixtureKEpsilon` and LES
-  `Smagorinsky`, `SmagorinskyZhang`, `continuousGasKEqn` and `NicenoKEqn`
-  phase turbulence, the IATE diameter, the phasePressure and
-  kineticTheory particle phases with Ergun/Wen-Yu drag, lift, wall
-  lubrication and turbulent dispersion), validated against
-  OpenFOAM on the laminar, RAS and LES bubbleColumn, bubbleColumnIATE and
-  laminar and RAS fluidisedBed tutorials and on bubble columns with each
-  interfacial force switched on.
-- Done: `reactingTwoPhaseEulerFoam` cases (basicTwoPhaseSystem, pure
-  laminar phases; reactingEulerFoam's blending, momentum, energy and
-  pressure algorithm), validated against OpenFOAM on the laminar
-  bubbleColumn tutorial. Next: phase turbulence, lift, wall lubrication,
-  turbulent dispersion, MRF and fvOptions in this mode.
-- Done: two-phase `reactingMultiphaseEulerFoam` cases (basicMultiphaseSystem,
-  pure laminar phases), validated against OpenFOAM on the laminar
-  bubbleColumn tutorial. Next: N phases and MRF (mixerVessel2D).
-- Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
-  incompressible Euler-Euler solver: eight drag models and blending,
-  virtual mass, surface tension, interface compression, contact angles,
-  MRF), validated against OpenFOAM on the bubbleColumn, damBreak4phase and
-  mixerVessel2D tutorials.
-- Next: fvOptions and `transonic` for `compressibleInterFoam`; the
-  `twoPhaseTransport` per-phase models.
-- Next: MRF (needs a working reference: OpenFOAM v1912's
-  interFoam diverges on its MRF tutorial).
-- Waves: wave inlet conditions and wave makers.
-- Mesh motion: solid-body motion of `pimpleFoam` cases done (rotating,
-  linear and oscillating linear motion, sliding `cyclicAMI`); next
-  `displacementLaplacian`, more motion functions, six-degree-of-freedom
-  motion, moving meshes in the other solvers and Laplacian motion in
-  decomposed runs (solid-body motion runs decomposed),
-  adaptive mesh refinement, and ACMI patches.
+| Family | Remaining v1912 applications | Status |
+|---|---|---|
+| Incompressible | boundaryFoam, shallowWaterFoam, dnsFoam | in review |
+| Lagrangian particles | icoUncoupledKinematicParcelFoam, uncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
+| Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam, reactingMultiphaseEulerFoam with N phases and MRF | planned |
+| Compressible | rhoPimpleAdiabaticFoam, sonicLiquidFoam, overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
+| Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
+| Heat transfer | thermoFoam, overBuoyantPimpleDyMFoam | planned |
+| Electromagnetics | electrostaticFoam, magneticFoam, mhdFoam | planned |
+| Discrete methods | dsmcFoam, mdFoam, mdEquilibrationFoam | planned |
+| Optimisation | adjointOptimisationFoam | planned |
 
-## 0.6: high-speed compressible flow
+Beyond the solvers themselves, full coverage also means the remaining
+boundary conditions, function objects and fvOptions of each family, and the
+case-setup utilities that cases commonly call (`setFields` is done).
 
 - `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
   laminar and turbulent (RAS, LES), wedge meshes, the `waveTransmissive`,
@@ -198,21 +137,21 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   validated on the shockTube, forwardStep and prism tutorials.
 - `rhoPorousSimpleFoam` cases, pressure-explicit and pressure-implicit
   porosity: done, validated on the angledDuct tutorials.
+- `rhoPimpleAdiabaticFoam` cases (isentropic aeroacoustics): done,
+  validated on the rutlandVortex2D tutorial.
+- `sonicLiquidFoam` cases (compressible liquid): done, validated on the
+  decompressionTank tutorial.
+
+## Release cadence
+
+A minor release is cut when a meaningful batch of work has landed on
+`main`, roughly every one to two days while development is this active.
+Each release's notes open with a highlights summary grouped by area, and
+the detailed entries come from the `changelog.d/` fragments (see
+[releasing.md](maintainers/releasing.md)).
 
 ## Later
 
-- Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
-  and the Boussinesq variants are done (see
-  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM, viewFactor and
-  solarLoad radiation; next solarLoad's reflected rays,
-  `nutUWallFunction` and `lumpedMassWallTemperature`.
-- Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
-  `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
-  and fluid regions, their coupling (with contact-resistance layers) and
-  their fvOptions (heat sources, Joule heating, `constantHeatTransfer`
-  between overlapping regions), decomposed runs, P1, fvDOM and viewFactor
-  radiation in fluid regions and radiative coupled walls done; next
-  the other `interRegion` options.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver

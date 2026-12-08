@@ -21,7 +21,8 @@ namespace vela::solvers {
 
 class XiSolver : public CompressibleSolver {
 public:
-    XiSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: XiDyMFoam (the mesh of a dynamicMeshDict moves).
+    XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     int run() override;
     void step();
 
@@ -32,7 +33,9 @@ public:
         scalar diameter = 0, start = 0, duration = 0, strength = 0;
         std::vector<label> cells;
         std::vector<scalar> volumes;
+        long long timeIndex = -1;  // of the last search (moving meshes)
     };
+    void findIgnitionCells(IgnitionSite& s) const;
     bool igniting() const;
     bool ignited() const;
 
@@ -68,6 +71,12 @@ private:
     scalar SuMin_ = 0, SuMax_ = 0;
     // Multivariate convection weights of div(phi,ft_b_ha_hau).
     Array<scalar> mvWeights_;
+};
+
+// XiDyMFoam: XiFoam on a moving mesh.
+class XiDyMSolver : public XiSolver {
+public:
+    XiDyMSolver(const std::string& caseDir, std::ostream& log) : XiSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

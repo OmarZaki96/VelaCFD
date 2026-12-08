@@ -1,0 +1,753 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// fireFoam (vela/solvers/fire.hpp), written from OpenFOAM v1912's
+// fireFoam.C, UEqn.H, YEEqn.H, pEqn.H, rhoEqn.H, phrghEqn.H and
+// setMultiRegionDeltaT.H, singleStepReactingMixture and the
+// singleStepCombustion models EDM (eddyDissipationDiffusionModel) and
+// infinitelyFastChemistry.
+#include "vela/solvers/fire.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/io/field_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/models/les.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/radiation.hpp"
+#include "vela/thermo/chemistry.hpp"
+
+namespace vela::solvers {
+
+namespace {
+
+#ifdef VELA_SINGLE_PRECISION
+constexpr scalar kSmall = 1e-6f;
+#else
+constexpr scalar kSmall = 1e-15;  // OpenFOAM SMALL
+#endif
+
+fv::volScalarField scalarTemp(const fv::FvContext& ctx, const std::string& name) {
+    return fv::volScalarField(ctx, name, scalar(0), "calculated");
+}
+
+// out = a*b on cells and boundary faces.
+void product(fv::volScalarField& out, const fv::volScalarField& a, const fv::volScalarField& b) {
+    const label nc = out.context().nCells(), nb = out.context().nBoundaryFaces();
+    const scalar* ac = a.internal().data();
+    const scalar* bc = b.internal().data();
+    const scalar* ab = a.boundary().data();
+    const scalar* bb = b.boundary().data();
+    scalar* oc = out.internal().data();
+    scalar* ob = out.boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = ac[c] * bc[c]; });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = ab[b] * bb[b]; });
+}
+
+void fill(Array<scalar>& a, scalar v) {
+    scalar* d = a.data();
+    parallel_for(a.size(), VELA_LAMBDA(label i) { d[i] = v; });
+}
+
+// p = (p_rgh + rho gh) + pRef on n values.
+void staticPressureKernel(label n, const scalar* prgh, const scalar* rho, const scalar* gh, scalar pRef, scalar* p) {
+    parallel_for(n, VELA_LAMBDA(label i) { p[i] = prgh[i] + rho[i] * gh[i] + pRef; });
+}
+
+// EDM: wFuel = rho min(YF, YO2/s) max(CEDC eps/max(k, SMALL), Cd nuEff/delta^2),
+// nuEff = nut + mu/rho, delta = cbrt(V).
+void edmKernel(label nc, const FvMeshView m, const scalar* rho, const scalar* YF, const scalar* YO2, scalar s,
+               const scalar* k, const scalar* eps, const scalar* nut, const scalar* mu, scalar CEDC, scalar Cd,
+               scalar* w) {
+    const scalar small = kSmall;
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar kc = k[c] > small ? k[c] : small;
+            const scalar rtTurb = CEDC * eps[c] / kc;
+            const scalar nuEff = (nut ? nut[c] : scalar(0)) + mu[c] / rho[c];
+            const scalar delta = std::cbrt(m.V[c]);
+            const scalar rtDiff = Cd * nuEff / (delta * delta);
+            const scalar ts = rtTurb > rtDiff ? rtTurb : rtDiff;
+            const scalar yo = YO2[c] / s;
+            const scalar y = YF[c] < yo ? YF[c] : yo;
+            w[c] = rho[c] * y * ts;
+        });
+}
+
+// infinitelyFastChemistry: wFuel = rho/(deltaT C) min(YF, YO2/s).
+void ifcKernel(label nc, const scalar* rho, const scalar* YF, const scalar* YO2, scalar s, scalar dtC, scalar* w) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar yo = YO2[c] / s;
+            const scalar y = YF[c] < yo ? YF[c] : yo;
+            w[c] = rho[c] / dtC * y;
+        });
+}
+
+// singleStepReactingMixture::fresCorrect for the fuel and O2.
+void fresReactantKernel(label nc, const scalar* YF, const scalar* YO2, scalar s, bool fuel, scalar* out) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar v = fuel ? YF[c] - YO2[c] / s : YO2[c] - YF[c] * s;
+            out[c] = v > 0 ? v : scalar(0);
+        });
+}
+
+// ... and for a product.
+void fresProductKernel(label nc, const scalar* fresF, const scalar* YF, const scalar* YO2, scalar s, scalar stoic,
+                       scalar Yprod0, scalar* out) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            out[c] = fresF[c] > 0 ? Yprod0 * (scalar(1) + YO2[c] / s - YF[c])
+                                  : Yprod0 * (scalar(1) - YO2[c] / s * stoic + YF[c] * stoic);
+        });
+}
+
+// == R(Yi): explicit wSpecie = wFuel stoich (source += V wSpecie), or the
+// semi-implicit form -fNorm w fres + fNorm Sp(w, Y) with
+// w = wSpecie/max(fNorm (Y - fres), 1e-2).
+void speciesRateKernel(label nc, const FvMeshView m, const scalar* wFuel, scalar stoich, bool semi, scalar fNorm,
+                       const scalar* Y, const scalar* fres, scalar* diag, scalar* src) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            scalar w = wFuel[c] * stoich;
+            if (!semi) {
+                src[c] += m.V[c] * w;
+                return;
+            }
+            const scalar d = fNorm * (Y[c] - fres[c]);
+            w = w / (d > scalar(1e-2) ? d : scalar(1e-2));
+            src[c] += m.V[c] * (-fNorm * w * fres[c]);
+            diag[c] -= m.V[c] * (fNorm * w);
+        });
+}
+
+// Qdot = -qFuel (R(YFuel) & YFuel): the matrix residual per volume.
+void qdotKernel(label nc, const FvMeshView m, const scalar* wFuel, scalar stoich, bool semi, scalar fNorm,
+                const scalar* Y, const scalar* fres, scalar qFuel, scalar* q) {
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            scalar w = wFuel[c] * stoich;
+            scalar r;
+            if (!semi) {
+                // R = w + Sp(0, Y): source -V w, no diagonal.
+                r = (V * w) / V;
+            } else {
+                const scalar d = fNorm * (Y[c] - fres[c]);
+                w = w / (d > scalar(1e-2) ? d : scalar(1e-2));
+                // R = -fNorm w fres + fNorm Sp(w, Y): diag fNorm V w,
+                // source V fNorm w fres; R & Y = (diag Y - source)/V.
+                const scalar diag = fNorm * (V * w);
+                const scalar source = -(V * (-fNorm * w * fres[c]));
+                r = (-diag * Y[c] + source) / (-V);
+            }
+            q[c] = -qFuel * r;
+        });
+}
+
+void addCellSource(fv::fvScalarMatrix& E, const scalar* rate) {
+    const FvMeshView m = E.context().mesh().view();
+    scalar* S = E.source().data();
+    parallel_for(E.context().nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * rate[c]; });
+}
+
+const io::Dictionary* readConstantDict(const io::Case& c, const std::string& name,
+                                       std::vector<std::unique_ptr<io::Dictionary>>& keep) {
+    const std::string f = c.constantDir() + "/" + name;
+    if (!io::fileExists(f)) return nullptr;
+    keep.push_back(std::make_unique<io::Dictionary>(io::readDictionary(f, c.parseOptions())));
+    return keep.back().get();
+}
+
+// singleStepReactingMixture: the reaction data from its one reaction.
+SingleStepReaction singleStepReaction(const thermo::ThermoSettings& ts) {
+    const thermo::Mechanism mech = thermo::readReactions(ts.reactions, ts.species, ts.speciesProps);
+    if (mech.reactions.size() != 1)
+        throw std::runtime_error(ts.file + ": singleStepReactingMixture: only one reaction required for single "
+                                           "step reaction");
+    const thermo::ReactionData& r = mech.reactions.front();
+    const auto index = [&](const std::string& name, const char* what) {
+        const auto it = std::find(ts.species.begin(), ts.species.end(), name);
+        if (it == ts.species.end())
+            throw std::runtime_error(ts.file + ": " + what + " " + name + " is not one of the species");
+        return static_cast<label>(it - ts.species.begin());
+    };
+    SingleStepReaction s;
+    const std::size_t n = ts.species.size();
+    s.fuel = index(ts.fuel, "fuel");
+    s.inert = index(ts.inertSpecie, "inertSpecie");
+    const auto O2 = std::find(ts.species.begin(), ts.species.end(), "O2");
+    if (O2 == ts.species.end())
+        throw std::runtime_error(ts.file + ": singleStepReactingMixture needs the specie O2");
+    s.O2 = static_cast<label>(O2 - ts.species.begin());
+    s.stoich.assign(n, 0);
+    s.Yprod0.assign(n, 0);
+    s.specieProd.assign(n, 1);
+    const auto W = [&](label i) { return static_cast<double>(ts.speciesProps[static_cast<std::size_t>(i)].W); };
+    // hc = Hc W (the chemical enthalpy per kmol).
+    const auto hc = [&](label i) {
+        const thermo::ThermoProperties& p = ts.speciesProps[static_cast<std::size_t>(i)];
+        return static_cast<double>(p.janafHc()) * static_cast<double>(p.W);
+    };
+    // calculateqFuel.
+    std::vector<double> nu(n, 0);
+    const double Wu = W(s.fuel);
+    double qFuel = 0;
+    for (int i = 0; i < r.nl; ++i) {
+        const label k = r.lhs[i].index;
+        nu[static_cast<std::size_t>(k)] = -static_cast<double>(r.lhs[i].stoich);
+        qFuel += hc(k) * static_cast<double>(r.lhs[i].stoich) / Wu;
+        s.lhs.push_back(k);
+    }
+    for (int i = 0; i < r.nr; ++i) {
+        const label k = r.rhs[i].index;
+        nu[static_cast<std::size_t>(k)] = static_cast<double>(r.rhs[i].stoich);
+        qFuel -= hc(k) * static_cast<double>(r.rhs[i].stoich) / Wu;
+        s.specieProd[static_cast<std::size_t>(k)] = -1;
+        s.rhs.push_back(k);
+    }
+    // massAndAirStoichRatios.
+    const auto F = static_cast<std::size_t>(s.fuel);
+    const double stoicRatio = (W(s.inert) * nu[static_cast<std::size_t>(s.inert)] +
+                               W(s.O2) * std::abs(nu[static_cast<std::size_t>(s.O2)])) /
+                              (Wu * std::abs(nu[F]));
+    const double sO2 = (W(s.O2) * std::abs(nu[static_cast<std::size_t>(s.O2)])) / (Wu * std::abs(nu[F]));
+    // calculateMaxProducts.
+    double Wm = 0, totalMol = 0;
+    for (int i = 0; i < r.nr; ++i) totalMol += std::abs(nu[static_cast<std::size_t>(r.rhs[i].index)]);
+    std::vector<double> X(static_cast<std::size_t>(r.nr));
+    for (int i = 0; i < r.nr; ++i) {
+        const label k = r.rhs[i].index;
+        X[static_cast<std::size_t>(i)] = std::abs(nu[static_cast<std::size_t>(k)]) / totalMol;
+        Wm += X[static_cast<std::size_t>(i)] * W(k);
+    }
+    for (int i = 0; i < r.nr; ++i) {
+        const label k = r.rhs[i].index;
+        s.Yprod0[static_cast<std::size_t>(k)] = static_cast<scalar>(W(k) / Wm * X[static_cast<std::size_t>(i)]);
+    }
+    for (std::size_t i = 0; i < n; ++i)
+        s.stoich[i] = static_cast<scalar>(nu[i] * W(static_cast<label>(i)) / (Wu * std::abs(nu[F])));
+    s.s = static_cast<scalar>(sO2);
+    s.stoicRatio = static_cast<scalar>(stoicRatio);
+    s.qFuel = static_cast<scalar>(qFuel);
+    return s;
+}
+
+}  // namespace
+
+FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : ReactingSolver(caseDir, log, false, true) {
+    const fv::FvContext& ctx = *ctx_;
+    const thermo::ThermoSettings& ts = thermo_->settings();
+    if (ts.mixture != "singleStepReactingMixture")
+        io::refuse("thermophysicalProperties",
+                   ts.file + ": fireFoam supports the mixture singleStepReactingMixture yet (not " + ts.mixture + ")");
+    for (const thermo::ThermoProperties& p : ts.speciesProps)
+        if (p.capacity != thermo::ThermoProperties::janaf)
+            io::refuse("thermophysicalProperties", ts.file + ": singleStepReactingMixture needs janaf thermo");
+    if (thermo_->he().name() != "h")
+        io::refuse("thermophysicalProperties", "fireFoam with sensibleInternalEnergy is not supported yet");
+    reaction_ = singleStepReaction(ts);
+    log_ << "Fuel heat of combustion :" << num(reaction_.qFuel) << "\n";
+    log_ << "stoichiometric air-fuel ratio :" << num(reaction_.stoicRatio) << "\n";
+    log_ << "stoichiometric oxygen-fuel ratio :" << num(reaction_.s) << "\n";
+
+    // Region models: only inactive ones.
+    static std::vector<std::unique_ptr<io::Dictionary>> keep;
+    if (const io::Dictionary* d = readConstantDict(case_, "reactingCloud1Properties", keep)) {
+        const io::Dictionary* sol = d->findDict("solution");
+        if (sol && sol->getOrDefault<bool>("active", true))
+            io::refuse("fireFoam", "reactingCloud1Properties: active Lagrangian clouds in fireFoam are not supported yet");
+    }
+    if (const io::Dictionary* d = readConstantDict(case_, "surfaceFilmProperties", keep)) {
+        const std::string m = d->getOrDefault<std::string>("surfaceFilmModel", "none");
+        if (m != "none" && d->getOrDefault<bool>("active", true))
+            io::refuse("fireFoam", "surfaceFilmProperties: surface film model " + m + " is not supported yet");
+        for (const char* k : {"region", "active"})
+            if (d->found(k)) d->findEntry(k)->markUsed();
+    }
+    if (const io::Dictionary* d = readConstantDict(case_, "pyrolysisZones", keep)) {
+        for (const std::string& key : d->keys()) {
+            const io::Dictionary* z = d->findDict(key);
+            if (!z) continue;
+            if (z->getOrDefault<bool>("active", true))
+                io::refuse("fireFoam", "pyrolysisZones " + key + ": pyrolysis regions are not supported yet");
+        }
+    }
+    if (const io::Dictionary* d = readConstantDict(case_, "additionalControls", keep)) {
+        if (!d->getOrDefault<bool>("solvePrimaryRegion", true))
+            io::refuse("fireFoam", "additionalControls: solvePrimaryRegion false");
+        (void)d->getOrDefault<bool>("solvePyrolysisRegion", true);
+    }
+
+    // The combustion model (constant/combustionProperties).
+    {
+        const io::Dictionary* d = readConstantDict(case_, "combustionProperties", keep);
+        if (!d) throw std::runtime_error(case_.constantDir() + "/combustionProperties not found");
+        const std::string model = d->get<std::string>("combustionModel");
+        if (model == "EDM") {
+            model_ = Model::EDM;
+        } else if (model == "infinitelyFastChemistry") {
+            model_ = Model::infinitelyFast;
+        } else {
+            io::refuse("combustionModel", "fireFoam: combustionModel " + model +
+                                              " is not supported yet (EDM, infinitelyFastChemistry)");
+        }
+        active_ = d->getOrDefault<bool>("active", true);
+        const io::Dictionary* c = d->findDict(model + "Coeffs");
+        if (!c) throw std::runtime_error("combustionProperties: " + model + "Coeffs not found");
+        semiImplicit_ = c->get<bool>("semiImplicit");
+        if (model_ == Model::EDM) {
+            CEDC_ = static_cast<scalar>(c->get<double>("CEDC"));
+            Cd_ = static_cast<scalar>(c->get<double>("Cd"));
+            const bool rasKEpsilon = turbulence_ && turbulence_->findField("k") && turbulence_->findField("epsilon");
+            if (!rasKEpsilon && !dynamic_cast<const models::KEqn*>(turbulence_.get()))
+                io::refuse("combustionModel",
+                           "EDM needs a turbulence model with k and epsilon (kEpsilon family) or the LES model kEqn");
+        } else {
+            C_ = static_cast<scalar>(c->get<double>("C"));
+        }
+        log_ << "Combustion mode: " << (semiImplicit_ ? "semi-implicit" : "explicit") << "\n";
+    }
+    wFuel_ = Array<scalar>(ctx.nCells());
+    fill(wFuel_, 0);
+    if (semiImplicit_) {
+        for (label i = 0; i < thermo_->nSpecies(); ++i) {
+            fres_.emplace_back(ctx.nCells());
+            fill(fres_.back(), 0);
+        }
+    }
+
+    const io::Dictionary& d = algorithmDict();
+    if (d.getOrDefault<bool>("consistent", false)) io::refuse("PIMPLE", "fireFoam: consistent is not supported");
+    if (lts_) io::refuse("ddtSchemes", "fireFoam: local time stepping (localEuler) is not supported");
+    if (!mrf_->empty()) io::refuse("MRFProperties", "fireFoam with MRF zones is not supported yet");
+
+    // createRadiationModel.H (corrected before the energy equation).
+    radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
+    if (radiation_) {
+        radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+        radiation_->setHeatRelease(&Qdot());
+    }
+    radiationBeforeEnergy_ = true;
+    readGravity();
+    makeGh();
+    // readpRef.H
+    {
+        const std::string f = case_.constantDir() + "/pRef";
+        if (io::fileExists(f)) {
+            const io::Dictionary* pd = readConstantDict(case_, "pRef", keep);
+            io::notices().watch(*pd, f, {{"dimensions", io::UnreadLevel::silent}});
+            pRef_ = static_cast<scalar>(pd->get<double>("value"));
+        }
+    }
+    hydrostaticInitialisation();
+    // turbulence->validate() runs after createFields (and so after the
+    // hydrostatic initialisation changed rho): alphat = rho nut/Prt.
+    if (alphat_) updateAlphat();
+    // createDpdt.H: fvc::ddt(p) creates p's old level.
+    pt0_.ensure0(pt_->internal(), pt_->boundary());
+    reportNotices(false);
+    mem::synchronize();
+}
+
+void FireSolver::thermoPressureFromPRgh(const fv::volScalarField& pRgh) {
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    staticPressureKernel(nc, pRgh.internal().data(), rho_->internal().data(), gh_->internal().data(), pRef_,
+                         pt_->internal().data());
+    staticPressureKernel(nb, pRgh.boundary().data(), rho_->boundary().data(), gh_->boundary().data(), pRef_,
+                         pt_->boundary().data());
+    pt_->updateGhosts();
+}
+
+void FireSolver::hydrostaticInitialisation() {
+    const fv::FvContext& ctx = *ctx_;
+    const io::Dictionary& d = algorithmDict();
+    if (!d.getOrDefault<bool>("hydrostaticInitialization", false)) return;
+    const label nCorr = d.getOrDefault<label>("nHydrostaticCorrectors", 5);
+    // ph_rgh from the time directory "0".
+    phRghData_ = case_.readField("ph_rgh", "0");
+    phRgh_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, phRghData_));
+    ctx_->registry().add(*phRgh_);
+    if (std::abs(time_->value()) > 1e-15) return;
+    fv::volScalarField& ph = *phRgh_;
+    const FvMeshView mv = ctx.mesh().view();
+    const fv::FvView v = ctx.view();
+    const label nf = ctx.nFaces(), ni = ctx.nInternalFaces();
+    thermoPressureFromPRgh(ph);
+    thermo_->correct();
+    rhoFromThermo();
+    for (label i = 0; i < nCorr; ++i) {
+        const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
+        // phig = -rhof ghf snGrad(rho) magSf
+        fv::surfaceScalarField phig(ctx, "phig", scalar(0));
+        {
+            const auto snR = fv::fvc::snGrad(*rho_, schemes_.snGrad("snGrad(" + rho_->name() + ")"),
+                                             schemes_.grad("grad(" + rho_->name() + ")"));
+            const scalar* sr = snR.values().data();
+            const scalar* rr = rhof.values().data();
+            const scalar* gf = ghf_->values().data();
+            scalar* pg = phig.values().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    pg[f] = v.active(f) > 0 ? ((-rr[f] * gf[f]) * sr[f]) * mv.magSf[f] : scalar(0);
+                });
+        }
+        constrainPressureRho(ph, phig, rhof.values().data() + ni);
+        const fv::volScalarField divPhig = fv::fvc::div(phig);
+        fv::fvScalarMatrix eqn =
+            fv::fvm::laplacian(rhof, ph, schemes_.laplacian("laplacian(rhof," + ph.name() + ")"),
+                               schemes_.grad("grad(" + ph.name() + ")")) == divPhig.internal();
+        logSolve(eqn.solve(linearSolver(ph.name())));
+        thermoPressureFromPRgh(ph);
+        thermo_->correct();
+        rhoFromThermo();
+        // Hydrostatic pressure variation max(ph_rgh) - min(ph_rgh)
+        // (cells and boundary faces).
+        std::vector<scalar> hc = ph.internal().toHost(), hb = ph.boundary().toHost();
+        scalar mx = -1e300, mn = 1e300;
+        for (scalar x : hc) mx = std::max(mx, x), mn = std::min(mn, x);
+        for (scalar x : hb) mx = std::max(mx, x), mn = std::min(mn, x);
+        mx = parallel::max(mx);
+        mn = parallel::min(mn);
+        log_ << "Hydrostatic pressure variation " << num(mx - mn) << "\n";
+    }
+    // ph_rgh.write() into "0", then p_rgh = ph_rgh: the cells and the
+    // boundary values of assignable conditions (OpenFOAM's fixedValue- and
+    // mixed-derived ones, such as prghTotalHydrostaticPressure, ignore the
+    // assignment and keep the file's value until they are next updated).
+    {
+        const io::FieldData out = toFieldData(ph, phRghData_);
+        io::writeField(case_.dir() + "/0/ph_rgh", out, "0", case_.control().writeOptions());
+    }
+    mem::copyBackendToBackend(p_->internal().data(), ph.internal().data(), ph.internal().size() * sizeof(scalar));
+    for (label i = 0; i < p_->nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = p_->patchField(i);
+        if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        pf.assign(ph.boundary().data(), p_->boundary().data());
+    }
+    p_->updateGhosts();
+}
+
+void FireSolver::fresCorrect() {
+    const label nc = ctx_->nCells();
+    const SingleStepReaction& r = reaction_;
+    const scalar* YF = thermo_->Y(r.fuel).internal().data();
+    const scalar* YO = thermo_->Y(r.O2).internal().data();
+    for (label k : r.lhs) {
+        if (k == r.fuel) fresReactantKernel(nc, YF, YO, r.s, true, fres_[static_cast<std::size_t>(k)].data());
+        if (k == r.O2) fresReactantKernel(nc, YF, YO, r.s, false, fres_[static_cast<std::size_t>(k)].data());
+    }
+    const scalar* fF = fres_[static_cast<std::size_t>(r.fuel)].data();
+    for (label k : r.rhs) {
+        if (k == r.inert) continue;
+        fresProductKernel(nc, fF, YF, YO, r.s, r.stoicRatio, r.Yprod0[static_cast<std::size_t>(k)],
+                          fres_[static_cast<std::size_t>(k)].data());
+    }
+}
+
+void FireSolver::correctCombustion() {
+    const label nc = ctx_->nCells();
+    const SingleStepReaction& r = reaction_;
+    fill(wFuel_, 0);
+    if (active_) {
+        if (semiImplicit_) fresCorrect();
+        const scalar* rho = rho_->internal().data();  // combustionModel::rho(): the solver's
+        const scalar* YF = thermo_->Y(r.fuel).internal().data();
+        const scalar* YO = thermo_->Y(r.O2).internal().data();
+        if (model_ == Model::EDM) {
+            const fv::volScalarField& kF = *turbulence_->findField("k");
+            const auto* kEqn = dynamic_cast<const models::KEqn*>(turbulence_.get());
+            std::optional<fv::volScalarField> epsLes;
+            if (kEqn) epsLes.emplace(kEqn->epsilon());
+            const fv::volScalarField& epsF = kEqn ? *epsLes : *turbulence_->findField("epsilon");
+            const fv::volScalarField* nut = turbulence_->findField("nut");
+            edmKernel(nc, ctx_->mesh().view(), rho, YF, YO, r.s, kF.internal().data(), epsF.internal().data(),
+                      nut ? nut->internal().data() : nullptr, thermo_->mu().internal().data(), CEDC_, Cd_,
+                      wFuel_.data());
+        } else {
+            ifcKernel(nc, rho, YF, YO, r.s, static_cast<scalar>(time_->deltaT()) * C_, wFuel_.data());
+        }
+    }
+    // Qdot = -qFuel (R(YFuel) & YFuel).
+    const auto F = static_cast<std::size_t>(r.fuel);
+    qdotKernel(nc, ctx_->mesh().view(), wFuel_.data(), r.stoich[F], semiImplicit_,
+               static_cast<scalar>(r.specieProd[F]), thermo_->Y(r.fuel).internal().data(),
+               semiImplicit_ ? fres_[F].data() : nullptr, r.qFuel, Qdot().internal().data());
+    profileMark("combustion");
+}
+
+void FireSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
+    const auto i = static_cast<std::size_t>(specie);
+    speciesRateKernel(ctx_->nCells(), ctx_->mesh().view(), wFuel_.data(), reaction_.stoich[i], semiImplicit_,
+                      static_cast<scalar>(reaction_.specieProd[i]), thermo_->Y(specie).internal().data(),
+                      semiImplicit_ ? fres_[i].data() : nullptr, eqn.ldu().diag().data(), eqn.source().data());
+}
+
+void FireSolver::addEnergySource(fv::fvScalarMatrix& E) {
+    // == Qdot
+    addCellSource(E, Qdot().internal().data());
+}
+
+void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const FvMeshView& mv = v.m;
+    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces(), ni = mv.nInternalFaces;
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& pRgh = *p_;
+    const std::string pName = pRgh.name();
+    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
+    const fv::volScalarField& psi = thermo_->psi();
+
+    rhoFromThermo();
+    // rAU = 1/A (extrapolated to the boundary), rhorAUf = interpolate(rho*rAU).
+    fv::volScalarField rAU(ctx, "rAU", scalar(0), "zeroGradient");
+    {
+        const Array<scalar> A = UEqn.A();
+        const scalar* pa = A.data();
+        scalar* r = rAU.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
+        rAU.correctBoundaryConditions();
+    }
+    fv::volScalarField rhorAU = scalarTemp(ctx, "(rho*rAU)");
+    product(rhorAU, *rho_, rAU);
+    const fv::surfaceScalarField rhorAUf = fv::fvc::interpolate(rhorAU);
+    // HbyA = constrainHbyA(rAU*H, U, p_rgh).
+    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
+    {
+        const Array<Vec3> H = UEqn.H();
+        const Vec3* ph = H.data();
+        const scalar* r = rAU.internal().data();
+        Vec3* hb = HbyA.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
+        HbyA.correctBoundaryConditions();
+        const Vec3* ub = U.boundary().data();
+        Vec3* hbb = HbyA.boundary().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.assignable() || pf.isEmpty()) continue;
+            const label b0 = pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
+        }
+    }
+    // phig = -rhorAUf ghf snGrad(rho) magSf.
+    fv::surfaceScalarField phig(ctx, "phig", scalar(0));
+    {
+        const auto snR = fv::fvc::snGrad(*rho_, schemes_.snGrad("snGrad(" + rho_->name() + ")"),
+                                         schemes_.grad("grad(" + rho_->name() + ")"));
+        const scalar* sr = snR.values().data();
+        const scalar* rr = rhorAUf.values().data();
+        const scalar* gf = ghf_->values().data();
+        scalar* pg = phig.values().data();
+        parallel_for(
+            nf,
+            VELA_LAMBDA(label f) { pg[f] = v.active(f) > 0 ? ((-rr[f] * gf[f]) * sr[f]) * mv.magSf[f] : scalar(0); });
+    }
+    // phiHbyA = (flux(rho*HbyA) + rhorAUf*ddtCorr(rho, U, phi)) + phig.
+    fv::surfaceScalarField phiHbyA(ctx, "phiHbyA", scalar(0));
+    {
+        fv::volVectorField rhoHbyA(ctx, "(rho*HbyA)", Vec3{}, "calculated");
+        const scalar* rc = rho_->internal().data();
+        const scalar* rb = rho_->boundary().data();
+        const Vec3* hc = HbyA.internal().data();
+        const Vec3* hb = HbyA.boundary().data();
+        Vec3* oc = rhoHbyA.internal().data();
+        Vec3* ob = rhoHbyA.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * hc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * hb[b]; });
+        rhoHbyA.updateGhosts();
+        const fv::surfaceScalarField fl = fv::fvc::flux(rhoHbyA);
+        const scalar* a = fl.values().data();
+        scalar* ph = phiHbyA.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? a[f] : scalar(0); });
+    }
+    addRhoDdtCorr(rhorAUf, phiHbyA);
+    {
+        const scalar* pg = phig.values().data();
+        scalar* ph = phiHbyA.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { ph[f] += pg[f]; });
+    }
+    // Update the pressure BCs to ensure flux consistency.
+    constrainPressureRho(pRgh, phiHbyA, rhorAUf.values().data() + ni);
+
+    const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rhorAUf," + pName + ")");
+    // fvm::ddt(psi, p_rgh) (diag, source), fvc::ddt(psi, rho)*gh and
+    // fvc::ddt(psi)*pRef.
+    Array<scalar> unused, ddtDiag, ddtSource;
+    legacyPressureDdt(unused, ddtDiag, ddtSource);
+    const scalar rDt = ddtCoeffs("ddt(psi," + pName + ")").rDt;
+    rho0_.ensure0(rho_->internal(), rho_->boundary());
+
+    for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
+        const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
+        fv::fvScalarMatrix pEqn(pRgh);
+        {
+            scalar* D = pEqn.ldu().diag().data();
+            scalar* S = pEqn.source().data();
+            const scalar* cd = ddtDiag.data();
+            const scalar* cs = ddtSource.data();
+            const scalar* ps = psi.internal().data();
+            const scalar* ps0 = psi0_.c0.data();
+            const scalar* r = rho_->internal().data();
+            const scalar* r0 = rho0_.c0.data();
+            const scalar* gh = gh_->internal().data();
+            const scalar* dv = divPhiHbyA.internal().data();
+            const scalar pRef = pRef_;
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = mv.V[c];
+                    const scalar ddtPsiRho = rDt * (ps[c] * r[c] - ps0[c] * r0[c]);
+                    const scalar ddtPsi = rDt * (ps[c] - ps0[c]);
+                    scalar s = cs[c] - V * (ddtPsiRho * gh[c]);
+                    s = s - V * (ddtPsi * pRef);
+                    s = s - V * dv[c];
+                    D[c] = cd[c];
+                    S[c] = s;
+                });
+        }
+        pEqn -= fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP);
+        const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
+        profileMark("pressure assembly");
+        logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+        profileMark("pressure solve");
+        if (!finalNonOrth) continue;
+        const auto fl = pEqn.flux();
+        {
+            const scalar* a = phiHbyA.values().data();
+            const scalar* b = fl.values().data();
+            scalar* out = phi_->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { out[f] = v.active(f) > 0 ? a[f] + b[f] : scalar(0); });
+        }
+        // U = HbyA + rAU*reconstruct((flux + phig)/rhorAUf)
+        fv::surfaceScalarField q(ctx, "(flux+phig)/rhorAUf");
+        {
+            scalar* qo = q.values().data();
+            const scalar* pg = phig.values().data();
+            const scalar* b = fl.values().data();
+            const scalar* ra = rhorAUf.values().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) { qo[f] = v.active(f) > 0 ? (b[f] + pg[f]) / ra[f] : scalar(0); });
+        }
+        const auto rec = fv::fvc::reconstruct(q);
+        {
+            Vec3* ui = U.internal().data();
+            const Vec3* hb = HbyA.internal().data();
+            const scalar* r = rAU.internal().data();
+            const Vec3* rc = rec.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + r[c] * rc[c]; });
+        }
+        U.correctBoundaryConditions();
+        fvOptions_->correct(U);
+    }
+    // p = p_rgh + rho gh + pRef
+    thermoPressureFromPRgh(pRgh);
+    solveContinuity();  // rhoEqn.H
+    compressibleContinuityErrors();
+    updateK();
+    updateDpdt();
+}
+
+void FireSolver::step() {
+    clearSolverRecords();
+    storeOldTimesRho();
+    for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
+    const io::Dictionary& d = algorithmDict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    solveContinuity();  // rhoEqn.H
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        storePrevIterRho();
+        auto UEqn = assembleMomentumRho(final);
+        if (momentumPredictor) {
+            solveMomentumPRgh(*UEqn, final);
+            updateK();
+        }
+        solveSpecies();  // YEEqn.H: combustion, species ...
+        solveEnergy(final);  // ... radiation and the energy
+        {
+            const std::vector<scalar> T = thermo_->T().internal().toHost();
+            scalar mn = 1e300, mx = -1e300;
+            for (scalar t : T) mn = std::min(mn, t), mx = std::max(mx, t);
+            log_ << "min/max(T) = " << num(parallel::min(mn)) << ", " << num(parallel::max(mx)) << "\n";
+        }
+        heConvectionWeights_ = nullptr;
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPressureFire(*UEqn, o);
+            profileMark("pressure correction");
+        }
+        if (!turbFinalOnly || final) correctTurbulence(final);
+        profileMark("turbulence");
+    }
+    rhoFromThermo();
+}
+
+void FireSolver::addWriteData(std::vector<io::FieldData>& data) const {
+    ReactingSolver::addWriteData(data);
+    data.push_back(toFieldData(*rho_, dimensions(1, -3, 0)));  // rho is AUTO_WRITE in fireFoam
+}
+
+int FireSolver::run() {
+    const io::ControlDict& c = case_.control();
+    const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
+    const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
+    const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
+    scalar mean = 0, co = 0;
+    courantNumberRho(mean, co);
+    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+    adjustDeltaT(true, co);
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    startFunctionObjects();
+    while (time_->running()) {
+        courantNumberRho(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        if (adjust) {
+            // setMultiRegionDeltaT.H without film or pyrolysis regions
+            // (their factors are unbounded), then setDeltaT.H.
+            const double dt0 = time_->deltaT();
+            const double fluid = maxCo / (static_cast<double>(co) + 1e-15);
+            time_->setDeltaT(std::min(dt0 * std::min(fluid, 1.2), maxDeltaT));
+        }
+        adjustDeltaT(false, co);
+        time_->increment();
+        ctx_->registry().setTime(time_->value());
+        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        profileMark("other (logging, time control)");
+        mem::orderFreeBlocks();
+        step();
+        ++nIterations_;
+        if (time_->writeTime()) writeFieldsRho();
+        logExecutionTime();
+        executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
+        if (nIterations_ == 1) reportNotices(true);
+    }
+    endFunctionObjects();
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+}  // namespace vela::solvers

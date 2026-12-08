@@ -44,6 +44,19 @@ private:
     bool density_ = false;
 };
 
+// prghTotalHydrostaticPressure (fireFoam): p_rgh = ph_rgh - 0.5 rho |U|^2
+// where the flux enters (ph_rgh is the hydrostatic p_rgh of fireFoam's
+// hydrostatic initialisation; the condition's p0 is not used).
+class PrghTotalHydrostaticPressurePatchField : public MixedPatchField<scalar> {
+public:
+    PrghTotalHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string UName_, phiName_, rhoName_, phRghName_;
+};
+
 // prghPressure (p_rgh solvers): the fixed value p_rgh = p - rho (g.Cf -
 // ghRef) for a given static pressure p (keyword p, uniform or per face),
 // with rho the patch values of the field named by `rho` (default rho) and
@@ -217,7 +230,9 @@ public:
     // As OpenFOAM's directionMixed base: counts as fixing the value (flux
     // correction coupling, pressure reference decisions).
     bool fixesValue() const override { return true; }
-    bool initialValueFromFile() const override { return false; }
+    // OpenFOAM starts from the file's value (the initial flux of the outlet
+    // faces comes from it), not from the cells.
+    bool initialValueFromFile() const override { return true; }
     // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
     // after the update (grad(U) in the stress) see the new value fraction.
     bool valueSetOnUpdate() const override { return true; }
@@ -311,6 +326,20 @@ public:
 private:
     Vec3 origin_{}, axis_{};
     std::unique_ptr<Function1<scalar>> omega_;
+};
+
+// cylindricalInletVelocity: axial, radial and swirl (rpm) velocity about
+// the axis through origin, each a Function1 of time:
+// U = omega a x d + axialVelocity a + radialVelocity d/|d|, with d the face
+// centre's distance vector from the axis.
+class CylindricalInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    CylindricalInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> axial_, radial_, rpm_;
 };
 
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.

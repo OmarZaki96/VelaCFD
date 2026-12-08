@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
@@ -18,6 +19,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/models/les.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -149,8 +151,8 @@ void multiplyInto(const fv::FvContext& ctx, const fv::volScalarField& a, const f
 
 }  // namespace
 
-XiSolver::XiSolver(const std::string& caseDir, std::ostream& log)
-    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, false, true) {
+XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, movingMesh, true) {
     const io::Dictionary& d = algorithmDict();
     if (transonic_) io::refuse("PIMPLE", "XiFoam: transonic is not supported yet");
     if (lts_) io::refuse("ddtSchemes", "XiFoam: local time stepping (localEuler) is not supported");
@@ -168,10 +170,11 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log)
         if (ts.species[i] == "b") bIndex_ = static_cast<label>(i);
         if (ts.species[i] == "ft") ftIndex_ = static_cast<label>(i);
     }
-    if (!turbulence_ || !turbulence_->findField("k") || !turbulence_->findField("epsilon"))
+    const bool rasKEpsilon = turbulence_ && turbulence_->findField("k") && turbulence_->findField("epsilon");
+    if (!rasKEpsilon && !dynamic_cast<const models::KEqn*>(turbulence_.get()))
         io::refuse("momentumTransport",
-                   "XiFoam needs a RAS model with k and epsilon fields (kEpsilon family) yet; laminar and others "
-                   "are not supported");
+                   "XiFoam needs a RAS model with k and epsilon fields (kEpsilon family) or the LES kEqn model yet; "
+                   "laminar and others are not supported");
     if (!alphat_) io::refuse("momentumTransport", "XiFoam needs the turbulent thermal diffusivity alphat");
 
     // constant/combustionProperties (readCombustionProperties.H).
@@ -238,23 +241,7 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log)
             s.start = static_cast<scalar>(sd.get<double>("start"));
             s.duration = static_cast<scalar>(sd.get<double>("duration"));
             s.strength = static_cast<scalar>(sd.get<double>("strength"));
-            // ignitionSite::findIgnitionCells: the cell containing the
-            // location, then the other cells whose centres are within
-            // diameter/2.
-            const label c0 = fv::options_detail::findCell(*optionsHost_, s.location);
-            if (c0 >= 0) {
-                const MeshGeometry& g = ctx_->mesh().hostGeometry();
-                s.cells.push_back(c0);
-                s.volumes.push_back(g.cellVolumes[c0]);
-                const scalar radius = s.diameter / 2;
-                for (label c = 0; c < ctx_->nCells(); ++c) {
-                    if (c == c0) continue;
-                    if (mag(g.cellCentres[c] - s.location) < radius) {
-                        s.cells.push_back(c);
-                        s.volumes.push_back(g.cellVolumes[c]);
-                    }
-                }
-            }
+            findIgnitionCells(s);
             sites_.push_back(std::move(s));
         }
     }
@@ -277,6 +264,26 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log)
     }
     St_ = std::make_unique<fv::volScalarField>(calcField(ctx, "St"));
     multiplyInto(ctx, *Xi_, *Su_, *St_);
+}
+
+void XiSolver::findIgnitionCells(IgnitionSite& s) const {
+    // ignitionSite::findIgnitionCells: the cell containing the location,
+    // then the other cells whose centres are within diameter/2, with their
+    // current volumes. Where no cell holds the location the previous cells
+    // (and volumes) are kept.
+    const label c0 = fv::options_detail::findCell(*optionsHost_, s.location);
+    if (c0 < 0) return;
+    const MeshGeometry& g = ctx_->mesh().hostGeometry();
+    s.cells.assign(1, c0);
+    s.volumes.assign(1, g.cellVolumes[c0]);
+    const scalar radius = s.diameter / 2;
+    for (label c = 0; c < ctx_->nCells(); ++c) {
+        if (c == c0) continue;
+        if (mag(g.cellCentres[c] - s.location) < radius) {
+            s.cells.push_back(c);
+            s.volumes.push_back(g.cellVolumes[c]);
+        }
+    }
 }
 
 bool XiSolver::igniting() const {
@@ -396,12 +403,14 @@ Array<scalar> XiSolver::ddtRhoK() {
     const scalar* K = K_->internal().data();
     const scalar* K0 = K0_.c0.data();
     const scalar* K00 = bw ? K0_.c00.data() : K0;
+    // Moving mesh (Euler): the old level scaled by V0/V.
+    const FvMeshView m = ctx_->mesh().view();
     Array<scalar> out(nc);
     scalar* o = out.data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             o[c] = bw ? k.cell(c) * (k.c * r[c] * K[c] - k.c0 * r0[c] * K0[c] + k.c00 * r00[c] * K00[c])
-                      : k.cell(c) * (r[c] * K[c] - r0[c] * K0[c]);
+                      : k.cell(c) * (r[c] * K[c] - r0[c] * K0[c] * m.V0[c] / m.V[c]);
         });
     return out;
 }
@@ -611,10 +620,14 @@ void XiSolver::solveB(bool finalIter) {
         fvOptions_->addSup(eqn);
         // ignite.H: diag += strength V rhou/duration/(b + 0.001).
         if (ignite_) {
-            for (const IgnitionSite& s : sites_) {
+            for (IgnitionSite& s : sites_) {
                 const double t = time_->value(), dt = time_->deltaT();
                 const double dur = s.duration > dt ? double(s.duration) : dt;
                 if (!(t - dt >= s.start && t - dt < s.start + dur + double(kSmall))) continue;
+                // ignitionSite::cells(): on a moving mesh the cells are
+                // found again at their first use in each time step.
+                if (meshMoving() && s.timeIndex != time_->timeIndex()) findIgnitionCells(s);
+                s.timeIndex = time_->timeIndex();
                 const std::vector<scalar> bh = b.internal().toHost();
                 const std::vector<scalar> rh = rhou.internal().toHost();
                 std::vector<scalar> inc(s.cells.size());
@@ -651,7 +664,11 @@ void XiSolver::solveB(bool finalIter) {
 
     // Turbulence quantities of the flame speed correlations.
     const fv::volScalarField& kF = *turbulence_->findField("k");
-    const fv::volScalarField& epsF = *turbulence_->findField("epsilon");
+    // LES kEqn: epsilon from k and the filter width.
+    const auto* kEqn = dynamic_cast<const models::KEqn*>(turbulence_.get());
+    std::optional<fv::volScalarField> epsLes;
+    if (kEqn) epsLes.emplace(kEqn->epsilon());
+    const fv::volScalarField& epsF = kEqn ? *epsLes : *turbulence_->findField("epsilon");
     const fv::volScalarField muu = thermo_->muu();
     fv::volScalarField up = calcField(ctx, "up"), tauEta = calcField(ctx, "tauEta"), Reta = calcField(ctx, "Reta");
     {
@@ -972,6 +989,7 @@ void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
 
 void XiSolver::step() {
     clearSolverRecords();
+    if (meshMoving() && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
     Xi_->storeOldTime();
@@ -985,6 +1003,16 @@ void XiSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    if (meshMoving()) {
+        // XiDyMFoam: the mesh moves once per step, before the continuity
+        // equation and outside the PIMPLE loop (so never as its final
+        // iteration); correctPhi (default on) maps the flux with divrhoU
+        // from the mesh before the move.
+        const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
+        d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+        moveMesh(correctPhi, false);
+        profileMark("mesh motion");
+    }
     solveContinuity();
     const bool ign = ignited();
     for (label outer = 1; outer <= nOuter; ++outer) {

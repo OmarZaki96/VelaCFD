@@ -622,7 +622,9 @@ std::vector<std::string> supportedFvOptionTypes() {
             "scalarCodedSource",
             "vectorCodedSource",
             "jouleHeatingSource",
-            "constantHeatTransfer"};
+            "constantHeatTransfer",
+            "variableHeatTransfer",
+            "tabulatedHeatTransfer"};
 }
 
 namespace {
@@ -671,9 +673,9 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         const std::string& n = e->keyword();
         if (host_.extraOptions) o = host_.extraOptions(n, type, d, host_);
         if (o) {
-        } else if (type == "constantHeatTransfer") {
-            io::refuse("fvOptions",
-                       where + ": " + n + ": constantHeatTransfer couples the regions of chtMultiRegion cases");
+        } else if (type == "constantHeatTransfer" || type == "variableHeatTransfer" ||
+                   type == "tabulatedHeatTransfer") {
+            io::refuse("fvOptions", where + ": " + n + ": " + type + " couples the regions of chtMultiRegion cases");
         } else if (type == "jouleHeatingSource") {
             io::refuse("fvOptions", where + ": " + n +
                                         ": jouleHeatingSource is supported in the solid regions of "

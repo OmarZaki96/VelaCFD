@@ -89,6 +89,16 @@ fd -entry endTime -set 0.05 "$cCN/system/controlDict"
 fd -entry writeInterval -set 10 "$cCN/system/controlDict"
 cases+=("cavityCrankNicolson pimpleFoam velaPimple 0.05 U p phi")
 
+# Same cavity with Gauss cubic convection on a graded mesh (unequal
+# interpolation weights, so both parts of the cubic correction count).
+cCub="$WORK/cavityCubic"
+newCase "$c" "$cCub"
+sed -i 's/simpleGrading (1 1 1)/simpleGrading (3 0.5 1)/' "$cCub/system/blockMeshDict"
+fd -entry "divSchemes/div(phi,U)" -set "Gauss cubic" "$cCub/system/fvSchemes"
+fd -entry endTime -set 0.1 "$cCub/system/controlDict"
+fd -entry writeInterval -set 20 "$cCub/system/controlDict"
+cases+=("cavityCubic pimpleFoam velaPimple 0.1 U p phi")
+
 # Same cavity with backward ddt, PIMPLE outer correctors, SIMPLEC,
 # relaxation, linearUpwind and an adjustable time step.
 c2="$WORK/cavityPimple"
@@ -754,6 +764,24 @@ fd -entry porosity1/coordinateSystem/e1 -set "(1 0 0)" "$cpa/constant/porosityPr
 fd -entry porosity1/coordinateSystem/e2 -set "(0 1 0)" "$cpa/constant/porosityProperties"
 fd -entry porosity1/f -set "(20 10 5)" "$cpa/constant/porosityProperties"
 cases+=("angledDuctPorousImplicitAligned porousSimpleFoam vela 10 U p phi k epsilon nut")
+
+# boundaryFoam tutorials (1D channel between two walls, cyclic in the flow
+# direction, mean velocity Ubar): kEpsilon with wall functions and the
+# low-Reynolds LaunderSharmaKE, 400 steps. k and epsilon run a fixed 100
+# sweeps per solve (tolerance 1e-30): Vela normalises the epsilon residual
+# differently on the wall-function cells (the solution agrees to 1e-14 once
+# converged), so a residual tolerance would stop the two codes at different
+# points. R and the raw graphs are compared too (below).
+for bft in boundaryWallFunctions boundaryLaunderSharma; do
+    cb="$WORK/$bft"
+    newCase "$TUT/incompressible/boundaryFoam/$bft" "$cb"
+    rm -f "$cb"/0/*.xy "$cb"/constant/*.xy
+    tight "$cb" U
+    fd -entry 'solvers/"(k|epsilon|R|nuTilda)"/tolerance' -set 1e-30 "$cb/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon|R|nuTilda)"/maxIter' -set 100 "$cb/system/fvSolution"
+    fd -entry endTime -set 400 "$cb/system/controlDict"
+    cases+=("$bft boundaryFoam vela 400 U k epsilon nut R")
+done
 
 # laplacianFoam flange tutorial (ANSYS tetrahedral mesh, 2 non-orthogonal
 # correctors), 20 steps; DT from transportProperties. The write-time fields
@@ -1967,6 +1995,87 @@ boundary
 );
 EOF
 potentialGate potentialBackwardStep "$potentialStep" "-writePhi -writephi -writep" p U Phi phi
+
+# dnsFoam: boxTurb16 (16^3 periodic box, initial field from boxTurb, Gauss
+# cubic convection) for 10 steps. Vela reproduces v1912's random forcing
+# (seed, drand48 engine, Gaussian sample order), so U, phi, the logged
+# k/epsilon/U.f and the energy spectrum graphs/<time>/Ek.xy are compared.
+# The box has no pressure level (all patches cyclic, no reference cell),
+# so p is compared without its mean. Must-fail controls: nu x 1.001 and
+# the forcing amplitude UOsigma x 1.001.
+dnsGate() {
+    local name=boxTurb16
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    local c="$WORK/$name" v="$WORK/${name}_vela" k t
+    newCase "$TUT/DNS/dnsFoam/boxTurb16" "$c"
+    for k in p U; do
+        fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+    fd -entry endTime -set 0.25 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.125 "$c/system/controlDict"
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && boxTurb > log.boxTurb 2>&1) || { echo "$name: blockMesh/boxTurb failed"; exit 1; }
+    for k in "$v" "${v}_control" "${v}_sigma"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    python3 "$HERE/perturb_nu.py" "${v}_control" 1.001
+    fd -entry UOsigma -set 0.0903853 "${v}_sigma/constant/turbulenceProperties"
+    (cd "$c" && dnsFoam > log.dnsFoam 2>&1) || { echo "$name: dnsFoam failed"; tail "$c/log.dnsFoam"; exit 1; }
+    for k in "$v" "${v}_control" "${v}_sigma"; do
+        vela "$k" "$k/log.vela" || { echo "$name: vela failed"; tail "$k/log.vela"; fail=1; return; }
+    done
+    grep -q "^VelaCFD .* vela (dnsFoam)" "$v/log.vela" || { echo "$name: vela did not run dnsFoam"; fail=1; }
+    echo "== $name (vela as dnsFoam, 10 steps)"
+    for t in 0.125 0.25; do
+        python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-9 U phi || fail=1
+        python3 "$HERE/compare_fields.py" --zero-mean "$v/$t" "$c/$t" 1e-9 p || fail=1
+    done
+    python3 - "$v" "$c" <<'PY' || fail=1
+import re, sys
+v, c = sys.argv[1:]
+def logged(path):
+    return [float(m) for m in re.findall(r"^(?:k|epsilon|U\.f)\([^)]*\) = (\S+)$", open(path).read(), re.M)]
+a, b = logged(f"{v}/log.vela"), logged(f"{c}/log.dnsFoam")
+ok = len(a) == len(b) == 30 and all(abs(x - y) <= 1e-9 * abs(y) for x, y in zip(a, b))
+print(f"  k, epsilon, U.f logs: {len(a)} values" + ("" if ok else "  FAILED"))
+for t in ("0.125", "0.25"):
+    A = [list(map(float, l.split())) for l in open(f"{v}/graphs/{t}/Ek.xy")]
+    B = [list(map(float, l.split())) for l in open(f"{c}/graphs/{t}/Ek.xy")]
+    ref = max(abs(r[1]) for r in B)
+    err = max(max(abs(p[0] - q[0]), abs(p[1] - q[1])) for p, q in zip(A, B)) / ref if len(A) == len(B) else 1
+    good = err <= 1e-9
+    ok = ok and good
+    print(f"  graphs/{t}/Ek.xy: {len(A)} points, rel {err:.2e}" + ("" if good else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+    for k in control sigma; do
+        if python3 "$HERE/compare_fields.py" "${v}_$k/0.25" "$c/0.25" 1e-9 U phi > "${v}_$k/compare.txt"; then
+            echo "  must-fail control ($k): PASSED the comparison"; cat "${v}_$k/compare.txt"; fail=1
+        else
+            echo "  must-fail control ($k): detected (as required)"
+        fi
+    done
+}
+dnsGate
+
+# boundaryFoam graphs: the same cells and values (to the comparison
+# tolerance) as OpenFOAM's raw makeGraph files.
+for bft in boundaryWallFunctions boundaryLaunderSharma; do
+    [ -d "$WORK/${bft}_vela/graphs" ] || continue
+    for g in 0/nu 400/Uf 400/k 400/epsilon 400/Rff 400/Rww 400/Rfw 400/u 400/v 400/w 400/uv 400/gammaDot; do
+        python3 - "$WORK/$bft/graphs/$g.xy" "$WORK/${bft}_vela/graphs/$g.xy" <<'EOF2' || fail=1
+import sys
+a = [list(map(float, l.split())) for l in open(sys.argv[1])]
+b = [list(map(float, l.split())) for l in open(sys.argv[2])]
+assert len(a) == len(b) and all(len(r) == 2 for r in b), "graph shapes differ"
+scale = max(max(abs(r[1]) for r in a), 1e-300)
+dx = max(abs(p[0] - q[0]) for p, q in zip(a, b))
+dy = max(abs(p[1] - q[1]) for p, q in zip(a, b)) / scale
+ok = dx <= 1e-12 * max(abs(r[0]) for r in a) and dy < 1e-6
+print(f"  graph {'/'.join(sys.argv[2].split('/')[-3:])}: rel diff {dy:.2e}{'' if ok else '  FAILED'}")
+sys.exit(0 if ok else 1)
+EOF2
+    done
+done
 
 # financialFoam graphs: the same cells and values (to the comparison
 # tolerance) as OpenFOAM's raw writeCellGraph files.

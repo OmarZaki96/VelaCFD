@@ -1,4 +1,4 @@
-# Compressible solvers: rhoSimpleFoam, rhoPorousSimpleFoam, rhoPimpleFoam, sonicFoam and rhoCentralFoam
+# Compressible solvers: rhoSimpleFoam, rhoPorousSimpleFoam, rhoPimpleFoam, rhoPimpleAdiabaticFoam, sonicFoam, sonicLiquidFoam and rhoCentralFoam
 
 `vela` runs `rhoSimpleFoam` and `rhoPimpleFoam` cases with the pressure-based
 compressible solvers `velaRhoSimple` and `velaRhoPimple`. They follow
@@ -11,7 +11,9 @@ linear solvers are converged tightly. `phi` is the mass flux.
 | `velaRhoSimple` | `rhoSimpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`), transonic | `SIMPLE` |
 | `velaRhoPorousSimple` | `rhoPorousSimpleFoam` | steady SIMPLE with porosity zones, pressure-explicit or pressure-implicit | `SIMPLE` |
 | `velaRhoPimple` | `rhoPimpleFoam` | transient PIMPLE / PISO, SIMPLEC, transonic | `PIMPLE` |
+| `velaRhoPimpleAdiabatic` | `rhoPimpleAdiabaticFoam` | transient PIMPLE, isentropic temperature (low Mach number aeroacoustics) | `PIMPLE` |
 | `velaSonic` | `sonicFoam` | transient PIMPLE, transonic pressure equation, internal energy | `PIMPLE` |
+| `velaSonicLiquid` | `sonicLiquidFoam` | transient PIMPLE, liquid of constant compressibility, laminar | `PIMPLE` |
 | `velaRhoCentral` | `rhoCentralFoam` | density-based, explicit central schemes (Kurganov, Tadmor) | none |
 
 ```bash
@@ -75,13 +77,13 @@ pressure of 1e5 Pa and the pressure solver stalls.
 |---|---|
 | `type` | `hePsiThermo`, `heRhoThermo` |
 | `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
-| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
-| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration) |
-| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`) and `rPolynomial` (`C`, five coefficients) |
+| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`), `polynomial` (`muCoeffs<8>`, `kappaCoeffs<8>`) |
+| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration), `hPolynomial` (`CpCoeffs<8>`, `Hf`; the sensible enthalpy is the integral of Cp from 298.15 K) |
+| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`), `rPolynomial` (`C`, five coefficients) and `icoPolynomial` (`rhoCoeffs<8>`, rho a polynomial in T) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
-Anything else (polynomial or tabulated properties, liquidProperties,
+Anything else (tabulated properties, liquidProperties,
 other equations of state, mixtures) is refused with the name of the entry. The
 gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
 constants). Temperature follows from the energy by OpenFOAM's Newton
@@ -314,6 +316,81 @@ wrongly in odd-numbered cells (the product is written into the temporary it
 is reading, so the y component uses the new x); VelaCFD computes the
 product as written. The duct is still at 45 degrees to the resistance axes,
 so the off-diagonal part of the pressure Laplacian is exercised.
+
+## rhoPimpleAdiabaticFoam: isentropic aeroacoustics
+
+`velaRhoPimpleAdiabatic` (or `vela` with `application
+rhoPimpleAdiabaticFoam`) is OpenFOAM v1912's solver for weakly compressible
+flow at low Mach number, where the temperature follows the pressure
+isentropically instead of from an energy equation:
+
+- the momentum equation is rhoPimpleFoam's; the pressure equation is
+  ddt(psi, p) + div(phiHbyA) - laplacian(rhorAUf, p) = 0 with the
+  Rhie-Chow face velocity of the solver (rho interpolate(U) plus
+  rhorAUf interpolate(grad p), with `ddtCorr` on the volumetric flux
+  `phiByRho` and the `alphaCorr` relaxation correction), and the standard
+  formulation on the boundary faces;
+- after each pressure corrector, rho = psi p from the thermophysical model;
+- the "energy" step sets T = T0 (p/p0)^((gamma - 1)/gamma), with T0 and p0
+  from `mixture/equationOfState` and gamma = Cp/Cv (which must be uniform),
+  then psi = 1/((Cp - Cv) T) with the heat capacities of the previous
+  temperature;
+- `phiByRho` is written with the other fields;
+- `backward <coefficient>` in `ddtSchemes` sets the `ddtCorr` coupling
+  coefficient (the tutorial's `backward 1`), as for every solver.
+
+Refused by name: `local yes` in `equationOfState`, `transonic`, local time
+stepping, ddt schemes other than Euler and backward, the partialSlip,
+fixedNormalSlip, wedge, pressureInletOutletVelocity and directionMixed
+velocity conditions, coupled patches,
+fvOptions on the pressure equation and parallel runs.
+
+### Validation
+
+`tests/compressible/adiabatic_validation.sh` runs the rutlandVortex2D
+tutorial (a vortex convected through non-reflecting `waveTransmissive`
+outlets, backward time scheme) serially for 100 time steps with OpenFOAM
+v1912 and `vela -strict`, the linear solvers replaced by tight Krylov
+solves, and compares U, p, T, phi, rho and phiByRho to 1e-6 of the largest
+value (in practice 1e-11, the written precision), with a must-fail control
+(Cp x 1.001). The tutorial's initial vortex comes from a coded function
+object; `rutland_vortex.py` writes the same cell values.
+
+## sonicLiquidFoam: compressible liquid
+
+`velaSonicLiquid` (or `vela` with `application sonicLiquidFoam`) is
+OpenFOAM v1912's solver for the laminar, isothermal flow of a liquid with
+constant compressibility: there is no thermophysical model, the density is
+rho = rho0 + psi (p - p0) with `rho0`, `p0` and `psi` from
+`constant/thermodynamicProperties`, and the viscosity `mu` comes from
+`constant/transportProperties`. As OpenFOAM:
+
+- the continuity equation is solved at the start of each step and after
+  each pressure corrector;
+- every outer iteration solves ddt(rho, U) + div(phi, U) -
+  laplacian(mu, U) = -grad(p) (no relaxation, always solved);
+- each corrector sets U = rAU H, phid = psi (flux(U) + rhorAUf
+  ddtCorr(rho, U, phi)/interpolate(rho)) with rhorAUf = interpolate(rho
+  rAU), phi = (rho0 - psi p0)/psi phid, and solves ddt(psi, p) + div(phi) +
+  div(phid, p) - laplacian(rhorAUf, p) = 0 (pFinal on the last outer
+  iteration), then phi += the pressure flux and U -= rAU grad(p);
+- the step ends with rho = rho0 + psi (p - p0);
+- U, p, rho and phi are written.
+
+Refused by name: time schemes other than Euler, non-orthogonal correctors
+(sonicLiquidFoam has no loop for them), the partialSlip, fixedNormalSlip,
+wedge and directionMixed velocity conditions, and decomposed runs or
+coupled patches. MRF zones, fvOptions and a momentum transport model are
+not used by sonicLiquidFoam and are reported as ignored.
+
+### Validation
+
+`tests/compressible/sonic_liquid_validation.sh` runs the decompressionTank
+tutorial (water at 100 bar leaving a tank through a nozzle, a
+symmetryPlane axis) to its end time (200 steps) with OpenFOAM v1912 and
+`vela -strict`, the linear solvers replaced by tight Krylov solves, and
+compares U, p, rho and phi to 1e-6 of the largest value (in practice
+1e-12, the written precision), with a must-fail control (psi x 1.001).
 
 ## rhoCentralFoam: density-based central schemes
 
