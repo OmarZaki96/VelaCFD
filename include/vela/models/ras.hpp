@@ -202,6 +202,10 @@ public:
     // pointer, boundary-face numbering). False (nothing written) when the
     // patch has no nut wall function. Call after the nut update.
     bool wallFunctionYPlus(label patchi, scalar* out) const;
+    // Wall-function data (nearWallDist y of the wall faces) and the patches
+    // with nutUSpaldingWallFunction.
+    const WallData& wallData() const { return wall_; }
+    const std::vector<label>& nutUSpaldingPatches() const { return nutUSpaldingPatches_; }
 
 protected:
     io::FieldData nutData_;
@@ -224,8 +228,13 @@ protected:
 };
 
 // Wall distance of the cells and boundary faces with the fvSchemes wallDist
-// settings (meshWave, correctWalls); refuses other methods.
-WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false);
+// settings (meshWave, or advectionDiffusion from a meshWave prediction;
+// correctWalls); refuses other methods.
+// previous: after a mesh motion, OpenFOAM's advectionDiffusion method
+// (its meshWave predictor runs only once) iterates on from the last
+// distance field; meshWave recomputes it.
+WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false,
+                              const WallDistance* previous = nullptr);
 
 // epsilonWallFunction (OpenFOAM calculateTurbulenceFields): epsilon and G
 // in the wall cells from the cell k, the wall nut and the wall velocity
@@ -805,6 +814,9 @@ public:
     void correctNut();
     // Wall distance of the cells.
     const Array<scalar>& yCells() const { return y_; }
+    // Wall distance of the boundary faces (OpenFOAM's wallDist y boundary
+    // values; SMALL on the walls with advectionDiffusion).
+    const std::vector<scalar>& yBoundary() const { return yBoundary_; }
 
     struct Coeffs {
         scalar sigmaNut, kappa, Cb1, Cb2, Cw1, Cw2, Cw3, Cv1, Cs;
@@ -818,6 +830,7 @@ protected:
     fv::volScalarField nuTilda_;
     fv::volScalarField kZero_;  // k for nutkWallFunction patches (SA defines no k)
     Array<scalar> y_;
+    std::vector<scalar> yBoundary_;
 };
 
 // Base of the Reynolds-stress RAS models (OpenFOAM ReynoldsStress): the

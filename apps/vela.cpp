@@ -13,6 +13,7 @@
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/solvers/adjoint_optimisation.hpp"
 #include "vela/solvers/basic.hpp"
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
@@ -84,6 +85,7 @@ enum class Kind {
     srfSimple,
     srfPimple,
     adjointShape,
+    adjointOptimisation,
     pimple,
     overPimple,
     overSimple,
@@ -141,6 +143,8 @@ const std::vector<Application> applications = {
     {"porousSimpleFoam", Kind::porousSimple, "steady incompressible, SIMPLE, porosity zones (pressure-explicit)"},
     {"SRFSimpleFoam", Kind::srfSimple, "steady incompressible, SIMPLE, single rotating frame (Urel)"},
     {"SRFPimpleFoam", Kind::srfPimple, "transient incompressible, PIMPLE, single rotating frame (Urel)"},
+    {"adjointOptimisationFoam", Kind::adjointOptimisation,
+     "adjoint optimisation library, singleRun: primal and adjoint flow and surface sensitivities"},
     {"adjointShapeOptimizationFoam", Kind::adjointShape,
      "steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha)"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
@@ -402,6 +406,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SrfPimpleSolver>(o, label.c_str());
             case Kind::adjointShape:
                 return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str());
+            case Kind::adjointOptimisation:
+                return apps::runSolver<solvers::AdjointOptimisationSolver>(o, label.c_str());
             case Kind::ico:
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
             case Kind::dns:
