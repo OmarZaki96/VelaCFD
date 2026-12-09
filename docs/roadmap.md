@@ -114,7 +114,7 @@ sonicFoam, rhoPimpleAdiabaticFoam, sonicLiquidFoam, thermoFoam, buoyantSimpleFoa
 buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
 chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
-interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInterFoam, potentialFreeSurfaceFoam, potentialFreeSurfaceDyMFoam, driftFluxFoam,
+interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInterFoam, potentialFreeSurfaceFoam, potentialFreeSurfaceDyMFoam, cavitatingFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
 reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
 rhoReactingFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
@@ -126,7 +126,7 @@ Still to do, roughly in the order they are planned:
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
 | Lagrangian particles | uncoupledKinematicParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
-| Multiphase | cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam, overInterDyMFoam | in progress |
+| Multiphase | interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam, overInterDyMFoam | in progress |
 | Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | rhoReactingBuoyantFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
 | Heat transfer | overBuoyantPimpleDyMFoam | planned |

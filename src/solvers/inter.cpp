@@ -137,8 +137,8 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
         for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
             if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler) {
-                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
-                                              ": only Euler is supported on a moving mesh so far");
+                io::refuse("dynamicMesh",
+                           std::string("ddtSchemes ") + term + ": only Euler is supported on a moving mesh so far");
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
@@ -166,7 +166,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
     : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
-          Setup s{"p_rgh", true, d.compressible};
+          Setup s{d.pressureName, true, d.compressible};
           s.pressureReference = d.pressureReference;
           return s;
       }()) {
@@ -382,8 +382,7 @@ const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& n
 
 void InterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
     const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-    if (pd && !pd->getOrDefault<bool>("correctPhi", true))
-        data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
+    if (pd && !pd->getOrDefault<bool>("correctPhi", true)) data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
 }
 
 void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {

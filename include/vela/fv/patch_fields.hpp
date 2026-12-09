@@ -249,6 +249,10 @@ public:
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
         if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
+        // Read from a file and not updated yet: OpenFOAM's dictionary
+        // constructors set valueFraction 0 and refGradient 0, so the snGrad
+        // is zero (seen by a gradient taken before the first update).
+        if (fromFile_ && !fluxSeen_) return false;
         if (mapped_) return false;
         // overset (zeroGradient): snGrad is zero even while the face value
         // is stale (interpolated cells updated after the last evaluation).

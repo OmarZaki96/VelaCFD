@@ -220,6 +220,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/potential_free_surface_dym_openfoam_validation.sh build "$RUNNER_TEMP/potentialFreeSurfaceDyM"
+      - name: Cavitation (cavitatingFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/cavitating_openfoam_validation.sh build "$RUNNER_TEMP/cavitating"
       - name: Compressible N-phase VOF (compressibleMultiphaseInterFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
