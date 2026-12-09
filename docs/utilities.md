@@ -23,6 +23,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
+| `vela createExternalCoupledPatchGeometry` | createExternalCoupledPatchGeometry | done |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
@@ -833,6 +834,29 @@ box: an internal plane in both orientations, two adjacent zones, an inner
 patch of it, part of a wall, oneD with nonManifold and firstCellThickness,
 linearDirection without adaptMesh, a new time directory and `-region`. A
 must-fail control changes the thickness by 0.5%.
+
+## createExternalCoupledPatchGeometry
+
+```bash
+vela createExternalCoupledPatchGeometry [-case <dir>] [-region <name>] [-regions '(a b)'] [-commsDir <dir>] <patchGroup>
+```
+
+Writes `patchPoints` and `patchFaces` for an externalCoupled function
+object group into `<commsDir>/<regions>/<patchGroup>` (default `comms`;
+the region part is the sorted region names joined by `_`, left out for the
+default region alone), as OpenFOAM's utility does. The group selects the
+patches whose name matches it (a word, or a regular expression in double
+quotes) or, if none does, the patches of matching patch groups. Points are
+each patch's in order of first use, at the case's `writePrecision`; faces
+use those local numbers.
+
+### Validation
+
+The `createExternalCoupledPatchGeometry` section of
+`tests/utilities/openfoam_validation.sh` compares the files byte for byte
+for externalCoupledSquareBendLiq and externalCoupledHeater (as their Allrun
+scripts call it), `-region`, `-commsDir` and regular-expression groups. A
+must-fail control changes VelaCFD's writePrecision.
 
 ## mergeMeshes
 

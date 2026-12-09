@@ -77,6 +77,10 @@
 #                 files) for the 7 tutorials that run it (Allrun steps
 #                 before it replayed with OpenFOAM) and 10 synthetic zones
 #                 (internal, flipped, adjacent zones, oneD, -region, ...)
+#   createExternalCoupledPatchGeometry  `vela createExternalCoupledPatchGeometry`
+#                 against the utility: patchPoints/patchFaces bytes for the
+#                 two tutorials that call it, -region, -commsDir and a
+#                 regular-expression group
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -3179,6 +3183,54 @@ extrudeModel linearNormal; adaptMesh true; linearNormalCoeffs { thickness 0.02; 
         "-dict system/extrudeToRegionMeshDictPyr -overwrite" -- blockMesh topoSet "createPatch -overwrite" \
         "extrudeToRegionMesh -dict system/extrudeToRegionMeshDictFilm -overwrite"
     rm -rf "${E:?}"
+fi
+
+ecg_pair() {  # name input-dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    if [ -n "${ECG_VELA_SED:-}" ]; then sed -i "$ECG_VELA_SED" "$WORK/$name.vela/system/controlDict"; fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" createExternalCoupledPatchGeometry "$@" >log.ecg 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.ecg"; fail=1; return; }
+    (cd "$WORK/$name.of" && createExternalCoupledPatchGeometry "$@" >log.ecg 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    local ok=1
+    diff -r -x 'log.*' -x 'system' "$WORK/$name.of" "$WORK/$name.vela" >/dev/null || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else diff -r -x 'log.*' -x system "$WORK/$name.of" "$WORK/$name.vela" | head -5 || true; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected createExternalCoupledPatchGeometry; then
+    X=$WORK/ecg-cases
+    rm -rf "${X:?}" && mkdir -p "$X"
+    S=$TUT/compressible/rhoPimpleFoam/RAS/externalCoupledSquareBendLiq
+    H=$TUT/heatTransfer/chtMultiRegionFoam/externalCoupledHeater
+    if [ -d "$S" ]; then
+        cp -r "$S" "$X/sb" && chmod -R u+w "$X/sb"
+        (cd "$X/sb" && blockMesh >log.blockMesh 2>&1 && changeDictionary >log.changeDictionary 2>&1)
+        ecg_pair createExternalCoupledPatchGeometry_squareBend "$X/sb" pass coupleGroup
+        ecg_pair createExternalCoupledPatchGeometry_regex "$X/sb" pass '"(coupleGroup|walls)"' -commsDir comms2
+        ecg_pair createExternalCoupledPatchGeometry_groupRegex "$X/sb" pass '"couple.*"'
+        ECG_VELA_SED='s/writePrecision .*/writePrecision 5;/' \
+            ecg_pair createExternalCoupledPatchGeometry_control "$X/sb" fail coupleGroup
+    fi
+    if [ -d "$H" ]; then
+        cp -r "$H" "$X/heater" && chmod -R u+w "$X/heater"
+        (
+            cd "$X/heater" && cp -r 0.orig 0 && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1 &&
+                splitMeshRegions -cellZones -overwrite >log.split 2>&1
+            for r in bottomWater topAir heater leftSolid rightSolid; do changeDictionary -region $r >log.cd.$r 2>&1; done
+        )
+        ecg_pair createExternalCoupledPatchGeometry_heater "$X/heater" pass -regions '(topAir heater)' coupleGroup
+        ecg_pair createExternalCoupledPatchGeometry_heaterRegion "$X/heater" pass -region heater coupleGroup
+    fi
+    rm -rf "${X:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
