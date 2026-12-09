@@ -355,6 +355,15 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (setup_.readU) {
         log_ << "Reading field " << UName << "\n\n";
         Udata_ = case_.readField(UName, t0.name);
+        // activePressureForceBaffleVelocity rescales the mesh face areas;
+        // only the PDRFoam solver does that so far.
+        for (const io::PatchFieldData& pf : Udata_.patches) {
+            std::string app;
+            control.dict.readIfPresent("application", app);
+            if (pf.type == "activePressureForceBaffleVelocity" && app != "PDRFoam")
+                io::refuse("activePressureForceBaffleVelocity",
+                           "patch " + pf.name + ": activePressureForceBaffleVelocity is only supported by PDRFoam");
+        }
         U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");

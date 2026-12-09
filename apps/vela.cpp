@@ -47,6 +47,7 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/solvers/pdr.hpp"
 #include "vela/solvers/engine.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
@@ -122,6 +123,7 @@ enum class Kind {
     rhoReactingBuoyant,
     coldEngine,
     xiEngine,
+    pdr,
     xi,
     xiDyM,
     inter,
@@ -232,6 +234,7 @@ const std::vector<Application> applications = {
     {"rhoReactingBuoyantFoam", Kind::rhoReactingBuoyant, "rhoReactingFoam with buoyancy (p_rgh pressure equation)"},
     {"coldEngineFoam", Kind::coldEngine, "cold-flow engine: compressible PIMPLE on a layered piston mesh"},
     {"XiEngineFoam", Kind::xiEngine, "XiFoam (premixed combustion) in an engine on a layered piston mesh"},
+    {"PDRFoam", Kind::pdr, "premixed combustion with the porosity/distributed resistance obstacle model"},
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
     {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
@@ -527,6 +530,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ColdEngineSolver>(o, label.c_str());
             case Kind::xiEngine:
                 return apps::runSolver<solvers::XiEngineSolver>(o, label.c_str());
+            case Kind::pdr:
+                return apps::runSolver<solvers::PDRSolver>(o, label.c_str());
             case Kind::xi:
                 return apps::runSolver<solvers::XiSolver>(o, label.c_str());
             case Kind::xiDyM:

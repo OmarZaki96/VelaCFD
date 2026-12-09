@@ -155,6 +155,17 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     }
 }
 
+void FvMesh::setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces) {
+    if (faces.empty()) return;
+    std::vector<scalar> magSf = magSf_.toHost();
+    for (const auto& [f, s] : faces) {
+        geometry_.faceAreas.at(f) = s;
+        magSf.at(f) = mag(s);
+    }
+    Sf_.assign(geometry_.faceAreas);
+    magSf_.assign(magSf);
+}
+
 void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep,
                         const Couplings* couplings) {
     for (const Patch& p : moved.patches) {

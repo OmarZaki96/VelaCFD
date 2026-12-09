@@ -151,7 +151,7 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (mc.services.rho()) {
         static const char* const ok[] = {
-            "kEpsilon",        "buoyantKEpsilon", "kOmegaSST",       "RNGkEpsilon",   "kOmega",
+            "kEpsilon",        "PDRkEpsilon",     "buoyantKEpsilon", "kOmegaSST",       "RNGkEpsilon",   "kOmega",
             "realizableKE",    "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
             "kEpsilonPhitF",   "kOmegaSSTLM",     "mixtureKEpsilon", "phasePressure", "kineticTheory",
             "LRR",             "SSG"};
@@ -203,6 +203,9 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "mixtureKEpsilon") {
         return std::make_unique<MixtureKEpsilon>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "PDRkEpsilon") {
+        return std::make_unique<PDRkEpsilon>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "buoyantKEpsilon") {
         if (!mc.services.rho())

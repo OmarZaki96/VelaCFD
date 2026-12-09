@@ -335,7 +335,11 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         }
     }
 
-    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p)) {
+    // PDRFoam runs on a static mesh whatever dynamicMeshDict says (the file
+    // is for PDRFoamAutoRefine).
+    std::string application;
+    control.readIfPresent("application", application);
+    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && application != "PDRFoam") {
         const Dictionary d = readDictionary(p.string(), po);
         std::string type = "staticFvMesh";
         d.readIfPresent("dynamicFvMesh", type);

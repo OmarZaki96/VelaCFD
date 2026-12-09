@@ -126,6 +126,7 @@ set(VELA_CUDA_SOURCES
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
+  src/models/pdr_k_epsilon.cpp
   src/models/realizable_ke.cpp
   src/models/launder_sharma_ke.cpp
   src/models/low_re_k_epsilon.cpp
@@ -218,6 +219,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/chem.cpp
   src/solvers/fire.cpp
   src/solvers/xi.cpp
+  src/solvers/pdr.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp
