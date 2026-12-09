@@ -617,7 +617,28 @@ models that use it match v1912 on refined meshes, also in `interFoam`
 (gate damBreakWithObstacle_kOmegaSST in
 `tests/multiphase/openfoam_validation.sh`).
 
-Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
+Decomposed runs (`-parallel`, `pimpleFoam` and the other refining
+solvers) refine as v1912 does: each processor picks its refinement
+candidates from its own cells (a point value is the mean over that
+processor's cells only), the consistency and buffer layers are global,
+children stay on their parent's processor, and processor patches keep
+their mapped values until the field is next evaluated, as v1912 leaves
+them (the momentum gradients, the coupled source of the vector solve and
+the `ddtCorr` interpolation of the old velocity all see those stale
+values). The case needs the processor addressing files from
+`decomposePar` and the undecomposed `constant/polyMesh`. A decomposed
+run restarts from the processor meshes written at the start time (by
+OpenFOAM or Vela): they are assembled into one mesh, the refinement is
+replayed onto it, and cells refined before the restart can be unrefined.
+Cell, face and point zones follow the refinement as in serial runs and
+are split between the processors as `decomposePar` splits them.
+Gates cavityRefineParallel (3 processors, refinement and unrefinement),
+cavityRefineParallelRestart, cavityRefineParallelFromVela,
+cellZoneRefineParallel, prismRefineZonesParallel and
+prismRefineZonesParallelRestart (1e-10, zone members compared).
+
+Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes),
+a refined `constant/polyMesh` and `cyclic` patches in decomposed runs,
 `correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a refined `constant/polyMesh`
 with `cyclic` patches, the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
