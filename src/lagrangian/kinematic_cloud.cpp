@@ -3,6 +3,7 @@
 //
 // Kinematic particle cloud: the algorithm of OpenFOAM v1912's KinematicCloud
 // and KinematicParcel, written from their documented behaviour.
+#include <array>
 #include "vela/lagrangian/kinematic_cloud.hpp"
 
 #include <algorithm>
@@ -1409,9 +1410,9 @@ void KinematicCloud::readSources(const std::string& timeDir) {
     if (reacting_.radiation) {
         // ThermoCloud: the radiation sums are READ_IF_PRESENT too.
         if (radAreaP_.size() != static_cast<label>(nc)) resetRadiationSources();
-        for (auto [f, n] : {std::pair<Array<scalar>*, const char*>{&radAreaP_, "radAreaP"},
-                            {&radT4_, "radT4"},
-                            {&radAreaPT4_, "radAreaPT4"}}) {
+        const std::array<std::pair<Array<scalar>*, const char*>, 3> radFields{
+            {{&radAreaP_, "radAreaP"}, {&radT4_, "radT4"}, {&radAreaPT4_, "radAreaPT4"}}};
+        for (const auto& [f, n] : radFields) {
             const auto v = readDimensionedValues(base + n, nc, 1);
             if (!v.empty()) f->assign(toScalar(v));
         }
@@ -3353,9 +3354,9 @@ void KinematicCloud::relaxSources() {
     if (c.radAreaP.size() == nc) {
         // ThermoCloud::relaxSources: the radiation sums ("radiation").
         const scalar k = static_cast<scalar>(sourceCoeffRad_);
-        for (auto [f, f0] : {std::pair<Array<scalar>*, const Array<scalar>*>{&radAreaP_, &c.radAreaP},
-                             {&radT4_, &c.radT4},
-                             {&radAreaPT4_, &c.radAreaPT4}})
+        const std::array<std::pair<Array<scalar>*, const Array<scalar>*>, 3> radFields{
+            {{&radAreaP_, &c.radAreaP}, {&radT4_, &c.radT4}, {&radAreaPT4_, &c.radAreaPT4}}};
+        for (const auto& [f, f0] : radFields)
             relaxArray(*f, *f0, k);
     }
 }
