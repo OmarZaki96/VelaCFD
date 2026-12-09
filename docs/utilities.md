@@ -23,6 +23,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
+| `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
 | `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
@@ -815,6 +816,66 @@ regions, start times, precisions, `-resultTime` and an absolute add-case
 path; then replays every tutorial Allrun that calls mergeMeshes (all 6
 identical). Every file of the
 case must hold the same tokens. A must-fail control merges another mesh.
+
+## reconstructParMesh
+
+```bash
+vela reconstructParMesh [-case <dir>] [-region <name>] [-constant] [-time <ranges>] [-latestTime]
+                        [-withZero] [-noZero] [-mergeTol <tol>] [-fullMatch] [-cellDist]
+```
+
+Joins the processor meshes of a decomposed case into one mesh by matching
+their processor faces geometrically, and writes `pointProcAddressing`,
+`faceProcAddressing`, `cellProcAddressing` and `boundaryProcAddressing`
+into every processor so that `reconstructPar` can then join the fields, as
+OpenFOAM's reconstructParMesh does. Use it when the processor meshes were
+changed in parallel (snappyHexMesh, refineMesh, ...). The merged mesh is
+numbered exactly as OpenFOAM v1912 numbers it:
+
+- the processor meshes are merged pairwise in a tree (0+1, 2+3, ..., then
+  0+2, 4+6, ..., then 0+4, ...);
+- in each merge the cells are the first mesh's, then the second's; the
+  points are those of the matched faces (in the order they first appear
+  on the first mesh's processor patches), then the first mesh's other
+  points, then the second's; matched faces become internal faces with the
+  first mesh's vertex order, and the internal faces are put in
+  upper-triangular order;
+- matched faces: the first mesh's processor patches to a processor of the
+  second mesh against the second mesh's `procBoundary<a>to<b>` patches
+  back; with `-fullMatch`, every boundary face of the second mesh whose
+  centre lies within the matching distance of one of the first mesh;
+- patches by name, the first mesh's then the second's new ones; processor
+  patches left without faces are removed; zones by name, members sorted.
+
+The matching distance is `-mergeTol` (default 1e-7) times the size of the
+bounding box of all processor points; with ASCII output a `-mergeTol` finer
+than the write precision stops with OpenFOAM's error (use `-mergeTol 1e-6`
+at the default precision). The default times are all processor times but
+`constant` and 0 (`-constant` and `-withZero` add them); a time whose
+processor0 has no `polyMesh/faces` is skipped. The mesh goes to
+`<time>/polyMesh` of the case (sets there removed, empty zone files
+written) at the case's `writeFormat` and `writePrecision`. `-cellDist`
+writes `<time>/cellDecomposition` and the `cellDist` field (time 0 for
+`constant`).
+
+Refused: processorCyclic patches (cyclics split between processors).
+OpenFOAM v1912 leaves them in the merged mesh with their faces, which is
+not a usable mesh; keep cyclics on one processor (`preservePatches` in
+decomposeParDict) or join the original mesh with `vela reconstructPar`.
+
+### Validation
+
+The `reconstructParMesh` section of `tests/utilities/openfoam_validation.sh`
+reconstructs a sheared, graded box with cell, face (flipped) and point
+zones decomposed into 5 to 8 processors by simple and hierarchical (trees
+of every shape), with `-fullMatch`, binary output and `-cellDist`; the
+same box refined by `refineMesh -parallel` (split processor faces, the
+mesh in a new time) with the default times, `-latestTime`, `-constant`,
+`-withZero` and `-time`; a second region with a mapped wall; and
+channel395 with preserved cyclics. Every file of the case (merged mesh,
+zones, addressing of every processor, cellDist) must hold the same tokens.
+A must-fail control reconstructs another decomposition; split cyclics must
+be refused.
 
 ## renumberMesh
 

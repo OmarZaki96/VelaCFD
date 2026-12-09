@@ -54,6 +54,7 @@
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
+#include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
@@ -272,6 +273,7 @@ void printHelp() {
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
+              << "  reconstructParMesh join processor meshes by matching their processor faces\n"
               << "  renumberMesh     renumber the cells to reduce the bandwidth\n"
               << "  refineMesh       split cells of a cellSet in chosen directions (system/refineMeshDict)\n"
               << "  setAlphaField    set a volume fraction from a plane, sphere, cylinder or sine wave\n"
@@ -342,6 +344,8 @@ int main(int argc, char** argv) {
         return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")
         return utilities::runRenumberMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "reconstructParMesh")
+        return utilities::runReconstructParMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeMeshes")
         return utilities::runMergeMeshes(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeMesh")
