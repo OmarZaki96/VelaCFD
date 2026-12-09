@@ -387,6 +387,8 @@ void TwoPhaseEulerSolver::popBalSources() {
     const scalar* rhoC = pc.thermo->rhoField()->internal().data();
     const scalar* rhoP = ph.thermo->rhoField()->internal().data();
     const scalar sigma = sigma_;
+    if (vmLamb_[static_cast<std::size_t>(pb.phase)])
+        throw std::runtime_error("population balance with Lamb virtual mass is not implemented");
     const scalar Cvm = Cvm_[static_cast<std::size_t>(pb.phase)];
     const scalar magG = magV(g_);
     const scalar resA = ph.residualAlpha;

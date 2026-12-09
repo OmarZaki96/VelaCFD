@@ -225,7 +225,7 @@ cases+=("bubbleColumnTomiyama 0.02")
 # ratio models of twoPhaseEulerFoam's library (interfacial_variant.py a-c),
 # with Tomiyama lift on the bubbles in A and B (EoH2 from the aspect ratio;
 # B's Tomiyama aspect ratio uses the meshWave wall distance).
-for v in A B C; do
+for v in A B C G; do
     c="$WORK/bubbleColumnDrag$v"
     columnCase "$c" 0.02
     fd -entry writeInterval -set 0.01 "$c/system/controlDict"

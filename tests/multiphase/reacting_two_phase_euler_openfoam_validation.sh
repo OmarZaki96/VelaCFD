@@ -242,7 +242,7 @@ cases+=("bubbleColumnWallDamped 0.02")
 # 0.02 s via interfacial_variant.py: bubbleColumnDragA..E (see that file);
 # A and B add Tomiyama lift (air in water), whose EoH2 uses the aspect
 # ratio (B: Tomiyama, from the meshWave wall distance).
-for v in A B C D E; do
+for v in A B C D E F; do
     c="$WORK/bubbleColumnDrag$v"
     columnCase "$c" 0.02 0.01
     linearEnergy "$c"

@@ -372,17 +372,22 @@ gate[column3PhaseLift]=3e-7
 fieldsOf[column3PhaseLift]=$threeFields
 
 # The other v1912 drag models, the Tomiyama swarm correction and the aspect
-# ratio models on the two-phase column (interfacial_variant.py a, b, d),
+# ratio models on the two-phase column (interfacial_variant.py a, b, d, f),
 # with Tomiyama lift on the bubbles in A and B.
-for v in A B D; do
+# F (Lamb virtual mass, spherical/constantNu heat transfer, hyperbolic
+# blending) runs 0.01 s: by 0.02 s a tighter p_rgh tolerance moves
+# OpenFOAM's own velocities by 2e-6.
+for v in A B D F; do
     c="$WORK/bubbleColumnDrag$v"
-    columnCase "$c" 0.02 0.01
+    tEnd=0.02
+    [ $v != F ] || tEnd=0.01
+    columnCase "$c" $tEnd 0.005
     linearEnergy "$c"
     wallDistMeshWave "$c"
     python3 "$HERE/interfacial_variant.py" "$(echo "$v" | tr '[:upper:]' '[:lower:]')" "$c"
     sed -i '/^lift$/{n;s/^();$/(\n);/}' "$c/constant/phaseProperties"
     case $v in A | B) setTable "$c/constant/phaseProperties" lift '    (air in water) { type Tomiyama; }' ;; esac
-    cases+=("bubbleColumnDrag$v 0.02")
+    cases+=("bubbleColumnDrag$v $tEnd")
 done
 
 # column3Phase with interface compression (cAlpha 0.5 air/water, 1

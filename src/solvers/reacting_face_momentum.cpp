@@ -127,10 +127,12 @@ void TwoPhaseEulerSolver::faceVirtualMassCoefficient(fv::surfaceScalarField& Vmf
         any = true;
         fv::volScalarField Ki = calculated(ctx, "Ki");
         {
+            fv::volScalarField Cvm = calculated(ctx, "Cvm");
+            virtualMassCvm(vmLamb_[I(disp)], Cvm_[I(disp)], disp, 1 - disp, aspect_[I(disp)], sigma_, Cvm);
+            const SP cv = rd(Cvm);
             const SP r = rd(*phases_[I(1 - disp)].thermo->rhoField());
-            const scalar cvm = Cvm_[I(disp)];
             const SW o = wr(Ki);
-            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = cvm * r(k, b); });
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = cv(k, b) * r(k, b); });
         }
         addBlended(Vmf, dispersedKf(*phases_[I(disp)].alpha, scalar(-1), Ki), disp == 0 ? f1f : f2f);
     }

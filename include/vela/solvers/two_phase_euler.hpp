@@ -224,6 +224,13 @@ public:
     // The aspect ratio E of phase disp dispersed in phase cont.
     void aspectRatio(const AspectModel& a, int disp, int cont, scalar sigma, fv::volScalarField& E) const;
     bool needsWallDistance(const AspectModel& a) const { return a.type == 2; }
+    // The virtual mass coefficient Cvm of phase disp in phase cont:
+    // constant, or Lamb's from the aspect ratio E (cells and faces).
+    void virtualMassCvm(bool lamb, scalar Cvm, int disp, int cont, const AspectModel& a, scalar sigma,
+                        fv::volScalarField& out) const;
+    // A heat transfer model's K of phase disp in phase cont (cells):
+    // 0 RanzMarshall, 1 spherical, 2 constantNu.
+    void heatTransferK(int type, scalar Nu, int disp, int cont, scalar residualAlpha, bool cpv, scalar* out) const;
 
     // Drag K (cells and boundary faces), virtual mass and heat transfer
     // coefficients (cells).
@@ -297,7 +304,11 @@ public:
         scalar segM = 0, segN = 0;
         bool vm[2] = {false, false};
         scalar Cvm[2] = {0, 0};
+        bool vmLamb[2] = {false, false};
         bool ht[2] = {false, false};
+        // heat transfer model: 0 RanzMarshall, 1 spherical, 2 constantNu (Nu)
+        int htType[2] = {0, 0};
+        scalar htNu[2] = {0, 0};
         scalar htResidualAlpha[2] = {0, 0};
         scalar sigma = 0;
         // interfaceCompression entry (cAlpha): the surface tension enters
@@ -327,6 +338,10 @@ public:
         bool none = false;
         int continuous = -1;
         std::vector<scalar> full, part;
+        // hyperbolic: f = (1 + tanh((4/transitionAlphaScale)(alpha -
+        // minContinuousAlpha)))/2 (minContinuousAlpha kept in full).
+        bool hyperbolic = false;
+        scalar scale = 0;
     };
     const std::vector<MPair>& multiphasePairs() const { return mpairs_; }
     void readMultiphaseModels(const io::Dictionary& pp);
@@ -623,6 +638,11 @@ private:
         // is), uniform.
         bool none = false;
         scalar f1 = 0, f2 = 0;
+        // hyperbolic: transitionAlphaScale, and minContinuousAlpha
+        // (reacting) or maxDispersedAlpha (twoPhaseEulerFoam) per phase in
+        // maxFull.
+        bool hyperbolic = false;
+        scalar scale = 0;
     };
     // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer, 3 lift,
     // 4 wall lubrication, 5 turbulent dispersion, 6 mass transfer.
@@ -632,6 +652,11 @@ private:
     scalar segM_ = 0, segN_ = 0;
     std::array<bool, 2> vmPresent_{false, false};
     std::array<scalar, 2> Cvm_{0, 0};
+    // Lamb virtual mass (Cvm from the aspect ratio) per ordered pair.
+    std::array<bool, 2> vmLamb_{false, false};
+    // Heat transfer model per ordered pair (MPair::htType) and its Nu.
+    std::array<int, 2> htType_{0, 0};
+    std::array<scalar, 2> htNu_{0, 0};
     std::array<bool, 2> htPresent_{false, false};
     // mixtureKEpsilon's mixture fields (OpenFOAM creates them at the first
     // correct; km and epsilonm are read when the start time has them).

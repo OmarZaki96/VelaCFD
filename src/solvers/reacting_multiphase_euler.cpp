@@ -93,6 +93,10 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         if (type == "none") {
             b.none = true;
             b.continuous = phaseIndex(d->get<std::string>("continuousPhase"));
+        } else if (type == "hyperbolic") {
+            b.hyperbolic = true;
+            b.scale = entryValue(*d, "transitionAlphaScale");
+            for (const Phase& ph : phases_) b.full.push_back(entryValue(*d, "minContinuousAlpha." + ph.name));
         } else if (type == "linear") {
             for (const Phase& ph : phases_) {
                 const scalar f = entryValue(*d, "minFullyContinuousAlpha." + ph.name);
@@ -104,7 +108,8 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                 b.part.push_back(q);
             }
         } else {
-            io::refuse("blendingMethod", src + ": blending type " + type + " is not implemented (linear, none)");
+            io::refuse("blendingMethod",
+                       src + ": blending type " + type + " is not implemented (linear, hyperbolic, none)");
         }
         mblending_[m] = b;
     }
@@ -137,14 +142,15 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
     }
     for (const PairEntry& p : pairTable(pp, "virtualMass", false)) {
         const std::string type = p.dict.get<std::string>("type");
-        if (p.kind != "in" || type != "constantCoefficient")
+        if (p.kind != "in" || (type != "constantCoefficient" && type != "Lamb"))
             io::refuse("virtualMassModel", src + ": virtual mass model " + type + " for (" + p.first + " " + p.kind +
                                                " " + p.second +
-                                               ") is not implemented (constantCoefficient for an ordered pair)");
+                                               ") is not implemented (constantCoefficient, Lamb for an ordered pair)");
         MPair* pr = nullptr;
         const int k = side(p, pr);
         pr->vm[k] = true;
-        pr->Cvm[k] = entryValue(p.dict, "Cvm");
+        pr->vmLamb[k] = type == "Lamb";
+        if (type != "Lamb") pr->Cvm[k] = entryValue(p.dict, "Cvm");
     }
     // thermalPhaseChangeMultiphaseSystem: two-resistance heat transfer
     // (heatTransfer.<phase> tables, read with the saturation model below).
@@ -157,13 +163,17 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                 }
     for (const PairEntry& p : thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
         const std::string type = p.dict.get<std::string>("type");
-        if (p.kind != "in" || type != "RanzMarshall")
+        const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 1 : type == "constantNu" ? 2 : -1;
+        if (p.kind != "in" || ht < 0)
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
                                                 " " + p.second +
-                                                ") is not implemented (RanzMarshall for an ordered pair)");
+                                                ") is not implemented (RanzMarshall, spherical, constantNu for an "
+                                                "ordered pair)");
         MPair* pr = nullptr;
         const int k = side(p, pr);
         pr->ht[k] = true;
+        pr->htType[k] = ht;
+        if (ht == 2) pr->htNu[k] = entryValue(p.dict, "Nu");
         pr->htResidualAlpha[k] = p.dict.findEntry("residualAlpha")
                                      ? entryValue(p.dict, "residualAlpha")
                                      : phases_[static_cast<std::size_t>(k == 0 ? pr->a : pr->b)].residualAlpha;
@@ -349,9 +359,19 @@ void TwoPhaseEulerSolver::pairBlending(int model, const MPair& pr, fv::volScalar
         return;
     }
     const std::size_t a = static_cast<std::size_t>(pr.a), bi = static_cast<std::size_t>(pr.b);
-    const scalar fa = bl.full[a], qa = bl.part[a], fb = bl.full[bi], qb = bl.part[bi];
     const SP aa = rd(*phases_[a].alpha);
     const SP ab = rd(*phases_[bi].alpha);
+    if (bl.hyperbolic) {
+        // f = (1 + tanh((4/s)(alpha - minContinuousAlpha)))/2: f1 of b, f2 of a.
+        const scalar c = scalar(4) / bl.scale, ma = bl.full[a], mb = bl.full[bi];
+        cellsAndFaces(
+            *ctx_, VELA_LAMBDA(label k, bool b) {
+                o1(k, b) = (scalar(1) + std::tanh(c * (ab(k, b) - mb))) / scalar(2);
+                o2(k, b) = (scalar(1) + std::tanh(c * (aa(k, b) - ma))) / scalar(2);
+            });
+        return;
+    }
+    const scalar fa = bl.full[a], qa = bl.part[a], fb = bl.full[bi], qb = bl.part[bi];
     cellsAndFaces(
         *ctx_, VELA_LAMBDA(label k, bool b) {
             o1(k, b) = minS(maxS((ab(k, b) - qb) / (fb - qb + kSmallValue), scalar(0)), scalar(1));
@@ -408,18 +428,24 @@ void TwoPhaseEulerSolver::pairVirtualMass(const MPair& pr, Array<scalar>& Vm) co
     const scalar* r1 = pa.thermo->rhoField()->internal().data();
     const scalar* r2 = pb.thermo->rhoField()->internal().data();
     const bool v12 = pr.vm[0], v21 = pr.vm[1];
-    const scalar c12 = pr.Cvm[0], c21 = pr.Cvm[1];
+    fv::volScalarField C12 = calculated(ctx, "Cvm12");
+    fv::volScalarField C21 = calculated(ctx, "Cvm21");
+    if (v12) virtualMassCvm(pr.vmLamb[0], pr.Cvm[0], pr.a, pr.b, pr.aspect[0], pr.sigma, C12);
+    if (v21) virtualMassCvm(pr.vmLamb[1], pr.Cvm[1], pr.b, pr.a, pr.aspect[1], pr.sigma, C21);
+    const scalar* c12 = C12.internal().data();
+    const scalar* c21 = C21.internal().data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             scalar x = 0;
-            if (v12) x += a1[c] * (c12 * r2[c]) * F1[c];
-            if (v21) x += a2[c] * (c21 * r1[c]) * F2[c];
+            if (v12) x += a1[c] * (c12[c] * r2[c]) * F1[c];
+            if (v21) x += a2[c] * (c21[c] * r1[c]) * F2[c];
             o[c] = x;
         });
 }
 
 void TwoPhaseEulerSolver::pairHeatTransfer(const MPair& pr, Array<scalar>& Kh) const {
-    // RanzMarshall of each ordered side (Pr from Cpv), blended f1 and f2.
+    // The heat transfer model of each ordered side (Pr from Cpv), blended f1
+    // and f2.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     fv::volScalarField f1 = calculated(ctx, "f1");
@@ -429,35 +455,9 @@ void TwoPhaseEulerSolver::pairHeatTransfer(const MPair& pr, Array<scalar>& Kh) c
     for (int k = 0; k < 2; ++k) {
         if (!pr.ht[k]) continue;
         const int disp = k == 0 ? pr.a : pr.b, cont = k == 0 ? pr.b : pr.a;
-        const Phase& pd = phases_[static_cast<std::size_t>(disp)];
-        const Phase& pc = phases_[static_cast<std::size_t>(cont)];
-        fv::volScalarField d = calculated(ctx, "d");
-        fv::volScalarField nuc = calculated(ctx, "nu");
-        fv::volScalarField cpc = calculated(ctx, "Cp");
-        fv::volScalarField kc = calculated(ctx, "kappa");
-        phaseDiameter(disp, d);
-        phaseNu(cont, nuc);
-        phaseCp(cont, cpc, true);
-        phaseKappa(cont, kc);
         Array<scalar>& out = K[static_cast<std::size_t>(k)];
         out = Array<scalar>(nc);
-        scalar* o = out.data();
-        const scalar* dd = d.internal().data();
-        const scalar* nu = nuc.internal().data();
-        const scalar* cp = cpc.internal().data();
-        const scalar* ka = kc.internal().data();
-        const scalar* rc = pc.thermo->rhoField()->internal().data();
-        const scalar* ad = pd.alpha->internal().data();
-        const Vec3* Ud = pd.U->internal().data();
-        const Vec3* Uc = pc.U->internal().data();
-        const scalar resA = pr.htResidualAlpha[k];
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
-                const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
-                const scalar Nu = scalar(2) + scalar(0.6) * sqrtS(Re) * cbrtS(Pr);
-                o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
-            });
+        heatTransferK(pr.htType[k], pr.htNu[k], disp, cont, pr.htResidualAlpha[k], true, out.data());
     }
     Kh = Array<scalar>(nc);
     scalar* o = Kh.data();

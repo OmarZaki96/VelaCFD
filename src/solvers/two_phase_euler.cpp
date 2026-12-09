@@ -502,9 +502,18 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
     if (!bd) throw std::runtime_error(src + ": blending not found");
     const auto readBlending = [&](const io::Dictionary& d) {
         const std::string type = d.get<std::string>("type");
-        if (type != "linear" && type != "none")
-            io::refuse("blendingMethod", src + ": blending type " + type + " is not implemented (linear, none)");
+        if (type != "linear" && type != "none" && type != "hyperbolic")
+            io::refuse("blendingMethod",
+                       src + ": blending type " + type + " is not implemented (linear, hyperbolic, none)");
         Blending b;
+        if (type == "hyperbolic") {
+            b.hyperbolic = true;
+            b.scale = entryValue(d, "transitionAlphaScale");
+            for (int i = 0; i < 2; ++i)
+                b.maxFull[i] = entryValue(d, std::string(reacting_ ? "minContinuousAlpha." : "maxDispersedAlpha.") +
+                                                 phases_[static_cast<std::size_t>(i)].name);
+            return b;
+        }
         if (type == "none") {
             const std::string c = d.get<std::string>("continuousPhase");
             if (c != n1 && c != n2) throw std::runtime_error(src + ": blending: unknown continuousPhase " + c);
@@ -624,14 +633,21 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
                                      phases_[static_cast<std::size_t>(1 - k)].name + ")");
     for (const PairEntry& p : pairTable(pp, "virtualMass", false)) {
         const std::string type = p.dict.get<std::string>("type");
-        if (isUnordered(p) || type != "constantCoefficient")
+        if (isUnordered(p) || (type != "constantCoefficient" && type != "Lamb"))
             io::refuse("virtualMassModel", src + ": virtual mass model " + type + " for (" + p.first + " " + p.kind +
                                                " " + p.second +
-                                               ") is not implemented (constantCoefficient for "
+                                               ") is not implemented (constantCoefficient, Lamb for "
                                                "an ordered pair)");
         const int k = orderedIndex(p);
         vmPresent_[static_cast<std::size_t>(k)] = true;
-        Cvm_[static_cast<std::size_t>(k)] = entryValue(p.dict, "Cvm");
+        vmLamb_[static_cast<std::size_t>(k)] = type == "Lamb";
+        if (type == "Lamb") {
+            if (aspect_[static_cast<std::size_t>(k)].type < 0)
+                throw std::runtime_error(src + ": Lamb virtual mass: no aspect ratio model for (" + p.first + " in " +
+                                         p.second + ")");
+        } else {
+            Cvm_[static_cast<std::size_t>(k)] = entryValue(p.dict, "Cvm");
+        }
     }
     // Two-resistance heat transfer (thermal phase change): heatTransfer.<phase>
     // tables, the saturation model and the interfacial mass transfer.
@@ -646,13 +662,18 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
     }
     for (const PairEntry& p : thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
         const std::string type = p.dict.get<std::string>("type");
-        if (isUnordered(p) || type != "RanzMarshall")
+        const int ht = type == "RanzMarshall"              ? 0
+                       : type == "spherical"               ? 1
+                       : type == "constantNu" && reacting_ ? 2
+                                                           : -1;
+        if (isUnordered(p) || ht < 0)
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
-                                                " " + p.second +
-                                                ") is not implemented (RanzMarshall for "
-                                                "an ordered pair)");
+                                                " " + p.second + ") is not implemented (RanzMarshall, spherical" +
+                                                (reacting_ ? ", constantNu" : "") + " for an ordered pair)");
         const int k = orderedIndex(p);
         htPresent_[static_cast<std::size_t>(k)] = true;
+        htType_[static_cast<std::size_t>(k)] = ht;
+        if (ht == 2) htNu_[static_cast<std::size_t>(k)] = entryValue(p.dict, "Nu");
         htResidualAlpha_[static_cast<std::size_t>(k)] = p.dict.findEntry("residualAlpha")
                                                             ? entryValue(p.dict, "residualAlpha")
                                                             : phases_[static_cast<std::size_t>(k)].residualAlpha;
@@ -1528,6 +1549,8 @@ void TwoPhaseEulerSolver::continuousGasNutEff(int i) {
     const SP nl = rd(*po.turbulence->findField("nut"));
     const SP rg = rd(*ph.thermo->rhoField());
     const SP rl = rd(*po.thermo->rhoField());
+    if (vmLamb_[static_cast<std::size_t>(i)])
+        throw std::runtime_error("continuousGasKEpsilon with Lamb virtual mass is not implemented");
     const scalar Cvm = Cvm_[static_cast<std::size_t>(i)];
     const SW w = wr(o);
     cellsAndFaces(
@@ -2120,6 +2143,8 @@ void TwoPhaseEulerSolver::phaseNuEff(int i, fv::volScalarField& o) const {
         const SP a = rd(*ph.alpha);
         const SP ro = rd(*phases_[static_cast<std::size_t>(1 - i)].thermo->rhoField());
         const scalar aInv = cg->alphaInversion();
+        if (vmLamb_[static_cast<std::size_t>(i)])
+            throw std::runtime_error("continuousGasKEqn with Lamb virtual mass is not implemented");
         const scalar Cvm = Cvm_[static_cast<std::size_t>(i)];
         cellsAndFaces(
             *ctx_, VELA_LAMBDA(label k, bool b) {
@@ -2261,6 +2286,7 @@ void TwoPhaseEulerSolver::correctMixtureKEpsilon(bool finalIter) {
     models::MixtureKEpsilon& mg = mixtureModel(pg.turbulence);
     models::MixtureKEpsilon& ml = mixtureModel(pl.turbulence);
     MixtureTurbulence& mx = mixture_;
+    if (vmLamb_[0]) throw std::runtime_error("mixtureKEpsilon with Lamb virtual mass is not implemented");
     const scalar Cvm = Cvm_[0];
     const auto rhoEffs = [&](fv::volScalarField& rlE, fv::volScalarField& rgE) {
         const SP rl = rd(*pl.thermo->rhoField());
@@ -2560,6 +2586,21 @@ void TwoPhaseEulerSolver::blending(int model, fv::volScalarField& f1, fv::volSca
     const SP a2 = rd(*phases_[1].alpha);
     const SW o1 = wr(f1);
     const SW o2 = wr(f2);
+    if (bl.hyperbolic) {
+        // reacting: f1 = (1 + tanh((4/s)(alpha2 - minContinuousAlpha2)))/2,
+        // f2 the same of phase 1; twoPhaseEulerFoam: f1 from (alpha1 -
+        // maxDispersedAlpha1), f2 from (maxDispersedAlpha2 - alpha2).
+        const scalar c = scalar(4) / bl.scale;
+        const bool re = reacting_;
+        cellsAndFaces(
+            *ctx_, VELA_LAMBDA(label k, bool b) {
+                const scalar x1 = re ? a2(k, b) - mf2 : a1(k, b) - mf1;
+                const scalar x2 = re ? a1(k, b) - mf1 : mf2 - a2(k, b);
+                o1(k, b) = (scalar(1) + std::tanh(c * x1)) / scalar(2);
+                o2(k, b) = (scalar(1) + std::tanh(c * x2)) / scalar(2);
+            });
+        return;
+    }
     if (reacting_) {
         // reactingEulerFoam: f1 (the "1 in 2" weight) from phase 2's
         // continuous limits, f2 from phase 1's.
@@ -2810,6 +2851,69 @@ void TwoPhaseEulerSolver::aspectRatio(const AspectModel& am, int disp, int cont,
                        (Ta - scalar(39.8) >= 0 ? scalar(1) : scalar(0)) * scalar(0.24);
             if (wall) e = e * maxS(scalar(1) - scalar(0.35) * y(k, b) / dd(k, b), scalar(0.65));
             o(k, b) = e;
+        });
+}
+
+void TwoPhaseEulerSolver::virtualMassCvm(bool lamb, scalar Cvm, int disp, int cont, const AspectModel& am, scalar sigma,
+                                         fv::volScalarField& out) const {
+    const SW o = wr(out);
+    if (!lamb) {
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = Cvm; });
+        return;
+    }
+    // Lamb: E = min(max(E, SMALL), 1 - SMALL),
+    // Cvm = (sqrt(1 - E^2) - E acos(E))/(E acos(E) - E^2 sqrt(1 - E^2)).
+    fv::volScalarField E = calculated(*ctx_, "E");
+    aspectRatio(am, disp, cont, sigma, E);
+    const SP e = rd(E);
+    cellsAndFaces(
+        *ctx_, VELA_LAMBDA(label k, bool b) {
+            const scalar Em = minS(maxS(e(k, b), kSmallValue), scalar(1) - kSmallValue);
+            const scalar rt = sqrtS(scalar(1) - sqrS(Em));
+            o(k, b) = (rt - Em * std::acos(Em)) / (Em * std::acos(Em) - sqrS(Em) * rt);
+        });
+}
+
+void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont, scalar resA, bool cpv,
+                                        scalar* o) const {
+    // RanzMarshall: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2 with
+    // Nu = 2 + 0.6 sqrt(Re) cbrt(Pr), Pr = nu_c Cp_c rho_c/kappa_c;
+    // spherical: 60 max(alpha_d, residualAlpha) kappa_c/d^2; constantNu:
+    // 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    const Phase& pd = phases_[static_cast<std::size_t>(disp)];
+    const Phase& pc = phases_[static_cast<std::size_t>(cont)];
+    fv::volScalarField d = calculated(ctx, "d");
+    fv::volScalarField nuc = calculated(ctx, "nu");
+    fv::volScalarField cpc = calculated(ctx, "Cp");
+    fv::volScalarField kc = calculated(ctx, "kappa");
+    phaseDiameter(disp, d);
+    phaseKappa(cont, kc);
+    if (type == 0) {
+        phaseNu(cont, nuc);
+        phaseCp(cont, cpc, cpv);
+    }
+    const scalar* dd = d.internal().data();
+    const scalar* nu = nuc.internal().data();
+    const scalar* cp = cpc.internal().data();
+    const scalar* ka = kc.internal().data();
+    const scalar* rc = pc.thermo->rhoField()->internal().data();
+    const scalar* ad = pd.alpha->internal().data();
+    const Vec3* Ud = pd.U->internal().data();
+    const Vec3* Uc = pc.U->internal().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            if (type == 1) {
+                o[c] = scalar(60.0) * maxS(ad[c], resA) * ka[c] / sqrS(dd[c]);
+            } else if (type == 2) {
+                o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu0 / sqrS(dd[c]);
+            } else {
+                const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
+                const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
+                const scalar Nu = scalar(2) + scalar(0.6) * sqrtS(Re) * cbrtS(Pr);
+                o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
+            }
         });
 }
 
@@ -3395,13 +3499,18 @@ void TwoPhaseEulerSolver::virtualMassCoefficient(Array<scalar>& Vm) const {
     const scalar* r1 = phases_[0].thermo->rhoField()->internal().data();
     const scalar* r2 = phases_[1].thermo->rhoField()->internal().data();
     const bool v12 = vmPresent_[0], v21 = vmPresent_[1];
-    const scalar c12 = Cvm_[0], c21 = Cvm_[1];
+    fv::volScalarField C12 = calculated(*ctx_, "Cvm12");
+    fv::volScalarField C21 = calculated(*ctx_, "Cvm21");
+    if (v12) virtualMassCvm(vmLamb_[0], Cvm_[0], 0, 1, aspect_[0], sigma_, C12);
+    if (v21) virtualMassCvm(vmLamb_[1], Cvm_[1], 1, 0, aspect_[1], sigma_, C21);
+    const scalar* c12 = C12.internal().data();
+    const scalar* c21 = C21.internal().data();
     const bool re = reacting_;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             scalar x = 0;
-            if (v12) x += a1[c] * (c12 * r2[c]) * (re ? F1[c] : scalar(1) - F1[c]);
-            if (v21) x += a2[c] * (c21 * r1[c]) * F2[c];
+            if (v12) x += a1[c] * (c12[c] * r2[c]) * (re ? F1[c] : scalar(1) - F1[c]);
+            if (v21) x += a2[c] * (c21[c] * r1[c]) * F2[c];
             o[c] = x;
         });
 }
@@ -3418,37 +3527,11 @@ void TwoPhaseEulerSolver::heatTransferCoefficient(Array<scalar>& Kh) const {
     std::array<Array<scalar>, 2> K;
     for (int disp = 0; disp < 2; ++disp) {
         if (!htPresent_[static_cast<std::size_t>(disp)]) continue;
-        const int cont = 1 - disp;
-        const Phase& pd = phases_[static_cast<std::size_t>(disp)];
-        const Phase& pc = phases_[static_cast<std::size_t>(cont)];
-        fv::volScalarField d = calculated(ctx, "d");
-        fv::volScalarField nuc = calculated(ctx, "nu");
-        fv::volScalarField cpc = calculated(ctx, "Cp");
-        fv::volScalarField kc = calculated(ctx, "kappa");
-        phaseDiameter(disp, d);
-        phaseNu(cont, nuc);
-        // Pr: Cp (twoPhaseEulerFoam), Cpv (reactingEulerFoam).
-        phaseCp(cont, cpc, reacting_);
-        phaseKappa(cont, kc);
         Array<scalar>& out = K[static_cast<std::size_t>(disp)];
         out = Array<scalar>(nc);
-        scalar* o = out.data();
-        const scalar* dd = d.internal().data();
-        const scalar* nu = nuc.internal().data();
-        const scalar* cp = cpc.internal().data();
-        const scalar* ka = kc.internal().data();
-        const scalar* rc = pc.thermo->rhoField()->internal().data();
-        const scalar* ad = pd.alpha->internal().data();
-        const Vec3* Ud = pd.U->internal().data();
-        const Vec3* Uc = pc.U->internal().data();
-        const scalar resA = htResidualAlpha_[static_cast<std::size_t>(disp)];
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
-                const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
-                const scalar Nu = scalar(2) + scalar(0.6) * sqrtS(Re) * cbrtS(Pr);
-                o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
-            });
+        // Pr: Cp (twoPhaseEulerFoam), Cpv (reactingEulerFoam).
+        heatTransferK(htType_[static_cast<std::size_t>(disp)], htNu_[static_cast<std::size_t>(disp)], disp, 1 - disp,
+                      htResidualAlpha_[static_cast<std::size_t>(disp)], reacting_, out.data());
     }
     Kh = Array<scalar>(nc);
     scalar* o = Kh.data();
