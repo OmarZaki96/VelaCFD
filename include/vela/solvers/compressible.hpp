@@ -435,12 +435,37 @@ private:
 class RhoPimpleSolver : public CompressibleSolver {
 public:
     RhoPimpleSolver(const std::string& caseDir, std::ostream& log);
+    // overset: the overset variant (overRhoPimpleDyMFoam).
+    RhoPimpleSolver(const std::string& caseDir, std::ostream& log, bool overset);
     int run() override;
     void step();
 
-private:
+protected:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+};
+
+// overRhoPimpleDyMFoam: rhoPimpleFoam on moving overset meshes
+// (inverseDistance or cellVolumeWeight stencils, laminar).
+class OverRhoPimpleSolver : public RhoPimpleSolver {
+public:
+    OverRhoPimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OverRhoPimpleSolver() override;
+    int run() override;
+    void stepOverset();
+    // Public for nvcc device lambdas.
+    void updateOverset(bool correctPhi);
+    void solveContinuityOverset(bool finalIter);
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
+    void courantNumberOverset(scalar& meanCo, scalar& maxCo) const;
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_;
+    bool masksSet_ = false;
+    io::FieldData dpdtData_;
 };
 
 // sonicFoam: transient PIMPLE for trans-sonic and supersonic gas flow, in

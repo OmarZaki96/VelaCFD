@@ -2413,6 +2413,9 @@ void CompressibleSolver::correctPhiAfterMotion() {
         if (p.patchField(i).fixesValue()) {
             specs[i].type = "fixedValue";
             specs[i].value.assign(1, scalar(0));
+        } else if (ctx.patches()[i].type == "overset") {
+            // overRhoPimpleDyMFoam: pcorr keeps p's overset patches.
+            specs[i].type = "overset";
         } else {
             specs[i].type = "zeroGradient";
         }
@@ -2554,6 +2557,9 @@ int RhoSimpleSolver::run() {
 
 RhoPimpleSolver::RhoPimpleSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, true) {}
+
+RhoPimpleSolver::RhoPimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, true, false, overset) {}
 
 void RhoPimpleSolver::setDeltaT(bool initial, scalar co) { adjustDeltaT(initial, co); }
 

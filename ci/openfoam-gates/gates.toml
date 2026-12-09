@@ -392,3 +392,10 @@ title = "Per-phase transport (compressibleInterFoam twoPhaseTransport)"
 shard = "multiphase-a"
 script = "tests/multiphase/two_phase_transport_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "overRho"
+title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/overset_validation.sh"
+estimate = 240
