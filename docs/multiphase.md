@@ -1203,3 +1203,55 @@ default, gives a different result.
 layer of oil in a closed air-filled box (bounded fractions summing to one,
 volumes kept, the column spreads, determinism) and checks that an unknown
 drag model is refused.
+
+## potentialFreeSurfaceFoam cases
+
+A case whose `system/controlDict` names `application
+potentialFreeSurfaceFoam;` runs a single incompressible phase with a
+linearised free surface (`src/solvers/potential_free_surface.cpp`), as
+OpenFOAM's `potentialFreeSurfaceFoam` (v1912) does on a static mesh. It is
+pimpleFoam (laminar, RAS or LES; MRF and fvOptions; `PIMPLE` controls) on
+the pressure `p_gh = p - g.C`:
+
+- **Fields.** `p` (kinematic) and `p_gh` are both read. At start-up `p_gh`
+  is set to `p - g.C`, the boundary as OpenFOAM's assignment leaves it
+  (fixed-value conditions keep their values; zero-gradient faces take
+  `p_b - g.Cf` until they are next evaluated). `p = p_gh + g.C` is written
+  with the solution. `constant/g` is read (`hRef` is not used). The wave
+  height `zeta` (a vector field, `0/zeta` read if present) is written too:
+  zero inside, the surface height on the `waveSurfacePressure` patches.
+- **`waveSurfacePressure`** on `p_gh` (keywords `phi`, `zeta`, `rho`): the
+  surface height on the patch moves with the face flux, `zeta = zeta0 + dt
+  n phi/|Sf|` (Euler and CrankNicolson; backward uses the two old levels,
+  following the ddt scheme of `zeta`), and the patch value is `-g.zeta`. It
+  is updated whenever `p_gh`'s equation is assembled, so each pressure
+  corrector sees the flux of the one before, and `zeta0` is the height at
+  the end of the previous time step.
+- The free surface itself usually takes `pressureInletOutletParSlipVelocity`
+  for U, and moving bodies `fixedNormalInletOutletVelocity` (see
+  numerics.md).
+
+Not yet: potentialFreeSurfaceDyMFoam (moving meshes).
+
+`tests/multiphase/potential_free_surface_openfoam_validation.sh
+<build-dir>` runs OpenFOAM v1912 `potentialFreeSurfaceFoam` and `vela
+-strict` on the oscillatingBox tutorial mesh (blockMesh, topoSet,
+subsetMesh; 3829 cells) and compares p, U, phi and the free-surface zeta:
+
+| case | settings | steps | largest difference |
+|---|---|---|---|
+| oscillatingBox | PISO, 2 correctors, ramp 0.05 s, PCG 1e-15 | 50 | 3e-15 (U, phi) |
+| oscillatingBoxPimple | momentum predictor, 2 outer correctors | 30 | 3e-15 |
+| oscillatingBoxBackward | backward ddt (U and zeta) | 30 | 6e-14 (zeta) |
+| oscillatingBoxTangential | `fixTangentialInflow yes`, the box also moving sideways | 30 | 3e-14 (zeta) |
+| oscillatingBoxRAS | kEpsilon with wall functions | 30 | 3e-14 (nut) |
+| oscillatingBoxTutorial | the tutorial's GAMG (converged), maxCo 0.4, 10 s ramp, forces and faceZone surfaceFieldValue | 0.5 s | 2e-12 (U) |
+
+The time-step sequences are identical, and the tutorial's function-object
+outputs agree to 4e-16. With the tutorial's vertical motion the box's side
+faces carry round-off fluxes (about 1e-26) whose sign decides inflow under
+`fixTangentialInflow yes`, so that variant also moves the box sideways. Each
+comparison is repeated with the box amplitude raised by 0.1% in the VelaCFD
+copy and must fail, and a determinism gate requires identical bytes from two
+runs (and different bytes after a one-ULP amplitude change).
+
