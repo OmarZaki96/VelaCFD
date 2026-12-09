@@ -29,7 +29,9 @@
 #     enthalpy, internal energy, mesh moved at every outer corrector, no
 #     correctPhi, k-omega SST) and rotating as a solid body; fast walls
 #     (10 m/s): the cavity, and a box with symmetry planes on 1 mm cells
-#     (also restarted from a written time, which reads dpdt).
+#     (also restarted from a written time, which reads dpdt); adaptive
+#     refinement and unrefinement (dynamicRefineFvMesh) of the cavity on a
+#     hot blob, also restarted from the refined mesh.
 # Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
 # comparison checks the discretisation and the algorithm. VelaCFD runs with
 # -strict, so every setting of these cases must be honoured.
@@ -109,6 +111,9 @@ thermo() {  # case entry value
 cases=()
 declare -A tolerance=()
 declare -A restartFrom=()
+# Cases on refined meshes: compared cell by cell and face by face with
+# compare_refined.py (each run's newest <time>/polyMesh).
+declare -A refined=()
 # Cases meshed by their own command instead of blockMesh.
 declare -A meshCmd=()
 
@@ -733,6 +738,76 @@ restartFrom[boxFastWallRestart]=0.00015
 tolerance[boxFastWallRestart]=1e-9
 cases+=("boxFastWallRestart rhoPimpleFoam 0.0003 U p T rho phi meshPhi rhoUf dpdt")
 
+# Adaptive mesh refinement (dynamicRefineFvMesh) on the temperature: the
+# laminar cavity in 3-D (12 x 12 x 3, walls front and back) with a hot
+# Gaussian blob on a smooth background (amr_initial_T.py) carried by an
+# initial 10 m/s flow; cells refine to level 2 above 330 K and unrefine
+# below 325 K, so the 20 steps refine at every step and unrefine twice.
+# correctPhi (on by default) rebuilds phi from the mapped rhoUf and divrhoU
+# after each change. The energy uses linearUpwind: children start with
+# their parent's value, and a TVD limiter between such equal values is
+# decided by round-off. cavityRefineRhoRestart restarts both codes from
+# OpenFOAM's refined mesh at the middle time.
+c="$WORK/cavityRefineRho"
+newCase "$WORK/cavity" "$c"
+sed -i 's/ 0.1)$/ 0.25)/; s/(20 20 1)/(12 12 3)/' "$c/system/blockMeshDict"
+sed -i "s/type empty;/type wall;/" "$c/system/blockMeshDict"
+fd -entry boundaryField/frontAndBack -set "{ type noSlip; }" "$c/0/U"
+fd -entry internalField -set "uniform (10 0 0)" "$c/0/U"
+for q in p T; do fd -entry boundaryField/frontAndBack -set "{ type zeroGradient; }" "$c/0/$q"; done
+fd -entry 'divSchemes/div(phi,h)' -set "Gauss linearUpwind grad(h)" "$c/system/fvSchemes"
+fd -entry 'solvers/"pcorr.*"' -add "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }" "$c/system/fvSolution"
+fd -entry PIMPLE/correctPhi -add yes "$c/system/fvSolution"
+fd -entry endTime -set 0.0004 "$c/system/controlDict"
+fd -entry deltaT -set 2e-05 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+fd -entry writePrecision -set 16 "$c/system/controlDict"
+cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicRefineFvMesh;
+refineInterval 1; field T; lowerRefineLevel 330; upperRefineLevel 1000; unrefineLevel 325;
+nBufferLayers 1; maxRefinement 2; maxCells 200000; correctFluxes ((phi none)); dumpLevel true;
+EOF2
+meshCmd[cavityRefineRho]="blockMesh && python3 '$HERE/amr_initial_T.py' ."
+tolerance[cavityRefineRho]=1e-9
+refined[cavityRefineRho]=1
+cases+=("cavityRefineRho rhoPimpleFoam 0.0004 U p T rho phi rhoUf dpdt cellLevel")
+c="$WORK/cavityRefineRhoRestart"
+newCase "$WORK/cavityRefineRho" "$c"
+meshCmd[cavityRefineRhoRestart]="blockMesh && python3 '$HERE/amr_initial_T.py' ."
+restartFrom[cavityRefineRhoRestart]=0.0002
+tolerance[cavityRefineRhoRestart]=1e-9
+refined[cavityRefineRhoRestart]=1
+cases+=("cavityRefineRhoRestart rhoPimpleFoam 0.0004 U p T rho phi rhoUf dpdt cellLevel")
+
+# The same refinement with the tutorial's k-omega SST model and wall
+# functions (also on the front and back walls), and with k-epsilon on a
+# larger starting epsilon (the tutorial's lets epsilon collapse, which
+# makes nut, and so the run, sensitive to round-off). k, omega and epsilon
+# are convected with linearUpwind for the reason given above.
+rhoRefineTurb() {  # name model
+    local c=$WORK/$1 q e
+    newCase "$WORK/cavityRefineRho" "$c"
+    cp "$TUT/compressible/rhoPimpleFoam/RAS/cavity/constant/turbulenceProperties" "$c/constant/"
+    fd -entry RAS/RASModel -set "$2" "$c/constant/turbulenceProperties"
+    for q in k epsilon omega nut alphat; do
+        cp "$TUT/compressible/rhoPimpleFoam/RAS/cavity/0/$q" "$c/0/"
+        e=$(foamDictionary -entry boundaryField/fixedWalls -value "$c/0/$q")
+        fd -entry boundaryField/frontAndBack -set "$e" "$c/0/$q"
+    done
+    sed -i 's/uniform 0.000765/uniform 0.1/g' "$c/0/epsilon"
+    for q in k epsilon omega; do fd -entry "divSchemes/div(phi,$q)" -set "Gauss linearUpwind grad($q)" "$c/system/fvSchemes"; done
+    tight "$c" '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
+    fd -entry writePrecision -set 16 "$c/system/controlDict"
+    meshCmd[$1]="blockMesh && python3 '$HERE/amr_initial_T.py' ."
+    tolerance[$1]=1e-9
+    refined[$1]=1
+    cases+=("$1 rhoPimpleFoam 0.0004 U p T rho phi k nut alphat cellLevel")
+}
+rhoRefineTurb cavityRefineRho_kOmegaSST kOmegaSST
+rhoRefineTurb cavityRefineRho_kEpsilon kEpsilon
+
 # Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
 # in air: the floatingObject tutorial's mesh with a light body, p in Pa
 # and the compressible viscous stress on its patch.
@@ -826,7 +901,14 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
-    python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
+    compare() {  # vela-case: compare with OpenFOAM's results at t
+        if [ -n "${refined[$name]:-}" ]; then
+            python3 "$HERE/../solvers/compare_refined.py" "$1" "$t" "$c" "$t" "$tol" $fields
+        else
+            python3 "$COMPARE" "$1/$t" "$c/$t" "$tol" $fields
+        fi
+    }
+    compare "$v" || fail=1
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
         python3 "$HERE/../solvers/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
     fi
@@ -839,7 +921,7 @@ for entry in "${cases[@]}"; do
     fi
     python3 "$HERE/perturb_mu.py" "${v}_control" 1.001
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then
+    if compare "${v}_control" > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% viscosity change"
         cat "${v}_control/compare.txt"; fail=1
     else

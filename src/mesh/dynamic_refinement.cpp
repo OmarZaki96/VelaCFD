@@ -12,9 +12,14 @@ DynamicRefinement::DynamicRefinement(const PolyMesh& mesh, DynamicRefinementCont
 
 namespace {
 
-// Face-neighbour layer around marked cells (dynamicRefineFvMesh::extendMarkedCells).
-void extendMarked(const PolyMesh& m, std::vector<char>& marked) {
+// Face-neighbour layer around marked cells (dynamicRefineFvMesh::extendMarkedCells),
+// across cyclic patches too.
+void extendMarked(const HexRefinement& hex, std::vector<char>& marked) {
+    const PolyMesh& m = hex.mesh();
     std::vector<char> out = marked;
+    hex.forCoupledCells([&](label a, label b) {
+        if (marked[a] || marked[b]) out[a] = out[b] = 1;
+    });
     for (label f = 0; f < m.nInternalFaces(); ++f) {
         if (marked[m.owner[f]] || marked[m.neighbour[f]]) {
             out[m.owner[f]] = 1;
@@ -96,7 +101,7 @@ bool DynamicRefinement::update(
                 nr[ci] = map.addedCell[ci] ? 1 : refineCell[static_cast<std::size_t>(map.cellMap[ci])];
             }
             refineCell.swap(nr);
-            for (label i = 0; i < c.nBufferLayers; ++i) extendMarked(hex_.mesh(), refineCell);
+            for (label i = 0; i < c.nBufferLayers; ++i) extendMarked(hex_, refineCell);
             changed(map);
             hasChanged = true;
         }

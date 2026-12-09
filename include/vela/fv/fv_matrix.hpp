@@ -94,6 +94,9 @@ public:
     // OpenFOAM H(1): -(sum of the off-diagonal coefficients of each row)/V,
     // used by SIMPLEC (consistent) as rAtU = 1/(A - H1).
     Array<scalar> H1() const;
+    // OpenFOAM (M & psi): the operator applied to psi per unit volume,
+    // ((diag + internalCoeffs) psi + offdiag psi_N - source - boundaryCoeffs)/V.
+    Array<T> applyToPsi() const;
     // Face flux of the operator, for scalar (pressure) equations:
     // internal upper*psiN - lower*psiP, boundary ic*psiP - bc, plus
     // faceFluxCorrection.

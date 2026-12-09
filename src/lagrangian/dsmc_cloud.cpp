@@ -64,12 +64,6 @@ D3 reflect(const D3& n, const D3& U) {
     return {xx * U.x + xy * U.y + xz * U.z, yx * U.x + yy * U.y + yz * U.z, zx * U.x + zy * U.y + zz * U.z};
 }
 
-void markTreeUsed(const io::Entry& e) {
-    e.markUsed();
-    if (e.isDict())
-        for (const io::Entry* x : e.dict().entries()) markTreeUsed(*x);
-}
-
 bool writesValue(const std::string& type) { return type == "calculated" || type == "fixedValue"; }
 
 // fvPatchField types whose assignment operators are no-ops in v1912.
@@ -144,7 +138,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
         for (const io::Entry* e : props.entries()) {
             const std::string& k = e->keyword();
             if (k.find("Model") != std::string::npos || (k.size() > 6 && k.compare(k.size() - 6, 6, "Coeffs") == 0))
-                markTreeUsed(*e);
+                markEntryTreeUsed(*e);
         }
         io::DimensionSet d;
         d.exponents = {0, 3, -1, 0, 0, 0, 0};

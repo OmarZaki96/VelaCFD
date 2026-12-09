@@ -1,0 +1,48 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  VelaCFD validation case: water and argon in a 4 x 4 x 3 nm box
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      mdInitialiseDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+solid
+{
+    numberDensity           2.1e28;
+    temperature             120;
+    bulkVelocity            (0 0 0);
+    latticeIds              (Ar Ar Ar Ar);
+    tetherSiteIds           (Ar);
+    latticePositions
+    (
+        (0 0 0)
+        (0 0.5 0.5)
+        (0.5 0 0.5)
+        (0.5 0.5 0)
+    );
+    anchor                  (0 0 0);
+    orientationAngles       (0 0 0);
+    latticeCellShape        (1 1 1);
+}
+
+liquid
+{
+    massDensity             1000;
+    temperature             298;
+    bulkVelocity            (300 0 0);
+    latticeIds              (water Ar);
+    tetherSiteIds           ();
+    latticePositions
+    (
+        (0 0 0)
+        (0.5 0.5 0.5)
+    );
+    anchor                  (0.2e-9 0.1e-9 1.5e-9);
+    orientationAngles       (10 20 30);
+    latticeCellShape        (1 1 1.2);
+}
