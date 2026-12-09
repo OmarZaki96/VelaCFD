@@ -224,30 +224,110 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
     if (pb.cont < 0) throw std::runtime_error(src + ": continuousPhase " + cp + " is not a phase");
     if (pb.cont == pb.phase)
         throw std::runtime_error(src + ": the continuous phase of " + pb.name + " is its velocity group's phase");
+    const auto opt = [](const io::Dictionary& m, const char* k, scalar def) {
+        return m.findEntry(k) ? entryValue(m, k) : def;
+    };
+    using Model = PopulationBalance::Model;
     for (const NamedDict& m : namedDictList(d, "coalescenceModels")) {
-        if (m.name != "CoulaloglouTavlarides")
-            io::refuse("coalescenceModel",
-                       src + ": coalescence model " + m.name + " is not implemented (CoulaloglouTavlarides)");
-        pb.coalescence.push_back({m.dict.findEntry("C1") ? entryValue(m.dict, "C1") : scalar(2.8),
-                                  m.dict.findEntry("C2") ? entryValue(m.dict, "C2") : scalar(1.83e9)});
+        Model md;
+        if (m.name == "CoulaloglouTavlarides") {
+            md.type = 0;
+            md.c = {opt(m.dict, "C1", scalar(2.8)), opt(m.dict, "C2", scalar(1.83e9)), 0};
+        } else if (m.name == "constant") {
+            md.type = 1;
+            md.c = {entryValue(m.dict, "rate"), 0, 0};
+        } else if (m.name == "hydrodynamic") {
+            md.type = 2;
+        } else if (m.name == "Luo") {
+            md.type = 3;
+            md.c = {opt(m.dict, "beta", scalar(2.05)), opt(m.dict, "C1", scalar(1.0)), 0};
+            if (!vmPresent_[static_cast<std::size_t>(pb.phase)])
+                throw std::runtime_error(src + ": A virtual mass model for " +
+                                         phases_[static_cast<std::size_t>(pb.phase)].name + " in " + cp +
+                                         " is not specified. This is required by the Luo coalescence model.");
+        } else if (m.name == "PrinceBlanch") {
+            md.type = 4;
+            md.c = {opt(m.dict, "C1", scalar(0.356)), opt(m.dict, "h0", scalar(1e-4)), opt(m.dict, "hf", scalar(1e-8))};
+            md.flag1 = m.dict.get<bool>("turbulence");
+            md.flag2 = m.dict.get<bool>("buoyancy");
+            if (m.dict.get<bool>("laminarShear"))
+                throw std::runtime_error(src +
+                                         ": Laminar shear collision contribution not implemented for "
+                                         "PrinceBlanch coalescence model.");
+        } else if (m.name == "LehrMilliesMewes") {
+            md.type = 5;
+            md.c = {opt(m.dict, "uCrit", scalar(0.08)), opt(m.dict, "alphaMax", scalar(0.6)), 0};
+        } else {
+            io::refuse("coalescenceModel", src + ": coalescence model " + m.name +
+                                               " is not implemented (CoulaloglouTavlarides, constant, hydrodynamic, "
+                                               "Luo, PrinceBlanch, LehrMilliesMewes)");
+        }
+        pb.coalescence.push_back(std::move(md));
     }
     for (const NamedDict& m : namedDictList(d, "breakupModels")) {
-        if (m.name != "exponential")
-            io::refuse("breakupModel", src + ": breakup model " + m.name + " is not implemented (exponential)");
+        Model md;
+        if (m.name == "exponential") {
+            md.type = 0;
+            md.c = {entryValue(m.dict, "C"), entryValue(m.dict, "exponent"), 0};
+        } else if (m.name == "powerLaw") {
+            md.type = 1;
+            md.c = {entryValue(m.dict, "power"), 0, 0};
+        } else if (m.name == "LaakkonenAlopaeusAittamaa") {
+            md.type = 2;
+            md.c = {opt(m.dict, "C1", scalar(6.0)), opt(m.dict, "C2", scalar(0.04)), opt(m.dict, "C3", scalar(0.01))};
+        } else {
+            io::refuse("breakupModel", src + ": breakup model " + m.name +
+                                           " is not implemented (exponential, powerLaw, LaakkonenAlopaeusAittamaa)");
+        }
         const std::string dsd = m.dict.get<std::string>("daughterSizeDistributionModel");
-        if (dsd != "uniformBinary")
+        if (dsd == "uniformBinary")
+            md.dsd = 0;
+        else if (dsd == "LaakkonenAlopaeusAittamaa")
+            md.dsd = 1;
+        else
             io::refuse("daughterSizeDistributionModel",
-                       src + ": daughter size distribution " + dsd + " is not implemented (uniformBinary)");
-        pb.breakup.push_back({entryValue(m.dict, "C"), entryValue(m.dict, "exponent")});
+                       src + ": daughter size distribution " + dsd +
+                           " is not implemented (uniformBinary, LaakkonenAlopaeusAittamaa)");
+        pb.breakup.push_back(std::move(md));
+    }
+    for (const NamedDict& m : namedDictList(d, "binaryBreakupModels")) {
+        Model md;
+        if (m.name == "LuoSvendsen") {
+            md.type = 0;
+            md.c = {opt(m.dict, "C4", scalar(0.923)), opt(m.dict, "beta", scalar(2.05)),
+                    opt(m.dict, "minEddyRatio", scalar(11.4))};
+        } else if (m.name == "LehrMilliesMewes") {
+            md.type = 1;
+        } else if (m.name == "powerLawUniformBinary") {
+            md.type = 2;
+            md.c = {entryValue(m.dict, "power"), 0, 0};
+        } else {
+            io::refuse("binaryBreakupModel", src + ": binary breakup model " + m.name +
+                                                 " is not implemented (LuoSvendsen, LehrMilliesMewes, "
+                                                 "powerLawUniformBinary)");
+        }
+        pb.binaryBreakup.push_back(std::move(md));
     }
     for (const NamedDict& m : namedDictList(d, "driftModels")) {
-        if (m.name != "densityChange")
-            io::refuse("driftModel", src + ": drift model " + m.name + " is not implemented (densityChange)");
-        ++pb.nDrift;
+        Model md;
+        if (m.name == "densityChange")
+            md.type = 0;
+        else if (m.name == "constant")
+            md.type = 1;
+        else
+            io::refuse("driftModel", src + ": drift model " + m.name + " is not implemented (densityChange, constant)");
+        pb.drift.push_back(std::move(md));
     }
-    for (const char* k : {"binaryBreakupModels", "nucleationModels"})
-        if (!namedDictList(d, k).empty())
-            io::refuse("populationBalance", src + ": " + k + " are not implemented yet (empty lists only)");
+    for (const NamedDict& m : namedDictList(d, "nucleationModels")) {
+        if (m.name != "constant")
+            io::refuse("nucleationModel", src + ": nucleation model " + m.name + " is not implemented (constant)");
+        Model md;
+        md.c = {entryValue(m.dict, "departureDiameter"), 0, 0};
+        const std::string vg = m.dict.get<std::string>("velocityGroup");
+        if (vg != phases_[static_cast<std::size_t>(pb.phase)].name)
+            throw std::runtime_error(src + ": nucleation velocityGroup " + vg + " is not a velocityGroup phase");
+        pb.nucleation.push_back(std::move(md));
+    }
     if (pb.groups.size() < 3)
         throw std::runtime_error(src + ": the populationBalance " + pb.name +
                                  " requires a minimum number of three sizeGroups to be specified.");

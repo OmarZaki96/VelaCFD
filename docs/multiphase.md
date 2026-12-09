@@ -1063,12 +1063,18 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   file of a group is read). After the phase fractions (every outer
   corrector, or the final one with `solveOnFinalIterOnly`) `nCorr` sweeps
   of the group equations run with the phase's continuity and the birth and
-  death rates of `CoulaloglouTavlarides` coalescence (the continuous
-  phase's turbulence epsilon), `exponential` breakup with `uniformBinary`
-  daughters and `densityChange` drift (`sourceUpdateInterval`,
-  `renormalize`, `renormalizeAtRestart` honoured); the phase diameter
-  `d.<phase>` is the Sauter mean `1/sum(f_i/d_i)`. One velocity group;
-  binary breakup, nucleation and the other submodels are refused.
+  death rates of the v1912 submodels (`sourceUpdateInterval`,
+  `renormalize`, `renormalizeAtRestart` honoured): coalescence
+  `CoulaloglouTavlarides`, `constant`, `hydrodynamic`, `Luo`,
+  `PrinceBlanch` (turbulence and buoyancy) and `LehrMilliesMewes`; breakup
+  `exponential`, `powerLaw` and `LaakkonenAlopaeusAittamaa` with
+  `uniformBinary` or `LaakkonenAlopaeusAittamaa` daughters; binary breakup
+  `LuoSvendsen`, `LehrMilliesMewes` and `powerLawUniformBinary`; drift
+  `densityChange` and `constant`; `constant` nucleation (the last two fed
+  by the phase's fvOptions mass source). The phase diameter `d.<phase>`
+  is the Sauter mean `1/sum(f_i/d_i)`. One velocity group; the
+  `phaseChange` drift and `wallBoiling` nucleation (thermal phase change
+  with a population balance) are refused.
 - **Interface-composition phase change**
   (`type interfaceCompositionPhaseChangeTwoPhaseSystem`): the `saturated`
   interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
@@ -1200,6 +1206,9 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnPolydisperse | the RAS tutorial (22 air size groups, CoulaloglouTavlarides, exponential/uniformBinary breakup, densityChange drift, mixtureKEpsilon), linear convection and multivariate upwind groups, 10 steps of 1e-3 s | 0.01 | ~5e-10 |
 | bubbleColumnPolydisperseRenorm | the same solving two sweeps every outer corrector, sources every second sweep, renormalized groups, 6 steps | 0.006 | ~5e-10 |
 | bubbleColumnPolydisperseFace | the same with faceMomentum yes, 5 steps | 0.005 | ~5e-10 |
+| bubbleColumnPolydisperseModels | constant, hydrodynamic, Luo, PrinceBlanch and LehrMilliesMewes coalescence, powerLaw and LaakkonenAlopaeusAittamaa breakup (both daughter distributions), 5 steps | 0.005 | ~1e-9 |
+| bubbleColumnPolydisperseBinary | LuoSvendsen, LehrMilliesMewes and powerLawUniformBinary binary breakup, 5 steps | 0.005 | ~1.5e-9 |
+| bubbleColumnPolydisperseDrift | constant and densityChange drift, constant nucleation from a point air mass source (air fraction held at 0.01 or more), 5 steps | 0.005 | ~2e-10 |
 | bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |

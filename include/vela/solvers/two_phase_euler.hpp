@@ -540,10 +540,30 @@ private:
             Array<scalar> f0;
         };
         std::vector<Group> groups;
-        std::vector<std::array<scalar, 2>> coalescence;  // CoulaloglouTavlarides C1, C2
-        std::vector<std::array<scalar, 2>> breakup;      // exponential C, exponent (uniformBinary)
-        int nDrift = 0;                                  // densityChange
-        std::vector<std::vector<scalar>> nik;            // uniformBinary [k][i]
+        // Submodels in list order: type and coefficients.
+        //   coalescence: 0 CoulaloglouTavlarides (C1, C2), 1 constant (rate),
+        //     2 hydrodynamic, 3 Luo (beta, C1), 4 PrinceBlanch (C1, h0, hf;
+        //     turbulence, buoyancy), 5 LehrMilliesMewes (uCrit, alphaMax)
+        //   breakup: 0 exponential (C, exponent), 1 powerLaw (power),
+        //     2 LaakkonenAlopaeusAittamaa (C1, C2, C3); daughters 0
+        //     uniformBinary, 1 LaakkonenAlopaeusAittamaaDsd (nik[k][i])
+        //   binary breakup: 0 LuoSvendsen (C4, beta, minEddyRatio), 1
+        //     LehrMilliesMewes, 2 powerLawUniformBinary (power)
+        //   drift: 0 densityChange, 1 constantDrift
+        //   nucleation: constant (departure diameter)
+        struct Model {
+            int type = 0;
+            std::array<scalar, 3> c{};
+            bool flag1 = false, flag2 = false;
+            int dsd = 0;
+            std::vector<std::vector<scalar>> nik;
+        };
+        std::vector<Model> coalescence, breakup, binaryBreakup, drift, nucleation;
+        std::vector<std::vector<scalar>> delta;  // binary breakup: delta[i][j]
+        Array<scalar> gammaQz, gammaQ5by11;      // LuoSvendsen: Q(5/11, z), z = 0, 0.01, ...
+        // correct(): LuoSvendsen's Kolmogorov length, constantDrift's number
+        // density sum f alpha/x.
+        Array<scalar> kolmogorov, numberDensity;
         label sourceUpdateCounter = 0;
         std::vector<Array<scalar>> Su, SuSp;
         Array<scalar> dmdt;

@@ -49,6 +49,55 @@ std::string exactText(scalar v) {
 VELA_HD inline scalar posS(scalar s) { return s > 0 ? scalar(1) : scalar(0); }
 VELA_HD inline scalar negS(scalar s) { return s < 0 ? scalar(1) : scalar(0); }
 
+// A clamped table lookup (OpenFOAM interpolationTable, CLAMP bounding).
+VELA_HD inline scalar popBalTable(const scalar* z, const scalar* v, label n, scalar q) {
+    if (q < z[0]) return v[0];
+    if (q >= z[n - 1]) return v[n - 1];
+    label lo = 0, hi = 0;
+    for (label i = 0; i < n; ++i) {
+        if (q >= z[i]) {
+            lo = hi = i;
+        } else {
+            hi = i;
+            break;
+        }
+    }
+    if (lo == hi) return v[hi];
+    return v[lo] + (v[hi] - v[lo]) * (q - z[lo]) / (z[hi] - z[lo]);
+}
+
+// The regularised upper incomplete gamma function Q(a, x): the series of
+// P = 1 - Q below x = a + 1, a continued fraction (modified Lentz) above.
+double upperGammaQ(double a, double x) {
+    if (x <= 0) return 1.0;
+    const double lg = std::lgamma(a);
+    if (x < a + 1) {
+        double ap = a, del = 1.0 / a, sum = del;
+        for (int n = 0; n < 10000; ++n) {
+            ap += 1;
+            del *= x / ap;
+            sum += del;
+            if (std::abs(del) < std::abs(sum) * 1e-17) break;
+        }
+        return 1.0 - sum * std::exp(-x + a * std::log(x) - lg);
+    }
+    const double tiny = 1e-300;
+    double b = x + 1 - a, c = 1 / tiny, d = 1 / b, h = d;
+    for (int i = 1; i < 10000; ++i) {
+        const double an = -i * (i - a);
+        b += 2;
+        d = an * d + b;
+        if (std::abs(d) < tiny) d = tiny;
+        c = b + an / c;
+        if (std::abs(c) < tiny) c = tiny;
+        d = 1 / d;
+        const double del = d * c;
+        h *= del;
+        if (std::abs(del - 1) < 1e-17) break;
+    }
+    return std::exp(-x + a * std::log(x) - lg) * h;
+}
+
 }  // namespace
 
 void TwoPhaseEulerSolver::initPopulationBalance() {
@@ -170,22 +219,84 @@ void TwoPhaseEulerSolver::initPopulationBalance() {
         const label interval = d.getOrDefault<label>("sourceUpdateInterval", 1);
         pb.sourceUpdateCounter = (static_cast<label>(time_->timeIndex()) * nCorr) % interval;
     }
-    // uniformBinary daughter sizes nik[k][i], i <= k.
+    // The daughter size distributions nik[k][i] (i <= k) of each breakup
+    // model: uniformBinary or LaakkonenAlopaeusAittamaa.
     {
         const std::size_t N = pb.groups.size();
-        pb.nik.assign(N, {});
-        for (std::size_t k = 0; k < N; ++k)
-            for (std::size_t i = 0; i <= k; ++i) {
-                const scalar xi = pb.groups[i].x, xk = pb.groups[k].x;
-                scalar v;
-                if (i == 0)
-                    v = (pb.groups[i + 1].x - xi) / xk;
-                else if (i == k)
-                    v = (xi - pb.groups[i - 1].x) / xk;
-                else
-                    v = (pb.groups[i + 1].x - xi) / xk + (xi - pb.groups[i - 1].x) / xk;
-                pb.nik[k].push_back(v);
+        const auto X = [&](std::size_t i) { return pb.groups[i].x; };
+        const auto p2 = [](scalar s) { return s * s; };
+        const auto p3 = [&](scalar s) { return s * p2(s); };
+        const auto p4 = [&](scalar s) { return p2(p2(s)); };
+        const auto p5 = [&](scalar s) { return s * p4(s); };
+        const auto p6 = [&](scalar s) { return p3(p2(s)); };
+        // LaakkonenAlopaeusAittamaa: the part from the group above (up) and
+        // from the group below (down).
+        const auto up = [&](scalar xi, scalar xii, scalar xk) {
+            return (scalar(5.0) * p4(xii) * p2(xk) - scalar(12.0) * p5(xi) * xii + scalar(10.0) * p6(xi) -
+                    (scalar(20.0) * p3(xi) * xii - scalar(15.0) * p4(xi)) * p2(xk) - scalar(6.0) * p5(xii) * xk -
+                    (24 * p5(xi) - 30 * p4(xi) * xii) * xk + 2 * p6(xii)) /
+                   ((xii - xi) * p5(xk));
+        };
+        const auto down = [&](scalar xi, scalar x, scalar xk) {
+            return ((scalar(15.0) * p4(xi) - scalar(20.0) * x * p3(xi)) * p2(xk) + scalar(5.0) * p4(x) * p2(xk) +
+                    (scalar(30.0) * x * p4(xi) - scalar(24.0) * p5(xi)) * xk - scalar(6.0) * p5(x) * xk +
+                    scalar(10.0) * p6(xi) - scalar(12.0) * x * p5(xi) + scalar(2.0) * p6(x)) /
+                   ((xi - x) * p5(xk));
+        };
+        for (auto& m : pb.breakup) {
+            m.nik.assign(N, {});
+            for (std::size_t k = 0; k < N; ++k)
+                for (std::size_t i = 0; i <= k; ++i) {
+                    const scalar xi = X(i), xk = X(k);
+                    scalar v;
+                    if (m.dsd == 0) {
+                        if (i == 0)
+                            v = (X(i + 1) - xi) / xk;
+                        else if (i == k)
+                            v = (xi - X(i - 1)) / xk;
+                        else
+                            v = (X(i + 1) - xi) / xk + (xi - X(i - 1)) / xk;
+                    } else {
+                        if (i == 0)
+                            v = up(xi, X(i + 1), xk);
+                        else if (i == k)
+                            v = down(xi, X(i - 1), xk);
+                        else
+                            v = up(xi, X(i + 1), xk) + down(xi, X(i - 1), xk);
+                    }
+                    m.nik[k].push_back(v);
+                }
+        }
+        // Binary breakup: the class boundaries v (x_0, the midpoints, x_N-1)
+        // and delta[i][j], the part of class i below half of x_j.
+        if (!pb.binaryBreakup.empty()) {
+            std::vector<scalar> vb{X(0)};
+            for (std::size_t i = 1; i < N; ++i) vb.push_back(scalar(0.5) * (X(i - 1) + X(i)));
+            vb.push_back(X(N - 1));
+            pb.delta.assign(N, std::vector<scalar>(N, 0));
+            for (std::size_t i = 0; i < N; ++i)
+                for (std::size_t j = 0; j < N; ++j) {
+                    scalar dl = vb[i + 1] - vb[i];
+                    const scalar h = scalar(0.5) * X(j);
+                    if (vb[i] < h && h < vb[i + 1])
+                        dl = std::abs(h - vb[i]);
+                    else if (h <= vb[i])
+                        dl = 0;
+                    pb.delta[i][j] = dl;
+                }
+        }
+        // LuoSvendsen: Q(5/11, z) tabulated at z = 0 and every 0.01 up to 10.
+        bool luo = false;
+        for (const auto& m : pb.binaryBreakup) luo = luo || m.type == 0;
+        if (luo) {
+            std::vector<scalar> z{0}, q{1};
+            for (scalar zz = 1e-2; zz <= 10.0; zz = zz + 1e-2) {
+                z.push_back(zz);
+                q.push_back(static_cast<scalar>(upperGammaQ(5.0 / 11.0, zz)));
             }
+            pb.gammaQz = Array<scalar>(z);
+            pb.gammaQ5by11 = Array<scalar>(q);
+        }
     }
     pb.Su.clear();
     pb.SuSp.clear();
@@ -223,12 +334,11 @@ void TwoPhaseEulerSolver::popBalSauterDiameter() {
 
 void TwoPhaseEulerSolver::popBalSources() {
     // populationBalanceModel::sources(): per size group i, coalescence with
-    // every smaller-or-equal group j (while x_i + x_j fits), breakup and
-    // drift; each birth is shared between the two groups around the new
-    // size (gamma).
+    // every smaller-or-equal group j (while x_i + x_j fits), breakup, binary
+    // breakup, drift and nucleation; a birth at a size between two groups
+    // is shared between them (gamma).
     PopulationBalance& pb = popBal_;
     const fv::FvContext& ctx = *ctx_;
-    const fv::FvView v = ctx.view();
     const label nc = ctx.nCells();
     const label N = static_cast<label>(pb.groups.size());
     const Phase& ph = phases_[static_cast<std::size_t>(pb.phase)];
@@ -243,7 +353,9 @@ void TwoPhaseEulerSolver::popBalSources() {
             });
     }
     const auto x = [&](label i) { return pb.groups[static_cast<std::size_t>(i)].x; };
-    const auto gamma = [&](label i, scalar vv) -> scalar {
+    const auto dg = [&](label i) { return pb.groups[static_cast<std::size_t>(i)].d; };
+    // gamma(i, v): the share of a new size v taken by group i.
+    const auto popBalGamma = [&](label i, scalar vv) -> scalar {
         const scalar xi = x(i);
         const scalar lower = i == 0 ? xi : x(i - 1);
         const scalar upper = i == N - 1 ? xi : x(i + 1);
@@ -255,76 +367,158 @@ void TwoPhaseEulerSolver::popBalSources() {
     Array<scalar> rate(nc), sui(nc);
     scalar* r = rate.data();
     scalar* si = sui.data();
+    (void)si;
 
-    // Coalescence inputs: the continuous phase's epsilon, mu and rho.
+    // Continuous-phase inputs: epsilon (when a model needs it), mu, rho.
+    bool needEps = false;
+    for (const auto& m : pb.coalescence) needEps = needEps || m.type == 0 || m.type == 3 || m.type == 4 || m.type == 5;
+    for (const auto& m : pb.breakup) needEps = needEps || m.type == 2;
+    for (const auto& m : pb.binaryBreakup) needEps = needEps || m.type == 0 || m.type == 1;
     const scalar* eps = nullptr;
-    Array<scalar> muC;
-    if (!pb.coalescence.empty()) {
+    if (needEps) {
         const fv::volScalarField* e = pc.turbulence ? pc.turbulence->findField("epsilon") : nullptr;
         if (!e)
-            io::refuse("coalescenceModel", "CoulaloglouTavlarides coalescence needs the " + pc.name +
-                                               " phase's turbulence epsilon (kEpsilon family)");
+            io::refuse("populationBalance", "the population balance submodels need the " + pc.name +
+                                                " phase's turbulence epsilon (kEpsilon family)");
         eps = e->internal().data();
-        muC = pc.thermo->mu().internal().clone();
     }
-    const scalar* mu = muC.empty() ? nullptr : muC.data();
+    const Array<scalar> muC = pc.thermo->mu().internal().clone();
+    const scalar* mu = muC.data();
     const scalar* rhoC = pc.thermo->rhoField()->internal().data();
+    const scalar* rhoP = ph.thermo->rhoField()->internal().data();
     const scalar sigma = sigma_;
+    const scalar Cvm = Cvm_[static_cast<std::size_t>(pb.phase)];
+    const scalar magG = magV(g_);
+    const scalar resA = ph.residualAlpha;
+    const scalar pi = scalar(3.14159265358979323846);
 
-    // Drift inputs: ddt(rho) + (grad(rho) & U) of the phase.
+    // Drift inputs: ddt(rho) + (grad(rho) & U) of the phase (densityChange)
+    // and the phase's option mass source (constantDrift, constant
+    // nucleation).
+    bool needDRho = false, needMass = false;
+    for (const auto& m : pb.drift) {
+        needDRho = needDRho || m.type == 0;
+        needMass = needMass || m.type == 1;
+    }
+    needMass = needMass || !pb.nucleation.empty();
     Array<scalar> dRho;
-    if (pb.nDrift > 0) {
+    if (needDRho) {
         const fv::volScalarField& rho = *ph.thermo->rhoField();
         const auto gr = fv::fvc::grad(rho, schemes_.grad("grad(" + rho.name() + ")"));
         dRho = Array<scalar>(nc);
         scalar* o = dRho.data();
         const Vec3* g = gr.internal().data();
         const Vec3* U = ph.U->internal().data();
-        const scalar* rr = rho.internal().data();
         const scalar* r0 = ph.rho0.data();
         const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (rr[c] - r0[c]) + dot(g[c], U[c]); });
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (rhoP[c] - r0[c]) + dot(g[c], U[c]); });
     }
-    const scalar* rhoP = ph.thermo->rhoField()->internal().data();
+    Array<scalar> mass;
+    if (needMass && !phaseOptionMass(pb.phase, mass)) zeroedArrayS(mass, nc);
+    const scalar* ms = mass.empty() ? nullptr : mass.data();
+    const scalar* nd = pb.numberDensity.empty() ? nullptr : pb.numberDensity.data();
+    const scalar* lk = pb.kolmogorov.empty() ? nullptr : pb.kolmogorov.data();
     Array<scalar> rx(nc), rdx(nc);
     scalar* rxa = rx.data();
     scalar* rdxa = rdx.data();
 
+    // Su_k += s0 (((r G) f_i alpha)/x_i (f_j alpha)/x_j), the coalescence
+    // birth kernels written per term below.
     for (label i = 0; i < N; ++i) {
         const scalar* fi = pb.groups[static_cast<std::size_t>(i)].f->internal().data();
-        const scalar xi = x(i);
+        const scalar xi = x(i), di = dg(i);
         if (!pb.coalescence.empty()) {
             for (label j = 0; j <= i; ++j) {
-                const scalar xj = x(j);
+                const scalar xj = x(j), dj = dg(j);
                 if (xi + xj > x(N - 1)) break;
                 const scalar* fj = pb.groups[static_cast<std::size_t>(j)].f->internal().data();
                 parallel_for(nc, VELA_LAMBDA(label c) { r[c] = 0; });
                 for (const auto& m : pb.coalescence) {
-                    const scalar C1 = m[0], C2 = m[1];
-                    const scalar k1 = C1 * (std::pow(xi, scalar(2.0 / 3.0)) + std::pow(xj, scalar(2.0 / 3.0))) *
-                                      std::sqrt(std::pow(xi, scalar(2.0 / 9.0)) + std::pow(xj, scalar(2.0 / 9.0)));
-                    const scalar ci = std::cbrt(xi), cj = std::cbrt(xj);
-                    const scalar q = ci * cj / (ci + cj);
-                    const scalar q4 = (q * q) * (q * q);
-                    parallel_for(
-                        nc, VELA_LAMBDA(label c) {
-                            const scalar oa = scalar(1) + a[c];
-                            const scalar oa3 = oa * (oa * oa);
-                            const scalar ex = ((((-C2) * mu[c]) * rhoC[c]) * eps[c]) / (sigma * sigma) / oa3 * q4;
-                            r[c] = r[c] + k1 * std::cbrt(eps[c]) / oa * std::exp(ex);
-                        });
+                    const scalar c1 = m.c[0], c2 = m.c[1], c3 = m.c[2];
+                    if (m.type == 0) {
+                        // CoulaloglouTavlarides
+                        const scalar k1 = c1 * (std::pow(xi, scalar(2.0 / 3.0)) + std::pow(xj, scalar(2.0 / 3.0))) *
+                                          std::sqrt(std::pow(xi, scalar(2.0 / 9.0)) + std::pow(xj, scalar(2.0 / 9.0)));
+                        const scalar ci = std::cbrt(xi), cj = std::cbrt(xj);
+                        const scalar q = ci * cj / (ci + cj);
+                        const scalar q4 = (q * q) * (q * q);
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar oa = scalar(1) + a[c];
+                                const scalar oa3 = oa * (oa * oa);
+                                const scalar ex = ((((-c2) * mu[c]) * rhoC[c]) * eps[c]) / (sigma * sigma) / oa3 * q4;
+                                r[c] = r[c] + k1 * std::cbrt(eps[c]) / oa * std::exp(ex);
+                            });
+                    } else if (m.type == 1) {
+                        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] + c1; });
+                    } else if (m.type == 2) {
+                        const scalar s = di + dj;
+                        const scalar k = s * (s * s);
+                        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] + k; });
+                    } else if (m.type == 3) {
+                        // Luo
+                        const scalar xr = di / dj;
+                        const scalar sb = std::sqrt(c1);
+                        const scalar s1 = std::sqrt(scalar(1.0) + std::pow(xr, scalar(-2.0 / 3.0)));
+                        const scalar k0 = pi / scalar(4.0) * ((di + dj) * (di + dj));
+                        const scalar kc =
+                            (-c2) * std::sqrt(scalar(0.75) * (scalar(1.0) + xr * xr) * (scalar(1.0) + xr * (xr * xr)));
+                        const scalar ox = scalar(1.0) + xr;
+                        const scalar ox3 = ox * (ox * ox);
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar uij = sb * std::cbrt(eps[c] * di) * s1;
+                                const scalar den = std::sqrt(rhoP[c] / rhoC[c] + Cvm) * ox3;
+                                const scalar ex = kc / den * std::sqrt(rhoC[c] * di * (uij * uij) / sigma);
+                                r[c] = r[c] + k0 * uij * std::exp(ex);
+                            });
+                    } else if (m.type == 4) {
+                        // PrinceBlanch
+                        const scalar rij = scalar(1.0) / (scalar(1.0) / di + scalar(1.0) / dj);
+                        const scalar rij3 = rij * (rij * rij);
+                        const scalar lh = std::log(c2 / c3);
+                        const scalar r23 = std::pow(rij, scalar(2.0 / 3.0));
+                        const bool turb = m.flag1, buoy = m.flag2;
+                        const scalar kt = c1 * pi * ((di + dj) * (di + dj));
+                        const scalar st = std::sqrt(std::pow(di, scalar(2.0 / 3.0)) + std::pow(dj, scalar(2.0 / 3.0)));
+                        const scalar Sij = pi / scalar(4.0) * ((di + dj) * (di + dj));
+                        const scalar gi = scalar(0.505) * magG * di, gj = scalar(0.505) * magG * dj;
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar ce = std::exp((-std::sqrt(rij3 * rhoC[c] / (scalar(16.0) * sigma))) * lh *
+                                                           std::cbrt(eps[c]) / r23);
+                                if (turb) r[c] = r[c] + kt * std::cbrt(eps[c]) * st * ce;
+                                if (buoy) {
+                                    const scalar u = absS(std::sqrt(scalar(2.14) * sigma / (rhoC[c] * di) + gi) -
+                                                          std::sqrt(scalar(2.14) * sigma / (rhoC[c] * dj) + gj));
+                                    r[c] = r[c] + Sij * u * ce;
+                                }
+                            });
+                    } else {
+                        // LehrMilliesMewes (one velocity group: no relative
+                        // velocity between the groups)
+                        const scalar k0 = pi / scalar(4.0) * ((di + dj) * (di + dj));
+                        const scalar s2 = std::sqrt(scalar(2.0));
+                        const scalar sd = std::sqrt(std::cbrt(di * di) + std::cbrt(dj * dj));
+                        const scalar cam = std::cbrt(c2);
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar uChar = maxS(s2 * std::cbrt(eps[c]) * sd, scalar(0));
+                                const scalar y = cam / std::cbrt(maxS(a[c], resA)) - scalar(1.0);
+                                r[c] = r[c] + k0 * minS(uChar, c1) * std::exp(-(y * y));
+                            });
+                    }
                 }
                 // birthByCoalescence(i, j)
                 const scalar vv = xi + xj;
                 for (label k = i; k < N; ++k) {
-                    const scalar G = gamma(k, vv);
+                    const scalar G = popBalGamma(k, vv);
                     if (G == 0) continue;
                     const scalar c0 = i == j ? scalar(0.5) * x(k) : x(k);
                     scalar* su = pb.Su[static_cast<std::size_t>(k)].data();
                     parallel_for(
                         nc, VELA_LAMBDA(label c) {
-                            si[c] = (((((((c0 * r[c]) * G) * fi[c]) * a[c]) / xi) * fj[c]) * a[c]) / xj;
-                            su[c] = su[c] + si[c];
+                            su[c] = su[c] + (((((((c0 * r[c]) * G) * fi[c]) * a[c]) / xi) * fj[c]) * a[c]) / xj;
                         });
                 }
                 // deathByCoalescence(i, j)
@@ -339,28 +533,123 @@ void TwoPhaseEulerSolver::popBalSources() {
             }
         }
         for (const auto& m : pb.breakup) {
-            const scalar br = m[0] * std::exp(m[1] * xi);
-            // birthByBreakup(i): daughters in every group up to i.
-            for (label k = 0; k <= i; ++k) {
-                const scalar nik = pb.nik[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)];
-                const scalar c0 = (x(k) * br) * nik;
-                scalar* su = pb.Su[static_cast<std::size_t>(k)].data();
+            // setBreakupRate(i)
+            const scalar c1 = m.c[0], c2 = m.c[1], c3 = m.c[2];
+            if (m.type == 0 || m.type == 1) {
+                const scalar br = m.type == 0 ? c1 * std::exp(c2 * xi) : std::pow(xi, c1);
+                parallel_for(nc, VELA_LAMBDA(label c) { r[c] = br; });
+            } else {
+                const scalar d53 = std::pow(di, scalar(5.0 / 3.0)), d43 = std::pow(di, scalar(4.0 / 3.0));
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
-                        si[c] = ((c0 * fi[c]) * a[c]) / xi;
-                        su[c] = su[c] + si[c];
+                        const scalar e = eps[c];
+                        const scalar t1 = c2 * sigma / (rhoC[c] * d53 * std::pow(e, scalar(2.0 / 3.0)));
+                        const scalar t2 = c3 * mu[c] / (std::sqrt(rhoC[c] * rhoP[c]) * std::cbrt(e) * d43);
+                        r[c] = c1 * std::cbrt(e) * std::erfc(std::sqrt(t1 + t2));
                     });
+            }
+            // birthByBreakup(i): daughters in every group up to i.
+            for (label k = 0; k <= i; ++k) {
+                const scalar nik = m.nik[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)];
+                const scalar xk = x(k);
+                scalar* su = pb.Su[static_cast<std::size_t>(k)].data();
+                parallel_for(nc, VELA_LAMBDA(label c) { su[c] = su[c] + ((((xk * r[c]) * nik) * fi[c]) * a[c]) / xi; });
             }
             // deathByBreakup(i)
             scalar* sp = pb.SuSp[static_cast<std::size_t>(i)].data();
-            parallel_for(nc, VELA_LAMBDA(label c) { sp[c] = sp[c] + br * a[c]; });
+            parallel_for(nc, VELA_LAMBDA(label c) { sp[c] = sp[c] + r[c] * a[c]; });
         }
-        if (pb.nDrift > 0) {
-            // driftRate = -sum (ddt(rho) + (grad(rho) & U)) x_i/rho
-            const scalar* dr0 = dRho.data();
+        if (!pb.binaryBreakup.empty()) {
+            // Parent i into daughters j while delta[j][i] != 0.
+            for (label j = 0; j < N && pb.delta[static_cast<std::size_t>(j)][static_cast<std::size_t>(i)] != 0; ++j) {
+                const scalar xj = x(j), dj = dg(j);  // the daughter (OpenFOAM's fi)
+                parallel_for(nc, VELA_LAMBDA(label c) { r[c] = 0; });
+                for (const auto& m : pb.binaryBreakup) {
+                    const scalar c1 = m.c[0], c2 = m.c[1], c3 = m.c[2];
+                    if (m.type == 2) {
+                        const scalar k = std::pow(xi, c1) * scalar(2.0) / xi;
+                        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] + k; });
+                    } else if (m.type == 1) {
+                        // LehrMilliesMewes (daughter d_j, parent d_i)
+                        const scalar p2 = std::pow(scalar(2.0), scalar(0.4)) * dj;
+                        const scalar p15 = std::pow(scalar(2.0), scalar(1.0 / 15.0)) * di;
+                        const scalar pipow = std::pow(pi, scalar(1.5));
+                        const scalar s2 = std::sqrt(scalar(2.0));
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar sr = sigma / rhoC[c];
+                                const scalar L = std::pow(sr, scalar(3.0 / 5.0)) / std::pow(eps[c], scalar(2.0 / 5.0));
+                                const scalar T = std::pow(sr, scalar(2.0 / 5.0)) / std::pow(eps[c], scalar(3.0 / 5.0));
+                                const scalar pl = di / L, dl = dj / L;
+                                const scalar lg = std::log(p2 / L);
+                                scalar t = scalar(0.5) * std::pow(pl, scalar(5.0 / 3.0));
+                                t = t * std::exp((-s2) / (pl * (pl * pl)));
+                                t = t * scalar(6.0);
+                                t = t / pipow;
+                                t = t / (dl * (dl * dl));
+                                t = t * std::exp((-scalar(9.0)) / scalar(4.0) * (lg * lg));
+                                t = t / maxS(scalar(1.0) + std::erf(scalar(1.5) * std::log(p15 / L)), scalar(1e-15));
+                                t = t / (T * (L * (L * L)));
+                                r[c] = r[c] + t;
+                            });
+                    } else {
+                        // LuoSvendsen (daughter x_j, parent x_i)
+                        const scalar xr = xj / xi;
+                        const scalar cf = std::pow(xr, scalar(2.0 / 3.0)) + std::pow((1 - xr), scalar(2.0 / 3.0)) - 1;
+                        const scalar d53 = std::pow(di, scalar(5.0 / 3.0));
+                        const scalar tg = std::tgamma(scalar(5.0 / 11.0));
+                        const scalar* qzd = pb.gammaQz.data();
+                        const scalar* qv = pb.gammaQ5by11.data();
+                        const label nq = pb.gammaQz.size();
+                        const scalar ddi = di * di;
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar b = scalar(12.0) * cf * sigma /
+                                                 (c2 * rhoC[c] * d53 * std::pow(eps[c], scalar(2.0 / 3.0)));
+                                const scalar xiMin = c3 * lk[c] / di;
+                                const scalar tMin = b / std::pow(xiMin, scalar(11.0 / 3.0));
+                                scalar integral = scalar(3.0) / (scalar(11.0) * std::pow(b, scalar(8.0 / 11.0)));
+                                integral = integral * (scalar(2.0) * std::pow(b, scalar(3.0 / 11.0)) * tg *
+                                                       (popBalTable(qzd, qv, nq, b) - popBalTable(qzd, qv, nq, tMin)));
+                                r[c] = r[c] + c1 * (1 - a[c]) / xi * std::cbrt(eps[c] / ddi) * integral;
+                            });
+                    }
+                }
+                const scalar delta = pb.delta[static_cast<std::size_t>(j)][static_cast<std::size_t>(i)];
+                // birthByBinaryBreakup(j, i): the daughter j, and the
+                // remainder x_i - x_j shared between its groups.
+                {
+                    scalar* su = pb.Su[static_cast<std::size_t>(j)].data();
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c) { su[c] = su[c] + ((((xj * r[c]) * delta) * fi[c]) * a[c]) / xi; });
+                }
+                const scalar vv = xi - xj;
+                for (label k = 0; k <= i; ++k) {
+                    const scalar G = popBalGamma(k, vv);
+                    if (G == 0) continue;
+                    const scalar xk = x(k);
+                    scalar* su = pb.Su[static_cast<std::size_t>(k)].data();
+                    parallel_for(
+                        nc,
+                        VELA_LAMBDA(label c) { su[c] = su[c] + (((((xk * r[c]) * delta) * G) * fi[c]) * a[c]) / xi; });
+                }
+                // deathByBinaryBreakup(j, i)
+                scalar* sp = pb.SuSp[static_cast<std::size_t>(i)].data();
+                parallel_for(nc, VELA_LAMBDA(label c) { sp[c] = sp[c] + (a[c] * r[c]) * delta; });
+            }
+        }
+        if (!pb.drift.empty()) {
             parallel_for(nc, VELA_LAMBDA(label c) { r[c] = 0; });
-            for (int m = 0; m < pb.nDrift; ++m)
-                parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] - dr0[c] * xi / rhoP[c]; });
+            for (const auto& m : pb.drift) {
+                if (m.type == 0) {
+                    // densityChange: -(ddt(rho) + (grad(rho) & U)) x_i/rho
+                    const scalar* dr0 = dRho.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] - dr0[c] * xi / rhoP[c]; });
+                } else {
+                    // constant: (fvOptions(alpha, rho) & rho)/(N rho)
+                    parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] + ms[c] / (nd[c] * rhoP[c]); });
+                }
+            }
             // drift(i)
             const scalar xu = i < N - 1 ? x(i + 1) : 0, xl = i > 0 ? x(i - 1) : 0;
             const bool first = i == 0, last = i == N - 1;
@@ -381,7 +670,7 @@ void TwoPhaseEulerSolver::popBalSources() {
                     sp[c] = sp[c] + (negS(1 - q) + negS(q - q / (1 - q))) * r[c] * a[c] / ((q - 1) * xi);
                 });
             // The neighbours' ratios.
-            scalar c1 = 0, c2 = 0, c3 = 0, c4 = 0;  // pos: rx, rdx; neg: rx, rdx
+            scalar c1 = 0, c2 = 0, c3 = 0, c4 = 0;
             bool hasPos = false, hasNeg = false;
             if (i == N - 2) {
                 hasPos = true;
@@ -433,8 +722,19 @@ void TwoPhaseEulerSolver::popBalSources() {
                     });
             }
         }
+        if (!pb.nucleation.empty()) {
+            // constant: gamma(i, formFactor d^3) (fvOptions(alpha, rho) & rho)/rho/x_i
+            parallel_for(nc, VELA_LAMBDA(label c) { r[c] = 0; });
+            for (const auto& m : pb.nucleation) {
+                const scalar dd = m.c[0];
+                const scalar G = popBalGamma(i, pb.formFactor * (dd * (dd * dd)));
+                parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] + G * ms[c] / rhoP[c] / xi; });
+            }
+            scalar* su = pb.Su[static_cast<std::size_t>(i)].data();
+            parallel_for(nc, VELA_LAMBDA(label c) { su[c] = su[c] + xi * r[c]; });
+        }
     }
-    (void)v;
+    (void)resA;
 }
 
 void TwoPhaseEulerSolver::solvePopulationBalance(bool finalIter) {
@@ -468,6 +768,41 @@ void TwoPhaseEulerSolver::solvePopulationBalance(bool finalIter) {
                 schemes_.grad(ds.interp.gradName.empty() ? "grad(" + g.f->name() + ")" : ds.interp.gradName));
         }
         weights = fv::fvm::multivariateWeights(*ph.alphaRhoPhi, fields, ds.interp, grads);
+    }
+    if (nCorr > 0) {
+        // correct(): LuoSvendsen's Kolmogorov length pow025(nu^3/epsilon)
+        // and constantDrift's number density sum f alpha/x.
+        const Phase& pc = phases_[static_cast<std::size_t>(pb.cont)];
+        bool luo = false, cdrift = false;
+        for (const auto& m : pb.binaryBreakup) luo = luo || m.type == 0;
+        for (const auto& m : pb.drift) cdrift = cdrift || m.type == 1;
+        if (luo) {
+            const fv::volScalarField* e = pc.turbulence ? pc.turbulence->findField("epsilon") : nullptr;
+            if (!e)
+                io::refuse("binaryBreakupModel", "LuoSvendsen binary breakup needs the " + pc.name +
+                                                     " phase's turbulence epsilon (kEpsilon family)");
+            const Array<scalar> muC = pc.thermo->mu().internal().clone();
+            const scalar* mu = muC.data();
+            const scalar* rc = pc.thermo->rhoField()->internal().data();
+            const scalar* ep = e->internal().data();
+            pb.kolmogorov = Array<scalar>(nc);
+            scalar* o = pb.kolmogorov.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar nu = mu[c] / rc[c];
+                    o[c] = std::sqrt(std::sqrt(nu * (nu * nu) / ep[c]));
+                });
+        }
+        if (cdrift) {
+            zeroedArrayS(pb.numberDensity, nc);
+            scalar* o = pb.numberDensity.data();
+            const scalar* al = ph.alpha->internal().data();
+            for (const PopulationBalance::Group& g : pb.groups) {
+                const scalar* fg = g.f->internal().data();
+                const scalar xg = g.x;
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + fg[c] * al[c] / xg; });
+            }
+        }
     }
     // ddt(alpha, rho) + div(alphaRhoPhi) of the phase (the dmdt part is
     // subtracted per iteration).

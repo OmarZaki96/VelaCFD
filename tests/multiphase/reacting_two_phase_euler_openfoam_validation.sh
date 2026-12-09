@@ -678,6 +678,12 @@ tfile[bubbleColumnEvaporatingReactingLaminar]=constant/thermophysicalProperties.
 #                                     sources every second iteration,
 #                                     renormalized groups, 6 steps
 #   bubbleColumnPolydisperseFace      faceMomentum yes, 5 steps
+#   bubbleColumnPolydisperseModels    the other coalescence and breakup
+#                                     models and daughter distribution,
+#                                     5 steps (polydisperse_variant.py)
+#   bubbleColumnPolydisperseBinary    binary breakup models, 5 steps
+#   bubbleColumnPolydisperseDrift     constant drift and nucleation from an
+#                                     air mass source, 5 steps
 # polydisperseCase dst nSteps
 polydisperseCase() {
     local c=$1
@@ -719,6 +725,13 @@ polydisperseCase "$c" 5
 fd -entry PIMPLE/faceMomentum -add yes "$c/system/fvSolution"
 cases+=("bubbleColumnPolydisperseFace 0.005")
 extra[bubbleColumnPolydisperseFace]="$pbFields"
+for v in Models Binary Drift; do
+    c="$WORK/bubbleColumnPolydisperse$v"
+    polydisperseCase "$c" 5
+    python3 "$HERE/polydisperse_variant.py" "$(echo "$v" | tr '[:upper:]' '[:lower:]')" "$c"
+    cases+=("bubbleColumnPolydisperse$v 0.005")
+    extra[bubbleColumnPolydisperse$v]="$pbFields"
+done
 
 # Granular phases: the fluidisedBed tutorials (particles in air,
 # GidaspowErgunWenYu drag, Ranz-Marshall heat transfer, implicit phase
