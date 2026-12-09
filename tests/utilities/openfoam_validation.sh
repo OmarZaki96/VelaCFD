@@ -3444,5 +3444,64 @@ writeFacesAgglomeration false; writeViewFactorMatrix true;
     rm -rf "${V:?}"
 fi
 
+mm_pair() {  # name input-dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    if [ -n "${MM_VELA_SED:-}" ]; then sed -i "$MM_VELA_SED" "$WORK/$name.vela/system/mirrorMeshDict"; fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" mirrorMesh "$@" >log.mm 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.mm"; fail=1; return; }
+    (cd "$WORK/$name.of" && mirrorMesh "$@" >log.mm 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    local ok=1 res
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.mm) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected mirrorMesh; then
+    M=$WORK/mm-cases
+    rm -rf "${M:?}" && mkdir -p "$M"
+    C=$TUT/incompressible/icoFoam/cavity/cavity
+    if [ -d "$C" ]; then
+        cp -r "$C" "$M/cav" && chmod -R u+w "$M/cav"
+        (
+            cd "$M/cav" && blockMesh >log.blockMesh 2>&1
+            printf 'FoamFile{version 2.0;format ascii;class dictionary;object topoSetDict;}\nactions ( { name c0; type cellSet; action new; source boxToCell; box (0 0 0)(0.05 0.05 1); } { name c0z; type cellZoneSet; action new; source setToCellZone; set c0; } );\n' >system/topoSetDict
+            topoSet >log.topoSet 2>&1
+        )
+        mm_case() {  # name plane-entries tolerance
+            rm -rf "${M:?}/$1" && cp -r "$M/cav" "$M/$1"
+            printf 'FoamFile{version 2.0;format ascii;class dictionary;object mirrorMeshDict;}\n%s\nplaneTolerance %s;\n' "$2" "$3" >"$M/$1/system/mirrorMeshDict"
+        }
+        mm_case eq 'planeType planeEquation; planeEquationDict { a 0; b 1; c 0; d -0.1; }' 1e-6
+        mm_pair mirrorMesh_planeEquation "$M/eq" pass -overwrite
+        mm_case emb 'planeType embeddedPoints; embeddedPointsDict { point1 (0.1 0 0); point2 (0 0.1 0); point3 (0 0.1 0.01); }' 1e-6
+        mm_pair mirrorMesh_embeddedPoints "$M/emb" pass -overwrite
+        mm_case mid 'planeType pointAndNormal; pointAndNormalDict { basePoint (0.05 0 0); normalVector (1 0 0); }' 1e-3
+        mm_pair mirrorMesh_inside "$M/mid" pass
+        MM_VELA_SED='s/planeTolerance .*/planeTolerance 1e-9;/' mm_pair mirrorMesh_control "$M/mid" fail
+        mm_case bin 'planeType pointAndNormal; pointAndNormalDict { point (0 0 0); normal (0 -2 0); }' 1e-6
+        sed -i 's/writeFormat .*/writeFormat binary;/' "$M/bin/system/controlDict"
+        mm_pair mirrorMesh_binary "$M/bin" pass -overwrite
+    fi
+    E=$TUT/incompressible/pimpleFoam/RAS/ellipsekkLOmega
+    if [ -d "$E" ]; then
+        cp -r "$E" "$M/ell" && chmod -R u+w "$M/ell"
+        (cd "$M/ell" && blockMesh >log.blockMesh 2>&1 && transformPoints -scale '(1.6666 1 1)' >log.tp 2>&1)
+        mm_pair mirrorMesh_ellipseX "$M/ell" pass -dict system/mirrorMeshDict.X -overwrite
+        (cd "$M/ell" && mirrorMesh -dict system/mirrorMeshDict.X -overwrite >log.x 2>&1)
+        mm_pair mirrorMesh_ellipseY "$M/ell" pass -dict system/mirrorMeshDict.Y -overwrite
+        mm_pair mirrorMesh_ellipseNewTime "$M/ell" pass -dict system/mirrorMeshDict.Y
+    fi
+    rm -rf "${M:?}"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

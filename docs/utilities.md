@@ -26,6 +26,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createExternalCoupledPatchGeometry` | createExternalCoupledPatchGeometry | done |
 | `vela faceAgglomerate` | faceAgglomerate | done |
 | `vela viewFactorsGen` | viewFactorsGen | done |
+| `vela mirrorMesh` | mirrorMesh | done |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
@@ -923,6 +924,32 @@ multiRegionHeaterRadiation (bottomAir, topAir, including rays that are shot
 again), externalSolarLoad, a curved mesh, an L-shaped room where walls hide
 each other, and a 2-D mesh. A must-fail control removes one patch from the
 `viewFactorWall` group in VelaCFD's copy.
+
+## mirrorMesh
+
+```bash
+vela mirrorMesh [-case <dir>] [-dict <file>] [-overwrite]
+```
+
+Mirrors the mesh about the plane of `system/mirrorMeshDict` (or `-dict`)
+and joins the copy to the original, as OpenFOAM v1912 does. The plane is
+`planeType pointAndNormal` (`point`/`basePoint`, `normal`/`normalVector`),
+`planeEquation` (`a b c d`) or `embeddedPoints` (`point1..3`). Points
+within `planeTolerance` of the plane are moved onto it and shared by both
+halves; boundary faces made only of such points become internal faces.
+Faces are ordered as OpenFOAM orders them: per cell its owned internal and
+on-plane faces, the mirrored internal faces, then per patch its faces and
+their mirrors (a patch left empty is kept). Zones are dropped (empty zone
+files are written) and fields are not changed. Without `-overwrite` the
+mesh goes to the next time. Refuses hexRef8 refinement data.
+
+### Validation
+
+The `mirrorMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the mesh with OpenFOAM v1912 for ellipsekkLOmega (its X then Y
+mirrors, as its Allrun.pre, and a new time) and the cavity with a cell
+zone mirrored about a plane equation, embedded points, a plane inside the
+mesh and in binary format. A must-fail control changes the plane tolerance.
 
 ## mergeMeshes
 
