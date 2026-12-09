@@ -9,7 +9,8 @@
       here or run by a job of its own in ci.yml.
 
   run_gates.py <shard> --build <build-dir> --work <work-dir> [--jobs N]
-      Runs the shard's gates, N at a time (longest estimate first), each with
+      Runs the shard's gates, N at a time (default: the shard's value in
+      [shards]; longest estimate first), each with
       its output in <work-dir>/<name>.log. Source OpenFOAM's etc/bashrc
       first: the gates inherit its environment. A gate's log
       is printed when it finishes; the step fails if any gate failed.
@@ -31,15 +32,16 @@ WORKFLOW = ROOT / ".github/workflows/ci.yml"
 
 
 def load():
-    gates = tomllib.loads(MANIFEST.read_text())["gate"]
+    data = tomllib.loads(MANIFEST.read_text())
+    gates, shards = data["gate"], data.get("shards", {})
     for g in gates:
         for key in ("name", "title", "shard", "script", "estimate"):
             if key not in g:
                 sys.exit(f"{MANIFEST}: gate {g.get('name', '?')} has no {key}")
-    return gates
+    return gates, shards
 
 
-def check(gates):
+def check(gates, jobs):
     errors = []
     names = [g["name"] for g in gates]
     for n in sorted({n for n in names if names.count(n) > 1}):
@@ -55,6 +57,8 @@ def check(gates):
         errors.append(f"shard {s} is not in ci.yml's openfoam-gates matrix (its gates would never run)")
     for s in sorted(shards - {g["shard"] for g in gates}):
         errors.append(f"ci.yml's openfoam-gates matrix has shard {s}, which has no gates")
+    for s in sorted(shards ^ set(jobs)):
+        errors.append(f"shard {s} must be both in [shards] and in ci.yml's openfoam-gates matrix")
     listed = {g["script"] for g in gates}
     for g in gates:
         if not (ROOT / g["script"]).is_file():
@@ -149,14 +153,14 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--build", type=pathlib.Path)
     ap.add_argument("--work", type=pathlib.Path)
-    ap.add_argument("--jobs", type=int, default=3)
+    ap.add_argument("--jobs", type=int, help="gates at a time (default: the shard's [shards] value)")
     a = ap.parse_args()
-    gates = load()
+    gates, jobs = load()
     if a.check:
-        return check(gates)
+        return check(gates, jobs)
     if not (a.shard and a.build and a.work):
         ap.error("give a shard, --build and --work (or --check)")
-    return run(gates, a.shard, a.build.resolve(), a.work.resolve(), a.jobs)
+    return run(gates, a.shard, a.build.resolve(), a.work.resolve(), a.jobs or jobs.get(a.shard, 1))
 
 
 if __name__ == "__main__":
