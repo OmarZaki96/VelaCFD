@@ -135,6 +135,11 @@ public:
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
+    // kLowReWallFunction patches of k: the wall k from the cell k (log law
+    // above yPlusLam, the low-Re fit below), evaluated when the k equation
+    // is assembled (OpenFOAM's fvMatrix constructor updates the patch
+    // coefficients; the evaluation after the solve keeps them).
+    void kLowReWallFunction(fv::volScalarField& k) const;
     // Compressible models (OpenFOAM's alpha*rho weighting): a *= rho per
     // cell (nothing when incompressible), and divU = div(phi) or, with a
     // mass flux, div(phi/interpolate(rho)).
@@ -146,6 +151,10 @@ public:
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
     void bound(fv::volScalarField& psi, scalar psiMin);
+    // epsilonWallFunction/omegaWallFunction start-up: the face values are
+    // the patch cells' (OpenFOAM's constructors apply zero gradient, so a
+    // "value uniform 0" from createBaffles does not trigger bounding).
+    static void patchInternalStart(fv::volScalarField& psi, const std::vector<label>& patches);
     // Copies the boundary values of patch `patchi` into its fixed value, so
     // that correctBoundaryConditions() keeps them (calculated and
     // wall-function patches).
@@ -180,6 +189,12 @@ public:
     void nutUTabulatedWallFunction(label patchi);
     // nutURoughWallFunction settings of one patch (public: device lambdas
     // capture it).
+    // kLowReWallFunction coefficients of one patch (public: device lambdas
+    // capture it).
+    struct KLowRe {
+        label patch;
+        scalar Ceps2, Ck, Bk, C;
+    };
     struct URough {
         label patch;
         scalar height, constant, factor, tolerance;
@@ -219,6 +234,8 @@ protected:
     std::vector<URough> nutURoughPatches_;
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
+    mutable bool kLowReRead_ = false;
+    mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
     Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
 };

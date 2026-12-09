@@ -107,6 +107,21 @@ public:
     // conditions look up from the model.
     void setTurbulenceCmu(double c) { turbulenceCmu_ = c; }
     double turbulenceCmu() const { return turbulenceCmu_; }
+    // The momentum transport model's laminar viscosity (OpenFOAM's
+    // turbulenceModel::nu(patchi), read by porousBafflePressure): a field,
+    // or the constant when the model has none. Set by the model.
+    void setTurbulenceNu(const VolField<scalar>* field, double constant) {
+        turbulenceNuField_ = field;
+        turbulenceNu_ = constant;
+        hasTurbulenceNu_ = true;
+    }
+    void clearTurbulenceNu() {
+        hasTurbulenceNu_ = false;
+        turbulenceNuField_ = nullptr;
+    }
+    bool hasTurbulenceNu() const { return hasTurbulenceNu_; }
+    const VolField<scalar>* turbulenceNuField() const { return turbulenceNuField_; }
+    double turbulenceNu() const { return turbulenceNu_; }
 
     // Gravity of the p_rgh solvers (constant/g and the reference level
     // ghRef = g & (|g_i|/|g|) hRef), which prghPressure looks up.
@@ -150,6 +165,9 @@ private:
     const io::Dictionary* thermoDict_ = nullptr;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
+    const VolField<scalar>* turbulenceNuField_ = nullptr;
+    double turbulenceNu_ = 0;
+    bool hasTurbulenceNu_ = false;
     Vec3 g_{};
     double ghRef_ = 0;
     bool hasGravity_ = false;

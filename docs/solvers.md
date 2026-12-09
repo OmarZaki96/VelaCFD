@@ -970,8 +970,16 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   `x0`, `dx`, `log10`, `bound`), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| -
   nu). A value outside an unbounded table stops the run, as in OpenFOAM.
 
+- `kLowReWallFunction` (k): with u_tau = Cmu^0.25 sqrt(k_P) and y+ = u_tau
+  y/nu, k_w = u_tau^2 (Ck/kappa log(y+) + Bk) above yPlusLam and u_tau^2
+  2400/Ceps2^2 (1/(y+ + C)^2 + 2 y+/C^3 - 1/C^2) below it, at least SMALL
+  (`Ceps2` 1.9, `Ck` -0.416, `Bk` 8.366, `C` 11 by default). As in
+  OpenFOAM, it is evaluated from the cell k when the k equation is
+  assembled and kept through the solve. The patch needs a nut wall
+  function.
+
 The `yPlus` function object uses each law's own y+. Other nut, k, epsilon
-and omega wall functions (`kLowReWallFunction`, ...) and wall-function
+and omega wall functions and wall-function
 coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
 error.
 
@@ -1303,6 +1311,8 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kEpsilonPhitF | tutorial schemes, 10 iterations from the k-epsilon start plus 3 upwind-phit iterations | fields agree to about 1e-7 |
 | pitzDaily, simpleFoam, RNGkEpsilon | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 1e-8 |
 | pitzDaily, simpleFoam, kEpsilon | nutkRoughWallFunction (transitional and fully rough Ks+), nutUWallFunction, nutURoughWallFunction and nutTabulatedWallFunction (wallFunctionTable Spalding table) on the walls; 10 iterations from the non-uniform start | fields agree to about 1e-8 (nut 3e-8); each law changes nut by 2 to 37% against nutkWallFunction |
+| pitzDaily, simpleFoam, kEpsilon | kLowReWallFunction for k on both walls (default and custom coefficients); fixedShearStress (tau = -0.05 along x) on the upper wall; 10 iterations from the non-uniform start | fields agree to about 1e-9 |
+| TJunctionFan, pimpleFoam, kEpsilon | the tutorial's fan cyclic (jumpTable polynomial), wall baffles and fanPressure inlet from createBaffles; linearUpwind U (limitedLinearV follows round-off even without the fan); adjustable step, 19 steps to 0.02 s | identical time steps; fields agree to about 1e-9 (k, nut 7e-9) |
 | planarContraction and planarPoiseuille, pimpleFoam, Maxwell | tutorial schemes (vanAlbada sigma), 100 and 400 steps, solver tolerance 1e-14; must-fail control scales nuM by 1.001 | identical time steps; U, p and sigma agree to about 1e-11 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |

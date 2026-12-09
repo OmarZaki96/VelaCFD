@@ -1,0 +1,1 @@
+- `kLowReWallFunction` for k and the `fixedShearStress` velocity condition, validated against OpenFOAM v1912 on pitzDaily.

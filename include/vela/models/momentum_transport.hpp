@@ -88,6 +88,10 @@ struct ModelContext {
 
 class ViscosityModel;
 
+// Registry name of the model's effective viscosity (read by
+// fixedShearStress).
+inline constexpr const char* kNuEffRegistryName = "turbulence:nuEff";
+
 class IncompressibleMomentumTransport {
 public:
     explicit IncompressibleMomentumTransport(const ModelContext& mc);
@@ -133,6 +137,13 @@ public:
     bool compressible() const { return svc_.rho() != nullptr; }
     // The laminar viscosity field, or null for a constant nu().
     const fv::volScalarField* nuField() const { return nuField_.get(); }
+    // The solver's own laminar viscosity field when it has one (the
+    // two-phase mixture's, current after each mixture update), else
+    // nuField(); null for a constant nu().
+    const fv::volScalarField* laminarNuSource() const {
+        const fv::volScalarField* s = svc_.laminarNu();
+        return s ? s : nuField_.get();
+    }
     // Device pointers to its cell and boundary-face values (null for a
     // constant nu), for the model kernels: nu = p ? p[i] : nu().
     const scalar* nuCells() const;
@@ -148,6 +159,8 @@ public:
     virtual bool modelStress() const { return false; }
 
     scalar nu() const { return nu_; }
+    // Set by makeMomentumTransport when nuEff() is in the field registry.
+    bool nuEffRegistered_ = false;
 
 protected:
     fv::volVectorField& U_;

@@ -7,6 +7,8 @@
 #include <utility>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
+#include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -678,7 +680,20 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                         su ? su->data() : nullptr, 0, A_.diag().data(), b.data());
         extractComponent(psi_->internal().data(), x.data(), n, 0);
+        // Jump cyclics: the jump enters as a source (OpenFOAM adds it to
+        // A psi in updateInterfaceMatrix), and the normalisation sees it.
+        Array<scalar> shift;
+        if constexpr (std::is_same_v<T, scalar>) {
+            for (label i = 0; i < psi_->nPatches(); ++i) {
+                const auto* j = dynamic_cast<const JumpCyclicPatchField*>(&psi_->patchField(i));
+                if (!j || !j->owner()) continue;
+                if (shift.size() == 0) fillArray(shift, n, scalar(0));
+                j->addJumpSource(A_, b.data(), shift.data());
+            }
+        }
+        A_.setNormShift(shift.size() ? shift.data() : nullptr);
         linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
+        A_.setNormShift(nullptr);
         perf.fieldName = psi_->name();
         insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);

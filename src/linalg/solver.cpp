@@ -38,11 +38,13 @@ scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b
     const scalar* pAx = Ax.data();
     const scalar* pb = b.data();
     const scalar* ps = tmp.data();
+    const scalar* sh = A.normShift();
     const scalar s = parallel_sum_global<scalar>(
         n, VELA_LAMBDA(label i) {
             const scalar ref = xRef * ps[i];
-            const scalar a = pAx[i] - ref;
-            const scalar c = pb[i] - ref;
+            const scalar d = sh ? sh[i] : scalar(0);
+            const scalar a = (pAx[i] + d) - ref;
+            const scalar c = (pb[i] + d) - ref;
             return (a < 0 ? -a : a) + (c < 0 ? -c : c);
         });
     return s + detail::normSmall;
@@ -80,14 +82,16 @@ scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const s
     const scalar* pb = b.data();
     const scalar* ps = tmp.data();
     scalar* pr = r.data();
+    const scalar* sh = A.normShift();
     const Word<int> row{rowForm ? 1 : 0};
     // normFactor's terms and |r| summed together, each in the order of its
     // own reduction.
     const SumsMaxes<2> t = parallel_sum<SumsMaxes<2>>(
         n, VELA_LAMBDA(label i) {
             const scalar ref = xRef * ps[i];
-            const scalar a = pAx[i] - ref;
-            const scalar c = pb[i] - ref;
+            const scalar d = sh ? sh[i] : scalar(0);
+            const scalar a = (pAx[i] + d) - ref;
+            const scalar c = (pb[i] + d) - ref;
             const scalar ri = row.v ? pb[i] - M.diag[i] * px[i] - M.rowOffDiagProduct(i, px) : pb[i] - pAx[i];
             pr[i] = ri;
             SumsMaxes<2> e;
