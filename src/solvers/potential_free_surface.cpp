@@ -1,8 +1,8 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// potentialFreeSurfaceFoam (OpenFOAM v1912) on a static mesh: pimpleFoam's
-// momentum and pressure correctors on p_gh (PimpleSolver with the pressure
+// potentialFreeSurfaceFoam (OpenFOAM v1912), and potentialFreeSurfaceDyMFoam
+// on a moving mesh: pimpleFoam's momentum and pressure correctors on p_gh (PimpleSolver with the pressure
 // named p_gh), plus the kinematic pressure p and the wave height zeta.
 #include "vela/solvers/potential_free_surface.hpp"
 
@@ -20,8 +20,7 @@ namespace vela::solvers {
 PotentialFreeSurfaceSolver::PotentialFreeSurfaceSolver(const std::string& caseDir, std::ostream& log)
     : PotentialFreeSurfaceSolver(caseDir, log, false) {}
 
-PotentialFreeSurfaceSolver::PotentialFreeSurfaceSolver(const std::string& caseDir, std::ostream& log,
-                                                       bool dynamicMesh)
+PotentialFreeSurfaceSolver::PotentialFreeSurfaceSolver(const std::string& caseDir, std::ostream& log, bool dynamicMesh)
     : PimpleSolver(caseDir, log, [dynamicMesh] {
           IncompressibleSolver::Setup s;
           s.pressureName = "p_gh";
@@ -66,8 +65,9 @@ PotentialFreeSurfaceSolver::PotentialFreeSurfaceSolver(const std::string& caseDi
 
     if (dynamicMesh) {
         if (!meshMoving())
-            io::refuse("dynamicMesh", "potentialFreeSurfaceDyMFoam needs a moving mesh "
-                                      "(dynamicMotionSolverFvMesh); use potentialFreeSurfaceFoam on a static mesh");
+            io::refuse("dynamicMesh",
+                       "potentialFreeSurfaceDyMFoam needs a moving mesh "
+                       "(dynamicMotionSolverFvMesh); use potentialFreeSurfaceFoam on a static mesh");
         for (const char* term : {"ddt(U)"}) {
             if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
                 io::refuse("dynamicMesh",
@@ -76,8 +76,8 @@ PotentialFreeSurfaceSolver::PotentialFreeSurfaceSolver(const std::string& caseDi
         // rAU (READ_IF_PRESENT, 1 otherwise), then correctPhi.H at the start
         // (CorrectPhi with interpolate(rAU), whatever correctPhi says).
         if (case_.hasField("rAU", startTimeName_)) {
-            motionRAU_ = std::make_unique<fv::volScalarField>(
-                makeVolField<scalar>(ctx, case_.readField("rAU", startTimeName_)));
+            motionRAU_ =
+                std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, case_.readField("rAU", startTimeName_)));
         } else {
             motionRAU_ = std::make_unique<fv::volScalarField>(ctx, "rAU", scalar(1), "calculated");
         }

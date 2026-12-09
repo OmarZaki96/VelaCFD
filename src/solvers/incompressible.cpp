@@ -1462,4 +1462,3 @@ void IncompressibleSolver::writeFields() {
 }
 
 }  // namespace vela::solvers
-

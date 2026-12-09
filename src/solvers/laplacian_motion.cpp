@@ -603,11 +603,13 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         } else if (kVector && pp.type == "oscillatingDisplacement") {
             const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
             if (v.empty() && !pp.points.empty())
-                throw std::runtime_error(path + ": patch " + patches[i].name + ": oscillatingDisplacement needs a value");
+                throw std::runtime_error(path + ": patch " + patches[i].name +
+                                         ": oscillatingDisplacement needs a value");
             pp.value.resize(pp.points.size());
             for (std::size_t k = 0; k < pp.value.size(); ++k) pp.value[k] = fromDoubles<T>(v, k);
             const std::vector<double> a = pd.dict.get<std::vector<double>>("amplitude");
-            if (a.size() != 3) throw std::runtime_error(path + ": patch " + patches[i].name + ": amplitude must be a vector");
+            if (a.size() != 3)
+                throw std::runtime_error(path + ": patch " + patches[i].name + ": amplitude must be a vector");
             pp.amplitude = fromDoubles<T>(a, 0);
             pp.omega = static_cast<scalar>(pd.dict.get<double>("omega"));
         } else if (kVector && pp.type == "fixedNormalSlip") {
@@ -635,6 +637,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         }
         const std::vector<double> v = cd.internalValues(cells.size());
         for (std::size_t i = 0; i < cells.size(); ++i) cells[i] = fromDoubles<T>(v, i);
+        // OpenFOAM's fv fixedNormalSlip writes a fixedValue entry (zero) and
+        // reads it back on a restart.
+        for (const io::PatchFieldData& pd : cd.patches)
+            if (pd.type == "fixedNormalSlip") pd.dict.findEntry("fixedValue");
     }
     cellMotion_ = std::make_unique<fv::VolField<T>>(ctx, cellName_, std::move(cells), specs);
 }
@@ -1278,7 +1284,7 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
             } else if (pp.type == "fixedNormalSlip") {
                 // transform(I - n n, v)
                 const Vec3 n = pp.normal;
-                const Tensor P{1 - n.x * n.x, -n.x * n.y, -n.x * n.z, -n.y * n.x, 1 - n.y * n.y,
+                const Tensor P{1 - n.x * n.x, -n.x * n.y, -n.x * n.z, -n.y * n.x,   1 - n.y * n.y,
                                -n.y * n.z,    -n.z * n.x, -n.z * n.y, 1 - n.z * n.z};
                 for (label q : pp.points) {
                     Vec3& v = pointValues_[static_cast<std::size_t>(q)];
@@ -1444,6 +1450,12 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
         } else if (pointPatches_[i].slipLike()) {
             c.patches[i].type = pointPatches_[i].type;
             c.patches[i].dict.setText("type", pointPatches_[i].type);
+            if (pointPatches_[i].type == "fixedNormalSlip") {
+                // As OpenFOAM's fv fixedNormalSlip (built without n): the
+                // fixed value (zero) instead of value.
+                c.patches[i].hasValue = false;
+                c.patches[i].dict.setText("fixedValue", kVector ? "uniform (0 0 0)" : "uniform 0");
+            }
         }
     }
     out.push_back(std::move(c));

@@ -1327,7 +1327,41 @@ the pressure `p_gh = p - g.C`:
   for U, and moving bodies `fixedNormalInletOutletVelocity` (see
   numerics.md).
 
-Not yet: potentialFreeSurfaceDyMFoam (moving meshes).
+`application potentialFreeSurfaceDyMFoam;` runs the same equations on a
+moving mesh (`constant/dynamicMeshDict` with `dynamicMotionSolverFvMesh`;
+the Laplacian and solid-body motion solvers of pimpleFoam, see
+solvers.md). As OpenFOAM v1912's solver:
+
+- `rAU` (1/A of the last pressure corrector) is a field: read from the
+  start time if present (1 otherwise) and written. CorrectPhi runs once at
+  start-up and after every move with `rAUf = interpolate(rAU)`, and the
+  flux correction always uses the face velocity `Uf` (`ddtCorr(U, Uf)`,
+  `Uf` written and read back on a restart).
+- `p = p_gh + g.C` uses the moved cell and face centres.
+- The point conditions of the tutorial are supported: `fixedNormalSlip`
+  (the point moves in the plane normal to `n`) and `oscillatingDisplacement`
+  (`amplitude sin(omega t)`), and `inverseDistance` takes OpenFOAM's sized
+  patch list (`inverseDistance 1(floatingObjectBottom)`). The cell
+  displacement keeps the `fixedNormalSlip` type, written with a zero
+  `fixedValue` entry as OpenFOAM does.
+- A static mesh (no motion solver) is refused: use potentialFreeSurfaceFoam.
+
+Two v1912 details matter for exact agreement: `zeta`'s old time level is
+created at its first update and stored again at the second update of the
+first time step (the field's time index is only set by that store), so in
+the first step every update after the first adds to the first update's
+height; and setting the `fixedFluxPressure` gradients (constrainPressure)
+updates no other `p_gh` condition, so the other patch values stay as the
+last solve (or the start-up assignment) left them until `p_gh` is solved.
+
+`tests/multiphase/potential_free_surface_dym_openfoam_validation.sh
+<build-dir>` runs OpenFOAM v1912 `potentialFreeSurfaceDyMFoam` and `vela
+-strict` on its oscillatingBox tutorial (the moving box bottom) with the
+linear solvers converged to round-off, comparing p, U, phi, Uf, rAU,
+pointDisplacement, the moved points and zeta to 1e-9: the tutorial's PISO
+for 50 steps, a PIMPLE variant (momentum predictor, 2 outer correctors),
+the tutorial's maxCo 0.4 time-step control with its function objects to
+0.1 s, and a restart from OpenFOAM's 0.025. They agree to ~1e-11 or better.
 
 `tests/multiphase/potential_free_surface_openfoam_validation.sh
 <build-dir>` runs OpenFOAM v1912 `potentialFreeSurfaceFoam` and `vela
