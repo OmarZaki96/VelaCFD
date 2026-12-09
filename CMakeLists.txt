@@ -244,6 +244,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/tri_surface_io.cpp
   src/utilities/surface_refine_red_green.cpp
   src/utilities/surface_transform_points.cpp
+  src/utilities/foam_dictionary.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

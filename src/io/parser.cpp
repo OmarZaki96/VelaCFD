@@ -174,7 +174,7 @@ public:
     void parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDir, char closing);
 
 private:
-    void parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, bool pattern, int line,
+    void parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, bool pattern, bool quoted, int line,
                            const std::string& fileDir);
     void readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out);
     void expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out);
@@ -206,14 +206,14 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
 
         switch (tok.type) {
             case Token::Type::Word:
-                parseKeywordEntry(lx, dict, tok.text, false, tok.line, fileDir);
+                parseKeywordEntry(lx, dict, tok.text, false, false, tok.line, fileDir);
                 break;
             case Token::Type::String:
-                parseKeywordEntry(lx, dict, tok.text, looksLikePattern(tok.text), tok.line, fileDir);
+                parseKeywordEntry(lx, dict, tok.text, looksLikePattern(tok.text), true, tok.line, fileDir);
                 break;
             case Token::Type::Label:
             case Token::Type::Scalar:
-                parseKeywordEntry(lx, dict, tok.toString(), false, tok.line, fileDir);
+                parseKeywordEntry(lx, dict, tok.toString(), false, false, tok.line, fileDir);
                 break;
             case Token::Type::Variable: {
                 // "$name;" at keyword position merges a dictionary's entries.
@@ -235,7 +235,7 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
     }
 }
 
-void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, bool pattern, int line,
+void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, bool pattern, bool quoted, int line,
                                const std::string& fileDir) {
     Token t;
     if (!lx.next(t)) lx.error("unexpected end of input after keyword '" + key + "'");
@@ -249,6 +249,7 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
         dict.remove("\x01parsing");
         auto entry = std::make_unique<Entry>(std::move(key), pattern, std::make_unique<Dictionary>(std::move(done)));
         entry->setLine(line);
+        entry->setQuoted(quoted);
         dict.add(std::move(entry), mode_);
         return;
     }
@@ -258,12 +259,13 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
         Token after;
         const bool haveAfter = lx.next(after);
         if (haveAfter && after.isPunct(';')) {
-            const Entry* e = dict.findScoped(t.text);
+            const Entry* e = dict.findScoped(t.text, false);
             if (e && e->isDict()) {
                 Dictionary copy = e->dict();
                 auto entry =
                     std::make_unique<Entry>(std::move(key), pattern, std::make_unique<Dictionary>(std::move(copy)));
                 entry->setLine(line);
+        entry->setQuoted(quoted);
                 dict.add(std::move(entry), mode_);
                 return;
             }
@@ -276,6 +278,7 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
     readPrimitive(lx, dict, value);
     auto entry = std::make_unique<Entry>(std::move(key), pattern, std::move(value));
     entry->setLine(line);
+        entry->setQuoted(quoted);
     dict.add(std::move(entry), mode_);
 }
 
@@ -304,7 +307,7 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             // A dictionary inside a value's braces (a list of dictionaries,
             // "( { a 1; $defaults; } )"): its entries are merged there, as
             // OpenFOAM does when that dictionary is read.
-            const Entry* e = ctx.findScoped(t.text);
+            const Entry* e = ctx.findScoped(t.text, false);
             if (e && e->isDict() && !open.empty() && open.back() == '{') {
                 e->markUsed();
                 appendDictTokens(e->dict(), t.line, out);
@@ -375,7 +378,7 @@ Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const
                                       raw[i] == '.' || raw[i] == ':' || raw[i] == '/'))
                 ++i, name += raw[i - 1];
         }
-        const Entry* e = ctx.findScoped(name);
+        const Entry* e = ctx.findScoped(name, false);
         if (!e || e->isDict()) lx.error("#eval: $" + name + " is not a value entry");
         e->markUsed();
         expr += " (";
@@ -405,7 +408,7 @@ Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const
 
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
     const std::string& name = var.text;
-    if (const Entry* e = ctx.findScoped(name)) {
+    if (const Entry* e = ctx.findScoped(name, false)) {
         if (e->isDict()) {
             // As in OpenFOAM, a dictionary inside a value (e.g. a list of
             // dictionaries) expands to its entries, without the braces.

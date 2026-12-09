@@ -309,12 +309,14 @@ bool Lexer::next(Token& tok) {
         pushback_.pop_back();
         return true;
     }
+    const std::size_t before = pos_;
     skipWhitespaceAndComments();
     const std::size_t n = buf_.size();
     if (pos_ >= n) return false;
 
     tok = Token{};
     tok.line = line_;
+    tok.glued = pos_ == before && before > 0;
     const char c = buf_[pos_];
     const char c1 = pos_ + 1 < n ? buf_[pos_ + 1] : '\0';
 

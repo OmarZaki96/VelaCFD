@@ -57,6 +57,11 @@ public:
     bool used() const { return *used_; }
     void markUsed() const { *used_ = true; }
 
+    // Whether the keyword was written in quotes (OpenFOAM writes such
+    // keywords back quoted, regular expression or not).
+    bool quoted() const { return quoted_ || isPattern(); }
+    void setQuoted(bool q) { quoted_ = q; }
+
 private:
     friend class Dictionary;
     std::string keyword_;
@@ -64,6 +69,7 @@ private:
     TokenList tokens_;
     std::unique_ptr<Dictionary> dict_;
     int line_ = 0;
+    bool quoted_ = false;
     std::shared_ptr<bool> used_ = std::make_shared<bool>(false);
 };
 
@@ -108,7 +114,9 @@ public:
     //   "a.b"/"a/b" sub-entry b of a
     //   ":a" "^a" "!a" "/a"   from the top-level dictionary
     //   "..a" "../a"          from the parent dictionary
-    const Entry* findScoped(std::string_view key) const;
+    // `patterns`: also match regex keywords (OpenFOAM does for "$name;"
+    // entries, not for variables inside values).
+    const Entry* findScoped(std::string_view key, bool patterns = true) const;
 
     bool found(std::string_view key, bool recursive = false) const { return findEntry(key, recursive) != nullptr; }
     bool isDict(std::string_view key) const;

@@ -71,6 +71,10 @@
 #                 surfaceRefineRedGreen: output bytes (date line dropped) for
 #                 a two-region OBJ in every format, the
 #                 distributedTriSurfaceMesh chain and every tutorial surface
+#   foamDictionary  `vela foamDictionary` against foamDictionary: output,
+#                 exit status and the rewritten file for -entry/-value/
+#                 -keywords/-set/-add/-remove/-diff/-precision on tutorial
+#                 cases, and every third tutorial dictionary printed whole
 #   surfaceTransformPoints  `vela surfaceTransformPoints` against
 #                 surfaceTransformPoints: output bytes (date line dropped)
 #                 for both tutorial commands, OBJ/STL details and every
@@ -3042,6 +3046,98 @@ SURF
         fi
     done < <(find "$TUT" -path '*triSurface*' \( -name '*.obj' -o -name '*.stl' \) -size -2M | sort)
     rm -rf "${G:?}"
+fi
+
+# Runs both foamDictionary in copies of tutorial case <case> on <file> with
+# the given options and compares the standard output, the success and the
+# file afterwards (from the first divider line: the banners differ).
+# expect = pass | fail. A must-fail control gives VelaCFD FD_VELA_ARGS.
+fd_pair() {  # name case file expect [foamDictionary options...]
+    local name=$1 c=$2 f=$3 expect=$4
+    shift 4
+    local W=$WORK/$name
+    rm -rf "${W:?}" && mkdir -p "$W"
+    cp -r "$TUT/$c" "$W/of" && cp -r "$TUT/$c" "$W/vela"
+    local oo vo orc=0 vrc=0
+    oo=$(cd "$W/of" && PWD="$W/of" foamDictionary "$f" "$@" 2>/dev/null) || orc=$?
+    if [ -n "${FD_VELA_ARGS:-}" ]; then
+        # shellcheck disable=SC2086
+        vo=$(cd "$W/vela" && "$BUILD/vela" foamDictionary "$f" $FD_VELA_ARGS 2>"$W/vela.err") || vrc=$?
+    else
+        vo=$(cd "$W/vela" && "$BUILD/vela" foamDictionary "$f" "$@" 2>"$W/vela.err") || vrc=$?
+    fi
+    if [ $vrc = 2 ]; then echo "FAIL $name: refused: $(tail -1 "$W/vela.err")"; fail=1; return; fi
+    local ok=1
+    [ "$oo" = "$vo" ] || ok=0
+    [ $((orc == 0)) = $((vrc == 0)) ] || ok=0
+    cmp -s <(sed -n '/^\/\/ \* \* \*/,$p' "$W/of/$f") <(sed -n '/^\/\/ \* \* \*/,$p' "$W/vela/$f") || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${W:?}"; else echo "FAIL $name: output or $f differs"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; rm -rf "${W:?}"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected foamDictionary; then
+    C=incompressible/icoFoam/cavity/cavity
+    P=incompressible/simpleFoam/pitzDaily
+    fd_pair foamDictionary_set "$C" system/controlDict pass -entry endTime -set 4
+    fd_pair foamDictionary_value "$C" system/controlDict pass -entry endTime -value
+    fd_pair foamDictionary_entry "$C" system/controlDict pass -entry endTime
+    fd_pair foamDictionary_keywords "$C" system/controlDict pass -keywords
+    fd_pair foamDictionary_subKeywords "$C" 0/U pass -entry boundaryField -keywords
+    fd_pair foamDictionary_setValue "$C" 0/U pass -entry boundaryField.movingWall.value -set 'uniform (2 0 0)'
+    fd_pair foamDictionary_slash "$C" 0/U pass -entry boundaryField/movingWall/value -value
+    fd_pair foamDictionary_colon "$C" 0/U pass -entry boundaryField:movingWall:type
+    fd_pair foamDictionary_setDict "$C" 0/U pass -entry boundaryField.movingWall \
+        -set '{type uniformFixedValue; uniformValue (2 0 0);}'
+    fd_pair foamDictionary_dictValue "$C" 0/U pass -entry boundaryField.movingWall -value
+    fd_pair foamDictionary_addDict "$C" 0/U pass -entry boundaryField.newPatch -add '{type zeroGradient;}'
+    fd_pair foamDictionary_addMissingDict "$C" 0/U pass -entry boundaryField.newPatch.type -add zeroGradient
+    fd_pair foamDictionary_remove "$C" 0/U pass -entry boundaryField.fixedWalls -remove
+    fd_pair foamDictionary_removeTop "$C" 0/U pass -entry internalField -remove
+    fd_pair foamDictionary_solver "$C" system/fvSolution pass -entry solvers.p.solver -set PCG
+    fd_pair foamDictionary_newSub "$C" system/fvSolution pass -entry PISO.nCorrectors -set 3
+    fd_pair foamDictionary_precision "$C" system/controlDict pass -entry deltaT -value -precision 10
+    fd_pair foamDictionary_printPrecision "$C" system/controlDict pass -precision 3
+    fd_pair foamDictionary_diffSelf "$C" system/fvSchemes pass -diff system/fvSchemes
+    fd_pair foamDictionary_diff "$C" system/fvSchemes pass -diff "$TUT/$P/system/fvSchemes"
+    fd_pair foamDictionary_diffEntry "$C" system/fvSchemes pass -entry divSchemes -diff "$TUT/$P/system/fvSchemes"
+    fd_pair foamDictionary_missing "$C" system/controlDict pass -entry nosuch -value
+    fd_pair foamDictionary_pitzDaily "$P" 0/U pass -entry boundaryField.inlet.value -set 'uniform (5 0 0)'
+    fd_pair foamDictionary_dimensioned "$P" constant/transportProperties pass -entry nu
+    fd_pair foamDictionary_queryIncludeFunc "$P" system/controlDict pass -entry endTime -value
+    fd_pair foamDictionary_pattern incompressible/pimpleFoam/RAS/TJunction system/fvSolution pass \
+        -entry solvers.kFinal -value
+    fd_pair foamDictionary_quotedKeys combustion/PDRFoam/pipeLattice system/fvSolution pass \
+        -entry solvers.p.solver -set PBiCGStab
+    FD_VELA_ARGS="-entry endTime -set 5" fd_pair foamDictionary_control "$C" system/controlDict fail -entry endTime -set 4
+    # Every third tutorial dictionary (system, constant, 0, 0.orig; no
+    # meshes or surfaces) printed whole. OpenFOAM failures and VelaCFD
+    # refusals (#includeFunc, #eval, nested or undefined variables) are
+    # counted, not failed.
+    k=0 same=0 refused=0
+    while IFS= read -r f; do
+        k=$((k + 1))
+        [ $((k % 3)) = 0 ] || continue
+        d=$(dirname "$f")
+        while case $(basename "$d") in system | constant | 0 | 0.orig) false ;; *) true ;; esac && [ "$d" != / ]; do
+            d=$(dirname "$d")
+        done
+        c=$(dirname "$d")
+        r=${f#"$c"/}
+        oo=$(cd "$c" && PWD=$c foamDictionary "$r" 2>/dev/null) || continue
+        vrc=0
+        vo=$(cd "$c" && "$BUILD/vela" foamDictionary "$r" 2>/dev/null) || vrc=$?
+        if [ $vrc = 2 ]; then refused=$((refused + 1)); continue; fi
+        if [ $vrc != 0 ] || [ "$oo" != "$vo" ]; then echo "FAIL foamDictionary_print ${f#"$TUT"/}"; fail=1
+        else same=$((same + 1)); fi
+    done < <(find "$TUT" -type f \( -path '*/system/*' -o -path '*/constant/*' -o -path '*/0/*' -o -path '*/0.orig/*' \) \
+        ! -path '*/polyMesh/*' ! -path '*/triSurface/*' -size -300k \
+        ! \( -name '*.gz' -o -name '*.stl' -o -name '*.obj' -o -name '*.eMesh' -o -name '*.dat' -o -name '*.csv' \
+        -o -name '*.ftr' -o -name '*.vtk' -o -name '*.png' -o -name '*.orig' \) | sort)
+    echo "ok   foamDictionary_print: $same files identical, $refused refused"
 fi
 
 # Runs both surfaceTransformPoints on <input> (copied under its own name)

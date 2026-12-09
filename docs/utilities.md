@@ -35,6 +35,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
+| `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 
 ## setFields
@@ -1232,6 +1233,56 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+## foamDictionary
+
+```bash
+vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]
+    [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision <n>] <dict>
+```
+
+Prints, queries and changes a dictionary file as OpenFOAM's foamDictionary
+does, so that tutorial `Allrun` scripts and scripts such as
+`foamDictionary -entry numberOfSubdomains -value system/decomposeParDict`
+give the same answers. The file is read with its `FoamFile` header kept as
+the first entry, `#include` files and `$variables` expanded and comments
+dropped; whatever is printed or written back is that dictionary in
+OpenFOAM v1912's layout:
+
+- an entry is its keyword (quoted if it was quoted) padded to column 16,
+  its tokens separated by single spaces (`uniform ( 1 0 0 )`,
+  `[ 0 1 -1 0 0 0 0 ]`), then `;`; sub-dictionaries are indented by 4;
+  top-level entries are separated by blank lines;
+- numbers are written at 6 significant digits (or `-precision`), so
+  `-set` on a file rounds every longer number in it, as OpenFOAM does;
+  integers beyond 32 bits become scalars (`2.5e+09`);
+- `List<T>` values are written `N{x}` when uniform, on one line up to 10
+  elements, else one element per line;
+- `-entry a.b.c` (also `a/b/c`, `a:b:c`) finds an entry as OpenFOAM's
+  scoped search does, regular expression keywords included; `-set`
+  replaces an entry in place (a dictionary is replaced whole) or appends
+  it, `-add` appends a new entry, `-remove` deletes it; the changed file
+  is written back whole, with VelaCFD's banner instead of OpenFOAM's.
+  `-diff` drops the entries equal to those of another dictionary.
+
+Refused: printing or rewriting a file whose `#includeFunc` or
+`#includeModel` lines OpenFOAM would expand from its own `etc` templates
+(queries of other entries work), whole-file output of files with `#eval`
+(OpenFOAM rounds the substituted values), `$variables` VelaCFD cannot
+resolve (OpenFOAM sometimes skips them), files that are a bare list,
+quotes in `-entry` names, and
+`-diff-etc`, `-includes`, `-disableFunctionEntries`.
+
+### Validation
+
+The `foamDictionary` section of `tests/utilities/openfoam_validation.sh`
+compares the output, the exit status and the rewritten file for 29
+command lines on tutorial cases (every option above, missing entries,
+patterns, sub-dictionary values, `-add` of an existing key), a must-fail
+control, and every third tutorial dictionary printed whole. Over all
+6363 tutorial dictionaries OpenFOAM can read: 6323 identical, 40 refused
+(#includeFunc, #eval, nested or undefined variables, a bare list, a
+malformed header), none different.
 
 ## surfaceTransformPoints
 
