@@ -48,14 +48,19 @@
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
+#include "vela/utilities/extrude_to_region_mesh.hpp"
+#include "vela/utilities/face_agglomerate.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
+#include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
+#include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
@@ -63,8 +68,13 @@
 #include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/subset_mesh.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
+#include "vela/utilities/surface_refine_red_green.hpp"
+#include "vela/utilities/surface_transform_points.hpp"
+#include "vela/utilities/foam_dictionary.hpp"
+#include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
+#include "vela/utilities/view_factors_gen.hpp"
 
 namespace {
 
@@ -276,12 +286,24 @@ void printHelp() {
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
+              << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
+              << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
+              << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
+              << "  mirrorMesh          mirror the mesh about a plane\n"
+              << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
+              << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
               << "  reconstructParMesh join processor meshes by matching their processor faces\n"
               << "  renumberMesh     renumber the cells to reduce the bandwidth\n"
               << "  refineMesh       split cells of a cellSet in chosen directions (system/refineMeshDict)\n"
               << "  setAlphaField    set a volume fraction from a plane, sphere, cylinder or sine wave\n"
-              << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n\n";
+              << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n"
+              << "  surfaceRefineRedGreen  split every triangle of a surface into four\n"
+              << "  surfaceTransformPoints translate, rotate and scale the points of a surface\n"
+              << "  foamDictionary   print, query and change entries of a dictionary file\n"
+              << "  foamListTimes    list (or remove) the time directories of a case\n"
+              << "  foamListRegions  list the regions of constant/regionProperties\n"
+              << "  patchSummary     the boundary condition types of the fields on each patch\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -348,10 +370,34 @@ int main(int argc, char** argv) {
         return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")
         return utilities::runRenumberMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamListTimes")
+        return utilities::runFoamListTimes(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamListRegions")
+        return utilities::runFoamListRegions(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "patchSummary")
+        return utilities::runPatchSummary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamDictionary")
+        return utilities::runFoamDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceTransformPoints")
+        return utilities::runSurfaceTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceRefineRedGreen")
+        return utilities::runSurfaceRefineRedGreen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "reconstructParMesh")
         return utilities::runReconstructParMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeMeshes")
         return utilities::runMergeMeshes(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createExternalCoupledPatchGeometry")
+        return utilities::runCreateExternalCoupledPatchGeometry(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "faceAgglomerate")
+        return utilities::runFaceAgglomerate(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "viewFactorsGen")
+        return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mirrorMesh")
+        return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
+        return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
+        return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeMesh")
         return utilities::runExtrudeMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "transformPoints")

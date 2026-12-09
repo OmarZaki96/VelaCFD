@@ -233,12 +233,24 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_baffles.cpp
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/transform_points.cpp
+  src/utilities/create_external_coupled_patch_geometry.cpp
+  src/utilities/face_agglomerate.cpp
+  src/utilities/primitive_patch.cpp
+  src/utilities/view_factors_gen.cpp
+  src/utilities/mirror_mesh.cpp
+  src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
+  src/utilities/extrude_to_region_mesh.cpp
   src/utilities/merge_meshes.cpp
   src/utilities/reconstruct_par_mesh.cpp
   src/utilities/refine_mesh.cpp
   src/utilities/set_alpha_field.cpp
   src/utilities/surface_feature_extract.cpp
+  src/utilities/tri_surface_io.cpp
+  src/utilities/surface_refine_red_green.cpp
+  src/utilities/surface_transform_points.cpp
+  src/utilities/foam_dictionary.cpp
+  src/utilities/foam_list.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

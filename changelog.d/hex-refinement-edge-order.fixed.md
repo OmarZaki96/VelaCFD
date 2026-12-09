@@ -1,0 +1,1 @@
+- Adaptive mesh refinement numbers new edge points in OpenFOAM's order on meshes whose points are all on the boundary (2-D meshes), as v1912 does.

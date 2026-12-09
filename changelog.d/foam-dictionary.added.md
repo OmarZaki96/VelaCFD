@@ -1,0 +1,1 @@
+- `vela foamDictionary` prints, queries and changes dictionary entries (`-entry`, `-value`, `-keywords`, `-set`, `-add`, `-remove`, `-diff`, `-expand`), identical to OpenFOAM v1912 on every tutorial dictionary it reads.

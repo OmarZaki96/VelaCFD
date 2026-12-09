@@ -63,6 +63,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -102,201 +103,25 @@ struct Surface {
     std::vector<std::string> regionNames;  // empty name: not known
 };
 
-std::vector<std::string> splitWs(const std::string& line) {
-    std::vector<std::string> t;
-    std::istringstream is(line);
-    std::string w;
-    while (is >> w) t.push_back(w);
-    return t;
-}
-
 std::string lower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }
 
-// ---- readers ---------------------------------------------------------------
+// ---- readers (tri_surface_io) ----------------------------------------------
 
-Surface readObj(const std::string& text, const std::string& file) {
+Surface fromData(TriSurfaceData d) {
     Surface s;
-    std::map<std::string, int> names;
-    int cur = -1;
-    bool facesBeforeGroup = false;
-    std::istringstream is(text);
-    std::string line;
-    while (std::getline(is, line)) {
-        const std::vector<std::string> t = splitWs(line);
-        if (t.empty() || t[0][0] == '#') continue;
-        if (t[0] == "v") {
-            if (t.size() < 4) io::refuse(kTool, file + ": vertex line with fewer than 3 coordinates");
-            double c[3];
-            for (int k = 0; k < 3; ++k) {
-                const char* b = t[static_cast<std::size_t>(k) + 1].c_str();
-                char* end = nullptr;
-                const long double v = std::strtold(b, &end);
-                if (end == b || *end != '\0') io::refuse(kTool, file + ": cannot read vertex coordinate " + b);
-                c[k] = static_cast<double>(v);
-            }
-            s.points.push_back({c[0], c[1], c[2]});
-        } else if (t[0] == "g") {
-            const std::string nm = t.size() > 1 ? t[1] : "";
-            if (facesBeforeGroup) io::refuse(kTool, file + ": faces before the first group");
-            auto it = names.find(nm);
-            if (it == names.end()) {
-                it = names.emplace(nm, static_cast<int>(s.regionNames.size())).first;
-                s.regionNames.push_back(nm);
-            }
-            cur = it->second;
-        } else if (t[0] == "o") {
-            continue;
-        } else if (t[0] == "f") {
-            std::vector<int> vs;
-            for (std::size_t k = 1; k < t.size(); ++k) {
-                const std::string idx = t[k].substr(0, t[k].find('/'));
-                char* end = nullptr;
-                const long v = std::strtol(idx.c_str(), &end, 10);
-                if (idx.empty() || *end != '\0' || v == 0) io::refuse(kTool, file + ": cannot read face vertex " + t[k]);
-                const long n = static_cast<long>(s.points.size());
-                const long i = v > 0 ? v - 1 : n + v;
-                if (i < 0 || i >= n) io::refuse(kTool, file + ": face vertex " + t[k] + " out of range");
-                vs.push_back(static_cast<int>(i));
-            }
-            if (vs.size() != 3) io::refuse(kTool, file + ": a face with " + std::to_string(vs.size()) + " vertices (only triangles are supported)");
-            if (cur < 0) {
-                facesBeforeGroup = true;
-                if (s.regionNames.empty()) s.regionNames.push_back("");
-                cur = 0;
-            }
-            s.faces.push_back({vs[0], vs[1], vs[2]});
-            s.region.push_back(cur);
-        } else {
-            io::refuse(kTool, file + ": OBJ record '" + t[0] + "' is not supported");
-        }
-    }
-    // Faces stably sorted by region.
-    std::vector<std::size_t> order(s.faces.size());
-    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return s.region[a] < s.region[b]; });
-    std::vector<Tri> f;
-    std::vector<int> r;
-    for (std::size_t i : order) {
-        f.push_back(s.faces[i]);
-        r.push_back(s.region[i]);
-    }
-    s.faces = std::move(f);
-    s.region = std::move(r);
+    for (const auto& p : d.points) s.points.push_back({p[0], p[1], p[2]});
+    s.faces = std::move(d.faces);
+    s.region = std::move(d.region);
+    s.regionNames = std::move(d.regionNames);
     return s;
 }
-
-// Merges STL vertex occurrences (3 per triangle) into points.
-Surface mergeStl(const std::vector<std::array<D3, 3>>& tris, std::vector<int> region, std::vector<std::string> names) {
-    const std::size_t n = tris.size() * 3;
-    std::vector<D3> all(n);
-    for (std::size_t f = 0; f < tris.size(); ++f)
-        for (std::size_t m = 0; m < 3; ++m) all[3 * f + m] = tris[f][m];
-    std::vector<double> key(n);
-    for (std::size_t i = 0; i < n; ++i) key[i] = all[i].x * all[i].x + all[i].y * all[i].y + all[i].z * all[i].z;
-    std::vector<std::size_t> order(n);
-    for (std::size_t i = 0; i < n; ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return key[a] < key[b] || (key[a] == key[b] && a < b);
-    });
-    constexpr double tol = 1e-13;
-    const double tsq = tol * tol;
-    std::vector<std::size_t> rep(n);
-    for (std::size_t s = 0; s < n; ++s) {
-        const std::size_t i = order[s];
-        std::size_t eq = n;
-        for (std::size_t j = s; j-- > 0;) {
-            const std::size_t pj = order[j];
-            if (!(std::abs(key[pj] - key[i]) <= tsq)) break;
-            const D3 d = all[i] - all[pj];
-            if (d.x * d.x + d.y * d.y + d.z * d.z <= tsq) {
-                eq = pj;
-                break;
-            }
-        }
-        rep[i] = eq == n ? i : rep[eq];
-    }
-    Surface out;
-    std::vector<int> lab(n, -1);
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::size_t r = rep[i];
-        if (lab[r] < 0) {
-            lab[r] = static_cast<int>(out.points.size());
-            out.points.push_back(all[i]);
-        }
-        out.points[static_cast<std::size_t>(lab[r])] = all[i];
-    }
-    for (std::size_t f = 0; f < tris.size(); ++f)
-        out.faces.push_back({lab[rep[3 * f]], lab[rep[3 * f + 1]], lab[rep[3 * f + 2]]});
-    out.region = std::move(region);
-    out.regionNames = std::move(names);
-    return out;
+Surface readObj(const std::string& text, const std::string& file) {
+    return fromData(readObjSurface(text, file, kTool));
 }
-
-Surface readStl(const std::string& raw, const std::string& file) {
-    std::vector<std::array<D3, 3>> tris;
-    std::vector<int> region;
-    std::vector<std::string> names;
-    const bool ascii = raw.size() >= 5 && lower(raw.substr(0, 5)) == "solid" &&
-                       raw.substr(0, std::min<std::size_t>(raw.size(), 1000)).find("facet") != std::string::npos;
-    if (ascii) {
-        std::map<std::string, int> idx;
-        int cur = -1;
-        std::vector<D3> vs;
-        std::istringstream is(raw);
-        std::string line;
-        while (std::getline(is, line)) {
-            const std::vector<std::string> t = splitWs(line);
-            if (t.empty()) continue;
-            const std::string k = lower(t[0]);
-            if (k == "solid") {
-                const std::string nm = t.size() > 1 ? t[1] : "";
-                auto it = idx.find(nm);
-                if (it == idx.end()) {
-                    it = idx.emplace(nm, static_cast<int>(names.size())).first;
-                    names.push_back(nm);
-                }
-                cur = it->second;
-            } else if (k == "vertex") {
-                if (t.size() < 4) io::refuse(kTool, file + ": vertex line with fewer than 3 coordinates");
-                float c[3];
-                for (int m = 0; m < 3; ++m) {
-                    const char* b = t[static_cast<std::size_t>(m) + 1].c_str();
-                    char* end = nullptr;
-                    const double v = std::strtod(b, &end);
-                    if (end == b || *end != '\0') io::refuse(kTool, file + ": cannot read vertex coordinate " + b);
-                    c[m] = static_cast<float>(v);
-                }
-                vs.push_back({c[0], c[1], c[2]});
-            } else if (k == "endloop") {
-                if (vs.size() != 3) io::refuse(kTool, file + ": a facet with " + std::to_string(vs.size()) + " vertices");
-                if (cur < 0) io::refuse(kTool, file + ": facet outside a solid");
-                tris.push_back({vs[0], vs[1], vs[2]});
-                region.push_back(cur);
-                vs.clear();
-            }
-        }
-    } else {
-        if (raw.size() < 84) io::refuse(kTool, file + ": not an STL file");
-        std::uint32_t n = 0;
-        std::memcpy(&n, raw.data() + 80, 4);
-        if (raw.size() < 84 + 50 * static_cast<std::size_t>(n)) io::refuse(kTool, file + ": truncated binary STL");
-        names.push_back("");
-        for (std::uint32_t i = 0; i < n; ++i) {
-            const char* p = raw.data() + 84 + 50 * static_cast<std::size_t>(i);
-            float v[12];
-            std::memcpy(v, p, 48);
-            std::uint16_t attr = 0;
-            std::memcpy(&attr, p + 48, 2);
-            if (attr != 0) io::refuse(kTool, file + ": binary STL with facet attributes");
-            tris.push_back({D3{v[3], v[4], v[5]}, D3{v[6], v[7], v[8]}, D3{v[9], v[10], v[11]}});
-            region.push_back(0);
-        }
-    }
-    return mergeStl(tris, std::move(region), std::move(names));
-}
+Surface readStl(const std::string& raw, const std::string& file) { return fromData(readStlSurface(raw, file, kTool)); }
 
 // ---- addressing ------------------------------------------------------------
 
@@ -353,9 +178,8 @@ Addressing address(const Surface& s) {
                 if (g != static_cast<int>(fi) && hasEdge(g, a, b)) nb.push_back(g);
             cand.push_back({nb.empty() ? std::numeric_limits<int>::max() : nb.front(), i, a, b, nb});
         }
-        std::sort(cand.begin(), cand.end(), [](const Cand& x, const Cand& y) {
-            return x.key < y.key || (x.key == y.key && x.i < y.i);
-        });
+        std::sort(cand.begin(), cand.end(),
+                  [](const Cand& x, const Cand& y) { return x.key < y.key || (x.key == y.key && x.i < y.i); });
         for (const Cand& c : cand) {
             const int e = static_cast<int>(edges.size());
             edges.push_back({c.a, c.b});
@@ -367,7 +191,8 @@ Addressing address(const Surface& s) {
                 const Tri& q = A.lf[static_cast<std::size_t>(g)];
                 for (int j = 0; j < 3; ++j) {
                     const int qa = q[static_cast<std::size_t>(j)], qb = q[static_cast<std::size_t>((j + 1) % 3)];
-                    if ((qa == c.a && qb == c.b) || (qa == c.b && qb == c.a)) fe[static_cast<std::size_t>(g)][static_cast<std::size_t>(j)] = e;
+                    if ((qa == c.a && qb == c.b) || (qa == c.b && qb == c.a))
+                        fe[static_cast<std::size_t>(g)][static_cast<std::size_t>(j)] = e;
                 }
             }
         }
@@ -464,7 +289,8 @@ std::string contiguousList(const std::vector<T>& v, const Fmt& f, Text text, Byt
 }
 
 std::string labelList(const std::vector<int>& v, const Fmt& f) {
-    return contiguousList(v, f, [](int x) { return std::to_string(x); }, [&](std::string& s) { appendBytes(s, v.data(), v.size()); });
+    return contiguousList(
+        v, f, [](int x) { return std::to_string(x); }, [&](std::string& s) { appendBytes(s, v.data(), v.size()); });
 }
 
 std::string pointList(const std::vector<D3>& v, const Fmt& f) {
@@ -502,7 +328,8 @@ std::string enumList(const std::vector<int>& v) {
     return s + ")\n";
 }
 
-std::string header(const std::string& cls, const std::string& location, const std::string& object, const io::WriteOptions& wo) {
+std::string header(const std::string& cls, const std::string& location, const std::string& object,
+                   const io::WriteOptions& wo) {
     std::string h = io::fileHeader(cls, location, object, wo);
     if (h.size() >= 2 && h.compare(h.size() - 2, 2, "\n\n") == 0) h.pop_back();
     return h;
@@ -517,9 +344,7 @@ std::string isoNow() {
     return buf;
 }
 
-void writeText(const fs::path& p, const std::string& s) {
-    io::writeFileContents(p.string(), s, false);
-}
+void writeText(const fs::path& p, const std::string& s) { io::writeFileContents(p.string(), s, false); }
 
 // ---- feature extraction ----------------------------------------------------
 
@@ -575,7 +400,8 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
         }
         if (fs.size() > 2) {
             if (!opt.nonManifoldEdges)
-                io::refuse(kTool, name + ": nonManifoldEdges no with edges of more than two faces is not supported yet");
+                io::refuse(kTool,
+                           name + ": nonManifoldEdges no with edges of more than two faces is not supported yet");
             region.push_back(ie);
             typ[e] = kMultiple;
             continue;
@@ -710,7 +536,9 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
             for (int e : chain) {
                 const bool each = removes(1, length(e));
                 if (!closed && chain.size() > 1 && each != whole)
-                    io::refuse(kTool, name + ": trimFeatures on a feature line made only of sharp corners is not supported yet");
+                    io::refuse(
+                        kTool,
+                        name + ": trimFeatures on a feature line made only of sharp corners is not supported yet");
                 done[static_cast<std::size_t>(e)] = 1;
                 trimmed[static_cast<std::size_t>(e)] = each;
             }
@@ -840,7 +668,10 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
         for (int k : fpEdges[static_cast<std::size_t>(p)])
             for (int ni : R.edgeNormals[static_cast<std::size_t>(k)]) {
                 bool close = false;
-                for (int g : got) close = close || g == ni || dot(R.normals[static_cast<std::size_t>(ni)], R.normals[static_cast<std::size_t>(g)]) > cosFlat;
+                for (int g : got)
+                    close =
+                        close || g == ni ||
+                        dot(R.normals[static_cast<std::size_t>(ni)], R.normals[static_cast<std::size_t>(g)]) > cosFlat;
                 if (!close) got.push_back(ni);
             }
         R.featurePointNormals.push_back(got);
@@ -895,7 +726,8 @@ void writeObjFiles(const fs::path& dir, const std::string& name, const Result& R
     auto v = [&](D3 p) { return "v " + num(p.x, prec) + " " + num(p.y, prec) + " " + num(p.z, prec) + "\n"; };
     {
         std::string s = "# Wavefront OBJ file written " + isoNow() + "\no " + name + "_edgeMesh\n\n";
-        s += "# points : " + std::to_string(R.points.size()) + "\n# lines  : " + std::to_string(R.edges.size()) + "\n\n";
+        s +=
+            "# points : " + std::to_string(R.points.size()) + "\n# lines  : " + std::to_string(R.edges.size()) + "\n\n";
         s += "# <points count=\"" + std::to_string(R.points.size()) + "\">\n";
         for (const D3& p : R.points) s += v(p);
         s += "# </points>\n\n# <edges count=\"" + std::to_string(R.edges.size()) + "\">\n";
@@ -997,24 +829,29 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             const io::Dictionary& d = entry->dict();
             if (d.found("surfaces")) io::refuse(kTool, key + ": the surfaces entry is not supported yet");
             const std::string method = d.getOrDefault<std::string>("extractionMethod", "extractFromSurface");
-            if (method != "extractFromSurface") io::refuse(kTool, key + ": extractionMethod " + method + " is not supported yet");
+            if (method != "extractFromSurface")
+                io::refuse(kTool, key + ": extractionMethod " + method + " is not supported yet");
             const std::size_t dot = key.rfind('.');
-            if (dot == std::string::npos || dot == 0) io::refuse(kTool, key + ": surface name without a file extension");
+            if (dot == std::string::npos || dot == 0)
+                io::refuse(kTool, key + ": surface name without a file extension");
             const std::string ext = lower(key.substr(dot + 1));
-            if (ext != "stl" && ext != "obj") io::refuse(kTool, key + ": surface format ." + ext + " is not supported yet");
+            if (ext != "stl" && ext != "obj")
+                io::refuse(kTool, key + ": surface format ." + ext + " is not supported yet");
             const std::string name = key.substr(0, dot);
 
             Options opt;
             const io::Dictionary* coeffs = d.findDict("extractFromSurfaceCoeffs");
             const io::Dictionary& cd = coeffs ? *coeffs : d;
             opt.includedAngle = cd.getOrDefault<double>("includedAngle", 150.0);
-            if (cd.getOrDefault<bool>("geometricTestOnly", false)) io::refuse(kTool, key + ": geometricTestOnly yes is not supported yet");
+            if (cd.getOrDefault<bool>("geometricTestOnly", false))
+                io::refuse(kTool, key + ": geometricTestOnly yes is not supported yet");
             if (d.getOrDefault<std::string>("intersectionMethod", "none") != "none")
                 io::refuse(kTool, key + ": intersectionMethod is not supported yet");
             for (const char* k : {"closeness", "curvature", "featureProximity", "writeVTK"})
                 if (d.getOrDefault<bool>(k, false)) io::refuse(kTool, key + ": " + k + " yes is not supported yet");
             if (d.found("addFeatures")) io::refuse(kTool, key + ": addFeatures is not supported yet");
-            if (d.found("scale") && d.get<double>("scale") != 1.0) io::refuse(kTool, key + ": scale is not supported yet");
+            if (d.found("scale") && d.get<double>("scale") != 1.0)
+                io::refuse(kTool, key + ": scale is not supported yet");
             if (const io::Dictionary* sub = d.findDict("subsetFeatures")) {
                 opt.nonManifoldEdges = sub->getOrDefault<bool>("nonManifoldEdges", true);
                 opt.openEdges = sub->getOrDefault<bool>("openEdges", true);
@@ -1038,9 +875,9 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             // The surface (a compressed copy is found too).
             fs::path file = root / "constant" / "triSurface" / key;
             std::error_code ec;
-            if (!fs::exists(file, ec) && fs::exists(fs::path(file.string() + ".gz"), ec)) file = fs::path(file.string() + ".gz");
-            if (!fs::exists(file, ec))
-                throw std::runtime_error("No surfaces specified/found for entry: " + key);
+            if (!fs::exists(file, ec) && fs::exists(fs::path(file.string() + ".gz"), ec))
+                file = fs::path(file.string() + ".gz");
+            if (!fs::exists(file, ec)) throw std::runtime_error("No surfaces specified/found for entry: " + key);
             std::cout << "Surfaces     : " << key << "\nOutput       : " << name << "\nLoad options : offset\n"
                       << "Write options: writeObj=" << (opt.writeObj ? "yes" : "no") << " writeVTK=off\n\n";
             const std::string raw = io::readFileContents(file.string());
@@ -1053,7 +890,8 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             std::cout << "Constructing feature set from included angle " << opt.includedAngle
                       << "\nSelecting edges based purely on geometric tests: no\n";
             if (!opt.nonManifoldEdges)
-                std::cout << "Removing all non-manifold edges (edges with > 2 connected faces) unless they cross multiple regions\n";
+                std::cout << "Removing all non-manifold edges (edges with > 2 connected faces) unless they cross "
+                             "multiple regions\n";
             if (!opt.openEdges) std::cout << "Removing all open edges (edges with 1 connected face)\n";
             if (opt.minElem > 0) std::cout << "Removing features with number of edges < " << opt.minElem << "\n";
             if (opt.minLen > 0) std::cout << "Removing features of length < " << opt.minLen << "\n";
@@ -1062,14 +900,17 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
             processSurface(surf, opt, key, R);
             std::cout << "\nInitial Feature set:\n    edges  : " << R.nInitRegion + R.nInitExternal + R.nInitInternal
                       << "\n    of which\n        region edges   : " << R.nInitRegion
-                      << "\n        external edges : " << R.nInitExternal << "\n        internal edges : " << R.nInitInternal
+                      << "\n        external edges : " << R.nInitExternal
+                      << "\n        internal edges : " << R.nInitInternal
                       << "\n\nFinal Feature set:\n    points : " << R.points.size() << "\n    of which\n"
                       << "        convex             : " << R.nConvex << "\n        concave            : " << R.nConcave
-                      << "\n        mixed              : " << R.nMixed
-                      << "\n        non-feature        : " << R.points.size() - static_cast<std::size_t>(R.nConvex + R.nConcave + R.nMixed)
+                      << "\n        mixed              : " << R.nMixed << "\n        non-feature        : "
+                      << R.points.size() - static_cast<std::size_t>(R.nConvex + R.nConcave + R.nMixed)
                       << "\n    edges  : " << R.edges.size() << "\n    of which\n"
-                      << "        external edges     : " << R.nType[0] << "\n        internal edges     : " << R.nType[1]
-                      << "\n        flat edges         : " << R.nType[2] << "\n        open edges         : " << R.nType[3]
+                      << "        external edges     : " << R.nType[0]
+                      << "\n        internal edges     : " << R.nType[1]
+                      << "\n        flat edges         : " << R.nType[2]
+                      << "\n        open edges         : " << R.nType[3]
                       << "\n        multiply connected : " << R.nType[4] << "\n\n";
 
             // extendedFeatureEdgeMesh.
@@ -1097,7 +938,8 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                 s += "\n// featurePointEdges\n" + labelListList(R.featurePointEdges, fmt);
                 s += "\n// regionEdges\n" + labelList(R.regionEdges, fmt);
                 s += "\n" + io::fileFooter();
-                std::cout << "Writing extendedFeatureEdgeMesh to \"" << fs::absolute(extDir / obj).lexically_normal().string() << "\"\n";
+                std::cout << "Writing extendedFeatureEdgeMesh to \""
+                          << fs::absolute(extDir / obj).lexically_normal().string() << "\"\n";
                 writeText(extDir / obj, s);
             }
             if (opt.writeObj) writeObjFiles(extDir, name, R, fmt.precision);
@@ -1109,7 +951,8 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                 s += "\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n";
                 s += io::fileFooter();
                 const fs::path p = root / "constant" / "triSurface" / obj;
-                std::cout << "\nWriting featureEdgeMesh to \"" << fs::absolute(p).lexically_normal().string() << "\"\n\n";
+                std::cout << "\nWriting featureEdgeMesh to \"" << fs::absolute(p).lexically_normal().string()
+                          << "\"\n\n";
                 writeText(p, s);
             }
         }
