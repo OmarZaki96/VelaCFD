@@ -1575,10 +1575,13 @@ Castellated meshes (the first stage of snappyHexMesh). Reads
 `addLayers false`, and refines the hexahedra of the background mesh as
 OpenFOAM v1912 does:
 
-- `refinementSurfaces` (analytic spheres, `searchableSphere`, with
+- `refinementSurfaces` (analytic spheres, `searchableSphere`, and
+  triangulated surfaces, `triSurfaceMesh` from STL or OBJ files in
+  `constant/triSurface`, with per-region `regions { r { level (n n); } }`,
   `level (n n)` and optional `patchInfo { type ...; }`): the faces whose
   cell-to-cell segment crosses a surface, surface refinement, the
-  surface's patch (named after the surface, type `wall` by default);
+  surface's patch (named after the surface, or `<surface>_<region>` for
+  multi-region surfaces, type `wall` by default);
 - `refinementRegions` shells inside or outside `box`, `sphere` and
   `cylinder` geometry (also as `searchableBox`/`searchableSphere`/
   `searchableCylinder`), with `nCellsBetweenLevels` buffer layers
@@ -1597,7 +1600,9 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): triangulated surfaces (STL/OBJ), surface
+Refused (not approximated): triangulated surfaces whose points would
+need duplicating (non-manifold baffle points) or whose patch faces v1912
+would merge (`mergePatchFacesUndo`), triangulated shells, surface
 `level (min max)` with min below max (curvature refinement), surface
 zones, features, `distance` shells, gap and directional refinement,
 `perpendicularAngle`, `minVolCollapseRatio`, snapping, layers, meshes
@@ -1615,7 +1620,8 @@ sphere-surface variants (the mesh kept outside or inside the sphere,
 levels 1 and 2, a sphere cut by the domain boundary, two spheres, a
 `patchInfo` type with a shell, `nCellsBetweenLevels 2`,
 `handleSnapProblems false`, and the graded block, where v1912 merges
-free-standing baffles): mesh, zones, level files, `surfaceIndex`,
+free-standing baffles) and 3 variants with a generated icosphere STL
+(outside, graded, two regions): mesh, zones, level files, `surfaceIndex`,
 `wrongFaces` and log all identical. A must-fail control changes a
 sphere's radius; a dict with `snap true` must be refused.
 

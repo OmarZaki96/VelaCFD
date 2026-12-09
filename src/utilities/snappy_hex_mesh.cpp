@@ -26,6 +26,7 @@
 #include "vela/utilities/snappy_hex_mesh.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -42,6 +43,7 @@
 
 #include "hex_refinement_faces.hpp"
 #include "mesh_quality.hpp"
+#include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -98,9 +100,17 @@ private:
 // ------------------------------------------------------------ geometry
 
 struct Shape {
-    std::string name, type;  // box, sphere, cylinder
+    std::string name, type;  // box, sphere, cylinder, triSurface
     Vec3 a{}, b{};           // box min/max, sphere origin, cylinder point1/point2
     double radius = 0;
+    // triSurfaceMesh: triangles, their regions and the region names.
+    std::vector<Vec3> tp;
+    std::vector<std::array<label, 3>> tf;
+    std::vector<label> treg;
+    std::vector<std::string> regionNames;
+    double tol = 1e-14;            // intersection tolerance (indexedOctree perturbTol)
+    std::vector<label> levelField;  // refinementSurfaces::setMinLevelFields (-1: uncached)
+    label nRegions() const { return type == "triSurface" ? static_cast<label>(regionNames.size()) : 1; }
     // searchable*::getVolumeType
     bool inside(const Vec3& p) const {
         if (type == "box") {
@@ -125,11 +135,59 @@ struct Shape {
     }
 };
 
-// A hit of a line with a surface.
+// A hit of a line with a surface (index: the triangle, 0 for analytic
+// surfaces).
 struct LineHit {
     bool hit = false;
     Vec3 p{};
+    label index = 0;
 };
+
+Vec3 crossV(const Vec3& a, const Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double dotV(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// triangle::intersection with HALF_RAY: hit when inside within tol; t is
+// the distance along dir.
+bool triIntersect(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& orig, const Vec3& dir, double tol, Vec3& hit,
+                  double& t) {
+    const Vec3 edge1 = b - a, edge2 = c - a;
+    const Vec3 pVec = crossV(dir, edge2);
+    const double det = dotV(edge1, pVec);
+    const double rootVSmall = 1e-150;
+    if (det > -rootVSmall && det < rootVSmall) return false;
+    const double invDet = 1.0 / det;
+    const Vec3 tVec = orig - a;
+    const double u = dotV(tVec, pVec) * invDet;
+    if (u < -tol || u > 1.0 + tol) return false;
+    const Vec3 qVec = crossV(tVec, edge1);
+    const double v = dotV(dir, qVec) * invDet;
+    if (v < -tol || u + v > 1.0 + tol) return false;
+    t = dotV(edge2, qVec) * invDet;
+    if (t < -tol) return false;
+    hit = Vec3{a.x + u * edge1.x + v * edge2.x, a.y + u * edge1.y + v * edge2.y, a.z + u * edge1.z + v * edge2.z};
+    return true;
+}
+
+// triSurfaceMesh::findLine: the nearest triangle hit on start-end (the
+// segment shortened to each hit, triangles in order, as one octree leaf).
+LineHit triLine(const Shape& s, const Vec3& start, const Vec3& end) {
+    LineHit best;
+    Vec3 e = end;
+    for (std::size_t i = 0; i < s.tf.size(); ++i) {
+        const auto& f = s.tf[i];
+        Vec3 h;
+        double t;
+        if (triIntersect(s.tp[static_cast<std::size_t>(f[0])], s.tp[static_cast<std::size_t>(f[1])],
+                         s.tp[static_cast<std::size_t>(f[2])], start, e - start, s.tol, h, t) &&
+            t <= 1) {
+            best.hit = true;
+            best.p = h;
+            best.index = static_cast<label>(i);
+            e = h;
+        }
+    }
+    return best;
+}
 
 // searchableSphere::findLineAll(start, end, near, far).
 void sphereLineAll(const Shape& s, const Vec3& start, const Vec3& end, LineHit& near, LineHit& far) {
@@ -160,8 +218,10 @@ void sphereLineAll(const Shape& s, const Vec3& start, const Vec3& end, LineHit& 
     }
 }
 
-// findLineAny (also findLine for a sphere): the near hit, else the far one.
+// findLineAny (also findLine for a sphere): the near hit, else the far one;
+// for a triangulated surface its nearest hit.
 LineHit lineAny(const Shape& s, const Vec3& start, const Vec3& end) {
+    if (s.type == "triSurface") return triLine(s, start, end);
     LineHit near, far;
     sphereLineAll(s, start, end, near, far);
     return near.hit ? near : far;
@@ -179,13 +239,19 @@ struct Shell {
     label level = 0;
 };
 
-// A refinementSurfaces entry (one region: the analytic surfaces).
-struct RefSurface {
-    label geom = -1;
-    std::string name;  // the region (patch) name
+// A region of a refinementSurfaces entry (analytic surfaces: one).
+struct RefRegion {
+    std::string name;  // the patch name
     label minLevel = 0, maxLevel = 0;
     std::string patchType = "wall";
     label patch = -1;
+};
+
+struct RefSurface {
+    label geom = -1;
+    std::string name;
+    label firstRegion = 0;  // global index of its first region
+    std::vector<RefRegion> regions;
 };
 
 // ------------------------------------------------------------ lists
@@ -840,6 +906,30 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 s.a = readVec(g, "point1");
                 s.b = readVec(g, "point2");
                 s.radius = g.get<double>("radius");
+            } else if (g.get<std::string>("type") == "triSurfaceMesh") {
+                s.type = "triSurface";
+                for (const io::Entry* k : g.entries())
+                    if (k->keyword() != "type" && k->keyword() != "name" && k->keyword() != "file")
+                        io::refuse(kTool, "triSurfaceMesh entries with " + k->keyword() + " (" + e->keyword() + ")");
+                const std::string fileName = g.found("file") ? g.get<std::string>("file") : e->keyword();
+                const fs::path file = root / "constant" / "triSurface" / fileName;
+                std::string ext = file.extension().string();
+                for (char& ch : ext) ch = static_cast<char>(std::tolower(ch));
+                std::error_code ec;
+                if (!fs::exists(file, ec)) fatal("Cannot find triSurfaceMesh file " + file.string());
+                TriSurfaceData d;
+                if (ext == ".stl")
+                    d = readStlSurface(io::readFileContents(file.string()), fileName, kTool);
+                else if (ext == ".obj")
+                    d = readObjSurface(io::readFileContents(file.string()), fileName, kTool);
+                else
+                    io::refuse(kTool, "triSurfaceMesh files of type " + ext + " (" + fileName + ")");
+                for (const auto& q : d.points) s.tp.push_back(Vec3{q[0], q[1], q[2]});
+                for (const auto& f : d.faces) s.tf.push_back({f[0], f[1], f[2]});
+                for (int r : d.region) s.treg.push_back(r);
+                s.regionNames = d.regionNames;
+                for (const std::string& rn : s.regionNames)
+                    if (rn.empty()) io::refuse(kTool, "surfaces with unnamed regions (" + fileName + ")");
             } else {
                 io::refuse(kTool, "geometry of type " + g.get<std::string>("type") + " (" + e->keyword() + ")");
             }
@@ -858,26 +948,60 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 unused.erase(e->keyword());
                 const io::Dictionary& d = e->dict();
                 for (const io::Entry* k : d.entries())
-                    if (k->keyword() != "level" && k->keyword() != "patchInfo")
+                    if (k->keyword() != "level" && k->keyword() != "patchInfo" && k->keyword() != "regions")
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
-                if (shapes[g].type != "sphere") io::refuse(kTool, "refinement surfaces of type " + shapes[g].type);
+                if (shapes[g].type != "sphere" && shapes[g].type != "triSurface")
+                    io::refuse(kTool, "refinement surfaces of type " + shapes[g].type);
                 RefSurface rs;
                 rs.geom = static_cast<label>(g);
                 rs.name = shapes[g].name;
-                const std::vector<double> lv = d.get<std::vector<double>>("level");
-                if (lv.size() != 2) fatal("level of refinement surface " + rs.name + " should be (min max)");
-                rs.minLevel = static_cast<label>(lv[0]);
-                rs.maxLevel = static_cast<label>(lv[1]);
-                if (rs.minLevel != rs.maxLevel) io::refuse(kTool, "curvature refinement (surface level min != max)");
-                if (d.isDict("patchInfo")) {
-                    const io::Dictionary& pi = d.subDict("patchInfo");
+                auto readLevel = [&](const io::Dictionary& ld, const std::string& what, RefRegion& r) {
+                    const std::vector<double> lv = ld.get<std::vector<double>>("level");
+                    if (lv.size() != 2) fatal("level of refinement surface " + what + " should be (min max)");
+                    r.minLevel = static_cast<label>(lv[0]);
+                    r.maxLevel = static_cast<label>(lv[1]);
+                    if (r.minLevel != r.maxLevel) io::refuse(kTool, "curvature refinement (surface level min != max)");
+                };
+                auto readPatchInfo = [&](const io::Dictionary& pd, RefRegion& r) {
+                    if (!pd.isDict("patchInfo")) return;
+                    const io::Dictionary& pi = pd.subDict("patchInfo");
                     for (const io::Entry* k : pi.entries())
                         if (k->keyword() != "type") io::refuse(kTool, "patchInfo entries other than type");
-                    rs.patchType = pi.get<std::string>("type");
+                    r.patchType = pi.get<std::string>("type");
+                };
+                RefRegion base;
+                readLevel(d, rs.name, base);
+                readPatchInfo(d, base);
+                const Shape& sh = shapes[g];
+                const label nReg = sh.nRegions();
+                const io::Dictionary* regDict = d.findDict("regions");
+                std::set<std::string> unusedRegions;
+                if (regDict)
+                    for (const io::Entry* k : regDict->entries()) unusedRegions.insert(k->keyword());
+                for (label r = 0; r < nReg; ++r) {
+                    RefRegion rr = base;
+                    const std::string rname = sh.type == "triSurface" ? sh.regionNames[static_cast<std::size_t>(r)] : "region0";
+                    rr.name = nReg == 1 ? rs.name : rs.name + "_" + rname;
+                    if (regDict && regDict->isDict(rname)) {
+                        unusedRegions.erase(rname);
+                        const io::Dictionary& rd = regDict->subDict(rname);
+                        for (const io::Entry* k : rd.entries())
+                            if (k->keyword() != "level" && k->keyword() != "patchInfo")
+                                io::refuse(kTool, "refinementSurfaces region entries with " + k->keyword());
+                        if (rd.found("level")) readLevel(rd, rs.name + " " + rname, rr);
+                        readPatchInfo(rd, rr);
+                    }
+                    rs.regions.push_back(rr);
                 }
+                if (!unusedRegions.empty()) io::refuse(kTool, "refinementSurfaces regions that the surface does not have");
                 surfaces.push_back(rs);
             }
             if (!unused.empty()) io::refuse(kTool, "refinementSurfaces entries that name no geometry");
+        }
+        label nGlobalRegions = 0;
+        for (RefSurface& rs : surfaces) {
+            rs.firstRegion = nGlobalRegions;
+            nGlobalRegions += static_cast<label>(rs.regions.size());
         }
         std::cout << "Read refinement surfaces in = " << timer.increment() << " s\n\n";
 
@@ -891,6 +1015,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const io::Entry* e = regions.findEntry(shapes[g].name);
             if (!e) continue;
             unmatched.erase(e->keyword());
+            if (shapes[g].type == "triSurface") io::refuse(kTool, "triangulated surfaces as refinementRegions");
             const io::Dictionary& d = e->dict();
             const std::string mode = d.get<std::string>("mode");
             if (mode == "distance") io::refuse(kTool, "refinement regions of mode distance");
@@ -918,6 +1043,51 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (!unmatched.empty()) io::refuse(kTool, "refinementRegions entries that name no geometry");
         std::cout << "Read refinement shells in = " << timer.increment() << " s\n\n";
         std::cout << "Setting refinement level of surface to be consistent with shells.\n";
+        // shellSurfaces::findHigherLevel: the highest shell level above `level`.
+        auto shellLevelAt = [&](const Vec3& p, label level) {
+            for (const Shell& shl : shells)
+                if (shl.level > level && shapes[static_cast<std::size_t>(shl.geom)].inside(p) == shl.inside) level = shl.level;
+            return level;
+        };
+        // refinementSurfaces::setMinLevelFields: per triangle the level of its
+        // region raised by the shells around its centre (-1 when its points
+        // see other shell levels).
+        for (const RefSurface& rs : surfaces) {
+            Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
+            if (sh.type != "triSurface" || sh.tf.size() <= 10) continue;
+            const std::size_t nT = sh.tf.size();
+            std::vector<label> minLevelField(nT), shellLevel(nT);
+            for (std::size_t t = 0; t < nT; ++t) {
+                const auto& f = sh.tf[t];
+                const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
+                const Vec3& b = sh.tp[static_cast<std::size_t>(f[1])];
+                const Vec3& c = sh.tp[static_cast<std::size_t>(f[2])];
+                const Vec3 ctr{(a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3};
+                minLevelField[t] = rs.regions[static_cast<std::size_t>(sh.treg[t])].minLevel;
+                shellLevel[t] = shellLevelAt(ctr, minLevelField[t]);
+            }
+            std::vector<label> minPointLevel(sh.tp.size(), std::numeric_limits<label>::max());
+            for (std::size_t t = 0; t < nT; ++t)
+                for (label q : sh.tf[t])
+                    minPointLevel[static_cast<std::size_t>(q)] = std::min(minPointLevel[static_cast<std::size_t>(q)], shellLevel[t]);
+            std::vector<label> pointLevel(sh.tp.size());
+            for (std::size_t q = 0; q < sh.tp.size(); ++q) pointLevel[q] = shellLevelAt(sh.tp[q], minPointLevel[q]);
+            label nUncached = 0;
+            for (std::size_t t = 0; t < nT; ++t) {
+                const auto& f = sh.tf[t];
+                if (pointLevel[static_cast<std::size_t>(f[0])] != shellLevel[t] ||
+                    pointLevel[static_cast<std::size_t>(f[1])] != shellLevel[t] ||
+                    pointLevel[static_cast<std::size_t>(f[2])] != shellLevel[t]) {
+                    shellLevel[t] = -1;
+                    ++nUncached;
+                }
+            }
+            std::cout << "For geometry " << sh.name << " detected " << nUncached << " uncached triangles out of " << nT
+                      << "\n";
+            sh.levelField.resize(nT);
+            for (std::size_t t = 0; t < nT; ++t)
+                sh.levelField[t] = std::min(minLevelField[t], shellLevel[t]) < 0 ? -1 : std::max(minLevelField[t], shellLevel[t]);
+        }
         std::cout << "Checked shell refinement in = " << timer.increment() << " s\n\n";
         if (refineDict.isDict("limitRegions") && !refineDict.subDict("limitRegions").empty())
             io::refuse(kTool, "limitRegions");
@@ -1092,10 +1262,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (surf[i] != -1) continue;
                     const LineHit h = lineAny(sh, start[i], end[i]);
                     if (!h.hit) continue;
-                    label level = rs.minLevel;
-                    for (const Shell& shl : shells)
-                        if (shl.level > level && shapes[static_cast<std::size_t>(shl.geom)].inside(h.p) == shl.inside)
-                            level = shl.level;
+                    const label region = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(h.index)] : 0;
+                    label level = rs.regions[static_cast<std::size_t>(region)].minLevel;
+                    // refinementSurfaces::findHigherLevel: the cached
+                    // triangle level, else the shells at the hit point.
+                    const label cached = sh.levelField.empty() ? -1 : sh.levelField[static_cast<std::size_t>(h.index)];
+                    if (cached != -1)
+                        level = std::max(level, cached);
+                    else
+                        for (const Shell& shl : shells)
+                            if (shl.level > level && shapes[static_cast<std::size_t>(shl.geom)].inside(h.p) == shl.inside)
+                                level = shl.level;
                     if (level > currentLevel[i]) {
                         surf[i] = static_cast<label>(si);
                         surfLevel[i] = level;
@@ -1155,22 +1332,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                   << std::setw(6) << "-----" << std::setw(20) << "----" << std::setw(30) << "------" << "\n";
         for (RefSurface& rs : surfaces) {
             std::cout << rs.name << ":\n\n";
-            label idx = -1;
-            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-                if (mesh.patches[p].name == rs.name) idx = static_cast<label>(p);
-            if (idx >= 0) io::refuse(kTool, "surface patches that already exist (" + rs.name + ")");
-            Patch np;
-            np.name = rs.name;
-            np.type = rs.patchType;
-            np.start = mesh.nFaces();
-            np.size = 0;
-            mesh.patches.push_back(np);
-            io::Dictionary pd;
-            pd.setText("type", rs.patchType);
-            st.extras.patches.push_back(patchEntry(rs.name, pd, kTool));
-            meshedPatches.push_back(rs.name);
-            rs.patch = static_cast<label>(mesh.patches.size() - 1);
-            std::cout << std::setw(6) << rs.patch << std::setw(20) << rs.patchType << std::setw(30) << rs.name << "\n";
+            for (RefRegion& rr : rs.regions) {
+                label idx = -1;
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                    if (mesh.patches[p].name == rr.name) idx = static_cast<label>(p);
+                if (idx >= 0) io::refuse(kTool, "surface patches that already exist (" + rr.name + ")");
+                Patch np;
+                np.name = rr.name;
+                np.type = rr.patchType;
+                np.start = mesh.nFaces();
+                np.size = 0;
+                mesh.patches.push_back(np);
+                io::Dictionary pd;
+                pd.setText("type", rr.patchType);
+                st.extras.patches.push_back(patchEntry(rr.name, pd, kTool));
+                meshedPatches.push_back(rr.name);
+                rr.patch = static_cast<label>(mesh.patches.size() - 1);
+                std::cout << std::setw(6) << rr.patch << std::setw(20) << rr.patchType << std::setw(30) << rr.name << "\n";
+            }
             std::cout << "\n";
         }
         std::cout << "Added patches in = " << timer.increment() << " s\n\n";
@@ -1353,7 +1532,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // Surface refinement (snappyRefineDriver::surfaceOnlyRefine).
         {
             label overallMaxLevel = 0;
-            for (const RefSurface& rs : surfaces) overallMaxLevel = std::max(overallMaxLevel, rs.maxLevel);
+            for (const RefSurface& rs : surfaces)
+                for (const RefRegion& rr : rs.regions) overallMaxLevel = std::max(overallMaxLevel, rr.maxLevel);
             for (label iter = 0; iter < 100; ++iter) {
                 std::cout << "\nSurface refinement iteration " << iter << "\n------------------------------\n\n";
                 std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
@@ -1404,7 +1584,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         // ------------------------------------------------------------ removal
         // Per global surface region (one per surface) its patch.
-        const label defaultPatch = surfaces.empty() ? 0 : surfaces[0].patch;
+        const label defaultPatch = surfaces.empty() ? 0 : surfaces[0].regions[0].patch;
+        // Global surface region -> patch.
+        std::vector<label> globalToPatch;
+        for (const RefSurface& rs : surfaces)
+            for (const RefRegion& rr : rs.regions) globalToPatch.push_back(rr.patch);
+        auto globalRegion = [&](std::size_t si, const LineHit& h) {
+            const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
+            return surfaces[si].firstRegion + (sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(h.index)] : 0);
+        };
         // Applies a mesh change: the engine, the zones and surfaceIndex
         // follow; `changed` (old faces) are retested.
         auto applyChange = [&](const TopoResult& r, const std::vector<label>& changed, bool engine) {
@@ -1471,7 +1659,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         const LineHit h =
                             lineAny(shapes[static_cast<std::size_t>(surfaces[si].geom)], start[i], nearest);
                         if (h.hit) {
-                            s1 = static_cast<label>(si);
+                            s1 = globalRegion(si, h);
                             nearest = h.p;
                         }
                     }
@@ -1481,7 +1669,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             const LineHit h =
                                 lineAny(shapes[static_cast<std::size_t>(surfaces[si].geom)], end[i], nearest);
                             if (h.hit) {
-                                s2 = static_cast<label>(si);
+                                s2 = globalRegion(si, h);
                                 nearest = h.p;
                             }
                         }
@@ -1511,8 +1699,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             ownPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
             neiPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
             for (std::size_t f = 0; f < ownPatch.size(); ++f) {
-                if (r1[f] != -1) ownPatch[f] = surfaces[static_cast<std::size_t>(r1[f])].patch;
-                if (r2[f] != -1) neiPatch[f] = surfaces[static_cast<std::size_t>(r2[f])].patch;
+                if (r1[f] != -1) ownPatch[f] = globalToPatch[static_cast<std::size_t>(r1[f])];
+                if (r2[f] != -1) neiPatch[f] = globalToPatch[static_cast<std::size_t>(r2[f])];
             }
         };
         // meshRefinement::splitMesh: removes the cells of region -1 after
@@ -2060,9 +2248,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Vec3 sv{rs * d.x, rs * d.y, rs * d.z};
                 start = Vec3{start.x - sv.x, start.y - sv.y, start.z - sv.z};
                 end = Vec3{end.x + sv.x, end.y + sv.y, end.z + sv.z};
-                auto normalAt = [&](std::size_t si, const Vec3& p) {
+                auto normalAt = [&](std::size_t si, const LineHit& h) {
                     const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
-                    const Vec3 n = p - sh.a;
+                    if (sh.type == "triSurface") {
+                        // triFace::unitNormal
+                        const auto& f = sh.tf[static_cast<std::size_t>(h.index)];
+                        const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
+                        const Vec3 c = crossV(sh.tp[static_cast<std::size_t>(f[1])] - a, sh.tp[static_cast<std::size_t>(f[2])] - a);
+                        const Vec3 n{0.5 * c.x, 0.5 * c.y, 0.5 * c.z};
+                        const double m = std::sqrt(dotV(n, n));
+                        return m < 1e-150 ? Vec3{} : Vec3{n.x / m, n.y / m, n.z / m};
+                    }
+                    const Vec3 n = h.p - sh.a;
                     const double m = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
                     return m > 0 ? Vec3{n.x / m, n.y / m, n.z / m} : Vec3{};
                 };
@@ -2073,7 +2270,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[si].geom)], start, nearest);
                     if (h.hit) {
                         h1 = h;
-                        n1 = normalAt(si, h.p);
+                        n1 = normalAt(si, h);
                         nearest = h.p;
                     }
                 }
@@ -2084,7 +2281,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[si].geom)], end, nearest);
                     if (h.hit) {
                         h2 = h;
-                        n2 = normalAt(si, h.p);
+                        n2 = normalAt(si, h);
                         nearest = h.p;
                     }
                 }

@@ -4356,6 +4356,7 @@ EOF2
             local name=$1 base=$2 geom=$3 regions=$4 extra=$5
             shift 5
             rm -rf "${S:?}/$name" && cp -r "$S/$base" "$S/$name"
+            if [ -n "${TRI:-}" ]; then mkdir -p "$S/$name/constant/triSurface" && cp "$TRI" "$S/$name/constant/triSurface/"; fi
             cat >"$S/$name/system/snappyHexMeshDict" <<EOF2
 FoamFile { version 2.0; format ascii; class dictionary; object snappyHexMeshDict; }
 castellatedMesh true;
@@ -4413,6 +4414,14 @@ EOF2
         SURF='ball { level (1 1); } ball2 { level (2 2); }' LOC=$OUT shm_variant surfaceTwo plain "$BALL $BALL2" '' '' -overwrite
         SURF='ball { level (1 1); }' LOC=$OUT shm_variant surfaceGraded graded "$BALL" '' '' -overwrite
         SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceGraded2 graded "$BALL" '' '' -overwrite
+        # Triangulated surfaces (generated icosphere STL, 320 triangles).
+        python3 "$HERE/make_icosphere_stl.py" 2 0.5 0.4 0.3 0.22 >"$S/ball.stl"
+        python3 "$HERE/make_icosphere_stl.py" 2 0.5 0.4 0.3 0.22 two >"$S/ball2r.stl"
+        TRIBALL='ball { type triSurfaceMesh; file "ball.stl"; }'
+        TRI=$S/ball.stl SURF='ball { level (1 1); }' LOC=$OUT shm_variant stlOutside plain "$TRIBALL" '' '' -overwrite
+        TRI=$S/ball.stl SURF='ball { level (2 2); }' LOC=$OUT shm_variant stlGraded graded "$TRIBALL" '' '' -overwrite
+        TRI=$S/ball2r.stl SURF='ball { level (1 1); }' shm_variant stlTwoRegions plain \
+            'ball { type triSurfaceMesh; file "ball2r.stl"; }' '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.
         rm -rf "$S/ctl.of" "$S/ctl.vela" && cp -r "$S/sphere2" "$S/ctl.of" && cp -r "$S/sphere2" "$S/ctl.vela"
         sed -i 's/radius 0.22/radius 0.23/' "$S/ctl.vela/system/snappyHexMeshDict"
