@@ -498,6 +498,74 @@ one-ULP change of the mercury density must change them.
 a closed box (fractions bounded and summing to one, each phase's volume kept,
 the same determinism checks).
 
+## compressibleMultiphaseInterFoam cases
+
+A case whose `system/controlDict` names
+`application compressibleMultiphaseInterFoam;` runs any number of
+compressible, non-isothermal, immiscible fluids
+(`src/solvers/compressible_multiphase_inter.cpp`), as OpenFOAM's
+`compressibleMultiphaseInterFoam` (v1912) does on a static mesh. It shares
+the phase-fraction transport, surface tension and contact angles of
+[multiphaseInterFoam](#multiphaseinterfoam-cases); the differences:
+
+- **Phases and thermo.** `constant/thermophysicalProperties` lists
+  `phases (<name> ...)`, `pMin` and `sigmas`; every phase has its own
+  `constant/thermophysicalProperties.<phase>` (`heRhoThermo`, pure mixture,
+  `sensibleInternalEnergy`), evaluated at the mixture `T` and `p`, and writes
+  `T.<phase>`.
+- **Phase fractions** get the dilatation sources of every phase
+  (`dgdt.<phase>`, from the last pressure corrector, read back on a restart)
+  and the explicit `div(phi) min(alpha, 1)` term. The phases are updated in
+  order, each seeing the others' latest values, and their sum is not
+  renormalised.
+- **Density.** The mixture `rho` follows its own continuity equation
+  `ddt(rho) + div(rhoPhi) = 0` in every outer corrector (`rhoPhi` sums each
+  phase's flux times its interpolated density); after the pressure
+  correctors it is reset to `sum alpha_i rho_i`.
+- **Energy.** One temperature equation on `rho` and `rhoPhi` with
+  `alphaEff = sum alpha_i alphaEff_i(mut)` (OpenFOAM passes `mut`, not
+  `alphat`) and the pressure work and kinetic energy terms times
+  `sum alpha_i/Cv_i`; then each phase's thermo and the mixture viscosity
+  `mu = sum alpha_i mu_i` are updated (only there, so the momentum equation
+  uses the viscosity of the previous temperature equation).
+- **Pressure.** The `p_rgh` equation adds
+  `sum max(alpha_i, 0)/rho_i (ddt(rho_i) + psi_i correction(ddt(p_rgh)) +
+  div(phi, rho_i) - rho_i div(phi))`; then `p = max(p_rgh + rho gh, pMin)`,
+  each phase's density moves by `psi_i dp_rgh`, and `p_rgh = p - rho gh`.
+- **Turbulence** (RAS, LES) on the mixture density and `rhoPhi`; `alphat`
+  must exist (EddyDiffusivity reads it) and is written, though the energy
+  equation does not use it.
+
+Refused: fvOptions and MRF (v1912 does not apply them in this solver),
+local time stepping, ddt schemes other than Euler, phases with an enthalpy
+energy or several species, `twoPhaseTransport`, and alpha sub-cycles
+together with more than one outer corrector.
+
+`tests/multiphase/compressible_multiphase_openfoam_validation.sh <build-dir>`
+runs OpenFOAM v1912 `compressibleMultiphaseInterFoam` and `vela -strict` on
+the damBreak4phase tutorial (2268 cells), with `p_rgh` (DIC-PCG) and `U`
+converged to round-off and `T` given a fixed 100 Gauss-Seidel sweeps (its
+residual normalisation is meaningless on a nearly uniform temperature):
+
+| case | settings | largest difference |
+|---|---|---|
+| damBreak4phase | tutorial (4 alpha sub-cycles, PISO 2, maxCo 0.5) to t = 0.1; identical deltaT sequence | ~9e-10 |
+| damBreak4phaseOuter | no sub-cycles, 2 outer correctors, deltaT 1e-3 to t = 0.01 | ~1e-9 |
+| damBreak4phaseHotWall | lower wall at 350 K | ~3e-9 |
+| damBreak4phaseContactAngle | alphaContactAngle on water, oil and mercury, static and dynamic | ~3e-9 |
+| damBreak4phaseRAS | kEpsilon with wall functions (k, epsilon, nut, alphat too) | ~2e-9 |
+| damBreak4phaseRestart | both codes continue from OpenFOAM's t = 0.05 to 0.1 | ~1e-9 |
+
+The numbers are the largest difference of every phase fraction, `alphas`,
+`p_rgh`, `p`, `U`, `T`, `T.<phase>` and `phi` relative to their largest
+values. Every written time is held to 1e-7: the flow is sensitive enough
+that OpenFOAM against itself, with `T` changed by one unit in the last
+place, differs by 4e-7 after 11 steps without sub-cycles. `dgdt.<phase>` is
+not compared, since `pos0` of a phase fraction of +-1e-80 decides it in
+cells without that phase. Must-fail controls raise the mercury `rho0` by
+0.1%, and each must fail; a determinism gate requires identical bytes from
+two runs and different bytes after a one-ULP change of `rho0`.
+
 ## driftFluxFoam cases
 
 A case whose `system/controlDict` names `application driftFluxFoam;` runs
