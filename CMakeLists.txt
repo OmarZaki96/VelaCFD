@@ -233,6 +233,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/primitive_patch.cpp
   src/utilities/view_factors_gen.cpp
   src/utilities/mirror_mesh.cpp
+  src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp
   src/utilities/merge_meshes.cpp

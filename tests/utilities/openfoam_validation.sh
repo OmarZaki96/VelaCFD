@@ -3503,5 +3503,66 @@ if selected mirrorMesh; then
     rm -rf "${M:?}"
 fi
 
+rh_pair() {  # name input-dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    if [ -n "${RH_VELA_CMD:-}" ]; then (cd "$WORK/$name.vela" && eval "$RH_VELA_CMD"); fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" refineHexMesh "$@" >log.rh 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.rh"; fail=1; return; }
+    (cd "$WORK/$name.of" && refineHexMesh "$@" >log.rh 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    local ok=1 res
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.rh) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected refineHexMesh; then
+    H=$WORK/rh-cases
+    rm -rf "${H:?}" && mkdir -p "$H"
+    P=$TUT/incompressible/simpleFoam/pipeCyclic
+    if [ -d "$P" ]; then
+        cp -r "$P" "$H/pipe" && chmod -R u+w "$H/pipe"
+        (cd "$H/pipe" && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1)
+        rh_pair refineHexMesh_pipeCyclic "$H/pipe" pass c0 -overwrite
+    fi
+    C=$TUT/incompressible/icoFoam/cavity/cavity
+    if [ -d "$C" ]; then
+        # 2-D: every point on the boundary changes OpenFOAM's edge order.
+        cp -r "$C" "$H/cav" && chmod -R u+w "$H/cav" && rm -rf "${H:?}/cav/0"
+        (
+            cd "$H/cav" && blockMesh >log.blockMesh 2>&1
+            printf 'FoamFile{version 2.0;format ascii;class dictionary;object topoSetDict;}\nactions ( { name c0; type cellSet; action new; source boxToCell; box (0.02 0.03 -1)(0.07 0.06 1); } );\n' >system/topoSetDict
+            topoSet >log.topoSet 2>&1
+        )
+        rh_pair refineHexMesh_cavity2D "$H/cav" pass c0 -overwrite
+        rh_pair refineHexMesh_cavity2DNewTime "$H/cav" pass c0
+        RH_VELA_CMD="python3 -c \"import re,sys; p='constant/polyMesh/sets/c0'; s=open(p).read(); h,b=s.split('(',1); ls=b.split(')')[0].split(); open(p,'w').write(re.sub(r'\\d+\\s*\$','',h.rstrip())+str(len(ls)-1)+'\\n(\\n'+'\\n'.join(ls[:-1])+'\\n)\\n')\"" \
+            rh_pair refineHexMesh_control "$H/cav" fail c0 -overwrite
+        # Skewed, graded 3-D box with a sphere of cells.
+        mkdir -p "$H/box/system" "$H/box/constant"
+        cp "$H/cav/system/"{controlDict,fvSchemes,fvSolution} "$H/box/system/"
+        cat >"$H/box/system/blockMeshDict" <<'EOF2'
+FoamFile{version 2.0;format ascii;class dictionary;object blockMeshDict;}
+scale 1;
+vertices ( (0 0 0) (1 0.1 0) (1.1 1 0.05) (0 1 0) (0 0 1) (1 0 1.2) (1 1 1) (0.1 1 1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (1 2 0.5) );
+boundary ( walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+  top { type patch; faces ((4 5 6 7)); } bottom { type patch; faces ((0 3 2 1)); } );
+EOF2
+        printf 'FoamFile{version 2.0;format ascii;class dictionary;object topoSetDict;}\nactions ( { name c0; type cellSet; action new; source sphereToCell; centre (0.5 0.5 0.5); radius 0.35; } );\n' >"$H/box/system/topoSetDict"
+        (cd "$H/box" && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1)
+        rh_pair refineHexMesh_skewedBox "$H/box" pass c0
+    fi
+    rm -rf "${H:?}"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

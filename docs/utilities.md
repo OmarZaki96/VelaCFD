@@ -27,6 +27,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela faceAgglomerate` | faceAgglomerate | done |
 | `vela viewFactorsGen` | viewFactorsGen | done |
 | `vela mirrorMesh` | mirrorMesh | done |
+| `vela refineHexMesh` | refineHexMesh | done |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
@@ -950,6 +951,29 @@ compares the mesh with OpenFOAM v1912 for ellipsekkLOmega (its X then Y
 mirrors, as its Allrun.pre, and a new time) and the cavity with a cell
 zone mirrored about a plane equation, embedded points, a plane inside the
 mesh and in binary format. A must-fail control changes the plane tolerance.
+
+## refineHexMesh
+
+```bash
+vela refineHexMesh [-case <dir>] [-region <name>] [-overwrite] <cellSet>
+```
+
+Splits the hexahedra of a cellSet 2x2x2 (hexRef8) with the engine behind
+adaptive mesh refinement, numbering points, faces and cells as OpenFOAM
+v1912 does, and writes the mesh with `cellLevel`, `pointLevel`,
+`level0Edge` and `refinementHistory` (in OpenFOAM's compacted order) to
+constant (`-overwrite`) or the next time; the written mesh's `sets` are
+removed. Cells that are not hexahedra may be present but not refined.
+Refused: `-minSet`, meshes that are already refined, zones, and fields in
+the start time (OpenFOAM would map them).
+
+### Validation
+
+The `refineHexMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the mesh files with OpenFOAM v1912 for pipeCyclic (as its Allrun,
+with cyclic patches and prism cells), the 2-D cavity (in place and to a new
+time) and a skewed, graded 3-D box. A must-fail control drops a cell from
+VelaCFD's cellSet.
 
 ## mergeMeshes
 
