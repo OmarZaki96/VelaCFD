@@ -62,6 +62,7 @@
 #include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/subset_mesh.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
+#include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 
@@ -277,7 +278,8 @@ void printHelp() {
               << "  renumberMesh     renumber the cells to reduce the bandwidth\n"
               << "  refineMesh       split cells of a cellSet in chosen directions (system/refineMeshDict)\n"
               << "  setAlphaField    set a volume fraction from a plane, sphere, cylinder or sine wave\n"
-              << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n\n";
+              << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n"
+              << "  surfaceRefineRedGreen  split every triangle of a surface into four\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -344,6 +346,8 @@ int main(int argc, char** argv) {
         return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")
         return utilities::runRenumberMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceRefineRedGreen")
+        return utilities::runSurfaceRefineRedGreen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "reconstructParMesh")
         return utilities::runReconstructParMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeMeshes")

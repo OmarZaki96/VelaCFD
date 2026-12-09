@@ -28,6 +28,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
+| `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
 
 ## setFields
 
@@ -1036,3 +1037,39 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+## surfaceRefineRedGreen
+
+```bash
+vela surfaceRefineRedGreen <input> <output>
+```
+
+Splits every triangle of a surface into four through its edge midpoints,
+as OpenFOAM's surfaceRefineRedGreen does, and writes the result in the
+format of the output's extension. The files match OpenFOAM v1912 byte for
+byte (apart from the date line of OBJ and VTK files):
+
+- points: the input's used points in order of first use by the faces,
+  then the edge midpoints `0.5 (a + b)` in order of first use (face by
+  face, edges `(f0 f1)`, `(f1 f2)`, `(f2 f0)`);
+- each face `(f0 f1 f2)` with midpoints `m0 m1 m2` of those edges becomes
+  `(m0 f1 m1) (m1 f2 m2) (m2 f0 m0) (m0 m1 m2)`, keeping its region;
+- the input is read as `surfaceFeatureExtract` reads it (OBJ groups and
+  STL solids are regions); regions without a name become `zone<i>` (OBJ),
+  `solid` (ASCII STL) or `patch<i>` (binary STL);
+- OBJ and VTK output group the faces by region; ASCII STL keeps the face
+  order with one solid per run of a region; binary STL stores the region
+  as the facet attribute. Numbers are written to 6 significant digits.
+
+Refused: other surface formats (`.gz`, `.vtk` input, `.ftr`, `.gts`, ...)
+and polygon faces.
+
+### Validation
+
+The `surfaceRefineRedGreen` section of
+`tests/utilities/openfoam_validation.sh` refines a two-region OBJ into
+every output format, the distributedTriSurfaceMesh tutorial's chain
+(four levels and VTK output) and every tutorial OBJ and STL surface under
+2 MB (every fourth also into ASCII and binary STL): 154 files, all
+identical. A must-fail control refines another level.
+

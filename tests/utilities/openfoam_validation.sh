@@ -67,6 +67,10 @@
 #                 addressing, -cellDist) for a zoned box on 5-8 processors,
 #                 meshes refined by refineMesh -parallel, a second region
 #                 and channel395 with preserved cyclics
+#   surfaceRefineRedGreen  `vela surfaceRefineRedGreen` against
+#                 surfaceRefineRedGreen: output bytes (date line dropped) for
+#                 a two-region OBJ in every format, the
+#                 distributedTriSurfaceMesh chain and every tutorial surface
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -2936,6 +2940,94 @@ DICT
     ) || { echo "FAIL reconstructParMesh: channel setup failed"; fail=1; }
     rpm_pair reconstructParMesh_cyclicPreserved "$R/channelPreserved" pass -constant -mergeTol 1e-6 -cellDist
     rm -rf "${R:?}"
+fi
+
+# Runs both surfaceRefineRedGreen on <input> into <output-name> (the
+# extension picks the format) in <name>.of / <name>.vela and compares the
+# output bytes, the date line of OBJ and VTK files dropped. expect = pass |
+# fail | tutorial (refusals and OpenFOAM failures are skipped). A must-fail
+# control gives VelaCFD the input SRG_VELA_INPUT.
+srg_pair() {  # name input output-name expect
+    local name=$1 input=$2 out=$3 expect=$4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    mkdir -p "$WORK/$name.of" "$WORK/$name.vela"
+    cp "$input" "$WORK/$name.of/in.${input##*.}"
+    cp "${SRG_VELA_INPUT:-$input}" "$WORK/$name.vela/in.${input##*.}"
+    (cd "$WORK/$name.of" && surfaceRefineRedGreen "in.${input##*.}" "$out" >log 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM surfaceRefineRedGreen failed"
+        else echo "FAIL $name: OpenFOAM surfaceRefineRedGreen failed"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; }
+    local rc=0
+    (cd "$WORK/$name.vela" && "$BUILD/vela" surfaceRefineRedGreen "in.${input##*.}" "$out" >log 2>&1) || rc=$?
+    if [ $rc = 2 ] && [ "$expect" = tutorial ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/log" | cut -c1-90)"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela surfaceRefineRedGreen failed:"; tail -3 "$WORK/$name.vela/log"; fail=1; return; fi
+    local ok=1
+    python3 - "$WORK/$name.of/$out" "$WORK/$name.vela/$out" <<'PY' || ok=0
+import sys
+a, b = (open(p, 'rb').read() for p in sys.argv[1:3])
+def strip(s):
+    lines = s.split(b'\n')
+    return b'\n'.join(l for l in lines if not l.startswith((b'# Wavefront OBJ file written', b'surface written')))
+sys.exit(0 if strip(a) == strip(b) else 1)
+PY
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: $out differs"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected surfaceRefineRedGreen; then
+    G=$WORK/srg-cases
+    rm -rf "${G:?}" && mkdir -p "$G"
+    # Two named regions given in interleaved groups, an unused point.
+    cat >"$G/two.obj" <<'SURF'
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0.5 0.5 1
+v 9 9 9
+g bottom
+f 1 3 2
+g sides
+f 1 2 5
+g bottom
+f 1 4 3
+g sides
+f 2 3 5
+f 3 4 5
+f 4 1 5
+SURF
+    for e in obj stl stlb vtk; do srg_pair "surfaceRefineRedGreen_two_$e" "$G/two.obj" "out.$e" pass; done
+    # The distributedTriSurfaceMesh tutorial's chain (four levels here).
+    B=$TUT/mesh/snappyHexMesh/distributedTriSurfaceMesh/constant/triSurface/box_12.obj
+    if [ -f "$B" ]; then
+        cp "$B" "$G/box_12_0.obj"
+        for i in 1 2 3 4; do
+            srg_pair "surfaceRefineRedGreen_box12_$i" "$G/box_12_$((i - 1)).obj" out.obj pass
+            (cd "$G" && surfaceRefineRedGreen "box_12_$((i - 1)).obj" "box_12_$i.obj" >/dev/null 2>&1)
+        done
+        srg_pair surfaceRefineRedGreen_box12_vtk "$G/box_12_2.obj" out.vtk pass
+        SRG_VELA_INPUT=$G/box_12_1.obj srg_pair surfaceRefineRedGreen_control "$G/box_12_0.obj" out.obj fail
+    fi
+    # Every tutorial OBJ and STL surface under 2 MB, to OBJ, and every
+    # fourth one also to ASCII and binary STL.
+    k=0
+    while IFS= read -r f; do
+        k=$((k + 1))
+        n=$(echo "${f#"$TUT"/}" | tr '/.' '__')
+        srg_pair "surfaceRefineRedGreen_$n" "$f" out.obj tutorial
+        if [ $((k % 4)) = 0 ]; then
+            srg_pair "surfaceRefineRedGreen_${n}_stl" "$f" out.stl tutorial
+            srg_pair "surfaceRefineRedGreen_${n}_stlb" "$f" out.stlb tutorial
+        fi
+    done < <(find "$TUT" -path '*triSurface*' \( -name '*.obj' -o -name '*.stl' \) -size -2M | sort)
+    rm -rf "${G:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
