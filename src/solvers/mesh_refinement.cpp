@@ -579,6 +579,7 @@ bool IncompressibleSolver::refineMesh() {
     st->loopStart = loopStart_;
     st->lastMark = lastMark_;
     carryFunctionObjects(*st, map);
+    oldTimeLevelNames(st->oldTimeLevels);
     resumeOut_ = std::move(st);
     return true;
 }
@@ -647,6 +648,7 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
             restoreBoundaryValues(const_cast<fv::volVectorField&>(*v), case_.readField(name, time_->timeName()));
         }
     }
+    restoreOldTimeLevels(st->oldTimeLevels);
 }
 
 void IncompressibleSolver::correctPhiTopoChange() {

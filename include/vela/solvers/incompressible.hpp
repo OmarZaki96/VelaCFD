@@ -110,6 +110,9 @@ struct ResumeState {
     std::unique_ptr<functionObjects::Host> foHost;
     std::unique_ptr<functionObjects::FunctionObjectList> functionObjects;
     std::vector<io::FieldData> foFields;
+    // Old-time levels the replaced solver had created: OpenFOAM keeps (and
+    // maps) them, so the rebuilt solver must not create them lazily again.
+    std::vector<std::string> oldTimeLevels;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -355,6 +358,11 @@ public:
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
+    // Names of the lazily created old-time levels that exist (carried over a
+    // refinement) and their restoration in the rebuilt solver, from the
+    // mapped current values.
+    virtual void oldTimeLevelNames(std::vector<std::string>& /*names*/) const {}
+    virtual void restoreOldTimeLevels(const std::vector<std::string>& /*names*/) {}
     // The fields written at write times.
     std::vector<io::FieldData> collectFieldData(bool snapshot) const;
     // Writes the refined mesh (polyMesh, cellLevel, pointLevel) at write times.

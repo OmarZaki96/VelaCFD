@@ -449,7 +449,7 @@ decomposed runs with the Laplacian solvers, and moving meshes in solvers other t
 
 ## Adaptive mesh refinement
 
-`pimpleFoam` and `interFoam` cases with a `constant/dynamicMeshDict` that
+`pimpleFoam`, `interFoam` and `rhoPimpleFoam` cases with a `constant/dynamicMeshDict` that
 selects `dynamicRefineFvMesh` refine and unrefine hexahedral cells as
 OpenFOAM v1912 does:
 
@@ -485,9 +485,8 @@ starting-mesh constants (the `pRefPoint` cell, interFoam's `deltaN`).
 
 The mesh is written to `<time>/polyMesh` with `cellLevel`, `pointLevel`,
 `level0Edge` and `refinementHistory`, and with `dumpLevel` a `cellLevel`
-field. VelaCFD numbers new cells, faces and points differently from
-OpenFOAM; the geometry is the same. `tests/solvers/compare_refined.py`
-compares two such runs by cell and face position.
+field. `tests/solvers/compare_refined.py` compares two such runs by cell
+and face position.
 
 `pimpleFoam` runs refinement with the RAS models `kEpsilon`, `RNGkEpsilon`,
 `realizableKE`, `kOmega`, `kOmegaSST` and `SpalartAllmaras`, and the LES models
@@ -500,6 +499,25 @@ the model's next correction. In the step after a change v1912 takes the
 normalisation, so a `k` solve can stop after one iteration with a result
 that depends on the preconditioner. To compare such a run with OpenFOAM,
 give the `k` solver a `minIter`.
+
+`rhoPimpleFoam` (single-component thermo; laminar or the RAS models
+`kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and `kOmegaSST`) refines as v1912's
+does: `divrhoU` is taken on the mesh before the change and mapped, `phi`
+is rebuilt from the mapped `rhoUf`, and the compressible `correctPhi`
+(`ddt(psi, pcorr)`) makes it match `divrhoU`. The thermo's own fields
+(`he`, `psi`, `mu`, `alpha`, the thermodynamic density) are mapped as they
+are until the next thermo correction, so a merged cell's `psi` is the mean
+of its children's, not `psi` of the mean temperature. Old-time levels that
+v1912 creates lazily (`K_0` only when the energy equation first asks for
+it, after the momentum predictor has updated `K`) keep their mapped values
+across the change, so a refinement does not act as a restart (gates
+cavityRefineRho, cavityRefineRhoRestart, cavityRefineRho_kOmegaSST and
+cavityRefineRho_kEpsilon in
+`tests/compressible/openfoam_validation.sh`). On the step after a
+refinement, children hold their parent's exact value; a TVD scheme
+(`limitedLinear`, `vanLeer`) between two such equal values picks its
+limit from the sign of a round-off-sized gradient, in OpenFOAM too, so
+such runs agree with v1912 only to that round-off.
 
 A 2-D mesh (`empty` front and back) is refined in 3-D, as OpenFOAM v1912
 does: a refined cell gets 8 children, so the mesh gains cell layers
@@ -576,9 +594,9 @@ models that use it match v1912 on refined meshes, also in `interFoam`
 
 Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
 `correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), interFoam with
-`correctPhi no`, other turbulence models, a `constant/polyMesh` that is itself refined
+`correctPhi no`, other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a `constant/polyMesh` that is itself refined
 (with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
-`pimpleFoam` and `interFoam`.
+`pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 
 ## Turbulence models
 

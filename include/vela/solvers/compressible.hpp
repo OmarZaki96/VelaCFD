@@ -268,6 +268,10 @@ protected:
     const thermo::FluidThermo* fluidThermo() const override { return thermo_.get(); }
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
+    // Adaptive refinement: the fields the rebuilt solver takes over.
+    void oldTimeLevelNames(std::vector<std::string>& names) const override;
+    void restoreOldTimeLevels(const std::vector<std::string>& names) override;
+    void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const io::Dictionary& algorithmDict() const;
     // residualControl check of steady runs on the last iteration's residuals.
     bool simpleConverged() const;
@@ -338,6 +342,7 @@ protected:
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
     Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
     // pressureControl.
