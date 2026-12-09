@@ -62,6 +62,11 @@
 #                 (points to 1e-9, faces, owner, neighbour, boundary,
 #                 zones) for 7 synthetic block layouts and every tutorial
 #                 blockMeshDict OpenFOAM can run here
+#   reconstructParMesh  `vela reconstructParMesh` against reconstructParMesh:
+#                 the whole case (merged mesh, zones, every processor's
+#                 addressing, -cellDist) for a zoned box on 5-8 processors,
+#                 meshes refined by refineMesh -parallel, a second region
+#                 and channel395 with preserved cyclics
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -2772,6 +2777,165 @@ DICT
     rm -rf "${S:?}/base" "${S:?}/sep" "${S:?}/part" "${S:?}/bin"
     # The tutorial merges (-split, refused, is left out).
     replay_calls mergeOrSplitBaffles msb_pair "$S" 'mergeOrSplitBaffles( -overwrite)?[[:space:]]*$'
+fi
+
+# Runs both reconstructParMesh on copies <name>.of / <name>.vela of the
+# decomposed case <dir> and compares the whole copies (merged mesh, zones,
+# every processor's addressing files, -cellDist output; compare_trees.py).
+# expect = pass | fail | refused (VelaCFD must stop with exit code 2). A
+# must-fail control gives VelaCFD the case RPM_VELA_DIR.
+rpm_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${RPM_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    local rc=0
+    (cd "$WORK/$name.vela" && "$BUILD/vela" reconstructParMesh "$@" >log.reconstructParMesh 2>&1) || rc=$?
+    if [ "$expect" = refused ]; then
+        if [ $rc = 2 ]; then echo "ok   $name refused: $(tail -1 "$WORK/$name.vela/log.reconstructParMesh" | cut -c1-90)"
+        else echo "FAIL $name: expected a refusal, exit code $rc"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela reconstructParMesh failed:"; tail -3 "$WORK/$name.vela/log.reconstructParMesh"; fail=1; return; fi
+    (cd "$WORK/$name.of" && reconstructParMesh "$@" >log.reconstructParMesh 2>&1) || {
+        echo "FAIL $name: OpenFOAM reconstructParMesh failed"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.reconstructParMesh) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected reconstructParMesh; then
+    R=$WORK/rpm-cases
+    rm -rf "${R:?}" && mkdir -p "$R"
+    # Sheared, graded 3D box with a cell zone, a flipped face zone and a
+    # point zone, decomposed into 2 to 8 processors (trees of every shape).
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$R/box"
+    (
+        cd "$R/box"
+        rm -rf 0
+        cat >system/blockMeshDict <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 1;
+vertices ((0 0 0) (1 0 0.05) (1.07 1 0.05) (0.07 1 0) (0 0 1) (1 0 1.05) (1.07 1 1.05) (0.07 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (12 10 9) simpleGrading (1 1.5 1));
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    frontAndBack { type patch; faces ((0 3 2 1) (4 5 6 7)); }
+);
+DICT
+        blockMesh >log.blockMesh 2>&1
+        cat >system/topoSetDict <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c1; type cellSet; action new; source boxToCell; box (0.2 0.3 0.1) (0.7 0.8 0.6); }
+    { name cz1; type cellZoneSet; action new; source setToCellZone; set c1; }
+    { name f1; type faceSet; action new; source boxToFace; box (0.3 0.45 -1) (0.9 0.55 2); }
+    { name fz1; type faceZoneSet; action new; source setsToFaceZone; faceSet f1; cellSet c1; }
+    { name p1; type pointSet; action new; source boxToPoint; box (0 0 0) (0.5 0.5 0.5); }
+    { name pz1; type pointZoneSet; action new; source setToPointZone; set p1; }
+);
+DICT
+        topoSet >log.topoSet 2>&1
+        rm -rf constant/polyMesh/sets
+    )
+    rpm_dec() {  # name method "nx ny nz" [source]
+        rm -rf "${R:?}/$1" && cp -r "${4:-$R/box}" "$R/$1"
+        write_dpd "$R/$1/system/decomposeParDict" "$2" "$3"
+        (cd "$R/$1" && decomposePar >log.decomposePar 2>&1 && rm -rf constant/polyMesh) || {
+            echo "FAIL $1: decomposePar failed"; fail=1; }
+    }
+    rpm_dec simple231 simple "2 3 1"
+    rpm_dec h511 hierarchical "5 1 1"
+    rpm_dec s117 simple "1 1 7"
+    rpm_dec h222 hierarchical "2 2 2"
+    rpm_dec h321 hierarchical "3 2 1"
+    rpm_pair reconstructParMesh_simple231 "$R/simple231" pass -constant -mergeTol 1e-6 -cellDist
+    rpm_pair reconstructParMesh_hierarchical511 "$R/h511" pass -constant -mergeTol 1e-6
+    rpm_pair reconstructParMesh_simple117 "$R/s117" pass -constant -mergeTol 1e-6
+    rpm_pair reconstructParMesh_hierarchical222 "$R/h222" pass -constant -mergeTol 1e-6 -cellDist
+    rpm_pair reconstructParMesh_fullMatch "$R/h321" pass -constant -mergeTol 1e-6 -fullMatch
+    cp -r "$R/simple231" "$R/bin"
+    (cd "$R/bin" && foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null)
+    rpm_pair reconstructParMesh_binary "$R/bin" pass -constant
+    RPM_VELA_DIR=$R/h321 rpm_pair reconstructParMesh_control "$R/h222" fail -constant -mergeTol 1e-6
+    # Meshes changed in parallel (refineMesh -parallel splits faces on both
+    # sides of the processor patches) in a new time: default, -latestTime,
+    # -constant with -cellDist, -withZero with a 0/ without a mesh, -time.
+    cp -r "$R/h321" "$R/refine"
+    (
+        cd "$R/refine"
+        cat >system/topoSetDict <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name c1; type cellSet; action new; source boxToCell; box (0.2 0.3 0.1) (0.7 0.8 0.6); } );
+DICT
+        cat >system/refineMeshDict <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }
+set c1;
+coordinateSystem global;
+globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }
+directions (tan1 tan2 normal);
+useHexTopology no;
+geometricCut yes;
+writeMesh no;
+DICT
+        mpirun --allow-run-as-root --oversubscribe -np 6 topoSet -parallel >log.topoSet 2>&1 &&
+            mpirun --allow-run-as-root --oversubscribe -np 6 refineMesh -parallel >log.refineMesh 2>&1 &&
+            mkdir -p processor0/0 processor1/0
+    ) || { echo "FAIL reconstructParMesh: parallel refineMesh failed"; fail=1; }
+    rpm_pair reconstructParMesh_refined "$R/refine" pass -mergeTol 1e-6
+    rpm_pair reconstructParMesh_refinedLatest "$R/refine" pass -latestTime -mergeTol 1e-6
+    rpm_pair reconstructParMesh_refinedConstant "$R/refine" pass -constant -mergeTol 1e-6 -cellDist
+    rpm_pair reconstructParMesh_refinedWithZero "$R/refine" pass -withZero -mergeTol 1e-6
+    rpm_pair reconstructParMesh_refinedTime "$R/refine" pass -time 0:1 -constant -mergeTol 1e-6
+    # A second region (splitMeshRegions -cellZones), with its mapped wall.
+    cp -r "$R/box" "$R/regions"
+    (
+        cd "$R/regions"
+        splitMeshRegions -cellZones -overwrite >log.splitMeshRegions 2>&1
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object regionProperties; }\nregions ( fluid (domain0) solid (cz1) );\n' \
+            >constant/regionProperties
+        write_dpd system/decomposeParDict simple "3 1 1"
+        for r in cz1 domain0; do mkdir -p system/$r && cp system/decomposeParDict system/$r/; done
+        rm -rf 0
+        decomposePar -allRegions >log.decomposePar 2>&1
+        rm -rf constant/cz1/polyMesh constant/domain0/polyMesh
+    ) || { echo "FAIL reconstructParMesh: region case setup failed"; fail=1; }
+    rpm_pair reconstructParMesh_region "$R/regions" pass -constant -region cz1 -mergeTol 1e-6 -cellDist
+    # channel395: cyclics kept on their processors (preservePatches) pass;
+    # split cyclics (processorCyclic patches, which v1912 leaves in the
+    # merged mesh) are refused.
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$R/channel"
+    (
+        cd "$R/channel"
+        rm -rf 0 0.orig
+        blockMesh >log.blockMesh 2>&1
+        write_dpd system/decomposeParDict simple "1 2 2"
+        cp -r constant/polyMesh constant/polyMesh.orig
+        decomposePar >log.decomposePar 2>&1
+        rm -rf constant/polyMesh
+    ) || { echo "FAIL reconstructParMesh: channel setup failed"; fail=1; }
+    rpm_pair reconstructParMesh_processorCyclic "$R/channel" refused -constant -mergeTol 1e-6
+    mv "$R/channel" "$R/channelPreserved"
+    (
+        cd "$R/channelPreserved"
+        rm -rf processor* && mv constant/polyMesh.orig constant/polyMesh
+        echo 'preservePatches (sides1_half0 sides1_half1 sides2_half0 sides2_half1 inout1_half0 inout1_half1 inout2_half0 inout2_half1);' \
+            >>system/decomposeParDict
+        decomposePar >log.decomposePar 2>&1
+        rm -rf constant/polyMesh
+    ) || { echo "FAIL reconstructParMesh: channel setup failed"; fail=1; }
+    rpm_pair reconstructParMesh_cyclicPreserved "$R/channelPreserved" pass -constant -mergeTol 1e-6 -cellDist
+    rm -rf "${R:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

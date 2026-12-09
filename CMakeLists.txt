@@ -193,8 +193,10 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/mppic.cpp
   src/lagrangian/cloud_files.cpp
   src/lagrangian/dsmc_cloud.cpp
+  src/lagrangian/md_cloud.cpp
   src/solvers/lagrangian.cpp
   src/solvers/dsmc.cpp
+  src/solvers/md.cpp
   src/solvers/dpm.cpp
   src/solvers/reacting_parcel.cpp
   src/solvers/cht_multi_region.cpp
@@ -231,6 +233,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/transform_points.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/merge_meshes.cpp
+  src/utilities/reconstruct_par_mesh.cpp
   src/utilities/refine_mesh.cpp
   src/utilities/set_alpha_field.cpp
   src/utilities/surface_feature_extract.cpp

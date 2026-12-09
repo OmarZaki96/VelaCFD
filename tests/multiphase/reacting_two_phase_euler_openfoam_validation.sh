@@ -217,6 +217,8 @@ cases+=("bubbleColumnWallDamped 0.02")
 #   bubbleColumnLES         NicenoKEqn (water) and continuousGasKEqn (air),
 #                           the LES tutorial
 #   bubbleColumnSmagorinsky SmagorinskyZhang (water) and Smagorinsky (air)
+#   bubbleColumnKOmegaSST   kOmegaSST in both phases
+#   bubbleColumnKEqn        kEqn (water) and Smagorinsky (air)
 turbFields="k.air k.water nut.air nut.water alphat.air alphat.water"
 c="$WORK/bubbleColumnRAS"
 columnCase "$c" 0.02 0.01 RAS/bubbleColumn
@@ -259,6 +261,22 @@ grep -q "LESModel  *SmagorinskyZhang;" "$c/constant/turbulenceProperties.water" 
     { echo "$c: LESModel edit failed"; exit 1; }
 cases+=("bubbleColumnSmagorinsky 0.02")
 extra[bubbleColumnSmagorinsky]="nut.air nut.water alphat.air alphat.water"
+
+# kOmegaSST in both phases (bubbleColumnKEpsilon with omega from epsilon,
+# meshWave wall distance) and kEqn (water) with Smagorinsky (air) on the
+# LES case with the fractions held within [0.01, 0.99], two steps each (one
+# ULP moves OpenFOAM's own velocities by 1e-7 after four).
+for v in KOmegaSST KEqn; do
+    c="$WORK/bubbleColumn$v"
+    rm -rf "$c"
+    if [ $v = KOmegaSST ]; then cp -r "$WORK/bubbleColumnKEpsilon" "$c"; else cp -r "$WORK/bubbleColumnLES" "$c"; fi
+    python3 "$HERE/euler_turbulence_variant.py" "${v/K/k}" "$c"
+    fd -entry endTime -set 0.01 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+    cases+=("bubbleColumn$v 0.01")
+done
+extra[bubbleColumnKOmegaSST]="k.air k.water nut.air nut.water alphat.air alphat.water omega.air omega.water"
+extra[bubbleColumnKEqn]="k.water nut.air nut.water alphat.air alphat.water"
 
 # Turbulent dispersion on bubbleColumnRAS:
 #   bubbleColumnDispersion        Gosman (water in air) and Burns (air in

@@ -118,8 +118,8 @@ interCondensatingEvaporatingFoam, multiphaseInterFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
 reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
 rhoReactingFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
-icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, dsmcFoam and
-electrostaticFoam.
+icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, dsmcFoam, mdFoam,
+mdEquilibrationFoam, electrostaticFoam, mhdFoam and magneticFoam.
 
 Still to do, roughly in the order they are planned:
 
@@ -130,8 +130,6 @@ Still to do, roughly in the order they are planned:
 | Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | rhoReactingBuoyantFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
 | Heat transfer | overBuoyantPimpleDyMFoam | planned |
-| Electromagnetics | magneticFoam, mhdFoam | planned |
-| Discrete methods | mdFoam, mdEquilibrationFoam (dsmcFoam is done) | in progress |
 | Optimisation | adjointOptimisationFoam | planned |
 
 Beyond the solvers themselves, full coverage also means the remaining

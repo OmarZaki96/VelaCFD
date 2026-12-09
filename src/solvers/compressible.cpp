@@ -11,6 +11,7 @@
 #include "vela/solvers/compressible.hpp"
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -174,6 +175,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
           s.movingMesh = movingMesh;
+          // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
+          s.refiningMesh = movingMesh && !buoyant && !premixed && algorithm == "PIMPLE";
           return s;
       }()) {
     transient_ = algorithm_ != "SIMPLE";
@@ -194,6 +197,18 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         pt_ = p_.get();
     }
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
+    // Refinement is checked against v1912 for single-component flow,
+    // laminar or with these RAS models.
+    if (refinement_) {
+        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "realizableKE", "kOmega", "kOmegaSST"};
+        const io::TurbulenceProperties& tp = *turbulenceProps_;
+        if (tp.simulationType != "laminar" && !(tp.simulationType == "RAS" && ras.count(tp.model)))
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh in rhoPimpleFoam with the " + tp.model +
+                                          " model is not supported yet (laminar, or RAS kEpsilon, RNGkEpsilon, "
+                                          "realizableKE, kOmega and kOmegaSST so far)");
+        if (thermo_->nSpecies() > 0)
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh with a multi-component mixture is not supported yet");
+    }
     if (thermo_->unburnt() != premixed)
         io::refuse("thermophysicalProperties",
                    premixed ? "XiFoam needs heheuPsiThermo" : "heheuPsiThermo is the thermo of XiFoam only");
@@ -246,6 +261,29 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
 
     K_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "K"));
     updateK();
+    // Rebuilt after a refinement: the mapped K (a merged cell's is the mean
+    // of its children's, not that of the mean U) and divrhoU.
+    if (io::caseOverlay() && refinement_) {
+        if (case_.hasField("K", startTimeName_)) {
+            const auto k = makeVolField<scalar>(ctx, case_.readField("K", startTimeName_));
+            K_->internal().assign(k.internalToHost());
+            K_->boundary().assign(k.boundaryToHost());
+        }
+        for (const char* n : {"he", "psi", "mu", "alpha", "rho"}) {
+            fv::volScalarField* f = thermo_->mappedField(n);
+            const std::string file = std::string("thermoMapped_") + n;
+            if (!f || !case_.hasField(file, startTimeName_)) continue;
+            const auto m = makeVolField<scalar>(ctx, case_.readField(file, startTimeName_));
+            f->internal().assign(m.internalToHost());
+            f->boundary().assign(m.boundaryToHost());
+        }
+        if (case_.hasField("divrhoU", startTimeName_)) {
+            const auto dv = makeVolField<scalar>(ctx, case_.readField("divrhoU", startTimeName_));
+            divRhoU_ = Array<scalar>(ctx.nCells());
+            divRhoU_.assign(dv.internalToHost());
+            divRhoUMapped_ = true;
+        }
+    }
     if (transient_) {
         dpdt_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "dpdt"));
         // createDpdt.H: on a dynamic mesh read when present (written with the
@@ -443,7 +481,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     baffles_ = ThermalBaffles1D::New(ctx, case_, *thermo_, log_);
     baffleRegion_ = ThermalBaffleRegion::New(ctx, case_, *polyMesh_, *thermo_, transient_, startTimeName_, log_);
-    if (meshMoving()) {
+    if (meshDynamic()) {
         if (baffles_ || baffleRegion_)
             io::refuse("dynamicMesh", "thermal baffles on a moving mesh are not supported yet");
         setupMeshMotionRho();
@@ -550,6 +588,64 @@ bool CompressibleSolver::keepsOldTime(const std::string& name) const {
     return thermo_ && name == thermo_->he().name();
 }
 
+void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    // As OpenFOAM maps them: T (the thermo recomputes he, psi, mu and alpha
+    // from it), rho, K, dpdt, alphat, the mass fractions, and divrhoU of
+    // the mesh before the change (rhoPimpleFoam takes it before
+    // mesh.update()).
+    data.push_back(thermo_->TwriteData());
+    // The thermo's own fields, mapped as they are (a merged cell's psi is
+    // the mean of its children's, not psi of the mean T).
+    for (const char* n : {"he", "psi", "mu", "alpha", "rho"}) {
+        auto* f = const_cast<thermo::FluidThermo&>(*thermo_).mappedField(n);
+        if (!f) continue;
+        fv::volScalarField copy(*ctx_, std::string("thermoMapped_") + n, scalar(0), "calculated");
+        copy.internal().assign(f->internal().toHost());
+        copy.boundary().assign(f->boundary().toHost());
+        data.push_back(toFieldData(copy, dimensions(0, 0, 0)));
+    }
+    if (rhoIO_) data.push_back(toFieldData(*rho_, dimensions(1, -3, 0)));
+    data.push_back(toFieldData(*K_, dimensions(0, 2, -2)));
+    if (dpdt_) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
+    if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
+    for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
+    if (meshDynamic() && algorithmDict().getOrDefault<bool>("correctPhi", true)) {
+        auto& self = const_cast<CompressibleSolver&>(*this);
+        self.storeDivRhoU();
+        fv::volScalarField div(*ctx_, "divrhoU", scalar(0), "calculated");
+        div.internal().assign(divRhoU_.toHost());
+        data.push_back(toFieldData(div, dimensions(1, -3, -1)));
+    }
+}
+
+void CompressibleSolver::oldTimeLevelNames(std::vector<std::string>& names) const {
+    if (rho0_.has0) names.push_back("rho_0");
+    if (K0_.has0) names.push_back("K_0");
+    if (he0_.has0) names.push_back("he_0");
+    if (p0_.has0) names.push_back("p_0");
+    if (psi0_.has0) names.push_back("psi_0");
+    if (pt0_.has0) names.push_back("pt_0");
+    if (U0_.has0) names.push_back("U_0");
+    if (hasPhi0_) names.push_back("phi_0");
+}
+
+void CompressibleSolver::restoreOldTimeLevels(const std::vector<std::string>& names) {
+    // OpenFOAM stored them at the time increment and mapped them with the
+    // fields: at the start of the step they equal the mapped values.
+    const auto has = [&](const char* n) { return std::find(names.begin(), names.end(), n) != names.end(); };
+    if (has("rho_0")) rho0_.ensure0(rho_->internal(), rho_->boundary());
+    if (has("K_0")) K0_.ensure0(K_->internal(), K_->boundary());
+    if (has("he_0")) he0_.ensure0(thermo_->he().internal(), thermo_->he().boundary());
+    if (has("p_0")) p0_.ensure0(p_->internal(), p_->boundary());
+    if (has("psi_0")) psi0_.ensure0(thermo_->psi().internal(), thermo_->psi().boundary());
+    if (has("pt_0") && pt_) pt0_.ensure0(pt_->internal(), pt_->boundary());
+    if (has("U_0")) U0_.ensure0(U_->internal(), U_->boundary());
+    if (has("phi_0")) {
+        phi0_ = phi_->values().clone();
+        hasPhi0_ = true;
+    }
+}
+
 void CompressibleSolver::reloadExtraFields(const std::string& t) {
     // T of time t, then he, psi, mu, alpha from it (as at the start of a
     // run); rho read if stored, else from the thermo; K from U.
@@ -619,7 +715,7 @@ void CompressibleSolver::storeOldTimesRho() {
     psi0_.advance(thermo_->psi().internal(), thermo_->psi().boundary());
     if (buoyant_) pt0_.advance(pt_->internal(), pt_->boundary());
     U0_.advance(U_->internal(), U_->boundary());
-    if (meshMoving()) UfOld_ = Uf_.clone();
+    if (meshDynamic()) UfOld_ = Uf_.clone();
     if (hasPhi0_) {
         if (hasPhi00_) phi00_ = std::move(phi0_);
         phi0_ = phi_->values().clone();
@@ -1484,7 +1580,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             rhoFromThermo();
         }
         // XiDyMFoam: rhoUf from the rho of the continuity equation.
-        if (meshMoving()) correctRhoUf();
+        if (meshDynamic()) correctRhoUf();
         updateDpdt();
     } else if (o.consistent) {
         solveContinuity();
@@ -1495,7 +1591,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         if (limitPressure()) p.correctBoundaryConditions();
         correctThermoRho(psip0);
         rhoFromThermo();
-        if (meshMoving()) correctRhoUf();
+        if (meshDynamic()) correctRhoUf();
         updateDpdt();
     } else {
         relaxP();
@@ -1506,7 +1602,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         solveContinuity();
         continuityErrors(true);
         rhoFromThermo();
-        if (meshMoving()) correctRhoUf();
+        if (meshDynamic()) correctRhoUf();
         updateDpdt();
     }
 }
@@ -1633,7 +1729,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     // Moving mesh (fvcDdtUfCorr): the old flux is Sf & rhoUf.oldTime(),
     // with the moved face areas.
     Array<scalar> phiUf0;
-    if (meshMoving()) {
+    if (meshDynamic()) {
         phiUf0 = Array<scalar>(nf);
         const Vec3* uf0 = UfOld_.data();
         scalar* o = phiUf0.data();
@@ -2200,6 +2296,7 @@ void CompressibleSolver::writeFieldsRho() {
     for (const auto& f : data) ptrs.push_back(&f);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
     writeMovedPoints();
+    writeRefinedMesh();
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     case_.purgeOldTimes();
@@ -2223,10 +2320,12 @@ void CompressibleSolver::setupMeshMotionRho() {
     momentumUf_ = true;
     setupMeshMotion();
     // createRhoUfIfPresent.H: rhoUf from the file, else interpolate(rho*U).
+    // OpenFOAM logs the line whether it reads rhoUf or not (not when a
+    // refinement rebuilds the solver).
+    if (!io::caseOverlay()) log_ << "Constructing face momentum rhoUf\n";
     if (case_.hasField("rhoUf", startTimeName_)) {
         Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("rhoUf", startTimeName_)));
     } else {
-        log_ << "Constructing face momentum rhoUf\n";
         const fv::FvView v = ctx_->view();
         fv::volVectorField rhoU(*ctx_, "(rho*U)", Vec3{}, "calculated");
         {
@@ -2459,7 +2558,9 @@ void RhoPimpleSolver::step() {
     const io::Dictionary& d = algorithmDict();
     // divrhoU on the mesh before the move (rhoPimpleFoam stores it before
     // the time step is set; it does not depend on it).
-    if (meshMoving() && d.getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
+    // After a refinement the rebuilt solver has the divrhoU of the old mesh,
+    // mapped (OpenFOAM computes it before mesh.update()).
+    if (meshDynamic() && d.getOrDefault<bool>("correctPhi", true) && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
     storeOldTimesRho();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
@@ -2471,14 +2572,19 @@ void RhoPimpleSolver::step() {
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    const bool correctPhi = meshMoving() && d.getOrDefault<bool>("correctPhi", true);
+    const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
-    if (meshMoving()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+    if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
+        // With refinement the first line comes before the mesh update (run).
+        if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             moveMesh(correctPhi, final);
+            profileMark("mesh motion");
+        } else if (outer == 1 && topoChanged_ && correctPhi) {
+            // The mesh was refined: phi from the mapped rhoUf, CorrectPhi.
+            correctPhiTopoChange();
             profileMark("mesh motion");
         }
         storePrevIterRho();
@@ -2499,29 +2605,41 @@ void RhoPimpleSolver::step() {
         profileMark("turbulence");
     }
     rhoFromThermo();
+    topoChanged_ = false;
 }
 
 int RhoPimpleSolver::run() {
     scalar mean = 0, co = 0;
-    if (!lts_) {
-        courantNumberRho(mean, co);
-        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(true, co);
-    }
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
-        if (lts_) {
-            setRDeltaT();
-        } else {
+    if (!resuming_) {
+        if (!lts_) {
             courantNumberRho(mean, co);
             log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-            setDeltaT(false, co);
+            setDeltaT(true, co);
         }
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
+    }
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a refined mesh continues this time step.
+            resuming_ = false;
+        } else {
+            if (lts_) {
+                setRDeltaT();
+            } else {
+                courantNumberRho(mean, co);
+                log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+                setDeltaT(false, co);
+            }
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            if (refinement_) {
+                log_ << "PIMPLE: iteration 1\n";
+                if (refineMesh()) return 0;  // rebuilt on the new mesh
+            }
+        }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();

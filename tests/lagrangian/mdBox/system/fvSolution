@@ -1,0 +1,14 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  VelaCFD validation case: water and argon in a 4 x 4 x 3 nm box
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      fvSolution;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+

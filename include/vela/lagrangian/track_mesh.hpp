@@ -42,8 +42,10 @@ public:
 
     // polyMesh::findCellFacePt: the cell whose tets contain p, tried first
     // in the cell with the nearest centre, then in its face neighbours
-    // (-1 if none).
-    label findCell(const Vec3& p) const;
+    // (-1 if none). Without `exhaustive`, a point that is in none of these
+    // cells is reported outside without searching every cell (for many
+    // queries of points that are mostly outside the mesh).
+    label findCell(const Vec3& p, bool exhaustive = true) const;
     // polyMesh::findNearestCell (nearest centre).
     label findNearestCell(const Vec3& p) const;
     // True if p is inside one of the tets of cell c (findTetFacePt).

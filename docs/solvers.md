@@ -21,8 +21,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `twoPhaseEulerFoam` | two compressible phases with their own velocities and temperatures (Euler-Euler: drag, virtual mass, heat transfer), PIMPLE; see [multiphase.md](multiphase.md#twophaseeulerfoam-cases) | `PIMPLE` |
-| `vela` | `reactingTwoPhaseEulerFoam` | two compressible phases, reactingEulerFoam's algorithm (basicTwoPhaseSystem, thermalPhaseChangeTwoPhaseSystem and interfaceCompositionPhaseChangeTwoPhaseSystem, pure and multi-component gas phases, laminar or k-epsilon, mixture k-epsilon and LES phase turbulence: drag, virtual mass, heat transfer, lift, wall lubrication, turbulent dispersion, two-resistance heat transfer with saturation-driven or species-driven mass transfer; `faceMomentum yes`; semi-implicit fvOptions), PIMPLE; see [multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases) | `PIMPLE` |
-| `vela` | `reactingMultiphaseEulerFoam` | N compressible phases in basicMultiphaseSystem (per-phase fraction transport, pairwise drag, virtual mass, heat transfer, lift, wall lubrication, surface tension and interface compression, explicit drag in the pressure corrector, MRF, semi-implicit fvOptions), pure laminar phases, PIMPLE; see [multiphase.md](multiphase.md#reactingmultiphaseeulerfoam-cases) | `PIMPLE` |
+| `vela` | `reactingTwoPhaseEulerFoam` | two compressible phases, reactingEulerFoam's algorithm (basicTwoPhaseSystem, thermalPhaseChangeTwoPhaseSystem and interfaceCompositionPhaseChangeTwoPhaseSystem, pure and multi-component gas phases, laminar, k-epsilon, k-omega SST, mixture k-epsilon and LES phase turbulence: drag, virtual mass, heat transfer, lift, wall lubrication, turbulent dispersion, two-resistance heat transfer with saturation-driven or species-driven mass transfer; `faceMomentum yes`; semi-implicit fvOptions), PIMPLE; see [multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases) | `PIMPLE` |
+| `vela` | `reactingMultiphaseEulerFoam` | N compressible phases in basicMultiphaseSystem (per-phase fraction transport, pairwise drag, virtual mass, heat transfer, lift, wall lubrication, surface tension and interface compression, explicit drag in the pressure corrector, MRF, semi-implicit fvOptions), laminar, k-epsilon, k-omega SST, Smagorinsky or kEqn phases, PIMPLE; see [multiphase.md](multiphase.md#reactingmultiphaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseEulerFoam` | any number of incompressible phases with their own velocities (Euler-Euler: drag, virtual mass, surface tension), PIMPLE; see [multiphase.md](multiphase.md#multiphaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
@@ -44,6 +44,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `reactingParcelFoam` | compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer, liquid evaporation; one- or two-way coupled); see [lagrangian.md](lagrangian.md) | laminar |
 | `vela` | `sprayFoam` | compressible reacting flow (psiThermo) with a two-way coupled spray cloud (cone nozzle injection, evaporation, ReitzDiwakar breakup); see [lagrangian.md](lagrangian.md) | `PIMPLE` |
 | `vela` | `dsmcFoam`, `dsmcInitialise` | direct simulation Monte Carlo of a rarefied gas, exact to v1912; see [dsmc.md](dsmc.md) | none |
+| `vela` | `mdFoam`, `mdEquilibrationFoam`, `mdInitialise` | molecular dynamics of rigid multi-site molecules, matching v1912 to round-off; see [md.md](md.md) | none |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
@@ -451,7 +452,7 @@ decomposed runs with the Laplacian solvers, and moving meshes in solvers other t
 
 ## Adaptive mesh refinement
 
-`pimpleFoam` and `interFoam` cases with a `constant/dynamicMeshDict` that
+`pimpleFoam`, `interFoam` and `rhoPimpleFoam` cases with a `constant/dynamicMeshDict` that
 selects `dynamicRefineFvMesh` refine and unrefine hexahedral cells as
 OpenFOAM v1912 does:
 
@@ -487,9 +488,8 @@ starting-mesh constants (the `pRefPoint` cell, interFoam's `deltaN`).
 
 The mesh is written to `<time>/polyMesh` with `cellLevel`, `pointLevel`,
 `level0Edge` and `refinementHistory`, and with `dumpLevel` a `cellLevel`
-field. VelaCFD numbers new cells, faces and points differently from
-OpenFOAM; the geometry is the same. `tests/solvers/compare_refined.py`
-compares two such runs by cell and face position.
+field. `tests/solvers/compare_refined.py` compares two such runs by cell
+and face position.
 
 `pimpleFoam` runs refinement with the RAS models `kEpsilon`, `RNGkEpsilon`,
 `realizableKE`, `kOmega`, `kOmegaSST` and `SpalartAllmaras`, and the LES models
@@ -502,6 +502,25 @@ the model's next correction. In the step after a change v1912 takes the
 normalisation, so a `k` solve can stop after one iteration with a result
 that depends on the preconditioner. To compare such a run with OpenFOAM,
 give the `k` solver a `minIter`.
+
+`rhoPimpleFoam` (single-component thermo; laminar or the RAS models
+`kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and `kOmegaSST`) refines as v1912's
+does: `divrhoU` is taken on the mesh before the change and mapped, `phi`
+is rebuilt from the mapped `rhoUf`, and the compressible `correctPhi`
+(`ddt(psi, pcorr)`) makes it match `divrhoU`. The thermo's own fields
+(`he`, `psi`, `mu`, `alpha`, the thermodynamic density) are mapped as they
+are until the next thermo correction, so a merged cell's `psi` is the mean
+of its children's, not `psi` of the mean temperature. Old-time levels that
+v1912 creates lazily (`K_0` only when the energy equation first asks for
+it, after the momentum predictor has updated `K`) keep their mapped values
+across the change, so a refinement does not act as a restart (gates
+cavityRefineRho, cavityRefineRhoRestart, cavityRefineRho_kOmegaSST and
+cavityRefineRho_kEpsilon in
+`tests/compressible/openfoam_validation.sh`). On the step after a
+refinement, children hold their parent's exact value; a TVD scheme
+(`limitedLinear`, `vanLeer`) between two such equal values picks its
+limit from the sign of a round-off-sized gradient, in OpenFOAM too, so
+such runs agree with v1912 only to that round-off.
 
 A 2-D mesh (`empty` front and back) is refined in 3-D, as OpenFOAM v1912
 does: a refined cell gets 8 children, so the mesh gains cell layers
@@ -578,9 +597,9 @@ models that use it match v1912 on refined meshes, also in `interFoam`
 
 Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
 `correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), interFoam with
-`correctPhi no`, other turbulence models, a `constant/polyMesh` that is itself refined
+`correctPhi no`, other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a `constant/polyMesh` that is itself refined
 (with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
-`pimpleFoam` and `interFoam`.
+`pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 
 ## Turbulence models
 

@@ -19,6 +19,11 @@
 #                           settings exercise; this case does not)
 #   bubbleColumnSource      bubbleColumnOneCycle with fvOptions mass,
 #                           momentum and energy sources of the air
+#   bubbleColumnKEpsilon, bubbleColumnKOmegaSST, bubbleColumnLES
+#                           phase turbulence: kEpsilon, kOmegaSST, and kEqn
+#                           (water) with Smagorinsky (air)
+#   bubbleColumnDispersion, bubbleColumnDispersionGosman
+#                           bubbleColumnKEpsilon with turbulent dispersion
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1: the deltaT
 #                           sequence must be identical
 #   column3Phase            bubbleColumnLinear with a third phase (oil, a
@@ -182,6 +187,9 @@ threePhase() {
 setTable() {  # file key body: replace the table "key ( ... );"
     python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\n\(.*?\n\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1, flags=re.S); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
 }
+setEmptyTable() {  # file key body: fill the empty table "key ();"
+    python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\s*\(\s*\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
+}
 wallDistMeshWave() { printf '\nwallDist\n{\n    method meshWave;\n    nRequired yes;\n}\n' >> "$1/system/fvSchemes"; }
 linearEnergy() {
     sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$1/system/fvSchemes"
@@ -272,6 +280,62 @@ options
 }
 EOF2
 cases+=("bubbleColumnSource 0.1")
+
+# Phase turbulence (v1912's N-phase library: kEpsilon, kOmegaSST,
+# Smagorinsky, kEqn): bubbleColumnOneCycle with the k, epsilon, nut and
+# alphat fields of reactingTwoPhaseEulerFoam's RAS (or LES) bubbleColumn
+# tutorial, the fractions held within [0.01, 0.99] (the per-phase k
+# equations vanish with the fraction and OpenFOAM divides by zero where a
+# phase is absent), six steps of 1e-3 s (the start is violent: one ULP
+# moves OpenFOAM's own air velocity by 1e-7 after four steps of 5e-3 s).
+for v in KEpsilon KOmegaSST LES; do
+    c2="$WORK/bubbleColumn$v"
+    rm -rf "$c2"
+    cp -r "$c" "$c2"
+    src=$TUT/multiphase/reactingTwoPhaseEulerFoam/RAS/bubbleColumn
+    [ $v != LES ] || src=$TUT/multiphase/reactingTwoPhaseEulerFoam/LES/bubbleColumn
+    fs="k epsilon nut alphat"
+    [ $v != LES ] || fs="k nut alphat"
+    for f in $fs; do cp "$src"/0/$f.air "$src"/0/$f.water "$c2/0/"; done
+    cp "$src"/constant/turbulenceProperties.* "$c2/constant/"
+    chmod -R u+w "$c2"
+    if [ $v = LES ]; then
+        python3 "$HERE/euler_turbulence_variant.py" kEqn "$c2"
+    else
+        sed -i 's/^\( *RASModel  *\)mixtureKEpsilon;.*/\1kEpsilon;/' "$c2"/constant/turbulenceProperties.*
+        [ "$(cat "$c2"/constant/turbulenceProperties.* | grep -c 'RASModel  *kEpsilon;')" = 2 ] ||
+            { echo "$c2: RASModel edit failed"; exit 1; }
+        python3 "$HERE/euler_turbulence_variant.py" clamp "$c2"
+    fi
+    sed -i 's/^\( *"div\\(\\(\\(\\(alpha\)/    "div\\(alphaRhoPhi.*,(k|epsilon).*\\)"  Gauss linear;\n\1/' "$c2/system/fvSchemes"
+    grep -q 'alphaRhoPhi.\*,(k|epsilon)' "$c2/system/fvSchemes" || { echo "$c2: k scheme edit failed"; exit 1; }
+    fd -entry 'solvers/"(k|epsilon).*"' -set "$tight" "$c2/system/fvSolution"
+    [ $v != KOmegaSST ] || python3 "$HERE/euler_turbulence_variant.py" kOmegaSST "$c2"
+    fd -entry deltaT -set 1e-3 "$c2/system/controlDict"
+    fd -entry endTime -set 0.006 "$c2/system/controlDict"
+    fd -entry writeInterval -set 0.003 "$c2/system/controlDict"
+    cases+=("bubbleColumn$v 0.006")
+done
+fieldsOf[bubbleColumnKEpsilon]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.air k.water epsilon.air epsilon.water nut.air nut.water alphat.air alphat.water"
+fieldsOf[bubbleColumnKOmegaSST]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.air k.water omega.air omega.water nut.air nut.water alphat.air alphat.water"
+# Turbulent dispersion on bubbleColumnKEpsilon: Burns (air in water) with
+# LopezDeBertodano (water in air), and Gosman (air in water) with
+# constantCoefficient (water in air) listed first.
+for td in Dispersion DispersionGosman; do
+    c2="$WORK/bubbleColumn$td"
+    rm -rf "$c2"
+    cp -r "$WORK/bubbleColumnKEpsilon" "$c2"
+    cases+=("bubbleColumn$td 0.006")
+done
+setEmptyTable "$WORK/bubbleColumnDispersion/constant/phaseProperties" turbulentDispersion \
+    '    (air in water) { type Burns; sigma 0.7; residualAlpha 1e-3; }
+    (water in air) { type LopezDeBertodano; Ctd 0.5; }'
+setEmptyTable "$WORK/bubbleColumnDispersionGosman/constant/phaseProperties" turbulentDispersion \
+    '    (water in air) { type constantCoefficient; Ctd 1.0; }
+    (air in water) { type Gosman; sigma 0.7; }'
+fieldsOf[bubbleColumnDispersion]=${fieldsOf[bubbleColumnKEpsilon]}
+fieldsOf[bubbleColumnDispersionGosman]=${fieldsOf[bubbleColumnKEpsilon]}
+fieldsOf[bubbleColumnLES]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.water nut.air nut.water alphat.air alphat.water"
 
 threeFields="alpha.air alpha.water alpha.oil p_rgh p U.air U.water U.oil T.air T.water T.oil
     phi.air phi.water phi.oil"
