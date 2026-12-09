@@ -1596,7 +1596,8 @@ OpenFOAM v1912 does:
   different levels);
 - with `handleSnapProblems`, merging of the coplanar split faces of a
   cell on a meshed patch and removal of the straight-edge points left by
-  it, each undone where the result fails the quality checks;
+  it, each undone where the result fails the quality checks, and
+  duplication of non-manifold boundary points;
 - the faceZone patches of existing faceZones, removal of empty patches,
   and the final `meshQualityControls` check (the faces in error go to the
   faceSet `wrongFaces`).
@@ -1605,8 +1606,7 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): triangulated surfaces whose points would
-need duplicating (non-manifold baffle points), triangulated shells, surface
+Refused (not approximated): triangulated shells, surface
 `level (min max)` with min below max (curvature refinement), surface
 zones, features, `distance` shells, gap and directional refinement,
 `perpendicularAngle`, `minVolCollapseRatio`, snapping, layers, meshes
@@ -1624,8 +1624,9 @@ sphere-surface variants (the mesh kept outside or inside the sphere,
 levels 1 and 2, a sphere cut by the domain boundary, two spheres, a
 `patchInfo` type with a shell, `nCellsBetweenLevels 2`,
 `handleSnapProblems false`, and the graded block, where v1912 merges
-free-standing baffles) and 6 variants with a generated icosphere STL
-(outside, graded, two regions, with a box shell for face merging, merge
+free-standing baffles), a sphere with a level-3 shell on the graded block (straight-edge points
+restored), and 7 variants with a generated icosphere STL (outside, graded,
+two regions, a finer region with non-manifold points, with a box shell for face merging, merge
 undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
 `wrongFaces` and log all identical. A must-fail control changes a
 sphere's radius; a dict with `snap true` must be refused.

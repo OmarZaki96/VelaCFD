@@ -2534,6 +2534,153 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             edgeTest(0);
         }
 
+        // meshRefinement::dupNonManifoldPoints (localPointRegion +
+        // duplicatePoints): a boundary point whose cells fall apart into
+        // several groups (connected through internal faces using the point)
+        // gets one copy per further group, numbered after the existing
+        // points; the faces of those groups use the copies. Copies get
+        // the level of their point.
+        auto dupNonManifoldPoints = [&]() {
+            const label nInt = mesh.nInternalFaces(), nBnd = mesh.nFaces() - nInt;
+            const auto cells = quality::cellFaces(mesh);
+            std::vector<char> candidatePoint(static_cast<std::size_t>(mesh.nPoints()), 0);
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                const std::string& t = mesh.patches[pi].type;
+                if (t == "cyclic" || t == "cyclicAMI" || t == "processor" || t == "processorCyclic") continue;
+                for (label i = 0; i < mesh.patches[pi].size; ++i) {
+                    const label f = mesh.patches[pi].start + i;
+                    for (label k = 0; k < mesh.faceSize(f); ++k) candidatePoint[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                }
+            }
+            std::vector<label> candFaces, candCellsIns;
+            std::vector<char> cellSeen(static_cast<std::size_t>(mesh.nCells), 0);
+            for (label f = 0; f < mesh.nFaces(); ++f) {
+                bool any = false;
+                for (label k = 0; k < mesh.faceSize(f) && !any; ++k) any = candidatePoint[static_cast<std::size_t>(mesh.face(f)[k])];
+                if (!any) continue;
+                candFaces.push_back(f);
+                for (label c : {mesh.owner[static_cast<std::size_t>(f)],
+                                f < nInt ? mesh.neighbour[static_cast<std::size_t>(f)] : label(-1)})
+                    if (c >= 0 && !cellSeen[static_cast<std::size_t>(c)]) {
+                        cellSeen[static_cast<std::size_t>(c)] = 1;
+                        candCellsIns.push_back(c);
+                    }
+            }
+            const std::vector<label> candFaceOrder = labelHashSetOrder(candFaces, 2 * nBnd);
+            const std::vector<label> candCells = labelHashSetOrder(candCellsIns, nBnd);
+            std::vector<std::vector<label>> minRegion(static_cast<std::size_t>(mesh.nFaces()));
+            for (label f : candFaces) {
+                const label own = mesh.owner[static_cast<std::size_t>(f)];
+                const label v = f < nInt ? std::min(own, mesh.neighbour[static_cast<std::size_t>(f)]) : own;
+                minRegion[static_cast<std::size_t>(f)].assign(static_cast<std::size_t>(mesh.faceSize(f)), v);
+            }
+            for (;;) {
+                label nChanged = 0;
+                for (label c : candCells) {
+                    std::map<label, label> minPoint;
+                    for (label f : cells[static_cast<std::size_t>(c)]) {
+                        const auto& mr = minRegion[static_cast<std::size_t>(f)];
+                        if (mr.empty()) continue;
+                        for (label k = 0; k < mesh.faceSize(f); ++k) {
+                            const label p = mesh.face(f)[k];
+                            const auto it = minPoint.find(p);
+                            if (it == minPoint.end())
+                                minPoint[p] = mr[static_cast<std::size_t>(k)];
+                            else
+                                it->second = std::min(it->second, mr[static_cast<std::size_t>(k)]);
+                        }
+                    }
+                    for (label f : cells[static_cast<std::size_t>(c)]) {
+                        auto& mr = minRegion[static_cast<std::size_t>(f)];
+                        if (mr.empty()) continue;
+                        for (label k = 0; k < mesh.faceSize(f); ++k) {
+                            const label v = minPoint.at(mesh.face(f)[k]);
+                            if (v != mr[static_cast<std::size_t>(k)]) {
+                                mr[static_cast<std::size_t>(k)] = v;
+                                ++nChanged;
+                            }
+                        }
+                    }
+                }
+                if (nChanged == 0) break;
+            }
+            // countPointRegions
+            std::vector<label> minPointRegion(static_cast<std::size_t>(mesh.nPoints()), -1);
+            std::map<label, label> meshPointMap;  // point -> local
+            std::vector<label> pointIns;
+            std::vector<std::vector<label>> pointRegions;
+            std::set<label> faceMap;
+            for (label f : candFaceOrder) {
+                if (f < nInt) continue;
+                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                    const label p = mesh.face(f)[k];
+                    if (!candidatePoint[static_cast<std::size_t>(p)]) continue;
+                    const label region = minRegion[static_cast<std::size_t>(f)][static_cast<std::size_t>(k)];
+                    label& mp = minPointRegion[static_cast<std::size_t>(p)];
+                    if (mp == -1) {
+                        mp = region;
+                    } else if (mp != region) {
+                        const auto it = meshPointMap.find(p);
+                        if (it != meshPointMap.end()) {
+                            auto& regs = pointRegions[static_cast<std::size_t>(it->second)];
+                            if (std::find(regs.begin(), regs.end(), region) == regs.end()) regs.push_back(region);
+                        } else {
+                            meshPointMap[p] = static_cast<label>(pointRegions.size());
+                            pointIns.push_back(p);
+                            pointRegions.push_back({mp, region});
+                        }
+                        faceMap.insert(f);
+                    }
+                }
+            }
+            for (label f : candFaceOrder) {
+                if (f >= nInt) continue;
+                for (label k = 0; k < mesh.faceSize(f); ++k)
+                    if (meshPointMap.count(mesh.face(f)[k])) faceMap.insert(f);
+            }
+            // duplicatePoints::setRefinement
+            const label nP = mesh.nPoints();
+            std::vector<Vec3> newPts;
+            std::vector<label> newMaster;
+            std::vector<std::vector<label>> dups(pointRegions.size());
+            for (label p : labelHashSetOrder(pointIns, static_cast<label>(candFaces.size() / 100))) {
+                const label li = meshPointMap.at(p);
+                auto& d = dups[static_cast<std::size_t>(li)];
+                d.push_back(p);
+                for (std::size_t i = 1; i < pointRegions[static_cast<std::size_t>(li)].size(); ++i) {
+                    d.push_back(nP + static_cast<label>(newPts.size()));
+                    newPts.push_back(mesh.points[static_cast<std::size_t>(p)]);
+                    newMaster.push_back(p);
+                }
+            }
+            std::vector<TopoFace> tf = topoFaces(mesh);
+            for (label f : faceMap) {
+                auto& v = tf[static_cast<std::size_t>(f)].v;
+                for (std::size_t k = 0; k < v.size(); ++k) {
+                    const auto it = meshPointMap.find(v[k]);
+                    if (it == meshPointMap.end()) continue;
+                    const auto& regs = pointRegions[static_cast<std::size_t>(it->second)];
+                    const label reg = minRegion[static_cast<std::size_t>(f)][k];
+                    const std::size_t idx = static_cast<std::size_t>(std::find(regs.begin(), regs.end(), reg) - regs.begin());
+                    if (idx >= regs.size()) fatal("internal: face region not found for a duplicated point");
+                    v[k] = dups[static_cast<std::size_t>(it->second)][idx];
+                }
+            }
+            if (engineOn) {
+                fixedCellLevel = hex.cellLevel();
+                fixedPointLevel = hex.pointLevel();
+                engineOn = false;
+            }
+            PolyMesh ext = mesh;
+            for (std::size_t i = 0; i < newPts.size(); ++i) {
+                ext.points.push_back(newPts[i]);
+                fixedPointLevel.push_back(fixedPointLevel[static_cast<std::size_t>(newMaster[i])]);
+                st.pointZone.push_back(-1);
+            }
+            const TopoResult r = changeMesh(ext, tf, std::vector<char>(static_cast<std::size_t>(ext.nCells), 0),
+                                            std::vector<char>(ext.points.size(), 0));
+            applyChange(r, {}, false);
+        };
         std::cout << "\nHandling cells with snap problems\n---------------------------------\n\n";
         baffleAndSplit(handleSnapProblems);
         mergeFreeStanding();
@@ -2541,7 +2688,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const label nNonManifold = nonManifoldPoints(mesh, quality::cellFaces(mesh));
             std::cout << "dupNonManifoldPoints : Found : " << nNonManifold << " non-manifold points (out of "
                       << mesh.nPoints() << ")\n";
-            if (nNonManifold > 0) io::refuse(kTool, "duplicating non-manifold points");
+            if (nNonManifold > 0) dupNonManifoldPoints();
             const std::size_t nCouples = duplicateFaces(mesh).size();
             std::cout << "Detected unsplittable baffles : " << nCouples << "\n";
             if (nCouples > 0) io::refuse(kTool, "merging unsplittable baffles");

@@ -4430,6 +4430,13 @@ EOF2
             'b { mode inside; levels ((1E15 2)); }' '' -overwrite
         TRI=$S/ball.stl SURF='ball { level (2 2); }' LOC=$OUT shm_variant stlShellTransition plain "$TRIBALL $SHB" \
             'b { mode inside; levels ((1E15 3)); }' '' -overwrite
+        # A finer top region: its baffle points are non-manifold and get duplicated.
+        TRI=$S/ball2r.stl SURF='ball { level (1 1); regions { top { level (2 2); patchInfo { type patch; } } } }' \
+            LOC=$OUT shm_variant stlRegionLevels plain 'ball { type triSurfaceMesh; file "ball2r.stl"; }' '' '' -overwrite
+        # Graded block, level-3 shell: removed straight-edge points restored.
+        SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceGradedShell3 graded \
+            "$BALL b { type searchableBox; min (0.1 0.1 0.1); max (0.45 0.5 0.45); }" \
+            'b { mode inside; levels ((1E15 3)); }' '' -overwrite
         TRI=$S/ball2r.stl SURF='ball { level (1 1); }' shm_variant stlTwoRegions plain \
             'ball { type triSurfaceMesh; file "ball2r.stl"; }' '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.
