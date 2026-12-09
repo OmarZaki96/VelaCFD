@@ -1433,7 +1433,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             }
         if (specie.empty()) continue;
         r->film = std::make_unique<fv::volScalarField>(*r->ctx, specie + "Thickness", scalar(0), "calculated");
-        r->fluid->setExtraWriteData([this, r](std::vector<io::FieldData>& data) {
+        r->fluid->setExtraWriteData([r](std::vector<io::FieldData>& data) {
             std::vector<scalar> b(static_cast<std::size_t>(r->ctx->nBoundaryFaces()), scalar(0));
             bool any = false;
             for (const Coupling& c : r->couplings) {
