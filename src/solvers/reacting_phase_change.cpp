@@ -21,6 +21,7 @@
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 
@@ -385,11 +386,13 @@ void TwoPhaseEulerSolver::correctPairInterfaceThermo() {
             m[c] = (scalar(1) - rel) * md + rel * mNew;
         });
     const auto stats = [&](const scalar* x) {
-        const scalar mn = minOf(nc, x);
-        const scalar hi =
-            parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; }, std::numeric_limits<scalar>::lowest());
-        const scalar sum = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; });
-        log_ << ": min = " << num(mn) << ", mean = " << num(sum / static_cast<scalar>(nc)) << ", max = " << num(hi);
+        // Over all processes of a decomposed run (OpenFOAM's gMin, gAverage, gMax).
+        const scalar mn = parallel::min(minOf(nc, x));
+        const scalar hi = parallel::max(
+            parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; }, std::numeric_limits<scalar>::lowest()));
+        scalar sn[2] = {parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; }), static_cast<scalar>(nc)};
+        parallel::sum(sn, 2);
+        log_ << ": min = " << num(mn) << ", mean = " << num(sn[0] / sn[1]) << ", max = " << num(hi);
     };
     log_ << "Tf." << pcp().name;
     stats(tf);
@@ -398,7 +401,7 @@ void TwoPhaseEulerSolver::correctPairInterfaceThermo() {
         const fv::FvView v = ctx_->view();
         log_ << "iDmdt." << pcp().name;
         stats(m);
-        const scalar I = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * m[c]; });
+        const scalar I = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * m[c]; }));
         log_ << ", integral = " << num(I) << "\n";
     }
     correctWallPhaseChange();
@@ -407,7 +410,7 @@ void TwoPhaseEulerSolver::correctPairInterfaceThermo() {
         const scalar* w = pcp().wDmdt.data();
         log_ << "wDmdt." << pcp().name;
         stats(w);
-        const scalar I = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * w[c]; });
+        const scalar I = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * w[c]; }));
         log_ << ", integral = " << num(I) << "\n";
     }
 }

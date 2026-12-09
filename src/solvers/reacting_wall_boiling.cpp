@@ -241,7 +241,12 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
     const thermo::FluidThermo& th = *ph.thermo;
     const fv::PatchField<scalar>& apf = ph.alphat->patchField(w.patch);
     const label n = apf.size(), b0 = apf.boundaryStart(), s0 = apf.start();
-    if (n == 0) return;
+    if (n == 0) {
+        // Decomposed runs: the liquid's alphahe below is a field (a halo
+        // exchange that every process takes part in).
+        if (w.boiling && w.liquid) (void)th.alphahe();
+        return;
+    }
     const JayCoeffs jc{w.Prt, w.kappa, w.E, sqrtS(sqrtS(w.Cmu))};
     // he snGrad on the patch (the patch's own for fixed-gradient energy).
     const fv::volScalarField& he = th.he();

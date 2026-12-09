@@ -327,16 +327,14 @@ MultiphaseEulerSolver::MultiphaseEulerSolver(const std::string& caseDir, std::os
           s.readU = false;
           return s;
       }()) {
-    // Plain cyclic patches are supported; other coupled patches and
-    // decomposed runs are not validated.
-    if (parallel::active() && parallel::nRanks() > 1)
-        io::refuse("multiphaseEulerFoamDecomposed",
-                   "decomposed (parallel) multiphaseEulerFoam runs are not implemented yet");
+    // Cyclic patches and decomposed runs (processor, processorCyclic) are
+    // supported; other coupled patches (cyclicAMI, ...) are not validated.
     for (const Patch& pt : ctx_->patches())
-        if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic")
-            io::refuse("multiphaseEulerFoamCoupled",
-                       "patch " + pt.name + ": " + pt.type +
-                           " patches in multiphaseEulerFoam cases are not implemented yet (cyclic is)");
+        if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic" && pt.type != "processor" &&
+            pt.type != "processorCyclic")
+            io::refuse(
+                "multiphaseEulerFoamCoupled",
+                "patch " + pt.name + ": " + pt.type + " patches in multiphaseEulerFoam cases are not implemented yet");
     if (schemes_.ddt("default").kind != fv::DdtScheme::Kind::Euler)
         io::refuse("multiphaseEulerFoamDdt", case_.fvSchemes().sourceName() +
                                                  ": multiphaseEulerFoam cases need the Euler ddt scheme (others "

@@ -88,16 +88,13 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
           s.readU = false;
           return s;
       }()) {
-    // Plain cyclic patches are supported; other coupled patches and
-    // decomposed runs are not validated.
-    if (parallel::active() && parallel::nRanks() > 1)
-        io::refuse("twoPhaseEulerFoamDecomposed",
-                   "decomposed (parallel) twoPhaseEulerFoam runs are not implemented yet");
+    // Cyclic patches and decomposed runs (processor, processorCyclic) are
+    // supported; other coupled patches (cyclicAMI, ...) are not validated.
     for (const Patch& pt : ctx_->patches())
-        if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic")
-            io::refuse("twoPhaseEulerFoamCoupled",
-                       "patch " + pt.name + ": " + pt.type +
-                           " patches in twoPhaseEulerFoam cases are not implemented yet (cyclic is)");
+        if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic" && pt.type != "processor" &&
+            pt.type != "processorCyclic")
+            io::refuse("twoPhaseEulerFoamCoupled", "patch " + pt.name + ": " + pt.type +
+                                                       " patches in twoPhaseEulerFoam cases are not implemented yet");
     for (const char* term : {"default"}) {
         if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
             io::refuse("twoPhaseEulerFoamDdt", case_.fvSchemes().sourceName() +
@@ -1389,12 +1386,13 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
                 if (pt.type == "inletOutlet") pt.dict.remove("phi");
                 pt.dict.setText("type", pt.type);
                 if (pt.type != "fixedValue" && pt.type != "zeroGradient" && pt.type != "inletOutlet" &&
-                    pt.type != "calculated" && pt.type != "empty" && pt.type != "kqRWallFunction")
+                    pt.type != "calculated" && pt.type != "empty" && pt.type != "kqRWallFunction" &&
+                    pt.type != "cyclic" && pt.type != "processor")
                     io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type + " of " +
                                                       ml.kData().name + "/" + ml.epsilonData().name +
                                                       " is not implemented for the mixture fields (fixedValue, "
                                                       "zeroGradient, kqRWallFunction, epsilonWallFunction, "
-                                                      "inletOutlet, calculated)");
+                                                      "inletOutlet, calculated, cyclic)");
             }
             (f == 0 ? mx.km : mx.epsm) = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, data));
         }

@@ -57,11 +57,12 @@ if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "191
     cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
     OFENV="$WORK/shim/libdigest.so"
 fi
-ofRun() {  # solver args...: OpenFOAM solvers, interFoam with the shim
-    if [ "$1" = interFoam ] && [ -n "$OFENV" ]; then LD_PRELOAD="$OFENV" "$@"; else "$@"; fi
+needsShim() { [ -n "$OFENV" ] && [[ $1 == interFoam || $1 == *EulerFoam ]]; }
+ofRun() {  # solver args...: OpenFOAM solvers, interFoam and the Euler solvers with the shim
+    if needsShim "$1"; then LD_PRELOAD="$OFENV" "$@"; else "$@"; fi
 }
 ofMpi() {  # n solver
-    if [ "$2" = interFoam ] && [ -n "$OFENV" ]; then
+    if needsShim "$2"; then
         $MPIRUN -np "$1" -x LD_PRELOAD="$OFENV" "$2" -parallel
     else
         $MPIRUN -np "$1" "$2" -parallel
@@ -289,6 +290,54 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     interCase laminar/capillaryRise "$WORK/capillaryRise" 0.001 1e-5 yes
     cases+=("capillaryRise interFoam 0.001 1_4_1 4 alpha.water U p_rgh p phi")
 fi
+
+# Euler-Euler cases: the laminar bubbleColumn tutorials of
+# twoPhaseEulerFoam, reactingTwoPhaseEulerFoam (also with faceMomentum and
+# with cyclic side walls), reactingMultiphaseEulerFoam and
+# multiphaseEulerFoam, with linear convection (limitedLinear switches on
+# round-off), linear solvers converged to 1e-13 (multiphaseEulerFoam's
+# p_rgh to 1e-17: its light air drifts otherwise) and 0.02 s (0.05 s).
+eulerCase() {  # app tutorial dst endTime
+    local c=$3
+    newCase "$TUT/multiphase/$1/$2" "$c"
+    for f in "$c"/0/alpha.*.orig; do [ -e "$f" ] && cp "$f" "${f%.orig}"; done
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && LD_PRELOAD="$OFENV" setFields > log.setFields 2>&1) ||
+        { echo "$c: case generation failed"; exit 1; }
+    fd -entry endTime -set "$4" "$c/system/controlDict"
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set "$4" "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    local pt=1e-13; [ "$1" = multiphaseEulerFoam ] && pt=1e-17
+    for k in p_rgh p_rghFinal '"pcorr.*"'; do
+        fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance $pt; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+    done
+    for k in '"U.*"' '"e.*"' '"(e|h).*"'; do
+        foamDictionary -entry solvers -keywords "$c/system/fvSolution" 2> /dev/null | grep -qxF -- "$k" || continue
+        fd -entry "solvers/$k" -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }' "$c/system/fvSolution"
+    done
+    sed -i 's/Gauss limitedLinearV\? 1;/Gauss linear;/' "$c/system/fvSchemes"
+    ! grep -q "limitedLinear" "$c/system/fvSchemes" || { echo "$c: scheme edit failed"; exit 1; }
+}
+eulerFields="alpha.air U.air U.water p_rgh p phi.air phi.water"
+eulerCase twoPhaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnEuler" 0.02
+cases+=("bubbleColumnEuler twoPhaseEulerFoam 0.02 2_2_1 4 $eulerFields T.air T.water")
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnReacting" 0.02
+cases+=("bubbleColumnReacting reactingTwoPhaseEulerFoam 0.02 2_2_1 4 $eulerFields T.air T.water")
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnReactingFace" 0.01
+fd -entry PIMPLE/faceMomentum -set yes "$WORK/bubbleColumnReactingFace/system/fvSolution"
+fd -entry deltaT -set 0.001 "$WORK/bubbleColumnReactingFace/system/controlDict"
+cases+=("bubbleColumnReactingFace reactingTwoPhaseEulerFoam 0.01 1_3_1 3 $eulerFields T.air T.water")
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnReactingCyclic" 0.02
+python3 "$HERE/../multiphase/euler_cyclic_variant.py" "$WORK/bubbleColumnReactingCyclic" ||
+    { echo "bubbleColumnReactingCyclic: cyclic variant failed"; exit 1; }
+rm -rf "$WORK/bubbleColumnReactingCyclic/constant/polyMesh"
+cases+=("bubbleColumnReactingCyclic reactingTwoPhaseEulerFoam 0.02 2_1_1 2 $eulerFields T.air T.water")
+eulerCase reactingMultiphaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnMultiphase" 0.02
+cases+=("bubbleColumnMultiphase reactingMultiphaseEulerFoam 0.02 1_3_1 3 $eulerFields T.air T.water")
+eulerCase multiphaseEulerFoam bubbleColumn "$WORK/bubbleColumnMultiphaseEuler" 0.05
+cases+=("bubbleColumnMultiphaseEuler multiphaseEulerFoam 0.05 2_2_1 4 $eulerFields")
 
 # Moving meshes: mixerVesselAMI2D (solidBody rotation of the rotor zone,
 # cyclicAMI between rotor and stator), with the AMI pair on one processor
@@ -611,6 +660,11 @@ for entry in "${cases[@]}"; do
     # Must-fail control.
     if [ "$ofSolver" = interFoam ]; then
         python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water nu 1.001 > /dev/null
+    elif [ -f "$vc/constant/thermophysicalProperties.water" ]; then
+        sed -i 's/^\( *rho0  *\)1027;/\11028;/' "$vc/constant/thermophysicalProperties.water"
+        grep -q "rho0  *1028;" "$vc/constant/thermophysicalProperties.water" || { echo "  control edit failed"; fail=1; }
+    elif [[ $ofSolver == *EulerFoam ]]; then
+        python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water rho 1.001 > /dev/null
     elif [ -f "$vc/constant/thermophysicalProperties" ]; then
         python3 "$HERE/../compressible/perturb_mu.py" "$vc" 1.001
     else
