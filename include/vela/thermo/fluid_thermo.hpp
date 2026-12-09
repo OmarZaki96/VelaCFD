@@ -281,8 +281,9 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
                 m.hi[j] = a * m.hi[j] + b * s.hi[j];
                 m.lo[j] = a * m.lo[j] + b * s.lo[j];
             }
-        } else {
-            // hConstThermo / eConstThermo::operator+=
+        } else if (m.capacity != ThermoProperties::hPolynomial) {
+            // hConstThermo / eConstThermo::operator+= (hPolynomial's Hf is
+            // mixed below, once)
             m.c = a * m.c + b * s.c;
             m.Hf = a * m.Hf + b * s.Hf;
         }
