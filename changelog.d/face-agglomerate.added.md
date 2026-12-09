@@ -1,0 +1,1 @@
+- `vela faceAgglomerate` agglomerates boundary faces for view-factor radiation (finalAgglom, facesAgglomeration), identical to OpenFOAM v1912.

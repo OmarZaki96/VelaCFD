@@ -3233,5 +3233,109 @@ if selected createExternalCoupledPatchGeometry; then
     rm -rf "${X:?}"
 fi
 
+fa_pair() {  # name input-dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    if [ -n "${FA_VELA_SED:-}" ]; then sed -i "$FA_VELA_SED" "$WORK/$name.vela/constant/viewFactorsDict"; fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" faceAgglomerate "$@" >log.fa 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.fa"; fail=1; return; }
+    (cd "$WORK/$name.of" && faceAgglomerate "$@" >log.fa 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    local ok=1 res
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.fa constant/viewFactorsDict) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected faceAgglomerate; then
+    A=$WORK/fa-cases
+    rm -rf "${A:?}" && mkdir -p "$A"
+    fa_case() {  # dir blockMesh-body viewFactorsDict-body
+        mkdir -p "$1/system" "$1/constant" "$1/0"
+        local h='FoamFile { version 2.0; format ascii; class dictionary; object'
+        printf '%s controlDict; }\napplication none; startFrom startTime; startTime 0; stopAt endTime; endTime 1;\ndeltaT 1; writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 6;\n' "$h" >"$1/system/controlDict"
+        printf '%s fvSchemes; }\nddtSchemes {} gradSchemes {} divSchemes {} laplacianSchemes {} interpolationSchemes {} snGradSchemes {}\n' "$h" >"$1/system/fvSchemes"
+        printf '%s fvSolution; }\n' "$h" >"$1/system/fvSolution"
+        printf '%s blockMeshDict; }\nscale 1;\n%s\n' "$h" "$2" >"$1/system/blockMeshDict"
+        printf '%s viewFactorsDict; }\n%s\n' "$h" "$3" >"$1/constant/viewFactorsDict"
+        (cd "$1" && blockMesh >log.blockMesh 2>&1)
+    }
+    # A curved (arc) mesh: feature angles matter; a regex entry; mergeLevels.
+    fa_case "$A/annulus" '
+vertices ( (1 0 0) (2 0 0) (0 2 0) (0 1 0) (1 0 0.5) (2 0 0.5) (0 2 0.5) (0 1 0.5) );
+blocks ( hex (0 1 2 3 4 5 6 7) (7 23 5) simpleGrading (1.5 1 1) );
+edges ( arc 1 2 (1.41421356 1.41421356 0) arc 0 3 (0.70710678 0.70710678 0)
+        arc 5 6 (1.41421356 1.41421356 0.5) arc 4 7 (0.70710678 0.70710678 0.5) );
+boundary ( inner { type wall; faces ((0 4 7 3)); } outer { type wall; faces ((1 2 6 5)); }
+ sides { type patch; faces ((0 1 5 4) (3 7 6 2)); } top { type wall; faces ((4 5 6 7)); }
+ bottom { type wall; faces ((0 3 2 1)); } );' '
+writeFacesAgglomeration true;
+inner { nFacesInCoarsestLevel 9; featureAngle 5; }
+outer { nFacesInCoarsestLevel 4; featureAngle 30; mergeLevels 1; }
+"(top|bottom)" { nFacesInCoarsestLevel 13; }
+sides { nFacesInCoarsestLevel 3; featureAngle 10; mergeLevels 3; }'
+    fa_pair faceAgglomerate_annulus "$A/annulus" pass -dict constant/viewFactorsDict
+    FA_VELA_SED='s/nFacesInCoarsestLevel 9;/nFacesInCoarsestLevel 500;/' \
+        fa_pair faceAgglomerate_control "$A/annulus" fail -dict constant/viewFactorsDict
+    # Graded box with cyclic patches (never agglomerated), uniform sub-lists.
+    fa_case "$A/box" '
+vertices ( (0 0 0) (2 0 0) (2 1.2 0) (0 1.2 0) (0 0 0.6) (2 0 0.6) (2 1.2 0.6) (0 1.2 0.6) );
+blocks ( hex (0 1 2 3 4 5 6 7) (20 12 6) simpleGrading (1 2 1) );
+boundary ( left { type wall; faces ((0 4 7 3)); } right { type wall; faces ((1 2 6 5)); }
+ lower { type wall; faces ((0 1 5 4)); } upper { type patch; faces ((3 7 6 2)); }
+ front { type cyclic; neighbourPatch back; faces ((4 5 6 7)); }
+ back { type cyclic; neighbourPatch front; faces ((0 3 2 1)); } );' '
+writeFacesAgglomeration false;
+"(left|right)" { nFacesInCoarsestLevel 5; }
+lower { nFacesInCoarsestLevel 1; }
+upper { nFacesInCoarsestLevel 50; featureAngle 45; }
+front { nFacesInCoarsestLevel 10; }'
+    fa_pair faceAgglomerate_box "$A/box" pass -dict constant/viewFactorsDict
+    # 2-D: empty patches, short lists.
+    for n in 1 3; do
+        fa_case "$A/small$n" '
+vertices ( (0 0 0) (2 0 0) (2 1.2 0) (0 1.2 0) (0 0 0.6) (2 0 0.6) (2 1.2 0.6) (0 1.2 0.6) );
+blocks ( hex (0 1 2 3 4 5 6 7) (3 4 1) simpleGrading (1 1 1) );
+boundary ( left { type wall; faces ((0 4 7 3)); } right { type wall; faces ((1 2 6 5)); }
+ lower { type wall; faces ((0 1 5 4)); } upper { type patch; faces ((3 7 6 2)); }
+ front { type empty; faces ((4 5 6 7)); } back { type empty; faces ((0 3 2 1)); } );' "
+writeFacesAgglomeration true;
+\".*\" { nFacesInCoarsestLevel $n; }"
+        fa_pair faceAgglomerate_small$n "$A/small$n" pass -dict constant/viewFactorsDict
+    done
+    # The tutorials, after their Allrun.pre steps.
+    R=$TUT/heatTransfer/chtMultiRegionSimpleFoam/multiRegionHeaterRadiation
+    if [ -d "$R" ]; then
+        cp -r "$R" "$A/mhr" && chmod -R u+w "$A/mhr"
+        (
+            cd "$A/mhr" && cp -r 0.orig 0 && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1 &&
+                splitMeshRegions -cellZones -overwrite >log.split 2>&1
+            for r in bottomAir topAir heater leftSolid rightSolid; do changeDictionary -region $r >log.cd.$r 2>&1; done
+        )
+        for r in bottomAir topAir; do
+            fa_pair faceAgglomerate_heaterRadiation_$r "$A/mhr" pass -region $r -dict constant/viewFactorsDict
+        done
+    fi
+    R=$TUT/heatTransfer/chtMultiRegionFoam/externalSolarLoad
+    if [ -d "$R" ]; then
+        cp -r "$R" "$A/esl" && chmod -R u+w "$A/esl"
+        (
+            cd "$A/esl" && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1 &&
+                splitMeshRegions -cellZones -overwrite >log.split 2>&1
+            rm -rf 0 0/domain3 constant/domain3 system/domain3 && cp -r 0.orig 0
+            for r in air floor solid; do changeDictionary -region $r -subDict dictionaryReplacement >log.cd.$r 2>&1; done
+        )
+        fa_pair faceAgglomerate_externalSolarLoad "$A/esl" pass -region air -dict constant/viewFactorsDict
+    fi
+    rm -rf "${A:?}"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

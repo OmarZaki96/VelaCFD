@@ -24,6 +24,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
 | `vela createExternalCoupledPatchGeometry` | createExternalCoupledPatchGeometry | done |
+| `vela faceAgglomerate` | faceAgglomerate | done |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
@@ -857,6 +858,34 @@ The `createExternalCoupledPatchGeometry` section of
 for externalCoupledSquareBendLiq and externalCoupledHeater (as their Allrun
 scripts call it), `-region`, `-commsDir` and regular-expression groups. A
 must-fail control changes VelaCFD's writePrecision.
+
+## faceAgglomerate
+
+```bash
+vela faceAgglomerate [-case <dir>] [-region <name>] [-dict <file>]
+```
+
+Agglomerates the faces of the boundary patches named in
+`constant/[<region>/]viewFactorsDict` (or `-dict`; a relative path is taken
+in the region's directory, as OpenFOAM does) for view-factor radiation.
+Each entry (a patch name or a regular expression) holds
+`nFacesInCoarsestLevel`, `featureAngle` (default 0) and `mergeLevels`
+(default 2). Faces are paired level by level with the neighbour that shares
+the longest edge length, never across a feature angle, until the patch has
+no more than `nFacesInCoarsestLevel` coarse faces, following OpenFOAM
+v1912's pairPatchAgglomeration (including its quirks). Writes
+`constant/[<region>/]finalAgglom` (the coarse face of every face, per patch;
+coupled patches and patches not listed keep their faces) and, with
+`writeFacesAgglomeration true`, the field
+`<startTime>/[<region>/]facesAgglomeration`. Binary writeFormat is refused.
+
+### Validation
+
+The `faceAgglomerate` section of `tests/utilities/openfoam_validation.sh`
+compares both files with OpenFOAM v1912 for multiRegionHeaterRadiation
+(bottomAir, topAir), externalSolarLoad, a curved mesh with feature angles
+and mergeLevels, a graded box with cyclic patches and 2-D meshes with empty
+patches. A must-fail control changes `nFacesInCoarsestLevel`.
 
 ## mergeMeshes
 
