@@ -519,6 +519,12 @@ refinement, children hold their parent's exact value; a TVD scheme
 limit from the sign of a round-off-sized gradient, in OpenFOAM too, so
 such runs agree with v1912 only to that round-off.
 
+`interFoam` with `correctPhi no` keeps the mapped `phi`, and its first
+alpha solve after a change uses the interface normal flux `nHatf` as
+mapped (new internal faces interpolated like `phi`), as v1912 does; the
+mixture is updated after that solve (gate damBreakWithObstacle_noCorrectPhi
+in `tests/multiphase/openfoam_validation.sh`).
+
 A 2-D mesh (`empty` front and back) is refined in 3-D, as OpenFOAM v1912
 does: a refined cell gets 8 children, so the mesh gains cell layers
 between the `empty` patches, which stay empty.
@@ -593,8 +599,7 @@ models that use it match v1912 on refined meshes, also in `interFoam`
 `tests/multiphase/openfoam_validation.sh`).
 
 Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
-`correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), interFoam with
-`correctPhi no`, other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a `constant/polyMesh` that is itself refined
+`correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a `constant/polyMesh` that is itself refined
 (with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 
