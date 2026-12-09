@@ -903,7 +903,8 @@ processor patches; the gate's LBendFriction case (seeded LBend, 4
 processes) matches VelaCFD's serial run to 5e-9 and OpenFOAM's decomposed
 run to 2e-7 (OpenFOAM's decomposed run itself differs from its serial run
 by 2e-7, which VelaCFD's serial run matches to 3e-9). MRF zones next to
-coupled patches are still refused there.
+cyclic and processor patches work too (gate cases bubbleColumnReactingMRF,
+decomposed, and bubbleColumnCyclicMRF).
 
 `tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `twoPhaseEulerFoam` and `vela -strict` on the laminar

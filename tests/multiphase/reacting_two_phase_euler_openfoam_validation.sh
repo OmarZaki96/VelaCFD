@@ -25,7 +25,8 @@
 #                           cyclic side walls (see below)
 #   bubbleColumnMRF         as bubbleColumnLinear with an MRF rotor zone,
 #                           six steps of 1e-3 s (L2 1e-6, see below);
-#                           bubbleColumnMRFFace with faceMomentum yes
+#                           bubbleColumnMRFFace with faceMomentum yes;
+#                           bubbleColumnCyclicMRF with cyclic side walls
 #   steamInjection          thermal phase change (thermalPhaseChangeTwo-
 #                           PhaseSystem, two-resistance heat transfer to the
 #                           saturation temperature, interfacial mass
@@ -466,6 +467,18 @@ EOD
     { echo "$c: zone generation failed"; exit 1; }
 cases+=("bubbleColumnMRF 0.006")
 gate[bubbleColumnMRF]="--l2:1e-6"
+# The same with cyclic side walls and the zone against the left one: the
+# cyclic faces next to the zone, on both halves, take the relative flux
+# (OpenFOAM's excluded faces, synchronised across the pair).
+c="$WORK/bubbleColumnCyclicMRF"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnMRF" "$c"
+rm -rf "$c/constant/polyMesh"
+cyclicColumn "$c"
+sed -i 's/box (0.03 0.3 -1) (0.12 0.6 1);/box (-1 0.3 -1) (0.05 0.6 1);/' "$c/system/topoSetDict"
+(cd "$c" && of topoSet > log.topoSet 2>&1 && of setsToZones -noFlipMap > log.setsToZones 2>&1) ||
+    { echo "$c: zone generation failed"; exit 1; }
+cases+=("bubbleColumnCyclicMRF 0.006")
+gate[bubbleColumnCyclicMRF]="--l2:1e-6"
 
 # Thermal phase change: the steamInjection tutorial without the injection
 # (fvOptions) and the time-step table, with faceMomentum no, fixed deltaT

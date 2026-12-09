@@ -340,6 +340,77 @@ cases+=("bubbleColumnMultiphase reactingMultiphaseEulerFoam 0.02 1_3_1 3 $eulerF
 eulerCase multiphaseEulerFoam bubbleColumn "$WORK/bubbleColumnMultiphaseEuler" 0.05
 cases+=("bubbleColumnMultiphaseEuler multiphaseEulerFoam 0.05 2_2_1 4 $eulerFields")
 
+# An MRF box (omega 2 rad/s) in the reacting bubble column, cut by all
+# three processor patches, 3 steps of 1e-3 s (rotation amplifies round-off).
+c="$WORK/bubbleColumnReactingMRF"
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$c" 0.003
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+cat > "$c/system/topoSetDict" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.03 0.3 -1) (0.12 0.6 1); } }
+);
+EOD
+cat > "$c/constant/MRFProperties" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone rotor; active yes; nonRotatingPatches (); origin (0.075 0.45 0); axis (0 0 1); omega constant 2; }
+EOD
+(cd "$c" && LD_PRELOAD="$OFENV" topoSet > log.topoSet 2>&1 && LD_PRELOAD="$OFENV" setsToZones -noFlipMap > log.setsToZones 2>&1) ||
+    { echo "$c: zone generation failed"; exit 1; }
+cases+=("bubbleColumnReactingMRF reactingTwoPhaseEulerFoam 0.003 2_2_1 4 $eulerFields T.air T.water")
+
+# MRF zone cut by processor patches: the simpleFoam mixerVessel2D tutorial
+# (rotor zone in the middle, decomposed 2 x 2 through it) as a laminar
+# pimpleFoam case with a ramped omega and a non-rotating stator, 5 steps,
+# and as the simpleFoam k-epsilon case, 10 iterations. The coupled faces of
+# the zone take the relative flux (OpenFOAM's excluded faces).
+c="$WORK/mixerMRFPimple"
+newCase "$TUT/incompressible/simpleFoam/mixerVessel2D" "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+c2="$WORK/mixerMRFSimple"
+rm -rf "$c2" && cp -r "$c" "$c2"
+tight "$c2" p U k epsilon
+fd -entry runTimeModifiable -set false "$c2/system/controlDict"
+fd -entry endTime -set 10 "$c2/system/controlDict"
+fd -entry writeInterval -set 10 "$c2/system/controlDict"
+fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c2/system/fvSchemes"
+fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$c2/system/fvSchemes"
+cases+=("mixerMRFSimple simpleFoam 10 2_2_1 4 U p phi k epsilon nut")
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$c/constant/turbulenceProperties"
+rm -f "$c/0/k" "$c/0/epsilon" "$c/0/nut"
+fd -entry application -set pimpleFoam "$c/system/controlDict"
+fd -entry deltaT -set 0.0005 "$c/system/controlDict"
+fd -entry endTime -set 0.0025 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry runTimeModifiable -set false "$c/system/controlDict"
+cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default backward; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss limitedLinearV 1; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "(p|pFinal)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "(U|UFinal)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF2
+sed -i 's/omega *104.72;/omega table ((0 50) (0.01 150));/; s/nonRotatingPatches ();/nonRotatingPatches (stator);/' \
+    "$c/constant/MRFProperties"
+grep -q "nonRotatingPatches (stator);" "$c/constant/MRFProperties" || { echo "$c: MRF edit failed"; exit 1; }
+cases+=("mixerMRFPimple pimpleFoam 0.0025 2_2_1 4 U p phi")
+
 # Kinetic theory with Schaeffer friction across processor patches: the RAS
 # LBend tutorial with a seeded solids fraction 0.2-0.51 (as the
 # LBendFriction case of the reacting two-phase gate), 3 steps of 1e-6 s.
@@ -600,7 +671,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # round-off the reference cell is not a mere constant (OpenFOAM's
 # decomposed run differs from its serial one by 1e-3 in U, and by 2e-6 when
 # its serial run uses processor 0's first cell as pRefCell).
-decompRef=" mixerVesselAMI2D sixDoFBody rigidBodyBody "
+decompRef=" mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple "
 
 # --- run and compare -------------------------------------------------------------
 fail=0

@@ -15,6 +15,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
 
@@ -158,24 +159,58 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
         std::vector<bool> inZone(pm.nCells, false);
         for (label c : cz->labels) inZone[c] = true;
 
+        // Face lists in the FvMesh numbering (coupled faces are internal
+        // faces there, after the PolyMesh's internal faces).
+        const FvMesh& fm = host.ctx.mesh();
+        if (fm.patches().size() != pm.patches.size())
+            throw std::runtime_error("MRF: the finite-volume and polyMesh patch lists differ");
+        // OpenFOAM's setMRFFaces: a coupled face is excluded (relative flux,
+        // no wall velocity) when the cell on either side is in the zone
+        // (faceType synchronised with max across cyclic and processor
+        // patches): the zone indicator's ghost values give the other side.
+        std::vector<scalar> otherSide;
+        {
+            bool anyCoupled = false;
+            for (label pi = 0; pi < static_cast<label>(pm.patches.size()); ++pi)
+                anyCoupled = anyCoupled || fm.coupledPatch(pi);
+            if (parallel::any(anyCoupled)) {
+                std::vector<scalar> ind(static_cast<std::size_t>(pm.nCells), scalar(0));
+                for (label c : cz->labels) ind[static_cast<std::size_t>(c)] = 1;
+                volScalarField zf(host.ctx, "MRFZone", scalar(0), "calculated");
+                zf.setInternal(Array<scalar>(ind));
+                zf.updateGhosts();
+                otherSide = zf.internal().toHost();
+            }
+        }
         std::vector<label> internal, included, excluded;
         for (label f = 0; f < pm.nInternalFaces(); ++f)
             if (inZone[pm.owner[f]] || inZone[pm.neighbour[f]]) internal.push_back(f);
         for (label pi = 0; pi < static_cast<label>(pm.patches.size()); ++pi) {
             const Patch& p = pm.patches[pi];
             if (p.type == "empty") continue;
-            const bool coupled = p.type == "cyclic" || p.type == "processor" || p.type == "cyclicAMI" ||
-                                 p.type == "cyclicPeriodicAMI" || p.type == "cyclicACMI" || p.type == "processorCyclic";
-            if (coupled) io::refuse("MRF", "coupled patch " + p.name + " next to an MRF zone is not supported yet");
+            if (fm.coupledPatch(pi)) {
+                if (p.type != "cyclic" && p.type != "processor" && p.type != "processorCyclic")
+                    io::refuse("MRF", "coupled patch " + p.name + " (" + p.type +
+                                          ") in a case with MRF zones is not supported yet");
+                const label g0 = fm.couplings().patchGhostStart[static_cast<std::size_t>(pi)];
+                // Treated as internal faces (relative flux; zeroFilter,
+                // makeAbsolute alike): they are internal in this numbering.
+                for (label k = 0; k < p.size; ++k) {
+                    const scalar o = otherSide[static_cast<std::size_t>(pm.nCells + g0 + k)];
+                    if (inZone[pm.owner[p.start + k]] || o > scalar(0.5)) internal.push_back(fm.coupledFace(pi, k));
+                }
+                continue;
+            }
             const bool exclude = matchesAny(nonRot, p.name);
+            const label fvStart = fm.patches()[static_cast<std::size_t>(pi)].start;
             std::vector<label> local;
             for (label k = 0; k < p.size; ++k) {
                 const label f = p.start + k;
                 if (!inZone[pm.owner[f]]) continue;
                 if (exclude) {
-                    excluded.push_back(f);
+                    excluded.push_back(fvStart + k);
                 } else {
-                    included.push_back(f);
+                    included.push_back(fvStart + k);
                     local.push_back(k);
                 }
             }
