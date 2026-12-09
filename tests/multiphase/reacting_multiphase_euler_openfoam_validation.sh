@@ -35,6 +35,11 @@
 #   column3PhaseCompression column3Phase with interface compression
 #   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
 #                           middle of the column; 0.06 s
+#   wallBoiling1D_2phase, wallBoiling1D_3phase
+#                           the RAS wall-boiling tutorials
+#                           (thermalPhaseChangeMultiphaseSystem; one and two
+#                           boiling pairs), both walls heated, 4 ms (see
+#                           nphaseBoilingCase)
 #   mixerVessel2D           the four-phase MRF tutorial (water, oil, mercury,
 #                           air; rotor zone at 10.472 rad/s), 3 steps of 1e-5
 #                           (see the aliasing note below)
@@ -198,7 +203,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate fieldsOf velaEnv
+declare -A gate fieldsOf velaEnv ctrlOf tfileOf
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -410,6 +415,78 @@ fieldsOf[mixerVessel2D]="alpha.water alpha.oil alpha.mercury alpha.air p_rgh p
     U.water U.oil U.mercury U.air T.water T.oil T.mercury T.air phi.water phi.oil phi.mercury phi.air"
 velaEnv[mixerVessel2D]="VELA_EMULATE_V1912_ALIASING=1"
 
+# Wall boiling (thermalPhaseChangeMultiphaseSystem, RAS tutorials): both
+# walls heated (q 5e5, the tutorials' second stage) from t = 0 with a seeded
+# vapour fraction (exact-zero fractions amplify round-off) and every phase
+# at the saturation temperature (373 K; the tutorials' subcooled 368 K
+# condenses the seeded vapour to nothing within a few cells and drives
+# OpenFOAM's own vapour temperature negative), 40 steps of 1e-4 s (in the
+# next millisecond the wall boiling switches on along the wall, and that
+# switch amplifies round-off by orders of magnitude). Energy solves take a fixed 40 sweeps (the codes normalise the
+# residual of the nearly uniform water energy differently), convection is
+# linear (limitedLinear switches on round-off in uniform fields), and the
+# settings neither code reads are removed (-strict).
+# nphaseBoilingCase name tutorial vapour-phases fields
+nphaseBoilingCase() {
+    local c="$WORK/$1" w v
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/RAS/$2" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry endTime -set 0.004 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry deltaT -set 1e-4 "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 10 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "${tightPCG/1e-13/1e-12}" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "${tightPCG/1e-13/1e-12}" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon).*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(e|h).*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-30; relTol 0; maxIter 40; minIter 1; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/; s/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+    for w in wall1 wall2; do
+        fd -entry "boundaryField/$w/q" -set "uniform 5e5" "$c/0/T.liquid"
+        fd -entry "boundaryField/$w/phase" -remove "$c/0/T.liquid"
+    done
+    sed -i 's/uniform 368;/uniform 373;/g' "$c"/0/T.*
+    # A constant saturation model reads no function1 settings.
+    if foamDictionary -entry saturationModel/function "$c/constant/phaseProperties" > /dev/null 2>&1; then
+        fd -entry saturationModel/function -remove "$c/constant/phaseProperties"
+        fd -entry saturationModel/functionCoeffs -remove "$c/constant/phaseProperties"
+    fi
+    # Pure phases read no Sc (the 3-phase tutorial's liquid has one).
+    if foamDictionary -entry liquid/Sc "$c/constant/phaseProperties" > /dev/null 2>&1; then
+        fd -entry liquid/Sc -remove "$c/constant/phaseProperties"
+    fi
+    # phaseFraction partitioning reads no alphaCrit.
+    sed -i '/type *phaseFraction;/{n;/alphaCrit/d}' "$c"/0/alphat.*
+    for v in $3; do
+        fd -entry internalField -set 'uniform 0.01' "$c/0/alpha.$v"
+        fd -entry boundaryField/inlet/value -set 'uniform 0.01' "$c/0/alpha.$v"
+    done
+    w=$(awk -v n="$(echo $3 | wc -w)" 'BEGIN { printf "%.2f", 1 - 0.01 * n }')
+    fd -entry internalField -set "uniform $w" "$c/0/alpha.liquid"
+    fd -entry boundaryField/inlet/value -set "uniform $w" "$c/0/alpha.liquid"
+    cases+=("$1 0.004")
+    fieldsOf[$1]=$4
+    ctrlOf[$1]='s/^\( *rho  *\)959;/\1960;/'
+    tfileOf[$1]=constant/thermophysicalProperties.liquid
+}
+nphaseBoilingCase wallBoiling1D_2phase wallBoiling1D_2phase gas \
+    "alpha.gas alpha.liquid p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid
+    k.liquid epsilon.liquid nut.liquid alphat.liquid
+    iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
+nphaseBoilingCase wallBoiling1D_3phase wallBoiling1D_3phase "gas gas2" \
+    "alpha.gas alpha.gas2 alpha.liquid p_rgh p U.gas U.gas2 U.liquid T.gas T.gas2 T.liquid
+    phi.gas phi.gas2 phi.liquid k.liquid epsilon.liquid nut.liquid alphat.liquid
+    iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid
+    iDmdt.gas2AndLiquid wDmdt.gas2AndLiquid wMDotL.gas2AndLiquid Tf.gas2AndLiquid"
+
 # faceMomentum yes variants (pUf/UEqns.H and pUf/pEqn.H): face drag and
 # virtual mass, face lift, turbulent dispersion and MRF zones.
 for n in bubbleColumnLinear column3Phase column3PhaseLift column3PhaseMRF; do
@@ -481,8 +558,9 @@ for entry in "${cases[@]}"; do
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
     # Must-fail control: water density x 1.001.
-    sed -i "$waterUp" "${v}_control/$water"
-    if cmp -s "${v}_control/$water" "$c/$water"; then
+    tf=${tfileOf[$name]:-$water}
+    sed -i "${ctrlOf[$name]:-$waterUp}" "${v}_control/$tf"
+    if cmp -s "${v}_control/$tf" "$c/$tf"; then
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
     vela "${v}_control" "${v}_control/log.vela" "${velaEnv[$name]:-}" || { echo "$name: control run failed"; fail=1; continue; }

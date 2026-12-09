@@ -167,8 +167,6 @@ void TwoPhaseEulerSolver::readPhaseChangeWall(int i, label patch, const io::Dict
             io::refuse("bc", where +
                                  ": alphatWallBoilingWallFunction needs a thermal phase change system "
                                  "(thermalPhaseChangeTwoPhaseSystem) in Vela");
-        if (multiphaseSystem_ || nPhases() != 2)
-            io::refuse("bc", where + ": alphatWallBoilingWallFunction is implemented for two-phase systems");
         const std::string other = d.get<std::string>("otherPhase");
         w->other = -1;
         for (int j = 0; j < nPhases(); ++j)

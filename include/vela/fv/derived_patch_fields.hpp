@@ -427,6 +427,9 @@ private:
     Array<T> sendBuf_, recvBuf_;
     bool setAverage_ = false;
     T average_{};
+    // The sampled field when it is not this one (OpenFOAM's "field"), looked
+    // up at each update; empty for the field itself.
+    std::string sourceField_;
     scalar area_ = 0;
 };
 

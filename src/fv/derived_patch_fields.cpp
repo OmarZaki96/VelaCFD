@@ -1018,14 +1018,12 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
                    "patch " + pn + ": mapped interpolationScheme " + scheme + " is not supported yet (cell is)");
     }
     // OpenFOAM writes the sampled field's name as "field" (read as
-    // "field" or "fieldName"); sampling another field is not supported.
+    // "field" or "fieldName"); another field of the same type is looked up
+    // when the patch updates.
     for (const char* key : {"field", "fieldName"}) {
         if (!d.found(key)) continue;
         const std::string f = d.get<std::string>(key);
-        if (f != spec.fieldName) {
-            io::refuse("mappedFieldName",
-                       "patch " + pn + ": mapped " + key + " " + f + " (sampling another field) is not supported yet");
-        }
+        if (f != spec.fieldName) sourceField_ = f;
     }
     setAverage_ = d.getOrDefault<bool>("setAverage", false);
     if (d.found("average")) {
@@ -1082,6 +1080,17 @@ void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     // nearestPatchFace samples the boundary values of the sample patch.
     if (samplesFaces_ && !args.boundary) return;
     const T* source = static_cast<const T*>(samplesFaces_ ? args.boundary : args.internal);
+    if (!sourceField_.empty()) {
+        const VolField<T>* src = nullptr;
+        if constexpr (std::is_same_v<T, scalar>) src = this->ctx_.registry().scalarField(sourceField_);
+        if constexpr (std::is_same_v<T, Vec3>) src = this->ctx_.registry().vectorField(sourceField_);
+        if constexpr (std::is_same_v<T, Tensor>) src = this->ctx_.registry().tensorField(sourceField_);
+        if (!src) {
+            throw std::runtime_error("patch " + this->ctx_.patches()[this->patchi_].name + ": mapped field " +
+                                     sourceField_ + " is not available");
+        }
+        source = samplesFaces_ ? src->boundary().data() : src->internal().data();
+    }
     T* rv = this->refValue().data();
     if (n > 0) gatherKernel(n, sampleCells_.data(), source, rv);
     exchangeRemote(source, rv);  // before any early return: other ranks may wait on it

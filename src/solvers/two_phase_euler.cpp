@@ -153,18 +153,20 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
     if (pp.findEntry("type")) {
         const std::string t = pp.get<std::string>("type");
         if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem" &&
-            t != "interfaceCompositionPhaseChangeTwoPhaseSystem")
+            t != "interfaceCompositionPhaseChangeTwoPhaseSystem" && t != "thermalPhaseChangeMultiphaseSystem")
             io::refuse("reactingTwoPhaseSystem", file + ": phase system " + t +
                                                      " is not implemented yet (basicTwoPhaseSystem, "
                                                      "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem, "
-                                                     "interfaceCompositionPhaseChangeTwoPhaseSystem)");
+                                                     "interfaceCompositionPhaseChangeTwoPhaseSystem, "
+                                                     "thermalPhaseChangeMultiphaseSystem)");
         reacting_ = true;
         // Both phase-change systems have the two-resistance heat transfer
         // and the interface temperature (thermalPhaseChange_); the interface
         // composition one takes its mass transfer from the species.
         interfaceComposition_ = t == "interfaceCompositionPhaseChangeTwoPhaseSystem";
-        thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem" || interfaceComposition_;
-        multiphaseSystem_ = t == "basicMultiphaseSystem";
+        thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem" || interfaceComposition_ ||
+                              t == "thermalPhaseChangeMultiphaseSystem";
+        multiphaseSystem_ = t == "basicMultiphaseSystem" || t == "thermalPhaseChangeMultiphaseSystem";
         if (multiphaseSystem_) {
             if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
                 if (d->getOrDefault<bool>("partialElimination", false))
@@ -3650,7 +3652,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
     // then the interface thermodynamics.
     if (reacting_)
         for (int i = 0; i < np; ++i) correctEnergyTransport(i);
-    if (multiphaseSystem_) {
+    if (multiphaseSystem_ && !thermalPhaseChange_) {
         tD.resize(static_cast<std::size_t>(np));
         tS.resize(static_cast<std::size_t>(np));
         for (int i = 0; i < np; ++i) {
@@ -3688,9 +3690,9 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         // correctEnergyTransport: the interface temperature and the
         // interfacial mass transfer at the start of each energy corrector.
         correctInterfaceThermo();
-        tD.resize(2);
-        tS.resize(2);
-        for (int i = 0; i < 2; ++i) {
+        tD.resize(static_cast<std::size_t>(np));
+        tS.resize(static_cast<std::size_t>(np));
+        for (int i = 0; i < np; ++i) {
             phases_[static_cast<std::size_t>(i)].thermo->updateEnergyBoundaries();
             heUpdated[static_cast<std::size_t>(i)] = true;
             phaseChangeHeatTransfer(i, tD[static_cast<std::size_t>(i)], tS[static_cast<std::size_t>(i)]);

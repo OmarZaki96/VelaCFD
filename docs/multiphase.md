@@ -1114,7 +1114,7 @@ runs and different bytes after a one-ULP density change.
 
 A case whose `system/controlDict` names `application reactingMultiphaseEulerFoam;`
 and whose `constant/phaseProperties` names `type basicMultiphaseSystem;`
-runs the same solver with OpenFOAM v1912 reactingMultiphaseEulerFoam's
+(or `thermalPhaseChangeMultiphaseSystem;`) runs the same solver with OpenFOAM v1912 reactingMultiphaseEulerFoam's
 algorithm. It shares the blending, momentum and energy steps of
 [reactingTwoPhaseEulerFoam cases](#reactingtwophaseeulerfoam-cases) and
 differs in these places:
@@ -1171,6 +1171,14 @@ differs in these places:
   fluxes use each pair's face drag and the other phase's absolute flux,
   and the velocities are reconstructed from the phase fluxes. MRF zones
   work as with faceMomentum no.
+- **Thermal phase change** (`type thermalPhaseChangeMultiphaseSystem`): as
+  in reactingTwoPhaseEulerFoam cases, for every pair named in the
+  `heatTransfer.<phase>` tables (each pair `<phase1>And<Phase2>` keeps its
+  own interface temperature, interfacial and wall mass transfer), with one
+  saturation model for the system. Wall boiling
+  (`alphatWallBoilingWallFunction`) adds each wall's mass transfer to the
+  pair of the liquid and the wall's `otherPhase`, so different walls can
+  boil into different vapour phases.
 
 Refused in this mode: `partialElimination`, `phaseTransfer` models, the two-phase turbulence models (mixtureKEpsilon,
 continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
@@ -1179,8 +1187,9 @@ reactingTwoPhaseEulerFoam cases refuse except MRF.
 
 `tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `reactingMultiphaseEulerFoam` and `vela -strict` on the
-laminar bubbleColumn tutorial (to t = 0.1), a three-phase variant of it and
-the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
+laminar bubbleColumn tutorial (to t = 0.1), a three-phase variant of it,
+the four-phase MRF mixerVessel2D tutorial and the RAS wall-boiling
+tutorials, linear solvers at 1e-13:
 
 | case | settings | largest difference |
 |---|---|---|
@@ -1200,6 +1209,8 @@ the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 | column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
 | bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
+| wallBoiling1D_2phase | the tutorial with both walls heated from t = 0 (q = 5e5), vapour seeded at 0.01, every phase at the saturation temperature, linear convection, 40 steps of 1e-4 s | ~5e-9 |
+| wallBoiling1D_3phase | the same with two vapour phases, each wall boiling into its own one (two phase-change pairs) | ~7e-10 |
 
 The sub-cycled cases are gated at 5e-7 (1e-4 in L2 for the tutorial,
 whose limitedLinear energy follows the last bit; the +0.1% density control
@@ -1208,7 +1219,11 @@ round-off; with one sub-cycle the gate is 1e-7. In column3Phase OpenFOAM's
 own result grows a one-ulp change ~16x per step after 0.02 s, so it is
 gated there at 3e-7 (column3PhaseLift too); with compression the growth
 starts earlier, so column3PhaseCompression stops at 0.01 s with a 1e-6
-gate. The Debian v1912 build blows up on mixerVessel2D
+gate. The wall-boiling tutorials start subcooled (368 K), which condenses
+the seeded vapour away within a few cells and drives OpenFOAM's own vapour
+temperature negative, so the gates start at saturation; after 4 ms the
+wall boiling switches on along the wall and that switch amplifies
+round-off, so they stop there. The Debian v1912 build blows up on mixerVessel2D
 within a few steps through its odd-cell `fvc::reconstruct` defect (see
 [multiphaseEulerFoam cases](#multiphaseeulerfoam-cases)); Vela emulates it
 there, and a control run without the emulation must differ. Each
