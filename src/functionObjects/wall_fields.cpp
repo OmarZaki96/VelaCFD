@@ -130,28 +130,43 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     if (kind_ == Kind::wallHeatFlux && !host.thermo()) {
         io::refuse("functionObjects", "wallHeatFlux needs a compressible solver (an energy equation)");
     }
-    const fv::FvContext& ctx = host.context();
     if (kind_ != Kind::yPlus && dict.found("patches")) {
         patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     } else {
         patches_ = wallPatches();
     }
+    makeFields();
     if (kind_ == Kind::yPlus) {
-        y_.assign(models::nearWallDistance(host.polyMesh(), ctx.mesh().hostGeometry().cellCentres));
-        yPlus_ = std::make_unique<fv::volScalarField>(ctx, "yPlus", scalar(0), "calculated");
         host.log() << "yPlus " << name_ << ":\n    processing all wall patches\n\n";
     } else if (kind_ == Kind::wallHeatFlux) {
-        q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
         host.log() << "wallHeatFlux " << name_ << ":\n    processing "
                    << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
         // The radiative flux (written by the radiation model) is subtracted
         // when the solver has one.
         qrName_ = dict.getOrDefault<std::string>("qr", "qr");
     } else {
-        tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
         host.log() << "wallShearStress " << name_ << ":\n    processing "
                    << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
     }
+}
+
+void WallFunctionObject::makeFields() {
+    const fv::FvContext& ctx = host_.context();
+    if (kind_ == Kind::yPlus) {
+        y_.assign(models::nearWallDistance(host_.polyMesh(), ctx.mesh().hostGeometry().cellCentres));
+        yPlus_ = std::make_unique<fv::volScalarField>(ctx, "yPlus", scalar(0), "calculated");
+    } else if (kind_ == Kind::wallHeatFlux) {
+        q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
+    } else {
+        tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
+    }
+}
+
+void WallFunctionObject::releaseMesh() {
+    y_ = Array<scalar>();
+    yPlus_.reset();
+    tau_.reset();
+    q_.reset();
 }
 
 void WallFunctionObject::execute() {}
@@ -205,10 +220,12 @@ void WallFunctionObject::computeYPlus() {
         int mode = kGeneric;
         if (nut) {
             const std::string& t = nut->patchField(i).type();
-            if (t == "nutkWallFunction" && k) mode = kNutk;
-            // u_tau iterated from the wall nut (nutWallFunction::yPlus()).
-            if ((t == "nutUBlendedWallFunction" || t == "nutUSpaldingWallFunction") && ev &&
-                ev->wallFunctionYPlus(i, yPlus_->boundary().data()))
+            if ((t == "nutkWallFunction" || t == "nutkRoughWallFunction") && k) mode = kNutk;
+            // u_tau iterated from the wall nut (nutWallFunction::yPlus()), or
+            // the U-based laws' own y+.
+            if ((t == "nutUBlendedWallFunction" || t == "nutUSpaldingWallFunction" || t == "nutUWallFunction" ||
+                 t == "nutURoughWallFunction" || t == "nutTabulatedWallFunction") &&
+                ev && ev->wallFunctionYPlus(i, yPlus_->boundary().data()))
                 continue;
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),

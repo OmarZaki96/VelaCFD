@@ -12,6 +12,7 @@
 #include <limits>
 #include <ostream>
 #include <sstream>
+#include <type_traits>
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
@@ -185,7 +186,11 @@ FieldMinMax::FieldMinMax(Host& host, std::string name, const io::Dictionary& dic
     }
     component_ = mode == "component";
     location_ = dict.getOrDefault<bool>("location", true);
-    const fv::FvContext& ctx = host.context();
+    setSkipFaces();
+}
+
+void FieldMinMax::setSkipFaces() {
+    const fv::FvContext& ctx = host_.context();
     std::vector<int> skip(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
     for (const auto& p : ctx.patches()) {
         if (!skippedPatch(p.type)) continue;
@@ -208,6 +213,7 @@ void FieldMinMax::write() {
     };
     struct Result {
         std::string name;
+        std::string field;  // without mag(): the location-free columns (OpenFOAM v1912)
         bool vector;
         Vec3 mn, mx, lmn, lmx;
     };
@@ -222,6 +228,7 @@ void FieldMinMax::write() {
         }
         Result r;
         r.name = f;
+        r.field = f;
         r.vector = v && component_;
         if (!r.vector) {
             const MinMaxIndex m =
@@ -325,8 +332,8 @@ void FieldMinMax::write() {
         } else {
             std::vector<std::string> cols;
             for (const auto& r : results) {
-                cols.push_back("min(" + r.name + ")");
-                cols.push_back("max(" + r.name + ")");
+                cols.push_back("min(" + r.field + ")");
+                cols.push_back("max(" + r.field + ")");
             }
             file.columns(cols);
         }
@@ -568,17 +575,7 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         if (log_) host.log() << "patchProbes " << name_ << ":\n\n";
         return;
     }
-    cells_ = findCells(host, points_);
-    found_.assign(points_.size(), false);
-    for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = cells_[k] != -2;
-    for (label& c : cells_) c = std::max<label>(c, -1);
-    deviceCells_.assign(cells_);
-    if (cellPoint_) {
-        for (std::size_t k = 0; k < points_.size(); ++k) {
-            weights_.push_back(cells_[k] >= 0 ? cellPoint_->weights(points_[k], cells_[k])
-                                              : CellPointInterpolation::Weights{});
-        }
-    }
+    locate(false);
     if (log_) {
         host.log() << "probes " << name_ << ":\n";
         for (std::size_t k = 0; k < points_.size(); ++k) {
@@ -590,6 +587,26 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         host.log() << "\n";
     }
 }
+
+void Probes::locate(bool newMesh) {
+    if (newMesh && cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host_.polyMesh());
+    cells_ = findCells(host_, points_);
+    found_.assign(points_.size(), false);
+    for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = cells_[k] != -2;
+    for (label& c : cells_) c = std::max<label>(c, -1);
+    deviceCells_.assign(cells_);
+    weights_.clear();
+    if (cellPoint_) {
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            weights_.push_back(cells_[k] >= 0 ? cellPoint_->weights(points_[k], cells_[k])
+                                              : CellPointInterpolation::Weights{});
+        }
+    }
+}
+
+void Probes::releaseMesh() { deviceCells_ = Array<label>(); }
+
+void Probes::attachMesh() { locate(true); }
 
 template <class T>
 std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
@@ -645,9 +662,9 @@ void Probes::write() {
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
         if (!headerWritten_[f]) {
-            // Locations with no more digits than the scalar type holds (single
-            // precision would otherwise print 0.52 as 0.51999998).
-            const int Pl = std::min(P, std::numeric_limits<scalar>::digits10);
+            // Locations at writePrecision as OpenFOAM, but with no more digits
+            // than single precision holds (0.52 would print as 0.51999998).
+            const int Pl = std::is_same_v<scalar, double> ? P : std::min(P, std::numeric_limits<scalar>::digits10);
             for (std::size_t k = 0; k < n; ++k) {
                 os << "# Probe " << k << " (" << fmtG(points_[k].x, Pl) << " " << fmtG(points_[k].y, Pl) << " "
                    << fmtG(points_[k].z, Pl) << ")";
@@ -660,7 +677,7 @@ void Probes::write() {
             headerWritten_[f] = true;
         }
         if (mode == 2) continue;
-        os << padLeft(host_.timeName(), w);
+        os << padLeft(fmtG(host_.time(), P), w);  // the time value, as OpenFOAM
         for (std::size_t k = 0; k < n; ++k) {
             if (s) {
                 os << " " << padLeft(fmtG(found_[k] ? vals[3 * k] : -vGreat, P), w);
@@ -1002,6 +1019,21 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         if (log_) host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n\n\n";
         return;
     }
+    setPatchFaces();
+    if (log_) {
+        host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n";
+        if (!weightField_.empty()) host.log() << "    weight field  = " << weightField_ << "\n";
+        host.log() << "\n\n";
+    }
+}
+
+void SurfaceFieldValue::setPatchFaces() {
+    const fv::FvContext& ctx = host_.context();
+    const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    std::vector<label> faces;
+    magSf_.clear();
+    Sf_.clear();
+    area_ = 0;
     const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
     if (p.type != "empty") {
         for (label f = 0; f < p.size; ++f) {
@@ -1015,11 +1047,14 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     deviceFaces_.assign(faces);
     nFaces_ = parallel::sum(static_cast<long long>(faces.size()));
     area_ = parallel::sum(static_cast<scalar>(area_));
-    if (log_) {
-        host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n";
-        if (!weightField_.empty()) host.log() << "    weight field  = " << weightField_ << "\n";
-        host.log() << "\n\n";
-    }
+}
+
+void SurfaceFieldValue::releaseMesh() { deviceFaces_ = Array<label>(); }
+
+void SurfaceFieldValue::attachMesh() {
+    if (disabled_) return;
+    setPatchFaces();
+    headerWritten_ = false;
 }
 
 std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int& nComponents) const {
@@ -1376,13 +1411,87 @@ void FieldAverage::execute() {
     }
 }
 
-FieldAverage::~FieldAverage() {
+void FieldAverage::unregister(const Item& it) const {
+    if (it.count == 0) return;
     fv::FieldRegistry& reg = host_.context().registry();
+    if (it.vMean) reg.remove(it.vMean->name());
+    if (it.sMean) reg.remove(it.sMean->name());
+    if (it.sPrime2) reg.remove(it.sPrime2->name());
+}
+
+FieldAverage::~FieldAverage() {
+    for (const auto& it : items_) unregister(it);
+}
+
+std::vector<io::FieldData> FieldAverage::mappedFields() const {
+    std::vector<io::FieldData> out;
+    const io::DimensionSet none;
+    auto add = [&](const auto& f) {
+        if (f) out.push_back(solvers::toFieldData(*f, none));
+    };
     for (const auto& it : items_) {
+        add(it.sMean);
+        add(it.sPrime2);
+        add(it.vMean);
+        add(it.vPrime2Diag);
+        add(it.vPrime2Off);
+    }
+    return out;
+}
+
+void FieldAverage::releaseMesh() {
+    for (auto& it : items_) {
+        unregister(it);
+        it.sMean.reset();
+        it.sPrime2.reset();
+        it.vMean.reset();
+        it.vPrime2Diag.reset();
+        it.vPrime2Off.reset();
+    }
+}
+
+void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
+    const fv::FvContext& ctx = host_.context();
+    auto find = [&](const std::string& name) -> const io::FieldData& {
+        for (const auto& d : fields)
+            if (d.name == name) return d;
+        throw std::runtime_error("fieldAverage " + name_ + ": no mapped field " + name);
+    };
+    auto scalarOf = [&](std::unique_ptr<fv::volScalarField>& f, const std::string& name) {
+        f = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(ctx, find(name)));
+    };
+    auto vectorOf = [&](std::unique_ptr<fv::volVectorField>& f, const std::string& name) {
+        f = std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(ctx, find(name)));
+    };
+    for (auto& it : items_) {
+        if (!it.resolved) continue;
+        if (it.vector) {
+            vectorOf(it.vMean, it.field + "Mean");
+            if (it.prime2Mean) {
+                vectorOf(it.vPrime2Diag, it.field + "Prime2MeanDiag");
+                vectorOf(it.vPrime2Off, it.field + "Prime2MeanOff");
+            }
+        } else {
+            scalarOf(it.sMean, it.field + "Mean");
+            if (it.prime2Mean) scalarOf(it.sPrime2, it.field + "Prime2Mean");
+        }
         if (it.count == 0) continue;
-        if (it.vMean) reg.remove(it.vMean->name());
-        if (it.sMean) reg.remove(it.sMean->name());
-        if (it.sPrime2) reg.remove(it.sPrime2->name());
+        const io::DimensionSet d = dimensionsOf(it.field);
+        io::DimensionSet d2 = d;
+        for (double& e : d2.exponents) e *= 2;
+        fv::FieldRegistry& reg = host_.context().registry();
+        if (it.vMean) {
+            publish(*it.vMean, &d);
+            reg.add(*it.vMean);
+        }
+        if (it.sMean) {
+            publish(*it.sMean, &d);
+            reg.add(*it.sMean);
+        }
+        if (it.sPrime2) {
+            publish(*it.sPrime2, &d2);
+            reg.add(*it.sPrime2);
+        }
     }
 }
 

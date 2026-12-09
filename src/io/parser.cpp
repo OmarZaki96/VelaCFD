@@ -103,6 +103,17 @@ overset { type overset; }
 internal { type internal; }
 )";
     }
+    if (name == "caseDicts/surface/surfaceFeatureExtractDict.cfg") {
+        // Defaults of surfaceFeatureExtract entries.
+        return R"(
+extractionMethod extractFromSurface;
+includedAngle 150;
+geometricTestOnly no;
+subsetFeatures { nonManifoldEdges yes; openEdges yes; }
+trimFeatures { minElem 0; minLen 0; }
+writeObj yes;
+)";
+    }
     return nullptr;
 }
 

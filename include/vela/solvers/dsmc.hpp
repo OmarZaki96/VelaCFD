@@ -1,0 +1,41 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Direct simulation Monte Carlo (OpenFOAM v1912's discreteMethods):
+//   DsmcSolver            dsmcFoam: the dsmc cloud evolved each time step.
+//   DsmcInitialiseSolver  dsmcInitialise: fills the mesh with parcels from
+//                         system/dsmcInitialiseDict and writes them.
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/lagrangian/dsmc_cloud.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
+#include "vela/solvers/incompressible.hpp"
+
+namespace vela::solvers {
+
+class DsmcSolver : public IncompressibleSolver {
+public:
+    DsmcSolver(const std::string& caseDir, std::ostream& log, bool initialise = false);
+    ~DsmcSolver() override;
+    int run() override;
+
+protected:
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+    void writeExtraFiles(const std::string& timeDir) const override;
+
+    MeshGeometry polyGeometry_;
+    std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
+    std::unique_ptr<lagrangian::DsmcCloud> cloud_;
+};
+
+class DsmcInitialiseSolver : public DsmcSolver {
+public:
+    DsmcInitialiseSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+};
+
+}  // namespace vela::solvers

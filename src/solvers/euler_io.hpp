@@ -216,11 +216,22 @@ inline PairOrientation pairOrientation(const std::vector<std::pair<std::string, 
 
 // The model tables of a reactingEulerFoam phase system, in the order its
 // constructors read them (absent tables are empty).
-inline PairOrientation reactingPairOrientation(const io::Dictionary& pp) {
-    const std::vector<std::pair<const char*, bool>> order = {
+// Two-resistance heat transfer (thermalPhaseChange systems) reads one table
+// per phase, heatTransfer.<phase>, in the order of `phases`.
+inline PairOrientation reactingPairOrientation(const io::Dictionary& pp,
+                                               const std::vector<std::string>& perPhaseHeatTransfer = {},
+                                               bool interfaceComposition = false) {
+    std::vector<std::pair<std::string, bool>> order = {
         {"surfaceTension", false},     {"aspectRatio", false}, {"drag", true},
         {"virtualMass", true},         {"lift", true},         {"wallLubrication", true},
-        {"turbulentDispersion", true}, {"heatTransfer", true}, {"phaseTransfer", true}};
+        {"turbulentDispersion", true}, {"heatTransfer", true}};
+    for (const std::string& ph : perPhaseHeatTransfer) order.emplace_back("heatTransfer." + ph, true);
+    order.emplace_back("phaseTransfer", true);
+    // InterfaceCompositionPhaseChangePhaseSystem: its tables come last.
+    if (interfaceComposition) {
+        order.emplace_back("interfaceComposition", true);
+        for (const std::string& ph : perPhaseHeatTransfer) order.emplace_back("massTransfer." + ph, true);
+    }
     std::vector<std::pair<std::string, std::vector<PairEntry>>> tables;
     std::vector<bool> blended;
     for (const auto& [name, b] : order) {

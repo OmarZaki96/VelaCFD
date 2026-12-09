@@ -55,9 +55,19 @@ runOne() {
   esac
   rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
   if [ "$code" = openfoam ]; then  # decomposition is set-up, not timed
-    (set +u; source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1
-     printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod scotch;\n' "$OF_NP" > "$w/system/decomposeParDict"
-     decomposePar -case "$w" > "$OUT/logs/$tag.decomposePar.log" 2>&1)
+    # One rank per OF_CELLS_PER_RANK cells (default 20000), at most one per
+    # physical core: 128 ranks on a 12k-cell mesh spend their time in MPI.
+    local nc np
+    nc=$(grep -m1 -aoE 'nCells: *[0-9]+' "$w/constant/polyMesh/owner" | grep -oE '[0-9]+$')
+    np=$(( (${nc:-0} + ${OF_CELLS_PER_RANK:-20000} - 1) / ${OF_CELLS_PER_RANK:-20000} ))
+    [ "$np" -ge 1 ] || np=1; [ "$np" -le "$OF_NP" ] || np=$OF_NP
+    echo "$np" > "$w/.of_np"
+    echo "-- $tag: ${nc:-?} cells, $np ranks"
+    if [ "$np" -gt 1 ]; then
+      (set +u; source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1
+       printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod scotch;\n' "$np" > "$w/system/decomposeParDict"
+       decomposePar -case "$w" > "$OUT/logs/$tag.decomposePar.log" 2>&1)
+    fi
   fi
   echo "-- $tag: $* $cmd"
   local base; base=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)
@@ -92,7 +102,7 @@ times, res, exe, ncells, err = [], {}, None, "", ""
 for line in open(log, errors="replace"):
     ts, _, text = line.rstrip("\n").partition(" ")
     if re.match(r"^(Time = |\s+t = )", text): times.append(float(ts))
-    m = re.search(r"Solving for ([\w.]+), Initial residual = ([0-9.eE+-]+)", text)
+    m = re.search(r"Solving for ([\w.]+), Initial residual = ([^,\s]+)", text)
     if m: res[m.group(1)] = m.group(2)
     m = re.match(r"^ExecutionTime = ([0-9.eE+-]+)", text)
     if m: exe = float(m.group(1))
@@ -107,7 +117,7 @@ status = "ok" if rc == "0" else ("timeout" if rc == "124" else f"exit {rc}")
 if err.startswith("not available"): status, err = err, ""  # the code lacks this solver: not a failure
 row = [name, code, variant, kind, str(len(times)), f"{med:.5f}", f"{t1 - t0:.2f}", f"{startup:.2f}",
        f"{exe:.2f}" if exe is not None else "-", str(int(peak) - int(base)),
-       res.get("p", "-"), res.get("Ux", "-"), res.get("Uy", "-"), res.get("k", "-"), res.get("epsilon", "-"),
+       res.get("p", res.get("p_rgh", "-")), res.get("Ux", res.get("alpha.water", "-")), res.get("Uy", "-"), res.get("k", "-"), res.get("epsilon", "-"),
        status + (f" ({err})" if err and rc != "0" else ""),
        " ".join(f"{k}={v}" for k, v in res.items()) or "-"]
 print("\t".join(row))
@@ -119,27 +129,42 @@ command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3 >/dev/null
 cat > /tmp/spuma-run.sh <<'SH'
 set +u
 export LD_LIBRARY_PATH=/opt/spuma/nvlib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-source /opt/spuma/etc/bashrc > /dev/null 2>&1
-app=$(foamDictionary -entry application -value "$1/system/controlDict")
+source /opt/spuma/etc/bashrc > /dev/null  # its errors go to the run's log
+app=$(sed -nE 's/^[[:space:]]*application[[:space:]]+([A-Za-z0-9_]+)[[:space:]]*;.*/\1/p' "$1/system/controlDict" | head -1)
+[ -n "$app" ] || { echo "ERROR: no application in $1/system/controlDict"; exit 2; }
 command -v "$app" > /dev/null || { echo "SPUMA_NOT_AVAILABLE: SPUMA has no $app"; exit 3; }
 exec "$app" -case "$1" -pool fixedSizeMemoryPool -poolSize "${SPUMA_POOL_GB:-40}"
 SH
 cat > /tmp/openfoam-run.sh <<'SH'
 set +u
 source /usr/lib/openfoam/openfoam2412/etc/bashrc > /dev/null 2>&1
-app=$(foamDictionary -entry application -value "$1/system/controlDict")
-exec mpirun --allow-run-as-root --bind-to core -np "$OF_NP" "$app" -parallel -case "$1"
+app=$(sed -nE 's/^[[:space:]]*application[[:space:]]+([A-Za-z0-9_]+)[[:space:]]*;.*/\1/p' "$1/system/controlDict" | head -1)
+np=$(cat "$1/.of_np" 2>/dev/null || echo 1)
+[ "$np" -gt 1 ] || exec "$app" -case "$1"  # small mesh: one rank (serial)
+exec mpirun --allow-run-as-root --bind-to core -np "$np" "$app" -parallel -case "$1"
 SH
 cat > /tmp/openfoam1-run.sh <<'SH'
 set +u
 source /usr/lib/openfoam/openfoam2412/etc/bashrc > /dev/null 2>&1
-app=$(foamDictionary -entry application -value "$1/system/controlDict")
+app=$(sed -nE 's/^[[:space:]]*application[[:space:]]+([A-Za-z0-9_]+)[[:space:]]*;.*/\1/p' "$1/system/controlDict" | head -1)
 exec "$app" -case "$1"
 SH
 # Physical cores this pod may use (hyperthreads share a core's floating-point
 # units, so OpenFOAM users run one process per physical core).
 OF_NP=$(lscpu -p=Core,Socket 2>/dev/null | grep -v '^#' | sort -u | wc -l)
 [ "$OF_NP" -ge 1 ] 2>/dev/null && [ "$OF_NP" -le "$(nproc)" ] || OF_NP=$(nproc)
+# A container's CPU quota (cgroup v2 cpu.max, v1 cfs_quota) can be far below the
+# host's core count that lscpu and nproc show: never run more ranks than it allows.
+quota=""
+if [ -r /sys/fs/cgroup/cpu.max ]; then
+  read -r q per < /sys/fs/cgroup/cpu.max
+  [ "$q" = max ] || quota=$(( q / per ))
+elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]; then
+  q=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us); per=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us)
+  [ "$q" -gt 0 ] 2>/dev/null && quota=$(( q / per ))
+fi
+CPU_QUOTA=${quota:-none}
+if [ -n "$quota" ] && [ "$quota" -ge 1 ] && [ "$quota" -lt "$OF_NP" ]; then OF_NP=$quota; fi
 export OF_NP
 printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\tall_last_initial_residuals\n' > "$OUT/summary.tsv"
 # The pods' libcuda.so.1 is packet.ai's small forwarding library, not NVIDIA's driver
@@ -226,7 +251,7 @@ if has spuma; then
   cat /opt/spuma/BUILD_INFO
 fi
 if has openfoam || has openfoam1; then
-  echo "== OpenFOAM v2412 (CPU reference: $OF_NP physical cores of $(nproc) CPUs, $(lscpu | sed -n 's/^Model name: *//p' | head -1))"
+  echo "== OpenFOAM v2412 (CPU reference: up to $OF_NP ranks, one per ${OF_CELLS_PER_RANK:-20000} cells; $(nproc) CPUs, cgroup CPU quota $CPU_QUOTA, $(lscpu | sed -n 's/^Model name: *//p' | head -1))"
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null 2>&1
   curl -fsSL https://dl.openfoam.com/add-debian-repo.sh | $SUDO bash >/dev/null 2>&1
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openfoam2412-default 2>&1 | tail -1
@@ -301,26 +326,35 @@ column -t -s $'\t' "$OUT/summary.tsv" 2>/dev/null || cat "$OUT/summary.tsv"
 # be close; a ratio outside 0.5-2 flags a run that did not solve the same
 # problem the same way (or failed), and its timing should not be compared.
 python3 - "$OUT/summary.tsv" <<'PY' | tee "$OUT/agreement.tsv"
-import csv, sys
+import csv, math, sys
 rows = list(csv.DictReader(open(sys.argv[1]), delimiter="\t"))
 def f(v):
     try: return float(v)
     except ValueError: return None
+def finite(r):
+    return all(f(r[k]) is not None and math.isfinite(f(r[k])) for k in ("p_res", "Ux_res"))
+# Reference: OpenFOAM on all cores if it finished cleanly, else serial
+# OpenFOAM if that did; a failed, timed-out or diverged run is never one.
 ref = {}
-for r in rows:
-    if r["variant"] == "-" and r["code"] in ("openfoam", "openfoam1") and (r["case"] not in ref or r["code"] == "openfoam"):
-        ref[r["case"]] = r
-print("case\tcode\tvariant\titers\tp_ratio\tUx_ratio\tflag")
+for code in ("openfoam1", "openfoam"):
+    for r in rows:
+        if r["variant"] == "-" and r["code"] == code and r["status"] == "ok" and finite(r):
+            ref[r["case"]] = r
+print("case\tcode\tvariant\titers\treference\tp_ratio\tUx_ratio\tflag")
 for r in rows:
     q = ref.get(r["case"])
     out = []
     for k in ("p_res", "Ux_res"):
         a, b = f(r[k]), f(q[k]) if q else None
-        out.append(a / b if a is not None and b else None)
-    flag = "no reference" if not q else ("OK" if all(x is not None and 0.5 <= x <= 2 for x in out) else "CHECK")
-    if r["code"] == "openfoam1" and r["status"].startswith("timeout"):
+        out.append(a / b if a is not None and b and math.isfinite(a) else None)
+    if r["status"].startswith("not available"): flag = r["status"]
+    elif r["code"] == "openfoam1" and r["status"].startswith("timeout"):
         flag = "partial: serial run stopped after " + r["iters"] + " iterations (timing only)"
-    elif r["status"].startswith("not available"): flag = r["status"]
     elif not r["status"].startswith("ok"): flag = "FAILED: " + r["status"]
-    print("\t".join([r["case"], r["code"], r["variant"], r["iters"]] + [f"{x:.3g}" if x is not None else "-" for x in out] + [flag]))
+    elif any(f(r[k]) is not None and not math.isfinite(f(r[k])) for k in ("p_res", "Ux_res")): flag = "DIVERGED (non-finite residual)"
+    elif r["p_res"] == "-" and r["Ux_res"] == "-": flag = "no residuals parsed"
+    elif not q: flag = "no reference"
+    else: flag = "OK" if all(x is not None and 0.5 <= x <= 2 for x in out) else "CHECK"
+    print("\t".join([r["case"], r["code"], r["variant"], r["iters"], q["code"] if q else "-"]
+                    + [f"{x:.3g}" if x is not None else "-" for x in out] + [flag]))
 PY

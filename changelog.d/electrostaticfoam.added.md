@@ -1,1 +1,0 @@
-- `electrostaticFoam`: electric potential and space-charge density (`constant/physicalProperties` `epsilon0`, `k`), matching OpenFOAM v1912 on the chargedWire tutorial (`tests/electromagnetics/em_validation.sh`).

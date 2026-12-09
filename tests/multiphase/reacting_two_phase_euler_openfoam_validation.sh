@@ -18,6 +18,26 @@
 #                           amplifies round-off quickly (OpenFOAM's own result
 #                           moves by 2e-3 at 0.05 s when the water density
 #                           changes by one unit in the last place)
+#   bubbleColumnEnthalpy    as bubbleColumnLinear with sensible enthalpy
+#                           (hRefConst, dpdt) for air and eRefConst water,
+#                           0.05 s
+#   steamInjection          thermal phase change (thermalPhaseChangeTwo-
+#                           PhaseSystem, two-resistance heat transfer to the
+#                           saturation temperature, interfacial mass
+#                           transfer) on the steamInjection tutorial without
+#                           its injection source and with faceMomentum no,
+#                           from a seeded steam cloud in water around the
+#                           saturation temperature, 30 steps
+#   steamInjectionFace      the same with faceMomentum yes (face momentum
+#                           equations, face drag and virtual mass), as the
+#                           tutorial runs
+#   steamInjectionSource, steamInjectionSourceFace
+#                           those two with the tutorial's injection
+#                           (fvOptions mass, energy and momentum sources of
+#                           the steam) from time 0
+#   bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace,
+#   bubbleColumnDispersionSwappedFace
+#                           those cases with faceMomentum yes
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -104,7 +124,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate extra
+declare -A gate extra base ctrl tfile
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -264,6 +284,213 @@ grep -q "^    (water and air)$" "$(pp "$c")" || { echo "$c: pair name edit faile
 cases+=("bubbleColumnDispersionSwapped 0.02")
 extra[bubbleColumnDispersionSwapped]="${extra[bubbleColumnRAS]}"
 
+c="$WORK/bubbleColumnEnthalpy"
+columnCase "$c" 0.05 0.025
+linearEnergy "$c"
+fd -entry 'solvers/"e.*"' -remove "$c/system/fvSolution"
+fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+fd -entry thermoType/thermo -set hRefConst "$c/constant/thermophysicalProperties.air"
+fd -entry thermoType/energy -set sensibleEnthalpy "$c/constant/thermophysicalProperties.air"
+fd -entry mixture/thermodynamics/Tref -set 300 "$c/constant/thermophysicalProperties.air"
+fd -entry mixture/thermodynamics/Href -set 1000 "$c/constant/thermophysicalProperties.air"
+fd -entry thermoType/thermo -set eRefConst "$c/constant/thermophysicalProperties.water"
+fd -entry mixture/thermodynamics/Tref -set 300 "$c/constant/thermophysicalProperties.water"
+fd -entry mixture/thermodynamics/Eref -set 5000 "$c/constant/thermophysicalProperties.water"
+cases+=("bubbleColumnEnthalpy 0.05")
+
+# Thermal phase change: the steamInjection tutorial without the injection
+# (fvOptions) and the time-step table, with faceMomentum no, fixed deltaT
+# 1e-3, upwind convection (limitedLinear switches on round-off in the
+# uniform regions), a Gaussian steam cloud (alpha.steam 0.01 to 0.21) and
+# smooth temperature variations around Tsat, so both evaporation and
+# condensation occur.
+c="$WORK/steamInjection"
+rm -rf "$c"
+cp -r "$TUT/multiphase/$APP/laminar/steamInjection" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/constant/fvOptions" "$c/system/deltaTvalues"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 1e-3 "$c/system/controlDict"
+fd -entry endTime -set 0.03 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry writeCompression -set off "$c/system/controlDict"
+fd -entry PIMPLE/faceMomentum -set no "$c/system/fvSolution"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+python3 - "$c" <<'EOP'
+import math, re, sys
+c = sys.argv[1]
+nx, ny = 25, 75  # blockMeshDict: 0.15 x 1 m, (25 75 1) cells
+cs = [((i + 0.5) * 0.15 / nx, (j + 0.5) / ny) for j in range(ny) for i in range(nx)]
+def setf(name, vals):
+    f = c + "/0/" + name
+    s = open(f).read()
+    u = re.search(r"internalField\s+(uniform\s+[^;]+);", s).group(1)
+    head, sep, tail = s.partition("boundaryField")
+    s = head + sep + tail.replace("$internalField", u)
+    body = "nonuniform List<scalar>\n%d\n(\n%s\n)" % (len(vals), "\n".join("%.17g" % v for v in vals))
+    t = re.sub(r"internalField\s+uniform\s+[^;]+;", lambda m: "internalField   " + body + ";", s, count=1)
+    assert t != s, name
+    open(f, "w").write(t)
+a = [0.01 + 0.2 * math.exp(-((x - 0.075) ** 2 + (y - 0.3) ** 2) / 0.01) for x, y in cs]
+setf("alpha.steam", a)
+setf("alpha.water", [1 - v for v in a])
+setf("T.water", [371.5 + 3 * math.sin(9 * y + 20 * x) for x, y in cs])
+setf("T.steam", [372.76 + 1.5 * math.cos(7 * y - 10 * x) for x, y in cs])
+EOP
+cases+=("steamInjection 0.03")
+base[steamInjection]="alpha.steam p_rgh p U.steam U.water T.steam T.water phi.steam phi.water"
+extra[steamInjection]="iDmdt.steamAndWater Tf.steamAndWater"
+ctrl[steamInjection]='s/^\( *rho0  *\)959;/\1960;/'
+
+# The same with faceMomentum yes, as the tutorial ships it (pUf: face
+# momentum equations, face drag and virtual mass).
+c2="$WORK/steamInjectionFace"
+rm -rf "$c2"
+cp -r "$c" "$c2"
+fd -entry PIMPLE/faceMomentum -set yes "$c2/system/fvSolution"
+cases+=("steamInjectionFace 0.03")
+base[steamInjectionFace]=${base[steamInjection]}
+extra[steamInjectionFace]=${extra[steamInjection]}
+ctrl[steamInjectionFace]=${ctrl[steamInjection]}
+
+# The tutorial's injection (fvOptions: semi-implicit mass, energy and the
+# commented-out momentum source of the steam), started at 0 instead of 1 s,
+# with faceMomentum no and yes.
+for n in steamInjectionSource steamInjectionSourceFace; do
+    c2="$WORK/$n"
+    rm -rf "$c2"
+    if [ "$n" = steamInjectionSource ]; then cp -r "$c" "$c2"; else cp -r "$WORK/steamInjectionFace" "$c2"; fi
+    cp "$TUT/multiphase/$APP/laminar/steamInjection/constant/fvOptions" "$c2/constant/"
+    chmod u+w "$c2/constant/fvOptions"
+    python3 - "$c2/constant/fvOptions" <<'EOP'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+t = s.replace("timeStart       1;", "timeStart       0;")
+t = t.replace("/*\n    momentumSource1", "    momentumSource1").replace("    }\n*/\n", "    }\n")
+assert t.count("timeStart       0;") == 1 and "/*" not in t.split("options", 1)[1], p
+open(p, "w").write(t)
+EOP
+    cases+=("$n 0.03")
+    base[$n]=${base[steamInjection]}
+    extra[$n]=${extra[steamInjection]}
+    ctrl[$n]=${ctrl[steamInjection]}
+done
+
+# Multi-component gas and interface-composition phase change, on the
+# bubbleColumnEvaporating tutorial (gas: air and H2O, janaf/sutherland;
+# water: eConst) with deltaT 0.0025, upwind convection, a seeded vapour
+# fraction (0.005 to 0.035) and smooth temperature variations around 350 K:
+#   bubbleColumnSpecies     as a basicTwoPhaseSystem (Ranz-Marshall heat
+#                           transfer, no mass transfer): the vapour and air
+#                           equations alone, 4 steps (without the mass
+#                           transfer this flow is chaotic: OpenFOAM's own
+#                           result moves by 2e-6 at step 8 when the water
+#                           density changes in the 16th digit)
+#   bubbleColumnEvaporating the tutorial's interfaceCompositionPhaseChange-
+#                           TwoPhaseSystem: saturated H2O (Arden Buck) at
+#                           the gas side, spherical/Frossling mass transfer,
+#                           the Newton-corrected interface temperature;
+#                           evaporation into the warm gas and condensation
+#                           where the interface is colder, 12 steps
+# evaporatingCase dst steps writeInterval basic(0|1)
+evaporatingCase() {
+    local c=$1
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/laminar/bubbleColumnEvaporating" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.gas.orig 0/alpha.gas && cp 0/alpha.liquid.orig 0/alpha.liquid &&
+        blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+        { echo "$c: case generation failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry endTime -set "$(python3 -c "print($2*0.0025)")" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"Yi.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; minIter 1; residualAlpha 1e-8; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+    python3 - "$c" "$4" <<'EOP'
+import math, re, sys
+c, basic = sys.argv[1], sys.argv[2] == "1"
+if basic:
+    f = c + "/constant/phaseProperties"
+    s = open(f).read()
+    s = s.replace("interfaceCompositionPhaseChangeTwoPhaseSystem", "basicTwoPhaseSystem")
+    s = re.sub(r"\n    massTransfer\n    \{.*?\n    \}\n", "\n", s, flags=re.S)
+    for k in ("interfaceComposition", "massTransfer\\.gas", "massTransfer\\.liquid", "heatTransfer\\.liquid"):
+        s = re.sub(r"\n" + k + r"\n\(.*?\n\);", "\n", s, flags=re.S)
+    t = re.sub(r"\nheatTransfer\.gas\n\(.*?\n\);",
+               "\nheatTransfer\n(\n    (gas in liquid) { type RanzMarshall; residualAlpha 1e-4; }\n"
+               "    (liquid in gas) { type RanzMarshall; residualAlpha 1e-4; }\n);", s, flags=re.S)
+    assert t != s and "massTransfer" not in t and "interfaceComposition" not in t
+    open(f, "w").write(t)
+nx, ny = 25, 75  # blockMeshDict: 0.15 x 1 m, (25 75 1) cells
+cs = [((i + 0.5) * 0.15 / nx, (j + 0.5) / ny) for j in range(ny) for i in range(nx)]
+def setf(name, vals):
+    f = c + "/0/" + name
+    s = open(f).read()
+    u = re.search(r"internalField\s+(uniform\s+[^;]+);", s).group(1)
+    head, sep, tail = s.partition("boundaryField")
+    s = head + sep + tail.replace("$internalField", u)
+    body = "nonuniform List<scalar>\n%d\n(\n%s\n)" % (len(vals), "\n".join("%.17g" % v for v in vals))
+    t = re.sub(r"internalField\s+uniform\s+[^;]+;", lambda m: "internalField   " + body + ";", s, count=1)
+    assert t != s, name
+    open(f, "w").write(t)
+y = [0.02 + 0.015 * math.sin(8 * yy + 25 * x) for x, yy in cs]
+setf("H2O.gas", y)
+setf("air.gas", [1 - v for v in y])
+setf("T.gas", [350 + 2 * math.cos(6 * yy - 12 * x) for x, yy in cs])
+setf("T.liquid", [350 + 1.5 * math.sin(5 * yy + 15 * x) for x, yy in cs])
+EOP
+}
+evapFields="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid H2O.gas air.gas"
+
+evaporatingCase "$WORK/bubbleColumnSpecies" 4 2 1
+cases+=("bubbleColumnSpecies 0.01")
+base[bubbleColumnSpecies]="$evapFields"
+tfile[bubbleColumnSpecies]=constant/thermophysicalProperties.liquid
+
+evaporatingCase "$WORK/bubbleColumnEvaporating" 12 4 0
+cases+=("bubbleColumnEvaporating 0.03")
+base[bubbleColumnEvaporating]="$evapFields"
+extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
+tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
+
+# faceMomentum yes variants of the interfacial-force cases (face lift, wall
+# lubrication with the swapped pair orientation, wall-damped lift, face
+# turbulent dispersion).
+for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSwapped; do
+    for e in "${cases[@]}"; do
+        read -r name tEnd <<<"$e"
+        [ "$name" = "$n" ] || continue
+        rm -rf "$WORK/${n}Face"
+        cp -r "$WORK/$n" "$WORK/${n}Face"
+        fd -entry PIMPLE/faceMomentum -set yes "$WORK/${n}Face/system/fvSolution"
+        cases+=("${n}Face $tEnd")
+        [ -z "${base[$n]:-}" ] || base[${n}Face]=${base[$n]}
+        [ -z "${extra[$n]:-}" ] || extra[${n}Face]=${extra[$n]}
+        [ -z "${ctrl[$n]:-}" ] || ctrl[${n}Face]=${ctrl[$n]}
+        [ -z "${gate[$n]:-}" ] || gate[${n}Face]=${gate[$n]}
+        [ -z "${tfile[$n]:-}" ] || tfile[${n}Face]=${tfile[$n]}
+    done
+done
+
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
@@ -276,7 +503,7 @@ for entry in "${cases[@]}"; do
     read -r name tEnd <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     g=${gate[$name]:-1e-7}
-    fields="$baseFields ${extra[$name]:-}"
+    fields="${base[$name]:-$baseFields} ${extra[$name]:-}"
     opt=""
     if [[ $g == --l2:* ]]; then opt=--l2; g=${g#--l2:}; fi
     c="$WORK/$name"
@@ -311,9 +538,10 @@ for entry in "${cases[@]}"; do
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    # Must-fail control: water density x 1.001.
-    sed -i "$waterUp" "${v}_control/$water"
-    if cmp -s "${v}_control/$water" "$c/$water"; then
+    # Must-fail control: water density x 1.001 (steamInjection: 959 -> 960).
+    wf=${tfile[$name]:-$water}
+    sed -i "${ctrl[$name]:-$waterUp}" "${v}_control/$wf"
+    if cmp -s "${v}_control/$wf" "$c/$wf"; then
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }

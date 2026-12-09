@@ -121,6 +121,12 @@ LaminarStokes::LaminarStokes(const ModelContext& mc)
 
 std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
                                                                        const ModelContext& mc) {
+    if (props.simulationType == "laminar" && props.model == "Maxwell") {
+        if (mc.services.rho())
+            io::refuse("laminarModel",
+                       props.file + ": laminar model Maxwell is implemented for incompressible flow only");
+        return std::make_unique<LaminarMaxwell>(mc, props.coeffs);
+    }
     if (props.simulationType == "laminar" && !props.model.empty() && props.model != "Stokes") {
         throw std::runtime_error("momentum transport: laminar model '" + props.model + "' is not implemented");
     }
@@ -292,6 +298,7 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
 
 std::vector<std::string> availableMomentumTransportModels() {
     return {"laminar Stokes",
+            "laminar Maxwell",
             "RAS kEpsilon",
             "RAS phasePressure",
             "RAS kineticTheory",

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.3.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.4.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -138,6 +138,7 @@ set(VELA_CUDA_SOURCES
   src/models/dynamic_k_eqn.cpp
   src/models/dynamic_lagrangian.cpp
   src/models/reynolds_stress.cpp
+  src/models/maxwell.cpp
   src/models/des.cpp
   src/models/k_omega_sst_lm.cpp
   src/models/viscosity.cpp
@@ -172,6 +173,10 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_multiphase_euler.cpp
   src/solvers/reacting_multiphase_alpha.cpp
   src/solvers/reacting_multiphase_pressure.cpp
+  src/solvers/reacting_phase_change.cpp
+  src/solvers/reacting_species.cpp
+  src/solvers/reacting_interface_composition.cpp
+  src/solvers/reacting_face_momentum.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
@@ -185,12 +190,16 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
   src/lagrangian/mppic.cpp
+  src/lagrangian/cloud_files.cpp
+  src/lagrangian/dsmc_cloud.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/dsmc.cpp
   src/solvers/dpm.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/solvers/species.cpp
   src/solvers/chem.cpp
   src/solvers/fire.cpp
   src/solvers/xi.cpp
@@ -215,9 +224,13 @@ set(VELA_CUDA_SOURCES
   src/utilities/mesh_subset.cpp
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
+  src/utilities/merge_or_split_baffles.cpp
   src/utilities/transform_points.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/merge_meshes.cpp
+  src/utilities/refine_mesh.cpp
+  src/utilities/set_alpha_field.cpp
+  src/utilities/surface_feature_extract.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

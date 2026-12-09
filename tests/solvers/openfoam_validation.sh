@@ -61,7 +61,7 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=() velaEnv=() refined=()
+declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=()
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -195,6 +195,40 @@ cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c4/system/fvSch
 fd -entry endTime -set 10 "$c4/system/controlDict"
 fd -entry writeInterval -set 10 "$c4/system/controlDict"
 cases+=("pitzDailyKEpsilon simpleFoam velaSimple 10 U p phi k epsilon nut")
+# The other nut wall functions of v1912 on the same start, each patch with
+# its own settings: nutkRoughWallFunction (Ks+ in the transitional and the
+# fully rough range), nutUWallFunction, nutURoughWallFunction and
+# nutTabulatedWallFunction (a log10 Spalding table written by OpenFOAM's
+# wallFunctionTable).
+wfCase() {  # name lower-wall-dict upper-wall-dict
+    local cw="$WORK/$1"
+    newCase "$c4" "$cw"
+    bc "$cw" nut lowerWall "$2"
+    bc "$cw" nut upperWall "$3"
+    cases+=("$1 simpleFoam velaSimple 10 U p phi k epsilon nut")
+}
+wfCase pitzDailyKEpsilon_nutkRough "type nutkRoughWallFunction; Ks uniform 1e-3; Cs uniform 0.5; value uniform 0;" \
+    "type nutkRoughWallFunction; Ks uniform 5e-3; Cs uniform 0.3; value uniform 0;"
+wfCase pitzDailyKEpsilon_nutU "type nutUWallFunction; value uniform 0;" "type nutUWallFunction; value uniform 0;"
+wfCase pitzDailyKEpsilon_nutURough \
+    "type nutURoughWallFunction; roughnessHeight 1e-3; roughnessConstant 0.5; roughnessFactor 1; value uniform 0;" \
+    "type nutURoughWallFunction; roughnessHeight 5e-3; roughnessConstant 0.3; roughnessFactor 1.5; value uniform 0;"
+wfCase pitzDailyKEpsilon_nutTabulated \
+    "type nutTabulatedWallFunction; uPlusTable uPlusWallFunctionData; value uniform 0;" \
+    "type nutTabulatedWallFunction; uPlusTable uPlusWallFunctionData; value uniform 0;"
+cat > "$WORK/pitzDailyKEpsilon_nutTabulated/constant/wallFunctionDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object wallFunctionDict; }
+tabulatedWallFunction SpaldingsLaw;
+invertedTableName uPlusWallFunctionData;
+dx 0.2;
+x0 -3;
+xMax 7;
+log10 yes;
+bound yes;
+SpaldingsLawCoeffs { kappa 0.41; E 9.8; }
+DICT
+(cd "$WORK/pitzDailyKEpsilon_nutTabulated" && wallFunctionTable > log.wallFunctionTable 2>&1) ||
+    { echo "wallFunctionTable failed"; exit 1; }
 
 # Transient pitzDaily with k-epsilon (pimpleFoam tutorial: PIMPLE in PISO
 # mode, adjustable time step, Final solver settings).
@@ -1129,6 +1163,36 @@ c="$WORK/cavityBirdCarreau"
 newCase "$WORK/cavity" "$c"
 nonNewtonian "$c" BirdCarreau "nu0 0.05; nuInf 0.01; k 0.5; n 0.5; a 2.5;"
 cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi")
+# Maxwell viscoelastic laminar model (sigma transport, vanAlbada on a
+# symmTensor, explicit div(nuM grad(U)) against the implicit laplacian of
+# nu + nuM): the planarContraction tutorial (100 steps) and the
+# planarPoiseuille start-up flow with its momentum source (400 steps; the
+# 1D flow has p and phi at round-off level, so U and sigma are compared).
+# The must-fail control scales nuM (perturb_nu.py).
+maxwellCase() {  # src dst endTime
+    newCase "$1" "$2"
+    local c=$2
+    [ -f "$c/system/controlDict.template" ] && sed "s|END_TIME|$3|" "$c/system/controlDict.template" > "$c/system/controlDict"
+    [ -f "$c/constant/turbulenceProperties.template" ] &&
+        sed "s|LAMINAR_MODEL|Maxwell|" "$c/constant/turbulenceProperties.template" > "$c/constant/turbulenceProperties"
+    # The function objects (#includeFunc needs the case directory) are not compared.
+    sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+    fd -entry solvers -set '{ p { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; } pFinal { $p; } "(U|sigma)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; } "(U|sigma)Final" { $U; } }' "$c/system/fvSolution"
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+}
+c="$WORK/planarContractionMaxwell"
+maxwellCase "$TUT/incompressible/pimpleFoam/laminar/planarContraction" "$c" 0.02
+# p has a fixed outlet value: OpenFOAM never reads the reference entries.
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+cases+=("planarContractionMaxwell pimpleFoam velaPimple 0.02 U p phi sigma")
+tolerance[planarContractionMaxwell]=1e-9
+c="$WORK/planarPoiseuilleMaxwell"
+maxwellCase "$TUT/incompressible/pimpleFoam/laminar/planarPoiseuille" "$c" 2
+cases+=("planarPoiseuilleMaxwell pimpleFoam velaPimple 2 U sigma")
+tolerance[planarPoiseuilleMaxwell]=1e-9
 # Generalised-Newtonian fluids with turbulence models: a shear-thinning
 # CrossPowerLaw fluid (nu from 1e-4 down to 1e-5) in the k-epsilon, k-omega
 # SST and Spalart-Allmaras (Spalding walls) pitzDaily cases and the LES case
@@ -1776,6 +1840,71 @@ movingConeDisplacement movingConeQuadratic "quadratic inverseDistance (movingWal
 movingConeDisplacement movingConeExponential "exponential 2000 inverseDistance (movingWall)"
 movingConeDisplacement movingConeInverseVolume "inverseVolume (movingWall)"
 
+# skewedChannel: the deforming channel on an irregular 3-D mesh (a skewed,
+# graded block with the interior points moved pseudo-randomly; walls all
+# round), where OpenFOAM's face-cell and point-edge waves do not find the
+# exact nearest patch face or point and the cellMotion face values differ
+# from the plain point average. inverseFaceDistance / inversePointDistance
+# to the moving top wall.
+skewedChannel() {  # name diffusivity
+    local c=$WORK/$1
+    deformingChannel "$c"
+    sed -i -e 's/^vertices .*/vertices ((0 0 0) (1 0 0) (1.2 0.3 0) (0.1 0.15 0) (0 0 0.2) (1 0.05 0.25) (1.25 0.35 0.2) (0.1 0.2 0.25));/' \
+        -e 's/(40 16 1) simpleGrading (1 1 1)/(12 8 5) simpleGrading (2 0.5 1.5)/' \
+        -e 's/frontAndBack { type empty;/frontAndBack { type wall;/' "$c/system/blockMeshDict"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type noSlip; }/' "$c/0/U"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type zeroGradient; }/' "$c/0/p"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type fixedValue; value uniform (0 0 0); }/' \
+        "$c/0/pointDisplacement"
+    sed -i "s/diffusivity uniform;/diffusivity $2;/" "$c/constant/dynamicMeshDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$c/constant/turbulenceProperties"
+    rm -rf "$c/constant/polyMesh"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && python3 "$HERE/perturb_points.py" . 0.005) ||
+        { echo "$1: mesh failed"; exit 1; }
+    cases+=("$1 pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
+    tolerance[$1]=1e-9
+}
+skewedChannel skewedChannelUniform uniform
+skewedChannel skewedChannelInverseFaceDistance "inverseFaceDistance (top)"
+skewedChannel skewedChannelInversePointDistance "inversePointDistance (top)"
+# skewedChannelSBRStress: displacementSBRStress (the solid-body-rotation
+# stress equation, its explicit part from the gradient of the previous
+# displacement) with the inverseVolume diffusivity.
+skewedChannel skewedChannelSBRStress "inverseVolume (top)"
+sed -i 's/displacementLaplacian; displacementLaplacianCoeffs/displacementSBRStress; displacementSBRStressCoeffs/' \
+    "$WORK/skewedChannelSBRStress/constant/dynamicMeshDict"
+# skewedChannelFile: the file diffusivity, a surfaceScalarField read once
+# from constant/ (smoothly varying internal values, one value per patch).
+skewedChannel skewedChannelFile "file motionWeights"
+python3 - "$WORK/skewedChannelFile" <<'EOF2'
+import math, re, sys
+c = sys.argv[1]
+s = open(c + "/constant/polyMesh/neighbour").read()
+n = int(re.search(r"\n(\d+)\s*\(", s[s.index("}", s.index("FoamFile")):]).group(1))
+vals = "\n".join("%.12g" % (1 + 0.8 * math.sin(0.05 * k)) for k in range(n))
+bf = " ".join("%s { type calculated; value uniform %g; }" % (p, v)
+              for p, v in [("inlet", 2), ("outlet", 0.5), ("bottom", 3), ("top", 1.5), ("frontAndBack", 0.7)])
+open(c + "/constant/motionWeights", "w").write(
+    "FoamFile { version 2.0; format ascii; class surfaceScalarField; object motionWeights; }\n"
+    "dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> %d\n(\n%s\n);\n"
+    "boundaryField { %s }\n" % (n, vals, bf))
+EOF2
+# skewedChannelMotionDirectional: velocityLaplacian (the top wall's point
+# velocity) with motionDirectional, whose diffusivity follows the cell
+# motion velocity of the previous solve (v1912 solves once more, with the
+# uniform diffusivity, before the first step's solve).
+skewedChannel skewedChannelMotionDirectional "motionDirectional (1 200 0)"
+c=$WORK/skewedChannelMotionDirectional
+sed -i 's/displacementLaplacian; displacementLaplacianCoeffs/velocityLaplacian; velocityLaplacianCoeffs/' \
+    "$c/constant/dynamicMeshDict"
+sed -e 's/pointDisplacement/pointMotionU/' -e 's/\[0 1 0 0 0 0 0\]/[0 1 -1 0 0 0 0]/' \
+    -e 's/uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0 -0.05 0)))/fixedValue; value uniform (0 -0.05 0)/' \
+    "$c/0/pointDisplacement" > "$c/0/pointMotionU"
+rm "$c/0/pointDisplacement"
+sed -i 's/cellDisplacement/cellMotionU/' "$c/system/fvSolution"
+cases[-1]="skewedChannelMotionDirectional pimpleFoam velaPimple 0.02 U p phi meshPhi cellMotionU pointMotionU"
+
 # movingConeComponent / movingConeVelocity: the cone moved by
 # displacementComponentLaplacian (x displacement, from the initial points)
 # and by velocityLaplacian (the point velocity vector, moving the current
@@ -1944,6 +2073,70 @@ EOF2
 cases+=("cavityRefine pimpleFoam velaPimple 0.1 U p phi Uf cellLevel")
 tolerance[cavityRefine]=1e-10
 refined[cavityRefine]=1
+# cavityRefine2D: the 2-D cavity (10 x 10 x 1, empty front and back) with
+# the same refinement: v1912 refines 2-D meshes in 3-D (8 children per
+# cell, more cell layers between the empty patches), and so does Vela.
+c2="$WORK/cavityRefine2D"
+newCase "$c" "$c2"
+cp "$TUT/incompressible/icoFoam/cavity/cavity/system/blockMeshDict" "$c2/system/blockMeshDict"
+sed -i 's/(20 20 1)/(10 10 1)/' "$c2/system/blockMeshDict"
+bc "$c2" U frontAndBack "type empty;"
+bc "$c2" p frontAndBack "type empty;"
+fd -entry deltaT -set 0.005 "$c2/system/controlDict"
+fd -entry endTime -set 0.05 "$c2/system/controlDict"
+fd -entry writeInterval -set 2 "$c2/system/controlDict"
+cases+=("cavityRefine2D pimpleFoam velaPimple 0.05 U p phi Uf cellLevel")
+tolerance[cavityRefine2D]=1e-10
+refined[cavityRefine2D]=1
+# cavityRefine2DMRF: the same with a cellZone (a corner box, made by
+# topoSet) holding an MRF zone at 20 rad/s whose walls do not rotate. The
+# zone's cells are refined and unrefined with the rest: children stay in
+# their parent's zone.
+c2m="$WORK/cavityRefine2DMRF"
+newCase "$c2" "$c2m"
+(cd "$c2m" && blockMesh > log.blockMesh 2>&1)
+cat > "$c2m/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name z; type cellSet; action new; source boxToCell; box (0 0 -1) (0.05 0.05 1); }
+ { name z; type cellZoneSet; action new; source setToCellZone; set z; }
+);
+EOF2
+(cd "$c2m" && topoSet > log.topoSet 2>&1) || { echo "cavityRefine2DMRF: topoSet failed"; exit 1; }
+cat > "$c2m/constant/MRFProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone z; active yes; nonRotatingPatches (movingWall fixedWalls); origin (0.025 0.025 0); axis (0 0 1); omega 20; }
+EOF2
+cases+=("cavityRefine2DMRF pimpleFoam velaPimple 0.05 U p phi Uf cellLevel")
+tolerance[cavityRefine2DMRF]=1e-10
+refined[cavityRefine2DMRF]=1
+# Restarts from a refined mesh: OpenFOAM runs cavityRefine (3-D) and
+# cavityRefine2D to the middle time, writing the refined mesh with its
+# cellLevel, pointLevel and refinementHistory; both codes continue from it,
+# refining and unrefining further.
+# cavityRefine2DFromVela starts from VelaCFD's middle-time mesh instead
+# (written with a refinementHistory and level0Edge that OpenFOAM reads).
+amrRestart() {  # name base middle end [vela]
+    local n=$1 c=$WORK/$1
+    rm -rf "$c" && cp -r "$WORK/$2" "$c"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    if [ "${5:-}" = vela ]; then
+        "$BUILD/vela" -strict -case "$c" > "$c/log.start" 2>&1 ||
+            { echo "$n: the VelaCFD start run failed"; tail "$c/log.start"; exit 1; }
+    else
+        (cd "$c" && pimpleFoam > log.start 2>&1) || { echo "$n: the OpenFOAM start run failed"; tail "$c/log.start"; exit 1; }
+    fi
+    rm -rf "$c/0"
+    fd -entry endTime -set "$4" "$c/system/controlDict"
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    cases+=("$n pimpleFoam velaPimple $4 U p phi Uf cellLevel")
+    tolerance[$n]=1e-10
+    refined[$n]=1
+}
+amrRestart cavityRefine2DRestart cavityRefine2D 0.02 0.05
+amrRestart cavityRefineRestart cavityRefine 0.04 0.1
+amrRestart cavityRefine2DFromVela cavityRefine2D 0.02 0.05 vela
 # The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
 # cavity's wall functions on every wall. After an unrefinement nut is the
 # mapped one (not the model's function of k and epsilon) until the model
@@ -2109,6 +2302,279 @@ rigidBodyCase rigidBodyCrankNicolson "solver { type CrankNicolson; }" \
 restartGate rigidBodyRestart rigidBodySymplectic 0.025 0.05 Uf pointDisplacement
 tolerance[rigidBodyRestart]=1e-9
 
+# Adaptive refinement of meshes with prism cells: a pipe (radius 0.01,
+# length 0.1) as a 5-degree wedge, whose cells at the axis are prisms.
+# v1912 never refines non-hex cells (it logs them and writes the cellSet
+# protectedCells), and drops a refinement that 2:1 consistency would extend
+# into one; Vela does the same. wedgeRefine: front and back are wedge
+# patches (v1912 refines wedge meshes in 3-D too), steady inlet, 3 steps.
+# prismRefine: the same slice with walls instead of the wedge and axis
+# patches and a pulsing inlet, so that cells are refined and unrefined
+# (zeroGradient faces of merged cells keep their mapped values, while
+# their snGrad stays zero).
+pipeRefine() {  # name side-type axis-type U-side p-side endTime writeInterval "inlet U" "outlet p" lower unrefine
+    local c="$WORK/$1"
+    rm -rf "$c"
+    mkdir -p "$c/system" "$c/constant" "$c/0"
+    cat > "$c/system/blockMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices
+(
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822 -0.0004361939) (0 0.0099904822 -0.0004361939)
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822  0.0004361939) (0 0.0099904822  0.0004361939)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (40 12 1) simpleGrading (1 0.5 1) );
+edges ();
+boundary
+(
+    inlet  { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    wall   { type wall;  faces ((3 7 6 2)); }
+    front  { type $2; faces ((0 3 2 1)); }
+    back   { type $2; faces ((4 5 6 7)); }
+    axis   { type $3; faces ((0 1 5 4)); }
+);
+EOF2
+    cat > "$c/system/controlDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application pimpleFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime $6; deltaT 0.002;
+writeControl timeStep; writeInterval $7; writeFormat ascii; writePrecision 16;
+timeFormat general; timePrecision 6; runTimeModifiable true;
+EOF2
+    cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+    cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "p|pFinal|pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "U|UFinal" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF2
+    cat > "$c/constant/transportProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }
+transportModel Newtonian;
+nu 0.0001;
+EOF2
+    cat > "$c/constant/turbulenceProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }
+simulationType laminar;
+EOF2
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicRefineFvMesh;
+refineInterval 1; field p; lowerRefineLevel ${10}; upperRefineLevel 10; unrefineLevel ${11};
+nBufferLayers 1; maxRefinement 2; maxCells 200000; correctFluxes ((phi none)); dumpLevel true;
+EOF2
+    cat > "$c/0/U" <<EOF2
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0.1 0 0);
+boundaryField
+{
+    inlet  { $8 }
+    outlet { type zeroGradient; }
+    wall   { type noSlip; }
+    front  { $4 }
+    back   { $4 }
+    axis   { type ${3/wall/noSlip}; }
+}
+EOF2
+    cat > "$c/0/p" <<EOF2
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    inlet  { type zeroGradient; }
+    outlet { $9 }
+    wall   { type zeroGradient; }
+    front  { $5 }
+    back   { $5 }
+    axis   { type ${3/wall/zeroGradient}; }
+}
+EOF2
+    cases+=("$1 pimpleFoam velaPimple $6 U p phi Uf cellLevel")
+    tolerance[$1]=1e-10
+    refined[$1]=1
+}
+pipeRefine wedgeRefine wedge empty "type wedge;" "type wedge;" 0.006 1 \
+    "type fixedValue; value uniform (0.1 0 0);" "type fixedMean; meanValue constant 0; value uniform 0;" 0.1 0.05
+pipeRefine prismRefine wall wall "type noSlip;" "type zeroGradient;" 0.04 5 \
+    "type uniformFixedValue; uniformValue { type sine; frequency 25; amplitude 0.5; scale (0.1 0 0); level (0.1 0 0); }" \
+    "type fixedValue; value uniform 0;" 0.5 0.4
+# prismRefineZones: prismRefine to the first unrefinement, with faceZones
+# (an oriented one across the pipe, the outlet faces, and a copy of the
+# first, which v1912 empties: a face keeps only its first zone) and a
+# pointZone. Split faces keep their zone and flip, merged faces take their
+# parts' zone, new points are in no zone (compare_zones.py).
+pipeRefine prismRefineZones wall wall "type noSlip;" "type zeroGradient;" 0.02 5 \
+    "type uniformFixedValue; uniformValue { type sine; frequency 25; amplitude 0.5; scale (0.1 0 0); level (0.1 0 0); }" \
+    "type fixedValue; value uniform 0;" 0.5 0.4
+cat > "$WORK/prismRefineZones/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c; type cellSet; action new; source boxToCell; box (-1 -1 -1) (0.0975 1 1); }
+    { name f; type faceSet; action new; source boxToFace; box (0.0974 -1 -1) (0.0976 1 1); }
+    { name fz; type faceZoneSet; action new; source setsToFaceZone; faceSet f; cellSet c; }
+    { name f2; type faceSet; action new; source patchToFace; patch outlet; }
+    { name fz2; type faceZoneSet; action new; source setToFaceZone; faceSet f2; }
+    { name fz3; type faceZoneSet; action new; source setToFaceZone; faceSet f; }
+    { name p; type pointSet; action new; source boxToPoint; box (0.096 -1 -1) (1 1 1); }
+    { name pz; type pointZoneSet; action new; source setToPointZone; set p; }
+);
+EOF2
+(cd "$WORK/prismRefineZones" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1) ||
+    { echo "prismRefineZones: blockMesh/topoSet failed"; exit 1; }
+rm -rf "$WORK/prismRefineZones/constant/polyMesh/sets"
+zoneCheck[prismRefineZones]="0.01 0.02"
+# cyclicRefine, cyclicRefine3D: a channel periodic in x (translational
+# cyclic), driven by a moving top wall, with a disturbance from setFields.
+# A split cyclic face splits its partner face too (the partner cell keeps
+# its level), 2:1 consistency and the buffer layers reach across the
+# coupling, as in v1912. 2-D (10 x 10 x 1, empty) with cells refined and
+# unrefined on both sides; 3-D (8 x 8 x 4, walls front and back), 15 steps.
+cyclicRefine() {  # name "cells" depth z-type U-z p-z "box" endTime lower unrefine
+    local c="$WORK/$1"
+    rm -rf "$c"
+    cp -r "$WORK/prismRefine" "$c"
+    rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+    cat > "$c/system/blockMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 $3) (1 0 $3) (1 1 $3) (0 1 $3) );
+blocks ( hex (0 1 2 3 4 5 6 7) ($2) simpleGrading (1 1 1) );
+boundary
+(
+    left  { type cyclic; neighbourPatch right; faces ((0 4 7 3)); }
+    right { type cyclic; neighbourPatch left;  faces ((2 6 5 1)); }
+    top   { type wall; faces ((3 7 6 2)); }
+    bottom { type wall; faces ((1 5 4 0)); }
+    frontAndBack { type $4; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF2
+    cat > "$c/0/U" <<EOF2
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField { left { type cyclic; } right { type cyclic; } top { type fixedValue; value uniform (1 0 0); } bottom { type noSlip; } frontAndBack { type $5; } }
+EOF2
+    cat > "$c/0/p" <<EOF2
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField { left { type cyclic; } right { type cyclic; } top { type zeroGradient; } bottom { type zeroGradient; } frontAndBack { type $6; } }
+EOF2
+    cat > "$c/system/setFieldsDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volVectorFieldValue U (0 0 0) );
+regions ( boxToCell { box $7; fieldValues ( volVectorFieldValue U (0.3 0.5 0) ); } );
+EOF2
+    fd -entry endTime -set "$8" "$c/system/controlDict"
+    fd -entry PIMPLE/pRefCell -set 0 "$c/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -set 0 "$c/system/fvSolution"
+    fd -entry lowerRefineLevel -set "$9" "$c/constant/dynamicMeshDict"
+    fd -entry unrefineLevel -set "${10}" "$c/constant/dynamicMeshDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1) ||
+        { echo "$1: blockMesh/setFields failed"; exit 1; }
+    cases+=("$1 pimpleFoam velaPimple $8 U p phi Uf cellLevel")
+    tolerance[$1]=1e-10
+    refined[$1]=1
+}
+cyclicRefine cyclicRefine "10 10 1" 0.1 empty empty empty "(0.03 0.03 -1) (0.06 0.07 1)" 0.01 0.05 0.02
+cyclicRefine cyclicRefine3D "8 8 4" 0.5 wall noSlip zeroGradient "(0 0.03 0.01) (0.03 0.07 0.04)" 0.03 0.02 0.01
+# cyclicRefineRotational: a 90-degree annular sector whose sides are a
+# rotational cyclic pair (the moving outer wall drives a swirl; a blob of
+# fluid next to one side starts the refinement), with cyclicRefine3D's
+# controls. Partner points are matched through the rotation.
+c=$WORK/cyclicRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefine3D" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+cat > "$c/system/blockMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0.5 0 0) (1 0 0) (0 1 0) (0 0.5 0) (0.5 0 0.3) (1 0 0.3) (0 1 0.3) (0 0.5 0.3) );
+blocks ( hex (0 1 2 3 4 5 6 7) (6 8 3) simpleGrading (1 1 1) );
+edges ( arc 1 2 (0.7071067811865476 0.7071067811865476 0) arc 0 3 (0.3535533905932738 0.3535533905932738 0)
+        arc 5 6 (0.7071067811865476 0.7071067811865476 0.3) arc 4 7 (0.3535533905932738 0.3535533905932738 0.3) );
+boundary
+(
+    side0  { type cyclic; neighbourPatch side90; transform rotational; rotationAxis (0 0 1); rotationCentre (0 0 0); faces ((0 4 5 1)); }
+    side90 { type cyclic; neighbourPatch side0;  transform rotational; rotationAxis (0 0 1); rotationCentre (0 0 0); faces ((3 2 6 7)); }
+    inner { type wall; faces ((0 3 7 4)); }
+    outer { type wall; faces ((1 5 6 2)); }
+    frontAndBack { type wall; faces ((0 1 2 3) (4 7 6 5)); }
+);
+EOF2
+cat > "$c/0/U" <<'EOF2'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField { side0 { type cyclic; } side90 { type cyclic; } inner { type noSlip; } outer { type fixedValue; value uniform (0 0 0.2); } frontAndBack { type noSlip; } }
+EOF2
+cat > "$c/0/p" <<'EOF2'
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField { side0 { type cyclic; } side90 { type cyclic; } inner { type zeroGradient; } outer { type zeroGradient; } frontAndBack { type zeroGradient; } }
+EOF2
+cat > "$c/system/setFieldsDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volVectorFieldValue U (0 0 0) );
+regions ( boxToCell { box (0.06 0 0.005) (0.09 0.02 0.02); fieldValues ( volVectorFieldValue U (-0.2 0.5 0.1) ); } );
+EOF2
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1) ||
+    { echo "cyclicRefineRotational: blockMesh/setFields failed"; exit 1; }
+cases+=("cyclicRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicRefineRotational]=1e-10
+refined[cyclicRefineRotational]=1
+# cyclicAMIRefineRotational: the same sector with cyclicAMI sides. v1912
+# does not couple the refinement across an AMI (each side is refined on its
+# own, so the faces stop matching and the weights are rebuilt on each
+# mesh). In this closed domain the level of p depends on the reference
+# cell's diagonal, which excludes the coupled coefficients (as OpenFOAM's
+# setReference), because the AMI matrix is not symmetric once the faces
+# stop matching.
+c=$WORK/cyclicAMIRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefineRotational" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+sed -i 's/type cyclic;/type cyclicAMI;/g' "$c/system/blockMeshDict"
+sed -i -E 's/type( +)cyclic;/type cyclicAMI;/g' "$c/0/U" "$c/0/p"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cyclicAMIRefineRotational: blockMesh failed"; exit 1; }
+cases+=("cyclicAMIRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicAMIRefineRotational]=1e-10
+refined[cyclicAMIRefineRotational]=1
+# cyclicSlipRefineRotational: the sector with cyclicSlip sides (a cyclic
+# for the fields and for the refinement).
+c=$WORK/cyclicSlipRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefineRotational" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+sed -i 's/type cyclic;/type cyclicSlip;/g' "$c/system/blockMeshDict"
+sed -i -E 's/type( +)cyclic;/type cyclicSlip;/g' "$c/0/U" "$c/0/p"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cyclicSlipRefineRotational: blockMesh failed"; exit 1; }
+cases+=("cyclicSlipRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicSlipRefineRotational]=1e-10
+refined[cyclicSlipRefineRotational]=1
+# Restarts from the refined cyclic mesh written at the middle time, by
+# OpenFOAM and by VelaCFD.
+amrRestart cyclicRefine3DRestart cyclicRefine3D 0.01 0.03
+amrRestart cyclicRefine3DFromVela cyclicRefine3D 0.01 0.03 vela
+amrRestart cyclicRefineRotationalRestart cyclicRefineRotational 0.01 0.03
+amrRestart cyclicRefineRotationalFromVela cyclicRefineRotational 0.01 0.03 vela
+amrRestart cyclicAMIRefineRotationalRestart cyclicAMIRefineRotational 0.01 0.03
+amrRestart cyclicAMIRefineRotationalFromVela cyclicAMIRefineRotational 0.01 0.03 vela
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file (environment: $runEnv)
@@ -2144,6 +2610,10 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     cmpFields "$v" "$c" "$t" "$tol" $fields || fail=1
+    if [ -n "${zoneCheck[$name]:-}" ]; then
+        # shellcheck disable=SC2086
+        python3 "$HERE/compare_zones.py" "$v" "$c" ${zoneCheck[$name]} || fail=1
+    fi
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
         python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
     fi

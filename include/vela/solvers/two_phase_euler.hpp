@@ -80,6 +80,13 @@ public:
         // Continuity error ddt(alpha, rho) + div(alphaRhoPhi) per cell, and
         // the substantive derivative of U (virtual mass).
         Array<scalar> contErr;
+        // -(fvOptions(alpha, rho) & rho): the option mass sources of the
+        // phase (empty when no option applies to thermo:rho.<phase>).
+        Array<scalar> contErrSrc;
+        // ddt(alpha, rho) + div(alphaRhoPhi) alone, kept when contErrSrc is
+        // set (the pressure equation's compressibility part uses the flow
+        // part only).
+        Array<scalar> contErrFlow;
         // reactingMultiphaseEulerFoam: the dilatation rate divU from the
         // last pressure equation (none before the first).
         Array<scalar> divU;
@@ -101,6 +108,11 @@ public:
         io::FieldData alphatData;
         std::unique_ptr<fv::volScalarField> alphat;
         scalar Prt = 1;
+        // multiComponentPhaseModel: the turbulent Schmidt number and the
+        // inert specie (-1: none; the mass fractions are then normalised).
+        bool multiComponent = false;
+        scalar Sct = 1;
+        label inert = -1;
         Array<scalar> alphatWallPrt;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
@@ -149,7 +161,8 @@ public:
     void dragOrCdRe(int disp, fv::volScalarField& out, bool cdReOnly) const;
     // The same for phase disp dispersed in phase cont with the given model
     // (0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu).
-    void dragOrCdRe(int disp, int cont, int type, scalar residualRe, fv::volScalarField& out, bool cdReOnly) const;
+    // mode 0: K = max(alpha_d, residualAlpha_d) Ki, 1: CdRe, 2: Ki.
+    void dragOrCdRe(int disp, int cont, int type, scalar residualRe, fv::volScalarField& out, int mode) const;
     // Lift plus wall lubrication (blended, zero on the faces where phase
     // 1's flux is fixed), the force on phase 1 (twoPhaseSystem::F).
     void interfacialForce(fv::volVectorField& F);
@@ -160,8 +173,13 @@ public:
     // cont: alpha_d Fi (lift, model 3) or the wall lubrication (model 4),
     // wall-damped where the lift model asks for it, with the wall values
     // of Fi taken from the wall cells in reacting cases (zeroGradWalls).
-    void pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma,
-                   fv::volVectorField& F);
+    // fiOnly: Fi, without the alpha_d factor and the wall damping.
+    void pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma, fv::volVectorField& F,
+                   bool fiOnly = false);
+    // faceMomentum: the blended face force Ff of lift (3) or wall
+    // lubrication (4) on the stored pair's first phase, interpolate(alpha_d)
+    // flux(Fi) per model; false if neither direction has a model.
+    bool blendedFaceForce(int model, fv::surfaceScalarField& Ff);
     // The lift coefficient of lift model type t (not wallDamped).
     void liftCoefficient(const ForceModel& m, int t, int disp, int cont, scalar E0, scalar sigma,
                          fv::volScalarField& Cl);
@@ -275,6 +293,12 @@ public:
     void iateSource(int i, Array<scalar>& R) const;
     // contErrs.H.
     void continuityErrors(int i);
+    // (fvOptions(alpha, rho) & rho) of phase i, the option mass source per
+    // unit volume; false (m untouched) when no active option applies.
+    bool phaseOptionMass(int i, Array<scalar>& m);
+    // pEqnComp_i -= (fvOptions(alpha_i, rho_i) & rho_i)/rho_i, into the
+    // source s of the compressibility part.
+    void addOptionMassToPressure(int i, Array<scalar>& s);
     // UEqns.H for one phase (stored in UEqn_[i]).
     // Multiphase mode: vmOther = sum Vm DDtU_other and vmMrfOther = sum Vm
     // (Omega x U_other) over the pairs (otherwise the other phase's DDtU).
@@ -284,6 +308,19 @@ public:
     void solveEnergy(bool finalIter);
     // pEqn.H. Kd: the drag of the momentum equations.
     void correctPressure(const fv::volScalarField& Kd, bool finalIter);
+    // faceMomentum yes (reacting two-phase cases): pUf/pEqn.H, and the face
+    // drag and virtual-mass coefficients (Kdf, Vmf: blended, zero on the
+    // faces where phase 1's flux is fixed).
+    void correctPressureFace(bool finalIter);
+    // The rest of a PIMPLE outer corrector with faceMomentum: pUf/UEqns.H,
+    // EEqns.H, pUf/pEqn.H, correctKinematics, turbulence.
+    void stepFaceMomentum(bool finalIter, const io::Dictionary& pimple);
+    void faceDragCoefficient(fv::surfaceScalarField& Kdf) const;
+    void faceVirtualMassCoefficient(fv::surfaceScalarField& Vmf) const;
+    // byDt(phi_i - phi_i.oldTime()), cached as MovingPhaseModel::DUDtf
+    // (recomputed by correctKinematics once it exists).
+    const Array<scalar>& faceDUDt(int i);
+    void refuseFaceMomentum() const;
     // max(surfaceSum|phi|, surfaceSum|phi_i|) Courant number.
     void courantMultiphase(scalar& mean, scalar& co) const;
     void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
@@ -303,6 +340,40 @@ public:
     void phaseMut(int i, fv::volScalarField& o) const;
     // mixtureKEpsilon (both phases; phase 1 is the gas): the coupled
     // mixture k and epsilon equations, then the phases' fields from them.
+    // thermalPhaseChangeTwoPhaseSystem (reacting_phase_change.cpp): the
+    // saturation model, the two-resistance heat transfer of each side of the
+    // interface (heatTransfer.<phase>), the interface temperature Tf and the
+    // interfacial mass transfer iDmdt (into pcPhase1_, the pair's first
+    // phase as v1912 stores it).
+    void readThermalPhaseChange(const io::Dictionary& pp, const std::string& src);
+    void readSaturation(const io::Dictionary& pp, const std::string& src);
+    void readSideHeatTransfer(const io::Dictionary& pp, const std::string& src);
+    void sideHeatTransferK(int side, scalar residualOverride, Array<scalar>& K) const;
+    // multiComponentPhaseModel: the species equations (YEqns.H) and the
+    // composition correction of correctThermo.
+    void solveSpecies(bool finalIter);
+    void correctComposition(int i);
+    void saturationTemperature(Array<scalar>& Tsat) const;
+    void initInterfaceThermo();
+    void correctInterfaceThermo();
+    // The heat transfer matrix of phase i (diagonal hD and source hS, as
+    // OpenFOAM's heatTransfer()[phase]).
+    void phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS) const;
+    // dmdts()[i]: the mass transfer into phase i (cells).
+    void phaseChangeDmdt(int i, Array<scalar>& dmdt) const;
+    // interfaceCompositionPhaseChangeTwoPhaseSystem
+    // (reacting_interface_composition.cpp): the interface composition
+    // (saturated) and mass transfer (spherical, Frossling) models,
+    // the species sources of massTransfer() (Su + Sp Y, kept per model and
+    // specie), the Newton update of Tf and iDmdt = sum (Su + Sp Y).
+    void readInterfaceComposition(const io::Dictionary& pp, const std::string& src);
+    void massTransferK(int side, Array<scalar>& K) const;
+    void compositionSources();
+    void addCompositionTransfer(int i, label k, fv::fvScalarMatrix& M) const;
+    void updateCompositionDmdt();
+    void correctCompositionInterfaceThermo();
+    void resolveCompositionSpecies();
+    void updateDpdt();
     void correctDiameters();
     void createPhaseAlphat(int i);
     void correctEnergyTransport(int i);
@@ -362,6 +433,9 @@ private:
     // equation asks for it, after p_rgh = p - rho gh of the first corrector.
     Array<scalar> pRghOld_;
     bool hasPRghOld_ = false;
+    // reactingEulerFoam's dpdt (enthalpy phases) and p.oldTime().
+    Array<scalar> dpdt_, pOld_;
+    bool hasPOld_ = false;
     std::vector<std::unique_ptr<fv::fvVectorMatrix>> UEqn_ = std::vector<std::unique_ptr<fv::fvVectorMatrix>>(2);
     label nAlphaSubCycles_ = 1, nAlphaCorr_ = 1;
     fv::mules::Controls mulesControls_;
@@ -376,8 +450,8 @@ private:
         scalar f1 = 0, f2 = 0;
     };
     // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer, 3 lift,
-    // 4 wall lubrication, 5 turbulent dispersion.
-    std::array<Blending, 6> blending_;
+    // 4 wall lubrication, 5 turbulent dispersion, 6 mass transfer.
+    std::array<Blending, 7> blending_;
     struct DragModel {
         bool present = false;
         // 0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu.
@@ -409,6 +483,44 @@ private:
     std::array<scalar, 3> forceSign_{1, 1, 1};
     std::array<int, 3> forceFixedPhase_{0, 0, 0};
     bool tdStoredSecond_ = false;
+    // thermalPhaseChangeTwoPhaseSystem.
+    struct SideHeatTransfer {
+        bool present = false;
+        int type = 0;  // 0 RanzMarshall, 1 spherical, 2 constantNu
+        scalar residualAlpha = 0;
+        scalar Nu = 0;
+    };
+    bool thermalPhaseChange_ = false, phaseChange_ = false;
+    int saturationType_ = 0;  // 0 constant, 1 Antoine
+    scalar Tsat_ = 0, satA_ = 0, satB_ = 0, satC_ = 0;
+    std::array<std::array<SideHeatTransfer, 2>, 2> sideHT_{};  // [side][dispersed phase]
+    int pcPhase1_ = 0;
+    scalar iDmdtRelax_ = 1;
+    std::string pcPairName_;
+    Array<scalar> iDmdt_, Tf_;
+    // interfaceCompositionPhaseChangeTwoPhaseSystem.
+    bool interfaceComposition_ = false;
+    int nInterfaceCorrectors_ = 1;
+    struct SideMassTransfer {
+        bool present = false;
+        int type = 0;  // 0 spherical, 1 Frossling
+        scalar Le = 1;
+    };
+    std::array<std::array<SideMassTransfer, 2>, 2> sideMT_{};  // [side][dispersed phase]
+    // One model of an ordered pair "(phase in other)": the phase's side.
+    struct CompositionModel {
+        int phase = 0;
+        std::vector<std::string> names;   // the species
+        std::vector<label> species;       // in the phase's thermo
+        std::vector<label> otherSpecies;  // in the other phase's thermo, or -1
+        scalar Le = 1;
+        // saturated: 0 ArdenBuck, 1 Antoine, 2 AntoineExtended, 3 constant.
+        int sat = 0;
+        scalar A = 0, B = 0, C = 0, D = 0, E = 0, F = 0, pSat = 0;
+        // massTransfer(): Su, Sp and the explicit transfer Su + Sp Y.
+        std::vector<Array<scalar>> Su, Sp, Ex;
+    };
+    std::vector<CompositionModel> compModels_;
     // Wall distance and nearest-wall normal (cells, then boundary faces),
     // for wall lubrication.
     std::unique_ptr<fv::volScalarField> yWall_;
@@ -419,6 +531,15 @@ private:
     // Df1 + Df2 of the last pressure corrector (faces), once there is one.
     bool implicitPhasePressure_ = false;
     std::unique_ptr<fv::surfaceScalarField> pPrimeByA_;
+    // faceMomentum: the face drag and virtual mass of the momentum
+    // equations (momentumTransfer's Kdfs_, Vmfs_) and DUDtf.
+    bool faceMomentum_ = false;
+    bool alpha1OldEvaluated_ = false;
+    std::unique_ptr<fv::surfaceScalarField> KdfU_, VmfU_;
+    std::array<Array<scalar>, 2> dudtf_;
+    std::array<bool, 2> dudtfValid_ = {false, false};
+    // (UgradU_i & U_i), UgradU_i = fvm::div(phi_i, U_i) - fvm::Sp(div(phi_i), U_i).
+    std::array<Array<Vec3>, 2> ugradUPsi_;
 };
 
 }  // namespace vela::solvers

@@ -1,0 +1,43 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Reading and writing the ASCII files of a host-side OpenFOAM cloud
+// (<time>/lagrangian/<cloud>/<field> lists and the uniform cloudProperties),
+// and locating a new particle from a cell centre, shared by the DSMC and
+// molecular dynamics clouds.
+
+#include <ostream>
+#include <string>
+#include <vector>
+
+#include "vela/lagrangian/track_mesh.hpp"
+
+namespace vela::lagrangian {
+
+// A number as OpenFOAM writes it at `prec` significant digits.
+std::string cloudNumber(double x, int prec);
+// The FoamFile header (with the VelaCFD banner).
+void writeFoamHeader(std::ostream& os, const std::string& cls, const std::string& loc, const std::string& obj);
+// A list file of preformatted items (N{item} when all items are equal).
+void writeCloudList(const std::string& path, const std::string& cls, const std::string& loc, const std::string& obj,
+                    const std::vector<std::string>& items);
+// The tokens of a list file after its header: numbers and parentheses.
+std::vector<std::string> cloudListTokens(const std::string& path);
+// OpenFOAM reads ASCII numbers as long double and rounds them to double
+// (see io/lexer.cpp): matched so that a read cloud is bit-identical.
+double readOfScalar(const std::string& token);
+// n items of `width` numbers each; "N{item}" is expanded. A missing file is
+// an empty list when n is 0.
+std::vector<double> readCloudNumbers(const std::string& path, std::size_t n, int width);
+// particle(mesh, position, celli): tracks from the centre of `cell` to the
+// position (v1912 particle::locate, including the boundary-face fallback
+// that tracks the tangential part first). Throws std::runtime_error when
+// the tracking fails.
+TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& position, label cell);
+// particleCount of <timeDir>/uniform/lagrangian/<cloud>/cloudProperties (0
+// when absent), and writing that file.
+label readParticleCount(const std::string& caseDir, const std::string& timeDir, const std::string& cloud);
+void writeCloudProperties(const std::string& timeDir, const std::string& cloud, label particleCount);
+
+}  // namespace vela::lagrangian

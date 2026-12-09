@@ -877,19 +877,91 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   model) plus f2, zero where the first phase of the turbulentDispersion
   table has a fixed flux; the fraction is that of the first phase of the
   pair as the first model table named it (as for lift).
+- **Sensible enthalpy** phases (`sensibleEnthalpy`, `hConst` or `hRefConst`)
+  add `- alpha dpdt` to their energy equation when the thermo has `dpdt`
+  (the default), `dpdt = ddt(p)` being updated after each pressure
+  corrector from the pressure at the start of the time step. `hRefConst`
+  and `eRefConst` measure the energy from `Tref` (`Cp (T - Tref) + Href`).
+- **Thermal phase change** (`type thermalPhaseChangeTwoPhaseSystem`): each
+  side of the interface has its own heat transfer model
+  (`heatTransfer.<phase>` tables: `RanzMarshall`, `spherical`,
+  `constantNu`) to the interface temperature `Tf`. At the start of each
+  energy corrector, with the saturation temperature (`constant` or
+  `Antoine`) and the latent heat `L` from the phases' enthalpies, the
+  interfacial mass transfer becomes `iDmdt = (H1(0) (Tsat - T1) + H2(0)
+  (Tsat - T2))/L` (relaxed by `relaxationFactors/fields/iDmdt`, which is
+  required) and `Tf = (H1 T1 + H2 T2 + iDmdt L)/(H1 + H2)`. The mass
+  transfer enters the energy equations (with the enthalpy at `Tf` and the
+  kinetic energy difference), the momentum equations (`dmdt U_other -
+  Sp(dmdt, U)` on the receiving side) and the pressure equation
+  (`dmdt/rho` per phase). `phaseChange off` keeps the two-resistance heat
+  transfer without mass transfer. `iDmdt.<pair>` and `Tf.<pair>` are
+  written (pair name as v1912, e.g. `steamAndWater`).
+- **Multi-component phases** (`multiComponentPhaseModel`, two-phase
+  systems; `multiComponentMixture` with sutherland/janaf/perfectGas
+  species): the mass fraction equations of the active species are solved
+  after the phase fractions (convection `div(alphaRhoPhi.<phase>,Yi)`,
+  diffusion `interpolate(alpha) interpolate(muEff/Sct)`, the residual-alpha
+  stabilisation from `solvers/Yi/residualAlpha`). Before each thermo update
+  the inert specie takes the remainder `1 - sum Y` (or, without one, every
+  fraction is normalised), then the fractions are clipped at zero.
+- **Interface-composition phase change**
+  (`type interfaceCompositionPhaseChangeTwoPhaseSystem`): the `saturated`
+  interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
+  `constant` vapour pressure, `Yf = W_i/W pSat(Tf)/p`) on the side of a
+  multi-component phase, `spherical` and `Frossling` mass transfer
+  coefficients (`massTransfer.<phase>` tables, the `massTransfer` blending)
+  and the two-resistance heat transfer of thermal phase change. Species
+  cross at `rho K D (Yf - Y)` (D = alphah/rho/Le of the specie), implicitly
+  in the phase and explicitly out of the other phase's equation of the same
+  specie; `Tf` takes `nInterfaceCorrectors` Newton steps on the interface
+  energy balance with the latent heat `Ha_specie - Ha_other` at `Tf`. The
+  resulting `dmdt` enters the momentum, energy and pressure equations as in
+  thermal phase change; `Tf.<pair>` is written.
+- **Face momentum** (`PIMPLE { faceMomentum yes; }`, as the steamInjection
+  tutorial runs): the phase momentum equations without their time
+  derivatives (virtual mass as `Vm (UgradU_i - (UgradU_j & U_j))`, the
+  phase-change momentum transfer), the face coefficients
+  `rAUf_i = 1/(alphaRho0_i/dt + interpolate(A_i) + Kdf + Vmf/dt)` with
+  the face drag and virtual mass (`max(interpolate(alpha_d), residualAlpha)
+  interpolate(Ki)` and `interpolate(alpha_d) interpolate(Cvm rho_c)`,
+  blended on the faces), the explicit virtual-mass flux from the phases'
+  old fluxes and `DUDtf`, and the drag-coupled phase fluxes `phir` after
+  the pressure solution; the velocities are reconstructed from the phase
+  fluxes. Lift and wall lubrication enter as `interpolate(alpha_d)
+  flux(Fi)` face forces (wall-damped lift with `interpolate(limiter)`),
+  turbulent dispersion as `rAUf interpolate(D) snGrad(alpha)|Sf|`. With
+  faceMomentum, phase pressure and MRF are refused (not implemented yet).
+- **fvOptions** of type `scalarSemiImplicitSource` and
+  `vectorSemiImplicitSource` (the steamInjection tutorial's injection), on
+  `U.<phase>`, the phase energy, species `Yi` and, for mass,
+  `thermo:rho.<phase>`. As in v1912, a mass source enters the continuity
+  error (`-(fvOptions(alpha, rho) & rho)`, so the momentum and energy
+  `SuSp(-contErr)` terms; with faceMomentum the `UfEqn`'s
+  `SuSp(-continuityErrorSources)`) and each phase's compressibility part of
+  the pressure equation (`pEqnComp -= (fvOptions(alpha, rho) & rho)/rho`,
+  before the interfacial mass transfer), and through it `dgdt`; the
+  phase-fraction equation itself takes no source. This holds in
+  reactingMultiphaseEulerFoam cases too.
 
 Implemented: pure phases (`purePhaseModel`) with `heRhoThermo` and
-`sensibleInternalEnergy`, laminar (Stokes) phases, constant and isothermal
+`sensibleInternalEnergy` or `sensibleEnthalpy`, laminar (Stokes) phases, constant and isothermal
 diameters, SchillerNaumann and segregated drag, constantCoefficient virtual
 mass, RanzMarshall heat transfer, linear or no blending, constant surface
 tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
 steps, lift, wall lubrication and turbulent dispersion, and the phase
 turbulence models RAS
 `kEpsilon` and `mixtureKEpsilon` and LES `Smagorinsky`, `SmagorinskyZhang`,
-`continuousGasKEqn` and `NicenoKEqn`. Refused: other phase systems and phase
-models, `kineticTheory` and `phasePressure`, `implicitPhasePressure`, IATE,
-phase transfer, MRF and fvOptions (not implemented yet in this mode), and
-everything `twoPhaseEulerFoam` cases refuse.
+`continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
+gas phases and saturated interface-composition phase change. Refused:
+other phase systems (population balance, phase change with more than two
+phases), multi-component phases in N-phase systems, multi-component
+liquids (const/eConst species, so the `Henry`, `Raoult` and
+`nonRandomTwoLiquid` compositions and the bubbleColumnEvaporatingDissolving
+tutorial), other phase models, `kineticTheory` and `phasePressure`, `implicitPhasePressure`, IATE,
+`phaseTransfer` models, wall boiling (`alphatPhaseChangeWallFunction`), MRF
+(not implemented yet in this mode), and everything
+`twoPhaseEulerFoam` cases refuse.
 
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `reactingTwoPhaseEulerFoam` and `vela -strict` on the
@@ -911,12 +983,23 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnSmagorinsky | as bubbleColumnLES with SmagorinskyZhang and Smagorinsky | 0.02 | ~2e-8 |
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
 | bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |
+| bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
+| steamInjection | thermal phase change: the steamInjection tutorial without its injection source, faceMomentum no, upwind convection, a seeded steam cloud and temperatures around Tsat, 30 steps | 0.03 | ~4e-10 |
+| steamInjectionFace | as steamInjection with faceMomentum yes, as the tutorial ships | 0.03 | ~3e-9 |
+| steamInjectionSource | as steamInjection with the tutorial's fvOptions injection (steam mass, energy and the commented-out momentum source) from t = 0 | 0.03 | ~3e-10 |
+| steamInjectionSourceFace | as steamInjectionSource with faceMomentum yes | 0.03 | ~3e-9 |
+| bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace, bubbleColumnDispersionSwappedFace | those cases with faceMomentum yes | 0.02 | ~2e-9 |
+| bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
+| bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air` and `phi.water` relative
 to their largest values (the turbulence cases add `k`, `nut`, `alphat`
 and, for k-epsilon, `epsilon` of both phases and the mixture `km` and
-`epsilonm`); the gates are 1e-7 at every written time and 1e-5
+`epsilonm`; steamInjection compares the steam and water fields plus
+`iDmdt.steamAndWater` and `Tf.steamAndWater`, the bubbleColumnEvaporating
+cases the gas and liquid fields plus `H2O.gas`, `air.gas` and
+`Tf.gasAndLiquid`); the gates are 1e-7 at every written time and 1e-5
 in the L2 norm for the tutorial case, whose uniform initial energy makes
 `limitedLinear` follow the last bit of each value. Without blending the flow
 amplifies round-off quickly (OpenFOAM's own velocities move by 2e-3 at
@@ -982,6 +1065,7 @@ the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 | bubbleColumnLinear | linear convection of e, K and the pressure work | ~1e-7 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1 | ~1e-7 |
 | bubbleColumnOneCycle | as bubbleColumnLinear, one alpha sub-cycle | ~2e-9 |
+| bubbleColumnSource | as bubbleColumnOneCycle with fvOptions mass, momentum and energy point sources of the air | ~2e-8 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |

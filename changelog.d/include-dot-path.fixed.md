@@ -1,1 +1,0 @@
-- Dictionaries: `#include "./file"` is read from the working directory and `# include` (a space after `#`) is accepted, as in OpenFOAM.

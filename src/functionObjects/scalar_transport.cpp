@@ -159,8 +159,7 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
     // Matched to v1912 in transient runs without relaxation; v1912's
     // relaxed (steady) solve differs from scalarTransport's in a way not
     // yet reproduced.
-    if (!host.transient() ||
-        fv::relaxFactor(host.caseRef().fvSolution(), "equations", schemesField_, false) > 0)
+    if (!host.transient() || fv::relaxFactor(host.caseRef().fvSolution(), "equations", schemesField_, false) > 0)
         io::refuse("functionObjects", dict.path() + ": energyTransport in steady-state or relaxed runs");
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);

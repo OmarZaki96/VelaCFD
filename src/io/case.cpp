@@ -299,6 +299,11 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     if (t.simulationType == "laminar") {
         if (const Dictionary* lam = t.dict.findDict("laminar")) {
             lam->readIfPresent("model", t.model) || lam->readIfPresent("laminarModel", t.model);
+            // OpenFOAM laminarModel: coeffDict = optionalSubDict(<model>Coeffs).
+            if (const Dictionary* c = lam->findDict(t.model + "Coeffs"))
+                t.coeffs = *c;
+            else
+                t.coeffs = *lam;
         }
         return t;
     }

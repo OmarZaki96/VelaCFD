@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 OR LicenseRef-VelaCFD-Commercial
+// Copyright (c) 2026 Omar Zaki
+//
+// reactingTwoPhaseEulerFoam's interfaceCompositionPhaseChangeTwoPhaseSystem:
+// species cross the interface at the rate rho K D (Yf - Y), where K is the
+// mass transfer coefficient of the phase's side (massTransfer.<phase>), D the
+// specie's diffusivity (alphah/rho/Le) and Yf the interface composition
+// (saturated: the vapour pressure at Tf). The
+// interface temperature Tf takes one Newton step per interface corrector on
+// H1 (T1 - Tf) + H2 (T2 - Tf) = sum rho K D L (Yf - Y), L the latent heat
+// Ha_specie - Ha_other at Tf. The species equations take the transfer
+// implicitly in the phase and explicitly out of the other phase; the
+// momentum, energy and pressure equations take iDmdt = sum (Su + Sp Y)
+// through the thermal phase change hooks (iDmdt_, into pcPhase1_).
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "euler_io.hpp"
+#include "euler_kernels.hpp"
+#include "vela/core/exec.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/solvers/two_phase_euler.hpp"
+
+namespace vela::solvers {
+
+using namespace euler;  // NOLINT(google-build-using-namespace)
+
+namespace {
+
+// Vapour pressure models (saturationModels::pSat and pSatPrime).
+struct SatModel {
+    int type = 0;  // 0 ArdenBuck, 1 Antoine, 2 AntoineExtended, 3 constant
+    scalar A = 0, B = 0, C = 0, D = 0, E = 0, F = 0, p = 0;
+    VELA_HD scalar pSat(scalar T) const {
+        if (type == 0) {
+            const scalar TC = T - scalar(273.15);
+            const scalar x = (scalar(18.678) - TC / scalar(234.5)) / (scalar(257.14) + TC);
+            return scalar(611.21) * std::exp(TC * x);
+        }
+        if (type == 1) return std::exp(A + B / (C + T));
+        if (type == 2) return std::exp(A + B / (C + T) + E * std::pow(T, F)) * std::pow(T, D);
+        return p;
+    }
+    VELA_HD scalar pSatPrime(scalar T) const {
+        if (type == 0) {
+            const scalar TC = T - scalar(273.15);
+            const scalar x = (scalar(18.678) - TC / scalar(234.5)) / (scalar(257.14) + TC);
+            return scalar(611.21) * std::exp(TC * x) * (scalar(257.14) * x - TC / scalar(234.5)) /
+                   (scalar(257.14) + TC);
+        }
+        if (type == 1) {
+            const scalar CT = C + T;
+            return -pSat(T) * B / (CT * CT);
+        }
+        if (type == 2) {
+            const scalar CT = C + T;
+            return pSat(T) * ((D + E * F * std::pow(T, F)) / T - B / (CT * CT));
+        }
+        return scalar(0);
+    }
+};
+
+}  // namespace
+
+void TwoPhaseEulerSolver::readInterfaceComposition(const io::Dictionary& pp, const std::string& src) {
+    nInterfaceCorrectors_ = static_cast<int>(pp.getOrDefault<label>("nInterfaceCorrectors", 1));
+    const auto index = [&](const std::string& n) {
+        for (int i = 0; i < 2; ++i)
+            if (phases_[static_cast<std::size_t>(i)].name == n) return i;
+        throw std::runtime_error(src + ": unknown phase " + n);
+    };
+    // massTransfer.<phase>: the mass transfer coefficient of that phase's
+    // side, per dispersed phase.
+    for (int side = 0; side < 2; ++side) {
+        const std::string key = "massTransfer." + phases_[static_cast<std::size_t>(side)].name;
+        if (!pp.findEntry(key)) continue;
+        for (const PairEntry& p : pairTable(pp, key, false)) {
+            const std::string type = p.dict.get<std::string>("type");
+            const int t = type == "spherical" ? 0 : type == "Frossling" ? 1 : -1;
+            if (p.kind != "in" || t < 0)
+                io::refuse("massTransferModel", src + ": " + key + ": mass transfer model " + type + " for (" +
+                                                    p.first + " " + p.kind + " " + p.second +
+                                                    ") is not implemented (spherical, Frossling for an ordered "
+                                                    "pair)");
+            SideMassTransfer& m = sideMT_[static_cast<std::size_t>(side)][static_cast<std::size_t>(index(p.first))];
+            m.present = true;
+            m.type = t;
+            m.Le = entryValue(p.dict, "Le");
+        }
+    }
+    for (const PairEntry& p : pairTable(pp, "interfaceComposition", false)) {
+        if (p.kind != "in")
+            throw std::runtime_error(src +
+                                     ": interfaceComposition: an interfacial composition model is specified "
+                                     "for the unordered (" +
+                                     p.first + " and " + p.second +
+                                     ") pair; composition models only apply to ordered pairs");
+        CompositionModel m;
+        m.phase = index(p.first);
+        (void)index(p.second);
+        const std::string type = p.dict.get<std::string>("type");
+        // Henry, Raoult and nonRandomTwoLiquid act on multi-component
+        // liquids (const/eConst species), which are not implemented yet.
+        if (type != "saturated")
+            io::refuse("interfaceCompositionModel", src + ": interfaceComposition: model " + type + " for (" + p.first +
+                                                        " in " + p.second + ") is not implemented yet (saturated)");
+        m.names = p.dict.get<std::vector<std::string>>("species");
+        m.Le = entryValue(p.dict, "Le");
+        {
+            if (m.names.size() != 1)
+                throw std::runtime_error(src + ": the saturated model is suitable for one species only");
+            const io::Dictionary& sd = p.dict.subDict("saturationPressure");
+            const std::string st = sd.get<std::string>("type");
+            if (st == "ArdenBuck") {
+                m.sat = 0;
+            } else if (st == "Antoine") {
+                m.sat = 1;
+                m.A = entryValue(sd, "A");
+                m.B = entryValue(sd, "B");
+                m.C = entryValue(sd, "C");
+            } else if (st == "AntoineExtended") {
+                m.sat = 2;
+                m.A = entryValue(sd, "A");
+                m.B = entryValue(sd, "B");
+                m.C = entryValue(sd, "C");
+                m.D = entryValue(sd, "D");
+                m.F = entryValue(sd, "F");
+                m.E = entryValue(sd, "E");
+            } else if (st == "constant") {
+                m.sat = 3;
+                m.pSat = entryValue(sd, "pSat");
+                (void)entryValue(sd, "Tsat");
+            } else {
+                io::refuse("saturationModel", src + ": saturationPressure: model " + st +
+                                                  " has no saturation pressure (ArdenBuck, Antoine, "
+                                                  "AntoineExtended, constant)");
+            }
+        }
+        const auto& mt = sideMT_[static_cast<std::size_t>(m.phase)];
+        if (!mt[0].present && !mt[1].present)
+            throw std::runtime_error(src + ": a mass transfer model for the " + p.first + " side of the (" +
+                                     phases_[0].name + " and " + phases_[1].name +
+                                     ") pair is not specified; the interface composition model needs it");
+        compModels_.push_back(std::move(m));
+    }
+}
+
+void TwoPhaseEulerSolver::resolveCompositionSpecies() {
+    const label nc = ctx_->nCells();
+    for (CompositionModel& m : compModels_) {
+        const Phase& ph = phases_[static_cast<std::size_t>(m.phase)];
+        const Phase& po = phases_[static_cast<std::size_t>(1 - m.phase)];
+        const auto find = [](const thermo::FluidThermo& th, const std::string& n) {
+            const auto& sp = th.settings().species;
+            for (std::size_t j = 0; j < sp.size(); ++j)
+                if (sp[j] == n) return static_cast<label>(j);
+            return label(-1);
+        };
+        if (!ph.multiComponent)
+            throw std::runtime_error("interfaceComposition: the " + ph.name +
+                                     " phase is not multi-component, so it has no species to transfer");
+        m.species.clear();
+        m.otherSpecies.clear();
+        m.Su.clear();
+        m.Sp.clear();
+        m.Ex.clear();
+        for (const std::string& n : m.names) {
+            const label k = find(*ph.thermo, n);
+            if (k < 0) throw std::runtime_error("interfaceComposition: " + ph.name + " has no specie " + n);
+            const label ko = po.multiComponent ? find(*po.thermo, n) : label(-1);
+            // L uses the other phase's thermo of the specie (a pure phase's
+            // own).
+            if (po.multiComponent && ko < 0)
+                throw std::runtime_error("interfaceComposition: " + po.name + " has no specie " + n);
+            m.species.push_back(k);
+            m.otherSpecies.push_back(ko);
+            Array<scalar> a, b, e;
+            zeroedArrayS(a, nc);
+            zeroedArrayS(b, nc);
+            zeroedArrayS(e, nc);
+            m.Su.push_back(std::move(a));
+            m.Sp.push_back(std::move(b));
+            m.Ex.push_back(std::move(e));
+        }
+    }
+}
+
+void TwoPhaseEulerSolver::massTransferK(int side, Array<scalar>& K) const {
+    // BlendedInterfacialModel::K() of the side's massTransfer models with the
+    // massTransfer blending (cells):
+    //   spherical 60 alpha_d/d^2,
+    //   Frossling 6 alpha_d Sh/d^2, Sh = 2 + 0.552 Re^1/2 (Le Pr)^1/3,
+    // Re = |Ur| d/nu_c, Pr = nu_c Cpv_c rho_c/kappa_c.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    blending(6, f1, f2);
+    zeroedArrayS(K, nc);
+    for (int disp = 0; disp < 2; ++disp) {
+        const SideMassTransfer& m = sideMT_[static_cast<std::size_t>(side)][static_cast<std::size_t>(disp)];
+        if (!m.present) continue;
+        const int cont = 1 - disp;
+        const Phase& pd = phases_[static_cast<std::size_t>(disp)];
+        const Phase& pc = phases_[static_cast<std::size_t>(cont)];
+        fv::volScalarField d = calculated(ctx, "d");
+        fv::volScalarField nuc = calculated(ctx, "nu");
+        fv::volScalarField cpc = calculated(ctx, "Cpv");
+        fv::volScalarField kc = calculated(ctx, "kappa");
+        phaseDiameter(disp, d);
+        if (m.type == 1) {
+            phaseNu(cont, nuc);
+            phaseCp(cont, cpc, true);
+            phaseKappa(cont, kc);
+        }
+        const scalar* dd = d.internal().data();
+        const scalar* nu = nuc.internal().data();
+        const scalar* cp = cpc.internal().data();
+        const scalar* ka = kc.internal().data();
+        const scalar* rc = pc.thermo->rhoField()->internal().data();
+        const scalar* ad = pd.alpha->internal().data();
+        const Vec3* Ud = pd.U->internal().data();
+        const Vec3* Uc = pc.U->internal().data();
+        const scalar* w = disp == 0 ? f1.internal().data() : f2.internal().data();
+        const int type = m.type;
+        const scalar Le = m.Le;
+        scalar* o = K.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                scalar x;
+                if (type == 0) {
+                    x = scalar(60) * ad[c] / sqrS(dd[c]);
+                } else {
+                    const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
+                    const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
+                    const scalar Sh = scalar(2) + scalar(0.552) * sqrtS(Re) * cbrtS(Le * Pr);
+                    x = scalar(6) * ad[c] * Sh / sqrS(dd[c]);
+                }
+                o[c] = o[c] + x * w[c];
+            });
+    }
+}
+
+namespace {
+
+// The interface composition Yf (prime: dYf/dTf) of model specie j at the
+// cells, and the specie's diffusivity D = alphah/rho/Le at the phase state.
+struct CompositionKernel {
+    thermo::FluidThermo::MixtureView mv;  // the phase's mixture (W)
+    thermo::ThermoProperties sp;          // the specie in the phase
+    SatModel sat;
+    scalar Le = 1, W = 0;
+    const scalar* p = nullptr;
+    const scalar* T = nullptr;
+    const scalar* rho = nullptr;
+    VELA_HD scalar D(label c) const { return sp.alphah(p[c], T[c]) / sp.rho(p[c], T[c]) / Le; }
+    // saturated: Wi/W/p pSat(Tf).
+    VELA_HD scalar Yf(label c, scalar Tf) const { return W / mv.cell(c).W / p[c] * sat.pSat(Tf); }
+    VELA_HD scalar YfPrime(label c, scalar Tf) const { return W / mv.cell(c).W / p[c] * sat.pSatPrime(Tf); }
+};
+
+}  // namespace
+
+void TwoPhaseEulerSolver::compositionSources() {
+    // InterfaceCompositionPhaseChangePhaseSystem::massTransfer(), for each
+    // model and specie: KD = K D, Su = rho KD Yf(Tf), Sp = -rho KD (K of the
+    // phase's side).
+    const label nc = ctx_->nCells();
+    for (CompositionModel& m : compModels_) {
+        const Phase& ph = phases_[static_cast<std::size_t>(m.phase)];
+        const thermo::FluidThermo& th = *ph.thermo;
+        Array<scalar> K;
+        massTransferK(m.phase, K);
+        for (std::size_t j = 0; j < m.species.size(); ++j) {
+            CompositionKernel ck;
+            ck.mv = th.mixtureView();
+            ck.sp = th.settings().speciesProps[static_cast<std::size_t>(m.species[j])];
+            ck.sat = SatModel{m.sat, m.A, m.B, m.C, m.D, m.E, m.F, m.pSat};
+            ck.Le = m.Le;
+            ck.W = ck.sp.W;
+            ck.p = th.p().internal().data();
+            ck.T = th.T().internal().data();
+            ck.rho = th.rhoField()->internal().data();
+            const scalar* kk = K.data();
+            const scalar* tf = Tf_.data();
+            const scalar* y = th.Y(m.species[j]).internal().data();
+            scalar* su = m.Su[j].data();
+            scalar* sp = m.Sp[j].data();
+            scalar* ex = m.Ex[j].data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar KD = kk[c] * ck.D(c);
+                    su[c] = ck.rho[c] * KD * ck.Yf(c, tf[c]);
+                    sp[c] = -ck.rho[c] * KD;
+                    ex[c] = su[c] + sp[c] * y[c];
+                });
+        }
+    }
+}
+
+void TwoPhaseEulerSolver::addCompositionTransfer(int i, label k, fv::fvScalarMatrix& M) const {
+    // YiEqn == massTransfer: the phase's own specie takes Su + fvm::Sp(Sp, Y)
+    // (diagonal - V Sp, source + V Su); the other phase's specie loses
+    // Su + Sp Y explicitly (source - V (Su + Sp Y)), Y as massTransfer()
+    // saw it.
+    const fv::FvView v = ctx_->view();
+    const label nc = ctx_->nCells();
+    for (const CompositionModel& m : compModels_) {
+        for (std::size_t j = 0; j < m.species.size(); ++j) {
+            const scalar* su = m.Su[j].data();
+            const scalar* sp = m.Sp[j].data();
+            scalar* D = M.ldu().diag().data();
+            scalar* S = M.source().data();
+            if (m.phase == i && m.species[j] == k) {
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        D[c] = D[c] - v.m.V[c] * sp[c];
+                        S[c] = S[c] + v.m.V[c] * su[c];
+                    });
+            } else if (m.phase != i && m.otherSpecies[j] == k) {
+                const scalar* ex = m.Ex[j].data();
+                parallel_for(nc, VELA_LAMBDA(label c) { S[c] = S[c] - v.m.V[c] * ex[c]; });
+            }
+        }
+    }
+}
+
+void TwoPhaseEulerSolver::updateCompositionDmdt() {
+    // iDmdt(pair) = sum over the models of sign (Su + Sp Y_phase), the sign
+    // + for models on pcPhase1_'s side.
+    const label nc = ctx_->nCells();
+    zeroedArrayS(iDmdt_, nc);
+    scalar* o = iDmdt_.data();
+    for (const CompositionModel& m : compModels_) {
+        const scalar sign = m.phase == pcPhase1_ ? scalar(1) : scalar(-1);
+        const thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(m.phase)].thermo;
+        for (std::size_t j = 0; j < m.species.size(); ++j) {
+            const scalar* su = m.Su[j].data();
+            const scalar* sp = m.Sp[j].data();
+            const scalar* y = th.Y(m.species[j]).internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + sign * (su[c] + sp[c] * y[c]); });
+        }
+    }
+}
+
+void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
+    // nInterfaceCorrectors Newton steps on the interface energy balance:
+    //   mDotL = sum rho K D L (Yf - Y), mDotLPrime = sum rho K D L Yf',
+    //   Tf -= (H1 (Tf - T1) + H2 (Tf - T2) + mDotL)/max(H1 + H2 + mDotLPrime, SMALL),
+    // the models of pcPhase1_'s side first; H the side heat transfer
+    // coefficients (with their residual fractions).
+    const label nc = ctx_->nCells();
+    const int a = pcPhase1_, b = 1 - pcPhase1_;
+    Array<scalar> H1, H2;
+    sideHeatTransferK(a, scalar(-1), H1);
+    sideHeatTransferK(b, scalar(-1), H2);
+    Array<scalar> Ka, Kb;
+    massTransferK(a, Ka);
+    massTransferK(b, Kb);
+    const scalar* T1 = phases_[static_cast<std::size_t>(a)].thermo->T().internal().data();
+    const scalar* T2 = phases_[static_cast<std::size_t>(b)].thermo->T().internal().data();
+    for (int it = 0; it < nInterfaceCorrectors_; ++it) {
+        Array<scalar> mL, mLP;
+        zeroedArrayS(mL, nc);
+        zeroedArrayS(mLP, nc);
+        scalar* ml = mL.data();
+        scalar* mlp = mLP.data();
+        const scalar* tf = Tf_.data();
+        for (int side : {a, b}) {
+            for (const CompositionModel& m : compModels_) {
+                if (m.phase != side) continue;
+                const Phase& ph = phases_[static_cast<std::size_t>(m.phase)];
+                const Phase& po = phases_[static_cast<std::size_t>(1 - m.phase)];
+                const thermo::FluidThermo& th = *ph.thermo;
+                const scalar* kk = side == a ? Ka.data() : Kb.data();
+                for (std::size_t j = 0; j < m.species.size(); ++j) {
+                    CompositionKernel ck;
+                    ck.mv = th.mixtureView();
+                    ck.sp = th.settings().speciesProps[static_cast<std::size_t>(m.species[j])];
+                    ck.sat = SatModel{m.sat, m.A, m.B, m.C, m.D, m.E, m.F, m.pSat};
+                    ck.Le = m.Le;
+                    ck.W = ck.sp.W;
+                    ck.p = th.p().internal().data();
+                    ck.T = th.T().internal().data();
+                    ck.rho = th.rhoField()->internal().data();
+                    // L = Ha_specie(p, Tf) - Ha_other(p_other, Tf): the
+                    // other phase's specie, or a pure phase's own thermo.
+                    const thermo::ThermoProperties op =
+                        m.otherSpecies[j] >= 0
+                            ? po.thermo->settings().speciesProps[static_cast<std::size_t>(m.otherSpecies[j])]
+                            : po.thermo->properties();
+                    const scalar* po_p = po.thermo->p().internal().data();
+                    const scalar* y = th.Y(m.species[j]).internal().data();
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c) {
+                            const scalar L = ck.sp.Ha(ck.p[c], tf[c]) - op.Ha(po_p[c], tf[c]);
+                            const scalar rKDL = ck.rho[c] * kk[c] * ck.D(c) * L;
+                            ml[c] = ml[c] + rKDL * (ck.Yf(c, tf[c]) - y[c]);
+                            mlp[c] = mlp[c] + rKDL * ck.YfPrime(c, tf[c]);
+                        });
+                }
+            }
+        }
+        const scalar* h1 = H1.data();
+        const scalar* h2 = H2.data();
+        scalar* t = Tf_.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                t[c] = t[c] - (h1[c] * (t[c] - T1[c]) + h2[c] * (t[c] - T2[c]) + ml[c]) /
+                                  maxS(h1[c] + h2[c] + mlp[c], kSmallValue);
+            });
+        const scalar mn = minOf(nc, t);
+        const scalar hi =
+            parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return t[c]; }, std::numeric_limits<scalar>::lowest());
+        const scalar sum = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return t[c]; });
+        log_ << "Tf." << pcPairName_ << ": min = " << num(mn) << ", mean = " << num(sum / static_cast<scalar>(nc))
+             << ", max = " << num(hi) << "\n";
+    }
+}
+
+}  // namespace vela::solvers

@@ -33,6 +33,13 @@ struct MRFZoneList::Zone {
     Vec3 Omega(double t) const { return omega->value(t) * axis; }
 };
 
+bool MRFZoneList::hasRotatingWalls() const {
+    for (const auto& z : zones_) {
+        if (z->includedFaces.size() > 0) return true;
+    }
+    return false;
+}
+
 namespace {
 
 // src -= V*rho*(Omega x U); rho is per cell, or 1 when null.

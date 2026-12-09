@@ -662,6 +662,12 @@ FieldExtents::FieldExtents(Host& host, std::string name, const io::Dictionary& d
     faceCentres_ = geo.faceCentres;
 }
 
+void FieldExtents::attachMesh() {
+    const MeshGeometry geo = computeGeometry(host_.polyMesh());
+    cellCentres_ = geo.cellCentres;
+    faceCentres_ = geo.faceCentres;
+}
+
 void FieldExtents::execute() {}
 
 void FieldExtents::write() {
@@ -749,6 +755,8 @@ Histogram::Histogram(Host& host, std::string name, const io::Dictionary& dict)
     if (format != "raw") io::refuse("functionObjects", dict.path() + ": setFormat " + format + " (raw is supported)");
     volumes_ = computeGeometry(host.polyMesh()).cellVolumes;
 }
+
+void Histogram::attachMesh() { volumes_ = computeGeometry(host_.polyMesh()).cellVolumes; }
 
 void Histogram::execute() {}
 

@@ -562,14 +562,25 @@ void FvMatrix<T>::setReference(label celli, scalar value) {
     // source[c] += diag[c]*value; diag[c] += diag[c], in one kernel (no
     // host round trip). The product is rounded on its own, as the host
     // computation this replaces.
+    // OpenFOAM's diagonal here excludes the coupled patches' internal
+    // coefficients (added at the solve), which this matrix holds in its
+    // diagonal: take them out again (minus the interface entries of the
+    // row, whose weights sum to one). With a symmetric matrix the solution
+    // does not depend on it; with non-conforming cyclicAMI faces the
+    // level of p does.
     scalar* d = A_.diag().data() + celli;
     T* s = source_.data() + celli;
     const scalar v = value;
+    const linalg::LduMatrixView A = A_.view();
     parallel_for(
         1, VELA_LAMBDA(label) {
-            const scalar dc = *d;
+            scalar dc = *d;
+            const scalar full = dc;
+            for (label k = A.addr.rowOffsets[celli]; k < A.addr.rowOffsets[celli + 1]; ++k) {
+                if (A.addr.isInterfaceEntry(A.addr.rowEntries[k])) dc += A.rowCoeff(k);
+            }
             *s += FieldTraits<T>::uniform(mulRn(dc, v));
-            *d = dc + dc;
+            *d = full + dc;
         });
 }
 
@@ -839,6 +850,49 @@ Array<T> FvMatrix<T>::H() const {
                 });
         }
     }
+    return out;
+}
+
+template <class T>
+Array<T> FvMatrix<T>::applyToPsi() const {
+    psi_->updateGhosts();
+    const FvView v = context().view();
+    const linalg::LduMatrixView A = A_.view();
+    Array<T> out(context().nCells());
+    T* o = out.data();
+    const T* psi = psi_->internal().data();
+    const T* src = source_.data();
+    const T* ic = internalCoeffs_.data();
+    const T* bc = boundaryCoeffs_.data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            // -(diag + internalCoeffs) psi + (H(psi) + source) + boundaryCoeffs,
+            // divided by -V (fvMatrix operator&).
+            T bd = FieldTraits<T>::uniform(A.diag[c]);
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces && v.boundaryActive[fc - v.m.nInternalFaces] != 0)
+                    bd = bd + ic[fc - v.m.nInternalFaces];
+            }
+            T h{};
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                const label e = A.addr.rowEntries[k];
+                if (A.addr.isInterfaceEntry(e)) continue;
+                h -= A.offDiag(e) * psi[A.addr.rowCols[k]];
+            }
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces - v.m.nGhosts && fc < v.m.nInternalFaces)
+                    h -= A.upper[fc] * psi[v.m.neighbour[fc]];
+            }
+            T m = -cmptMultiply(bd, psi[c]) + (h + src[c]);
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces && v.boundaryActive[fc - v.m.nInternalFaces] != 0)
+                    m += bc[fc - v.m.nInternalFaces];
+            }
+            o[c] = m / (-v.m.V[c]);
+        });
     return out;
 }
 
