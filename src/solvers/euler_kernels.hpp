@@ -14,6 +14,8 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_context.hpp"
+#include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/fv/vol_field.hpp"
 
 namespace vela::solvers::euler {
@@ -93,6 +95,23 @@ inline SW wr(fv::volScalarField& f) { return {f.internal().data(), f.boundary().
 inline VP rd(const fv::volVectorField& f) { return {f.internal().data(), f.boundary().data()}; }
 inline VW wr(fv::volVectorField& f) { return {f.internal().data(), f.boundary().data()}; }
 inline SP rd(const Array<scalar>& c, const Array<scalar>& b) { return {c.data(), b.data()}; }
+
+// fvOptions(alpha, rho, psi) of a phase field (the options name the field
+// with its phase, e.g. U.air, e.air, thermo:rho.air): adds the sources of
+// the active options applied to `field`; true if any.
+template <class T>
+inline bool addPhaseSources(const fv::FvOptions& opts, fv::FvMatrix<T>& eqn, const std::string& field) {
+    bool any = false;
+    for (const auto& o : opts.options()) {
+        if (!o->isActive()) continue;
+        const label fi = o->applyToField(field);
+        if (fi < 0) continue;
+        o->applied()[static_cast<std::size_t>(fi)] = true;
+        o->addSup(eqn, fi);
+        any = true;
+    }
+    return any;
+}
 
 inline void zeroedArrayS(Array<scalar>& a, label n) {
     a = Array<scalar>(n);

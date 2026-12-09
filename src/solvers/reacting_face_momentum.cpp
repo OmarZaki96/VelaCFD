@@ -63,7 +63,6 @@ void TwoPhaseEulerSolver::refuseFaceMomentum() const {
     if (!reacting_) no("in twoPhaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
     if (multiphaseSystem_) no("in reactingMultiphaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
     if (!mrf_->empty()) no("with MRF zones");
-    if (!fvOptions_->empty()) no("with fvOptions");
     if (hasPhasePressure()) no("with phase pressure (kinetic theory or phasePressure) models");
 }
 
@@ -578,6 +577,8 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
         Array<scalar> d1, s1, d2, s2;
         phaseCompressibility(0, d1, s1);
         phaseCompressibility(1, d2, s2);
+        addOptionMassToPressure(0, s1);
+        addOptionMassToPressure(1, s2);
         if (thermalPhaseChange_) {
             for (int i = 0; i < 2; ++i) {
                 Array<scalar> md;

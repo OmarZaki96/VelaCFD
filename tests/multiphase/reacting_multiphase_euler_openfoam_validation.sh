@@ -17,6 +17,8 @@
 #                           (OpenFOAM v1912's sub-cycled time re-stores the
 #                           phase fractions' old level, which the tutorial
 #                           settings exercise; this case does not)
+#   bubbleColumnSource      bubbleColumnOneCycle with fvOptions mass,
+#                           momentum and energy sources of the air
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1: the deltaT
 #                           sequence must be identical
 #   column3Phase            bubbleColumnLinear with a third phase (oil, a
@@ -221,6 +223,55 @@ linearEnergy "$c"
 sed -i 's/nAlphaSubCycles 2;/nAlphaSubCycles 1;/' "$c/system/fvSolution"
 grep -q "nAlphaSubCycles 1;" "$c/system/fvSolution" || { echo "$c: sub-cycle edit failed"; exit 1; }
 cases+=("bubbleColumnOneCycle 0.1")
+
+# fvOptions: semi-implicit mass, momentum and energy sources of the air at
+# one point (pEqnComp, continuity error, UEqn, EEqn).
+c2="$WORK/bubbleColumnSource"
+rm -rf "$c2"
+cp -r "$c" "$c2"
+cat > "$c2/constant/fvOptions" <<'EOF2'
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      fvOptions;
+}
+
+injector1
+{
+    timeStart       0;
+    duration        500;
+    selectionMode   points;
+    points          ((0.075 0.3 0.05));
+}
+
+options
+{
+    massSource1
+    {
+        type            scalarSemiImplicitSource;
+        $injector1;
+        volumeMode      absolute;
+        injectionRateSuSp { thermo:rho.air (1e-4 0); }
+    }
+    momentumSource1
+    {
+        type            vectorSemiImplicitSource;
+        $injector1;
+        volumeMode      absolute;
+        injectionRateSuSp { U.air ((0 1e-3 0) 0); }
+    }
+    energySource1
+    {
+        type            scalarSemiImplicitSource;
+        $injector1;
+        volumeMode      absolute;
+        injectionRateSuSp { e.air (30 0); }
+    }
+}
+EOF2
+cases+=("bubbleColumnSource 0.1")
 
 threeFields="alpha.air alpha.water alpha.oil p_rgh p U.air U.water U.oil T.air T.water T.oil
     phi.air phi.water phi.oil"
