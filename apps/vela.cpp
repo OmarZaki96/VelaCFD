@@ -286,7 +286,7 @@ const std::vector<Application> applications = {
     {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
     {"overBuoyantPimpleDyMFoam", Kind::overBuoyantPimple,
      "transient buoyant compressible on moving overset meshes (inverseDistance)"},
-    {"overRhoPimpleDyMFoam", Kind::overRhoPimple, "transient compressible on moving overset meshes (laminar)"},
+    {"overRhoPimpleDyMFoam", Kind::overRhoPimple, "transient compressible on moving overset meshes"},
     {"overRhoSimpleFoam", Kind::overRhoSimple, "steady compressible on overset meshes"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},

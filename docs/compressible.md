@@ -258,14 +258,14 @@ OpenFOAM v1912's solver:
   interpolated cells. On a dynamic mesh dpdt is written, and read at a
   restart.
 
-Only laminar flow is validated so far: turbulence models, MRF, local time
-stepping, the transonic and consistent pressure equations and
+Laminar and kEpsilon flow are validated; other turbulence models, MRF,
+local time stepping, the transonic and consistent pressure equations and
 `moveMeshOuterCorrectors` are refused by name.
 
 `tests/compressible/overset_validation.sh` runs the twoSimpleRotors
 tutorial (cellVolumeWeight, two rotors) for 10 fixed steps, also with
-`ddtCorr` and with two outer correctors, and compares U, p, T, rho, phi,
-rhoUf, dpdt and cellTypes (~5e-10 of the largest value; tolerance 1e-8).
+`ddtCorr`, with two outer correctors and with kEpsilon, and compares U, p,
+T, rho, phi, rhoUf, dpdt and cellTypes (and k, epsilon, nut, alphat) (~5e-10 of the largest value; tolerance 1e-8).
 div(phi,h) is linear there: h starts uniform, and limitedLinear then
 depends on round-off (both codes 5e-8 apart after one step otherwise).
 Each comparison has a must-fail control (Cp x 1.001), and a determinism

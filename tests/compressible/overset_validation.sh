@@ -12,8 +12,9 @@
 # overset patches, divrhoU interpolated twice); cellMask/faceMask flux
 # masking and rhoUf blending on uncovered faces; dpdt with the mesh flux.
 # Ten fixed steps of 2e-5 s (the tutorial adjusts the step; its coded
-# function object is left out). Variants: ddtCorr on, and two outer
-# correctors.
+# function object is left out). Variants: ddtCorr on, two outer
+# correctors, and kEpsilon (the tutorial's k, epsilon, nut and alphat files
+# with simulationType RAS).
 #
 # overRhoSimpleFoam/hotCylinder: a heated cylinder mesh (extruded around a
 # surface) in a background mesh, inverseDistance stencil, kEpsilon with
@@ -92,8 +93,13 @@ c="$WORK/twoSimpleRotorsOuter"
 rm -rf "$c" && cp -r "$base" "$c"
 fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
 cases+=(twoSimpleRotorsOuter)
+c="$WORK/twoSimpleRotorsKEpsilon"
+rm -rf "$c" && cp -r "$base" "$c"
+fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
+cases+=(twoSimpleRotorsKEpsilon)
 declare -A app endt fields tol
 for n in "${cases[@]}"; do app[$n]=overRhoPimpleDyMFoam; endt[$n]=$END; fields[$n]=$FIELDS; tol[$n]=1e-8; done
+fields[twoSimpleRotorsKEpsilon]="$FIELDS k epsilon nut alphat"
 
 # overRhoSimpleFoam/hotCylinder
 hc="$WORK/hotCylinderTutorial"
