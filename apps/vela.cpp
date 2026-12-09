@@ -107,6 +107,7 @@ enum class Kind {
     pimple,
     overPimple,
     overBuoyantPimple,
+    overInter,
     overSimple,
     nonNewtonianIco,
     ico,
@@ -231,6 +232,7 @@ const std::vector<Application> applications = {
     {"fireFoam", Kind::fire,
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"overInterDyMFoam", Kind::overInter, "interFoam on moving overset meshes (cellVolumeWeight, inverseDistance)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
     {"interCondensatingEvaporatingFoam", Kind::interCondensatingEvaporating,
@@ -552,6 +554,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
             case Kind::overBuoyantPimple:
                 return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str());
+            case Kind::overInter:
+                return apps::runSolver<solvers::OverInterSolver>(o, label.c_str());
             case Kind::rhoPorousSimple:
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:

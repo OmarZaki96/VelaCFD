@@ -232,6 +232,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/compressible_multiphase_openfoam_validation.sh build "$RUNNER_TEMP/compressibleMultiphase"
+      - name: Overset VOF (overInterDyMFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/over_inter_openfoam_validation.sh build "$RUNNER_TEMP/overInter"
       - name: Drift-flux (driftFluxFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
