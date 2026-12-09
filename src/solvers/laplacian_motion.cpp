@@ -23,6 +23,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/engine_motion.hpp"
 
 namespace vela::solvers {
 
@@ -1431,6 +1432,7 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, 
                                                       const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
+    if (s == "engine") return EngineMotion::New(mesh, motion);
     const bool sbd = s == "solidBodyDisplacementLaplacian";
     const bool sbr = s == "displacementSBRStress";
     const bool displacement = sbd || sbr || s == "displacementLaplacian" || s == "displacementComponentLaplacian";

@@ -171,12 +171,13 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                        bool buoyant, const std::string& region, bool rhoIO, bool movingMesh,
-                                       bool premixed)
+                                       bool premixed, bool engineMesh)
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
-          s.movingMesh = movingMesh;
+          s.movingMesh = movingMesh || engineMesh;
+          s.engineMesh = engineMesh;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
-          s.refiningMesh = movingMesh && !buoyant && !premixed && algorithm == "PIMPLE";
+          s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
           return s;
       }()) {
     transient_ = algorithm_ != "SIMPLE";
@@ -226,8 +227,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
-    // (the buoyant solvers never read it)
-    if (!buoyant_ && rhoIO_ && case_.hasField("rho", startTimeName_)) {
+    // The buoyant solvers, XiFoam and coldEngineFoam never read it (NO_READ).
+    if (!buoyant_ && !premixed && !engineMesh && rhoIO_ && case_.hasField("rho", startTimeName_)) {
         rhoData_ = case_.readField("rho", startTimeName_);
         rho_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, rhoData_));
         rhoFromFile_ = true;

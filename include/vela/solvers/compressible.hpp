@@ -97,7 +97,7 @@ public:
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
-                       bool premixed = false);
+                       bool premixed = false, bool engineMesh = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }

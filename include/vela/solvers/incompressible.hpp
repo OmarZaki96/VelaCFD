@@ -422,6 +422,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // An engine mesh (coldEngineFoam, XiEngineFoam): the motion of
+        // constant/engineGeometry instead of a dynamicMeshDict.
+        bool engineMesh = false;
         // The velocity and flux of one phase of a multiphase solver
         // (DPMFoam's continuous phase): U.<phase> and phi.<phase>.
         std::string phase = {};
