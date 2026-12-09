@@ -198,9 +198,12 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("thermo", thermo, "hConst, eConst, hRefConst, eRefConst, janaf, hPolynomial");
     if ((multi || solid) && (thermo == "hRefConst" || thermo == "eRefConst"))
         refuseModel("thermo", thermo + " with " + mixture, "single-component fluids");
-    if (multi && (thermo != "janaf" || transport != "sutherland" || eos != "perfectGas"))
+    const bool gasForm = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
+    const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
+    if (multi && !gasForm && !(polyForm && !singleStep))
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
-                    "sutherland/janaf/perfectGas with a multi-component mixture");
+                    "sutherland/janaf/perfectGas or polynomial/hPolynomial/icoPolynomial with a multi-component "
+                    "mixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
         eos != "rPolynomial" && eos != "icoPolynomial")
         refuseModel("equationOfState", eos,
@@ -385,7 +388,8 @@ namespace {
 enum HeKind : int { heOther = 0, heFixed = 1, heGradient = 2, heMixed = 3 };
 
 int energyKind(const fv::PatchField<scalar>& pf) {
-    if (pf.isEmpty() || pf.coupled()) return heOther;
+    // overset keeps its type (OpenFOAM: not a fixed/gradient/mixed type).
+    if (pf.isEmpty() || pf.coupled() || pf.type() == "overset") return heOther;
     const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
     if (!m) {
         // Symmetry and wedge keep their constraint types.

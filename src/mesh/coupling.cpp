@@ -781,7 +781,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
 
     for (const Patch& p : mesh.patches) {
         if (p.type == "overset" && !oversetPatchesAllowed) {
-            io::refuse("overset", "patch " + p.name + " is of type overset: run the case with overPimpleDyMFoam");
+            io::refuse("overset", "patch " + p.name + " is of type overset: run the case with an overset solver (overPimpleDyMFoam, overBuoyantPimpleDyMFoam)");
         }
         for (const char* t : {"cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic", "nonConformalCyclic"}) {
             if (p.type == t) {
