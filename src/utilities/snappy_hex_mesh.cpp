@@ -29,6 +29,9 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <iomanip>
@@ -107,6 +110,7 @@ private:
 
 struct Shape {
     std::string name, type;  // box, sphere, cylinder, triSurface
+    std::string ioName;      // geometry keyword (searchableSurface IOobject name)
     Vec3 a{}, b{};           // box min/max, sphere origin, cylinder point1/point2
     double radius = 0;
     // triSurfaceMesh: triangles, their regions and the region names.
@@ -115,6 +119,20 @@ struct Shape {
     std::vector<label> treg;
     std::vector<std::string> regionNames;
     double tol = 1e-14;            // intersection tolerance (indexedOctree perturbTol)
+    // Uniform bucket grid over the triangles (search acceleration only: a
+    // query returns every triangle whose padded box meets the segment's
+    // box, in triangle order, so results equal a full scan).
+    struct Grid {
+        bool built = false;
+        Vec3 lo{};
+        double h[3] = {1, 1, 1};
+        int n[3] = {1, 1, 1};
+        std::vector<std::vector<label>> cells;
+    };
+    mutable Grid grid;
+    mutable std::vector<label> scratch;
+    mutable std::vector<unsigned> stamp;
+    mutable unsigned stampId = 0;
     std::vector<label> levelField;  // refinementSurfaces::setMinLevelFields (-1: uncached)
     label nRegions() const { return type == "triSurface" ? static_cast<label>(regionNames.size()) : 1; }
     // searchable*::getVolumeType
@@ -174,12 +192,92 @@ bool triIntersect(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& orig,
     return true;
 }
 
+// Candidate triangles for a segment (see Shape::Grid), ascending.
+const std::vector<label>& triCandidates(const Shape& s, const Vec3& p0, const Vec3& p1) {
+    auto& g = s.grid;
+    const std::size_t nT = s.tf.size();
+    if (!g.built) {
+        g.built = true;
+        Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+        for (const Vec3& p : s.tp) {
+            lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        const double ext[3] = {hi.x - lo.x, hi.y - lo.y, hi.z - lo.z};
+        const double big = std::max({ext[0], ext[1], ext[2], 1e-30});
+        const double pad = 1e-6 * big;
+        g.lo = Vec3{lo.x - pad, lo.y - pad, lo.z - pad};
+        const double target = std::max(1.0, 2.0 * std::cbrt(static_cast<double>(nT)));
+        for (int d = 0; d < 3; ++d) {
+            const double e = ext[d] + 2 * pad;
+            g.n[d] = std::max(1, std::min(1024, static_cast<int>(std::ceil(target * e / big))));
+            g.h[d] = e / g.n[d];
+        }
+        g.cells.assign(static_cast<std::size_t>(g.n[0]) * static_cast<std::size_t>(g.n[1]) *
+                           static_cast<std::size_t>(g.n[2]),
+                       {});
+        for (std::size_t t = 0; t < nT; ++t) {
+            Vec3 a{1e300, 1e300, 1e300}, b{-1e300, -1e300, -1e300};
+            for (label q : s.tf[t]) {
+                const Vec3& p = s.tp[static_cast<std::size_t>(q)];
+                a = Vec3{std::min(a.x, p.x), std::min(a.y, p.y), std::min(a.z, p.z)};
+                b = Vec3{std::max(b.x, p.x), std::max(b.y, p.y), std::max(b.z, p.z)};
+            }
+            const double av[3] = {a.x - pad, a.y - pad, a.z - pad}, bv[3] = {b.x + pad, b.y + pad, b.z + pad};
+            const double lv[3] = {g.lo.x, g.lo.y, g.lo.z};
+            int i0[3], i1[3];
+            for (int d = 0; d < 3; ++d) {
+                i0[d] = std::clamp(static_cast<int>(std::floor((av[d] - lv[d]) / g.h[d])), 0, g.n[d] - 1);
+                i1[d] = std::clamp(static_cast<int>(std::floor((bv[d] - lv[d]) / g.h[d])), 0, g.n[d] - 1);
+            }
+            for (int i = i0[0]; i <= i1[0]; ++i)
+                for (int j = i0[1]; j <= i1[1]; ++j)
+                    for (int k = i0[2]; k <= i1[2]; ++k)
+                        g.cells[(static_cast<std::size_t>(i) * static_cast<std::size_t>(g.n[1]) +
+                                 static_cast<std::size_t>(j)) *
+                                    static_cast<std::size_t>(g.n[2]) +
+                                static_cast<std::size_t>(k)]
+                            .push_back(static_cast<label>(t));
+        }
+        s.stamp.assign(nT, 0);
+    }
+    s.scratch.clear();
+    if (++s.stampId == 0) {
+        std::fill(s.stamp.begin(), s.stamp.end(), 0u);
+        s.stampId = 1;
+    }
+    const double a[3] = {std::min(p0.x, p1.x), std::min(p0.y, p1.y), std::min(p0.z, p1.z)};
+    const double b[3] = {std::max(p0.x, p1.x), std::max(p0.y, p1.y), std::max(p0.z, p1.z)};
+    const double lv[3] = {g.lo.x, g.lo.y, g.lo.z};
+    int i0[3], i1[3];
+    for (int d = 0; d < 3; ++d) {
+        const double f0 = std::floor((a[d] - lv[d]) / g.h[d] - 1e-3), f1 = std::floor((b[d] - lv[d]) / g.h[d] + 1e-3);
+        if (f1 < 0 || f0 > g.n[d] - 1) return s.scratch;
+        i0[d] = static_cast<int>(std::max(0.0, f0));
+        i1[d] = static_cast<int>(std::min(static_cast<double>(g.n[d] - 1), f1));
+    }
+    for (int i = i0[0]; i <= i1[0]; ++i)
+        for (int j = i0[1]; j <= i1[1]; ++j)
+            for (int k = i0[2]; k <= i1[2]; ++k)
+                for (label t : g.cells[(static_cast<std::size_t>(i) * static_cast<std::size_t>(g.n[1]) +
+                                        static_cast<std::size_t>(j)) *
+                                           static_cast<std::size_t>(g.n[2]) +
+                                       static_cast<std::size_t>(k)])
+                    if (s.stamp[static_cast<std::size_t>(t)] != s.stampId) {
+                        s.stamp[static_cast<std::size_t>(t)] = s.stampId;
+                        s.scratch.push_back(t);
+                    }
+    std::sort(s.scratch.begin(), s.scratch.end());
+    return s.scratch;
+}
+
 // triSurfaceMesh::findLine: the nearest triangle hit on start-end (the
 // segment shortened to each hit, triangles in order, as one octree leaf).
 LineHit triLine(const Shape& s, const Vec3& start, const Vec3& end) {
     LineHit best;
     Vec3 e = end;
-    for (std::size_t i = 0; i < s.tf.size(); ++i) {
+    for (label ti : triCandidates(s, start, end)) {
+        const auto i = static_cast<std::size_t>(ti);
         const auto& f = s.tf[i];
         Vec3 h;
         double t;
@@ -246,7 +344,8 @@ std::vector<LineHit> lineAll(const Shape& s, const Vec3& start, const Vec3& end)
         return out;
     }
     std::vector<std::pair<double, LineHit>> hits;
-    for (std::size_t i = 0; i < s.tf.size(); ++i) {
+    for (label ti : triCandidates(s, start, end)) {
+        const auto i = static_cast<std::size_t>(ti);
         const auto& f = s.tf[i];
         Vec3 h;
         double t;
@@ -598,6 +697,177 @@ std::vector<label> consistentSlowRefinement(const PolyMesh& m, const std::vector
     std::vector<label> out;
     for (label c = 0; c < m.nCells; ++c)
         if (cellInfo[static_cast<std::size_t>(c)].isRefined()) out.push_back(c);
+    return out;
+}
+
+// ------------------------------------------------------------ hexRef8::consistentSlowRefinement2
+// Used for nCellsBetweenLevels > 2: a FaceCellWave carrying (origin,
+// originLevel) and the wanted level from the distance to the origin.
+
+struct DistData {
+    double level0Size = -1;
+    Vec3 origin{};
+    label originLevel = 0;
+    bool valid() const { return level0Size != -1; }
+    bool operator==(const DistData& o) const {
+        return level0Size == o.level0Size && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z && originLevel == o.originLevel;
+    }
+    label wantedLevel(const Vec3& pt) const {
+        const double distSqr = magSqr(pt - origin);
+        // 32-bit label: the shift count is taken modulo 32 like x86 shl.
+        double levelSize = level0Size / static_cast<double>(1u << (static_cast<unsigned>(originLevel) & 31u));
+        double r = 0;
+        for (label level = originLevel; level >= 0; --level) {
+            r += levelSize;
+            if (r * r > distSqr) return level;
+            levelSize *= 2;
+        }
+        return 0;
+    }
+    bool update(const Vec3& pos, const DistData& nb, double tol) {
+        if (!valid()) {
+            *this = nb;
+            return true;
+        }
+        const label myLevel = wantedLevel(pos), nbLevel = nb.wantedLevel(pos);
+        if (nbLevel > myLevel) {
+            *this = nb;
+            return true;
+        }
+        if (nbLevel == myLevel) {
+            const double myD = magSqr(pos - origin), nbD = magSqr(pos - nb.origin);
+            const double diff = myD - nbD;
+            if (diff < 0) return false;
+            if (diff < 1e-15 || (myD > 1e-15 && diff / myD < tol)) return false;
+            *this = nb;
+            return true;
+        }
+        return false;
+    }
+};
+
+std::vector<label> consistentSlowRefinement2(const PolyMesh& m, const std::vector<std::vector<label>>& cells,
+                                             const std::vector<label>& cellLevel, double level0Edge,
+                                             label maxFaceDiff, const std::vector<label>& cellsToRefine,
+                                             const std::vector<label>& facesToCheck,
+                                             const std::vector<Vec3>& cc, const std::vector<Vec3>& fc) {
+    const label nInt = m.nInternalFaces();
+    const double level0Size = 2 * maxFaceDiff * level0Edge;
+    constexpr double tol = 0.01;  // FaceCellWave::propagationTol
+    auto own = [&](label f) { return m.owner[static_cast<std::size_t>(f)]; };
+    auto nei = [&](label f) { return m.neighbour[static_cast<std::size_t>(f)]; };
+    std::vector<DistData> cellInfo(static_cast<std::size_t>(m.nCells)), faceInfo(static_cast<std::size_t>(m.nFaces()));
+    for (label c : cellsToRefine)
+        cellInfo[static_cast<std::size_t>(c)] = {level0Size, cc[static_cast<std::size_t>(c)],
+                                                 cellLevel[static_cast<std::size_t>(c)] + 1};
+    for (label c = 0; c < m.nCells; ++c)
+        if (!cellInfo[static_cast<std::size_t>(c)].valid())
+            cellInfo[static_cast<std::size_t>(c)] = {level0Size, cc[static_cast<std::size_t>(c)],
+                                                     cellLevel[static_cast<std::size_t>(c)]};
+    auto lev = [&](label c) { return cellInfo[static_cast<std::size_t>(c)].originLevel; };
+    auto ccOf = [&](label c) { return cc[static_cast<std::size_t>(c)]; };
+    std::vector<label> seedFaces;
+    std::vector<DistData> seedInfo;
+    for (label f : facesToCheck) {
+        DistData& fi = faceInfo[static_cast<std::size_t>(f)];
+        const Vec3& pos = fc[static_cast<std::size_t>(f)];
+        const label o = own(f);
+        if (f >= nInt) {
+            fi.update(pos, {level0Size, 2.0 * pos - ccOf(o), lev(o) + 1}, tol);
+        } else {
+            const label n = nei(f);
+            const label add = lev(o) == lev(n) ? 1 : 0;
+            fi.update(pos, {level0Size, ccOf(n), lev(n) + add}, tol);
+            fi.update(pos, {level0Size, ccOf(o), lev(o) + add}, tol);
+        }
+        seedFaces.push_back(f);
+        seedInfo.push_back(fi);
+    }
+    for (label f = 0; f < nInt; ++f) {
+        DistData& fi = faceInfo[static_cast<std::size_t>(f)];
+        if (fi.valid()) continue;
+        const label o = own(f), n = nei(f);
+        const Vec3& pos = fc[static_cast<std::size_t>(f)];
+        if (lev(o) > lev(n)) {
+            fi.update(pos, {level0Size, ccOf(o), lev(o)}, tol);
+        } else if (lev(n) > lev(o)) {
+            fi.update(pos, {level0Size, ccOf(n), lev(n)}, tol);
+        } else {
+            continue;
+        }
+        seedFaces.push_back(f);
+        seedInfo.push_back(fi);
+    }
+
+    // FaceCellWave
+    std::vector<char> changedFace(static_cast<std::size_t>(m.nFaces()), 0),
+        changedCell(static_cast<std::size_t>(m.nCells), 0);
+    std::vector<label> changedFaces, changedCells;
+    for (std::size_t i = 0; i < seedFaces.size(); ++i) {
+        faceInfo[static_cast<std::size_t>(seedFaces[i])] = seedInfo[i];
+        if (!changedFace[static_cast<std::size_t>(seedFaces[i])]) {
+            changedFace[static_cast<std::size_t>(seedFaces[i])] = 1;
+            changedFaces.push_back(seedFaces[i]);
+        }
+    }
+    auto updateCell = [&](label c, const DistData& nb) {
+        if (cellInfo[static_cast<std::size_t>(c)].update(ccOf(c), nb, tol) && !changedCell[static_cast<std::size_t>(c)]) {
+            changedCell[static_cast<std::size_t>(c)] = 1;
+            changedCells.push_back(c);
+        }
+    };
+    for (;;) {
+        for (label f : changedFaces) {
+            const DistData info = faceInfo[static_cast<std::size_t>(f)];
+            if (!(cellInfo[static_cast<std::size_t>(own(f))] == info)) updateCell(own(f), info);
+            if (f < nInt && !(cellInfo[static_cast<std::size_t>(nei(f))] == info)) updateCell(nei(f), info);
+            changedFace[static_cast<std::size_t>(f)] = 0;
+        }
+        changedFaces.clear();
+        if (changedCells.empty()) break;
+        for (label c : changedCells) {
+            const DistData info = cellInfo[static_cast<std::size_t>(c)];
+            for (label f : cells[static_cast<std::size_t>(c)]) {
+                if (faceInfo[static_cast<std::size_t>(f)] == info) continue;
+                if (faceInfo[static_cast<std::size_t>(f)].update(fc[static_cast<std::size_t>(f)], info, tol) &&
+                    !changedFace[static_cast<std::size_t>(f)]) {
+                    changedFace[static_cast<std::size_t>(f)] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+            changedCell[static_cast<std::size_t>(c)] = 0;
+        }
+        changedCells.clear();
+        if (changedFaces.empty()) break;
+    }
+
+    for (label c : cellsToRefine) {
+        cellInfo[static_cast<std::size_t>(c)].originLevel = 30;  // sizeof(label)*8-2
+        cellInfo[static_cast<std::size_t>(c)].origin = ccOf(c);
+    }
+    std::vector<char> refine(static_cast<std::size_t>(m.nCells), 0);
+    for (label c = 0; c < m.nCells; ++c)
+        if (cellInfo[static_cast<std::size_t>(c)].wantedLevel(ccOf(c)) > cellLevel[static_cast<std::size_t>(c)] + 1)
+            refine[static_cast<std::size_t>(c)] = 1;
+    for (;;) {  // faceConsistentRefinement(maxSet)
+        label nChanged = 0;
+        for (label f = 0; f < nInt; ++f) {
+            const label o = own(f), n = nei(f);
+            const label ol = cellLevel[static_cast<std::size_t>(o)] + refine[static_cast<std::size_t>(o)];
+            const label nl = cellLevel[static_cast<std::size_t>(n)] + refine[static_cast<std::size_t>(n)];
+            if (ol > nl + 1) {
+                refine[static_cast<std::size_t>(n)] = 1;
+                ++nChanged;
+            } else if (nl > ol + 1) {
+                refine[static_cast<std::size_t>(o)] = 1;
+                ++nChanged;
+            }
+        }
+        if (nChanged == 0) break;
+    }
+    std::vector<label> out;
+    for (label c = 0; c < m.nCells; ++c)
+        if (refine[static_cast<std::size_t>(c)]) out.push_back(c);
     return out;
 }
 
@@ -1048,7 +1318,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 io::refuse(kTool, "coupled patches (" + p.name + ")");
 
         const fs::path dictFile = dictPath.empty() ? root / "system" / "snappyHexMeshDict" : fs::path(dictPath);
-        const io::Dictionary dict = io::readDictionary(dictFile.string());
+        io::ParseOptions popts;
+        popts.caseDir = root.string();
+        const io::Dictionary dict = io::readDictionary(dictFile.string(), popts);
         auto sub = [&](const io::Dictionary& d, const char* k) -> const io::Dictionary& {
             if (!d.isDict(k)) fatal(std::string("Entry '") + k + "' not found in dictionary " + dictFile.string());
             return d.subDict(k);
@@ -1077,8 +1349,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                   ") is finer than this.\nChange to binary writeFormat, or increase the writePrecision\n"
                   "or adjust the merge tolerance (mergeTol).");
         const bool keepPatches = dict.getOrDefault<bool>("keepPatches", false);
-        if (dict.getOrDefault<label>("debug", 0) != 0 || dict.found("debugFlags") || dict.found("writeFlags"))
-            io::refuse(kTool, "debug and write flags");
+        if (dict.getOrDefault<label>("debug", 0) != 0 || dict.found("debugFlags"))
+            io::refuse(kTool, "debug flags");
+        // writeFlags: noRefinement skips the refinement data (cellLevel,
+        // pointLevel, level0Edge, surfaceIndex); layerSets keeps the sets
+        // directory. scalarLevels is not ported.
+        bool writeRefinement = true, keepSets = false;
+        if (dict.found("writeFlags")) {
+            for (const auto& tok : dict.lookupStream("writeFlags")) {
+                if (tok.isPunct()) continue;
+                const std::string w = tok.isStringOrWord() ? tok.text : tok.toString();
+                if (w == "noRefinement")
+                    writeRefinement = false;
+                else if (w == "layerSets")
+                    keepSets = true;
+                else if (w == "mesh" || w == "layerFields")
+                    continue;
+                else if (w == "scalarLevels")
+                    io::refuse(kTool, "writeFlags scalarLevels");
+                else
+                    fatal("Unknown writeFlags entry " + w);
+            }
+        }
 
         // Geometry.
         std::vector<Shape> shapes;
@@ -1092,6 +1384,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             Shape s;
             s.name = g.found("name") ? g.get<std::string>("name") : e->keyword();
+            s.ioName = e->keyword();
             s.type = type;
             if (type == "box") {
                 s.a = readVec(g, "min");
@@ -1113,7 +1406,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::string ext = file.extension().string();
                 for (char& ch : ext) ch = static_cast<char>(std::tolower(ch));
                 std::error_code ec;
-                if (!fs::exists(file, ec)) fatal("Cannot find triSurfaceMesh file " + file.string());
+                if (!io::fileExists(file.string())) fatal("Cannot find triSurfaceMesh file " + file.string());
                 TriSurfaceData d;
                 if (ext == ".stl")
                     d = readStlSurface(io::readFileContents(file.string()), fileName, kTool);
@@ -1278,7 +1571,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     ++nUncached;
                 }
             }
-            std::cout << "For geometry " << sh.name << " detected " << nUncached << " uncached triangles out of " << nT
+            std::cout << "For geometry " << sh.ioName << " detected " << nUncached << " uncached triangles out of " << nT
                       << "\n";
             sh.levelField.resize(nT);
             for (std::size_t t = 0; t < nT; ++t)
@@ -1333,46 +1626,100 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const fs::path fpath = constDir / "triSurface" / ft.file;
                 if (!fs::exists(fpath)) fatal("Could not open " + fpath.string());
                 {
-                    io::FileHeader hdr;
-                    const io::TokenList tk = io::tokenize(io::readFileContents(fpath.string()), fpath.string());
-                    std::size_t i = 0;
-                    if (i < tk.size() && tk[i].isWord("FoamFile")) {
-                        int d = 0;
-                        for (++i; i < tk.size(); ++i) {
-                            if (tk[i].isWord("binary")) io::refuse(kTool, "binary feature edge files");
-                            if (tk[i].isPunct('{')) ++d;
-                            if (tk[i].isPunct('}') && --d == 0) {
-                                ++i;
-                                break;
-                            }
+                    // edgeMeshFormat: the points list, then the edges list;
+                    // ASCII or binary (raw doubles, 32-bit labels).
+                    const std::string raw = io::readFileContents(fpath.string());
+                    std::size_t pos = 0;
+                    bool binary = false;
+                    {
+                        const std::size_t h = raw.find("FoamFile");
+                        if (h != std::string::npos) {
+                            const std::size_t open = raw.find('{', h), close = raw.find('}', h);
+                            if (open == std::string::npos || close == std::string::npos) fatal("cannot read " + fpath.string());
+                            const std::string head = raw.substr(open, close - open);
+                            binary = head.find("binary") != std::string::npos;
+                            if (head.find("label=64") != std::string::npos) io::refuse(kTool, "64-bit label feature edge files");
+                            pos = close + 1;
                         }
                     }
-                    auto expect = [&](char c) {
-                        if (i >= tk.size() || !tk[i].isPunct(c)) fatal("cannot read " + fpath.string());
-                        ++i;
+                    auto skipWs = [&]() {
+                        for (;;) {
+                            while (pos < raw.size() && std::isspace(static_cast<unsigned char>(raw[pos]))) ++pos;
+                            if (raw.compare(pos, 2, "//") == 0) {
+                                while (pos < raw.size() && raw[pos] != '\n') ++pos;
+                            } else if (raw.compare(pos, 2, "/*") == 0) {
+                                const std::size_t e = raw.find("*/", pos + 2);
+                                pos = e == std::string::npos ? raw.size() : e + 2;
+                            } else {
+                                return;
+                            }
+                        }
                     };
-                    auto num = [&]() {
-                        if (i >= tk.size() || !tk[i].isNumber()) fatal("cannot read " + fpath.string());
-                        return tk[i++].number();
+                    auto readCount = [&]() {
+                        skipWs();
+                        std::size_t q = pos;
+                        while (q < raw.size() && std::isdigit(static_cast<unsigned char>(raw[q]))) ++q;
+                        if (q == pos) fatal("cannot read " + fpath.string());
+                        const label n = static_cast<label>(std::stol(raw.substr(pos, q - pos)));
+                        pos = q;
+                        return n;
                     };
-                    const label np = static_cast<label>(num());
-                    expect('(');
-                    for (label k = 0; k < np; ++k) {
+                    auto expectCh = [&](char c) {
+                        skipWs();
+                        if (pos >= raw.size() || raw[pos] != c) fatal("cannot read " + fpath.string());
+                        ++pos;
+                    };
+                    if (binary) {
+                        const label np = readCount();
+                        expectCh('(');
+                        for (label k = 0; k < np; ++k) {
+                            double xyz[3];
+                            if (pos + sizeof(xyz) > raw.size()) fatal("cannot read " + fpath.string());
+                            std::memcpy(xyz, raw.data() + pos, sizeof(xyz));
+                            pos += sizeof(xyz);
+                            ft.pts.push_back(Vec3{xyz[0], xyz[1], xyz[2]});
+                        }
+                        expectCh(')');
+                        const label ne = readCount();
+                        expectCh('(');
+                        for (label k = 0; k < ne; ++k) {
+                            std::int32_t ab[2];
+                            if (pos + sizeof(ab) > raw.size()) fatal("cannot read " + fpath.string());
+                            std::memcpy(ab, raw.data() + pos, sizeof(ab));
+                            pos += sizeof(ab);
+                            ft.edges.push_back({static_cast<label>(ab[0]), static_cast<label>(ab[1])});
+                        }
+                        expectCh(')');
+                    } else {
+                        const io::TokenList tk = io::tokenize(std::string_view(raw).substr(pos), fpath.string());
+                        std::size_t i = 0;
+                        auto expect = [&](char c) {
+                            if (i >= tk.size() || !tk[i].isPunct(c)) fatal("cannot read " + fpath.string());
+                            ++i;
+                        };
+                        auto num = [&]() {
+                            if (i >= tk.size() || !tk[i].isNumber()) fatal("cannot read " + fpath.string());
+                            return tk[i++].number();
+                        };
+                        const label np = static_cast<label>(num());
                         expect('(');
-                        const double x = num(), y = num(), z = num();
+                        for (label k = 0; k < np; ++k) {
+                            expect('(');
+                            const double x = num(), y = num(), z = num();
+                            expect(')');
+                            ft.pts.push_back(Vec3{x, y, z});
+                        }
                         expect(')');
-                        ft.pts.push_back(Vec3{x, y, z});
-                    }
-                    expect(')');
-                    const label ne = static_cast<label>(num());
-                    expect('(');
-                    for (label k = 0; k < ne; ++k) {
+                        const label ne = static_cast<label>(num());
                         expect('(');
-                        const label a = static_cast<label>(num()), b = static_cast<label>(num());
+                        for (label k = 0; k < ne; ++k) {
+                            expect('(');
+                            const label ea = static_cast<label>(num()), eb = static_cast<label>(num());
+                            expect(')');
+                            ft.edges.push_back({ea, eb});
+                        }
                         expect(')');
-                        ft.edges.push_back({a, b});
                     }
-                    expect(')');
                 }
                 std::cout << "Read edgeMesh " << ft.file << "\n    points      : " << ft.pts.size()
                           << "\n    edges       : " << ft.edges.size() << "\n    boundingBox : ";
@@ -1438,7 +1785,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         // Refinement parameters.
         refineDict.get<label>("maxGlobalCells");
-        const label maxLocalCells = refineDict.get<label>("maxLocalCells");
+        refineDict.get<label>("maxLocalCells");  // serial: balanceAndRefine == refineAndBalance
         const label minRefineCells = refineDict.get<label>("minRefinementCells");
         const label nBufferLayers = refineDict.get<label>("nCellsBetweenLevels");
         const label maxGlobalCells = refineDict.get<label>("maxGlobalCells");
@@ -1452,7 +1799,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (refineDict.getOrDefault<label>("nCellZoneErodeIter", 0) != 0) io::refuse(kTool, "nCellZoneErodeIter");
         if (minRefineCells == -1) io::refuse(kTool, "minRefinementCells -1");
         if (nBufferLayers < 1) fatal("Illegal maxFaceDiff " + std::to_string(nBufferLayers) + "\nValue should be >= 1");
-        if (nBufferLayers > 2) io::refuse(kTool, "nCellsBetweenLevels above 2");
         if (refineDict.found("locationsOutsideMesh")) io::refuse(kTool, "locationsOutsideMesh");
         if (refineDict.found("locationsInMesh")) io::refuse(kTool, "locationsInMesh");
         if (!refineDict.found("locationInMesh")) io::refuse(kTool, "a case without locationInMesh");
@@ -1859,7 +2205,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Stopping refining since too few cells selected.\n\n";
                 return true;
             }
-            if (mesh.nCells >= maxLocalCells) io::refuse(kTool, "meshes reaching maxLocalCells (load balancing)");
             return false;
         };
 
@@ -2537,8 +2882,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (std::size_t p = 0; p < on.size(); ++p)
                     if (on[p]) bPoints.push_back(static_cast<label>(p));
             }
-            const std::vector<label> toRefine =
-                consistentSlowRefinement(mesh, cells, hex.cellLevel(), nBufferLayers, candidates, bFaces, 1, bPoints);
+            std::vector<label> toRefine;
+            if (nBufferLayers <= 2) {
+                toRefine = consistentSlowRefinement(mesh, cells, hex.cellLevel(), nBufferLayers, candidates, bFaces,
+                                                    1, bPoints);
+            } else {
+                const MeshGeometry g = computeGeometry(mesh);
+                toRefine = consistentSlowRefinement2(mesh, cells, hex.cellLevel(), hex.level0Edge(), nBufferLayers,
+                                                     candidates, bFaces, g.cellCentres, g.faceCentres);
+            }
             const label n = static_cast<label>(toRefine.size());
             if (refineStop(n, n == 0 || (iter >= overallMaxShellLevel && n <= minRefineCells), "internal refinement"))
                 break;
@@ -3753,7 +4105,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         listsToZones(st);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;
-        fs::remove_all(outDir / "sets");
+        if (!keepSets) fs::remove_all(outDir / "sets");
         fs::create_directories(outDir);
         io::writePolyMesh(mesh, outDir.string(), wo, &st.extras, location0);
         for (const char* z : {"cellZones", "faceZones", "pointZones"})
@@ -3763,18 +4115,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                                         : "pointLabels";
                 io::writeZones({}, (outDir / z).string(), "regIOobject", key.c_str(), wo, location0);
             }
-        writeLabelList(outDir / "cellLevel", "labelList", location0, "cellLevel", curCellLevel(), wo);
-        writeLabelList(outDir / "pointLevel", "labelList", location0, "pointLevel", curPointLevel(), wo);
-        writeLabelList(outDir / "surfaceIndex", "labelList", location0, "surfaceIndex", surfaceIndex, wo);
-        {
-            io::WriteOptions ascii = wo;
-            ascii.binary = false;
-            std::ostringstream ls;
-            ls << io::fileHeader("uniformDimensionedScalarField", location0, "level0Edge", ascii);
-            ls.precision(control.writePrecision);
-            ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n\n"
-               << io::fileFooter();
-            io::writeFileContents((outDir / "level0Edge").string(), ls.str(), false);
+        if (writeRefinement) {
+            writeLabelList(outDir / "cellLevel", "labelList", location0, "cellLevel", curCellLevel(), wo);
+            writeLabelList(outDir / "pointLevel", "labelList", location0, "pointLevel", curPointLevel(), wo);
+            writeLabelList(outDir / "surfaceIndex", "labelList", location0, "surfaceIndex", surfaceIndex, wo);
+            {
+                io::WriteOptions ascii = wo;
+                ascii.binary = false;
+                std::ostringstream ls;
+                ls << io::fileHeader("uniformDimensionedScalarField", location0, "level0Edge", ascii);
+                ls.precision(control.writePrecision);
+                ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n\n"
+                   << io::fileFooter();
+                io::writeFileContents((outDir / "level0Edge").string(), ls.str(), false);
+            }
         }
         std::cout << "Wrote mesh in = " << timer.increment() << " s.\n";
         std::cout << "Mesh refined in = " << timer.increment() << " s.\n";

@@ -4329,6 +4329,16 @@ if selected snappyHexMesh; then
         echo "ok   $name ($res)"
         [ -n "${VELA_KEEP:-}" ] || rm -rf "${dir:?}.of" "${dir:?}.vela"
     }
+    # windAroundBuildings castellation (400k-triangle OBJ.gz, binary eMesh,
+    # nCellsBetweenLevels 3, maxLocalCells reached); snapping not ported yet.
+    WAB=$TUT/incompressible/simpleFoam/windAroundBuildings
+    if [ -d "$WAB" ]; then
+        cp -r "$WAB" "$S/wab" && chmod -R u+w "$S/wab"
+        sed -i 's/^snap .*/snap            false;/;s/^addLayers .*/addLayers       false;/' \
+            "$S/wab/system/snappyHexMeshDict"
+        (cd "$S/wab" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_windAroundBuildings "$S/wab" -overwrite
+    fi
     CF=$TUT/combustion/fireFoam/LES/compartmentFire
     if [ -d "$CF" ]; then
         cp -r "$CF" "$S/cf" && chmod -R u+w "$S/cf"
@@ -4396,6 +4406,7 @@ EOF2
         shm_variant sphere2 plain "$BALL" 'ball { mode inside; levels ((1E15 2)); }' '' -overwrite
         shm_variant boxOutside plain "$BOX" 'bx { mode outside; levels ((1E15 1)); }' '' -overwrite
         shm_variant level3Buffer2 plain "$BOX" 'bx { mode inside; levels ((1E15 3)); }' 'nCellsBetweenLevels 2;' -overwrite
+        shm_variant level3Buffer3 graded "$BALL" 'ball { mode inside; levels ((1E15 3)); }' 'nCellsBetweenLevels 3;' -overwrite
         shm_variant twoShells plain "$BOX $BALL" 'bx { mode inside; levels ((1E15 1)); } ball { mode inside; levels ((1E15 2)); }' '' -overwrite
         shm_variant gradedSphere graded "$BALL" 'ball { mode inside; levels ((1E15 2)); }' '' -overwrite
         shm_variant gradedCylinderOutside graded "$CYL" 'cyl { mode outside; levels ((1E15 2)); }' 'nCellsBetweenLevels 2;' -overwrite
@@ -4410,6 +4421,8 @@ EOF2
         SURF='ball { level (1 1); patchInfo { type patch; } }' LOC=$OUT shm_variant surfaceShell plain "$BALL $BOX" \
             'bx { mode inside; levels ((1E15 2)); }' '' -overwrite
         SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceBuffer2 plain "$BALL" '' 'nCellsBetweenLevels 2;' -overwrite
+        SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceBuffer4 graded "$BALL $BOX" \
+            'bx { mode inside; levels ((1E15 1)); }' 'nCellsBetweenLevels 4;' -overwrite
         SURF='ball { level (1 1); }' LOC=$OUT shm_variant surfaceNoSnapProblems plain "$BALL" '' 'handleSnapProblems false;' -overwrite
         SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceCut plain "$EDGE" '' '' -overwrite
         SURF='ball { level (1 1); } ball2 { level (2 2); }' LOC=$OUT shm_variant surfaceTwo plain "$BALL $BALL2" '' '' -overwrite

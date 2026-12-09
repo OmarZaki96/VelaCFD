@@ -1593,7 +1593,8 @@ OpenFOAM v1912 does:
   `cylinder` geometry (also as `searchableBox`/`searchableSphere`/
   `searchableCylinder`), with `nCellsBetweenLevels` buffer layers
   (meshRefinement's consistent slow refinement, buffered from the
-  surface-intersected faces and points);
+  surface-intersected faces and points; above 2 the distance-based
+  variant hexRef8 uses then);
 - removal of the mesh beyond the surfaces seen from `locationInMesh` with
   one buffer layer, dangling-cell and refinement-interface passes;
 - baffles on the intersected faces, problem cells (cells snapping would
@@ -1617,18 +1618,22 @@ Refused (not approximated): triangulated shells, surface
 zones, features stored as extendedFeatureEdgeMesh, `distance` shells, gap and directional refinement,
 `perpendicularAngle`, `minVolCollapseRatio`, snapping, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
-`nCellsBetweenLevels` above 2 and the debug flags.
+and the debug flags. `maxLocalCells` only switches the order of
+refinement and balancing, which is the same in serial. `writeFlags`
+(`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.
 
 ### Validation
 
 The `snappyHexMesh` section of `tests/utilities/openfoam_validation.sh`
 runs the compartmentFire tutorial as its Allrun does (blockMesh, topoSet,
-`snappyHexMesh -overwrite`; 225k points), 8 shell variants on a plain and
+`snappyHexMesh -overwrite`; 225k points), the windAroundBuildings tutorial
+with snapping switched off (a 400k-triangle `buildings.obj.gz`, binary
+eMesh, `nCellsBetweenLevels 3`; 220k points), 9 shell variants on a plain and
 a sheared, graded block (box, sphere, cylinder, `outside` mode, levels up
-to 3, `nCellsBetweenLevels 2`, two shells, output to a new time) and 9
+to 3, `nCellsBetweenLevels` 2 and 3, two shells, output to a new time) and 10
 sphere-surface variants (the mesh kept outside or inside the sphere,
 levels 1 and 2, a sphere cut by the domain boundary, two spheres, a
-`patchInfo` type with a shell, `nCellsBetweenLevels 2`,
+`patchInfo` type with a shell, `nCellsBetweenLevels` 2 and 4,
 `handleSnapProblems false`, and the graded block, where v1912 merges
 free-standing baffles, curvature refinement), a sphere with a level-3 shell on the graded block (straight-edge points
 restored), 5 feature-edge variants on a generated box STL (rotated or grid-aligned,
