@@ -168,6 +168,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/rigid_body_motion.cpp
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
+  src/solvers/over_buoyant.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
@@ -195,6 +196,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/solid_displacement.cpp
   src/lagrangian/track_mesh.cpp
   src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/reacting_settings.cpp
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
   src/lagrangian/mppic.cpp
@@ -205,6 +207,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/dsmc.cpp
   src/solvers/md.cpp
   src/solvers/dpm.cpp
+  src/solvers/reacting_parcel.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
@@ -217,6 +220,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp
   src/thermo/fluid_thermo.cpp
+  src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp

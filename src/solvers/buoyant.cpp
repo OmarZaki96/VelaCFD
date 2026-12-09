@@ -53,8 +53,8 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 }  // namespace
 
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                             const std::string& region)
-    : CompressibleSolver(caseDir, log, algorithm, true, region) {
+                             const std::string& region, bool movingMesh, bool overset)
+    : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
@@ -86,7 +86,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
 
 BuoyantSolver::~BuoyantSolver() = default;
 
-void BuoyantSolver::pRghFromP() {
+void CompressibleSolver::pRghFromP() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar* pi = pt_->internal().data();
     const scalar* pb = pt_->boundary().data();
@@ -108,7 +108,7 @@ void BuoyantSolver::pRghFromP() {
     p_->updateGhosts();
 }
 
-void BuoyantSolver::shiftThermoPressure(scalar shift) {
+void CompressibleSolver::shiftThermoPressure(scalar shift) {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     scalar* pi = pt_->internal().data();
     scalar* pb = pt_->boundary().data();
@@ -118,6 +118,11 @@ void BuoyantSolver::shiftThermoPressure(scalar shift) {
 }
 
 void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
+    addBuoyancyEnergySource(E);
+    addQdot(E);  // == Qdot (fluid regions with a combustion model)
+}
+
+void CompressibleSolver::addBuoyancyEnergySource(fv::fvScalarMatrix& E) {
     // == rho*(U & g)
     const label nc = ctx_->nCells();
     Array<scalar> s(nc);
@@ -127,10 +132,9 @@ void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
     scalar* o = s.data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c] * dot(u[c], g); });
     E.addSource(s, 1);
-    addQdot(E);  // == Qdot (fluid regions with a combustion model)
 }
 
-void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const FvMeshView& mv = v.m;
@@ -255,11 +259,13 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
             const scalar* cs = corrSource.data();
             const scalar* dr = ddtRho.data();
             const scalar* dv = divPhiHbyA.internal().data();
+            const scalar* sr = o.Srho;  // == parcels.Srho()
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = mv.V[c];
                     scalar s = cs[c] - V * dr[c];
                     s = s - V * dv[c];
+                    if (sr) s += V * sr[c];
                     D[c] = cd[c];
                     S[c] = s;
                 });
@@ -269,7 +275,8 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
             pEqn = std::make_unique<fv::fvScalarMatrix>(fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP) ==
                                                         divPhiHbyA.internal());
         }
-        if (pRgh.needReference()) {
+        // reactingParcelFoam sets no reference level.
+        if (pRgh.needReference() && !o.parcelPRgh) {
             const scalar ref = (tr && !compressible) ? pRefValue_ : cellValue(pRgh, pRefCell_);
             if (pRefCell_ >= 0) pEqn->setReference(pRefCell_, ref);
         }
@@ -361,6 +368,20 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
         return;
     }
 
+    if (o.parcelPRgh) {
+        // reactingParcelFoam: thermo.correctRho(psi*p - psip0), rhoEqn,
+        // then the pressure limits (rho and p_rgh follow a limited p).
+        correctThermoRho(*psip0);
+        solveContinuity();
+        compressibleContinuityErrors();
+        if (limitPressure()) {
+            p.correctBoundaryConditions();
+            rhoFromThermo();
+            pRghFromP();
+        }
+        updateDpdt();
+        return;
+    }
     limitPressure();
     if (pRgh.needReference()) {
         if (!compressible) {
@@ -436,8 +457,9 @@ int BuoyantSimpleSolver::run() {
 
 // ------------------------------------------------------------- PIMPLE
 
-BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region)
-    : BuoyantSolver(caseDir, log, "PIMPLE", region) {}
+BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region,
+                                         bool movingMesh, bool overset)
+    : BuoyantSolver(caseDir, log, "PIMPLE", region, movingMesh, overset) {}
 
 void BuoyantPimpleSolver::beginStep() {
     clearSolverRecords();

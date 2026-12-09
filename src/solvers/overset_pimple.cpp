@@ -32,6 +32,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "overset_common.hpp"
 
 namespace vela::solvers {
 
@@ -254,6 +255,27 @@ void writeOversetFields(const fv::FvContext& ctx, const fv::Overset& ov, std::ve
 }
 
 }  // namespace
+
+namespace detail {
+void oversetCellMask(label n, const label* types, scalar* mask, scalar* interp) {
+    cellMaskKernel(n, types, mask, interp);
+}
+void oversetFaceMask(const fv::FvView v, const scalar* cellMask, scalar* faceMask) {
+    faceMaskKernel(v, cellMask, faceMask);
+}
+std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext& ctx, const std::string& startTime) {
+    return solvers::createCaseOverset(c, ctx, startTime);
+}
+void interpolateModelFields(const fv::Overset& ov, const models::IncompressibleMomentumTransport& turb, label n) {
+    solvers::interpolateModelFields(ov, turb, n);
+}
+void refuseOversetTurbulence(const std::string& solver, const std::string& turbulenceType) {
+    solvers::refuseOversetTurbulence(solver, turbulenceType);
+}
+void writeOversetFields(const fv::FvContext& ctx, const fv::Overset& ov, std::vector<io::FieldData>& data) {
+    solvers::writeOversetFields(ctx, ov, data);
+}
+}  // namespace detail
 
 OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostream& log)
     : PimpleSolver(caseDir, log, [] {
