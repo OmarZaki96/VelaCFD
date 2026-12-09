@@ -192,8 +192,15 @@ These change iteration counts slightly but not the converged solution:
    negative and the run stopped). `faceAreaWeights magnitude` in a GAMG
    solver dictionary (a VelaCFD extension; `VELA_GAMG_FACE_WEIGHTS=magnitude`
    for every GAMG solve) uses the plain areas |Sf| instead, as VelaCFD did
-   before: on pimpleFoam pitzDaily (110k cells) that needs about 20% fewer
-   p V-cycles. Or by matrix-coefficient magnitude
+   before. With the Gauss-Seidel smoother used on GPUs it needs 5-7% fewer
+   p V-cycles on pitzDaily refined 3x and 9x (110k and 990k cells), but
+   3.7x fewer at 20x (4.9M cells: 90/61/39/34/37 V-cycles in the first five
+   SIMPLE iterations against 338/216/98/149/118; OpenFOAM v1912 itself needs
+   312/199/65/124/113 there). The fields differ from the default's by far
+   less than VelaCFD's other deviations make them differ from OpenFOAM's
+   (pitzDaily 3x and 9x after 100 SIMPLE iterations, 40 pimpleFoam steps:
+   p within 2e-4 of its maximum, against 2e-3 to 5e-3 from OpenFOAM v1912;
+   k-epsilon 10-20x closer to each other than to OpenFOAM). Or by matrix-coefficient magnitude
    (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs
