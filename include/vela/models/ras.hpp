@@ -621,6 +621,7 @@ public:
     // Public for nvcc (device lambdas).
     // nut = rCmu k^2/epsilon on cells and boundary faces, then the nut wall
     // functions; S2 = 2|dev(symm(grad U))|^2.
+    using KEpsilon::correctNut;
     void correctNut(const fv::volTensorField& gradU);
 
 private:
