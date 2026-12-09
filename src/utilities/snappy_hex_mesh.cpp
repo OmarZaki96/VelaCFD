@@ -230,6 +230,68 @@ LineHit lineAny(const Shape& s, const Vec3& start, const Vec3& end) {
     return near.hit ? near : far;
 }
 
+// findLineAll: every hit along start-end in order. Triangulated surfaces:
+// a hit at the shared edge or point of a triangle hit before (same point)
+// is dropped (triSurfaceSearch::checkUniqueHit).
+std::vector<LineHit> lineAll(const Shape& s, const Vec3& start, const Vec3& end) {
+    std::vector<LineHit> out;
+    if (s.type != "triSurface") {
+        LineHit near, far;
+        sphereLineAll(s, start, end, near, far);
+        if (near.hit) out.push_back(near);
+        if (far.hit) out.push_back(far);
+        return out;
+    }
+    std::vector<std::pair<double, LineHit>> hits;
+    for (std::size_t i = 0; i < s.tf.size(); ++i) {
+        const auto& f = s.tf[i];
+        Vec3 h;
+        double t;
+        if (triIntersect(s.tp[static_cast<std::size_t>(f[0])], s.tp[static_cast<std::size_t>(f[1])],
+                         s.tp[static_cast<std::size_t>(f[2])], start, end - start, s.tol, h, t) &&
+            t <= 1) {
+            LineHit lh;
+            lh.hit = true;
+            lh.p = h;
+            lh.index = static_cast<label>(i);
+            hits.emplace_back(t, lh);
+        }
+    }
+    std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    const Vec3 d = end - start;
+    const double len = std::sqrt(dotV(d, d));
+    for (const auto& [t, h] : hits) {
+        bool dup = false;
+        for (const LineHit& o : out) {
+            const Vec3 dp = h.p - o.p;
+            if (std::sqrt(dotV(dp, dp)) > 1e-9 * std::max(len, 1e-300)) continue;
+            const auto& a = s.tf[static_cast<std::size_t>(h.index)];
+            const auto& b = s.tf[static_cast<std::size_t>(o.index)];
+            for (int i = 0; i < 3 && !dup; ++i)
+                for (int j = 0; j < 3 && !dup; ++j) dup = a[static_cast<std::size_t>(i)] == b[static_cast<std::size_t>(j)];
+            if (dup) break;
+        }
+        if (!dup) out.push_back(h);
+    }
+    return out;
+}
+
+// searchableSurface::getNormal: triangle unit normal, or the normalised
+// direction from the sphere centre.
+Vec3 hitNormal(const Shape& sh, const LineHit& h) {
+    if (sh.type == "triSurface") {
+        const auto& f = sh.tf[static_cast<std::size_t>(h.index)];
+        const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
+        const Vec3 c = crossV(sh.tp[static_cast<std::size_t>(f[1])] - a, sh.tp[static_cast<std::size_t>(f[2])] - a);
+        const Vec3 n{0.5 * c.x, 0.5 * c.y, 0.5 * c.z};
+        const double m = std::sqrt(dotV(n, n));
+        return m < 1e-150 ? Vec3{} : Vec3{n.x / m, n.y / m, n.z / m};
+    }
+    const Vec3 n = h.p - sh.a;
+    const double m = std::sqrt(dotV(n, n));
+    return m > 1e-300 ? Vec3{n.x / m, n.y / m, n.z / m} : Vec3{};
+}
+
 Vec3 readVec(const io::Dictionary& d, const char* key) {
     const std::vector<double> v = d.get<std::vector<double>>(key);
     if (v.size() != 3) fatal(std::string("expected a vector for ") + key + " in " + d.path());
@@ -1092,7 +1154,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (lv.size() != 2) fatal("level of refinement surface " + what + " should be (min max)");
                     r.minLevel = static_cast<label>(lv[0]);
                     r.maxLevel = static_cast<label>(lv[1]);
-                    if (r.minLevel != r.maxLevel) io::refuse(kTool, "curvature refinement (surface level min != max)");
                 };
                 auto readPatchInfo = [&](const io::Dictionary& pd, RefRegion& r) {
                     if (!pd.isDict("patchInfo")) return;
@@ -1663,6 +1724,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         // Surface refinement (snappyRefineDriver::surfaceOnlyRefine).
         {
+            bool curvatureOn = false;
+            for (const RefSurface& rs : surfaces)
+                for (const RefRegion& rr : rs.regions) curvatureOn = curvatureOn || rr.minLevel != rr.maxLevel;
+            const double featAngle = refineDict.get<double>("resolveFeatureAngle");
+            if (featAngle < 0 || featAngle > 180) curvatureOn = false;
+            const double curvature = std::cos(featAngle * 3.14159265358979323846 / 180.0);
             label overallMaxLevel = 0;
             for (const RefSurface& rs : surfaces)
                 for (const RefRegion& rr : rs.regions) overallMaxLevel = std::max(overallMaxLevel, rr.maxLevel);
@@ -1703,6 +1770,96 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     std::cout << "Marked for refinement due to surface intersection          : " << nSurf
                               << " cells.\n";
+                    if (curvatureOn) {
+                        // meshRefinement::markSurfaceCurvatureRefinement
+                        std::vector<label> cTest;
+                        for (label f = 0; f < mesh.nFaces(); ++f) {
+                            if (surfaceIndex[static_cast<std::size_t>(f)] == -1) continue;
+                            const label own = mesh.owner[static_cast<std::size_t>(f)];
+                            if (!flags[static_cast<std::size_t>(own)] ||
+                                (f < mesh.nInternalFaces() && !flags[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]))
+                                cTest.push_back(f);
+                        }
+                        std::vector<Vec3> cs, ce;
+                        std::vector<label> cMin;
+                        cellCellRays(g, neiLevel, neiCc, cTest, cs, ce, cMin);
+                        std::vector<std::vector<Vec3>> cellN(static_cast<std::size_t>(mesh.nCells));
+                        std::vector<std::vector<label>> cellL(static_cast<std::size_t>(mesh.nCells));
+                        for (std::size_t i = 0; i < cTest.size(); ++i) {
+                            std::vector<Vec3> fn;
+                            std::vector<label> fl;
+                            for (std::size_t si = 0; si < surfaces.size(); ++si) {
+                                const RefSurface& rs = surfaces[si];
+                                const Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
+                                for (const LineHit& h : lineAll(sh, cs[i], ce[i])) {
+                                    const label region = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(h.index)] : 0;
+                                    const label maxL = rs.regions[static_cast<std::size_t>(region)].maxLevel;
+                                    if (cMin[i] >= 0 && cMin[i] < maxL) {
+                                        fn.push_back(hitNormal(sh, h));
+                                        fl.push_back(maxL);
+                                    }
+                                }
+                            }
+                            const label f = cTest[i];
+                            const label own = mesh.owner[static_cast<std::size_t>(f)];
+                            for (std::size_t k = 0; k < fn.size(); ++k) {
+                                if (fl[k] > cl[static_cast<std::size_t>(own)]) {
+                                    cellN[static_cast<std::size_t>(own)].push_back(fn[k]);
+                                    cellL[static_cast<std::size_t>(own)].push_back(fl[k]);
+                                }
+                                if (f < mesh.nInternalFaces()) {
+                                    const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
+                                    if (fl[k] > cl[static_cast<std::size_t>(nei)]) {
+                                        cellN[static_cast<std::size_t>(nei)].push_back(fn[k]);
+                                        cellL[static_cast<std::size_t>(nei)].push_back(fl[k]);
+                                    }
+                                }
+                            }
+                        }
+                        label nCurv = 0;
+                        auto mark = [&](label c) {
+                            if (!flags[static_cast<std::size_t>(c)]) {
+                                flags[static_cast<std::size_t>(c)] = 1;
+                                ++nCurv;
+                            }
+                        };
+                        for (label c = 0; c < mesh.nCells; ++c) {
+                            const auto& nn = cellN[static_cast<std::size_t>(c)];
+                            const auto& ll = cellL[static_cast<std::size_t>(c)];
+                            for (std::size_t i = 0; i < nn.size(); ++i)
+                                for (std::size_t j = i + 1; j < nn.size(); ++j)
+                                    if (dotV(nn[i], nn[j]) < curvature &&
+                                        cl[static_cast<std::size_t>(c)] < std::max(ll[i], ll[j]))
+                                        mark(c);
+                        }
+                        auto countMatches = [](const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
+                            std::size_t n = 0;
+                            for (const Vec3& x : a)
+                                for (const Vec3& y : b) {
+                                    const Vec3 d = x - y;
+                                    if (dotV(d, d) < 1e-6) {
+                                        ++n;
+                                        break;
+                                    }
+                                }
+                            return n;
+                        };
+                        for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                            const label own = mesh.owner[static_cast<std::size_t>(f)];
+                            const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
+                            const auto& on = cellN[static_cast<std::size_t>(own)];
+                            const auto& nn = cellN[static_cast<std::size_t>(nei)];
+                            if (countMatches(on, nn) == on.size() || countMatches(nn, on) == nn.size()) continue;
+                            for (std::size_t i = 0; i < on.size(); ++i)
+                                for (std::size_t j = 0; j < nn.size(); ++j)
+                                    if (dotV(on[i], nn[j]) < curvature) {
+                                        if (cl[static_cast<std::size_t>(own)] < cellL[static_cast<std::size_t>(own)][i]) mark(own);
+                                        if (cl[static_cast<std::size_t>(nei)] < cellL[static_cast<std::size_t>(nei)][j]) mark(nei);
+                                    }
+                        }
+                        std::cout << "Marked for refinement due to curvature/regions             : " << nCurv
+                                  << " cells.\n";
+                    }
                 }
                 hex.consistentRefinement(flags);
                 std::vector<label> toRefine;

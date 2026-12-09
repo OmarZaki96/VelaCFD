@@ -4437,6 +4437,10 @@ EOF2
         SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceGradedShell3 graded \
             "$BALL b { type searchableBox; min (0.1 0.1 0.1); max (0.45 0.5 0.45); }" \
             'b { mode inside; levels ((1E15 3)); }' '' -overwrite
+        # Curvature refinement (surface level min < max).
+        SURF='ball { level (0 2); }' LOC=$OUT shm_variant surfaceCurvature graded "$BALL" '' '' -overwrite
+        TRI=$S/ball.stl SURF='ball { level (1 3); }' shm_variant stlCurvature plain "$TRIBALL" '' \
+            'resolveFeatureAngle 10;' -overwrite
         TRI=$S/ball2r.stl SURF='ball { level (1 1); }' shm_variant stlTwoRegions plain \
             'ball { type triSurfaceMesh; file "ball2r.stl"; }' '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.

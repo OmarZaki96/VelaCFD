@@ -1577,10 +1577,12 @@ OpenFOAM v1912 does:
 
 - `refinementSurfaces` (analytic spheres, `searchableSphere`, and
   triangulated surfaces, `triSurfaceMesh` from STL or OBJ files in
-  `constant/triSurface`, with per-region `regions { r { level (n n); } }`,
-  `level (n n)` and optional `patchInfo { type ...; }`): the faces whose
+  `constant/triSurface`, with per-region `regions { r { level (min max); } }`,
+  `level (min max)` and optional `patchInfo { type ...; }`): the faces whose
   cell-to-cell segment crosses a surface, surface refinement, the
-  surface's patch (named after the surface, or `<surface>_<region>` for
+  curvature refinement up to `max` where the surface normals seen from a
+  cell or two neighbouring cells differ by more than `resolveFeatureAngle`,
+  the surface's patch (named after the surface, or `<surface>_<region>` for
   multi-region surfaces, type `wall` by default);
 - `refinementRegions` shells inside or outside `box`, `sphere` and
   `cylinder` geometry (also as `searchableBox`/`searchableSphere`/
@@ -1607,7 +1609,6 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 (`-overwrite`) or the next time.
 
 Refused (not approximated): triangulated shells, surface
-`level (min max)` with min below max (curvature refinement), surface
 zones, features, `distance` shells, gap and directional refinement,
 `perpendicularAngle`, `minVolCollapseRatio`, snapping, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
@@ -1624,9 +1625,10 @@ sphere-surface variants (the mesh kept outside or inside the sphere,
 levels 1 and 2, a sphere cut by the domain boundary, two spheres, a
 `patchInfo` type with a shell, `nCellsBetweenLevels 2`,
 `handleSnapProblems false`, and the graded block, where v1912 merges
-free-standing baffles), a sphere with a level-3 shell on the graded block (straight-edge points
+free-standing baffles, curvature refinement), a sphere with a level-3 shell on the graded block (straight-edge points
 restored), and 7 variants with a generated icosphere STL (outside, graded,
-two regions, a finer region with non-manifold points, with a box shell for face merging, merge
+two regions, a finer region with non-manifold points, curvature refinement
+to level 3, with a box shell for face merging, merge
 undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
 `wrongFaces` and log all identical. A must-fail control changes a
 sphere's radius; a dict with `snap true` must be refused.
