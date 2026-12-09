@@ -71,6 +71,28 @@ bool allowOverset(bool allow) {
     return allow;
 }
 
+// rhoEqn rows: D = rDt V, S = rDt rho0 V0 - V div(phi). One kernel per
+// time-step kind: nvcc 12.6.3 never finished this loop with the per-cell /
+// uniform rDt choice (DdtCoeffs::cell) inside it.
+void continuityKernel(const FvMeshView m, label nc, const scalar* rDtCells, scalar rDt, const scalar* r0,
+                      const scalar* dp, scalar* D, scalar* S) {
+    if (rDtCells) {
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar V = m.V[c];
+                D[c] = rDtCells[c] * V;
+                S[c] = rDtCells[c] * r0[c] * m.V0[c] - V * dp[c];
+            });
+    } else {
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar V = m.V[c];
+                D[c] = rDt * V;
+                S[c] = rDt * r0[c] * m.V0[c] - V * dp[c];
+            });
+    }
+}
+
 void reciprocalKernelOB(label n, const scalar* a, scalar* r) {
     parallel_for(n, VELA_LAMBDA(label c) { r[c] = scalar(1) / a[c]; });
 }
@@ -322,12 +344,7 @@ void OverBuoyantPimpleSolver::solveContinuityOverset(bool finalIter) {
         const scalar* r0 = rho0_.c0.data();
         scalar* D = E.ldu().diag().data();
         scalar* S = E.source().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar V = m.V[c];
-                D[c] = k.cell(c) * V;
-                S[c] = k.cell(c) * r0[c] * m.V0[c] - V * dp[c];
-            });
+        continuityKernel(m, nc, k.rDtCells, k.rDt, r0, dp, D, S);
     }
     // OpenFOAM's calculated patches keep their values through the solve's
     // boundary evaluation; Vela's temporary rho resets them to its stored
