@@ -88,9 +88,16 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
           s.readU = false;
           return s;
       }()) {
-    if (ctx_->nGhosts() > 0)
-        io::refuse("twoPhaseEulerFoamCoupled",
-                   "coupled patches and decomposed runs in twoPhaseEulerFoam cases are not implemented yet");
+    // Plain cyclic patches are supported; other coupled patches and
+    // decomposed runs are not validated.
+    if (parallel::active() && parallel::nRanks() > 1)
+        io::refuse("twoPhaseEulerFoamDecomposed",
+                   "decomposed (parallel) twoPhaseEulerFoam runs are not implemented yet");
+    for (const Patch& pt : ctx_->patches())
+        if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic")
+            io::refuse("twoPhaseEulerFoamCoupled",
+                       "patch " + pt.name + ": " + pt.type +
+                           " patches in twoPhaseEulerFoam cases are not implemented yet (cyclic is)");
     for (const char* term : {"default"}) {
         if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
             io::refuse("twoPhaseEulerFoamDdt", case_.fvSchemes().sourceName() +
@@ -3092,9 +3099,9 @@ void TwoPhaseEulerSolver::ensureWallDistance() {
     const models::WallDistance w = models::caseWallDistance(mc, "wallLubrication", true);
     yWall_ = std::make_unique<fv::volScalarField>(calculated(ctx, "yWall"));
     nWall_ = std::make_unique<fv::volVectorField>(calculatedV(ctx, "nWall"));
-    yWall_->internal() = Array<scalar>(w.cells);
+    yWall_->setInternal(w.cells);
     yWall_->boundary() = Array<scalar>(w.boundary);
-    nWall_->internal() = Array<Vec3>(w.normals);
+    nWall_->setInternal(w.normals);
     nWall_->boundary() = Array<Vec3>(w.boundaryNormals);
 }
 
@@ -4185,11 +4192,20 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                     D[c] *= vm[c];
                     S[c] = S[c] * vm[c];
                 });
-            if (nlf > 0)
+            // Coupled faces are interface coefficients nlf.. (one-sided, in the
+            // row of the patch cell = the mesh owner).
+            const label nif = ctx.nInternalFaces();
+            const label* fo = ctx.view().m.owner;
+            if (nif > 0)
                 parallel_for(
-                    nlf, VELA_LAMBDA(label f) {
-                        Uu[f] *= vm[lo[f]];
-                        L[f] *= vm[up[f]];
+                    nif, VELA_LAMBDA(label f) {
+                        if (f < nlf) {
+                            Uu[f] *= vm[lo[f]];
+                            L[f] *= vm[up[f]];
+                        } else {
+                            Uu[f] *= vm[fo[f]];
+                            L[f] *= vm[fo[f]];
+                        }
                     });
             Vec3* ic = B.internalCoeffs().data();
             Vec3* bc = B.boundaryCoeffs().data();
@@ -5657,24 +5673,24 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             // composition system keeps its parts unwritten).
             if (!interfaceComposition_) {
                 fv::volScalarField m = calculated(*ctx_, "iDmdt." + pr.name);
-                m.internal() = pr.iDmdt.clone();
+                m.setInternal(pr.iDmdt);
                 m.correctBoundaryConditions();
                 data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
                 if (pr.wall) {
                     // ThermalPhaseChangePhaseSystem's wall mass and latent heat
                     // transfer (AUTO_WRITE).
                     fv::volScalarField wm = calculated(*ctx_, "wDmdt." + pr.name);
-                    wm.internal() = pr.wDmdt.clone();
+                    wm.setInternal(pr.wDmdt);
                     wm.correctBoundaryConditions();
                     data.push_back(toFieldData(wm, dimensions(1, -3, -1), "calculated"));
                     fv::volScalarField wl = calculated(*ctx_, "wMDotL." + pr.name);
-                    wl.internal() = pr.wMDotL.clone();
+                    wl.setInternal(pr.wMDotL);
                     wl.correctBoundaryConditions();
                     data.push_back(toFieldData(wl, dimensions(1, -1, -3), "calculated"));
                 }
             }
             fv::volScalarField tf = calculated(*ctx_, "Tf." + pr.name);
-            tf.internal() = pr.Tf.clone();
+            tf.setInternal(pr.Tf);
             tf.correctBoundaryConditions();
             io::DimensionSet dT;
             dT.exponents[3] = 1;
@@ -5692,7 +5708,7 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     }
     {
         fv::volScalarField g = calculated(*ctx_, "dgdt");
-        g.internal() = dgdt_.clone();
+        g.setInternal(dgdt_);
         g.correctBoundaryConditions();
         data.push_back(toFieldData(g, dimensions(0, 0, -1), "calculated"));
     }

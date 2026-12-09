@@ -327,9 +327,16 @@ MultiphaseEulerSolver::MultiphaseEulerSolver(const std::string& caseDir, std::os
           s.readU = false;
           return s;
       }()) {
-    if (ctx_->nGhosts() > 0)
-        io::refuse("multiphaseEulerFoamCoupled",
-                   "coupled patches and decomposed runs in multiphaseEulerFoam cases are not implemented yet");
+    // Plain cyclic patches are supported; other coupled patches and
+    // decomposed runs are not validated.
+    if (parallel::active() && parallel::nRanks() > 1)
+        io::refuse("multiphaseEulerFoamDecomposed",
+                   "decomposed (parallel) multiphaseEulerFoam runs are not implemented yet");
+    for (const Patch& pt : ctx_->patches())
+        if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic")
+            io::refuse("multiphaseEulerFoamCoupled",
+                       "patch " + pt.name + ": " + pt.type +
+                           " patches in multiphaseEulerFoam cases are not implemented yet (cyclic is)");
     if (schemes_.ddt("default").kind != fv::DdtScheme::Kind::Euler)
         io::refuse("multiphaseEulerFoamDdt", case_.fvSchemes().sourceName() +
                                                  ": multiphaseEulerFoam cases need the Euler ddt scheme (others "
@@ -1221,11 +1228,20 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
                 D[c] *= vm[c];
                 S[c] = S[c] * vm[c];
             });
-        if (nlf > 0)
+        // Coupled faces are interface coefficients nlf.. (one-sided, in the
+        // row of the patch cell = the mesh owner).
+        const label nif = ctx.nInternalFaces();
+        const label* fo = ctx.view().m.owner;
+        if (nif > 0)
             parallel_for(
-                nlf, VELA_LAMBDA(label f) {
-                    Uu[f] *= vm[lo[f]];
-                    L[f] *= vm[up[f]];
+                nif, VELA_LAMBDA(label f) {
+                    if (f < nlf) {
+                        Uu[f] *= vm[lo[f]];
+                        L[f] *= vm[up[f]];
+                    } else {
+                        Uu[f] *= vm[fo[f]];
+                        L[f] *= vm[fo[f]];
+                    }
                 });
         Vec3* ic = B.internalCoeffs().data();
         Vec3* bc = B.boundaryCoeffs().data();

@@ -22,7 +22,7 @@
 #                           flow amplifies round-off, and OpenFOAM's own
 #                           result moves by 5e-5 at 0.1 s when the water
 #                           density changes by one unit in the last place
-# and further variants for MRF, fvOptions, phase turbulence, IATE, fluidised
+# and further variants for cyclic side walls, MRF, fvOptions, phase turbulence, IATE, fluidised
 # beds and the lift, wall-lubrication and turbulent-dispersion forces (see
 # each case below).
 # The linear solvers are converged to 1e-13 so that the comparison checks
@@ -265,6 +265,23 @@ for ph in air water; do sed -i 's/RASModel mixtureKEpsilon;/RASModel kEpsilon;/'
 grep -q "RASModel kEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: model edit failed"; exit 1; }
 cases+=("bubbleColumnKEpsilon 0.015")
 
+# Cyclic side walls (euler_cyclic_variant.py: the walls patch becomes the
+# cyclic pair left/right): bubbleColumnCyclic (bubbleColumnLinear's
+# settings, 0.05 s) and bubbleColumnCyclicKEpsilon (bubbleColumnKEpsilon).
+cyclicColumn() {
+    python3 "$HERE/euler_cyclic_variant.py" "$1" && (cd "$1" && blockMesh > log.blockMesh 2>&1) ||
+        { echo "$1: cyclic variant failed"; exit 1; }
+}
+c="$WORK/bubbleColumnCyclic"
+columnCase "$c" 0.05
+linearEnergy "$c"
+cyclicColumn "$c"
+cases+=("bubbleColumnCyclic 0.05")
+c="$WORK/bubbleColumnCyclicKEpsilon"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+cyclicColumn "$c"
+cases+=("bubbleColumnCyclicKEpsilon 0.015")
+
 # LaheyKEpsilon (water) and continuousGasKEpsilon (air) on
 # bubbleColumnKEpsilon. Lahey's bubble-induced k source is meant for
 # bubbles in a continuous liquid: in the air head space (|Ur| near 12 m/s)
@@ -491,6 +508,7 @@ fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
 # Turbulent cases also compare the phases' model fields.
 extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
 extraFields[bubbleColumnLahey]="${extraFields[bubbleColumnKEpsilon]} nutEff.air"
+extraFields[bubbleColumnCyclicKEpsilon]="${extraFields[bubbleColumnKEpsilon]}"
 extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"
 extraFields[bubbleColumnLES]="k.air nut.air k.water nut.water"
 extraFields[bubbleColumnSmagorinskyZhang]="nut.air nut.water"

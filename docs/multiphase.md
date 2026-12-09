@@ -883,7 +883,12 @@ Refused: other phase turbulence models (other LES models, other kinetic
 theory submodels and `equilibrium on`),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
 and diameter models, `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
-ddt schemes other than Euler, coupled patches and decomposed runs.
+ddt schemes other than Euler, coupled patches other than `cyclic`, and
+decomposed runs. Plain `cyclic` patches work in every Euler mode
+(twoPhaseEulerFoam, the reacting 2-phase and N-phase solvers, with or
+without `faceMomentum`, laminar or with per-phase turbulence); the gates'
+`bubbleColumnCyclic*` cases turn the column's side walls into a cyclic pair
+(`tests/multiphase/euler_cyclic_variant.py`) and match OpenFOAM to 1e-9.
 
 `tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `twoPhaseEulerFoam` and `vela -strict` on the laminar
@@ -1420,8 +1425,8 @@ on a static mesh:
 
 Refused: phase turbulence, other diameter models, nested `blended` drag,
 alpha sub-cycles together with `nOuterCorrectors > 1`, relaxation of
-`p_rgh`, ddt schemes other than Euler, fvOptions, coupled patches and
-decomposed runs.
+`p_rgh`, ddt schemes other than Euler, fvOptions, coupled patches other
+than `cyclic` (gate case `bubbleColumnCyclic`), and decomposed runs.
 
 `tests/multiphase/multiphase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `multiphaseEulerFoam` and `vela -strict` on its

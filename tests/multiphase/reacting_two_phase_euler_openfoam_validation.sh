@@ -21,6 +21,8 @@
 #   bubbleColumnEnthalpy    as bubbleColumnLinear with sensible enthalpy
 #                           (hRefConst, dpdt) for air and eRefConst water,
 #                           0.05 s
+#   bubbleColumnCyclic, bubbleColumnCyclicFace, bubbleColumnCyclicKEpsilon
+#                           cyclic side walls (see below)
 #   bubbleColumnMRF         as bubbleColumnLinear with an MRF rotor zone,
 #                           six steps of 1e-3 s (L2 1e-6, see below);
 #                           bubbleColumnMRFFace with faceMomentum yes
@@ -328,6 +330,38 @@ fd -entry endTime -set 0.004 "$c/system/controlDict"
 fd -entry writeInterval -set 0.002 "$c/system/controlDict"
 cases+=("bubbleColumnLahey 0.004")
 extra[bubbleColumnLahey]="${extra[bubbleColumnKEpsilon]} nutEff.air"
+
+# Cyclic side walls (euler_cyclic_variant.py: the walls patch becomes the
+# cyclic pair left/right):
+#   bubbleColumnCyclic          bubbleColumnLinear's settings, 0.02 s
+#   bubbleColumnCyclicFace      faceMomentum yes, ten steps of 1e-3 s
+#   bubbleColumnCyclicKEpsilon  bubbleColumnKEpsilon, four steps of 1e-3 s
+cyclicColumn() {
+    python3 "$HERE/euler_cyclic_variant.py" "$1" && (cd "$1" && blockMesh > log.blockMesh 2>&1) ||
+        { echo "$1: cyclic variant failed"; exit 1; }
+}
+c="$WORK/bubbleColumnCyclic"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+cyclicColumn "$c"
+cases+=("bubbleColumnCyclic 0.02")
+
+c="$WORK/bubbleColumnCyclicFace"
+columnCase "$c" 0.01 0.005
+linearEnergy "$c"
+cyclicColumn "$c"
+fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+cases+=("bubbleColumnCyclicFace 0.01")
+
+c="$WORK/bubbleColumnCyclicKEpsilon"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+cyclicColumn "$c"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.004 "$c/system/controlDict"
+fd -entry writeInterval -set 0.002 "$c/system/controlDict"
+cases+=("bubbleColumnCyclicKEpsilon 0.004")
+extra[bubbleColumnCyclicKEpsilon]="${extra[bubbleColumnKEpsilon]}"
 
 c="$WORK/bubbleColumnLES"
 columnCase "$c" 0.02 0.01 LES/bubbleColumn

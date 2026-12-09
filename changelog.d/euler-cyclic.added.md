@@ -1,0 +1,1 @@
+- Cyclic patches in all Euler-Euler solvers (twoPhaseEulerFoam, reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam and multiphaseEulerFoam cases, including `faceMomentum` and per-phase turbulence); validated against OpenFOAM v1912 on bubble columns with cyclic side walls. Other coupled patches and decomposed runs are still refused.

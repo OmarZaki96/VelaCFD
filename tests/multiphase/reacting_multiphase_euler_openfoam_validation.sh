@@ -13,6 +13,9 @@
 #   bubbleColumn            tutorial settings (two alpha sub-cycles), 0.1 s
 #   bubbleColumnLinear      linear convection of e, K and the pressure work,
 #                           0.1 s
+#   bubbleColumnCyclic, bubbleColumnCyclicFace
+#                           cyclic side walls, 0.02 s (faceMomentum: ten
+#                           steps of 1e-3 s)
 #   bubbleColumnOneCycle    as bubbleColumnLinear with one alpha sub-cycle
 #                           (OpenFOAM v1912's sub-cycled time re-stores the
 #                           phase fractions' old level, which the tutorial
@@ -216,6 +219,16 @@ c="$WORK/bubbleColumnLinear"
 columnCase "$c" 0.1 0.025
 linearEnergy "$c"
 cases+=("bubbleColumnLinear 0.1")
+
+# bubbleColumnCyclic: cyclic side walls (euler_cyclic_variant.py: the walls
+# patch becomes the cyclic pair left/right), 0.02 s; also with faceMomentum
+# (bubbleColumnCyclicFace, below).
+c="$WORK/bubbleColumnCyclic"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+python3 "$HERE/euler_cyclic_variant.py" "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: cyclic variant failed"; exit 1; }
+cases+=("bubbleColumnCyclic 0.02")
 # v1912 re-advects alpha from the previous outer corrector on every
 # sub-cycle (see the header), which amplifies round-off: phi.water and
 # U.water sit near 1e-7 relative with 2 sub-cycles, 2e-9 with one.
@@ -508,7 +521,7 @@ nphaseBoilingCase wallBoiling1D_3phase wallBoiling1D_3phase "gas gas2" \
 
 # faceMomentum yes variants (pUf/UEqns.H and pUf/pEqn.H): face drag and
 # virtual mass, face lift, turbulent dispersion and MRF zones.
-for n in bubbleColumnLinear column3Phase column3PhaseLift column3PhaseMRF; do
+for n in bubbleColumnLinear bubbleColumnCyclic column3Phase column3PhaseLift column3PhaseMRF; do
     for e in "${cases[@]}"; do
         read -r name tEnd <<<"$e"
         [ "$name" = "$n" ] || continue

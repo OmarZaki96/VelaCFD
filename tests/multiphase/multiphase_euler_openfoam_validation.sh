@@ -10,6 +10,7 @@
 #                       blended SchillerNaumann drag, virtual mass,
 #                       isothermal air bubbles), tutorial settings, 0.25 s
 #   bubbleColumnLinear  as bubbleColumn with linear momentum convection
+#   bubbleColumnCyclic  as bubbleColumnLinear with cyclic side walls, 0.1 s
 #   bubbleColumnMRF     as bubbleColumnLinear with a rotating frame (MRF
 #                       zone, omega 2 rad/s) on a box in the column's middle
 #   damBreak4phase      water, oil, mercury and air (2D, 9600 cells; the
@@ -125,6 +126,17 @@ makeCase bubbleColumn "$c" 0.25 0.05
 sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
 cases+=("bubbleColumnLinear 0.25")
 fieldsOf[bubbleColumnLinear]=$bubbleFields
+
+# bubbleColumnCyclic: bubbleColumnLinear with cyclic side walls
+# (euler_cyclic_variant.py: the walls patch becomes the cyclic pair
+# left/right), 0.1 s.
+c="$WORK/bubbleColumnCyclic"
+makeCase bubbleColumn "$c" 0.1 0.05
+sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
+python3 "$HERE/euler_cyclic_variant.py" "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: cyclic variant failed"; exit 1; }
+cases+=("bubbleColumnCyclic 0.1")
+fieldsOf[bubbleColumnCyclic]=$bubbleFields
 
 c="$WORK/bubbleColumnMRF"
 makeCase bubbleColumn "$c" 0.25 0.05
