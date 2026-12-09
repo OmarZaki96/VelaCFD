@@ -98,7 +98,10 @@ def run(gates, shard, build, work, jobs):
             for k, v in g.get("env", {}).items():
                 env[k] = os.path.expandvars(str(v))
             log = work / f"{g['name']}.log"
-            cmd = ['bash', '-c', f'source {OPENFOAM_BASHRC} >/dev/null 2>&1 || true; exec "$@"', 'bash',
+            # OpenFOAM's bashrc reads "$@" as its own settings, so it is
+            # sourced with no arguments and the gate's are restored after.
+            cmd = ['bash', '-c', f'a=("$@"); set --; source {OPENFOAM_BASHRC} >/dev/null 2>&1 || true; exec "${{a[@]}}"',
+                   'bash',
                    str(ROOT / g["script"]), str(build), str(work / g["name"])]
             t0 = time.monotonic()
             with open(log, "w") as out:
