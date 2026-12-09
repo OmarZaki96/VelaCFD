@@ -235,6 +235,8 @@ Diffusivity parseDiffusivity(const io::TokenList& t, std::size_t& i, const std::
     // A parenthesised list starting at t[i] (or nothing).
     const auto list = [&]() {
         std::vector<io::Token> out;
+        // A sized list, e.g. 1(floatingObjectBottom).
+        if (i + 1 < t.size() && t[i].type == io::Token::Type::Label && t[i + 1].isPunct('(')) ++i;
         if (!isPunct('(')) return out;
         ++i;
         while (i < t.size() && !isPunct(')')) out.push_back(t[i++]);
@@ -407,7 +409,16 @@ private:
         std::vector<label> points;
         std::vector<T> value;  // fixed patches: the point values
         std::unique_ptr<fv::Function1<T>> uniformValue;
-        bool fixed() const { return type == "fixedValue" || type == "uniformFixedValue"; }
+        // oscillatingDisplacement: value = amplitude sin(omega t).
+        T amplitude{};
+        scalar omega = 0;
+        // fixedNormalSlip: the given normal n (values projected by I - n n,
+        // n as written).
+        Vec3 normal{0, 0, 0};
+        bool fixed() const {
+            return type == "fixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement";
+        }
+        bool slipLike() const { return type == "slip" || type == "fixedNormalSlip"; }
     };
     std::vector<PointPatch> pointPatches_;
     std::vector<T> pointValues_;  // one per point
@@ -589,12 +600,28 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         } else if (pp.type == "uniformFixedValue") {
             pp.uniformValue = fv::Function1<T>::New("uniformValue", pd.dict);
             pp.value.assign(pp.points.size(), T{});
+        } else if (kVector && pp.type == "oscillatingDisplacement") {
+            const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
+            if (v.empty() && !pp.points.empty())
+                throw std::runtime_error(path + ": patch " + patches[i].name + ": oscillatingDisplacement needs a value");
+            pp.value.resize(pp.points.size());
+            for (std::size_t k = 0; k < pp.value.size(); ++k) pp.value[k] = fromDoubles<T>(v, k);
+            const std::vector<double> a = pd.dict.get<std::vector<double>>("amplitude");
+            if (a.size() != 3) throw std::runtime_error(path + ": patch " + patches[i].name + ": amplitude must be a vector");
+            pp.amplitude = fromDoubles<T>(a, 0);
+            pp.omega = static_cast<scalar>(pd.dict.get<double>("omega"));
+        } else if (kVector && pp.type == "fixedNormalSlip") {
+            const std::vector<double> n = pd.dict.get<std::vector<double>>("n");
+            if (n.size() != 3) throw std::runtime_error(path + ": patch " + patches[i].name + ": n must be a vector");
+            pp.normal = Vec3{static_cast<scalar>(n[0]), static_cast<scalar>(n[1]), static_cast<scalar>(n[2])};
         } else if (pp.type != "slip" && pp.type != "zeroGradient") {
             io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": point condition " + pp.type +
-                                          " is not supported yet (fixedValue, uniformFixedValue, slip and "
-                                          "zeroGradient are)");
+                                          " is not supported yet (fixedValue, uniformFixedValue, "
+                                          "oscillatingDisplacement, slip, fixedNormalSlip and zeroGradient are)");
         }
-        specs[i].type = pp.fixed() ? "fixedValue" : pp.type == "slip" ? "slip" : "zeroGradient";
+        // The cell field: cellMotion where the points are fixed; OpenFOAM's
+        // fv fixedNormalSlip (constructed without n) acts as slip.
+        specs[i].type = pp.fixed() ? "fixedValue" : pp.slipLike() ? "slip" : "zeroGradient";
         if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(patches[i].size), T{});
     }
     // The cell field: its values at the start time if written (the solver's
@@ -835,6 +862,8 @@ template <class T>
 void LaplacianMotionImpl<T>::updatePointBoundary(double t) {
     for (PointPatch& pp : pointPatches_) {
         if (pp.uniformValue) std::fill(pp.value.begin(), pp.value.end(), pp.uniformValue->value(t));
+        if (pp.type == "oscillatingDisplacement")
+            std::fill(pp.value.begin(), pp.value.end(), pp.amplitude * std::sin(pp.omega * static_cast<scalar>(t)));
         if (!pp.fixed()) continue;
         for (std::size_t k = 0; k < pp.points.size(); ++k)
             pointValues_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
@@ -1246,6 +1275,15 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
             if (pp.fixed()) {
                 for (std::size_t k = 0; k < pp.points.size(); ++k)
                     pointValues_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
+            } else if (pp.type == "fixedNormalSlip") {
+                // transform(I - n n, v)
+                const Vec3 n = pp.normal;
+                const Tensor P{1 - n.x * n.x, -n.x * n.y, -n.x * n.z, -n.y * n.x, 1 - n.y * n.y,
+                               -n.y * n.z,    -n.z * n.x, -n.z * n.y, 1 - n.z * n.z};
+                for (label q : pp.points) {
+                    Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                    v = dot(P, v);
+                }
             } else if (pp.type == "slip") {
                 const std::vector<Vec3> pn = pointNormals(p);
                 for (label q : pp.points) {
@@ -1403,9 +1441,9 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
         if (pointPatches_[i].fixed()) {
             c.patches[i].type = "cellMotion";
             c.patches[i].dict.setText("type", "cellMotion");
-        } else if (pointPatches_[i].type == "slip") {
-            c.patches[i].type = "slip";
-            c.patches[i].dict.setText("type", "slip");
+        } else if (pointPatches_[i].slipLike()) {
+            c.patches[i].type = pointPatches_[i].type;
+            c.patches[i].dict.setText("type", pointPatches_[i].type);
         }
     }
     out.push_back(std::move(c));
@@ -1414,7 +1452,7 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
     p.internal.clear();
     for (const T& v : pointValues_) appendTo(p.internal, v);
     for (std::size_t i = 0; i < p.patches.size() && i < pointPatches_.size(); ++i) {
-        if (pointPatches_[i].type == "fixedValue") {
+        if (pointPatches_[i].type == "fixedValue" || pointPatches_[i].type == "oscillatingDisplacement") {
             p.patches[i].hasValue = true;
             p.patches[i].valueUniform = false;
             p.patches[i].value.clear();

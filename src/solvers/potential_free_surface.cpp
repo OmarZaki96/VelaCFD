@@ -18,9 +18,14 @@
 namespace vela::solvers {
 
 PotentialFreeSurfaceSolver::PotentialFreeSurfaceSolver(const std::string& caseDir, std::ostream& log)
-    : PimpleSolver(caseDir, log, [] {
+    : PotentialFreeSurfaceSolver(caseDir, log, false) {}
+
+PotentialFreeSurfaceSolver::PotentialFreeSurfaceSolver(const std::string& caseDir, std::ostream& log,
+                                                       bool dynamicMesh)
+    : PimpleSolver(caseDir, log, [dynamicMesh] {
           IncompressibleSolver::Setup s;
           s.pressureName = "p_gh";
+          s.movingMesh = dynamicMesh;
           return s;
       }()) {
     const fv::FvContext& ctx = *ctx_;
@@ -58,6 +63,26 @@ PotentialFreeSurfaceSolver::PotentialFreeSurfaceSolver(const std::string& caseDi
     initialisePGh();
     ctx_->registry().add(*pStatic_);
     ctx_->registry().add(*zeta_);
+
+    if (dynamicMesh) {
+        if (!meshMoving())
+            io::refuse("dynamicMesh", "potentialFreeSurfaceDyMFoam needs a moving mesh "
+                                      "(dynamicMotionSolverFvMesh); use potentialFreeSurfaceFoam on a static mesh");
+        for (const char* term : {"ddt(U)"}) {
+            if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
+                io::refuse("dynamicMesh",
+                           std::string("ddtSchemes ") + term + ": only Euler is supported on a moving mesh so far");
+        }
+        // rAU (READ_IF_PRESENT, 1 otherwise), then correctPhi.H at the start
+        // (CorrectPhi with interpolate(rAU), whatever correctPhi says).
+        if (case_.hasField("rAU", startTimeName_)) {
+            motionRAU_ = std::make_unique<fv::volScalarField>(
+                makeVolField<scalar>(ctx, case_.readField("rAU", startTimeName_)));
+        } else {
+            motionRAU_ = std::make_unique<fv::volScalarField>(ctx, "rAU", scalar(1), "calculated");
+        }
+        correctPhiAfterMotion();
+    }
     reportNotices(false);
 }
 
@@ -103,6 +128,8 @@ void PotentialFreeSurfaceSolver::updateStaticPressure() {
 
 void PotentialFreeSurfaceSolver::step() {
     PimpleSolver::step();
+    // p = p_gh + (g & mesh.C()): the moved cell and face centres.
+    if (meshMoving()) makeGh(false);
     updateStaticPressure();
     syncZeta();
 }
@@ -129,6 +156,7 @@ void PotentialFreeSurfaceSolver::extraWriteData(std::vector<io::FieldData>& data
     data.push_back(toFieldData(*pStatic_, pStaticData_));
     data.push_back(zetaFromFile_ ? toFieldData(*zeta_, zetaData_)
                                  : toFieldData(*zeta_, dimensions(0, 1, 0), "calculated"));
+    if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(0, 0, 1), "calculated"));
 }
 
 }  // namespace vela::solvers
