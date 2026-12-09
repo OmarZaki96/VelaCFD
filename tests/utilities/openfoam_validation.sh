@@ -4298,9 +4298,9 @@ PY
 fi
 
 if selected snappyHexMesh; then
-    # Stage 1 (castellation with refinement shells, no surfaces, snap and
-    # addLayers off): compartmentFire as its Allrun runs it, then shell
-    # variants on a plain and a sheared, graded block.
+    # Castellation (snap and addLayers off): compartmentFire as its Allrun
+    # runs it, then shell and sphere-surface variants on a plain and a
+    # sheared, graded block.
     S=$WORK/snappyHexMesh
     rm -rf "${S:?}" && mkdir -p "$S"
     shm_norm() { sed -n '/^Create time/,$p' "$1" | grep -v 'FOAM Warning\|    From \|    in file' | sed -E 's/= [0-9.e+-]+ s/= T s/'; }
@@ -4365,9 +4365,9 @@ geometry { $geom }
 castellatedMeshControls
 {
     maxLocalCells 1000000; maxGlobalCells 2000000; minRefinementCells 0; nCellsBetweenLevels 1;
-    features (); refinementSurfaces {} resolveFeatureAngle 30;
+    features (); refinementSurfaces { ${SURF:-} } resolveFeatureAngle 30;
     refinementRegions { $regions }
-    locationInMesh (0.51 0.41 0.31);
+    locationInMesh ${LOC:-(0.51 0.41 0.31)};
     allowFreeStandingZoneFaces true;
     $extra
 }
@@ -4397,6 +4397,22 @@ EOF2
         shm_variant twoShells plain "$BOX $BALL" 'bx { mode inside; levels ((1E15 1)); } ball { mode inside; levels ((1E15 2)); }' '' -overwrite
         shm_variant gradedSphere graded "$BALL" 'ball { mode inside; levels ((1E15 2)); }' '' -overwrite
         shm_variant gradedCylinderOutside graded "$CYL" 'cyl { mode outside; levels ((1E15 2)); }' 'nCellsBetweenLevels 2;' -overwrite
+        # Stage 2: a sphere as refinement surface (removal beyond it with a
+        # buffer layer, baffles, problem cells, region split, free-standing
+        # baffle merge on the graded block).
+        OUT='(0.05 0.05 0.05)'
+        BALL2='ball2 { type searchableSphere; centre (0.75 0.7 0.7); radius 0.15; }'
+        EDGE='ball { type searchableSphere; centre (0.9 0.5 0.5); radius 0.3; }'
+        SURF='ball { level (1 1); }' LOC=$OUT shm_variant surfaceOutside plain "$BALL" '' '' -overwrite
+        SURF='ball { level (2 2); }' shm_variant surfaceInside plain "$BALL" '' ''
+        SURF='ball { level (1 1); patchInfo { type patch; } }' LOC=$OUT shm_variant surfaceShell plain "$BALL $BOX" \
+            'bx { mode inside; levels ((1E15 2)); }' '' -overwrite
+        SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceBuffer2 plain "$BALL" '' 'nCellsBetweenLevels 2;' -overwrite
+        SURF='ball { level (1 1); }' LOC=$OUT shm_variant surfaceNoSnapProblems plain "$BALL" '' 'handleSnapProblems false;' -overwrite
+        SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceCut plain "$EDGE" '' '' -overwrite
+        SURF='ball { level (1 1); } ball2 { level (2 2); }' LOC=$OUT shm_variant surfaceTwo plain "$BALL $BALL2" '' '' -overwrite
+        SURF='ball { level (1 1); }' LOC=$OUT shm_variant surfaceGraded graded "$BALL" '' '' -overwrite
+        SURF='ball { level (2 2); }' LOC=$OUT shm_variant surfaceGraded2 graded "$BALL" '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.
         rm -rf "$S/ctl.of" "$S/ctl.vela" && cp -r "$S/sphere2" "$S/ctl.of" && cp -r "$S/sphere2" "$S/ctl.vela"
         sed -i 's/radius 0.22/radius 0.23/' "$S/ctl.vela/system/snappyHexMeshDict"

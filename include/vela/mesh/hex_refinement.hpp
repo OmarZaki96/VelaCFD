@@ -100,6 +100,13 @@ public:
     // current mesh with its faces rotated, so later refinements keep it.
     // Throws std::runtime_error if `m` has other faces.
     void adoptFaceStarts(const PolyMesh& m);
+    // Removes cells (OpenFOAM's removeCells): `m` is the mesh left, as
+    // OpenFOAM numbers it, with cellMap/pointMap/faceMap (new -> old) into
+    // the current mesh; the faces the removed cells exposed are boundary
+    // faces of m. Throws std::runtime_error when the engine cannot hold the
+    // result (a kept cell exposed against the finer cells of a removed one).
+    void removeCells(const PolyMesh& m, const std::vector<label>& cellMap, const std::vector<label>& pointMap,
+                     const std::vector<label>& faceMap);
 
     // The split tree in OpenFOAM's refinementHistory form: per split entry
     // its parent entry (-1: a level-0 cell) and its 8 children (none for a
@@ -168,9 +175,8 @@ private:
     // The first corner of each face's point list (OpenFOAM keeps a face's
     // start; a part of a split face starts at its corner of the old face).
     std::unordered_map<Key, label, KeyHash> firstCorner_;
-    void rankBoundaryFaces(const std::unordered_map<Key, label, KeyHash>& oldFace, label nOldInternal,
-                           label nOldFaces);
-    std::unordered_map<Key, label, KeyHash> meshFace_;                   // current mesh face of a key
+    void rankBoundaryFaces(const std::unordered_map<Key, label, KeyHash>& oldFace, label nOldInternal, label nOldFaces);
+    std::unordered_map<Key, label, KeyHash> meshFace_;  // current mesh face of a key
     std::vector<std::string> patchNames_;
     scalar level0Edge_ = 0;
 
