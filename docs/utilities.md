@@ -22,6 +22,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge and `-detectOnly`; not `-split`) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
+| `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
@@ -780,6 +781,58 @@ calls extrudeMesh (snappyHexMesh included) and compares each call (9
 identical; the 3 `constructFrom surface` calls are refused). Every
 file of the case must hold the same tokens. A must-fail control changes
 the thickness by 3%.
+
+## extrudeToRegionMesh
+
+```bash
+vela extrudeToRegionMesh [-case <dir>] [-region <name>] [-dict <file>] [-overwrite]
+```
+
+Reads `system/extrudeToRegionMeshDict` (or `-dict`) and extrudes the
+listed `faceZones` into layers of cells that form a new region mesh
+(`region`), as OpenFOAM's extrudeToRegionMesh does for wall films and
+pyrolysis panels. The region mesh goes to `<time>/<region>/polyMesh`
+(`constant` with `-overwrite`) with the addressing files
+cellToPatchFaceAddressing, faceToPatchFaceAddressing,
+faceToPatchEdgeAddressing and pointToPatchPointAddressing; empty
+`system/[<mesh region>/]<region>/fvSchemes` and `fvSolution` are written if
+missing. Fields are not touched.
+
+- Zone faces (flipped members reversed) are extruded along the normalised
+  sum of the unit normals of the faces at each point, or with `oneD` along
+  each face's own normal (`nonManifold yes` joins columns across two-face
+  edges). Layers sit at thickness (1 - r^k)/(1 - r^n) for expansion ratio
+  r; `firstCellThickness` is honoured.
+- Region patches: the mesh's patches (side faces go to the patch of the
+  first non-extruded boundary face on their edge), the coupling patches
+  (`<mesh>_to_<region>_<zone>` mappedWall and `<zone>_top` for boundary
+  zones; `..._top` and `..._bottom` mappedWall for internal zones), then
+  `<zone>_side`, `oneDEmptyPatch` and `<zoneA>_to_<zoneB>`
+  nonuniformTransformCyclic pairs between adjacent zones. Empty patches are
+  removed. mappedWall offsets are the face centre differences, as OpenFOAM
+  computes them (bit for bit, binary files included).
+- `adaptMesh true` turns the zone faces of the mesh into the mappedWall
+  coupling patches (internal zones become baffles: a copy of each face goes
+  to the `_top` patch), numbered as OpenFOAM's topology change numbers
+  them, and drops the patches left empty.
+
+Refused: `faceSets`, `faceZonesShadow`, `oneDPolyPatchType wedge` (OpenFOAM
+v1912 rejects such wedges), other extrude models, decomposed meshes, zones
+on or next to coupled patches, flipped boundary faces with `adaptMesh` and
+`patchFaceCentres` files.
+
+### Validation
+
+The `extrudeToRegionMesh` section of `tests/utilities/openfoam_validation.sh`
+compares whole cases (region mesh, addressing, adapted mesh, mapped
+offsets) for the 7 tutorials that run extrudeToRegionMesh (cylinder,
+splashPanel, rivuletPanel, hotBoxes, oppositeBurningPanels in binary,
+simplePMMApanel, flameSpreadWaterSuppressionPanel's two calls; the Allrun
+steps before it are run with OpenFOAM) and synthetic zones on a sheared
+box: an internal plane in both orientations, two adjacent zones, an inner
+patch of it, part of a wall, oneD with nonManifold and firstCellThickness,
+linearDirection without adaptMesh, a new time directory and `-region`. A
+must-fail control changes the thickness by 0.5%.
 
 ## mergeMeshes
 

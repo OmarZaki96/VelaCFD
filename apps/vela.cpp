@@ -50,6 +50,7 @@
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
+#include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/merge_meshes.hpp"
@@ -273,6 +274,7 @@ void printHelp() {
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
+              << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
               << "  reconstructParMesh join processor meshes by matching their processor faces\n"
               << "  renumberMesh     renumber the cells to reduce the bandwidth\n"
@@ -352,6 +354,8 @@ int main(int argc, char** argv) {
         return utilities::runReconstructParMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeMeshes")
         return utilities::runMergeMeshes(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
+        return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeMesh")
         return utilities::runExtrudeMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "transformPoints")

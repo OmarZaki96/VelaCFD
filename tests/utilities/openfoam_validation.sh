@@ -71,6 +71,12 @@
 #                 surfaceRefineRedGreen: output bytes (date line dropped) for
 #                 a two-region OBJ in every format, the
 #                 distributedTriSurfaceMesh chain and every tutorial surface
+#   extrudeToRegionMesh  `vela extrudeToRegionMesh` against
+#                 extrudeToRegionMesh: the whole case (region mesh with its
+#                 addressing and mapped offsets, adapted mesh, dummy fv*
+#                 files) for the 7 tutorials that run it (Allrun steps
+#                 before it replayed with OpenFOAM) and 10 synthetic zones
+#                 (internal, flipped, adjacent zones, oneD, -region, ...)
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -3028,6 +3034,151 @@ SURF
         fi
     done < <(find "$TUT" -path '*triSurface*' \( -name '*.obj' -o -name '*.stl' \) -size -2M | sort)
     rm -rf "${G:?}"
+fi
+
+etr_pair() {  # name input-dir expect [extrudeToRegionMesh args...]
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    if [ -n "${ETR_VELA_SED:-}" ]; then
+        sed -i "$ETR_VELA_SED" "$WORK/$name.vela"/system/extrudeToRegionMeshDict*
+    fi
+    local rc=0
+    (cd "$WORK/$name.vela" && "$BUILD/vela" extrudeToRegionMesh "$@" >log.etr 2>&1) || rc=$?
+    if [ "$expect" = refused ]; then
+        if [ $rc = 2 ]; then echo "ok   $name refused: $(tail -1 "$WORK/$name.vela/log.etr" | cut -c1-90)"
+        else echo "FAIL $name: expected a refusal, exit code $rc"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela extrudeToRegionMesh failed:"; tail -3 "$WORK/$name.vela/log.etr"; fail=1; return; fi
+    (cd "$WORK/$name.of" && extrudeToRegionMesh "$@" >log.etr 2>&1) || {
+        echo "FAIL $name: OpenFOAM extrudeToRegionMesh failed"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.etr | cut -c1-300) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+etr_case() {  # dir topoSet-actions extrudeToRegionMeshDict-body
+    local d=$1
+    rm -rf "$d" && mkdir -p "$d/system" "$d/constant"
+    cat >"$d/system/controlDict" <<DICT
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application icoFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 0.1;
+writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 8; writeCompression off;
+timeFormat general; timePrecision 6;
+DICT
+    cat >"$d/system/fvSchemes" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; } gradSchemes { default Gauss linear; } divSchemes { default none; }
+laplacianSchemes { default Gauss linear corrected; } interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+DICT
+    echo 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }' >"$d/system/fvSolution"
+    # A sheared, graded box: patches bottom (wall), top, sides (wall).
+    cat >"$d/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 1;
+vertices ((0 0 0) (1 0 0.05) (1.07 1 0.05) (0.07 1 0) (0 0 1) (1 0 1.05) (1.07 1 1.05) (0.07 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (1 1.3 1));
+boundary (
+ bottom { type wall; faces ((0 3 2 1)); }
+ top { type patch; faces ((4 5 6 7)); }
+ sides { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0) (3 7 6 2)); }
+);
+DICT
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\nactions ( %s );\n' \
+        "$2" >"$d/system/topoSetDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object extrudeToRegionMeshDict; }\n%s\n' \
+        "$3" >"$d/system/extrudeToRegionMeshDict"
+    (cd "$d" && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1)
+}
+
+if selected extrudeToRegionMesh; then
+    E=$WORK/etr-cases
+    rm -rf "${E:?}" && mkdir -p "$E"
+    # Synthetic zones on the sheared box: an internal plane (y ~ 0.45) with
+    # its two orientations, split into two adjacent zones (inter-zone
+    # cyclics), an inner piece of it (zone side patch), part of a wall.
+    MID='{ name lo; type cellSet; action new; source boxToCell; box (-1 -1 -1) (2 0.45 2); }
+ { name pl; type faceSet; action new; source cellToFace; set lo; option all; }
+ { name hi; type cellSet; action new; source cellToCell; set lo; } { name hi; type cellSet; action invert; }
+ { name pl; type faceSet; action subset; source cellToFace; set hi; option all; }'
+    TWO="$MID { name a; type faceSet; action new; source faceToFace; set pl; }
+ { name a; type faceSet; action subset; source boxToFace; box (-1 -1 -1) (0.5 2 2); }
+ { name b; type faceSet; action new; source faceToFace; set pl; } { name b; type faceSet; action subtract; source faceToFace; set a; }
+ { name za; type faceZoneSet; action new; source setsToFaceZone; faceSet a; cellSet lo; }
+ { name zb; type faceZoneSet; action new; source setsToFaceZone; faceSet b; cellSet hi; }"
+    INNER="$MID { name pl; type faceSet; action subset; source boxToFace; box (0.2 -1 0.3) (0.8 2 0.8); }
+ { name fz; type faceZoneSet; action new; source setsToFaceZone; faceSet pl; cellSet lo; }"
+    BND='{ name b; type faceSet; action new; source patchToFace; patch bottom; }
+ { name b; type faceSet; action subset; source boxToFace; box (0.3 -1 -1) (2 2 0.6); }
+ { name fb; type faceZoneSet; action new; source setToFaceZone; faceSet b; }'
+    BASE='region film; oneD false; sampleMode nearestPatchFace; extrudeModel linearNormal; adaptMesh true;
+linearNormalCoeffs { thickness 0.02; }'
+    etr_case "$E/internal" "$MID { name fz; type faceZoneSet; action new; source setsToFaceZone; faceSet pl; cellSet lo; }" \
+        "$BASE faceZones (fz); nLayers 3; expansionRatio 1.3;"
+    etr_case "$E/flipped" "$MID { name fz; type faceZoneSet; action new; source setsToFaceZone; faceSet pl; cellSet hi; }" \
+        "$BASE faceZones (fz); nLayers 2;"
+    etr_case "$E/twoZones" "$TWO" "$BASE faceZones (za zb); nLayers 2;"
+    etr_case "$E/inner" "$INNER" "$BASE faceZones (fz); nLayers 1;"
+    etr_case "$E/boundary" "$BND" "$BASE faceZones (fb); nLayers 2; expansionRatio 0.8;"
+    etr_case "$E/oneD" "$BND" "region film; oneD true; nonManifold true; oneDPolyPatchType empty; sampleMode nearestCell;
+extrudeModel linearNormal; adaptMesh true; linearNormalCoeffs { thickness 0.02; firstCellThickness 0.004; }
+faceZones (fb); nLayers 3; expansionRatio 1.2;"
+    etr_case "$E/linearDirection" "$INNER" "region film; oneD false; sampleMode nearestPatchFace; extrudeModel linearDirection;
+adaptMesh false; linearDirectionCoeffs { direction (0.1 1 0); thickness 0.03; } faceZones (fz); nLayers 2;"
+    etr_case "$E/wedge" "$BND" "region film; oneD true; oneDPolyPatchType wedge; sampleMode nearestPatchFace;
+extrudeModel linearNormal; adaptMesh true; linearNormalCoeffs { thickness 0.02; } faceZones (fb); nLayers 3;"
+    for c in internal flipped twoZones inner boundary oneD linearDirection; do
+        etr_pair "extrudeToRegionMesh_$c" "$E/$c" pass -overwrite
+    done
+    etr_pair extrudeToRegionMesh_newTime "$E/inner" pass
+    etr_pair extrudeToRegionMesh_wedge "$E/wedge" refused -overwrite
+    ETR_VELA_SED='s/thickness 0.02;/thickness 0.0201;/' etr_pair extrudeToRegionMesh_control "$E/internal" fail -overwrite
+    # A second region: the mesh in constant/fluid, run with -region fluid.
+    cp -r "$E/inner" "$E/region"
+    (cd "$E/region" && mkdir -p constant/fluid system/fluid && mv constant/polyMesh constant/fluid/ &&
+        mv system/extrudeToRegionMeshDict system/fluid/ && cp system/fv* system/fluid/)
+    etr_pair extrudeToRegionMesh_region "$E/region" pass -region fluid -overwrite
+    # The tutorials, with their Allrun steps before extrudeToRegionMesh.
+    etr_tutorial() {  # name tutorial-path extrude-args -- commands...
+        local name=$1 src=$TUT/$2 args=$3
+        shift 4
+        [ -d "$src" ] || return 0
+        rm -rf "${E:?}/$name" && cp -r "$src" "$E/$name" && chmod -R u+w "$E/$name"
+        [ -d "$E/$name/0.orig" ] && [ ! -d "$E/$name/0" ] && cp -r "$E/$name/0.orig" "$E/$name/0"
+        local c
+        for c in "$@"; do
+            (cd "$E/$name" && eval "$c" >>log.prepare 2>&1) || { echo "FAIL $name: OpenFOAM '$c' failed"; fail=1; return 0; }
+        done
+        # shellcheck disable=SC2086
+        etr_pair "extrudeToRegionMesh_$name" "$E/$name" pass $args
+    }
+    P=lagrangian/reactingParcelFoam
+    F=combustion/fireFoam/LES
+    etr_tutorial cylinder $P/cylinder -overwrite -- blockMesh topoSet
+    etr_tutorial splashPanel $P/splashPanel -overwrite -- blockMesh "topoSet -dict system/wallFilmRegion.topoSet"
+    etr_tutorial rivuletPanel $P/rivuletPanel -overwrite -- blockMesh "topoSet -dict system/wallFilmRegion.topoSet"
+    etr_tutorial hotBoxes $P/hotBoxes -overwrite -- blockMesh topoSet "subsetMesh c0 -patch wallFilm -overwrite" \
+        ./patchifyObstacles
+    etr_tutorial oppositeBurningPanels $F/oppositeBurningPanels -overwrite -- blockMesh \
+        "topoSet -dict system/cRefine.topoSetDict" "refineMesh -overwrite -dict system/refineMeshDict" \
+        "topoSet -dict system/f.topoSetDict"
+    etr_tutorial simplePMMApanel $F/simplePMMApanel -overwrite -- blockMesh topoSet
+    etr_tutorial flameSpreadFilm $F/flameSpreadWaterSuppressionPanel \
+        "-dict system/extrudeToRegionMeshDictFilm -overwrite" -- blockMesh topoSet "createPatch -overwrite"
+    etr_tutorial flameSpreadPyrolysis $F/flameSpreadWaterSuppressionPanel \
+        "-dict system/extrudeToRegionMeshDictPyr -overwrite" -- blockMesh topoSet "createPatch -overwrite" \
+        "extrudeToRegionMesh -dict system/extrudeToRegionMeshDictFilm -overwrite"
+    rm -rf "${E:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

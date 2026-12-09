@@ -229,6 +229,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/transform_points.cpp
   src/utilities/extrude_mesh.cpp
+  src/utilities/extrude_to_region_mesh.cpp
   src/utilities/merge_meshes.cpp
   src/utilities/reconstruct_par_mesh.cpp
   src/utilities/refine_mesh.cpp
