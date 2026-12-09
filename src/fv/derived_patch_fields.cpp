@@ -521,6 +521,56 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                        static_cast<scalar>(r.ghRef()), refValue().data());
 }
 
+// --------------------------------------------------------- copiedFixedValue
+namespace {
+PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, const char* type) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
+    if (s.value.empty()) {
+        if (!d.found("value"))
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs value");
+        s.value = readPatchValues<scalar>(d, "value", ctx.patches()[patchi].size);
+    }
+    return s;
+}
+}  // namespace
+
+CopiedFixedValuePatchField::CopiedFixedValuePatchField(const FvContext& ctx, label patchi,
+                                                       const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, needValueSpec(ctx, patchi, spec, "copiedFixedValue"),
+                              "copiedFixedValue") {
+    if (!spec.dict->found("sourceFieldName"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": copiedFixedValue needs sourceFieldName");
+    source_ = spec.dict->get<std::string>("sourceFieldName");
+}
+
+void CopiedFixedValuePatchField::updateCoeffs(const PatchUpdateArgs& /*args*/) {
+    if (size_ == 0) return;
+    const scalar* src = patchValues(source_);
+    scalar* dst = refValue().data();
+    parallel_for(size_, VELA_LAMBDA(label i) { dst[i] = src[i]; });
+}
+
+// ------------------------------------------------- fixedMultiPhaseHeatFlux
+FixedMultiPhaseHeatFluxPatchField::FixedMultiPhaseHeatFluxPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue,
+                              needValueSpec(ctx, patchi, spec, "fixedMultiPhaseHeatFlux"), "fixedMultiPhaseHeatFlux") {
+    const io::Dictionary& d = *spec.dict;
+    if (!d.found("q")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": fixedMultiPhaseHeatFlux needs q");
+    toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
+    relax_ = static_cast<scalar>(d.getOrDefault<double>("relax", 1.0));
+    Tmin_ = static_cast<scalar>(d.getOrDefault<double>("Tmin", 273.0));
+}
+
+void FixedMultiPhaseHeatFluxPatchField::updateCoeffs(const PatchUpdateArgs& /*args*/) {
+    if (!update)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": fixedMultiPhaseHeatFlux needs a multiphase Euler solver "
+                                 "(reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam)");
+    if (size_ == 0) return;
+    update(*this);
+}
+
 // ---------------------------------------------------------- totalTemperature
 namespace {
 PatchFieldSpec<scalar> totalTemperatureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
@@ -1143,14 +1193,12 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
                    "patch " + pn + ": mapped interpolationScheme " + scheme + " is not supported yet (cell is)");
     }
     // OpenFOAM writes the sampled field's name as "field" (read as
-    // "field" or "fieldName"); sampling another field is not supported.
+    // "field" or "fieldName"); another field of the same type is looked up
+    // when the patch updates.
     for (const char* key : {"field", "fieldName"}) {
         if (!d.found(key)) continue;
         const std::string f = d.get<std::string>(key);
-        if (f != spec.fieldName) {
-            io::refuse("mappedFieldName",
-                       "patch " + pn + ": mapped " + key + " " + f + " (sampling another field) is not supported yet");
-        }
+        if (f != spec.fieldName) sourceField_ = f;
     }
     setAverage_ = d.getOrDefault<bool>("setAverage", false);
     if (d.found("average")) {
@@ -1207,6 +1255,17 @@ void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     // nearestPatchFace samples the boundary values of the sample patch.
     if (samplesFaces_ && !args.boundary) return;
     const T* source = static_cast<const T*>(samplesFaces_ ? args.boundary : args.internal);
+    if (!sourceField_.empty()) {
+        const VolField<T>* src = nullptr;
+        if constexpr (std::is_same_v<T, scalar>) src = this->ctx_.registry().scalarField(sourceField_);
+        if constexpr (std::is_same_v<T, Vec3>) src = this->ctx_.registry().vectorField(sourceField_);
+        if constexpr (std::is_same_v<T, Tensor>) src = this->ctx_.registry().tensorField(sourceField_);
+        if (!src) {
+            throw std::runtime_error("patch " + this->ctx_.patches()[this->patchi_].name + ": mapped field " +
+                                     sourceField_ + " is not available");
+        }
+        source = samplesFaces_ ? src->boundary().data() : src->internal().data();
+    }
     T* rv = this->refValue().data();
     if (n > 0) gatherKernel(n, sampleCells_.data(), source, rv);
     exchangeRemote(source, rv);  // before any early return: other ranks may wait on it

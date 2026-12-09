@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
 #include <stdexcept>
 #include <utility>
 
@@ -101,8 +103,23 @@ public:
         const auto& hi = *it;
         const auto& lo = *(it - 1);
         if (step_) return lo.second;
-        const scalar f = static_cast<scalar>((x - lo.first) / (hi.first - lo.first));
-        return lo.second + (hi.second - lo.second) * f;
+        // OpenFOAM's linearInterpolationWeights: w0 = (x1 - x)/(x1 - x0),
+        // w1 = 1 - w0, value w0 y0 + w1 y1.
+        const scalar w0 = static_cast<scalar>((hi.first - x) / (hi.first - lo.first));
+        const scalar w1 = scalar(1.0) - w0;
+        T v = w0 * lo.second;
+        v = v + w1 * hi.second;
+        return v;
+    }
+    bool linearTable(std::vector<double>& x, std::vector<T>& y) const override {
+        if (step_ || bounds_ == Bounds::error || bounds_ == Bounds::repeat) return false;
+        x.clear();
+        y.clear();
+        for (const auto& p : pts_) {
+            x.push_back(p.first);
+            y.push_back(p.second);
+        }
+        return true;
     }
 
 private:
@@ -218,6 +235,94 @@ std::vector<std::pair<double, T>> readTable(io::TokenStream& ts) {
     return out;
 }
 
+// OpenFOAM's csvFile: nHeaderLine lines skipped, then one point per line
+// (x from refColumn, the components from componentColumns), split at
+// `separator` (runs of it merged with mergeSeparators); reading stops at
+// the first line with fewer than two fields. A relative file name is
+// taken from the case directory (OpenFOAM's working directory), found two
+// levels above the dictionary's file.
+inline double csvNumber(const std::string& s, const std::string& ctx) {
+    const char* b = s.c_str();
+    char* e = nullptr;
+    const double v = std::strtod(b, &e);
+    if (e == b) throw std::runtime_error(ctx + ": cannot read '" + s + "' as a number");
+    while (*e == ' ' || *e == '\t' || *e == '\r') ++e;
+    if (*e != 0) throw std::runtime_error(ctx + ": cannot read '" + s + "' as a number");
+    return v;
+}
+
+template <class T>
+std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io::Dictionary& owner,
+                                          const std::string& ctx) {
+    const int nHeader = coeffs.get<int>("nHeaderLine");
+    const int refCol = coeffs.get<int>("refColumn");
+    std::vector<int> cols;
+    {
+        io::TokenStream ts(coeffs.lookupStream("componentColumns"), ctx);
+        if (!ts.eof() && ts.peek().isLabel()) ts.next();
+        ts.expectPunct('(');
+        while (!ts.peek().isPunct(')')) {
+            double c = 0;
+            io::readValue(ts, c);
+            cols.push_back(static_cast<int>(c));
+        }
+        ts.expectPunct(')');
+    }
+    if (static_cast<int>(cols.size()) != FieldTraits<T>::nComponents)
+        throw std::runtime_error(ctx + ": componentColumns needs " + std::to_string(FieldTraits<T>::nComponents) +
+                                 " entries");
+    const std::string sepText = coeffs.getOrDefault<std::string>("separator", ",");
+    const char sep = sepText.empty() ? ',' : sepText[0];
+    const bool merge = coeffs.get<bool>("mergeSeparators");
+    std::string file = coeffs.get<std::string>("file");
+    if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) file = file.substr(file.find('/') + 1);
+    if (file.empty() || file[0] != '/') {
+        std::string src = owner.sourceName();
+        for (int up = 0; up < 2; ++up) {
+            const std::size_t k = src.find_last_of('/');
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
+        }
+        file = src + "/" + file;
+    }
+    std::ifstream is(file);
+    if (!is) throw std::runtime_error(ctx + ": cannot open CSV file " + file);
+    std::string line;
+    for (int i = 0; i < nHeader; ++i) std::getline(is, line);
+    int nEntries = 0;
+    for (int c : cols) nEntries = std::max(nEntries, c);
+    std::vector<std::pair<double, T>> out;
+    while (std::getline(is, line)) {
+        std::vector<std::string> f;
+        std::size_t pos = 0;
+        int n = 0;
+        while (pos != std::string::npos && n <= nEntries) {
+            if (merge)
+                while (pos < line.size() && line[pos] == sep) ++pos;
+            const std::size_t q = line.find(sep, pos);
+            if (q == std::string::npos) {
+                f.push_back(line.substr(pos));
+                pos = q;
+            } else {
+                f.push_back(line.substr(pos, q - pos));
+                pos = q + 1;
+            }
+            ++n;
+        }
+        if (f.size() <= 1) break;
+        const auto at = [&](int c) -> const std::string& {
+            if (c < 0 || c >= static_cast<int>(f.size()))
+                throw std::runtime_error(ctx + ": " + file + " has no column " + std::to_string(c));
+            return f[static_cast<std::size_t>(c)];
+        };
+        const double x = csvNumber(at(refCol), ctx);
+        T y{};
+        for (int d = 0; d < FieldTraits<T>::nComponents; ++d)
+            FieldTraits<T>::setCmpt(y, d, static_cast<scalar>(csvNumber(at(cols[static_cast<std::size_t>(d)]), ctx)));
+        out.emplace_back(x, y);
+    }
+    return out;
+}
+
 template <class T>
 std::vector<std::pair<T, T>> readPolynomial(io::TokenStream& ts) {
     if (!ts.eof() && ts.peek().isLabel()) ts.next();
@@ -285,6 +390,7 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         io::TokenStream ts(coeffs.lookupStream("values"), ctx);
         return makeTable<T>(readTable<T>(ts), coeffs, ctx);
     }
+    if (type == "csvFile") return makeTable<T>(readCsv<T>(coeffs, owner, ctx), coeffs, ctx);
     if (type == "polynomial") {
         if (inlineArgs && !inlineArgs->eof()) return std::make_unique<PolynomialF<T>>(readPolynomial<T>(rest()));
         if (!coeffs.found("coeffs")) fail(owner, key, "polynomial needs coefficients");
@@ -327,6 +433,7 @@ std::vector<std::string> supportedFunction1Types() {
             "zero",
             "one",
             "table",
+            "csvFile",
             "polynomial",
             "sine",
             "square",

@@ -151,7 +151,16 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         pr->vm[k] = true;
         pr->Cvm[k] = entryValue(p.dict, "Cvm");
     }
-    for (const PairEntry& p : pairTable(pp, "heatTransfer", false)) {
+    // thermalPhaseChangeMultiphaseSystem: two-resistance heat transfer
+    // (heatTransfer.<phase> tables, read with the saturation model below).
+    if (thermalPhaseChange_)
+        for (const Phase& ph : phases_)
+            if (pp.findEntry("heatTransfer." + ph.name))
+                for (const PairEntry& p : pairTable(pp, "heatTransfer." + ph.name, false)) {
+                    MPair* pr = nullptr;
+                    (void)side(p, pr);
+                }
+    for (const PairEntry& p : thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
         const std::string type = p.dict.get<std::string>("type");
         if (p.kind != "in" || type != "RanzMarshall")
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
@@ -234,7 +243,10 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         }
     }
     {
-        const euler::PairOrientation po = euler::reactingPairOrientation(pp);
+        std::vector<std::string> htNames;
+        if (thermalPhaseChange_)
+            for (const Phase& ph : phases_) htNames.push_back(ph.name);
+        const euler::PairOrientation po = euler::reactingPairOrientation(pp, htNames);
         for (MPair& pr : mpairs_) {
             const std::string& na = phases_[static_cast<std::size_t>(pr.a)].name;
             const std::string& nb = phases_[static_cast<std::size_t>(pr.b)].name;
@@ -307,6 +319,10 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             if (p.dict.get<std::string>("type") != "none")
                 io::refuse(std::string("reacting") + key,
                            src + ": " + key + " models in reactingMultiphaseEulerFoam cases are not implemented yet");
+    }
+    if (thermalPhaseChange_) {
+        readThermalPhaseChange(pp, src);
+        (void)pp.findEntry("interfaceComposition");
     }
     // deltaN = 1e-8/average(V)^(1/3) (the interface normals).
     {
