@@ -1944,7 +1944,7 @@ void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
                 dm[k] = q / hfg[k] / magSf[k];
                 h.mass[k] += q / hfg[k] * dt;
                 const double Dab = liq.D(pf, Tf);
-                Yvp[k] = -std::min(dm[k] / Dab / rhof, Yi[k] * dc[k]);
+                Yvp[k] = -std::min(dm[k] / Dab / rhof, static_cast<double>(Yi[k]) * dc[k]);
             } else if (Tf > h.Tvap && h.mass[k] > 0.0 && evaporate) {
                 const double Dab = liq.D(pf, Tf);
                 const double Sc = nuf / Dab;
@@ -1952,7 +1952,7 @@ void ChtMultiRegionSolver::updateHumidityWall(Region& r, Coupling& c) {
                     Re < 5.0e5 ? 0.664 * std::sqrt(Re) * std::cbrt(Sc) : 0.037 * std::pow(Re, 0.8) * std::cbrt(Sc);
                 const double Ys = Mv * pSat / (Mv * pSat + h.Mcomp * (pf - pSat));
                 const double hm = Dab * Sh / h.L;
-                const double Yinf = std::max(Yi[k], 0.0);
+                const double Yinf = std::max(static_cast<double>(Yi[k]), 0.0);
                 dm[k] = -rhof * hm * std::max((Ys - Yinf), 0.0) / (1.0 - Ys);
                 Yvp[k] = -dm[k] / Dab / rhof;
                 h.mass[k] += dm[k] * magSf[k] * dt;

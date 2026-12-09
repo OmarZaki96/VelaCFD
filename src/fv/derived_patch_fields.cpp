@@ -593,12 +593,12 @@ void OutletMappedUniformInletHeatAdditionPatchField::updateCoeffs(const PatchUpd
         mem::copyBackendToHost(Tb.data(), static_cast<const scalar*>(args.boundary) + ob,
                                sizeof(scalar) * static_cast<std::size_t>(n));
     }
-    double sumPhi = 0;
+    scalar sumPhi = 0;
     for (label i = 0; i < n; ++i) sumPhi += phiB[i];
     sumPhi = parallel::sum(sumPhi);
     double value = 0;
     if (sumPhi > 1e-15) {
-        double sumPhiT = 0, sumCp = 0, count = n;
+        scalar sumPhiT = 0, sumCp = 0, count = static_cast<scalar>(n);
         const auto& cpFn = ctx_.registry().boundaryCp();
         if (!cpFn)
             throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
@@ -616,9 +616,9 @@ void OutletMappedUniformInletHeatAdditionPatchField::updateCoeffs(const PatchUpd
         value = std::min(std::max(average + Q_ / totalPhiCp, TMin_), TMax_);
     } else {
         const MeshGeometry& g = ctx_.mesh().hostGeometry();
-        double sA = 0, sAT = 0;
+        scalar sA = 0, sAT = 0;
         for (label i = 0; i < n; ++i) {
-            const double a = mag(g.faceAreas[static_cast<std::size_t>(op.start + i)]);
+            const scalar a = mag(g.faceAreas[static_cast<std::size_t>(op.start + i)]);
             sAT += a * Tb[i];
             sA += a;
         }

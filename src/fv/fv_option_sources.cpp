@@ -1216,13 +1216,13 @@ public:
             const surfaceScalarField* phi = host_.phi ? host_.phi() : nullptr;
             if (!phi) throw std::runtime_error(name_ + ": the solver provides no flux");
             const std::vector<scalar> ph = phi->values().toHost();
-            double total = 0;
+            scalar total = 0;
             for (label f : flowFaces_) total += ph[f];
             total = parallel::sum(total);
             double rate = std::fabs(total);
             if (comp) {
                 const std::vector<scalar> rho = host_.rho->internal().toHost();
-                double sRV = 0, sV = 0;
+                scalar sRV = 0, sV = 0;
                 for (label i = 0; i < n; ++i) {
                     sRV += rho[sel_.cells[i]] * cellV_[i];
                     sV += cellV_[i];
