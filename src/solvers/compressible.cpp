@@ -499,7 +499,14 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     if (meshDynamic()) {
         if (baffles_ || baffleRegion_)
             io::refuse("dynamicMesh", "thermal baffles on a moving mesh are not supported yet");
-        setupMeshMotionRho();
+        if (algorithm == "central") {
+            // rhoCentralDyMFoam: no Uf/rhoUf, no correctPhi.
+            if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
+            writeUf_ = false;
+            setupMeshMotion();
+        } else {
+            setupMeshMotionRho();
+        }
     }
     // Read now so that the unread-keyword scan sees them.
     if (!buoyant_) d.getOrDefault<bool>("SIMPLErho", false);

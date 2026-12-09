@@ -353,8 +353,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                     (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
                     (type == "dynamicRefineFvMesh" ? std::string("only pimpleFoam and interFoam refine meshes so far")
                      : movingMesh || !motionType   ? std::string("this kind of dynamic mesh is not supported yet")
-                                                   : std::string("only pimpleFoam, interFoam, rhoPimpleFoam, XiDyMFoam "
-                                                                   "and sonicDyMFoam move meshes so far")));
+                                                 : std::string("only pimpleFoam, interFoam, rhoPimpleFoam, XiDyMFoam, "
+                                                               "sonicDyMFoam and rhoCentralDyMFoam move meshes so "
+                                                               "far")));
     }
 
     const bool hasProcessors = fs::exists(c / "processor0");

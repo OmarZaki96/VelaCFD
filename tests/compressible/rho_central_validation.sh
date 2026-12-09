@@ -16,7 +16,10 @@
 #     waveTransmissive, totalPressure and totalTemperature conditions);
 #   - turbulent forwardStep variants (RAS kOmegaSST, kEpsilon,
 #     SpalartAllmaras, LES kEqn) and one with fvOptions and MRFProperties
-#     (which rhoCentralFoam applies only to the model equations / ignores).
+#     (which rhoCentralFoam applies only to the model equations / ignores);
+#   - movingCone of rhoCentralDyMFoam (a moving mesh: velocityComponentLaplacian
+#     motion of a wedge mesh, fluxes relative to the mesh motion, the time
+#     step from the previous step's Courant number).
 # All runs use adjustTimeStep (maxCo 0.2), so the time steps are compared
 # too. forwardStep is chaotic over long times (round-off differences grow
 # from about t = 0.07), so it runs to t = 0.05. The viscous corrections are
@@ -66,7 +69,7 @@ newCase() {  # src dst
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A control=() tolerance=() prep=()
+declare -A control=() tolerance=() prep=() app=()
 
 c="$WORK/shockTube"
 newCase "$TUT/shockTube" "$c"
@@ -245,6 +248,18 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvOptions
 printf 'FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }\nMRF1 { cellZone all; active yes; nonRotatingPatches (); origin (0 0 0); axis (0 0 1); omega 10; }\n' \
     > "$c/constant/MRFProperties"
 
+# rhoCentralDyMFoam movingCone to t = 1e-6 (about 430 adjustable steps).
+c="$WORK/movingCone"
+newCase "$TUT/../rhoCentralDyMFoam/movingCone" "$c"
+fd -entry endTime -set 1e-6 "$c/system/controlDict"
+for k in U e cellMotionUx; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+app[movingCone]=rhoCentralDyMFoam
+cases+=("movingCone 1e-06 U p T rho meshPhi cellMotionUx")
+control[movingCone]="1.001 Cp"
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -262,10 +277,11 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && rhoCentralFoam > log.rhoCentralFoam 2>&1) || { echo "$name: rhoCentralFoam failed"; tail "$c/log.rhoCentralFoam"; exit 1; }
+    a=${app[$name]:-rhoCentralFoam}
+    (cd "$c" && $a > log.rhoCentralFoam 2>&1) || { echo "$name: $a failed"; tail "$c/log.rhoCentralFoam"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela (rhoCentralFoam)" "$v/log.vela" || { echo "$name: vela did not run rhoCentralFoam"; fail=1; }
-    echo "== $name (vela as rhoCentralFoam, t = $t)"
+    grep -q "^VelaCFD .* vela ($a)" "$v/log.vela" || { echo "$name: vela did not run $a"; fail=1; }
+    echo "== $name (vela as $a, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)

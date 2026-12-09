@@ -55,7 +55,7 @@ void soundSpeedKernel(label n, const scalar* psi, const scalar* p, const scalar*
 void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* rhoP, const scalar* rhoN,
                      const Vec3* rhoUP, const Vec3* rhoUN, const scalar* rPsiP, const scalar* rPsiN, const scalar* cP,
                      const scalar* cN, Vec3* UP, Vec3* UN, scalar* pP, scalar* pN, scalar* aPos, scalar* aNeg,
-                     scalar* aSf, scalar* amaxSf, scalar* aphivP, scalar* aphivN) {
+                     scalar* aSf, scalar* amaxSf, scalar* aphivP, scalar* aphivN, const scalar* meshPhi) {
     parallel_for(
         nf, VELA_LAMBDA(label f) {
             if (v.active(f) <= 0) {
@@ -73,6 +73,10 @@ void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* 
             pN[f] = rhoN[f] * rPsiN[f];
             scalar phivP = dot(up, Sf);
             scalar phivN = dot(un, Sf);
+            if (meshPhi) {  // relative to the mesh motion
+                phivP -= meshPhi[f];
+                phivN -= meshPhi[f];
+            }
             const scalar cSfP = cP[f] * magSf;
             const scalar cSfN = cN[f] * magSf;
             const scalar ap = std::max(std::max(phivP + cSfP, phivN + cSfN), scalar(0));
@@ -99,8 +103,8 @@ void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* 
 }
 
 // Mass, momentum and energy fluxes.
-void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates& s, scalar* phi, Vec3* phiUp,
-                scalar* phiEp) {
+void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates& s, const scalar* meshPhi, scalar* phi,
+                Vec3* phiUp, scalar* phiEp) {
     const scalar *rhoP = s.rhoP.data(), *rhoN = s.rhoN.data(), *pP = s.pP.data(), *pN = s.pN.data();
     const scalar *eP = s.eP.data(), *eN = s.eN.data();
     const Vec3 *UP = s.UP.data(), *UN = s.UN.data(), *rhoUP = s.rhoUP.data(), *rhoUN = s.rhoUN.data();
@@ -119,6 +123,8 @@ void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates
             phiEp[f] = avP[f] * (rhoP[f] * (eP[f] + scalar(0.5) * magSqr(UP[f])) + pP[f]) +
                        avN[f] * (rhoN[f] * (eN[f] + scalar(0.5) * magSqr(UN[f])) + pN[f]) + aSf[f] * pP[f] -
                        aSf[f] * pN[f];
+            // the pressure work absolute on a moving mesh
+            if (meshPhi) phiEp[f] += meshPhi[f] * (aP[f] * pP[f] + aN[f] * pN[f]);
         });
 }
 
@@ -154,7 +160,7 @@ void explicitUpdateKernel(const FvMeshView m, scalar rDtU, const scalar* rDtCell
         m.nCells, VELA_LAMBDA(label c) {
             const scalar V = m.V[c];
             const scalar rDt = rDtCells ? rDtCells[c] : rDtU;
-            T src = rDt * x0[c] * V - V * (sum[c] / V);
+            T src = rDt * x0[c] * (m.V0 ? m.V0[c] : V) - V * (sum[c] / V);
             addExtra(src, V, sumExtra, c);
             x[c] = src / (rDt * V);
         });
@@ -274,10 +280,11 @@ fv::SurfaceField<T> directed(const fv::surfaceScalarField& dir, const fv::VolFie
 
 // ============================================================== set-up
 
-RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log)
-    : CompressibleSolver(caseDir, log, "central"), faces_(std::make_unique<FaceStates>()) {
+RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log, bool moving)
+    : CompressibleSolver(caseDir, log, "central", false, "", true, moving), faces_(std::make_unique<FaceStates>()) {
     const fv::FvContext& ctx = *ctx_;
     writePhi_ = false;
+    dpdt_.reset();  // rhoCentralFoam has no dp/dt field
     const ThermoProperties& tp = thermo_->properties();
     if (!thermo_->psiThermo())
         io::refuse("thermophysicalProperties", "rhoCentralFoam needs type hePsiThermo (the density is psi*p)");
@@ -436,7 +443,7 @@ void RhoCentralSolver::reconstruct() {
     waveSpeedKernel(v, nf, kurganov_, s.rhoP.data(), s.rhoN.data(), s.rhoUP.data(), s.rhoUN.data(),
                     rPsiP.values().data(), rPsiN.values().data(), cP.values().data(), cN.values().data(), s.UP.data(),
                     s.UN.data(), s.pP.data(), s.pN.data(), s.aPos.data(), s.aNeg.data(), s.aSf.data(), s.amaxSf.data(),
-                    s.aphivP.data(), s.aphivN.data());
+                    s.aphivP.data(), s.aphivN.data(), meshMoving() ? meshPhi_.data() : nullptr);
 }
 
 void RhoCentralSolver::courantNumberCentral(scalar& mean, scalar& max) const {
@@ -454,13 +461,16 @@ void RhoCentralSolver::courantNumberCentral(scalar& mean, scalar& max) const {
     mean = scalar(0.5) * (sumS / sumV) * dt;
 }
 
-void RhoCentralSolver::setDeltaTCentral() {
+void RhoCentralSolver::setDeltaTCentral(const scalar* lastCo) {
     const io::ControlDict& c = case_.control();
     if (!c.dict.getOrDefault<bool>("adjustTimeStep", false)) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
     scalar mean = 0, co = 0;
-    courantNumberCentral(mean, co);
+    if (lastCo)
+        co = *lastCo;
+    else
+        courantNumberCentral(mean, co);
     const double maxFact = maxCo / (co + 1e-15);
     const double fact = std::min(std::min(maxFact, 1.0 + 0.1 * maxFact), 1.2);
     time_->setDeltaT(std::min(fact * time_->deltaT(), maxDeltaT));
@@ -539,7 +549,8 @@ void RhoCentralSolver::step() {
     fv::surfaceScalarField phi(ctx, "phi", scalar(0));
     fv::surfaceVectorField phiUp(ctx, "phiUp", Vec3{});
     fv::surfaceScalarField phiEp(ctx, "phiEp", scalar(0));
-    fluxKernel(v, nf, s, phi.values().data(), phiUp.values().data(), phiEp.values().data());
+    fluxKernel(v, nf, s, meshMoving() ? meshPhi_.data() : nullptr, phi.values().data(), phiUp.values().data(),
+               phiEp.values().data());
     phi_->values() = phi.values().clone();
 
     // muEff = mu + rho*nut (laminar: mu) and tauMC = muEff*dev2(T(grad(U))).
@@ -653,20 +664,36 @@ void RhoCentralSolver::step() {
 int RhoCentralSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
+    const bool moving = meshMoving();
+    scalar lastCo = 0;  // rhoCentralDyMFoam: the Courant number of the previous step (0 at the start)
     while (time_->running()) {
+        const auto advance = [&] {
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+        };
+        // rhoCentralDyMFoam moves the mesh after time++ and reconstructs
+        // on the moved mesh.
+        if (moving) {
+            // setDeltaT.H before time++, with the previous step's Courant
+            // number (no setInitialDeltaT.H).
+            setDeltaTCentral(&lastCo);
+            advance();
+            moveMesh(false, false);
+        }
         reconstruct();
         profileMark("reconstruction");
         scalar mean = 0, co = 0;
         courantNumberCentral(mean, co);
         log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";
-        if (lts_)
+        if (moving)
+            lastCo = co;
+        else if (lts_)
             setRDeltaTCentral();
         else
             setDeltaTCentral();
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+        if (!moving) advance();
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();
         profileMark("update");

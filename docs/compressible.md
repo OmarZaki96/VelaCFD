@@ -16,6 +16,7 @@ linear solvers are converged tightly. `phi` is the mass flux.
 | `vela` | `sonicDyMFoam` | sonicFoam on a moving mesh (`dynamicMeshDict`) | `PIMPLE` |
 | `velaSonicLiquid` | `sonicLiquidFoam` | transient PIMPLE, liquid of constant compressibility, laminar | `PIMPLE` |
 | `velaRhoCentral` | `rhoCentralFoam` | density-based, explicit central schemes (Kurganov, Tadmor) | none |
+| `vela` | `rhoCentralDyMFoam` | rhoCentralFoam on a moving mesh (`dynamicMeshDict`) | none |
 
 ```bash
 vela -case path/to/squareBend      # application rhoSimpleFoam
@@ -478,6 +479,21 @@ applied) and `constant/MRFProperties` is not read; the log says so.
 Refused by name until implemented: other time schemes, `heRhoThermo` and
 the enthalpy.
 
+### rhoCentralDyMFoam: moving meshes
+
+`vela` with `application rhoCentralDyMFoam` runs rhoCentralFoam on a mesh
+moved by any motion solver of `constant/dynamicMeshDict` (see [moving
+meshes](solvers.md#moving-meshes)), as OpenFOAM v1912's rhoCentralDyMFoam:
+the time step is set before time++ from the previous step's Courant number
+(none at the start, so the first step grows by the factor 1.2), the mesh
+moves right after time++, and the face states, the wave speeds and the
+Courant number are then taken on the moved mesh. The volume fluxes of the
+wave speeds are relative to the mesh motion, the pressure work of the
+energy flux is made absolute again (`meshPhi*(a+ p+ + a- p-)`), and the
+explicit updates of rho, rhoU and rhoE use the old cell volumes. There is
+no Uf and no correctPhi. Written: U, p, T, rho, meshPhi and the motion
+fields. Local time stepping on a moving mesh is refused.
+
 The biconic25-55Run35 tutorial (JANAF nitrogen, local time stepping,
 `maxwellSlipU` and `smoluchowskiJumpT` on a 0.1 degree wedge) runs, but on
 its slightly warped wedge mesh the viscous terms differ from OpenFOAM by
@@ -505,6 +521,7 @@ every time step of the adjustable time stepping:
 | forwardStepRarefied | viscous forwardStep with the step a `maxwellSlipU` (thermal creep and curvature) and `smoluchowskiJumpT` wall |
 | forwardStepLTS (60 steps) | viscous forwardStep with local time stepping, JANAF thermodynamics (both coefficient ranges) and Sutherland viscosity; also compares rDeltaT |
 | forwardStepFvOptions | k-omega SST with fvOptions sources for U, e and k (only k's applied) and an MRFProperties file (not read) |
+| movingCone (rhoCentralDyMFoam, to t = 1e-6, about 430 adjustable steps) | wedge mesh moved by velocityComponentLaplacian with the wedge point correction; also compares meshPhi and cellMotionUx (agrees to 2e-10) |
 
 forwardStep is chaotic over long times (OpenFOAM's own round-off grows to
 5e-4 by t = 0.5), so the gate stops at t = 0.05. Each comparison has a

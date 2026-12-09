@@ -19,7 +19,7 @@ namespace vela::solvers {
 
 class RhoCentralSolver : public CompressibleSolver {
 public:
-    RhoCentralSolver(const std::string& caseDir, std::ostream& log);
+    RhoCentralSolver(const std::string& caseDir, std::ostream& log, bool moving = false);
     ~RhoCentralSolver() override;
     int run() override;
 
@@ -29,7 +29,8 @@ public:
     struct FaceStates;
     void reconstruct();
     void courantNumberCentral(scalar& mean, scalar& max) const;
-    void setDeltaTCentral();
+    // lastCo: use this Courant number instead of the current one.
+    void setDeltaTCentral(const scalar* lastCo = nullptr);
     void setRDeltaTCentral();
     void step();
     // Conserved fields from the primitive ones (cells and boundary faces).
@@ -44,6 +45,12 @@ private:
     std::unique_ptr<fv::volScalarField> rhoE_;
     std::unique_ptr<fv::volTensorField> tauMC_;
     std::unique_ptr<FaceStates> faces_;
+};
+
+// rhoCentralDyMFoam: rhoCentralFoam on a moving mesh.
+class RhoCentralDyMSolver : public RhoCentralSolver {
+public:
+    RhoCentralDyMSolver(const std::string& caseDir, std::ostream& log) : RhoCentralSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers
