@@ -2329,6 +2329,12 @@ void CompressibleSolver::writeFieldsRho() {
 // ============================================================== moving mesh
 
 void CompressibleSolver::setupMeshMotionRho() {
+    if (!transient_) {
+        // overRhoSimpleFoam: the mesh moves once, before the fields exist;
+        // there is no face momentum.
+        setupMeshMotion();
+        return;
+    }
     if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
     if (!jayatilleke_.empty())
         io::refuse("dynamicMesh", "compressible::alphatJayatillekeWallFunction on a moving mesh is not supported yet");
@@ -2486,6 +2492,9 @@ void CompressibleSolver::correctRhoUf() {
 
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "SIMPLE") {}
+
+RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
+    : CompressibleSolver(caseDir, log, "SIMPLE", false, "", true, overset, false, overset) {}
 
 void RhoSimpleSolver::iterate() {
     clearSolverRecords();

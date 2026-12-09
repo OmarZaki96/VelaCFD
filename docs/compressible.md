@@ -272,6 +272,37 @@ Each comparison has a must-fail control (Cp x 1.001), and a determinism
 gate requires identical bytes from two runs and different bytes after a
 one-ULP change of Cp.
 
+## overRhoSimpleFoam: steady flow on overset meshes
+
+`application overRhoSimpleFoam;` runs rhoSimpleFoam on overset meshes
+(`src/solvers/over_rho_simple.cpp`, a `dynamicOversetFvMesh` in
+`constant/dynamicMeshDict`). As OpenFOAM v1912's solver, the mesh is
+updated once at the start (the motion solver at the start time, then the
+stencil), before any field is read. Each SIMPLE iteration:
+
+- the relaxed momentum equation is solved with `-cellMask grad(p)`;
+- rhoSimpleFoam's energy equation, with the overset rows of h;
+- the pressure equation uses `1/A` and `H` interpolated in the
+  interpolated cells, `rhorAUf = faceMask interpolate(rho rAU)`,
+  `HbyA = cellMask rAU H` (constrained), `phiHbyA = interpolate(rho)
+  flux(HbyA)`, adjustPhi and, with `oversetAdjustPhi yes` in SIMPLE, the
+  fringe flux balance; then p relaxed, `U = HbyA - rAU cellMask grad(p)`,
+  the pressure limits, the closed-volume correction and `rho =
+  thermo.rho()` relaxed.
+
+Laminar and kEpsilon flow are validated; other turbulence models, MRF, the
+transonic and consistent (SIMPLEC) pressure equations are refused by name.
+
+`tests/compressible/overset_validation.sh` also runs the hotCylinder
+tutorial (inverseDistance, kEpsilon, heRhoThermo) for 5 iterations, plus a
+laminar and an oversetAdjustPhi variant, and compares U, p, T, rho, phi,
+k, epsilon, nut, alphat and cellTypes (~5e-11; laminar ~2e-8 with
+tolerance 1e-7, because the large laminar `rAU` turns the round-off of the
+converged absolute pressure into U differences that OpenFOAM's own
+tolerance cannot reduce). Two typos of the tutorial are fixed in the copy
+(a missing `;` after epsilon's `inletValue`, and `diffusivity uniform 1`).
+Must-fail control and determinism as above.
+
 ## sonicFoam: trans-sonic and supersonic gas flow
 
 `velaSonic` (or `vela` with `application sonicFoam`) follows OpenFOAM

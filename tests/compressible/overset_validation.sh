@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
 # Validation gate of overRhoPimpleDyMFoam (rhoPimpleFoam on moving overset
-# meshes): VelaCFD (the `vela` command) against a real OpenFOAM installation
+# meshes) and overRhoSimpleFoam (rhoSimpleFoam on overset meshes): VelaCFD
+# (the `vela` command) against a real OpenFOAM installation
 # on the overRhoPimpleDyMFoam/twoSimpleRotors tutorial: two rotors turning
 # in a background mesh, coupled by the cellVolumeWeight stencil recomputed
 # every step; laminar air (heRhoThermo, Sutherland, sensible enthalpy);
@@ -13,6 +14,15 @@
 # Ten fixed steps of 2e-5 s (the tutorial adjusts the step; its coded
 # function object is left out). Variants: ddtCorr on, and two outer
 # correctors.
+#
+# overRhoSimpleFoam/hotCylinder: a heated cylinder mesh (extruded around a
+# surface) in a background mesh, inverseDistance stencil, kEpsilon with
+# wall functions, heRhoThermo; five SIMPLE iterations with the momentum
+# predictor masked by cellMask, rhorAUf = faceMask interpolate(rho rAU),
+# HbyA = cellMask rAU H, pressure limits and two non-orthogonal
+# correctors. Variants: laminar, and oversetAdjustPhi. The tutorial's two
+# typos are fixed in the copy (a missing ';' after epsilon's inletValue,
+# which OpenFOAM swallows, and `diffusivity uniform 1`).
 #
 # Changed so that round-off cannot switch a discrete decision: div(phi,h)
 # is linear instead of limitedLinear (h starts uniform, so the limiter
@@ -39,12 +49,12 @@ command -v overRhoPimpleDyMFoam >/dev/null || { echo "OpenFOAM is not sourced (o
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 COMPARE="$HERE/../solvers/compare_fields.py"
 
-TUT=""
+TUTS=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
-    if [ -n "$d" ] && [ -d "$d/compressible/overRhoPimpleDyMFoam/twoSimpleRotors" ]; then TUT=$d; break; fi
+    if [ -n "$d" ] && [ -d "$d/compressible/overRhoPimpleDyMFoam/twoSimpleRotors" ]; then TUTS=$d; break; fi
 done
-[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
-TUT="$TUT/compressible/overRhoPimpleDyMFoam/twoSimpleRotors"
+[ -n "$TUTS" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+TUT="$TUTS/compressible/overRhoPimpleDyMFoam/twoSimpleRotors"
 echo "== OpenFOAM: $(command -v overRhoPimpleDyMFoam), tutorial: $TUT, work dir: $WORK"
 
 fd() { foamDictionary "$@" >/dev/null; }
@@ -82,6 +92,49 @@ c="$WORK/twoSimpleRotorsOuter"
 rm -rf "$c" && cp -r "$base" "$c"
 fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
 cases+=(twoSimpleRotorsOuter)
+declare -A app endt fields tol
+for n in "${cases[@]}"; do app[$n]=overRhoPimpleDyMFoam; endt[$n]=$END; fields[$n]=$FIELDS; tol[$n]=1e-8; done
+
+# overRhoSimpleFoam/hotCylinder
+hc="$WORK/hotCylinderTutorial"
+rm -rf "$hc" && cp -r "$TUTS/compressible/overRhoSimpleFoam/hotCylinder" "$hc" && chmod -R u+w "$hc"
+sed -i 's/^\( *inletValue *\$internalField\)$/\1;/' "$hc/cylinderAndBackground/0.orig/epsilon"
+(cd "$hc/cylinderMesh" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1 &&
+    cd ../cylinderAndBackground && blockMesh > log.blockMesh 2>&1 &&
+    mergeMeshes . ../cylinderMesh -overwrite > log.mergeMeshes 2>&1 && topoSet > log.topoSet 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "hotCylinder: mesh preparation failed"; exit 1; }
+c="$WORK/hotCylinder"
+rm -rf "$c" && cp -r "$hc/cylinderAndBackground" "$c" && rm -rf "$c"/log.*
+for k in libs functions; do fd -entry "$k" -remove "$c/system/controlDict" 2>/dev/null || true; done
+fd -entry endTime -set 5 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry displacementLaplacianCoeffs/diffusivity -set uniform "$c/constant/dynamicMeshDict"
+for k in $(foamDictionary -entry solvers -keywords "$c/system/fvSolution"); do
+    fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+    fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+    fd -entry "solvers/$k/maxIter" -set 2000 "$c/system/fvSolution"
+done
+HFIELDS="U p@1e5 T@300 rho phi k epsilon nut alphat cellTypes"
+hcases=(hotCylinder)
+v="$WORK/hotCylinderLaminar"
+rm -rf "$v" && cp -r "$c" "$v"
+fd -entry simulationType -set laminar "$v/constant/turbulenceProperties"
+hcases+=(hotCylinderLaminar)
+v="$WORK/hotCylinderAdjustPhi"
+rm -rf "$v" && cp -r "$c" "$v"
+fd -entry SIMPLE/oversetAdjustPhi -set yes "$v/system/fvSolution"
+hcases+=(hotCylinderAdjustPhi)
+for n in "${hcases[@]}"; do app[$n]=overRhoSimpleFoam; endt[$n]=5; fields[$n]=$HFIELDS; tol[$n]=1e-8; done
+fields[hotCylinderLaminar]="U p@1e5 T@300 rho phi cellTypes"
+# Laminar, rAU is large: U = HbyA - rAU grad(p) turns the round-off of the
+# converged absolute pressure (~1e5 Pa, solved to 1e-14: 3e-9 Pa apart, as
+# OpenFOAM with tolerance 1e-14 and 1e-17 gives identical bytes) into 2e-8
+# of U from the first iteration on; it does not grow.
+tol[hotCylinderLaminar]=1e-7
+cases+=("${hcases[@]}")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
@@ -95,14 +148,16 @@ for name in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && overRhoPimpleDyMFoam > log.of 2>&1) || { echo "$name: OpenFOAM failed"; tail "$c/log.of"; exit 1; }
+    a=${app[$name]}
+    e=${endt[$name]}
+    (cd "$c" && "$a" > log.of 2>&1) || { echo "$name: OpenFOAM failed"; tail "$c/log.of"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela (overRhoPimpleDyMFoam)" "$v/log.vela" || { echo "$name: vela did not run overRhoPimpleDyMFoam"; fail=1; }
-    echo "== $name (vela as overRhoPimpleDyMFoam, t = $END)"
-    python3 "$COMPARE" "$v/$END" "$c/$END" 1e-8 $FIELDS || fail=1
+    grep -q "^VelaCFD .* vela ($a)" "$v/log.vela" || { echo "$name: vela did not run $a"; fail=1; }
+    echo "== $name (vela as $a, t = $e)"
+    python3 "$COMPARE" "$v/$e" "$c/$e" "${tol[$name]}" ${fields[$name]} || fail=1
     python3 "$HERE/perturb_mu.py" "${v}_control" 1.001 Cp
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$END" "$c/$END" 1e-8 $FIELDS > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" "${v}_control/$e" "$c/$e" "${tol[$name]}" ${fields[$name]} > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
         cat "${v}_control/compare.txt"; fail=1
     else
@@ -111,32 +166,34 @@ for name in "${cases[@]}"; do
 done
 
 if [ -z "${VELA_CASES:-}" ]; then
-    d="$WORK/determinism"
-    for k in 1 2 ulp; do
-        rm -rf "$d$k" && cp -r "$base" "$d$k"
-        rm -rf "$d$k"/[1-9]* "$d$k"/0.0* "$d$k"/log.of
-        fd -entry writeFormat -set binary "$d$k/system/controlDict"
-    done
-    python3 "$HERE/perturb_mu.py" "${d}ulp" ulp Cp > /dev/null
-    dfail=0
-    for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
-    echo "== determinism (twoSimpleRotors, binary output)"
-    files="U p T rho phi rhoUf"
-    if [ "$dfail" -ne 0 ]; then
-        fail=1
-    else
-        if cmp -s <(cd "${d}1/$END" && cat $files) <(cd "${d}2/$END" && cat $files); then
+    for det in "twoSimpleRotors $END U p T rho phi rhoUf" "hotCylinder 5 U p T rho phi k epsilon"; do
+        read -r dname dend dfiles <<< "$det"
+        d="$WORK/determinism_$dname"
+        for k in 1 2 ulp; do
+            rm -rf "$d$k" && cp -r "$WORK/$dname" "$d$k"
+            rm -rf "$d$k"/[1-9]* "$d$k"/0.0* "$d$k"/log.of
+            fd -entry writeFormat -set binary "$d$k/system/controlDict"
+        done
+        python3 "$HERE/perturb_mu.py" "${d}ulp" ulp Cp > /dev/null
+        dfail=0
+        for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+        echo "== determinism ($dname, binary output)"
+        if [ "$dfail" -ne 0 ]; then
+            fail=1
+            continue
+        fi
+        if cmp -s <(cd "${d}1/$dend" && cat $dfiles) <(cd "${d}2/$dend" && cat $dfiles); then
             echo "  repeat run: identical bytes"
         else
             echo "  repeat run: DIFFERENT bytes"; fail=1
         fi
-        if cmp -s <(cd "${d}1/$END" && cat $files) <(cd "${d}ulp/$END" && cat $files); then
+        if cmp -s <(cd "${d}1/$dend" && cat $dfiles) <(cd "${d}ulp/$dend" && cat $dfiles); then
             echo "  ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
         else
             echo "  ULP control: different bytes (as required)"
         fi
-    fi
+    done
 fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
-echo "== all overRhoPimpleDyMFoam validation gates passed"
+echo "== all overRhoPimpleDyMFoam and overRhoSimpleFoam validation gates passed"

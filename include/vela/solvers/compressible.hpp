@@ -404,6 +404,27 @@ public:
     int run() override;
     virtual void iterate();
     bool converged() const;
+
+protected:
+    // overset: the overset variant (overRhoSimpleFoam; the mesh of a
+    // dynamicOversetFvMesh moves once at the start).
+    RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset);
+};
+
+// overRhoSimpleFoam: rhoSimpleFoam on overset meshes (inverseDistance or
+// cellVolumeWeight stencils; the mesh is updated once, at the start).
+class OverRhoSimpleSolver : public RhoSimpleSolver {
+public:
+    OverRhoSimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OverRhoSimpleSolver() override;
+    void iterate() override;
+    // Public for nvcc device lambdas.
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, label nNonOrthCorr);
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, interpolatedCells_, faceMask_;
 };
 
 // rhoPorousSimpleFoam: rhoSimpleFoam with the porosity zones of
