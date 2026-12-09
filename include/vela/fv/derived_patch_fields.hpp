@@ -200,6 +200,44 @@ private:
     long long startIndex_ = 0;
 };
 
+// JohnsonJacksonParticleSlip (granular phase walls, kinetic theory): a
+// partialSlip whose value fraction c/(c + deltaCoeffs) follows the phase's
+// kinetic theory state, c = pi alpha gs0 specularity sqrt(3 Theta)/
+// max(6 (nut - nuFric) alphaMax, SMALL), from the phase's registered
+// alpha, gs0, nut, nuFric and Theta (alpha when there is no Theta) on the
+// patch. The solver sets alphaMax (the kineticTheory coefficient).
+class JohnsonJacksonParticleSlipPatchField : public PartialSlipPatchField {
+public:
+    JohnsonJacksonParticleSlipPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void setAlphaMax(scalar a) { alphaMax_ = a; }
+
+private:
+    std::string phase_;
+    scalar specularity_ = 0, alphaMax_ = -1;
+    long long startIndex_ = 0;
+};
+
+// JohnsonJacksonParticleTheta (granular temperature at walls): a mixed
+// condition with refValue (2/3) specularity |U|^2/(1 - e^2) and value
+// fraction c/(c + deltaCoeffs), c = pi alpha gs0 (1 - e^2) sqrt(3 Theta)/
+// max(4 kappa alphaMax, SMALL) (Theta from the cells); for a restitution
+// coefficient e of 1 a fixed gradient pos0(alpha - SMALL) pi specularity
+// alpha gs0 sqrt(3 Theta) |U|^2/max(6 kappa alphaMax, SMALL).
+class JohnsonJacksonParticleThetaPatchField : public MixedPatchField<scalar> {
+public:
+    JohnsonJacksonParticleThetaPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void setAlphaMax(scalar a) { alphaMax_ = a; }
+
+private:
+    std::string phase_;
+    scalar restitution_ = 0, specularity_ = 0, alphaMax_ = -1;
+    long long startIndex_ = 0;
+};
+
 // supersonicFreestream (velocity, sonicFoam/rhoCentralFoam far fields): a
 // mixed condition that turns the velocity by the Prandtl-Meyer angle for
 // the local pressure: outflow faces (p >= pInf) expand, inflow faces

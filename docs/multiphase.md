@@ -759,9 +759,18 @@ thermophysical model, one dispersed in the other
     nut, U) - div(rho nut dev2(T(grad U)) + rho lambda div(phi) I)` (not
     weighted by the fraction, as v1912) and its `pPrime` (Lun granular
     pressure derivative times Theta plus the frictional one) acts as
-    phasePressure's. Submodels: viscosity and conductivity `Gidaspow`,
-    `Lun` granular pressure, `SinclairJackson` radial distribution,
-    `JohnsonJackson` friction; others are refused.
+    phasePressure's. Submodels: viscosity and conductivity `Gidaspow` or
+    `Syamlal`, granular pressure `Lun` or `SyamlalRogersOBrien`, radial
+    distribution `SinclairJackson` or `CarnahanStarling`, friction
+    `JohnsonJackson` or `Schaeffer` (`0.5 pf sin(phi)/rho/sqrt(tr(D)^2/3 -
+    II(D))` above `alphaMinFriction`, `pf sin(phi)/rho/|snGrad U|` on the
+    walls); others are refused. Wall conditions
+    `JohnsonJacksonParticleSlip` (partial slip with the fraction
+    `c/(c + deltaCoeffs)` from the specularity coefficient) and
+    `JohnsonJacksonParticleTheta` (mixed, or the fixed gradient for a
+    restitution coefficient of 1) use the model's `gs0`, `kappa`, `nut` and
+    `nuFric` of the step's start, as v1912. Patches of the partial-slip
+    family fix the phase flux and ignore assignments, as OpenFOAM's.
 - **Lift, wall lubrication and turbulent dispersion** (no v1912 tutorial
   uses them), each per ordered pair and blended as the drag is (the
   `lift`, `wallLubrication` and `turbulentDispersion` blending entries, or
@@ -1087,6 +1096,10 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | fluidisedBedFace | as fluidisedBed with faceMomentum yes, as the tutorial ships | 0.001 | ~1e-10 |
 | fluidisedBedRAS | RAS fluidisedBed tutorial (kineticTheory particles, kEpsilon air), faceMomentum no, linear energy convection, 5 steps; held to 1e-6 (the friction stress amplifies round-off: v1912's own frictional viscosity moves by 7e-8 when the p_rgh tolerance changes) | 0.001 | ~2e-7 |
 | fluidisedBedRASFace | as fluidisedBedRAS with faceMomentum yes, as the tutorial ships | 0.001 | ~9e-8 |
+| LBend | the RAS LBend tutorial (Syamlal, SyamlalRogersOBrien, CarnahanStarling, Schaeffer; Johnson-Jackson walls; faceMomentum), 5 steps from the empty bend; OpenFOAM run with a zero-filling operator new (v1912's partialSlip leaves refValue uninitialised) | 0.0005 | ~2e-10 |
+| LBendSeeded | solids 0.1-0.3 and Theta seeded (tests/multiphase/lbend_seed.py), wall2 elastic (restitution 1), 4 steps of 1e-5 s | 4e-5 | ~1e-12 |
+| LBendSeededPU | as LBendSeeded with faceMomentum no, 3 steps | 3e-5 | ~1e-12 |
+| LBendFriction | solids 0.2-0.51 (Schaeffer friction acts), 3 steps of 1e-6 s | 3e-6 | ~3e-9 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
 | bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |

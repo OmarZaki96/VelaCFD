@@ -4,6 +4,7 @@
 // Linear eddy-viscosity base and the standard k-epsilon model, following
 // OpenFOAM v1912 kEpsilon, nutkWallFunction and epsilonWallFunction. All
 // field work runs in device kernels.
+#include <initializer_list>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -1220,7 +1221,9 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     : EddyViscosity(mc),
       Theta_(readModelField(mc, "Theta", thetaData_)),
       lambda_(mc.U.context(), mc.fieldName("lambda"), scalar(0), "calculated"),
-      nuFric_(mc.U.context(), mc.fieldName("nuFric"), scalar(0), "calculated") {
+      nuFric_(mc.U.context(), mc.fieldName("nuFric"), scalar(0), "calculated"),
+      gs0_(mc.U.context(), mc.fieldName("gs0"), scalar(0), "calculated"),
+      kappa_(mc.U.context(), mc.fieldName("kappa"), scalar(0), "calculated") {
     if (!mc.services.volumetricFlux())
         io::refuse("kineticTheory", "kineticTheory is a two-phase model (twoPhaseEulerFoam phases only)");
     const auto num = [](const io::Dictionary& d, const char* k) {
@@ -1229,11 +1232,18 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
             throw std::runtime_error(d.sourceName() + ": kineticTheory: " + std::string(k) + " not found");
         return static_cast<scalar>(x);
     };
-    const auto model = [&](const char* key, const char* only) {
+    const auto model = [&](const char* key, std::initializer_list<const char*> names) {
         const std::string m = coeffs.get<std::string>(key);
-        if (m != only)
-            io::refuse("kineticTheory " + std::string(key) + " " + m,
-                       std::string("only the ") + only + " " + key + " is implemented");
+        int k = 0;
+        std::string list;
+        for (const char* n : names) {
+            if (m == n) return k;
+            list += (k ? ", " : "") + std::string(n);
+            ++k;
+        }
+        io::refuse("kineticTheory " + std::string(key) + " " + m, std::string(key) + " " + m +
+                                                                       " is not implemented yet (" + list + " are)");
+        return 0;
     };
     equilibrium = coeffs.get<bool>("equilibrium");
     if (equilibrium)
@@ -1244,20 +1254,28 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     alphaMinFriction = num(coeffs, "alphaMinFriction");
     residualAlpha = num(coeffs, "residualAlpha");
     maxNut = coeff(coeffs, "maxNut", 1000);
-    model("viscosityModel", "Gidaspow");
-    model("conductivityModel", "Gidaspow");
-    model("granularPressureModel", "Lun");
-    model("radialModel", "SinclairJackson");
-    model("frictionalStressModel", "JohnsonJackson");
-    const io::Dictionary* jd = coeffs.findDict("JohnsonJacksonCoeffs");
+    viscosityModel = model("viscosityModel", {"Gidaspow", "Syamlal"});
+    conductivityModel = model("conductivityModel", {"Gidaspow", "Syamlal"});
+    granularPressureModel = model("granularPressureModel", {"Lun", "SyamlalRogersOBrien"});
+    radialModel = model("radialModel", {"SinclairJackson", "CarnahanStarling"});
+    frictionalStressModel = model("frictionalStressModel", {"JohnsonJackson", "Schaeffer"});
+    const char* fricName = frictionalStressModel == 0 ? "JohnsonJacksonCoeffs" : "SchaefferCoeffs";
+    const io::Dictionary* jd = coeffs.findDict(fricName);
     const io::Dictionary& j = jd ? *jd : coeffs;
-    Fr = num(j, "Fr");
-    eta = num(j, "eta");
-    pExp = num(j, "p");
+    if (frictionalStressModel == 0) {
+        Fr = num(j, "Fr");
+        eta = num(j, "eta");
+        pExp = num(j, "p");
+        alphaDeltaMin = num(j, "alphaDeltaMin");
+    }
     // OpenFOAM: phi *= degToRad() (pi/180).
     phiFric = num(j, "phi");
     phiFric *= static_cast<scalar>(3.14159265358979323846 / 180.0);
-    alphaDeltaMin = num(j, "alphaDeltaMin");
+    mc.U.context().registry().add(Theta_);
+    mc.U.context().registry().add(nut_);
+    mc.U.context().registry().add(nuFric_);
+    mc.U.context().registry().add(gs0_);
+    mc.U.context().registry().add(kappa_);
 }
 
 std::vector<io::FieldData> KineticTheory::writeData() const {

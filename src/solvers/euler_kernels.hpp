@@ -170,6 +170,9 @@ void assignBoundaryLike(const fv::VolField<T>& f, T* out, const Array<T>& newB) 
                     });
                 continue;
             }
+            // OpenFOAM's partialSlip (and JohnsonJacksonParticleSlip) ignores
+            // every assignment: the field's copy keeps its slip values.
+            if (dynamic_cast<const fv::PartialSlipPatchField*>(&pf)) continue;
         }
         if (auto* mp = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
             using K = typename fv::MixedPatchField<T>::Kind;
@@ -213,6 +216,7 @@ Array<scalar> reactingArithmeticFaces(const fv::VolField<T>& f) {
         }
         if constexpr (std::is_same_v<T, Vec3>) {
             if (dynamic_cast<const fv::PressureInletOutletVelocityPatchField*>(&pf)) ignores = true;
+            if (dynamic_cast<const fv::PartialSlipPatchField*>(&pf)) ignores = true;
         }
         if (!ignores) continue;
         for (label k = 0; k < pf.size(); ++k) m[static_cast<std::size_t>(pf.boundaryStart() + k)] = 0;

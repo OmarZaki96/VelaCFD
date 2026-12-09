@@ -408,8 +408,10 @@ private:
 // frictional) and bulk viscosity lambda. The equations need the other
 // phase and the drag, so the two-phase solver corrects them (correct()
 // does nothing here); this holds the fields and coefficients. Submodels:
-// viscosity and conductivity Gidaspow, granular pressure Lun, radial
-// distribution SinclairJackson, frictional stress JohnsonJackson.
+// viscosity and conductivity Gidaspow or Syamlal, granular pressure Lun or
+// SyamlalRogersOBrien, radial distribution SinclairJackson or
+// CarnahanStarling, frictional stress JohnsonJackson or Schaeffer. gs0 and
+// kappa are kept (and registered) for the Johnson-Jackson wall conditions.
 class KineticTheory : public EddyViscosity {
 public:
     KineticTheory(const ModelContext& mc, const io::Dictionary& coeffs);
@@ -426,16 +428,22 @@ public:
     fv::volScalarField& nutField() { return nut_; }
     fv::volScalarField& lambda() { return lambda_; }
     fv::volScalarField& nuFric() { return nuFric_; }
+    fv::volScalarField& gs0() { return gs0_; }
+    fv::volScalarField& kappa() { return kappa_; }
     const fv::volScalarField& lambda() const { return lambda_; }
 
+    // Submodel choices (0 = the first named above).
+    int viscosityModel = 0, conductivityModel = 0, granularPressureModel = 0, radialModel = 0,
+        frictionalStressModel = 0;
     bool equilibrium = false;
     scalar e = 0, alphaMax = 0, alphaMinFriction = 0, residualAlpha = 0, maxNut = 1000;
-    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin.
+    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin; Schaeffer:
+    // phi (radians).
     scalar Fr = 0, eta = 0, pExp = 0, phiFric = 0, alphaDeltaMin = 0;
 
 private:
     io::FieldData thetaData_, nuFricData_;
-    fv::volScalarField Theta_, lambda_, nuFric_;
+    fv::volScalarField Theta_, lambda_, nuFric_, gs0_, kappa_;
 };
 
 // OpenFOAM mixtureKEpsilon (Euler-Euler phases only). The model holds the

@@ -43,6 +43,9 @@
 #                           those cases with faceMomentum yes
 #   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace
 #                           granular particle phases (see below)
+#   LBend, LBendSeeded, LBendSeededPU, LBendFriction
+#                           kinetic theory with Johnson-Jackson walls and
+#                           Schaeffer friction (see below)
 #   wallBoiling, wallBoiling1D
 #                           the RAS wallBoiling tutorials with the heat flux
 #                           of their second stage from time 0 (wall boiling,
@@ -95,7 +98,7 @@ if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "191
     cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
     PRELOAD="$WORK/shim/libdigest.so"
 fi
-of() { LD_PRELOAD="$PRELOAD" "$@"; }
+of() { LD_PRELOAD="$PRELOAD${OFPRE:+ $OFPRE}" "$@"; }
 fd() { foamDictionary "$@" >/dev/null; }
 tight='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
 tightPCG='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
@@ -133,7 +136,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate extra base ctrl tfile
+declare -A gate extra base ctrl tfile ofpre
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -669,6 +672,90 @@ for n in fluidisedBed fluidisedBedRAS; do
     done
 done
 
+# Kinetic theory with Johnson-Jackson walls: the RAS LBend tutorial (solids
+# entering a bend, faceMomentum, Syamlal viscosity and conductivity,
+# SyamlalRogersOBrien granular pressure, CarnahanStarling radial
+# distribution, Schaeffer friction, JohnsonJacksonParticleSlip and
+# JohnsonJacksonParticleTheta walls, prghTotalPressure outlet):
+#   LBend             tutorial start (no solids yet), 5 steps of 1e-4 s
+#   LBendSeeded       solids fraction 0.1-0.3 and granular temperature
+#                     seeded (tests/multiphase/lbend_seed.py), wall2 with
+#                     restitutionCoefficient 1, 4 steps of 1e-5 s
+#   LBendSeededPU     the same with faceMomentum no, 3 steps
+#   LBendFriction     solids fraction 0.2-0.51 (Schaeffer friction acts),
+#                     3 steps of 1e-6 s
+# v1912's partialSlip constructor leaves refValue uninitialised and
+# JohnsonJacksonParticleSlip evaluates with it (valueFraction times
+# garbage), so OpenFOAM's result depends on the heap: its runs preload a
+# zero-filling operator new. The energy solves take a fixed 10 sweeps (the
+# codes normalise the residual of the uniform temperatures differently), and
+# the settings neither code reads are removed (-strict).
+LBEND_PRELOAD=""
+mkdir -p "$WORK/shim"
+printf '%s\n' '#include <cstdlib>' '#include <new>' \
+    'void* operator new(std::size_t n) { void* p = std::calloc(n ? n : 1, 1); if (!p) throw std::bad_alloc(); return p; }' \
+    'void* operator new[](std::size_t n) { return ::operator new(n); }' \
+    'void operator delete(void* p) noexcept { std::free(p); }' \
+    'void operator delete[](void* p) noexcept { std::free(p); }' \
+    'void operator delete(void* p, std::size_t) noexcept { std::free(p); }' \
+    'void operator delete[](void* p, std::size_t) noexcept { std::free(p); }' > "$WORK/shim/zeronew.cpp"
+c++ -shared -fPIC -O2 -o "$WORK/shim/libzeronew.so" "$WORK/shim/zeronew.cpp"
+LBEND_PRELOAD="$WORK/shim/libzeronew.so"
+# lbendCase dst steps deltaT
+lbendCase() {
+    local c=$1
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/RAS/LBend" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry deltaT -set "$3" "$c/system/controlDict"
+    fd -entry endTime -set "$(python3 -c "print($2*$3)")" "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+    local k
+    for k in $(foamDictionary -keywords -entry solvers "$c/system/fvSolution" | grep -v 'p_rgh\|alpha\|(h|e)'); do
+        fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"
+    done
+    fd -entry 'solvers/"(h|e).*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-30; relTol 0; maxIter 10; minIter 1; }' "$c/system/fvSolution"
+    # Entries neither code reads.
+    for k in muF sigma; do
+        fd -entry "boundaryField/wall.*/$k" -remove "$c/0/U.solids"
+        fd -entry "boundaryField/wall.*/$k" -remove "$c/0/Theta.solids"
+    done
+    fd -entry 'boundaryField/wall.*/restitutionCoefficient' -remove "$c/0/U.solids"
+    fd -entry blending/default/residualAlpha -remove "$(pp "$c")"
+    fd -entry mixture/equationOfState -remove "$c/constant/thermophysicalProperties.gas"
+}
+lbendFields="alpha.solids p_rgh p U.gas U.solids T.gas T.solids phi.gas phi.solids"
+lbendUp='s/^\( *rho  *\)2480;/\12482.48;/'
+lbendCase "$WORK/LBend" 5 1e-4
+cases+=("LBend 0.0005")
+lbendCase "$WORK/LBendSeeded" 4 1e-5
+python3 "$HERE/lbend_seed.py" "$WORK/LBendSeeded" 0.1 0.1 wall2
+cases+=("LBendSeeded 4e-05")
+lbendCase "$WORK/LBendSeededPU" 3 1e-5
+python3 "$HERE/lbend_seed.py" "$WORK/LBendSeededPU" 0.1 0.1 wall2
+fd -entry PIMPLE/faceMomentum -set no "$WORK/LBendSeededPU/system/fvSolution"
+cases+=("LBendSeededPU 3e-05")
+lbendCase "$WORK/LBendFriction" 3 1e-6
+python3 "$HERE/lbend_seed.py" "$WORK/LBendFriction" 0.2 0.155
+cases+=("LBendFriction 3e-06")
+for m in LBend LBendSeeded LBendSeededPU LBendFriction; do
+    base[$m]=$lbendFields
+    extra[$m]="Theta.solids nut.solids k.gas epsilon.gas nut.gas alphat.gas"
+    ctrl[$m]=$lbendUp
+    tfile[$m]=constant/thermophysicalProperties.solids
+    ofpre[$m]=$LBEND_PRELOAD
+done
+
 # faceMomentum yes variants of the interfacial-force cases (face lift, wall
 # lubrication with the swapped pair orientation, wall-damped lift, face
 # turbulent dispersion, MRF zones).
@@ -795,7 +882,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
+    (cd "$c" && OFPRE=${ofpre[$name]:-} of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($APP)" "$v/log.vela" || { echo "$name: vela did not run $APP"; fail=1; }
     echo "== $name (gate ${opt:+L2 }$g)"

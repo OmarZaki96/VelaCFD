@@ -671,14 +671,15 @@ void TwoPhaseEulerSolver::initFields() {
         ph.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, ph.UData));
         ctx_->registry().add(*ph.U);
         // phi.<phase>: read, or flux(U) with fixed values where U is fixed,
-        // slip or partialSlip.
+        // slip or partialSlip (and types derived from it, as OpenFOAM tests isA).
         {
             std::vector<scalar> fixed(static_cast<std::size_t>(nb), scalar(0));
             for (label p = 0; p < ph.U->nPatches(); ++p) {
                 const fv::PatchField<Vec3>& pf = ph.U->patchField(p);
                 const std::string t = pf.type();
                 const bool fv =
-                    t == "slip" || t == "partialSlip" || (pf.fixesValue() && !pf.assignable() && t != "calculated");
+                    t == "slip" || dynamic_cast<const fv::PartialSlipPatchField*>(&pf) != nullptr ||
+                    (pf.fixesValue() && !pf.assignable() && t != "calculated");
                 if (!fv) continue;
                 for (label k = 0; k < pf.size(); ++k) fixed[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
             }
@@ -1097,6 +1098,17 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         // the values read until the first correct().
         ph.turbulence->correctViscosity();
         if (reacting_) createPhaseAlphat(i);
+        // The Johnson-Jackson wall conditions read the kinetic theory's
+        // alphaMax.
+        if (auto* kt = dynamic_cast<models::KineticTheory*>(ph.turbulence.get())) {
+            for (label p = 0; p < ph.U->nPatches(); ++p)
+                if (auto* jj = dynamic_cast<fv::JohnsonJacksonParticleSlipPatchField*>(&ph.U->patchField(p)))
+                    jj->setAlphaMax(kt->alphaMax);
+            fv::volScalarField& th = kt->Theta();
+            for (label p = 0; p < th.nPatches(); ++p)
+                if (auto* jj = dynamic_cast<fv::JohnsonJacksonParticleThetaPatchField*>(&th.patchField(p)))
+                    jj->setAlphaMax(kt->alphaMax);
+        }
     }
     initWallPhaseChange();
     // continuousGasKEqn and NicenoKEqn: coupled to the other phase's k
@@ -1422,24 +1434,61 @@ namespace {
 struct KtCoeffs {
     scalar e, alphaMax, alphaMinFriction, residualAlpha, maxNut;
     scalar Fr, eta, p, phi, alphaDeltaMin;
+    // Submodels: viscosity, conductivity (Gidaspow, Syamlal), granular
+    // pressure (Lun, SyamlalRogersOBrien), radial (SinclairJackson,
+    // CarnahanStarling), friction (JohnsonJackson, Schaeffer).
+    int visc, cond, press, radial, fric;
 };
 KtCoeffs ktCoeffs(const models::KineticTheory& m) {
-    return {m.e,   m.alphaMax, m.alphaMinFriction, m.residualAlpha, m.maxNut, m.Fr,
-            m.eta, m.pExp,     m.phiFric,          m.alphaDeltaMin};
+    return {m.e,
+            m.alphaMax,
+            m.alphaMinFriction,
+            m.residualAlpha,
+            m.maxNut,
+            m.Fr,
+            m.eta,
+            m.pExp,
+            m.phiFric,
+            m.alphaDeltaMin,
+            m.viscosityModel,
+            m.conductivityModel,
+            m.granularPressureModel,
+            m.radialModel,
+            m.frictionalStressModel};
 }
 constexpr scalar ktSqrtPi = scalar(1.7724538509055159);  // sqrt(pi)
-// SinclairJackson g0 = 1/(1 - cbrt(min(alpha, alphaMinFriction)/alphaMax)).
+// SinclairJackson g0 = 1/(1 - cbrt(min(alpha, alphaMinFriction)/alphaMax));
+// CarnahanStarling 1/(1 - a) + 3a/(2(1 - a)^2) + a^2/(2(1 - a)^3).
 VELA_HD inline scalar ktG0(const KtCoeffs& c, scalar a) {
+    if (c.radial == 1) {
+        const scalar m = scalar(1) - a;
+        return ((scalar(1.0) / m) + (3 * a) / (2 * sqrS(m))) + sqrS(a) / (2 * (m * m * m));
+    }
     return scalar(1.0) / (scalar(1.0) - cbrtS(minS(a, c.alphaMinFriction) / c.alphaMax));
 }
-// SinclairJackson g0prime.
+// SinclairJackson g0prime; CarnahanStarling 2.5/(1 - a)^2 + 4a/(1 - a)^3
+// + 1.5 a^2/(1 - a)^4.
 VELA_HD inline scalar ktG0Prime(const KtCoeffs& c, scalar a) {
+    if (c.radial == 1) {
+        const scalar m = scalar(1) - a;
+        const scalar m2 = sqrS(m);
+        return ((scalar(2.5) / m2) + (4 * a) / (m2 * m)) + (scalar(1.5) * sqrS(a)) / sqrS(m2);
+    }
     const scalar r = cbrtS(minS(maxS(a, scalar(1e-3)), c.alphaMinFriction) / c.alphaMax);
     return (scalar(1.0) / (3 * c.alphaMax)) / sqrS(r - sqrS(r));
 }
-// Gidaspow viscosity nu.
+// Gidaspow viscosity nu (Syamlal: see below).
 VELA_HD inline scalar ktNu(const KtCoeffs& c, scalar a, scalar Theta, scalar g0, scalar da) {
     const scalar e1 = scalar(1.0) + c.e;
+    if (c.visc == 1) {
+        // Syamlal: (4/5) a^2 g0 (1 + e)/sqrt(pi) + (1/15) sqrt(pi) g0 (1 + e)
+        // (3e - 1) a^2/(3 - e) + (1/6) a sqrt(pi)/(3 - e).
+        const scalar t1 = scalar(4.0 / 5.0) * sqrS(a) * g0 * e1 / ktSqrtPi;
+        const scalar t2 =
+            (scalar(1.0 / 15.0) * ktSqrtPi) * g0 * e1 * (3 * c.e - scalar(1)) * sqrS(a) / (scalar(3) - c.e);
+        const scalar t3 = (scalar(1.0 / 6.0) * a) * ktSqrtPi / (scalar(3) - c.e);
+        return da * sqrtS(Theta) * ((t1 + t2) + t3);
+    }
     const scalar t1 = scalar(4.0 / 5.0) * sqrS(a) * g0 * e1 / ktSqrtPi;
     const scalar t2 = (scalar(1.0 / 15.0) * ktSqrtPi) * g0 * e1 * sqrS(a);
     const scalar t3 = (scalar(1.0 / 6.0) * ktSqrtPi) * a;
@@ -1449,6 +1498,16 @@ VELA_HD inline scalar ktNu(const KtCoeffs& c, scalar a, scalar Theta, scalar g0,
 // Gidaspow conductivity kappa.
 VELA_HD inline scalar ktKappa(const KtCoeffs& c, scalar a, scalar Theta, scalar g0, scalar rho, scalar da) {
     const scalar e1 = scalar(1.0) + c.e;
+    if (c.cond == 1) {
+        // Syamlal: 2 a^2 g0 (1 + e)/sqrt(pi) + (9/8) sqrt(pi) g0 0.25 (1 + e)^2
+        // (2e - 1) a^2/(49/16 - 33e/16) + (15/32) sqrt(pi) a/(49/16 - 33e/16).
+        const scalar den = scalar(49.0 / 16.0) - 33 * c.e / scalar(16.0);
+        const scalar t1 = 2 * sqrS(a) * g0 * e1 / ktSqrtPi;
+        const scalar t2 = (scalar(9.0 / 8.0) * ktSqrtPi) * g0 * scalar(0.25) * sqrS(e1) * (2 * c.e - scalar(1)) *
+                          sqrS(a) / den;
+        const scalar t3 = (scalar(15.0 / 32.0) * ktSqrtPi) * a / den;
+        return rho * da * sqrtS(Theta) * ((t1 + t2) + t3);
+    }
     const scalar t1 = scalar(2.0) * sqrS(a) * g0 * e1 / ktSqrtPi;
     const scalar t2 = (scalar(9.0 / 8.0) * ktSqrtPi) * g0 * scalar(0.5) * e1 * sqrS(a);
     const scalar t3 = (scalar(15.0 / 16.0) * ktSqrtPi) * a;
@@ -1459,15 +1518,83 @@ VELA_HD inline scalar ktKappa(const KtCoeffs& c, scalar a, scalar Theta, scalar 
 VELA_HD inline scalar ktLambda(const KtCoeffs& c, scalar a, scalar sqrtTheta, scalar g0, scalar da) {
     return scalar(4.0 / 3.0) * sqrS(a) * da * g0 * (scalar(1.0) + c.e) * sqrtTheta / ktSqrtPi;
 }
-// JohnsonJackson frictional pressure and its alpha derivative.
+// Granular pressure coefficient (in front of Theta): Lun rho a (1 + 2 (1 + e)
+// a g0), SyamlalRogersOBrien 2 rho (1 + e) a^2 g0.
+VELA_HD inline scalar ktPsCoeff(const KtCoeffs& c, scalar a, scalar g0, scalar rho) {
+    if (c.press == 1) return 2 * rho * (scalar(1.0) + c.e) * sqrS(a) * g0;
+    return rho * a * (scalar(1.0) + 2 * (scalar(1.0) + c.e) * a * g0);
+}
+// Its alpha derivative: Lun rho (1 + a (1 + e) (4 g0 + 2 g0' a)),
+// SyamlalRogersOBrien rho a (1 + e) (4 g0 + 2 g0' a).
+VELA_HD inline scalar ktPsCoeffPrime(const KtCoeffs& c, scalar a, scalar g0, scalar g0p, scalar rho) {
+    if (c.press == 1) return rho * a * (scalar(1.0) + c.e) * (scalar(4.0) * g0 + scalar(2.0) * g0p * a);
+    return rho * (scalar(1.0) + a * (scalar(1.0) + c.e) * (scalar(4.0) * g0 + scalar(2.0) * g0p * a));
+}
+// Frictional pressure and its alpha derivative: JohnsonJackson, or
+// Schaeffer 1e24 max(a - alphaMinFriction, 0)^10 (1e25 ...^9).
 VELA_HD inline scalar ktPf(const KtCoeffs& c, scalar a) {
+    if (c.fric == 1) return scalar(1e24) * powS(maxS(a - c.alphaMinFriction, scalar(0)), scalar(10.0));
     return c.Fr * powS(maxS(a - c.alphaMinFriction, scalar(0)), c.eta) /
            powS(maxS(c.alphaMax - a, c.alphaDeltaMin), c.p);
 }
 VELA_HD inline scalar ktPfPrime(const KtCoeffs& c, scalar a) {
+    if (c.fric == 1) return scalar(1e25) * powS(maxS(a - c.alphaMinFriction, scalar(0)), scalar(9.0));
     const scalar x = maxS(a - c.alphaMinFriction, scalar(0));
     return c.Fr * (c.eta * powS(x, c.eta - scalar(1.0)) * (c.alphaMax - a) + c.p * powS(x, c.eta)) /
            powS(maxS(c.alphaMax - a, c.alphaDeltaMin), c.p + scalar(1.0));
+}
+
+// OpenFOAM's Schaeffer nu(phase, ..., pf/rho, D): in cells where alpha >
+// alphaMinFriction 0.5 (pf/rho) sin(phi)/(sqrt(tr(D)^2/3 - II(D)) + SMALL),
+// else 0; on (uncoupled) patches (pf/rho) sin(phi)/(|snGrad(U)| + SMALL),
+// with U's patch snGrad (value - cell) deltaCoeffs.
+void schaefferNu(const fv::FvContext& ctx, const KtCoeffs& kc, const fv::volScalarField& alpha,
+                 const fv::volScalarField& rho, const fv::volVectorField& U, const fv::volTensorField& gradU,
+                 Array<scalar>& nfI, Array<scalar>& nfB) {
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), ni = ctx.nInternalFaces();
+    for (label p = 0; p < U.nPatches(); ++p) {
+        if (U.patchField(p).coupled())
+            io::refuse("kineticTheory Schaeffer coupled",
+                       "the Schaeffer frictional stress is not implemented on coupled patches yet (patch " +
+                           ctx.patches()[p].name + ")");
+    }
+    nfI = Array<scalar>(nc);
+    nfB = Array<scalar>(nb);
+    const scalar sinPhi = std::sin(kc.phi);
+    {
+        scalar* o = nfI.data();
+        const scalar* a = alpha.internal().data();
+        const scalar* r = rho.internal().data();
+        const Tensor* g = gradU.internal().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                if (!(a[c] > kc.alphaMinFriction)) {
+                    o[c] = 0;
+                    return;
+                }
+                const Tensor& G = g[c];
+                const scalar xy = scalar(0.5) * (G.xy + G.yx), xz = scalar(0.5) * (G.xz + G.zx);
+                const scalar yz = scalar(0.5) * (G.yz + G.zy);
+                const scalar tr = (G.xx + G.yy) + G.zz;
+                const scalar II = G.xx * G.yy + G.yy * G.zz + G.xx * G.zz - sqrS(xy) - sqrS(yz) - sqrS(xz);
+                const scalar pf = ktPf(kc, a[c]) / r[c];
+                o[c] = scalar(0.5) * pf * sinPhi / (sqrtS(scalar(1.0 / 3.0) * sqrS(tr) - II) + scalar(1e-15));
+            });
+    }
+    if (nb == 0) return;
+    scalar* o = nfB.data();
+    const scalar* a = alpha.boundary().data();
+    const scalar* r = rho.boundary().data();
+    const Vec3* ub = U.boundary().data();
+    const Vec3* ui = U.internal().data();
+    parallel_for(
+        nb, VELA_LAMBDA(label b) {
+            const label f = ni + b;
+            const Vec3 sn = (ub[b] - ui[v.m.owner[f]]) * v.m.deltaCoeffs[f];
+            const scalar pf = ktPf(kc, a[b]) / r[b];
+            o[b] = pf * sinPhi / (sqrtS(dot(sn, sn)) + scalar(1e-15));
+        });
 }
 
 }  // namespace
@@ -1491,9 +1618,7 @@ void TwoPhaseEulerSolver::phasePPrime(int i, fv::volScalarField& out) const {
             nc, VELA_LAMBDA(label c) {
                 const scalar g0 = ktG0(kc, a[c]);
                 const scalar g0p = ktG0Prime(kc, a[c]);
-                const scalar coeff =
-                    r[c] * (scalar(1.0) + a[c] * (scalar(1.0) + kc.e) * (scalar(4.0) * g0 + scalar(2.0) * g0p * a[c]));
-                oi[c] = th[c] * coeff + ktPfPrime(kc, a[c]);
+                oi[c] = th[c] * ktPsCoeffPrime(kc, a[c], g0, g0p, r[c]) + ktPfPrime(kc, a[c]);
             });
         return;
     }
@@ -1565,6 +1690,12 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
             ctx,
             VELA_LAMBDA(label k, bool b) { o(k, b) = ktKappa(kc, a(k, b), th(k, b), g0(k, b), rho(k, b), dd(k, b)); });
     }
+    // The model keeps gs0 and kappa (OpenFOAM's gs0_ and kappa_, which the
+    // Johnson-Jackson wall conditions read while Theta's equation is built).
+    m.gs0().internal() = gs0.internal().clone();
+    m.gs0().boundary() = gs0.boundary().clone();
+    m.kappa().internal() = kappa.internal().clone();
+    m.kappa().boundary() = kappa.boundary().clone();
     // Per cell: the SuSp coefficient (PsCoeff I) && grad(U), the explicit
     // source tau && grad(U), and the implicit coefficients -gammaCoeff - J1 +
     // J2/(Theta + ThetaSmall), each a separate fvm::Sp.
@@ -1585,7 +1716,6 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
         const scalar thSmall = scalar(1.0e-6);
         const scalar thSmallSqrt = sqrtS(thSmall);
         const scalar c12 = scalar(12.0) * (scalar(1.0) - sqrS(kc.e));
-        const scalar c2 = scalar(2.0) * (scalar(1.0) + kc.e);
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const Tensor& G = g[c];
@@ -1603,8 +1733,7 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
                 const scalar txy = r * (n2 * Dxy), txz = r * (n2 * Dxz), tyz = r * (n2 * Dyz);
                 oTau[c] = txx * G.xx + txy * G.xy + txz * G.xz + txy * G.yx + tyy * G.yy + tyz * G.yz + txz * G.zx +
                           tyz * G.zy + tzz * G.zz;
-                // PsCoeff = rho alpha (1 + 2 (1 + e) alpha g0)
-                const scalar Ps = r * al * (scalar(1.0) + c2 * al * gc);
+                const scalar Ps = ktPsCoeff(kc, al, gc, r);
                 oSu[c] = Ps * G.xx + Ps * G.yy + Ps * G.zz;
                 const scalar gam =
                     c12 * maxS(sqrS(al), kc.residualAlpha) * r * gc * (scalar(1.0) / d) * sqrtTh / ktSqrtPi;
@@ -1692,19 +1821,29 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
         Theta.updateGhosts();
     }
 
-    // nut, lambda from the new Theta; the frictional pressure and viscosity
-    // 0.5 (pf/rho) sin(phi); nut = min(nut, maxNut) + min(nuFric, maxNut - nut).
+    // nut, lambda from the new Theta; the frictional viscosity
+    // (JohnsonJackson 0.5 (pf/rho) sin(phi); Schaeffer see schaefferNu);
+    // nut = min(nut, maxNut) + min(nuFric, maxNut - nut).
     {
         const SP th = rd(Theta);
         const SP ar = rd(*ph.alpha);
         const SW fr = wr(m.nuFric());
         const scalar sinPhi = std::sin(kc.phi);
+        Array<scalar> nfI, nfB;
+        if (kc.fric == 1) schaefferNu(ctx, kc, *ph.alpha, *ph.thermo->rhoField(), *ph.U, gradU, nfI, nfB);
+        const scalar* sfi = kc.fric == 1 ? nfI.data() : nullptr;
+        const scalar* sfb = kc.fric == 1 ? nfB.data() : nullptr;
         cellsAndFaces(
             ctx, VELA_LAMBDA(label k, bool b) {
                 scalar n = ktNu(kc, a(k, b), th(k, b), g0(k, b), dd(k, b));
                 lamW(k, b) = ktLambda(kc, a(k, b), sqrtS(th(k, b)), g0(k, b), dd(k, b));
-                const scalar pf = ktPf(kc, ar(k, b));
-                scalar nf = scalar(0.5) * (pf / rho(k, b)) * sinPhi;
+                scalar nf;
+                if (sfi) {
+                    nf = b ? sfb[k] : sfi[k];
+                } else {
+                    const scalar pf = ktPf(kc, ar(k, b));
+                    nf = scalar(0.5) * (pf / rho(k, b)) * sinPhi;
+                }
                 n = minS(n, kc.maxNut);
                 nf = minS(nf, kc.maxNut - n);
                 fr(k, b) = nf;

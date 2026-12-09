@@ -574,14 +574,15 @@ void MultiphaseEulerSolver::initFields() {
         ph.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, ph.UData));
         ctx_->registry().add(*ph.U);
         // phi.<phase>: read, or flux(U) with fixed values where U is fixed,
-        // slip or partialSlip.
+        // slip or partialSlip (and types derived from it, as OpenFOAM tests isA).
         {
             std::vector<scalar> fixed(static_cast<std::size_t>(nb), scalar(0));
             for (label p = 0; p < ph.U->nPatches(); ++p) {
                 const fv::PatchField<Vec3>& pf = ph.U->patchField(p);
                 const std::string t = pf.type();
                 const bool fx =
-                    t == "slip" || t == "partialSlip" || (pf.fixesValue() && !pf.assignable() && t != "calculated");
+                    t == "slip" || dynamic_cast<const fv::PartialSlipPatchField*>(&pf) != nullptr ||
+                    (pf.fixesValue() && !pf.assignable() && t != "calculated");
                 if (!fx) continue;
                 for (label k = 0; k < pf.size(); ++k) fixed[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
             }
