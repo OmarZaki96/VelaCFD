@@ -423,7 +423,7 @@ void InterSolver::correctInterface() {
     // interpolated cell gradient, nHatf = nHat . Sf, K = -div(nHatf).
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
-    const auto gradAlpha = fv::fvc::grad(*alpha1_, schemes_.grad("nHat"));
+    const auto gradAlpha = fv::fvc::grad(*alpha1_, schemes_.grad(nHatGradName_));
     const auto gradAlphaf = fv::fvc::interpolate(gradAlpha);
     {
         const Vec3* gf = gradAlphaf.values().data();
