@@ -71,6 +71,10 @@
 #                 surfaceRefineRedGreen: output bytes (date line dropped) for
 #                 a two-region OBJ in every format, the
 #                 distributedTriSurfaceMesh chain and every tutorial surface
+#   foamList      `vela foamListTimes` / `vela foamListRegions` against
+#                 OpenFOAM's: listed times for every selection option (and
+#                 what -rm leaves) on a case with odd time names and
+#                 processor directories; regions of every tutorial
 #   foamDictionary  `vela foamDictionary` against foamDictionary: output,
 #                 exit status and the rewritten file for -entry/-value/
 #                 -keywords/-set/-add/-remove/-diff/-precision on tutorial
@@ -3046,6 +3050,62 @@ SURF
         fi
     done < <(find "$TUT" -path '*triSurface*' \( -name '*.obj' -o -name '*.stl' \) -size -2M | sort)
     rm -rf "${G:?}"
+fi
+
+if selected foamList; then
+    # A case with constant/, 0/, odd time names and processor directories.
+    L=$WORK/foamList-case
+    rm -rf "${L:?}" && mkdir -p "$L/system" "$L/constant"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/controlDict" "$L/system/"
+    for t in 0 0.5 1 1e-05 2 10 100 0.orig 1.5e+2 007; do mkdir -p "$L/$t"; done
+    for p in 0 1 2; do for t in constant 0 3 4.5; do mkdir -p "$L/processor$p/$t"; done; done
+    lt_pair() {  # name [options...]
+        local name=$1
+        shift
+        local oo vo orc=0 vrc=0
+        oo=$(cd "$L" && PWD=$L foamListTimes "$@" 2>/dev/null) || orc=$?
+        vo=$(cd "$L" && "$BUILD/vela" foamListTimes "$@" 2>/dev/null) || vrc=$?
+        if [ "$oo" = "$vo" ] && [ $((orc == 0)) = $((vrc == 0)) ]; then echo "ok   $name"
+        else echo "FAIL $name: foamListTimes $* differs"; fail=1; fi
+    }
+    lt_pair foamListTimes_default
+    lt_pair foamListTimes_latest -latestTime
+    lt_pair foamListTimes_withZero -withZero
+    lt_pair foamListTimes_constant -constant -withZero
+    lt_pair foamListTimes_noZero -noZero -withZero
+    lt_pair foamListTimes_ranges -time '0.5:2,100'
+    lt_pair foamListTimes_open -time ':1 50:'
+    lt_pair foamListTimes_nearest -time '3,0' -withZero
+    lt_pair foamListTimes_rangeLatest -time ':1' -latestTime
+    lt_pair foamListTimes_processor -processor
+    lt_pair foamListTimes_processorLatest -processor -latestTime -noZero
+    lt_pair foamListTimes_processorZero -processor -withZero -constant
+    lt_pair foamListTimes_case -case "$L" -latestTime
+    if [ "$(cd "$L" && PWD=$L foamListTimes -withZero 2>/dev/null)" != "$(cd "$L" && "$BUILD/vela" foamListTimes 2>/dev/null)" ]; then
+        echo "ok   foamListTimes_control (must-fail control failed as it should)"
+    else echo "FAIL foamListTimes_control: must-fail control passed"; fail=1; fi
+    # -rm: compare what is left.
+    cp -r "$L" "$L.of" && cp -r "$L" "$L.vela"
+    (cd "$L.of" && PWD=$L.of foamListTimes -rm -time '1:10' >/dev/null 2>&1)
+    (cd "$L.vela" && "$BUILD/vela" foamListTimes -rm -time '1:10' >/dev/null 2>&1)
+    (cd "$L.of" && PWD=$L.of foamListTimes -rm -processor -latestTime >/dev/null 2>&1)
+    (cd "$L.vela" && "$BUILD/vela" foamListTimes -rm -processor -latestTime >/dev/null 2>&1)
+    if diff <(cd "$L.of" && find . | sort) <(cd "$L.vela" && find . | sort) >/dev/null; then echo "ok   foamListTimes_rm"
+    else echo "FAIL foamListTimes_rm: remaining directories differ"; fail=1; fi
+    rm -rf "${L:?}" "${L:?}.of" "${L:?}.vela"
+    # foamListRegions on every tutorial with constant/regionProperties.
+    while IFS= read -r f; do
+        c=$(dirname "$(dirname "$f")")
+        n=foamListRegions_$(echo "${c#"$TUT"/}" | tr '/' '_')
+        for args in "" "solid" "fluid solid" "solid nosuch"; do
+            # shellcheck disable=SC2086
+            oo=$(cd "$c" && PWD=$c foamListRegions $args 2>&1)
+            # shellcheck disable=SC2086
+            vo=$(cd "$c" && "$BUILD/vela" foamListRegions $args 2>&1)
+            if [ "$oo" != "$vo" ]; then echo "FAIL $n ($args): differs"; fail=1; continue 2; fi
+        done
+        echo "ok   $n"
+    done < <(find "$TUT" -path '*/constant/regionProperties' | sort)
 fi
 
 # Runs both foamDictionary in copies of tutorial case <case> on <file> with

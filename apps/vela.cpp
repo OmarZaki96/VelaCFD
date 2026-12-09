@@ -70,6 +70,7 @@
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
+#include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/view_factors_gen.hpp"
@@ -295,7 +296,9 @@ void printHelp() {
               << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n"
               << "  surfaceRefineRedGreen  split every triangle of a surface into four\n"
               << "  surfaceTransformPoints translate, rotate and scale the points of a surface\n"
-              << "  foamDictionary   print, query and change entries of a dictionary file\n\n";
+              << "  foamDictionary   print, query and change entries of a dictionary file\n"
+              << "  foamListTimes    list (or remove) the time directories of a case\n"
+              << "  foamListRegions  list the regions of constant/regionProperties\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -362,6 +365,10 @@ int main(int argc, char** argv) {
         return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")
         return utilities::runRenumberMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamListTimes")
+        return utilities::runFoamListTimes(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamListRegions")
+        return utilities::runFoamListRegions(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamDictionary")
         return utilities::runFoamDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceTransformPoints")

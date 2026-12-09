@@ -35,6 +35,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
+| `vela foamListTimes` | foamListTimes | done (uncollated cases) |
+| `vela foamListRegions` | foamListRegions | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 
@@ -1233,6 +1235,39 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+## foamListTimes and foamListRegions
+
+```bash
+vela foamListTimes [-case <dir>] [-time <ranges>] [-latestTime] [-constant]
+    [-withZero] [-noZero] [-processor] [-rm] [-verbose]
+vela foamListRegions [-case <dir>] [regionType ...]
+```
+
+What scripts such as `latestTime=$(foamListTimes -latestTime)` and
+`for region in $(foamListRegions solid)` need, matching OpenFOAM v1912:
+
+- foamListTimes lists `constant/` (when it exists) and every directory
+  whose name reads as a number, sorted by value, then selects as
+  OpenFOAM's time selector: all by default; `-latestTime` the last one;
+  `-time` the times inside `a:b`, `:b`, `a:` ranges plus the time nearest
+  each single value (and the latest one with `-latestTime`).
+  `constant/` is kept only with `-constant`, and `0/` only with
+  `-withZero` (never with `-noZero`), even when `-latestTime` or `-time`
+  chose it: on a case with only `0/`, `-latestTime` prints nothing.
+  `-processor` lists `processor0/`; `-rm` deletes the selected directories
+  (in every processor directory with `-processor`).
+- foamListRegions prints the region names of `constant/regionProperties`,
+  region types in alphabetical order, or those of the types given in that
+  order (an unknown type is reported on standard error).
+
+### Validation
+
+The `foamList` section of `tests/utilities/openfoam_validation.sh`
+compares 13 selections (and what two `-rm` runs leave) on a case with odd
+time names (`1e-05`, `1.5e+2`, `007`, `0.orig`) and processor directories,
+plus a must-fail control, and foamListRegions with four argument sets on
+every tutorial that has `constant/regionProperties`: all identical.
 
 ## foamDictionary
 
