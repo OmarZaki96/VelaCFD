@@ -321,6 +321,27 @@ fd -entry LES/LESModel -set Smagorinsky "$c/constant/turbulenceProperties.air"
 fd -entry LES/LESModel -set SmagorinskyZhang "$c/constant/turbulenceProperties.water"
 cases+=("bubbleColumnSmagorinskyZhang 0.05")
 
+# The generic models v1912 also offers phases: kOmegaSST in both phases
+# (bubbleColumnKEpsilon with omega from epsilon, meshWave wall distance),
+# and kEqn (water) with Smagorinsky (air) on the LES tutorial. kEqn's
+# equation vanishes with the fraction as kEpsilon's does, so that case
+# holds the fractions within [0.01, 0.99]; two steps, since one ULP moves
+# OpenFOAM's own velocities by 1e-7 after four.
+c="$WORK/bubbleColumnKOmegaSST"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+python3 "$HERE/euler_turbulence_variant.py" kOmegaSST "$c"
+cases+=("bubbleColumnKOmegaSST 0.015")
+extraFields[bubbleColumnKOmegaSST]="k.air omega.air nut.air k.water omega.water nut.water"
+c="$WORK/bubbleColumnKEqn"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnLES" "$c"
+python3 "$HERE/euler_turbulence_variant.py" kEqn "$c"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+cases+=("bubbleColumnKEqn 0.01")
+extraFields[bubbleColumnKEqn]="k.water nut.air nut.water"
+
 # The bubbleColumnIATE tutorial: the air's diameter from the transported
 # interfacial area concentration kappai (IATE, wake-entrainment
 # coalescence; v1912's randomCoalescence and turbulentBreakUp return zero).

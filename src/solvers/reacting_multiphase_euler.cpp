@@ -81,8 +81,9 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             if (p.dict.get<std::string>("type") != "none") return true;
         return false;
     };
-    const char* modelNames[5] = {"drag", "virtualMass", "heatTransfer", "lift", "wallLubrication"};
-    for (int m = 0; m < 5; ++m) {
+    const char* modelNames[6] = {"drag", "virtualMass",     "heatTransfer",
+                                 "lift", "wallLubrication", "turbulentDispersion"};
+    for (int m = 0; m < 6; ++m) {
         const io::Dictionary* d = bd->findDict(modelNames[m]);
         if (!d) d = def;
         if (m >= 3 && !hasModels(modelNames[m])) continue;
@@ -107,7 +108,6 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         }
         mblending_[m] = b;
     }
-    if (const io::Dictionary* d = bd->findDict("turbulentDispersion")) (void)d->get<std::string>("type");
 
     const auto noSwarm = [&](const io::Dictionary& d) {
         if (const io::Dictionary* s = d.findDict("swarmCorrection")) {
@@ -240,6 +240,12 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             const std::string& nb = phases_[static_cast<std::size_t>(pr.b)].name;
             const std::string k = euler::PairOrientation::key(na, nb);
             const auto st = po.stored.find(k);
+            pr.tdStored = st != po.stored.end() && st->second != na ? pr.b : pr.a;
+            pr.tdFixed = pr.a;
+            if (const auto tb = po.blended.find("turbulentDispersion"); tb != po.blended.end()) {
+                const auto bl = tb->second.find(k);
+                if (bl != tb->second.end()) pr.tdFixed = bl->second == na ? pr.a : pr.b;
+            }
             for (int w = 0; w < 2; ++w) {
                 pr.forceSign[w] = 1;
                 pr.fixedPhase[w] = pr.a;
@@ -259,7 +265,43 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                 throw std::runtime_error(src + ": Tomiyama lift: no aspect ratio model for (" +
                                          phases_[static_cast<std::size_t>(k == 0 ? pr.a : pr.b)].name + " in " +
                                          phases_[static_cast<std::size_t>(k == 0 ? pr.b : pr.a)].name + ")");
-    for (const char* key : {"turbulentDispersion", "phaseTransfer"}) {
+    // Turbulent dispersion: constantCoefficient, LopezDeBertodano (Ctd),
+    // Burns (sigma, residualAlpha), Gosman (sigma); Burns and Gosman use the
+    // drag of the same ordered pair.
+    if (pp.findEntry("turbulentDispersion")) {
+        const std::vector<std::string> types = {"constantCoefficient", "LopezDeBertodano", "Burns", "Gosman"};
+        for (const PairEntry& p : pairTable(pp, "turbulentDispersion", false)) {
+            const std::string type = p.dict.get<std::string>("type");
+            if (type == "none") continue;
+            int t = -1;
+            for (std::size_t j = 0; j < types.size(); ++j)
+                if (types[j] == type) t = static_cast<int>(j);
+            if (p.kind != "in" || t < 0)
+                io::refuse("turbulentDispersionModel",
+                           src + ": turbulent dispersion model " + type + " for (" + p.first + " " + p.kind + " " +
+                               p.second +
+                               ") is not implemented (constantCoefficient, LopezDeBertodano, Burns, Gosman for an "
+                               "ordered pair)");
+            MPair* pr = nullptr;
+            const int k = side(p, pr);
+            ForceModel& m = pr->td[k];
+            m.present = true;
+            m.type = t;
+            if (t <= 1) {
+                m.c1 = entryValue(p.dict, "Ctd");
+            } else {
+                m.c1 = entryValue(p.dict, "sigma");
+                if (t == 2)
+                    m.c2 = p.dict.findEntry("residualAlpha")
+                               ? entryValue(p.dict, "residualAlpha")
+                               : phases_[static_cast<std::size_t>(phaseIndex(p.first))].residualAlpha;
+                if (!pr->drag[k])
+                    throw std::runtime_error(src + ": " + type + " turbulent dispersion needs a drag model for (" +
+                                             p.first + " in " + p.second + ")");
+            }
+        }
+    }
+    for (const char* key : {"phaseTransfer"}) {
         if (!pp.findEntry(key)) continue;
         for (const PairEntry& p : pairTable(pp, key, false))
             if (p.dict.get<std::string>("type") != "none")
@@ -517,6 +559,8 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     for (int i = 0; i < np; ++i) substantiveDerivative(i, false);
     for (int i = 0; i < np; ++i) updateKineticEnergy(i);
     updateDpdt();
+    // if (pimple.turbCorr()) fluid.correctTurbulence();
+    if (final) correctPhaseTurbulence(final);
 }
 
 // ============================================================== Courant
@@ -643,6 +687,133 @@ void TwoPhaseEulerSolver::multiphaseForceFluxes(const std::vector<std::unique_pt
             addForceFlux(*rAU[static_cast<std::size_t>(pr.a)], x, false, phiF[static_cast<std::size_t>(pr.a)]);
             addForceFlux(*rAU[static_cast<std::size_t>(pr.b)], x, true, phiF[static_cast<std::size_t>(pr.b)]);
         }
+    }
+    // Turbulent dispersion: with s1 the stored pair's first phase and s2
+    // the other, phiF_s1 += interpolate(rAU_s1 D) snGrad(alpha_s1)|Sf| and
+    // phiF_s2 -= interpolate(rAU_s2 D) snGrad(alpha_s1)|Sf|.
+    const label nf = ctx.nFaces();
+    const fv::FvView v = ctx.view();
+    for (const MPair& pr : mpairs_) {
+        if (!pr.td[0].present && !pr.td[1].present) continue;
+        fv::volScalarField D = calculated(ctx, "D");
+        pairTurbulentDispersion(pr, D);
+        const int s1 = pr.tdStored, s2 = s1 == pr.a ? pr.b : pr.a;
+        const fv::volScalarField& a1 = *phases_[static_cast<std::size_t>(s1)].alpha;
+        const fv::surfaceScalarField sn =
+            fv::fvc::snGrad(a1, schemes_.snGrad("snGrad(" + a1.name() + ")"), schemes_.grad("grad(" + a1.name() + ")"));
+        for (int side = 0; side < 2; ++side) {
+            const int i = side == 0 ? s1 : s2;
+            fv::volScalarField x = calculated(ctx, "rAUD");
+            {
+                const SP r = rd(*rAU[static_cast<std::size_t>(i)]);
+                const SP dd = rd(D);
+                const SW o = wr(x);
+                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = r(k, b) * dd(k, b); });
+            }
+            const fv::surfaceScalarField Df = fv::fvc::interpolate(x);
+            const scalar* df = Df.values().data();
+            const scalar* g = sn.values().data();
+            std::unique_ptr<fv::surfaceScalarField>& out = phiF[static_cast<std::size_t>(i)];
+            const bool first = !out;
+            if (first) out = std::make_unique<fv::surfaceScalarField>(ctx, "phiF", scalar(0));
+            scalar* o = out->values().data();
+            if (side == 0) {
+                if (first)
+                    parallel_for(
+                        nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? df[f] * (g[f] * v.m.magSf[f]) : o[f]; });
+                else
+                    parallel_for(
+                        nf, VELA_LAMBDA(label f) {
+                            if (v.active(f) != 0) o[f] = o[f] + df[f] * (g[f] * v.m.magSf[f]);
+                        });
+            } else {
+                if (first)
+                    parallel_for(
+                        nf,
+                        VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? -(df[f] * (g[f] * v.m.magSf[f])) : o[f]; });
+                else
+                    parallel_for(
+                        nf, VELA_LAMBDA(label f) {
+                            if (v.active(f) != 0) o[f] = o[f] + -(df[f] * (g[f] * v.m.magSf[f]));
+                        });
+            }
+        }
+    }
+}
+
+void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalarField& D) const {
+    // BlendedInterfacialModel::D: D_(a in b) f1 + D_(b in a) f2, zero on the
+    // boundary faces where the blended model's first phase has a fixed
+    // flux. With d dispersed and c continuous:
+    //   constantCoefficient  Ctd alpha_d rho_c k_c
+    //   LopezDeBertodano     Ctd rho_c k_c
+    //   Burns                0.75 CdRe nu_c nut_c/(sigma d^2) rho_c alpha_d
+    //                        (1/max(alpha_d, ra) + 1/max(alpha_c, ra))
+    //   Gosman               0.75 CdRe alpha_d nu_c nut_c/(sigma d^2) rho_c
+    const fv::FvContext& ctx = *ctx_;
+    const label nb = ctx.nBoundaryFaces();
+    {
+        const SW o = wr(D);
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = 0; });
+    }
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    pairBlending(5, pr, f1, f2);
+    for (int k = 0; k < 2; ++k) {
+        const ForceModel& m = pr.td[k];
+        if (!m.present) continue;
+        const int di = k == 0 ? pr.a : pr.b, ci = k == 0 ? pr.b : pr.a;
+        const Phase& pd = phases_[static_cast<std::size_t>(di)];
+        const Phase& pc = phases_[static_cast<std::size_t>(ci)];
+        const fv::volScalarField* kc = pc.turbulence ? pc.turbulence->findField("k") : nullptr;
+        const fv::volScalarField* nutc = pc.turbulence ? pc.turbulence->findField("nut") : nullptr;
+        if (m.type <= 1 && !kc)
+            throw std::runtime_error("turbulentDispersion: the continuous phase " + pc.name + " has no k");
+        if (m.type >= 2 && !nutc)
+            throw std::runtime_error("turbulentDispersion: the continuous phase " + pc.name + " has no nut");
+        fv::volScalarField cd = calculated(ctx, "CdRe");
+        fv::volScalarField nuc = calculated(ctx, "nu");
+        fv::volScalarField d = calculated(ctx, "d");
+        if (m.type >= 2) {
+            dragOrCdRe(di, ci, 0, pr.residualRe[k], cd, 1);
+            phaseNu(ci, nuc);
+            phaseDiameter(di, d);
+        }
+        const SP ad = rd(*pd.alpha);
+        const SP ac = rd(*pc.alpha);
+        const SP rc = rd(*pc.thermo->rhoField());
+        const SP kk = kc ? rd(*kc) : rc;
+        const SP nt = nutc ? rd(*nutc) : rc;
+        const SP cdre = rd(cd);
+        const SP nu = rd(nuc);
+        const SP dd = rd(d);
+        const SP w = rd(k == 0 ? f1 : f2);
+        const int type = m.type;
+        const scalar c1 = m.c1, c2 = m.c2;
+        const SW o = wr(D);
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label j, bool b) {
+                scalar x;
+                if (type == 0) {
+                    x = c1 * ad(j, b) * rc(j, b) * kk(j, b);
+                } else if (type == 1) {
+                    x = c1 * rc(j, b) * kk(j, b);
+                } else if (type == 2) {
+                    x = scalar(0.75) * cdre(j, b) * nu(j, b) * nt(j, b) / (c1 * sqrS(dd(j, b))) * rc(j, b) * ad(j, b) *
+                        (scalar(1.0) / maxS(ad(j, b), c2) + scalar(1.0) / maxS(ac(j, b), c2));
+                } else {
+                    x = scalar(0.75) * cdre(j, b) * ad(j, b) * nu(j, b) * nt(j, b) / (c1 * sqrS(dd(j, b))) * rc(j, b);
+                }
+                o(j, b) = o(j, b) + x * w(j, b);
+            });
+    }
+    if (nb > 0) {
+        const scalar* fx = phases_[static_cast<std::size_t>(pr.tdFixed)].phiFixed.data();
+        scalar* db = D.boundary().data();
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (fx[b] != 0) db[b] = 0;
+            });
     }
 }
 
