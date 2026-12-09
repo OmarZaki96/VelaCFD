@@ -52,6 +52,9 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/lagrangian/cloud_files.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
+#include "vela/lagrangian/tracking.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
 #include "vela/utilities/foam_hash.hpp"
@@ -1285,13 +1288,151 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (refineDict.isDict("limitRegions") && !refineDict.subDict("limitRegions").empty())
             io::refuse(kTool, "limitRegions");
 
+        // refinementFeatures: edgeMesh files from constant/triSurface (an
+        // extendedFeatureEdgeMesh of the same name is refused), points with
+        // more than two edges numbered first.
+        struct Feature {
+            std::string file;
+            std::vector<Vec3> pts;
+            std::vector<std::array<label, 2>> edges;
+            std::vector<std::vector<label>> pointEdges;
+            std::vector<double> distances;
+            std::vector<label> levels;
+        };
+        std::vector<Feature> features;
         std::cout << "Reading features.\n";
         if (refineDict.found("features")) {
             const io::TokenList& t = refineDict.lookupStream("features");
-            bool any = false;
-            for (const auto& tok : t)
-                if (!tok.isPunct()) any = true;
-            if (any) io::refuse(kTool, "features");
+            std::vector<std::string> groups;
+            {
+                int depth = 0;
+                std::string cur;
+                for (const auto& tok : t) {
+                    if (tok.isPunct('{')) {
+                        if (depth++ == 0) {
+                            cur.clear();
+                            continue;
+                        }
+                    } else if (tok.isPunct('}')) {
+                        if (--depth == 0) {
+                            groups.push_back(cur);
+                            continue;
+                        }
+                    }
+                    if (depth > 0) cur += tok.toString() + " ";
+                    else if (!tok.isPunct()) io::refuse(kTool, "a features entry that is not a dictionary");
+                }
+            }
+            for (const std::string& gtext : groups) {
+                const io::Dictionary fd = io::parseDictionary(gtext, "features");
+                Feature ft;
+                ft.file = fd.get<std::string>("file");
+                const fs::path constDir = fs::path(caseDir) / "constant";
+                if (fs::exists(constDir / "extendedFeatureEdgeMesh" / ft.file))
+                    io::refuse(kTool, "features read as extendedFeatureEdgeMesh");
+                const fs::path fpath = constDir / "triSurface" / ft.file;
+                if (!fs::exists(fpath)) fatal("Could not open " + fpath.string());
+                {
+                    io::FileHeader hdr;
+                    const io::TokenList tk = io::tokenize(io::readFileContents(fpath.string()), fpath.string());
+                    std::size_t i = 0;
+                    if (i < tk.size() && tk[i].isWord("FoamFile")) {
+                        int d = 0;
+                        for (++i; i < tk.size(); ++i) {
+                            if (tk[i].isWord("binary")) io::refuse(kTool, "binary feature edge files");
+                            if (tk[i].isPunct('{')) ++d;
+                            if (tk[i].isPunct('}') && --d == 0) {
+                                ++i;
+                                break;
+                            }
+                        }
+                    }
+                    auto expect = [&](char c) {
+                        if (i >= tk.size() || !tk[i].isPunct(c)) fatal("cannot read " + fpath.string());
+                        ++i;
+                    };
+                    auto num = [&]() {
+                        if (i >= tk.size() || !tk[i].isNumber()) fatal("cannot read " + fpath.string());
+                        return tk[i++].number();
+                    };
+                    const label np = static_cast<label>(num());
+                    expect('(');
+                    for (label k = 0; k < np; ++k) {
+                        expect('(');
+                        const double x = num(), y = num(), z = num();
+                        expect(')');
+                        ft.pts.push_back(Vec3{x, y, z});
+                    }
+                    expect(')');
+                    const label ne = static_cast<label>(num());
+                    expect('(');
+                    for (label k = 0; k < ne; ++k) {
+                        expect('(');
+                        const label a = static_cast<label>(num()), b = static_cast<label>(num());
+                        expect(')');
+                        ft.edges.push_back({a, b});
+                    }
+                    expect(')');
+                }
+                std::cout << "Read edgeMesh " << ft.file << "\n    points      : " << ft.pts.size()
+                          << "\n    edges       : " << ft.edges.size() << "\n    boundingBox : ";
+                {
+                    Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                    for (const Vec3& q : ft.pts) {
+                        lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                        hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                    }
+                    if (ft.pts.empty()) {
+                        lo = Vec3{1e300, 1e300, 1e300};
+                        hi = Vec3{-1e300, -1e300, -1e300};
+                    }
+                    std::cout << "(" << out.num(lo.x) << " " << out.num(lo.y) << " " << out.num(lo.z) << ") ("
+                              << out.num(hi.x) << " " << out.num(hi.y) << " " << out.num(hi.z) << ")\n\n";
+                }
+                {
+                    std::vector<std::vector<label>> pe(ft.pts.size());
+                    for (std::size_t e = 0; e < ft.edges.size(); ++e)
+                        for (label v : ft.edges[e]) pe[static_cast<std::size_t>(v)].push_back(static_cast<label>(e));
+                    std::vector<label> oldToNew(ft.pts.size(), -1);
+                    std::vector<Vec3> np;
+                    for (std::size_t q = 0; q < pe.size(); ++q)
+                        if (pe[q].size() > 2) {
+                            oldToNew[q] = static_cast<label>(np.size());
+                            np.push_back(ft.pts[q]);
+                        }
+                    for (std::size_t q = 0; q < pe.size(); ++q)
+                        if (oldToNew[q] == -1) {
+                            oldToNew[q] = static_cast<label>(np.size());
+                            np.push_back(ft.pts[q]);
+                        }
+                    ft.pts = std::move(np);
+                    for (auto& e : ft.edges)
+                        for (label& v : e) v = oldToNew[static_cast<std::size_t>(v)];
+                    ft.pointEdges.assign(ft.pts.size(), {});
+                    for (std::size_t e = 0; e < ft.edges.size(); ++e)
+                        for (label v : ft.edges[e]) ft.pointEdges[static_cast<std::size_t>(v)].push_back(static_cast<label>(e));
+                }
+                if (fd.found("levels")) {
+                    const io::TokenList& lt = fd.lookupStream("levels");
+                    std::vector<double> nums;
+                    for (const auto& tok : lt)
+                        if (tok.isNumber()) nums.push_back(tok.number());
+                    if (nums.empty() || nums.size() % 2) fatal("features: cannot read levels");
+                    for (std::size_t k = 0; k < nums.size(); k += 2) {
+                        ft.distances.push_back(nums[k]);
+                        ft.levels.push_back(static_cast<label>(nums[k + 1]));
+                    }
+                } else {
+                    ft.levels.push_back(fd.getOrDefault<label>("level", 0));
+                    ft.distances.push_back(0.0);
+                }
+                std::cout << "Refinement level according to distance to \"" << ft.file << "\" (" << ft.pts.size()
+                          << " points, " << ft.edges.size() << " edges).\n";
+                for (std::size_t k = 0; k < ft.levels.size(); ++k)
+                    std::cout << "    level " << ft.levels[k] << " for all cells within " << out.num(ft.distances[k])
+                              << " metre.\n";
+                features.push_back(std::move(ft));
+            }
         }
         std::cout << "Read features in = " << timer.increment() << " s\n\n";
 
@@ -1722,6 +1863,168 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             return false;
         };
 
+        // Feature refinement (snappyRefineDriver::featureEdgeRefine,
+        // meshRefinement::markFeatureCellLevel): particles tracked from
+        // locationInMesh to the feature points with other than two edges
+        // (and the first point of each closed loop), then along the feature
+        // edges; the cells they pass get the feature level.
+        if (!features.empty()) {
+            for (label iter = 0; iter < 100; ++iter) {
+                std::cout << "\nFeature refinement iteration " << iter << "\n------------------------------\n\n";
+                std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
+                if (mesh.nCells >= maxGlobalCells) {
+                    std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
+                } else {
+                    const MeshGeometry g = computeGeometry(mesh);
+                    const lagrangian::TrackMesh tm(mesh, g);
+                    const lagrangian::TrackMeshView view = tm.hostView();
+                    struct Tp {
+                        lagrangian::TrackState st;
+                        Vec3 start{}, end{};
+                        label level = 0, i = 0, j = 0, k = -1;
+                    };
+                    std::vector<label> maxFeatureLevel(static_cast<std::size_t>(mesh.nCells), -1);
+                    const auto& cl = hex.cellLevel();
+                    // trackedParticle::move: false when it stops on the boundary.
+                    auto move = [&](Tp& p) {
+                        p.st.stepFraction = 0;
+                        bool keep = true;
+                        while (keep && p.st.stepFraction < 1) {
+                            label& ml = maxFeatureLevel[static_cast<std::size_t>(p.st.cell)];
+                            ml = std::max(ml, p.level);
+                            const double f = 1 - p.st.stepFraction;
+                            const Vec3 sv = p.end - p.start;
+                            bool ok = true;
+                            lagrangian::trackToFace(view, p.st, Vec3{f * sv.x, f * sv.y, f * sv.z}, f, ok);
+                            if (!ok) io::refuse(kTool, "feature edges the particle tracking cannot follow");
+                            if (lagrangian::onInternalFace(view, p.st))
+                                lagrangian::changeCell(view, p.st);
+                            else if (lagrangian::onBoundaryFace(view, p.st))
+                                keep = false;
+                        }
+                        return keep;
+                    };
+                    auto moveCloud = [&](std::vector<Tp>& cloud) {
+                        std::vector<Tp> kept;
+                        for (Tp& p : cloud)
+                            if (move(p)) kept.push_back(p);
+                        cloud.swap(kept);
+                    };
+                    std::vector<Tp> startCloud;
+                    const label celli = tm.findCell(location);
+                    if (celli != -1) {
+                        const lagrangian::TrackState st0 = lagrangian::locateFromCellCentre(tm, view, location, celli);
+                        for (std::size_t fi = 0; fi < features.size(); ++fi) {
+                            const Feature& ft = features[fi];
+                            std::vector<label> edgeRegion(ft.edges.size(), -1);
+                            label nRegions = 0;
+                            for (std::size_t e0 = 0; e0 < ft.edges.size(); ++e0) {
+                                if (edgeRegion[e0] != -1) continue;
+                                edgeRegion[e0] = nRegions;
+                                std::vector<label> visit{static_cast<label>(e0)};
+                                while (!visit.empty()) {
+                                    std::vector<label> next;
+                                    for (label e : visit)
+                                        for (label v : ft.edges[static_cast<std::size_t>(e)])
+                                            for (label ne : ft.pointEdges[static_cast<std::size_t>(v)])
+                                                if (edgeRegion[static_cast<std::size_t>(ne)] == -1) {
+                                                    edgeRegion[static_cast<std::size_t>(ne)] = nRegions;
+                                                    next.push_back(ne);
+                                                }
+                                    visit.swap(next);
+                                }
+                                ++nRegions;
+                            }
+                            std::vector<char> regionVisited(static_cast<std::size_t>(nRegions), 0);
+                            auto seed = [&](label pointi) {
+                                Tp p;
+                                p.st = st0;
+                                p.start = lagrangian::position(view, p.st);
+                                p.end = ft.pts[static_cast<std::size_t>(pointi)];
+                                p.level = ft.levels[0];
+                                p.i = static_cast<label>(fi);
+                                p.j = pointi;
+                                p.k = -1;
+                                startCloud.push_back(p);
+                            };
+                            for (std::size_t q = 0; q < ft.pointEdges.size(); ++q)
+                                if (ft.pointEdges[q].size() != 2) {
+                                    seed(static_cast<label>(q));
+                                    if (!ft.pointEdges[q].empty())
+                                        regionVisited[static_cast<std::size_t>(edgeRegion[static_cast<std::size_t>(ft.pointEdges[q][0])])] = 1;
+                                }
+                            for (std::size_t e = 0; e < ft.edges.size(); ++e) {
+                                char& rv = regionVisited[static_cast<std::size_t>(edgeRegion[e])];
+                                if (!rv) {
+                                    rv = 1;
+                                    seed(ft.edges[e][0]);
+                                }
+                            }
+                        }
+                    }
+                    std::vector<std::vector<char>> edgeVisited(features.size());
+                    for (std::size_t fi = 0; fi < features.size(); ++fi) edgeVisited[fi].assign(features[fi].edges.size(), 0);
+                    moveCloud(startCloud);
+                    std::fill(maxFeatureLevel.begin(), maxFeatureLevel.end(), -1);
+                    std::vector<Tp> cloud;
+                    for (const Tp& sp : startCloud) {
+                        const Feature& ft = features[static_cast<std::size_t>(sp.i)];
+                        for (label e : ft.pointEdges[static_cast<std::size_t>(sp.j)]) {
+                            char& ev = edgeVisited[static_cast<std::size_t>(sp.i)][static_cast<std::size_t>(e)];
+                            if (ev) continue;
+                            ev = 1;
+                            const auto& ed = ft.edges[static_cast<std::size_t>(e)];
+                            const label other = ed[0] == sp.j ? ed[1] : ed[0];
+                            Tp p = sp;
+                            p.start = lagrangian::position(view, p.st);
+                            p.end = ft.pts[static_cast<std::size_t>(other)];
+                            p.j = other;
+                            p.k = e;
+                            cloud.push_back(p);
+                        }
+                    }
+                    while (true) {
+                        moveCloud(cloud);
+                        std::vector<Tp> kept;
+                        for (Tp& p : cloud) {
+                            const Feature& ft = features[static_cast<std::size_t>(p.i)];
+                            bool keepP = false;
+                            for (label e : ft.pointEdges[static_cast<std::size_t>(p.j)]) {
+                                char& ev = edgeVisited[static_cast<std::size_t>(p.i)][static_cast<std::size_t>(e)];
+                                if (ev) continue;
+                                ev = 1;
+                                const auto& ed = ft.edges[static_cast<std::size_t>(e)];
+                                const label other = ed[0] == p.j ? ed[1] : ed[0];
+                                p.start = lagrangian::position(view, p.st);
+                                p.end = ft.pts[static_cast<std::size_t>(other)];
+                                p.j = other;
+                                p.k = e;
+                                keepP = true;
+                                break;
+                            }
+                            if (keepP) kept.push_back(p);
+                        }
+                        cloud.swap(kept);
+                        if (cloud.empty()) break;
+                    }
+                    label nFeat = 0;
+                    for (label c = 0; c < mesh.nCells; ++c)
+                        if (maxFeatureLevel[static_cast<std::size_t>(c)] > cl[static_cast<std::size_t>(c)]) {
+                            flags[static_cast<std::size_t>(c)] = 1;
+                            ++nFeat;
+                        }
+                    std::cout << "Marked for refinement due to explicit features             : " << nFeat << " cells.\n";
+                }
+                hex.consistentRefinement(flags);
+                std::vector<label> toRefine;
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
+                const label n = static_cast<label>(toRefine.size());
+                if (refineStop(n, n <= 0, "feature refinement")) break;
+                refineCells(toRefine, "feature refinement iteration " + std::to_string(iter));
+            }
+        }
+
         // Surface refinement (snappyRefineDriver::surfaceOnlyRefine).
         {
             bool curvatureOn = false;
@@ -2125,6 +2428,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             splitMesh(1, cellRegion, ownPatch, neiPatch);
         }
 
+        // bigGapOnlyRefine runs only when there are neither surfaces nor
+        // shells (the maximum of two empty gap-level lists is labelMin, not
+        // 0); nothing is ever selected then.
+        if (surfaces.empty() && shells.empty()) {
+            std::cout << "\nBig gap refinement iteration 0\n------------------------------\n\n";
+            refineStop(0, true, "refinement");
+        }
+
         // Shell refinement.
         label overallMaxShellLevel = 0;
         for (const Shell& s : shells) overallMaxShellLevel = std::max(overallMaxShellLevel, s.level);
@@ -2138,9 +2449,63 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (mesh.nCells >= maxGlobalCells) {
                 std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
             } else {
-                std::cout << "Marked for refinement due to distance to explicit features : 0 cells.\n";
                 const MeshGeometry g = computeGeometry(mesh);
                 const auto& lv = hex.cellLevel();
+                std::vector<char> marked(static_cast<std::size_t>(mesh.nCells), 0);
+                // markInternalDistanceToFeatureRefinement (only with a
+                // feature distance above 0): the level band of the distance
+                // to the nearest feature edge.
+                label nDist = 0;
+                {
+                    double maxDist = -1e300;
+                    for (const Feature& ft : features)
+                        for (double d : ft.distances) maxDist = std::max(maxDist, d);
+                    if (maxDist > 0) {
+                        std::vector<label> fl(lv.begin(), lv.end());
+                        for (const Feature& ft : features) {
+                            for (label c = 0; c < mesh.nCells; ++c) {
+                                const std::size_t cs = static_cast<std::size_t>(c);
+                                double candDistSqr = -1;
+                                for (std::size_t li = ft.levels.size(); li-- > 0;)
+                                    if (ft.levels[li] > fl[cs]) {
+                                        candDistSqr = ft.distances[li] * ft.distances[li];
+                                        break;
+                                    }
+                                if (candDistSqr < 0) continue;
+                                const Vec3 p = g.cellCentres[cs];
+                                double best = candDistSqr;
+                                bool hit = false;
+                                for (const auto& e : ft.edges) {
+                                    const Vec3 a = ft.pts[static_cast<std::size_t>(e[0])];
+                                    const Vec3 b = ft.pts[static_cast<std::size_t>(e[1])];
+                                    const Vec3 ab = b - a;
+                                    const double l2 = dotV(ab, ab);
+                                    double t = l2 > 1e-300 ? dotV(p - a, ab) / l2 : 0;
+                                    t = std::min(1.0, std::max(0.0, t));
+                                    const Vec3 q{a.x + t * ab.x, a.y + t * ab.y, a.z + t * ab.z};
+                                    const Vec3 dq = p - q;
+                                    const double d2 = dotV(dq, dq);
+                                    if (d2 < best) {
+                                        best = d2;
+                                        hit = true;
+                                    }
+                                }
+                                if (!hit) continue;
+                                const double d = std::sqrt(best);
+                                label minDistI = -1;
+                                for (std::size_t k = 0; k < ft.distances.size(); ++k)
+                                    if (ft.distances[k] < d) minDistI = static_cast<label>(k);
+                                fl[cs] = ft.levels[static_cast<std::size_t>(minDistI + 1)];
+                            }
+                        }
+                        for (label c = 0; c < mesh.nCells; ++c)
+                            if (fl[static_cast<std::size_t>(c)] > lv[static_cast<std::size_t>(c)]) {
+                                marked[static_cast<std::size_t>(c)] = 1;
+                                ++nDist;
+                            }
+                    }
+                }
+                std::cout << "Marked for refinement due to distance to explicit features : " << nDist << " cells.\n";
                 std::vector<label> maxLevel(lv.begin(), lv.end());
                 for (const Shell& s : shells)
                     for (label c = 0; c < mesh.nCells; ++c)
@@ -2148,10 +2513,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             shapes[static_cast<std::size_t>(s.geom)].inside(
                                 g.cellCentres[static_cast<std::size_t>(c)]) == s.inside)
                             maxLevel[static_cast<std::size_t>(c)] = s.level;
+                label nShell = 0;
                 for (label c = 0; c < mesh.nCells; ++c)
-                    if (maxLevel[static_cast<std::size_t>(c)] > lv[static_cast<std::size_t>(c)])
-                        candidates.push_back(c);
-                std::cout << "Marked for refinement due to refinement shells             : " << candidates.size()
+                    if (!marked[static_cast<std::size_t>(c)] &&
+                        maxLevel[static_cast<std::size_t>(c)] > lv[static_cast<std::size_t>(c)]) {
+                        marked[static_cast<std::size_t>(c)] = 1;
+                        ++nShell;
+                    }
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (marked[static_cast<std::size_t>(c)]) candidates.push_back(c);
+                std::cout << "Marked for refinement due to refinement shells             : " << nShell
                           << " cells.\n";
             }
             const auto cells = quality::cellFaces(mesh);
@@ -2848,7 +3219,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (nNonManifold > 0) dupNonManifoldPoints();
             const std::size_t nCouples = duplicateFaces(mesh).size();
             std::cout << "Detected unsplittable baffles : " << nCouples << "\n";
-            if (nCouples > 0) io::refuse(kTool, "merging unsplittable baffles");
+            if (nCouples > 0) {
+                // Merge the baffles left after the point duplication, then
+                // remove any now dangling parts.
+                mergeBaffles(duplicateFaces(mesh));
+                splitMeshRegions();
+                std::cout << "Merged free-standing baffles in = " << timer.increment() << " s.\n";
+            }
         }
 
         // mergePatchFaces only when preparing for snapping.

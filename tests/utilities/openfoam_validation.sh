@@ -4357,6 +4357,7 @@ EOF2
             shift 5
             rm -rf "${S:?}/$name" && cp -r "$S/$base" "$S/$name"
             if [ -n "${TRI:-}" ]; then mkdir -p "$S/$name/constant/triSurface" && cp "$TRI" "$S/$name/constant/triSurface/"; fi
+            if [ -n "${EMESH:-}" ]; then mkdir -p "$S/$name/constant/triSurface" && cp "$EMESH" "$S/$name/constant/triSurface/"; fi
             cat >"$S/$name/system/snappyHexMeshDict" <<EOF2
 FoamFile { version 2.0; format ascii; class dictionary; object snappyHexMeshDict; }
 castellatedMesh true;
@@ -4366,7 +4367,7 @@ geometry { $geom }
 castellatedMeshControls
 {
     maxLocalCells 1000000; maxGlobalCells 2000000; minRefinementCells 0; nCellsBetweenLevels 1;
-    features (); refinementSurfaces { ${SURF:-} } resolveFeatureAngle 30;
+    features ${FEAT:-()}; refinementSurfaces { ${SURF:-} } resolveFeatureAngle 30;
     refinementRegions { $regions }
     locationInMesh ${LOC:-(0.51 0.41 0.31)};
     allowFreeStandingZoneFaces true;
@@ -4443,6 +4444,33 @@ EOF2
             'resolveFeatureAngle 10;' -overwrite
         TRI=$S/ball2r.stl SURF='ball { level (1 1); }' shm_variant stlTwoRegions plain \
             'ball { type triSurfaceMesh; file "ball2r.stl"; }' '' '' -overwrite
+        # Feature edges (eMesh from OpenFOAM's surfaceFeatureExtract of a
+        # generated box STL): tracked along the edges, distance levels, a
+        # grid-aligned box, features without surfaces (big-gap stage) and a
+        # graded case that merges an unsplittable baffle.
+        shm_box() {  # name cx cy cz hx hy hz angleZ angleX
+            local d=$S/fe_$1
+            rm -rf "$d" && cp -r "$S/plain" "$d" && mkdir -p "$d/constant/triSurface"
+            python3 "$HERE/make_box_stl.py" "${@:2}" >"$d/constant/triSurface/$1.stl"
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object surfaceFeatureExtractDict; }\n%s.stl { extractionMethod extractFromSurface; extractFromSurfaceCoeffs { includedAngle 150; } writeObj no; }\n' "$1" \
+                >"$d/system/surfaceFeatureExtractDict"
+            (cd "$d" && surfaceFeatureExtract >log.sfe 2>&1)
+        }
+        shm_box tbox 0.48 0.41 0.29 0.17 0.13 0.11 23 17
+        shm_box gbox 0.5 0.4 0.3 0.2 0.2 0.2 0 0
+        TB=$S/fe_tbox/constant/triSurface; GB=$S/fe_gbox/constant/triSurface
+        TBOX='tbox { type triSurfaceMesh; file "tbox.stl"; }'
+        TRI=$TB/tbox.stl EMESH=$TB/tbox.eMesh FEAT='({ file "tbox.eMesh"; level 2; })' SURF='tbox { level (1 1); }' \
+            LOC=$OUT shm_variant featureEdges plain "$TBOX" '' '' -overwrite
+        TRI=$TB/tbox.stl EMESH=$TB/tbox.eMesh FEAT='({ file "tbox.eMesh"; levels ((0.05 3) (0.12 1)); })' \
+            SURF='tbox { level (1 1); }' LOC=$OUT shm_variant featureDistance plain "$TBOX" '' '' -overwrite
+        TRI=$TB/tbox.stl EMESH=$TB/tbox.eMesh FEAT='({ file "tbox.eMesh"; level 3; })' SURF='tbox { level (1 2); }' \
+            LOC=$OUT shm_variant featureGradedShell graded \
+            "$TBOX b { type searchableBox; min (0.1 0.1 0.1); max (0.45 0.5 0.45); }" \
+            'b { mode inside; levels ((1E15 2)); }' '' -overwrite
+        TRI=$GB/gbox.stl EMESH=$GB/gbox.eMesh FEAT='({ file "gbox.eMesh"; level 2; })' SURF='gbox { level (1 1); }' \
+            LOC=$OUT shm_variant featureAligned plain 'gbox { type triSurfaceMesh; file "gbox.stl"; }' '' '' -overwrite
+        EMESH=$TB/tbox.eMesh FEAT='({ file "tbox.eMesh"; level 2; })' shm_variant featureOnly plain '' '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.
         rm -rf "$S/ctl.of" "$S/ctl.vela" && cp -r "$S/sphere2" "$S/ctl.of" && cp -r "$S/sphere2" "$S/ctl.vela"
         sed -i 's/radius 0.22/radius 0.23/' "$S/ctl.vela/system/snappyHexMeshDict"

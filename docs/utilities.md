@@ -1584,6 +1584,11 @@ OpenFOAM v1912 does:
   cell or two neighbouring cells differ by more than `resolveFeatureAngle`,
   the surface's patch (named after the surface, or `<surface>_<region>` for
   multi-region surfaces, type `wall` by default);
+- `features`: edgeMesh files (`constant/triSurface/*.eMesh`, as
+  surfaceFeatureExtract writes them) with `level n` (the cells the feature
+  edges pass through, found by tracking particles along the edges from
+  `locationInMesh`) or `levels ((distance level) ...)` (cells by their
+  distance to the nearest feature edge);
 - `refinementRegions` shells inside or outside `box`, `sphere` and
   `cylinder` geometry (also as `searchableBox`/`searchableSphere`/
   `searchableCylinder`), with `nCellsBetweenLevels` buffer layers
@@ -1609,7 +1614,7 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 (`-overwrite`) or the next time.
 
 Refused (not approximated): triangulated shells, surface
-zones, features, `distance` shells, gap and directional refinement,
+zones, features stored as extendedFeatureEdgeMesh, `distance` shells, gap and directional refinement,
 `perpendicularAngle`, `minVolCollapseRatio`, snapping, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
 `nCellsBetweenLevels` above 2 and the debug flags.
@@ -1626,7 +1631,9 @@ levels 1 and 2, a sphere cut by the domain boundary, two spheres, a
 `patchInfo` type with a shell, `nCellsBetweenLevels 2`,
 `handleSnapProblems false`, and the graded block, where v1912 merges
 free-standing baffles, curvature refinement), a sphere with a level-3 shell on the graded block (straight-edge points
-restored), and 7 variants with a generated icosphere STL (outside, graded,
+restored), 5 feature-edge variants on a generated box STL (rotated or grid-aligned,
+`level` and distance `levels`, features without surfaces, a graded case
+merging an unsplittable baffle), and 7 variants with a generated icosphere STL (outside, graded,
 two regions, a finer region with non-manifold points, curvature refinement
 to level 3, with a box shell for face merging, merge
 undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
