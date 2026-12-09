@@ -187,10 +187,22 @@ if len(a) != len(b) or not a:
 # a round-off change of a parcel mass that moves the crossing to the
 # neighbouring parcel makes it jump by a fraction of the parcel spacing
 # It is compared to 1e-2.
-worst, worstLine, worstPen = 0.0, "", 0.0
+worst, worstLine, worstPen, worstLoose, nLoose = 0.0, "", 0.0, 0.0, 0
+loose = False
 for (lx, x), (ly, y) in zip(a, b):
     if len(x) != len(y) or lx != ly:
         sys.exit("cloud summary lines differ: %s %s vs %s %s" % (lx, x, ly, y))
+    if lx == "Current number of parcels":
+        # A parcel at the critical temperature vanishes at its next
+        # sub-step; a round-off sub-step of ~1e-21 s (stepFraction
+        # 1 - 1e-16) can move that one step (seen on the CI runner). In a
+        # step where the counts differ by one, the number-weighted means
+        # (D10, D32, average particles per parcel) differ by ~1/nParcels:
+        # that step is compared to 1e-3.
+        loose = x != y and abs(x[0] - y[0]) <= 1
+        nLoose += loose
+        if loose:
+            continue
     # Vector lines (momentum) relative to their largest component: a
     # component near zero carries the round-off of the others.
     scale = max([abs(t) for t in x + y] + [1e-300])
@@ -198,17 +210,14 @@ for (lx, x), (ly, y) in zip(a, b):
         r = abs(u - v) / (scale if lx == "Linear momentum" else max(abs(u), abs(v), 1e-300))
         if lx.startswith("Liquid penetration"):
             worstPen = max(worstPen, r)
-        elif lx == "Current number of parcels" and abs(u - v) <= 1:
-            # A parcel at the critical temperature vanishes at its next
-            # sub-step; a round-off sub-step of ~1e-21 s (stepFraction
-            # 1 - 1e-16) can move that one step (seen on the CI runner:
-            # one parcel of ~1,600, its mass below the 1e-8 tolerance).
-            pass
+        elif loose:
+            worstLoose = max(worstLoose, r)
         elif r > worst:
             worst, worstLine = r, lx
-print("cloud summary: %d lines, max relative difference %.3e (%s), penetration %.3e"
-      % (len(a), worst, worstLine, worstPen))
-sys.exit(0 if worst <= float(sys.argv[3]) and worstPen <= max(1e-2, float(sys.argv[3])) else 1)
+print("cloud summary: %d lines, max relative difference %.3e (%s), penetration %.3e, %d step(s) one parcel "
+      "apart (max %.3e)" % (len(a), worst, worstLine, worstPen, nLoose, worstLoose))
+sys.exit(0 if worst <= float(sys.argv[3]) and worstPen <= max(1e-2, float(sys.argv[3]))
+         and worstLoose <= max(1e-3, float(sys.argv[3])) else 1)
 PY
 }
 # Carrier fields (internal values) to a tolerance relative to each field's
