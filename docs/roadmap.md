@@ -178,6 +178,28 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
 - Next: the MPPICFoam cyclone (snappyHexMesh mesh), then `sprayFoam` after
   the reacting solvers.
 
+## Meshing
+
+VelaCFD's own meshers, after `snappyHexMesh` (the OpenFOAM mesher users
+expect first). The aim is the strengths of commercial meshers, written from
+scratch:
+
+1. **Polyhedral conversion:** turn a tetrahedral (or mixed) mesh into its
+   polyhedral dual, as OpenFOAM's `polyDualMesh` does. This gives fewer cells
+   and better convergence.
+2. **Poly-hexcore mesher:** hexahedra from an octree in the volume,
+   polyhedra in the transition to the walls, and prism layers on them. This is
+   our own design, in the spirit of Fluent's Mosaic meshing.
+3. **Tetrahedral meshing with prism inflation**, for complex CAD. It will be
+   our own code or a permissively licensed library, never a GPL or AGPL one,
+   so the dual licence is kept.
+4. **Surface wrapping** for dirty or leaky CAD: build a closed, meshable
+   surface first.
+
+Parts of these suit the GPU and will run there: octree refinement and
+point-in-surface tests, projection to the surface, quality checks, and
+smoothing.
+
 ## Release cadence
 
 A minor release is cut when a meaningful batch of work has landed on
