@@ -372,7 +372,10 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             parallel_for(pp->size(), VELA_LAMBDA(label k) { pb[k] = rv[k]; });
         }
         std::vector<Array<scalar>> dc(nps), sc(nps);
-        for (int i = 0; i < np; ++i) phaseCompressibility(i, dc[I(i)], sc[I(i)]);
+        for (int i = 0; i < np; ++i) {
+            phaseCompressibility(i, dc[I(i)], sc[I(i)]);
+            addOptionMassToPressure(i, sc[I(i)]);
+        }
         const Array<scalar> pRgh0 = p.internal().clone();
         const Array<scalar> pRgh0B = p.boundary().clone();
 

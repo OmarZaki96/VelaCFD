@@ -1,0 +1,10 @@
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name magnetCells; type cellSet; action new; source boxToCell; box (0.35 0.3 -1) (0.65 0.7 1); }
+    { name magnetFaces; type faceSet; action new; source cellToFace; sets (magnetCells); option both; }
+    { name magnet; type faceZoneSet; action new; source setToFaceZone; faceSet magnetFaces; }
+    { name magnet2Cells; type cellSet; action new; source boxToCell; box (0.7 0.6 -1) (0.85 0.8 1); }
+    { name magnet2Faces; type faceSet; action new; source cellToFace; sets (magnet2Cells); option both; }
+    { name magnet2; type faceZoneSet; action new; source setToFaceZone; faceSet magnet2Faces; }
+);

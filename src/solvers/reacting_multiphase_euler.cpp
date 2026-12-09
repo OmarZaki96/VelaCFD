@@ -314,8 +314,8 @@ void TwoPhaseEulerSolver::pairDrag(const MPair& pr, fv::volScalarField& Kd) cons
     fv::volScalarField K21 = calculated(ctx, "K21");
     const bool s = pr.segregated, d12 = pr.drag[0], d21 = pr.drag[1];
     if (s) segregatedDrag(pr.a, pr.b, pr.segM, pr.segN, Ks);
-    if (d12) dragOrCdRe(pr.a, pr.b, 0, pr.residualRe[0], K12, false);
-    if (d21) dragOrCdRe(pr.b, pr.a, 0, pr.residualRe[1], K21, false);
+    if (d12) dragOrCdRe(pr.a, pr.b, 0, pr.residualRe[0], K12, 0);
+    if (d21) dragOrCdRe(pr.b, pr.a, 0, pr.residualRe[1], K21, 0);
     const SP F1 = rd(f1);
     const SP F2 = rd(f2);
     const SP ks = rd(Ks);

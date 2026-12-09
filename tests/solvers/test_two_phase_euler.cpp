@@ -369,6 +369,29 @@ void testInterfaceCompositionRefusesHenry() {
     CHECK(refused);
 }
 
+void testFaceMomentumRefusals() {
+    // faceMomentum yes is implemented for reactingTwoPhaseEulerFoam cases
+    // only: a twoPhaseEulerFoam case with it is refused by name, a reacting
+    // one constructs.
+    for (const bool reacting : {false, true}) {
+        TempDir d(reacting ? "euler9r" : "euler9");
+        writeBox(d.str(), "1027", "SchillerNaumann");
+        if (reacting) makeReacting(d.str());
+        const std::string f = d.str() + "/system/fvSolution";
+        std::string s = readText(f);
+        replaceOnce(s, "PIMPLE { nOuterCorrectors 2;", "PIMPLE { faceMomentum yes; nOuterCorrectors 2;");
+        writeText(f, s);
+        std::ostringstream log;
+        bool refused = false;
+        try {
+            solvers::TwoPhaseEulerSolver s2(d.str(), log);
+        } catch (const io::UnsupportedError& e) {
+            refused = std::string(e.what()).find("faceMomentum") != std::string::npos;
+        }
+        CHECK(refused == !reacting);
+    }
+}
+
 }  // namespace
 
 static void run() {
@@ -377,6 +400,7 @@ static void run() {
     testReactingRefusesPhaseTransfer();
     testThermalPhaseChangeRefusesSaturationModel();
     testInterfaceCompositionRefusesHenry();
+    testFaceMomentumRefusals();
     testRefusesUnknownDrag();
     testRefusesUnknownLift();
 }

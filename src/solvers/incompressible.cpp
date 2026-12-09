@@ -428,9 +428,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                                "kOmega",   "kOmegaSST",   "SpalartAllmaras"};
         static const std::set<std::string> les{"Smagorinsky", "kEqn", "WALE"};
         std::string why;
-        if (setup_.twoPhase)
-            why = "turbulence models in interFoam";
-        else if (tp.simulationType == "RAS" && !ras.count(tp.model))
+        if (tp.simulationType == "RAS" && !ras.count(tp.model))
             why = "the " + tp.model + " model";
         else if (tp.simulationType == "LES" &&
                  (!les.count(tp.model) || tp.dict.findDict("LES") == nullptr ||

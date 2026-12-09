@@ -20,15 +20,33 @@ namespace vela::solvers {
 
 namespace {
 
-const io::Dictionary& readPhysicalProperties(const io::Case& c, const std::string& caseDir) {
-    const std::string file = c.constantDir() + "/physicalProperties";
+io::Dictionary readConstantDict(const io::Case& c, const std::string& caseDir, const std::string& name) {
+    const std::string file = c.constantDir() + "/" + name;
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
+    return io::readDictionary(file, po);
+}
+
+const io::Dictionary& readPhysicalProperties(const io::Case& c, const std::string& caseDir) {
     static io::Dictionary d;
-    d = io::readDictionary(file, po);
-    io::notices().watch(d, file, {});
+    d = readConstantDict(c, caseDir, "physicalProperties");
+    io::notices().watch(d, c.constantDir() + "/physicalProperties", {});
     return d;
+}
+
+// out = a * x * magSf (every face).
+void timesMagSf(const fv::FvView v, label nFaces, scalar a, const scalar* x, scalar* out) {
+    parallel_for(nFaces, VELA_LAMBDA(label f) { out[f] = a * x[f] * v.m.magSf[f]; });
+}
+// out = mur * (sn * magSf + Mr) (every face).
+void magnetisedFlux(const fv::FvView v, label nFaces, const scalar* mur, const scalar* sn, const scalar* Mr,
+                    scalar* out) {
+    parallel_for(nFaces, VELA_LAMBDA(label f) { out[f] = mur[f] * (sn[f] * v.m.magSf[f]) + mur[f] * Mr[f]; });
+}
+// out = a * x (cells and boundary faces of a vector field).
+void scaleVectors(label n, scalar a, Vec3* x) {
+    parallel_for(n, VELA_LAMBDA(label i) { x[i] = a * x[i]; });
 }
 
 // s = a |B|^2 (cells and boundary faces).
@@ -289,6 +307,151 @@ void MhdSolver::solveInduction() {
         log_ << "magnetic flux divergence error = " << num(time_->deltaT() * sumErr / sumV) << "\n";
     }
     profileMark("induction");
+}
+
+// ============================================================= magneticFoam
+
+MagneticSolver::MagneticSolver(const std::string& caseDir, std::ostream& log)
+    : IncompressibleSolver(caseDir, log, "magnetic", [] {
+          Setup s;
+          s.passive = true;
+          s.readU = false;
+          return s;
+      }()) {
+    const fv::FvContext& ctx = *ctx_;
+    log_ << "Reading field psi\n\n";
+    psiData_ = case_.readField("psi", startTimeName_);
+    psi_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, psiData_));
+
+    log_ << "Reading transportProperties\n\n";
+    static io::Dictionary tp;
+    tp = readConstantDict(case_, caseDir, "transportProperties");
+    const std::string tpFile = case_.constantDir() + "/transportProperties";
+    io::notices().watch(tp, tpFile, {});
+
+    // magnets ((name mur Mr (x y z)) ...)
+    const label nInternal = ctx.nInternalFaces();
+    std::vector<scalar> murf(static_cast<std::size_t>(ctx.nFaces()), scalar(1));
+    std::vector<scalar> Mrf(static_cast<std::size_t>(ctx.nFaces()), scalar(0));
+    const std::vector<Vec3>& Sf = ctx.mesh().hostGeometry().faceAreas;
+    io::TokenStream ts(tp.lookupStream("magnets"), tpFile + ": magnets");
+    if (ts.peek().isLabel()) ts.next();
+    ts.expectPunct('(');
+    while (!ts.peek().isPunct(')')) {
+        std::string name;
+        double mur = 0, Mr = 0;
+        Vec3 orientation;
+        ts.expectPunct('(');
+        io::readValue(ts, name);
+        io::readValue(ts, mur);
+        io::readValue(ts, Mr);
+        io::readValue(ts, orientation);
+        ts.expectPunct(')');
+        const io::Zone* zone = nullptr;
+        for (const auto& z : case_.meshExtras().faceZones)
+            if (z.name == name) zone = &z;
+        if (!zone) throw std::runtime_error(tpFile + ": cannot find faceZone for magnet " + name);
+        for (const label f : zone->labels) {
+            if (f < 0 || f >= nInternal) {
+                io::refuse("magneticFoam magnets",
+                           tpFile + ": faceZone " + name + " has boundary faces (face " + std::to_string(f) +
+                               "): OpenFOAM v1912 magneticFoam sets only internal faces (a boundary face "
+                               "indexes past its internal field); keep the magnet faceZones inside the domain");
+            }
+            murf[static_cast<std::size_t>(f)] = static_cast<scalar>(mur);
+            Mrf[static_cast<std::size_t>(f)] =
+                static_cast<scalar>(Mr) * dot(orientation, Sf[static_cast<std::size_t>(f)]);
+        }
+    }
+    ts.expectPunct(')');
+    murf_ = std::make_unique<fv::surfaceScalarField>(ctx, "murf");
+    murf_->values().assign(murf);
+    Mrf_ = std::make_unique<fv::surfaceScalarField>(ctx, "Mrf");
+    Mrf_->values().assign(Mrf);
+    ctx_->registry().add(*psi_);
+    reportNotices(false);
+}
+
+const fv::volScalarField* MagneticSolver::findExtraScalarField(const std::string& name) const {
+    if (name == psi_->name()) return psi_.get();
+    return nullptr;
+}
+
+void MagneticSolver::extraWriteData(std::vector<io::FieldData>& data) const {
+    data.push_back(toFieldData(*psi_, psiData_));
+    if (!H_) return;
+    // [A/m] and mu0 [kg m s^-2 A^-2] * [A/m]
+    io::DimensionSet dH, dB;
+    dH.exponents = {0, -1, 0, 0, 0, 1, 0};
+    dB.exponents = {1, 0, -2, 0, 0, -1, 0};
+    io::FieldData h = toFieldData(*H_, dH, "extrapolatedCalculated");
+    h.name = "H";
+    data.push_back(std::move(h));
+    io::FieldData b = toFieldData(*B_, dB, "extrapolatedCalculated");
+    b.name = "B";
+    data.push_back(std::move(b));
+}
+
+void MagneticSolver::solve() {
+    clearSolverRecords();
+    const fv::FvContext& ctx = *ctx_;
+    fv::volScalarField& psi = *psi_;
+    const std::string pn = psi.name();
+    const fv::GradScheme gs = schemes_.grad("grad(" + pn + ")");
+    static const io::Dictionary empty;
+    const io::Dictionary* sd = case_.fvSolution().findDict("SIMPLE");
+    const label nNonOrth = (sd ? *sd : empty).getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+
+    // solve(fvm::laplacian(murf, psi) + fvc::div(murf*Mrf))
+    fv::surfaceScalarField murMr(ctx, "(murf*Mrf)");
+    {
+        const fv::surfaceScalarField zero(ctx, "zero", scalar(0));
+        magnetisedFlux(ctx.view(), ctx.nFaces(), murf_->values().data(), zero.values().data(), Mrf_->values().data(),
+                       murMr.values().data());
+    }
+    const auto divM = fv::fvc::div(murMr);
+    for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
+        fv::fvScalarMatrix P = fv::fvm::laplacian(*murf_, psi, schemes_.laplacian("laplacian(murf," + pn + ")"), gs);
+        P.addSource(divM.internal(), scalar(-1));
+        logSolve(P.solve(linearSolver(pn)));
+    }
+    profileMark("magnetic potential");
+
+    // H = fvc::reconstruct(fvc::snGrad(psi)*mesh.magSf())
+    const fv::surfaceScalarField sn = fv::fvc::snGrad(psi, schemes_.snGrad("snGrad(" + pn + ")"), gs);
+    fv::surfaceScalarField q(ctx, "(snGrad(psi)*magSf)");
+    timesMagSf(ctx.view(), ctx.nFaces(), scalar(1), sn.values().data(), q.values().data());
+    H_ = std::make_unique<fv::volVectorField>(fv::fvc::reconstruct(q));
+    // B = mu0*fvc::reconstruct(murf*fvc::snGrad(psi)*mesh.magSf() + murf*Mrf)
+    magnetisedFlux(ctx.view(), ctx.nFaces(), murf_->values().data(), sn.values().data(), Mrf_->values().data(),
+                   q.values().data());
+    B_ = std::make_unique<fv::volVectorField>(fv::fvc::reconstruct(q));
+    const scalar mu0 = scalar(4.0 * M_PI * 1e-7);
+    scaleVectors(ctx.nCells(), mu0, B_->internal().data());
+    scaleVectors(ctx.nBoundaryFaces(), mu0, B_->boundary().data());
+    profileMark("magnetic field");
+}
+
+int MagneticSolver::run() {
+    log_ << "Calculating the magnetic field potential\n";
+    startFunctionObjects();
+    time_->increment();
+    ctx_->registry().setTime(time_->value());
+    ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+    solve();
+    ++nIterations_;
+    time_->forceWrite();
+    log_ << "\nCreating field H for time " << time_->timeName() << "\n";
+    log_ << "\nCreating field B for time " << time_->timeName() << "\n";
+    writeFields();
+    logExecutionTime();
+    executeFunctionObjects();
+    endFunctionObjects();
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "\nEnd\n\n" << std::flush;
+    return 0;
 }
 
 }  // namespace vela::solvers

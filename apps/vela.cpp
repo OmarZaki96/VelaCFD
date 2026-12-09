@@ -44,23 +44,24 @@
 #include "vela/solvers/xi.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
-#include "vela/utilities/create_baffles.hpp"
-#include "vela/utilities/transform_points.hpp"
-#include "vela/utilities/extrude_mesh.hpp"
-#include "vela/utilities/merge_meshes.hpp"
-#include "vela/utilities/refine_mesh.hpp"
-#include "vela/utilities/set_alpha_field.hpp"
-#include "vela/utilities/surface_feature_extract.hpp"
-#include "vela/utilities/renumber_mesh.hpp"
-#include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/check_mesh.hpp"
+#include "vela/utilities/create_baffles.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
+#include "vela/utilities/merge_meshes.hpp"
+#include "vela/utilities/merge_or_split_baffles.hpp"
+#include "vela/utilities/refine_mesh.hpp"
+#include "vela/utilities/renumber_mesh.hpp"
+#include "vela/utilities/set_alpha_field.hpp"
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/subset_mesh.hpp"
+#include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/topo_set.hpp"
+#include "vela/utilities/transform_points.hpp"
 
 namespace {
 
@@ -121,7 +122,8 @@ enum class Kind {
     electrostatic,
     dsmc,
     dsmcInitialise,
-    mhd
+    mhd,
+    magnetic
 };
 
 struct Application {
@@ -157,6 +159,7 @@ const std::vector<Application> applications = {
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
+    {"magneticFoam", Kind::magnetic, "magnetic field of permanent magnets (one potential solve)"},
     {"mhdFoam", Kind::mhd, "incompressible laminar magnetohydrodynamics (PISO + magnetic induction)"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"dsmcFoam", Kind::dsmc, "direct simulation Monte Carlo of rarefied multi-species gas flows (the dsmc cloud)"},
@@ -255,6 +258,7 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -318,6 +322,8 @@ int main(int argc, char** argv) {
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mergeOrSplitBaffles")
+        return utilities::runMergeOrSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFeatureExtract")
         return utilities::runSurfaceFeatureExtract(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setAlphaField")
@@ -458,6 +464,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
             case Kind::electrostatic:
                 return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str());
+            case Kind::magnetic:
+                return apps::runSolver<solvers::MagneticSolver>(o, label.c_str());
             case Kind::mhd:
                 return apps::runSolver<solvers::MhdSolver>(o, label.c_str());
             case Kind::financial:

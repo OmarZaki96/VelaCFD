@@ -19,6 +19,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela changeDictionary` | changeDictionary | done |
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
 | `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
+| `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge and `-detectOnly`; not `-split`) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
@@ -639,6 +640,47 @@ tutorial Allruns, each replayed with OpenFOAM's mesh tools (10 identical;
 circuitBoardCooling's STL baffles are refused, and foamyHexMesh's mixer
 cannot run here). Every file of the case must hold the same tokens. A
 must-fail control compares against a cyclic baffle.
+
+## mergeOrSplitBaffles
+
+```bash
+vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] [-detectOnly]
+```
+
+Merges baffles back into internal faces as OpenFOAM's mergeOrSplitBaffles
+does without `-split`:
+
+- Two boundary faces with the same points become one internal face, owned
+  by the lower of their two cells and taking that cell's face. Internal
+  faces are written upper-triangular; the boundary faces left keep their
+  order, and patches that lose all their faces stay with no faces. Points
+  and cells do not change (a cavity split by createBaffles merges back to
+  the blockMesh mesh).
+- The labels of the merged faces go to the faceSet `duplicateFaces` beside
+  the mesh read (`constant/polyMesh/sets`), as text, in OpenFOAM's hash
+  order. `-detectOnly` writes only this set.
+- Face zones keep a merged face where its owner-side face was, with that
+  face's flip; labels are renumbered and sorted.
+- The mesh and the volume fields go to startTime + deltaT, or with
+  `-overwrite` to `constant` and the start time. A patch that loses faces
+  keeps the values of the faces left; an emptied patch's value is written
+  `nonuniform 0()` (`nonuniform 0` in binary).
+
+Not supported yet: `-split` (duplicating the points of baffles; its point
+numbering is not decoded), duplicate faces on coupled patches, entries
+other than `value` with per-face data on a patch that loses faces,
+`-dict`, `-parallel`.
+
+### Validation
+
+The `mergeOrSplitBaffles` section of
+`tests/utilities/openfoam_validation.sh` makes baffles in a 6x5 cavity
+with OpenFOAM's createBaffles (on new patches, and on existing patches
+with nonuniform and uniform values) and runs both tools on it with and
+without `-overwrite`, with `-detectOnly`, and in binary, then replays the
+tutorial merges (sphereDrop's Allrun and Allrun-parallel). Every file of
+the case must hold the same tokens (the faceSet as an unordered set). A
+must-fail control merges another case; `-split` must be refused.
 
 ## transformPoints
 
