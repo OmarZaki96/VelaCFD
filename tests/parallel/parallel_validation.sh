@@ -61,9 +61,10 @@ needsShim() { [ -n "$OFENV" ] && [[ $1 == interFoam || $1 == *EulerFoam ]]; }
 ofRun() {  # solver args...: OpenFOAM solvers, interFoam and the Euler solvers with the shim
     if needsShim "$1"; then LD_PRELOAD="$OFENV" "$@"; else "$@"; fi
 }
+# OFEXTRA: a per-case library preloaded into OpenFOAM's run as well.
 ofMpi() {  # n solver
     if needsShim "$2"; then
-        $MPIRUN -np "$1" -x LD_PRELOAD="$OFENV" "$2" -parallel
+        $MPIRUN -np "$1" -x LD_PRELOAD="$OFENV${OFEXTRA:+:$OFEXTRA}" "$2" -parallel
     else
         $MPIRUN -np "$1" "$2" -parallel
     fi
@@ -339,6 +340,54 @@ cases+=("bubbleColumnMultiphase reactingMultiphaseEulerFoam 0.02 1_3_1 3 $eulerF
 eulerCase multiphaseEulerFoam bubbleColumn "$WORK/bubbleColumnMultiphaseEuler" 0.05
 cases+=("bubbleColumnMultiphaseEuler multiphaseEulerFoam 0.05 2_2_1 4 $eulerFields")
 
+# Kinetic theory with Schaeffer friction across processor patches: the RAS
+# LBend tutorial with a seeded solids fraction 0.2-0.51 (as the
+# LBendFriction case of the reacting two-phase gate), 3 steps of 1e-6 s.
+# v1912's JohnsonJacksonParticleSlip reads partialSlip's uninitialised
+# refValue, so OpenFOAM's run preloads a zero-filling operator new.
+# OpenFOAM's decomposed run differs from its serial one by 2e-7 here (VelaCFD's
+# serial run matches OpenFOAM's serial one to 3e-9).
+declare -A ofExtra
+if [ -n "$OFENV" ]; then
+    printf '%s\n' '#include <cstdlib>' '#include <new>' \
+        'void* operator new(std::size_t n) { void* p = std::calloc(n ? n : 1, 1); if (!p) throw std::bad_alloc(); return p; }' \
+        'void* operator new[](std::size_t n) { return ::operator new(n); }' \
+        'void operator delete(void* p) noexcept { std::free(p); }' \
+        'void operator delete[](void* p) noexcept { std::free(p); }' \
+        'void operator delete(void* p, std::size_t) noexcept { std::free(p); }' \
+        'void operator delete[](void* p, std::size_t) noexcept { std::free(p); }' > "$WORK/shim/zeronew.cpp"
+    c++ -shared -fPIC -O2 -o "$WORK/shim/libzeronew.so" "$WORK/shim/zeronew.cpp"
+    ofExtra[LBendFriction]="$WORK/shim/libzeronew.so"
+fi
+c="$WORK/LBendFriction"
+newCase "$TUT/multiphase/reactingTwoPhaseEulerFoam/RAS/LBend" "$c"
+fd -entry writeCompression -set off "$c/system/controlDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry functions -remove "$c/system/controlDict" || true
+fd -entry deltaT -set 1e-06 "$c/system/controlDict"
+fd -entry endTime -set 3e-06 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+for k in p_rgh p_rghFinal; do
+    fd -entry "solvers/$k" -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+done
+for k in $(foamDictionary -keywords -entry solvers "$c/system/fvSolution" | grep -v 'p_rgh\|alpha\|(h|e)'); do
+    fd -entry "solvers/$k" -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }' "$c/system/fvSolution"
+done
+fd -entry 'solvers/"(h|e).*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-30; relTol 0; maxIter 10; minIter 1; }' "$c/system/fvSolution"
+for k in muF sigma; do
+    fd -entry "boundaryField/wall.*/$k" -remove "$c/0/U.solids"
+    fd -entry "boundaryField/wall.*/$k" -remove "$c/0/Theta.solids"
+done
+fd -entry 'boundaryField/wall.*/restitutionCoefficient' -remove "$c/0/U.solids"
+fd -entry blending/default/residualAlpha -remove "$c/constant/phaseProperties"
+fd -entry mixture/equationOfState -remove "$c/constant/thermophysicalProperties.gas"
+python3 "$HERE/../multiphase/lbend_seed.py" "$c" 0.2 0.155 > /dev/null || { echo "$c: seeding failed"; exit 1; }
+cases+=("LBendFriction reactingTwoPhaseEulerFoam 3e-06 2_2_1 4 alpha.solids p_rgh p U.gas U.solids T.gas T.solids Theta.solids nut.solids phi.gas phi.solids")
+
 # Moving meshes: mixerVesselAMI2D (solidBody rotation of the rotor zone,
 # cyclicAMI between rotor and stator), with the AMI pair on one processor
 # and split between processors (the AMI weights and halo rebuilt after each
@@ -584,7 +633,7 @@ for entry in "${cases[@]}"; do
     decomposed "$base" "$of" "$dec" "$n"
     decomposed "$base" "$v" "$dec" "$n"
     decomposed "$base" "$vc" "$dec" "$n"
-    (cd "$of" && ofMpi "$n" $ofSolver > log.$ofSolver 2>&1) ||
+    (cd "$of" && OFEXTRA=${ofExtra[$name]:-} ofMpi "$n" $ofSolver > log.$ofSolver 2>&1) ||
         { echo "  OpenFOAM $ofSolver -parallel failed"; tail "$of/log.$ofSolver"; exit 1; }
     reconstruct "$of" || { echo "  reconstructPar (OpenFOAM) failed"; exit 1; }
     ref="$of"
@@ -663,6 +712,9 @@ for entry in "${cases[@]}"; do
     elif [ -f "$vc/constant/thermophysicalProperties.water" ]; then
         sed -i 's/^\( *rho0  *\)1027;/\11028;/' "$vc/constant/thermophysicalProperties.water"
         grep -q "rho0  *1028;" "$vc/constant/thermophysicalProperties.water" || { echo "  control edit failed"; fail=1; }
+    elif [ -f "$vc/constant/thermophysicalProperties.solids" ]; then
+        sed -i 's/^\( *rho  *\)2480;/\12482.48;/' "$vc/constant/thermophysicalProperties.solids"
+        grep -q "rho  *2482.48;" "$vc/constant/thermophysicalProperties.solids" || { echo "  control edit failed"; fail=1; }
     elif [[ $ofSolver == *EulerFoam ]]; then
         python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water rho 1.001 > /dev/null
     elif [ -f "$vc/constant/thermophysicalProperties" ]; then

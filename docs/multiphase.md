@@ -898,7 +898,12 @@ Decomposed runs of the other features (RAS, IATE, population balance,
 thermal phase change and wall boiling, fvOptions sources, MRF without a
 zone next to a processor patch, damBreak4phase) were checked against
 OpenFOAM's decomposed runs too (1e-7 or better). The Schaeffer frictional
-stress and MRF zones next to coupled patches are still refused there.
+viscosity takes the coupled evaluation of its cell values on cyclic and
+processor patches; the gate's LBendFriction case (seeded LBend, 4
+processes) matches VelaCFD's serial run to 5e-9 and OpenFOAM's decomposed
+run to 2e-7 (OpenFOAM's decomposed run itself differs from its serial run
+by 2e-7, which VelaCFD's serial run matches to 3e-9). MRF zones next to
+coupled patches are still refused there.
 
 `tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `twoPhaseEulerFoam` and `vela -strict` on the laminar

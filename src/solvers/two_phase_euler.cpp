@@ -1759,12 +1759,6 @@ void schaefferNu(const fv::FvContext& ctx, const KtCoeffs& kc, const fv::volScal
                  Array<scalar>& nfI, Array<scalar>& nfB) {
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), ni = ctx.nInternalFaces();
-    for (label p = 0; p < U.nPatches(); ++p) {
-        if (U.patchField(p).coupled())
-            io::refuse("kineticTheory Schaeffer coupled",
-                       "the Schaeffer frictional stress is not implemented on coupled patches yet (patch " +
-                           ctx.patches()[p].name + ")");
-    }
     nfI = Array<scalar>(nc);
     nfB = Array<scalar>(nb);
     const scalar sinPhi = std::sin(kc.phi);
@@ -1788,19 +1782,31 @@ void schaefferNu(const fv::FvContext& ctx, const KtCoeffs& kc, const fv::volScal
                 o[c] = scalar(0.5) * pf * sinPhi / (sqrtS(scalar(1.0 / 3.0) * sqrS(tr) - II) + scalar(1e-15));
             });
     }
-    if (nb == 0) return;
-    scalar* o = nfB.data();
-    const scalar* a = alpha.boundary().data();
-    const scalar* r = rho.boundary().data();
-    const Vec3* ub = U.boundary().data();
-    const Vec3* ui = U.internal().data();
-    parallel_for(
-        nb, VELA_LAMBDA(label b) {
-            const label f = ni + b;
-            const Vec3 sn = (ub[b] - ui[v.m.owner[f]]) * v.m.deltaCoeffs[f];
-            const scalar pf = ktPf(kc, a[b]) / r[b];
-            o[b] = pf * sinPhi / (sqrtS(dot(sn, sn)) + scalar(1e-15));
-        });
+    if (nb > 0) {
+        scalar* o = nfB.data();
+        const scalar* a = alpha.boundary().data();
+        const scalar* r = rho.boundary().data();
+        const Vec3* ub = U.boundary().data();
+        const Vec3* ui = U.internal().data();
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                const label f = ni + b;
+                const Vec3 sn = (ub[b] - ui[v.m.owner[f]]) * v.m.deltaCoeffs[f];
+                const scalar pf = ktPf(kc, a[b]) / r[b];
+                o[b] = pf * sinPhi / (sqrtS(dot(sn, sn)) + scalar(1e-15));
+            });
+    }
+    // Coupled patches (cyclic, processor): the coupled evaluation of the
+    // cell values (OpenFOAM's nuf.correctBoundaryConditions()). Building
+    // the field exchanges halos, so every rank does it.
+    bool anyCoupled = false;
+    for (label p = 0; p < U.nPatches(); ++p) anyCoupled = anyCoupled || U.patchField(p).coupled();
+    if (!parallel::any(anyCoupled)) return;
+    fv::volScalarField nuf = calculated(ctx, "Schaeffer:nu");
+    nuf.setInternal(nfI);
+    if (nb > 0) nuf.boundary() = nfB.clone();
+    nuf.evaluateCoupled();
+    if (nb > 0) nfB = nuf.boundary().clone();
 }
 
 }  // namespace
