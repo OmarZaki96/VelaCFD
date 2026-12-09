@@ -1067,7 +1067,11 @@ Array<scalar> FluidThermo::kappaEffBoundary(const fv::volScalarField* alphat) co
     scalar* o = out.data();
     const scalar* a = alpha_->boundary().data();
     const scalar* at = alphat ? alphat->boundary().data() : nullptr;
-    parallel_for(out.size(), VELA_LAMBDA(label b) { o[b] = o[b] * (at ? a[b] + at[b] : a[b]); });
+    // One kernel per case (nvcc 12.6.3 stalls on null-pointer choices in loops).
+    if (at)
+        parallel_for(out.size(), VELA_LAMBDA(label b) { o[b] = o[b] * (a[b] + at[b]); });
+    else
+        parallel_for(out.size(), VELA_LAMBDA(label b) { o[b] = o[b] * a[b]; });
     return out;
 }
 
