@@ -937,8 +937,29 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   the pressure solution; the velocities are reconstructed from the phase
   fluxes. Lift and wall lubrication enter as `interpolate(alpha_d)
   flux(Fi)` face forces (wall-damped lift with `interpolate(limiter)`),
-  turbulent dispersion as `rAUf interpolate(D) snGrad(alpha)|Sf|`. With
-  faceMomentum, phase pressure and MRF are refused (not implemented yet).
+  turbulent dispersion as `rAUf interpolate(D) snGrad(alpha)|Sf|`, the
+  phase pressure as `rAUf_i interpolate(pPrime_i) snGrad(alpha_i)|Sf|`.
+  With faceMomentum, MRF is refused (not implemented yet).
+- **Granular phases** (the fluidisedBed tutorials): RAS `phasePressure` and
+  `kineticTheory` particle phases and the `Ergun`, `WenYu` and
+  `GidaspowErgunWenYu` drags, as in twoPhaseEulerFoam cases. The phase
+  pressure enters each phase's flux as
+  `interpolate(rAU_i pPrime_i) snGrad(alpha_i)|Sf|` (in the reacting order:
+  lift, wall lubrication, phase pressure, turbulent dispersion).
+  `implicitPhasePressure` is read from each phase's fraction solver
+  dictionary and applies when both phases have it: the fraction equation
+  then diffuses with `DByAf_1 + DByAf_2` (each phase's `rAU pPrime` face
+  coefficient, plus the dispersion's of the stored pair's first phase).
+- **MRF** zones (`constant/MRFProperties`) with `faceMomentum no`: each
+  phase's `MRF.DDt(alpha rho, U)`, the virtual mass's
+  `MRF.DDt(Vm, U - U_other)` (`DUDt` itself has no frame term), the
+  absolute old and other-phase fluxes in the ddt and drag corrections, and
+  the relative mixture flux in the pressure equation.
+- As in v1912, a phase's substantive derivative `DUDt` and kinetic energy
+  `K` are first evaluated when the virtual mass or the energy equation asks
+  for them, after the momentum matrices updated the velocity conditions
+  (an `interstitialInletVelocity` inlet then holds the solved fraction),
+  and refreshed after every pressure solution.
 - **fvOptions** of type `scalarSemiImplicitSource` and
   `vectorSemiImplicitSource` (the steamInjection tutorial's injection), on
   `U.<phase>`, the phase energy, species `Yi` and, for mass,
@@ -956,18 +977,19 @@ Implemented: pure phases (`purePhaseModel`) with `heRhoThermo` and
 diameters, SchillerNaumann and segregated drag, constantCoefficient virtual
 mass, RanzMarshall heat transfer, linear or no blending, constant surface
 tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
-steps, lift, wall lubrication and turbulent dispersion, and the phase
-turbulence models RAS
-`kEpsilon`, `kOmegaSST` and `mixtureKEpsilon` and LES `Smagorinsky`,
+steps, lift, wall lubrication and turbulent dispersion, the Ergun, WenYu
+and GidaspowErgunWenYu drags, and the phase turbulence models RAS
+`kEpsilon`, `kOmegaSST`, `mixtureKEpsilon`, `phasePressure` and
+`kineticTheory` and LES `Smagorinsky`,
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 gas phases and saturated interface-composition phase change. Refused:
 other phase systems (population balance, phase change with more than two
 phases), multi-component phases in N-phase systems, multi-component
 liquids (const/eConst species, so the `Henry`, `Raoult` and
 `nonRandomTwoLiquid` compositions and the bubbleColumnEvaporatingDissolving
-tutorial), other phase models, `kineticTheory` and `phasePressure`, `implicitPhasePressure`, IATE,
+tutorial), other phase models, IATE,
 `phaseTransfer` models, wall boiling (`alphatPhaseChangeWallFunction`), MRF
-(not implemented yet in this mode), and everything
+with `faceMomentum yes` (not implemented yet), and everything
 `twoPhaseEulerFoam` cases refuse.
 
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`
@@ -993,11 +1015,16 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
 | bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
+| bubbleColumnMRF | as bubbleColumnLinear with an MRF rotor zone (2 rad/s) across the water column, 6 steps of 1e-3 s (rotation amplifies round-off: v1912's own velocities move by 2e-7 within two tutorial steps when the p_rgh tolerance changes) | 0.006 | L2 ~1e-7 |
 | steamInjection | thermal phase change: the steamInjection tutorial without its injection source, faceMomentum no, upwind convection, a seeded steam cloud and temperatures around Tsat, 30 steps | 0.03 | ~4e-10 |
 | steamInjectionFace | as steamInjection with faceMomentum yes, as the tutorial ships | 0.03 | ~3e-9 |
 | steamInjectionSource | as steamInjection with the tutorial's fvOptions injection (steam mass, energy and the commented-out momentum source) from t = 0 | 0.03 | ~3e-10 |
 | steamInjectionSourceFace | as steamInjectionSource with faceMomentum yes | 0.03 | ~3e-9 |
 | bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace, bubbleColumnDispersionSwappedFace | those cases with faceMomentum yes | 0.02 | ~2e-9 |
+| fluidisedBed | laminar fluidisedBed tutorial (phasePressure particles, implicit phase pressure, GidaspowErgunWenYu drag, virtual mass), faceMomentum no, linear energy convection, 5 steps | 0.001 | ~6e-10 |
+| fluidisedBedFace | as fluidisedBed with faceMomentum yes, as the tutorial ships | 0.001 | ~1e-10 |
+| fluidisedBedRAS | RAS fluidisedBed tutorial (kineticTheory particles, kEpsilon air), faceMomentum no, linear energy convection, 5 steps; held to 1e-6 (the friction stress amplifies round-off: v1912's own frictional viscosity moves by 7e-8 when the p_rgh tolerance changes) | 0.001 | ~2e-7 |
+| fluidisedBedRASFace | as fluidisedBedRAS with faceMomentum yes, as the tutorial ships | 0.001 | ~9e-8 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
 

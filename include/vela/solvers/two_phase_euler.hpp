@@ -335,6 +335,7 @@ public:
     void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
     void updateKineticEnergy(int i);
     // DDtU.H.
+    void lazyFirstKinematics();
     void substantiveDerivative(int i, bool mrf = true);
     // p_rgh = p - rho gh on cells and the boundary faces that take
     // assignments.
@@ -431,6 +432,7 @@ private:
     MBlending mblending_[6];
     scalar deltaN_ = 0;
     bool reacting_ = false;
+    bool firstKinematics_ = true;  ///< reacting: DUDt and K not evaluated yet this run
     bool multiphaseSystem_ = false;
     io::FieldData pData_, dgdtData_;
     std::unique_ptr<fv::volScalarField> rho_;
