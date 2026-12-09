@@ -6,8 +6,9 @@
 // (two-resistance heat transfer, the heatTransfer.<phase> tables) and the
 // interfacial mass transfer iDmdt that the latent heat of the saturation
 // model implies. iDmdt is positive into the first phase of the pair as v1912
-// stores it (pcPhase1_); the momentum, energy and pressure equations take it
+// stores it (pcp().a); the momentum, energy and pressure equations take it
 // through phaseChangeDmdt and phaseChangeHeatTransfer.
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -78,9 +79,55 @@ void TwoPhaseEulerSolver::readSaturation(const io::Dictionary& pp, const std::st
 }
 
 void TwoPhaseEulerSolver::readSideHeatTransfer(const io::Dictionary& pp, const std::string& src) {
+    // heatTransfer.<phase> names the model of that phase's side of each
+    // pair, per ordered pair (d in c).
     const std::vector<std::string> types = {"RanzMarshall", "spherical", "constantNu"};
-    for (int side = 0; side < 2; ++side) {
-        const std::string key = "heatTransfer." + phases_[static_cast<std::size_t>(side)].name;
+    const auto index = [&](const std::string& n) {
+        for (std::size_t j = 0; j < phases_.size(); ++j)
+            if (phases_[j].name == n) return static_cast<int>(j);
+        return -1;
+    };
+    if (multiphaseSystem_) {
+        // The pairs: every pair named in a heatTransfer.<phase> table, in the
+        // order of the phase pairs; phase1 of v1912's stored pair first.
+        std::vector<std::string> names;
+        for (const Phase& ph : phases_) names.push_back(ph.name);
+        const euler::PairOrientation po = euler::reactingPairOrientation(pp, names);
+        std::vector<std::pair<int, int>> listed;
+        for (const Phase& ph : phases_) {
+            const std::string key = "heatTransfer." + ph.name;
+            if (!pp.findEntry(key)) continue;
+            for (const PairEntry& p : pairTable(pp, key, false)) listed.emplace_back(index(p.first), index(p.second));
+        }
+        pcPairs_.clear();
+        for (std::size_t q = 0; q < mpairs_.size(); ++q) {
+            const MPair& mp = mpairs_[q];
+            bool found = false;
+            for (const auto& [x, y] : listed) found = found || (x == mp.a && y == mp.b) || (x == mp.b && y == mp.a);
+            if (!found) continue;
+            PcPair pr;
+            pr.mpair = static_cast<int>(q);
+            const std::string& na = phases_[static_cast<std::size_t>(mp.a)].name;
+            const auto st = po.stored.find(euler::PairOrientation::key(na, phases_[static_cast<std::size_t>(mp.b)].name));
+            const bool swap = st != po.stored.end() && st->second != na;
+            pr.a = swap ? mp.b : mp.a;
+            pr.b = swap ? mp.a : mp.b;
+            std::string n2 = phases_[static_cast<std::size_t>(pr.b)].name;
+            if (!n2.empty()) n2[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(n2[0])));
+            pr.name = phases_[static_cast<std::size_t>(pr.a)].name + "And" + n2;
+            pcPairs_.push_back(std::move(pr));
+        }
+        for (const auto& [x, y] : listed) {
+            bool found = false;
+            for (const PcPair& pr : pcPairs_) found = found || (x == pr.a && y == pr.b) || (x == pr.b && y == pr.a);
+            if (!found || x < 0 || y < 0)
+                throw std::runtime_error(src + ": a heatTransfer.<phase> entry names a pair without phase pair "
+                                               "models");
+        }
+        pcCur_ = 0;
+    }
+    for (std::size_t s = 0; s < phases_.size(); ++s) {
+        const std::string key = "heatTransfer." + phases_[s].name;
         if (!pp.findEntry(key)) continue;
         for (const PairEntry& p : pairTable(pp, key, false)) {
             const std::string type = p.dict.get<std::string>("type");
@@ -92,8 +139,15 @@ void TwoPhaseEulerSolver::readSideHeatTransfer(const io::Dictionary& pp, const s
                                                     p.first + " " + p.kind + " " + p.second +
                                                     ") is not implemented (RanzMarshall, spherical, constantNu "
                                                     "for an ordered pair)");
-            const int disp = p.first == phases_[0].name ? 0 : 1;
-            SideHeatTransfer& m = sideHT_[static_cast<std::size_t>(side)][static_cast<std::size_t>(disp)];
+            const int disp = index(p.first), cont = index(p.second);
+            PcPair* pr = nullptr;
+            for (PcPair& x : pcPairs_)
+                if ((x.a == disp && x.b == cont) || (x.a == cont && x.b == disp)) pr = &x;
+            const int si = static_cast<int>(s);
+            if (!pr || (si != pr->a && si != pr->b))
+                throw std::runtime_error(src + ": " + key + ": (" + p.first + " in " + p.second +
+                                         ") is not a pair of phase " + phases_[s].name);
+            SideHeatTransfer& m = pr->side[si == pr->a ? 0 : 1][disp == pr->a ? 0 : 1];
             m.present = true;
             m.type = t;
             m.residualAlpha = p.dict.findEntry("residualAlpha") ? entryValue(p.dict, "residualAlpha")
@@ -101,30 +155,43 @@ void TwoPhaseEulerSolver::readSideHeatTransfer(const io::Dictionary& pp, const s
             if (t == 2) m.Nu = entryValue(p.dict, "Nu");
         }
     }
-    for (int side = 0; side < 2; ++side)
-        if (!sideHT_[static_cast<std::size_t>(side)][0].present && !sideHT_[static_cast<std::size_t>(side)][1].present)
-            throw std::runtime_error(src + ": a heat transfer model for the " +
-                                     phases_[static_cast<std::size_t>(side)].name + " side of the (" + phases_[0].name +
-                                     " " + phases_[1].name + ") pair is not specified");
+    for (const PcPair& pr : pcPairs_)
+        for (int sp = 0; sp < 2; ++sp)
+            if (!pr.side[static_cast<std::size_t>(sp)][0].present && !pr.side[static_cast<std::size_t>(sp)][1].present)
+                throw std::runtime_error(src + ": a heat transfer model for the " +
+                                         phases_[static_cast<std::size_t>(sp == 0 ? pr.a : pr.b)].name +
+                                         " side of the (" + phases_[static_cast<std::size_t>(pr.a)].name + " " +
+                                         phases_[static_cast<std::size_t>(pr.b)].name + ") pair is not specified");
 }
 
 void TwoPhaseEulerSolver::sideHeatTransferK(int side, scalar residualOverride, Array<scalar>& K) const {
-    // BlendedInterfacialModel::K(residualAlpha): K_(1 in 2) f1 + K_(2 in 1)
-    // f2, each model on the side's table:
+    // BlendedInterfacialModel::K(residualAlpha) of phase side's models of
+    // the current pair: K_(1 in 2) f1 + K_(2 in 1) f2 (the blending pair's
+    // order), each model on the side's table:
     //   RanzMarshall 6 max(alpha_d, r) kappa_c (2 + 0.6 Re^1/2 Pr^1/3)/d^2,
     //   spherical    60 max(alpha_d, r) kappa_c/d^2,
     //   constantNu   6 max(alpha_d, r) kappa_c Nu/d^2,
     // Re = |Ur| d/nu_c, Pr = nu_c Cpv_c rho_c/kappa_c; cells only.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
+    const PcPair& pr = pcp();
     fv::volScalarField f1 = calculated(ctx, "f1");
     fv::volScalarField f2 = calculated(ctx, "f2");
-    blending(2, f1, f2);
+    int first = 0;
+    if (multiphaseSystem_) {
+        const MPair& mp = mpairs_[static_cast<std::size_t>(pr.mpair)];
+        pairBlending(2, mp, f1, f2);
+        first = mp.a;
+    } else {
+        blending(2, f1, f2);
+    }
+    const int second = first == pr.a ? pr.b : pr.a;
+    const std::size_t sp = side == pr.a ? 0 : 1;
     zeroedArrayS(K, nc);
-    for (int disp = 0; disp < 2; ++disp) {
-        const SideHeatTransfer& m = sideHT_[static_cast<std::size_t>(side)][static_cast<std::size_t>(disp)];
+    for (int disp : {first, second}) {
+        const SideHeatTransfer& m = pr.side[sp][disp == pr.a ? 0 : 1];
         if (!m.present) continue;
-        const int cont = 1 - disp;
+        const int cont = disp == pr.a ? pr.b : pr.a;
         const Phase& pd = phases_[static_cast<std::size_t>(disp)];
         const Phase& pc = phases_[static_cast<std::size_t>(cont)];
         fv::volScalarField d = calculated(ctx, "d");
@@ -143,7 +210,7 @@ void TwoPhaseEulerSolver::sideHeatTransferK(int side, scalar residualOverride, A
         const scalar* ad = pd.alpha->internal().data();
         const Vec3* Ud = pd.U->internal().data();
         const Vec3* Uc = pc.U->internal().data();
-        const scalar* w = disp == 0 ? f1.internal().data() : f2.internal().data();
+        const scalar* w = disp == first ? f1.internal().data() : f2.internal().data();
         const scalar res = residualOverride >= 0 ? residualOverride : m.residualAlpha;
         const int type = m.type;
         const scalar NuC = m.Nu;
@@ -170,7 +237,7 @@ void TwoPhaseEulerSolver::sideHeatTransferK(int side, scalar residualOverride, A
 void TwoPhaseEulerSolver::saturationTemperature(Array<scalar>& Tsat) const {
     const label nc = ctx_->nCells();
     Tsat = Array<scalar>(nc);
-    saturationTemperature(phases_[static_cast<std::size_t>(pcPhase1_)].thermo->p().internal().data(), nc,
+    saturationTemperature(phases_[static_cast<std::size_t>(pcp().a)].thermo->p().internal().data(), nc,
                           Tsat.data());
 }
 
@@ -218,9 +285,14 @@ void TwoPhaseEulerSolver::saturationTemperature(const scalar* p, label n, scalar
 }
 
 void TwoPhaseEulerSolver::initInterfaceThermo() {
+    for (pcCur_ = 0; pcCur_ < pcPairs_.size(); ++pcCur_) initPairInterfaceThermo();
+    pcCur_ = 0;
+}
+
+void TwoPhaseEulerSolver::initPairInterfaceThermo() {
     // Tf = (H1 T1 + H2 T2)/max(H1 + H2, SMALL), iDmdt = 0 (or read).
     const label nc = ctx_->nCells();
-    const int a = pcPhase1_, b = 1 - pcPhase1_;
+    const int a = pcp().a, b = pcp().b;
     Array<scalar> H1, H2;
     sideHeatTransferK(a, scalar(-1), H1);
     sideHeatTransferK(b, scalar(-1), H2);
@@ -228,23 +300,32 @@ void TwoPhaseEulerSolver::initInterfaceThermo() {
     const scalar* h2 = H2.data();
     const scalar* T1 = phases_[static_cast<std::size_t>(a)].thermo->T().internal().data();
     const scalar* T2 = phases_[static_cast<std::size_t>(b)].thermo->T().internal().data();
-    Tf_ = Array<scalar>(nc);
-    scalar* o = Tf_.data();
+    pcp().Tf = Array<scalar>(nc);
+    scalar* o = pcp().Tf.data();
     parallel_for(
         nc, VELA_LAMBDA(label c) { o[c] = (h1[c] * T1[c] + h2[c] * T2[c]) / maxS(h1[c] + h2[c], kSmallValue); });
-    zeroedArrayS(iDmdt_, nc);
+    zeroedArrayS(pcp().iDmdt, nc);
     if (interfaceComposition_) {
         resolveCompositionSpecies();
         return;
     }
-    const std::string name = "iDmdt." + pcPairName_;
+    const std::string name = "iDmdt." + pcp().name;
     if (case_.hasField(name, startTimeName_)) {
         fv::volScalarField f = makeVolField<scalar>(*ctx_, case_.readField(name, startTimeName_));
-        iDmdt_ = f.internal().clone();
+        pcp().iDmdt = f.internal().clone();
     }
 }
 
 void TwoPhaseEulerSolver::correctInterfaceThermo() {
+    if (interfaceComposition_) {
+        correctCompositionInterfaceThermo();
+        return;
+    }
+    for (pcCur_ = 0; pcCur_ < pcPairs_.size(); ++pcCur_) correctPairInterfaceThermo();
+    pcCur_ = 0;
+}
+
+void TwoPhaseEulerSolver::correctPairInterfaceThermo() {
     // ThermalPhaseChangePhaseSystem::correctInterfaceThermo:
     //   L = (neg0(iDmdt) hf2 + pos(iDmdt) h2) - (pos0(iDmdt) hf1 + neg(iDmdt) h1)
     //   (hf at Tsat; enthalpies h = e + p/rho for internal-energy phases),
@@ -256,7 +337,7 @@ void TwoPhaseEulerSolver::correctInterfaceThermo() {
         return;
     }
     const label nc = ctx_->nCells();
-    const int a = pcPhase1_, b = 1 - pcPhase1_;
+    const int a = pcp().a, b = pcp().b;
     const thermo::FluidThermo& th1 = *phases_[static_cast<std::size_t>(a)].thermo;
     const thermo::FluidThermo& th2 = *phases_[static_cast<std::size_t>(b)].thermo;
     Array<scalar> Tsat;
@@ -286,8 +367,8 @@ void TwoPhaseEulerSolver::correctInterfaceThermo() {
     const scalar* h2 = H2.data();
     const bool pc = phaseChange_;
     const scalar rel = iDmdtRelax_;
-    scalar* m = iDmdt_.data();
-    scalar* tf = Tf_.data();
+    scalar* m = pcp().iDmdt.data();
+    scalar* tf = pcp().Tf.data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar hf1 = e1 ? P1.HE(p[c], ts[c]) + p[c] / r1[c] : P1.HE(p[c], ts[c]);
@@ -310,21 +391,21 @@ void TwoPhaseEulerSolver::correctInterfaceThermo() {
         const scalar sum = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return x[c]; });
         log_ << ": min = " << num(mn) << ", mean = " << num(sum / static_cast<scalar>(nc)) << ", max = " << num(hi);
     };
-    log_ << "Tf." << pcPairName_;
+    log_ << "Tf." << pcp().name;
     stats(tf);
     log_ << "\n";
     if (phaseChange_) {
         const fv::FvView v = ctx_->view();
-        log_ << "iDmdt." << pcPairName_;
+        log_ << "iDmdt." << pcp().name;
         stats(m);
         const scalar I = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * m[c]; });
         log_ << ", integral = " << num(I) << "\n";
     }
     correctWallPhaseChange();
-    if (wallPhaseChange_) {
+    if (pcp().wall) {
         const fv::FvView v = ctx_->view();
-        const scalar* w = wDmdt_.data();
-        log_ << "wDmdt." << pcPairName_;
+        const scalar* w = pcp().wDmdt.data();
+        log_ << "wDmdt." << pcp().name;
         stats(w);
         const scalar I = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * w[c]; });
         log_ << ", integral = " << num(I) << "\n";
@@ -332,81 +413,119 @@ void TwoPhaseEulerSolver::correctInterfaceThermo() {
 }
 
 void TwoPhaseEulerSolver::phaseChangeDmdt(int i, Array<scalar>& dmdt) const {
+    // ThermalPhaseChangePhaseSystem::dmdts(): + iDmdt into each pair's
+    // phase1 and - iDmdt into its phase2, pair by pair, then wDmdt the same
+    // way (pairs with boiling walls).
     const label nc = ctx_->nCells();
-    dmdt = Array<scalar>(nc);
+    zeroedArrayS(dmdt, nc);
     scalar* o = dmdt.data();
-    const scalar* m = pairDmdt();
-    const bool first = i == pcPhase1_;
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = first ? m[c] : -m[c]; });
+    for (int pass = 0; pass < 2; ++pass)
+        for (const PcPair& pr : pcPairs_) {
+            if (pr.a != i && pr.b != i) continue;
+            if (pass == 1 && !pr.wall) continue;
+            const scalar* m = pass == 0 ? pr.iDmdt.data() : pr.wDmdt.data();
+            if (i == pr.a)
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + m[c]; });
+            else
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + -m[c]; });
+        }
 }
 
-void TwoPhaseEulerSolver::phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS) const {
+void TwoPhaseEulerSolver::phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS) {
     // TwoResistanceHeatTransferPhaseSystem::heatTransfer and
-    // ThermalPhaseChangePhaseSystem::heatTransfer for phase i:
-    //   += K (Tf - T) + K/Cpv he - fvm::Sp(K/Cpv, he)
-    //   phase 1: += -fvm::Sp(dmdt21, he1) + dmdt21 (K2 - K1); += dmdt21 he1(p, Tf)
-    //   phase 2: -= -fvm::Sp(dmdt12, he2) + dmdt12 (K1 - K2); -= dmdt12 he2(p, Tf)
-    //   (dmdt21 = max(dmdt, 0), dmdt12 = min(dmdt, 0)), then for internal-
-    //   energy phases phase 1 += p dmdt/rho1, phase 2 -= p dmdt/rho2.
+    // ThermalPhaseChangePhaseSystem::heatTransfer for phase i, pair by pair
+    // in each of three passes:
+    //   1: += K (Tf - T) + K/Cpv he - fvm::Sp(K/Cpv, he)
+    //   2: phase 1: += -fvm::Sp(dmdt21, he1) + dmdt21 (K2 - K1) + dmdt21 he1(p, Tf)
+    //      phase 2: -= -fvm::Sp(dmdt12, he2) + dmdt12 (K1 - K2) + dmdt12 he2(p, Tf)
+    //      (dmdt21 = max(dmdt, 0), dmdt12 = min(dmdt, 0))
+    //   3: phase 1 += negPart(wMDotL), phase 2 -= posPart(wMDotL), and for
+    //      internal-energy phases phase 1 += p dmdt/rho1, phase 2 -= p dmdt/rho2.
     // fvMatrix += field subtracts V field from the source.
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
-    const int a = pcPhase1_, b = 1 - pcPhase1_;
-    const bool first = i == a;
     const Phase& ph = phases_[static_cast<std::size_t>(i)];
     const thermo::FluidThermo& th = *ph.thermo;
-    Array<scalar> K;
-    sideHeatTransferK(i, scalar(-1), K);
     fv::volScalarField cpv = calculated(*ctx_, "Cpv");
     phaseCp(i, cpv, true);
     // he(p, Tf) at the local composition (multi-component phases); the
     // p dmdt/rho work terms belong to the thermal phase change system only.
     const thermo::FluidThermo::MixtureView mv = th.mixtureView();
     const bool e = !interfaceComposition_ && th.properties().energy == thermo::ThermoProperties::sensibleInternalEnergy;
-    const scalar* k = K.data();
     const scalar* cv = cpv.internal().data();
-    const scalar* tf = Tf_.data();
     const scalar* T = th.T().internal().data();
     const scalar* he = th.he().internal().data();
     const scalar* p = th.p().internal().data();
     const scalar* r = th.rhoField()->internal().data();
-    const scalar* m = pairDmdt();
-    // ThermalPhaseChangePhaseSystem: phase 1 += negPart(wMDotL), phase 2
-    // -= posPart(wMDotL).
-    const scalar* wl = wallPhaseChange_ ? wMDotL_.data() : nullptr;
-    const scalar* K1 = phases_[static_cast<std::size_t>(a)].K->internal().data();
-    const scalar* K2 = phases_[static_cast<std::size_t>(b)].K->internal().data();
-    hD = Array<scalar>(nc);
-    hS = Array<scalar>(nc);
+    zeroedArrayS(hD, nc);
+    zeroedArrayS(hS, nc);
     scalar* D = hD.data();
     scalar* S = hS.data();
-    parallel_for(
-        nc, VELA_LAMBDA(label c) {
-            const scalar V = v.m.V[c];
-            const scalar kc = k[c] / cv[c];
-            const scalar F = k[c] * (tf[c] - T[c]) + kc * he[c];
-            scalar d = -(V * kc);
-            scalar s = -(V * F);
-            const scalar md = m[c];
-            const scalar hTf = mv.cell(c).HE(p[c], tf[c]);
-            if (first) {
-                const scalar d21 = maxS(md, scalar(0));
-                d = d + -(V * d21);
-                s = s + -(V * (d21 * (K2[c] - K1[c])));
-                s = s - V * (d21 * hTf);
-                if (wl) s = s - V * minS(wl[c], scalar(0));
-                if (e) s = s - V * ((p[c] * md) / r[c]);
-            } else {
-                const scalar d12 = minS(md, scalar(0));
-                d = d - -(V * d12);
-                s = s - -(V * (d12 * (K1[c] - K2[c])));
-                s = s + V * (d12 * hTf);
-                if (wl) s = s + V * maxS(wl[c], scalar(0));
-                if (e) s = s + V * ((p[c] * md) / r[c]);
-            }
-            D[c] = d;
-            S[c] = s;
-        });
+    const std::size_t keep = pcCur_;
+    for (pcCur_ = 0; pcCur_ < pcPairs_.size(); ++pcCur_) {
+        const PcPair& pr = pcp();
+        if (pr.a != i && pr.b != i) continue;
+        Array<scalar> K;
+        sideHeatTransferK(i, scalar(-1), K);
+        const scalar* k = K.data();
+        const scalar* tf = pr.Tf.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar V = v.m.V[c];
+                const scalar kc = k[c] / cv[c];
+                const scalar F = k[c] * (tf[c] - T[c]) + kc * he[c];
+                D[c] = D[c] + -(V * kc);
+                S[c] = S[c] + -(V * F);
+            });
+    }
+    pcCur_ = keep;
+    for (const PcPair& pr : pcPairs_) {
+        if (pr.a != i && pr.b != i) continue;
+        const scalar* tf = pr.Tf.data();
+        const scalar* m = pr.wall ? pr.dmdt.data() : pr.iDmdt.data();
+        const scalar* K1 = phases_[static_cast<std::size_t>(pr.a)].K->internal().data();
+        const scalar* K2 = phases_[static_cast<std::size_t>(pr.b)].K->internal().data();
+        if (i == pr.a)
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    const scalar hTf = mv.cell(c).HE(p[c], tf[c]);
+                    const scalar d21 = maxS(m[c], scalar(0));
+                    D[c] = D[c] + -(V * d21);
+                    S[c] = S[c] + -(V * (d21 * (K2[c] - K1[c])));
+                    S[c] = S[c] - V * (d21 * hTf);
+                });
+        else
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    const scalar hTf = mv.cell(c).HE(p[c], tf[c]);
+                    const scalar d12 = minS(m[c], scalar(0));
+                    D[c] = D[c] - -(V * d12);
+                    S[c] = S[c] - -(V * (d12 * (K1[c] - K2[c])));
+                    S[c] = S[c] + V * (d12 * hTf);
+                });
+    }
+    for (const PcPair& pr : pcPairs_) {
+        if (pr.a != i && pr.b != i) continue;
+        const scalar* m = pr.wall ? pr.dmdt.data() : pr.iDmdt.data();
+        const scalar* wl = pr.wall ? pr.wMDotL.data() : nullptr;
+        if (!wl && !e) continue;
+        if (i == pr.a)
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    if (wl) S[c] = S[c] - V * minS(wl[c], scalar(0));
+                    if (e) S[c] = S[c] - V * ((p[c] * m[c]) / r[c]);
+                });
+        else
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    if (wl) S[c] = S[c] + V * maxS(wl[c], scalar(0));
+                    if (e) S[c] = S[c] + V * ((p[c] * m[c]) / r[c]);
+                });
+    }
 }
 
 }  // namespace vela::solvers

@@ -571,10 +571,18 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         const auto st = po.stored.find(k);
         if (thermalPhaseChange_) {
             // phasePair::name(): phase1 + "And" + Phase2 of the stored pair.
-            pcPhase1_ = st != po.stored.end() && st->second != phases_[0].name ? 1 : 0;
-            std::string n2 = phases_[static_cast<std::size_t>(1 - pcPhase1_)].name;
+            pcp().a = st != po.stored.end() && st->second != phases_[0].name ? 1 : 0;
+            pcp().b = 1 - pcp().a;
+            // The side models were read with phase 0 first.
+            if (pcp().a == 1) {
+                auto& sd = pcp().side;
+                std::swap(sd[0], sd[1]);
+                std::swap(sd[0][0], sd[0][1]);
+                std::swap(sd[1][0], sd[1][1]);
+            }
+            std::string n2 = phases_[static_cast<std::size_t>(pcp().b)].name;
             if (!n2.empty()) n2[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(n2[0])));
-            pcPairName_ = phases_[static_cast<std::size_t>(pcPhase1_)].name + "And" + n2;
+            pcp().name = phases_[static_cast<std::size_t>(pcp().a)].name + "And" + n2;
         }
         for (int w = 0; w < 3; ++w) {
             const auto tb = po.blended.find(w == 0 ? "lift" : w == 1 ? "wallLubrication" : "turbulentDispersion");
@@ -3568,27 +3576,41 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             scalar* D = B.ldu().diag().data();
             const scalar* k = Kd.data();
             if (thermalPhaseChange_) {
-                // + the mass transfer: phase 1 of the pair += dmdt21 U2 -
-                // fvm::Sp(dmdt21, U1), phase 2 -= dmdt12 U1 - fvm::Sp(dmdt12,
-                // U2) (dmdt21 = posPart(dmdt), dmdt12 = negPart(dmdt)).
+                // + the mass transfer, pair by pair: phase 1 of a pair +=
+                // dmdt21 U2 - fvm::Sp(dmdt21, U1), phase 2 -= dmdt12 U1 -
+                // fvm::Sp(dmdt12, U2) (dmdt21 = posPart(dmdt), dmdt12 =
+                // negPart(dmdt)); D and S hold mt until the end.
                 Vec3* S = B.source().data();
-                const scalar* m = pairDmdt();
-                const Vec3* uo = phases_[static_cast<std::size_t>(1 - i)].U->internal().data();
-                const bool first = i == pcPhase1_;
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
-                        const scalar V = v.m.V[c];
-                        const scalar mtD = -(V * k[c]) - D[c];
-                        const Vec3 mtS = -S[c];
-                        if (first) {
-                            const scalar d21 = maxS(m[c], scalar(0));
-                            D[c] = -(mtD + -(V * d21));
-                            S[c] = -(mtS + -(V * (d21 * uo[c])));
-                        } else {
-                            const scalar d12 = minS(m[c], scalar(0));
-                            D[c] = -(mtD - -(V * d12));
-                            S[c] = -(mtS - -(V * (d12 * uo[c])));
-                        }
+                        D[c] = -(v.m.V[c] * k[c]) - D[c];
+                        S[c] = -S[c];
+                    });
+                for (const PcPair& pr : pcPairs_) {
+                    if (pr.a != i && pr.b != i) continue;
+                    const scalar* m = pr.wall ? pr.dmdt.data() : pr.iDmdt.data();
+                    const Vec3* uo = phases_[static_cast<std::size_t>(i == pr.a ? pr.b : pr.a)].U->internal().data();
+                    if (i == pr.a)
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar V = v.m.V[c];
+                                const scalar d21 = maxS(m[c], scalar(0));
+                                D[c] = D[c] + -(V * d21);
+                                S[c] = S[c] + -(V * (d21 * uo[c]));
+                            });
+                    else
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar V = v.m.V[c];
+                                const scalar d12 = minS(m[c], scalar(0));
+                                D[c] = D[c] - -(V * d12);
+                                S[c] = S[c] - -(V * (d12 * uo[c]));
+                            });
+                }
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        D[c] = -D[c];
+                        S[c] = -S[c];
                     });
             } else {
                 parallel_for(nc, VELA_LAMBDA(label c) { D[c] = -(-(v.m.V[c] * k[c]) - D[c]); });
@@ -4955,29 +4977,30 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         data.push_back(toFieldData(*mixture_.rhom, dimensions(1, -3, 0), "calculated"));
     }
     data.push_back(toFieldData(*pStatic_, pData_));
-    if (thermalPhaseChange_) {
+    if (thermalPhaseChange_)
+      for (const PcPair& pr : pcPairs_) {
         // iDmdt is a field of the thermal system only (the interface
         // composition system keeps its parts unwritten).
         if (!interfaceComposition_) {
-            fv::volScalarField m = calculated(*ctx_, "iDmdt." + pcPairName_);
-            m.internal() = iDmdt_.clone();
+            fv::volScalarField m = calculated(*ctx_, "iDmdt." + pr.name);
+            m.internal() = pr.iDmdt.clone();
             m.correctBoundaryConditions();
             data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
-            if (wallPhaseChange_) {
+            if (pr.wall) {
                 // ThermalPhaseChangePhaseSystem's wall mass and latent heat
                 // transfer (AUTO_WRITE).
-                fv::volScalarField wm = calculated(*ctx_, "wDmdt." + pcPairName_);
-                wm.internal() = wDmdt_.clone();
+                fv::volScalarField wm = calculated(*ctx_, "wDmdt." + pr.name);
+                wm.internal() = pr.wDmdt.clone();
                 wm.correctBoundaryConditions();
                 data.push_back(toFieldData(wm, dimensions(1, -3, -1), "calculated"));
-                fv::volScalarField wl = calculated(*ctx_, "wMDotL." + pcPairName_);
-                wl.internal() = wMDotL_.clone();
+                fv::volScalarField wl = calculated(*ctx_, "wMDotL." + pr.name);
+                wl.internal() = pr.wMDotL.clone();
                 wl.correctBoundaryConditions();
                 data.push_back(toFieldData(wl, dimensions(1, -1, -3), "calculated"));
             }
         }
-        fv::volScalarField tf = calculated(*ctx_, "Tf." + pcPairName_);
-        tf.internal() = Tf_.clone();
+        fv::volScalarField tf = calculated(*ctx_, "Tf." + pr.name);
+        tf.internal() = pr.Tf.clone();
         tf.correctBoundaryConditions();
         io::DimensionSet dT;
         dT.exponents[3] = 1;

@@ -414,9 +414,11 @@ public:
     void saturationTemperature(Array<scalar>& Tsat) const;
     void initInterfaceThermo();
     void correctInterfaceThermo();
+    void initPairInterfaceThermo();
+    void correctPairInterfaceThermo();
     // The heat transfer matrix of phase i (diagonal hD and source hS, as
     // OpenFOAM's heatTransfer()[phase]).
-    void phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS) const;
+    void phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS);
     // dmdts()[i]: the mass transfer into phase i (cells).
     void phaseChangeDmdt(int i, Array<scalar>& dmdt) const;
     // interfaceCompositionPhaseChangeTwoPhaseSystem
@@ -442,10 +444,11 @@ public:
     // dmdt = iDmdt + wDmdt that momentum, energy and pressure use.
     void correctWallPhaseChange();
     void initWallPhaseChange();
+    void initPairWallPhaseChange();
     // alphat.<phase>'s file data with the wall functions' state entries
     // (dmdt, dDep, qQuenching, alphatConv) as they stand.
     io::FieldData alphatWriteData(int i) const;
-    const scalar* pairDmdt() const { return wallPhaseChange_ ? pcDmdt_.data() : iDmdt_.data(); }
+    const scalar* pairDmdt() const { return pcp().wall ? pcp().dmdt.data() : pcp().iDmdt.data(); }
     void correctPhaseTurbulence(bool final);
     void correctMixtureKEpsilon(bool finalIter);
     // Ct2 = (1 + (Ct0 - 1) exp(-f(alpha_g)))^2, the gas-to-liquid turbulence
@@ -572,15 +575,30 @@ private:
     int saturationType_ = 0;  // 0 constant, 1 Antoine, 2 function1 (a linear table)
     scalar Tsat_ = 0, satA_ = 0, satB_ = 0, satC_ = 0;
     Array<scalar> satX_, satY_;                                // function1: the table's points
-    std::array<std::array<SideHeatTransfer, 2>, 2> sideHT_{};  // [side][dispersed phase]
-    int pcPhase1_ = 0;
     scalar iDmdtRelax_ = 1;
-    std::string pcPairName_;
-    Array<scalar> iDmdt_, Tf_;
-    // Wall boiling (an alphatWallBoiling patch): wDmdt/wMDotL per cell,
-    // iDmdt + wDmdt, the near-wall distance per boundary face.
+    // The phase-change pairs (the two-resistance heat transfer pairs; one in
+    // two-phase cases): v1912's stored pair (phase1 a, phase2 b), its
+    // heatTransfer.<phase> side models [a side, b side][a dispersed, b
+    // dispersed], the interface temperature Tf, the interfacial mass transfer
+    // iDmdt (into a), the wall-boiling wDmdt and wMDotL (wall: a boiling wall
+    // feeds the pair) and dmdt = iDmdt + wDmdt. The per-pair functions work
+    // on pcPairs_[pcCur_].
+    struct PcPair {
+        int a = 0, b = 1;
+        int mpair = -1;
+        std::string name;
+        std::array<std::array<SideHeatTransfer, 2>, 2> side{};
+        Array<scalar> iDmdt, Tf, wDmdt, wMDotL, dmdt;
+        bool wall = false;
+    };
+    std::vector<PcPair> pcPairs_ = std::vector<PcPair>(1);
+    std::size_t pcCur_ = 0;
+    PcPair& pcp() { return pcPairs_[pcCur_]; }
+    const PcPair& pcp() const { return pcPairs_[pcCur_]; }
+    // Wall boiling (an alphatWallBoiling patch on any phase), the near-wall
+    // distance per boundary face.
     bool wallPhaseChange_ = false;
-    Array<scalar> wDmdt_, wMDotL_, pcDmdt_, wallY_;
+    Array<scalar> wallY_;
     // interfaceCompositionPhaseChangeTwoPhaseSystem.
     bool interfaceComposition_ = false;
     int nInterfaceCorrectors_ = 1;

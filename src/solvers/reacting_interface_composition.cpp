@@ -12,7 +12,7 @@
 // Ha_specie - Ha_other at Tf. The species equations take the transfer
 // implicitly in the phase and explicitly out of the other phase; the
 // momentum, energy and pressure equations take iDmdt = sum (Su + Sp Y)
-// through the thermal phase change hooks (iDmdt_, into pcPhase1_).
+// through the thermal phase change hooks (pcp().iDmdt, into pcp().a).
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -321,7 +321,7 @@ void TwoPhaseEulerSolver::compositionSources() {
             setOtherSideImpl(ck, m.kind, m.kind == 1 ? m.k[j] : scalar(0),
                              *phases_[static_cast<std::size_t>(1 - m.phase)].thermo, m.otherSpecies[j]);
             const scalar* kk = K.data();
-            const scalar* tf = Tf_.data();
+            const scalar* tf = pcp().Tf.data();
             const scalar* y = th.Y(m.species[j]).internal().data();
             scalar* su = m.Su[j].data();
             scalar* sp = m.Sp[j].data();
@@ -366,12 +366,12 @@ void TwoPhaseEulerSolver::addCompositionTransfer(int i, label k, fv::fvScalarMat
 
 void TwoPhaseEulerSolver::updateCompositionDmdt() {
     // iDmdt(pair) = sum over the models of sign (Su + Sp Y_phase), the sign
-    // + for models on pcPhase1_'s side.
+    // + for models on pcp().a's side.
     const label nc = ctx_->nCells();
-    zeroedArrayS(iDmdt_, nc);
-    scalar* o = iDmdt_.data();
+    zeroedArrayS(pcp().iDmdt, nc);
+    scalar* o = pcp().iDmdt.data();
     for (const CompositionModel& m : compModels_) {
-        const scalar sign = m.phase == pcPhase1_ ? scalar(1) : scalar(-1);
+        const scalar sign = m.phase == pcp().a ? scalar(1) : scalar(-1);
         const thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(m.phase)].thermo;
         for (std::size_t j = 0; j < m.species.size(); ++j) {
             const scalar* su = m.Su[j].data();
@@ -386,10 +386,10 @@ void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
     // nInterfaceCorrectors Newton steps on the interface energy balance:
     //   mDotL = sum rho K D L (Yf - Y), mDotLPrime = sum rho K D L Yf',
     //   Tf -= (H1 (Tf - T1) + H2 (Tf - T2) + mDotL)/max(H1 + H2 + mDotLPrime, SMALL),
-    // the models of pcPhase1_'s side first; H the side heat transfer
+    // the models of pcp().a's side first; H the side heat transfer
     // coefficients (with their residual fractions).
     const label nc = ctx_->nCells();
-    const int a = pcPhase1_, b = 1 - pcPhase1_;
+    const int a = pcp().a, b = pcp().b;
     Array<scalar> H1, H2;
     sideHeatTransferK(a, scalar(-1), H1);
     sideHeatTransferK(b, scalar(-1), H2);
@@ -404,7 +404,7 @@ void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
         zeroedArrayS(mLP, nc);
         scalar* ml = mL.data();
         scalar* mlp = mLP.data();
-        const scalar* tf = Tf_.data();
+        const scalar* tf = pcp().Tf.data();
         for (int side : {a, b}) {
             for (const CompositionModel& m : compModels_) {
                 if (m.phase != side) continue;
@@ -444,7 +444,7 @@ void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
         }
         const scalar* h1 = H1.data();
         const scalar* h2 = H2.data();
-        scalar* t = Tf_.data();
+        scalar* t = pcp().Tf.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 t[c] = t[c] - (h1[c] * (t[c] - T1[c]) + h2[c] * (t[c] - T2[c]) + ml[c]) /
@@ -454,7 +454,7 @@ void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
         const scalar hi =
             parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return t[c]; }, std::numeric_limits<scalar>::lowest());
         const scalar sum = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return t[c]; });
-        log_ << "Tf." << pcPairName_ << ": min = " << num(mn) << ", mean = " << num(sum / static_cast<scalar>(nc))
+        log_ << "Tf." << pcp().name << ": min = " << num(mn) << ", mean = " << num(sum / static_cast<scalar>(nc))
              << ", max = " << num(hi) << "\n";
     }
 }

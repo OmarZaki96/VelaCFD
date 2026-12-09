@@ -67,7 +67,7 @@ void TwoPhaseEulerSolver::correctIATEReacting(int i, bool finalIter) {
         needK = needK || t == 2 || t == 3;
         needPc = needPc || t == 4;
     }
-    if (needPc && (!thermalPhaseChange_ || ph.iatePairName != pcPairName_))
+    if (needPc && (!thermalPhaseChange_ || ph.iatePairName != pcp().name))
         io::refuse("IATEsource",
                    ph.name + ": the IATE phaseChange source needs the thermal phase change of pair " + ph.iatePairName);
     Array<scalar> zero;
@@ -79,7 +79,7 @@ void TwoPhaseEulerSolver::correctIATEReacting(int i, bool finalIter) {
     fv::volScalarField nuc = calculated(ctx, "nu");
     if (needUr) phaseNu(1 - i, nuc);
     const scalar* nu = nuc.internal().data();
-    const scalar* pcd = needPc ? iDmdt_.data() : zero.data();
+    const scalar* pcd = needPc ? pcp().iDmdt.data() : zero.data();
 
     const auto divAP = fv::fvc::div(*ph.alphaPhi);
     const scalar* dap = divAP.internal().data();

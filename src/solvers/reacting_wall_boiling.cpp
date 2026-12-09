@@ -392,22 +392,22 @@ void TwoPhaseEulerSolver::correctWallPhaseChange() {
     // wMDotL from zero, -= sign dmdt over the face cells of each active
     // wall-boiling patch of the pair's phases (sign +1 when the patch's phase
     // is the pair's first), phase by phase and face by face.
-    if (!wallPhaseChange_) return;
+    if (!pcp().wall) return;
     const label nc = ctx_->nCells();
     const fv::FvView v = ctx_->view();
-    if (wDmdt_.size() != nc) zeroedArrayS(wDmdt_, nc);
-    if (wMDotL_.size() != nc) zeroedArrayS(wMDotL_, nc);
-    scalar* wd = wDmdt_.data();
-    scalar* wl = wMDotL_.data();
+    if (pcp().wDmdt.size() != nc) zeroedArrayS(pcp().wDmdt, nc);
+    if (pcp().wMDotL.size() != nc) zeroedArrayS(pcp().wMDotL, nc);
+    scalar* wd = pcp().wDmdt.data();
+    scalar* wl = pcp().wMDotL.data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             wd[c] = wd[c] * 0.0;
             wl[c] = wl[c] * 0.0;
         });
-    for (int i : {pcPhase1_, 1 - pcPhase1_}) {
+    for (int i : {pcp().a, pcp().b}) {
         for (const auto& w : phases_[static_cast<std::size_t>(i)].pcWalls) {
-            if (!w->boiling || w->other != 1 - i) continue;
-            const scalar sign = i == pcPhase1_ ? scalar(1) : scalar(-1);
+            if (!w->boiling || w->other != (i == pcp().a ? pcp().b : pcp().a)) continue;
+            const scalar sign = i == pcp().a ? scalar(1) : scalar(-1);
             const label n = w->dmdt.size(), s0 = ctx_->patches()[w->patch].start;
             const scalar* dm = w->dmdt.data();
             const scalar* mL = w->mDotL.data();
@@ -421,29 +421,42 @@ void TwoPhaseEulerSolver::correctWallPhaseChange() {
                 });
         }
     }
-    zeroedArrayS(pcDmdt_, nc);
-    scalar* o = pcDmdt_.data();
-    const scalar* m = iDmdt_.data();
+    zeroedArrayS(pcp().dmdt, nc);
+    scalar* o = pcp().dmdt.data();
+    const scalar* m = pcp().iDmdt.data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = m[c] + wd[c]; });
 }
 
 void TwoPhaseEulerSolver::initWallPhaseChange() {
+    // A pair takes wall phase change when a boiling liquid wall of one of
+    // its phases names the other.
+    for (PcPair& pr : pcPairs_) {
+        pr.wall = false;
+        for (int i : {pr.a, pr.b})
+            for (const auto& w : phases_[static_cast<std::size_t>(i)].pcWalls)
+                if (w->boiling && w->liquid && w->other == (i == pr.a ? pr.b : pr.a)) pr.wall = true;
+    }
+    for (pcCur_ = 0; pcCur_ < pcPairs_.size(); ++pcCur_) initPairWallPhaseChange();
+    pcCur_ = 0;
+}
+
+void TwoPhaseEulerSolver::initPairWallPhaseChange() {
     // wDmdt.<pair> and wMDotL.<pair> are READ_IF_PRESENT (zero otherwise);
     // the first momentum equation sees them before any energy corrector.
-    if (!wallPhaseChange_) return;
+    if (!pcp().wall) return;
     const label nc = ctx_->nCells();
-    zeroedArrayS(wDmdt_, nc);
-    zeroedArrayS(wMDotL_, nc);
-    for (Array<scalar>* a : {&wDmdt_, &wMDotL_}) {
-        const std::string name = (a == &wDmdt_ ? "wDmdt." : "wMDotL.") + pcPairName_;
+    zeroedArrayS(pcp().wDmdt, nc);
+    zeroedArrayS(pcp().wMDotL, nc);
+    for (Array<scalar>* a : {&pcp().wDmdt, &pcp().wMDotL}) {
+        const std::string name = (a == &pcp().wDmdt ? "wDmdt." : "wMDotL.") + pcp().name;
         if (!case_.hasField(name, startTimeName_)) continue;
         fv::volScalarField f = makeVolField<scalar>(*ctx_, case_.readField(name, startTimeName_));
         *a = f.internal().clone();
     }
-    zeroedArrayS(pcDmdt_, nc);
-    scalar* o = pcDmdt_.data();
-    const scalar* m = iDmdt_.data();
-    const scalar* wd = wDmdt_.data();
+    zeroedArrayS(pcp().dmdt, nc);
+    scalar* o = pcp().dmdt.data();
+    const scalar* m = pcp().iDmdt.data();
+    const scalar* wd = pcp().wDmdt.data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = m[c] + wd[c]; });
 }
 
