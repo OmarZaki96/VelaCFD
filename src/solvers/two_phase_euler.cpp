@@ -158,25 +158,27 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
         const std::string t = pp.get<std::string>("type");
         if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem" &&
             t != "interfaceCompositionPhaseChangeTwoPhaseSystem" && t != "thermalPhaseChangeMultiphaseSystem" &&
-            t != "populationBalanceTwoPhaseSystem")
+            t != "populationBalanceTwoPhaseSystem" && t != "populationBalanceMultiphaseSystem")
             io::refuse("reactingTwoPhaseSystem", file + ": phase system " + t +
                                                      " is not implemented yet (basicTwoPhaseSystem, "
                                                      "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem, "
                                                      "interfaceCompositionPhaseChangeTwoPhaseSystem, "
                                                      "thermalPhaseChangeMultiphaseSystem, "
-                                                     "populationBalanceTwoPhaseSystem)");
+                                                     "populationBalanceTwoPhaseSystem, "
+                                                     "populationBalanceMultiphaseSystem)");
         reacting_ = true;
         // populationBalanceTwoPhaseSystem: the one-resistance heat transfer,
         // phase transfer (refused below unless none) and the population
         // balances (velocityGroup diameters).
-        popBal_.on = t == "populationBalanceTwoPhaseSystem";
+        popBal_.on = t == "populationBalanceTwoPhaseSystem" || t == "populationBalanceMultiphaseSystem";
         // Both phase-change systems have the two-resistance heat transfer
         // and the interface temperature (thermalPhaseChange_); the interface
         // composition one takes its mass transfer from the species.
         interfaceComposition_ = t == "interfaceCompositionPhaseChangeTwoPhaseSystem";
         thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem" || interfaceComposition_ ||
                               t == "thermalPhaseChangeMultiphaseSystem";
-        multiphaseSystem_ = t == "basicMultiphaseSystem" || t == "thermalPhaseChangeMultiphaseSystem";
+        multiphaseSystem_ = t == "basicMultiphaseSystem" || t == "thermalPhaseChangeMultiphaseSystem" ||
+                            t == "populationBalanceMultiphaseSystem";
         if (multiphaseSystem_) {
             if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
                 if (d->getOrDefault<bool>("partialElimination", false))
@@ -226,8 +228,39 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
     for (std::size_t i = 0; i < phases_.size(); ++i)
         if (phases_[i].name == cp) pb.cont = static_cast<int>(i);
     if (pb.cont < 0) throw std::runtime_error(src + ": continuousPhase " + cp + " is not a phase");
-    if (pb.cont == pb.phase)
-        throw std::runtime_error(src + ": the continuous phase of " + pb.name + " is its velocity group's phase");
+    for (const PopulationBalance::VelocityGroup& vg : pb.vgs)
+        if (pb.cont == vg.phase)
+            throw std::runtime_error(src + ": the continuous phase of " + pb.name + " is a velocity group's phase");
+    // pDmdt of every unordered phase pair, in v1912's stored orientation;
+    // pairs of two velocity groups that no table names follow in velocity
+    // group order.
+    {
+        std::vector<std::string> names;
+        for (const Phase& ph : phases_) names.push_back(ph.name);
+        const euler::PairOrientation po = euler::reactingPairOrientation(pp, names);
+        const auto add = [&](int a, int b) {
+            for (const PopulationBalance::MassPair& m : pb.pDmdt)
+                if ((m.a == a && m.b == b) || (m.a == b && m.b == a)) return;
+            const std::string& na = phases_[static_cast<std::size_t>(a)].name;
+            const auto st = po.stored.find(euler::PairOrientation::key(na, phases_[static_cast<std::size_t>(b)].name));
+            PopulationBalance::MassPair m;
+            const bool swap = st != po.stored.end() && st->second != na;
+            m.a = swap ? b : a;
+            m.b = swap ? a : b;
+            std::string n2 = phases_[static_cast<std::size_t>(m.b)].name;
+            if (!n2.empty()) n2[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(n2[0])));
+            m.name = phases_[static_cast<std::size_t>(m.a)].name + "And" + n2;
+            pb.pDmdt.push_back(std::move(m));
+        };
+        if (multiphaseSystem_) {
+            for (const MPair& mp : mpairs_) add(mp.a, mp.b);
+        } else {
+            add(0, 1);
+        }
+        for (std::size_t i = 0; i < pb.vgs.size(); ++i)
+            for (std::size_t j = 0; j < pb.vgs.size(); ++j)
+                if (i != j) add(pb.vgs[i].phase, pb.vgs[j].phase);
+    }
     const auto opt = [](const io::Dictionary& m, const char* k, scalar def) {
         return m.findEntry(k) ? entryValue(m, k) : def;
     };
@@ -245,10 +278,11 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
         } else if (m.name == "Luo") {
             md.type = 3;
             md.c = {opt(m.dict, "beta", scalar(2.05)), opt(m.dict, "C1", scalar(1.0)), 0};
-            if (!vmPresent_[static_cast<std::size_t>(pb.phase)])
-                throw std::runtime_error(src + ": A virtual mass model for " +
-                                         phases_[static_cast<std::size_t>(pb.phase)].name + " in " + cp +
-                                         " is not specified. This is required by the Luo coalescence model.");
+            for (const PopulationBalance::VelocityGroup& v : pb.vgs)
+                if (!popBalHasVm(v.phase))
+                    throw std::runtime_error(src + ": A virtual mass model for " +
+                                             phases_[static_cast<std::size_t>(v.phase)].name + " in " + cp +
+                                             " is not specified. This is required by the Luo coalescence model.");
         } else if (m.name == "PrinceBlanch") {
             md.type = 4;
             md.c = {opt(m.dict, "C1", scalar(0.356)), opt(m.dict, "h0", scalar(1e-4)), opt(m.dict, "hf", scalar(1e-8))};
@@ -328,8 +362,10 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
         Model md;
         md.c = {entryValue(m.dict, "departureDiameter"), 0, 0};
         const std::string vg = m.dict.get<std::string>("velocityGroup");
-        if (vg != phases_[static_cast<std::size_t>(pb.phase)].name)
-            throw std::runtime_error(src + ": nucleation velocityGroup " + vg + " is not a velocityGroup phase");
+        bool isVg = false;
+        for (const PopulationBalance::VelocityGroup& v : pb.vgs)
+            isVg = isVg || phases_[static_cast<std::size_t>(v.phase)].name == vg;
+        if (!isVg) throw std::runtime_error(src + ": nucleation velocityGroup " + vg + " is not a velocityGroup phase");
         pb.nucleation.push_back(std::move(md));
     }
     if (pb.groups.size() < 3)
@@ -419,21 +455,34 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
             }
         }
     } else if (dm == "velocityGroup" && popBal_.on) {
-        // The phase's size groups x = formFactor d^3, in increasing size.
-        if (popBal_.phase >= 0)
-            io::refuse("populationBalance",
-                       d.sourceName() + ": " + ph.name + ": more than one velocityGroup phase is not implemented yet");
+        // The phase's size groups x = formFactor d^3, in increasing size
+        // across all the velocity groups (phase order).
         const io::Dictionary* c = d.findDict("velocityGroupCoeffs");
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": velocityGroupCoeffs not found");
         ph.velocityGroup = true;
-        popBal_.phase = static_cast<int>(&ph - phases_.data());
-        popBal_.name = c->get<std::string>("populationBalance");
-        popBal_.formFactor = entryValue(*c, "formFactor");
+        const std::string bal = c->get<std::string>("populationBalance");
+        if (popBal_.phase < 0) {
+            popBal_.phase = static_cast<int>(&ph - phases_.data());
+            popBal_.name = bal;
+        } else if (bal != popBal_.name) {
+            io::refuse("populationBalance", d.sourceName() + ": " + ph.name + ": velocity groups of more than one " +
+                                                "population balance are not implemented (" + popBal_.name + ", " + bal +
+                                                ")");
+        }
+        const scalar ff = entryValue(*c, "formFactor");
+        if (!popBal_.vgs.empty() && ff != popBal_.formFactor)
+            io::refuse("populationBalance",
+                       d.sourceName() + ": " + ph.name + ": velocity groups with different formFactors");
+        popBal_.formFactor = ff;
+        PopulationBalance::VelocityGroup vgr;
+        vgr.phase = static_cast<int>(&ph - phases_.data());
+        popBal_.vgs.push_back(std::move(vgr));
         for (const NamedDict& g : namedDictList(*c, "sizeGroups")) {
             PopulationBalance::Group gr;
             gr.name = g.name;
             gr.d = entryValue(g.dict, "d");
             gr.value = entryValue(g.dict, "value");
+            gr.vg = static_cast<int>(popBal_.vgs.size()) - 1;
             gr.x = popBal_.formFactor * (gr.d * (gr.d * gr.d));
             if (!popBal_.groups.empty() && !(gr.x > popBal_.groups.back().x))
                 throw std::runtime_error(d.sourceName() + ": " + ph.name +
@@ -773,13 +822,6 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
             forceFixedPhase_[static_cast<std::size_t>(w)] = bl->second == phases_[0].name ? 0 : 1;
             forceSign_[static_cast<std::size_t>(w)] = bl->second == st->second ? scalar(1) : scalar(-1);
         }
-        if (popBal_.on) {
-            // pDmdt.<pair>: phasePair::name() of the stored pair.
-            const int a = st != po.stored.end() && st->second != phases_[0].name ? 1 : 0;
-            std::string n2 = phases_[static_cast<std::size_t>(1 - a)].name;
-            if (!n2.empty()) n2[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(n2[0])));
-            popBal_.pairName = phases_[static_cast<std::size_t>(a)].name + "And" + n2;
-        }
         // The dispersion fluxes use the stored pair's first phase fraction.
         if (st != po.stored.end()) tdStoredSecond_ = st->second != phases_[0].name;
     }
@@ -852,7 +894,9 @@ void TwoPhaseEulerSolver::initFields() {
             ph.dIate = std::make_unique<fv::volScalarField>(calculated(ctx, "d." + ph.name));
             iateDsm(static_cast<int>(i), *ph.dIate);
         }
-        if (ph.velocityGroup) initPopulationBalance();
+        if (ph.velocityGroup)
+            for (std::size_t g = 0; g < popBal_.vgs.size(); ++g)
+                if (popBal_.vgs[g].phase == static_cast<int>(i)) initPopulationBalance(static_cast<int>(g));
         log_ << "Reading field U." << ph.name << "\n\n";
         ph.UData = case_.readField("U." + ph.name, startTimeName_);
         ph.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, ph.UData));
@@ -4315,7 +4359,16 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             // exact negation.
             scalar* D = B.ldu().diag().data();
             const scalar* k = Kd.data();
-            if (thermalPhaseChange_) {
+            // The mass-transfer pairs: thermal phase change, or the
+            // population balance's pDmdt (velocity group pairs).
+            std::vector<std::pair<std::pair<int, int>, const scalar*>> mtPairs;
+            if (thermalPhaseChange_)
+                for (const PcPair& pr : pcPairs_)
+                    mtPairs.push_back({{pr.a, pr.b}, pr.wall ? pr.dmdt.data() : pr.iDmdt.data()});
+            if (popBal_.on && popBal_.vgs.size() > 1)
+                for (const PopulationBalance::MassPair& m : popBal_.pDmdt)
+                    if (!m.m.empty()) mtPairs.push_back({{m.a, m.b}, m.m.data()});
+            if (!mtPairs.empty()) {
                 // + the mass transfer, pair by pair: phase 1 of a pair +=
                 // dmdt21 U2 - fvm::Sp(dmdt21, U1), phase 2 -= dmdt12 U1 -
                 // fvm::Sp(dmdt12, U2) (dmdt21 = posPart(dmdt), dmdt12 =
@@ -4326,11 +4379,12 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                         D[c] = -(v.m.V[c] * k[c]) - D[c];
                         S[c] = -S[c];
                     });
-                for (const PcPair& pr : pcPairs_) {
-                    if (pr.a != i && pr.b != i) continue;
-                    const scalar* m = pr.wall ? pr.dmdt.data() : pr.iDmdt.data();
-                    const Vec3* uo = phases_[static_cast<std::size_t>(i == pr.a ? pr.b : pr.a)].U->internal().data();
-                    if (i == pr.a)
+                for (const auto& mp : mtPairs) {
+                    const int pa = mp.first.first, pb = mp.first.second;
+                    if (pa != i && pb != i) continue;
+                    const scalar* m = mp.second;
+                    const Vec3* uo = phases_[static_cast<std::size_t>(i == pa ? pb : pa)].U->internal().data();
+                    if (i == pa)
                         parallel_for(
                             nc, VELA_LAMBDA(label c) {
                                 const scalar V = v.m.V[c];
@@ -4424,6 +4478,35 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     });
             }
         }
+        // The mass transfer of the population balance's pairs, per pair
+        // (phase 1, phase 2):
+        //   eqn1 += dmdt21 he2 - fvm::Sp(dmdt21, he1) + dmdt21 (K2 - K1)
+        //   eqn2 -= dmdt12 he1 - fvm::Sp(dmdt12, he2) + dmdt12 (K1 - K2)
+        // (dmdt21 = posPart(dmdt), dmdt12 = negPart(dmdt)), each a matrix
+        // of its own added to the phase's.
+        if (popBal_.on && popBal_.vgs.size() > 1)
+            for (const PopulationBalance::MassPair& m : popBal_.pDmdt) {
+                if (m.m.empty()) continue;
+                const scalar* md = m.m.data();
+                const scalar* he1 = phases_[static_cast<std::size_t>(m.a)].thermo->he().internal().data();
+                const scalar* he2 = phases_[static_cast<std::size_t>(m.b)].thermo->he().internal().data();
+                const scalar* K1 = phases_[static_cast<std::size_t>(m.a)].K->internal().data();
+                const scalar* K2 = phases_[static_cast<std::size_t>(m.b)].K->internal().data();
+                scalar* d1 = tD[static_cast<std::size_t>(m.a)].data();
+                scalar* s1 = tS[static_cast<std::size_t>(m.a)].data();
+                scalar* d2 = tD[static_cast<std::size_t>(m.b)].data();
+                scalar* s2 = tS[static_cast<std::size_t>(m.b)].data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = v.m.V[c];
+                        const scalar d21 = maxS(md[c], scalar(0));
+                        const scalar d12 = minS(md[c], scalar(0));
+                        d1[c] = d1[c] + -(V * d21);
+                        s1[c] = s1[c] + (-(V * (d21 * he2[c])) - V * (d21 * (K2[c] - K1[c])));
+                        d2[c] = d2[c] - -(V * d12);
+                        s2[c] = s2[c] - (-(V * (d12 * he1[c])) - V * (d12 * (K1[c] - K2[c])));
+                    });
+            }
     } else if (thermalPhaseChange_) {
         // correctEnergyTransport: the interface temperature and the
         // interfacial mass transfer at the start of each energy corrector.
@@ -5699,6 +5782,8 @@ const fv::volScalarField* TwoPhaseEulerSolver::findExtraScalarField(const std::s
         if (ph.velocityGroup)
             for (const PopulationBalance::Group& g : popBal_.groups)
                 if (g.f && name == g.f->name()) return g.f.get();
+        if (popBal_.alphas && name == popBal_.alphas->name()) return popBal_.alphas.get();
+        if (popBal_.dsm && name == popBal_.dsm->name()) return popBal_.dsm.get();
         if (ph.turbulence) {
             const std::string suffix = "." + ph.name;
             if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
@@ -5735,15 +5820,29 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             data.push_back(toFieldData(*ph.dIate, dimensions(0, 1, 0), "calculated"));
         }
         if (ph.velocityGroup) {
-            // f.<phase>.<balance> (as read), the size groups, the Sauter
-            // diameter and the population balance's pair mass transfer
-            // (zero with one velocity group).
-            data.push_back(toFieldData(*popBal_.fField, popBal_.fData));
-            for (const PopulationBalance::Group& g : popBal_.groups) data.push_back(toFieldData(*g.f, g.data));
+            // f.<phase>.<balance> (as read), its size groups and the Sauter
+            // diameter.
+            const int pi = static_cast<int>(&ph - phases_.data());
+            for (std::size_t g = 0; g < popBal_.vgs.size(); ++g) {
+                if (popBal_.vgs[g].phase != pi) continue;
+                data.push_back(toFieldData(*popBal_.vgs[g].fField, popBal_.vgs[g].fData));
+                for (const PopulationBalance::Group& gr : popBal_.groups)
+                    if (gr.vg == static_cast<int>(g)) data.push_back(toFieldData(*gr.f, gr.data));
+            }
             data.push_back(toFieldData(*ph.dIate, dimensions(0, 1, 0), "calculated"));
-            fv::volScalarField m = calculated(*ctx_, "pDmdt." + popBal_.pairName);
-            data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
         }
+    }
+    // The population balance's pair mass transfers and, with more than one
+    // velocity group, its fraction, Sauter diameter and velocity.
+    for (const PopulationBalance::MassPair& m : popBal_.pDmdt) {
+        fv::volScalarField f = calculated(*ctx_, "pDmdt." + m.name);
+        if (!m.m.empty()) f.setInternal(m.m);
+        data.push_back(toFieldData(f, dimensions(1, -3, -1), "calculated"));
+    }
+    if (popBal_.alphas) {
+        data.push_back(toFieldData(*popBal_.alphas, dimensions(0, 0, 0), "calculated"));
+        data.push_back(toFieldData(*popBal_.dsm, dimensions(0, 1, 0), "calculated"));
+        data.push_back(toFieldData(*popBal_.U, dimensions(0, 1, -1), "calculated"));
     }
     // mixtureKEpsilon's fields, once its first correct has made them.
     if (mixture_.initialised) {

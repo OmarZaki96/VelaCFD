@@ -44,6 +44,9 @@
 #                           (thermalPhaseChangeMultiphaseSystem; one and two
 #                           boiling pairs), both walls heated, 4 ms (see
 #                           nphaseBoilingCase)
+#   bubbleColumnPolydisperseN
+#                           the bubbleColumnPolydisperse tutorial as three
+#                           phases with two velocity groups (see below)
 #   mixerVessel2D           the four-phase MRF tutorial (water, oil, mercury,
 #                           air; rotor zone at 10.472 rad/s), 3 steps of 1e-5
 #                           (see the aliasing note below)
@@ -559,6 +562,51 @@ for n in bubbleColumnLinear bubbleColumnCyclic column3Phase column3PhaseLift col
         [ -z "${velaEnv[$n]:-}" ] || velaEnv[${n}Face]=${velaEnv[$n]}
     done
 done
+
+# Population balance with two velocity groups (populationBalanceMultiphaseSystem):
+# the reactingTwoPhaseEulerFoam bubbleColumnPolydisperse tutorial turned into
+# three phases by polydisperse_nphase.py (air1 holds size groups f0..f13,
+# air2 f14..f21, both laminar; kEpsilon water), so coalescence and breakup
+# move mass between the air phases (pDmdt in the pressure, momentum and
+# energy equations). Linear convection except the size groups' multivariate
+# upwind (as the two-phase gate), 2 steps of 1e-3 s. The energy is solved to
+# 1e-14: Vela's Gauss-Seidel sweeps run in colour order, so fixed sweeps of
+# this case's poorly conditioned air1 energy leave a different remainder.
+# The start is violent (air at 10 m/s within a step): a tighter p_rgh
+# tolerance moves OpenFOAM's own U.air1 by 1e-7 relative at the second step
+# and 2e-6 at the third, so the case is held to 1e-6 in the L2 norm.
+c="$WORK/bubbleColumnPolydisperseN"
+rm -rf "$c"
+cp -r "$TUT/multiphase/reactingTwoPhaseEulerFoam/RAS/bubbleColumnPolydisperse" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.*
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 &&
+    of topoSet > log.topoSet 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry deltaT -set 1e-3 "$c/system/controlDict"
+fd -entry endTime -set 0.002 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry writeCompression -set off "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"e.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 3000; minIter 1; }' "$c/system/fvSolution"
+fd -entry 'solvers/"(k|epsilon|Theta).*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"f.*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/; s/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+python3 -c 'import sys; f=sys.argv[1]; s=open(f).read(); o="\"div\\(alphaRhoPhi.*,(h|e|f).*\\)\"  Gauss linear;"; assert o in s, o; s=s.replace(o, "\"div\\(alphaRhoPhi.*,(h|e).*\\)\"  Gauss linear;\n    \"div\\(alphaRhoPhi.*,f\\)\" Gauss upwind;"); open(f,"w").write(s)' "$c/system/fvSchemes"
+python3 "$HERE/polydisperse_nphase.py" "$c" 14
+fd -entry application -set "$APP" "$c/system/controlDict"
+cases+=("bubbleColumnPolydisperseN 0.002")
+gate[bubbleColumnPolydisperseN]="--l2:1e-6"
+fieldsOf[bubbleColumnPolydisperseN]="alpha.air1 alpha.air2 alpha.water p_rgh p U.air1 U.air2 U.water
+    T.air1 T.air2 T.water phi.air1 phi.air2 phi.water d.air1 d.air2 pDmdt.air1AndAir2 alpha.bubbles d.bubbles
+    U.bubbles k.water epsilon.water $(for i in $(seq 0 13); do printf 'f%d.air1.bubbles ' "$i"; done)
+    $(for i in $(seq 14 21); do printf 'f%d.air2.bubbles ' "$i"; done)"
 
 # --- run and compare -----------------------------------------------------------
 bubbleFields="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water"

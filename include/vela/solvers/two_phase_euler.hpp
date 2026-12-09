@@ -411,10 +411,13 @@ public:
     // diameter, reacting_population_balance.cpp): read, fields, and the
     // size-group equations after the phase fractions (fluid.solve()).
     void readPopulationBalance(const io::Dictionary& pp);
-    void initPopulationBalance();
+    void initPopulationBalance(int vg);
     void solvePopulationBalance(bool finalIter);
     void popBalSources();
-    void popBalSauterDiameter();
+    void popBalSauterDiameter(int vg);
+    // The population balance's mass transfer into phase i (sum of its pairs'
+    // pDmdt, + for the pair's first phase); false when it has none.
+    bool popBalPhaseDmdt(int i, Array<scalar>& dmdt) const;
     // contErrs.H.
     void continuityErrors(int i);
     // (fvOptions(alpha, rho) & rho) of phase i, the option mass source per
@@ -575,18 +578,42 @@ private:
     // velocity group (the phase whose diameterModel is velocityGroup).
     struct PopulationBalance {
         bool on = false;
-        std::string name, pairName;
-        int phase = -1, cont = -1;
+        std::string name;
+        int phase = -1, cont = -1;  // phase: the first velocity group's
         scalar formFactor = 0;
-        io::FieldData fData;  // f.<phase>.<name>: the size groups' patch types
-        std::unique_ptr<fv::volScalarField> fField;
+        // The velocity groups (phases with a velocityGroup diameter, in
+        // phase order): f.<phase>.<name> (the size groups' patch types) and
+        // the group's dmdt (sum rho (Su - SuSp f) of its size groups).
+        struct VelocityGroup {
+            int phase = -1;
+            io::FieldData fData;
+            std::unique_ptr<fv::volScalarField> fField;
+            Array<scalar> dmdt;
+            bool initialised = false;
+        };
+        std::vector<VelocityGroup> vgs;
         struct Group {
             std::string name;
             scalar d = 0, x = 0, value = 0;
+            int vg = 0;  // its velocity group
             io::FieldData data;
             std::unique_ptr<fv::volScalarField> f;
             Array<scalar> f0;
         };
+        // pDmdt of every unordered phase pair (phase a gains from phase b),
+        // named phasePair::name() of v1912's stored pair; only pairs of two
+        // velocity groups get non-zero values.
+        struct MassPair {
+            int a = 0, b = 0;
+            std::string name;
+            Array<scalar> m;
+        };
+        std::vector<MassPair> pDmdt;
+        // More than one velocity group: alpha.<name> (sum max(alpha,
+        // residualAlpha)), d.<name> and U.<name>, zero until the end of the
+        // first solution as in v1912.
+        std::unique_ptr<fv::volScalarField> alphas, dsm;
+        std::unique_ptr<fv::volVectorField> U;
         std::vector<Group> groups;
         // Submodels in list order: type and coefficients.
         //   coalescence: 0 CoulaloglouTavlarides (C1, C2), 1 constant (rate),
@@ -614,8 +641,15 @@ private:
         Array<scalar> kolmogorov, numberDensity;
         label sourceUpdateCounter = 0;
         std::vector<Array<scalar>> Su, SuSp;
-        Array<scalar> dmdt;
     };
+    void initPopulationBalanceGlobals();
+    // The pair of the velocity-group phase i with the continuous phase:
+    // virtual mass present, its Cvm (constantCoefficient) and Lamb flag, and
+    // the surface tension.
+    bool popBalHasVm(int i) const;
+    scalar popBalCvm(int i) const;
+    bool popBalVmLamb(int i) const;
+    scalar popBalSigma(int i) const;
     PopulationBalance popBal_;
     bool firstKinematics_ = true;  ///< reacting: DUDt and K not evaluated yet this run
     bool multiphaseSystem_ = false;

@@ -1113,9 +1113,16 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   `LuoSvendsen`, `LehrMilliesMewes` and `powerLawUniformBinary`; drift
   `densityChange` and `constant`; `constant` nucleation (the last two fed
   by the phase's fvOptions mass source). The phase diameter `d.<phase>`
-  is the Sauter mean `1/sum(f_i/d_i)`. One velocity group; the
-  `phaseChange` drift and `wallBoiling` nucleation (thermal phase change
-  with a population balance) are refused.
+  is the Sauter mean `1/sum(f_i/d_i)`. In reactingMultiphaseEulerFoam
+  (`type populationBalanceMultiphaseSystem`) several phases can be velocity
+  groups of the one balance: the groups move between them by coalescence,
+  breakup and drift, the transferred mass `pDmdt.<pair>` (every phase
+  pair, written) enters the pressure equation and the momentum and energy
+  equations (`dmdt21 U2 - Sp(dmdt21, U1)`, `dmdt21 he2 - Sp(dmdt21, he1) +
+  dmdt21 (K2 - K1)`), and the mixture fields `alpha.<balance>`,
+  `d.<balance>` and `U.<balance>` are written. faceMomentum with several
+  velocity groups, the `phaseChange` drift and `wallBoiling` nucleation
+  (thermal phase change with a population balance) are refused.
 - **Interface-composition phase change**
   (`type interfaceCompositionPhaseChangeTwoPhaseSystem`): the `saturated`
   interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
@@ -1193,8 +1200,7 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated and Henry
 interface-composition phase change. Refused:
-other phase systems (phase change with more than two phases; population
-balances with more than one velocity group), multi-component phases in N-phase systems, the `Raoult` and
+other phase systems (phase change with more than two phases), multi-component phases in N-phase systems, the `Raoult` and
 `nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
 only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
 `phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, and everything

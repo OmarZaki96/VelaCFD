@@ -1,0 +1,1 @@
+- reactingMultiphaseEulerFoam cases: the population balance with several velocity groups (`populationBalanceMultiphaseSystem`): size groups move between velocity-group phases, and the transferred mass (`pDmdt`) enters the pressure, momentum and energy equations (validated against OpenFOAM v1912 on a three-phase bubbleColumnPolydisperse to ~1e-7).

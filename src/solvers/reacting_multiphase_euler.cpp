@@ -550,6 +550,9 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     // fluid.correctKinematics().
     const int np = nPhases();
     solveAlphasMultiphase();
+    // PopulationBalancePhaseSystem::solve(): the size groups after the
+    // phase fractions.
+    solvePopulationBalance(final);
     correctDiameters();
     if (!mrf_->empty())
         for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
