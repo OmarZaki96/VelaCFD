@@ -4329,13 +4329,13 @@ if selected snappyHexMesh; then
         echo "ok   $name ($res)"
         [ -n "${VELA_KEEP:-}" ] || rm -rf "${dir:?}.of" "${dir:?}.vela"
     }
-    # windAroundBuildings castellation (400k-triangle OBJ.gz, binary eMesh,
-    # nCellsBetweenLevels 3, maxLocalCells reached); snapping not ported yet.
+    # windAroundBuildings castellation and snapping with explicit feature
+    # attraction (400k-triangle OBJ.gz, binary eMesh, nCellsBetweenLevels 3,
+    # maxLocalCells reached); layers off.
     WAB=$TUT/incompressible/simpleFoam/windAroundBuildings
     if [ -d "$WAB" ]; then
         cp -r "$WAB" "$S/wab" && chmod -R u+w "$S/wab"
-        sed -i 's/^snap .*/snap            false;/;s/^addLayers .*/addLayers       false;/' \
-            "$S/wab/system/snappyHexMeshDict"
+        sed -i 's/^addLayers .*/addLayers       false;/' "$S/wab/system/snappyHexMeshDict"
         (cd "$S/wab" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_windAroundBuildings "$S/wab" -overwrite
     fi
@@ -4538,6 +4538,14 @@ EOF2
         SNAP=true MINDET=0.001 TRI=$S/ball.stl SURF='ball { level (1 2); }' \
             SNAPX='nFeatureSnapIter 5; explicitFeatureSnap false; implicitFeatureSnap true;' \
             shm_variant snapImplicitBall graded "$TRIBALL" '' '' -overwrite
+        # Explicit feature snapping (attraction to the eMesh edges and points;
+        # implicit + explicit together; a sphere with no feature points).
+        SNAP=true MINDET=0.001 TRI=$TB/tbox.stl EMESH=$TB/tbox.eMesh FEAT='({ file "tbox.eMesh"; level 1; })' \
+            SURF='tbox { level (1 2); }' SNAPX='nFeatureSnapIter 10;' \
+            shm_variant snapExplicitBox plain "$TBOX" '' '' -overwrite
+        SNAP=true MINDET=0.001 TRI=$TB/tbox.stl EMESH=$TB/tbox.eMesh FEAT='({ file "tbox.eMesh"; level 1; })' \
+            SURF='tbox { level (1 1); }' SNAPX='nFeatureSnapIter 4; implicitFeatureSnap true; explicitFeatureSnap true;' \
+            shm_variant snapExplicitImplicitGraded graded "$TBOX" '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.
         rm -rf "$S/ctl.of" "$S/ctl.vela" && cp -r "$S/sphere2" "$S/ctl.of" && cp -r "$S/sphere2" "$S/ctl.vela"
         sed -i 's/radius 0.22/radius 0.23/' "$S/ctl.vela/system/snappyHexMeshDict"

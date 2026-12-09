@@ -42,7 +42,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela createBoxTurb` | createBoxTurb | done |
-| `vela snappyHexMesh` | snappyHexMesh | castellation and snapping with implicit features (no explicit features, zones or layers yet) |
+| `vela snappyHexMesh` | snappyHexMesh | castellation and snapping with feature attraction (no zones or layers yet) |
 
 ## setFields
 
@@ -1625,7 +1625,16 @@ feature attraction: per patch point the surface normals seen from the
 nearest surface points of its faces (and of the other boundary faces at
 open patch edges) are binned by `resolveFeatureAngle`, and the point is
 attracted to the reconstructed plane, edge or corner (with face-squeeze
-prevention). An unnamed ASCII STL `solid` is the region `solid`. The snapped mesh is written as a further time unless
+prevention). Explicit feature attraction (`explicitFeatureSnap`, the
+default with `nFeatureSnapIter`) follows v1912's feature-edge scheme: the
+reconstructed estimate is moved onto the nearest eMesh feature edge or
+feature point (points with more than two edges), baffle edges folding by
+more than 110 degrees are matched to features, every used feature point
+and the attractions along each feature edge pull their nearest patch
+point, and feature strings are filled in. Nearest-point searches on
+triangulated surfaces and on the features visit their candidates in the
+order of OpenFOAM's octrees, so equally near triangles resolve the same
+way. An unnamed ASCII STL `solid` is the region `solid`. The snapped mesh is written as a further time unless
 `-overwrite`.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
@@ -1634,9 +1643,9 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 
 Refused (not approximated): open triangulated shells, surface
 zones, features stored as extendedFeatureEdgeMesh, `distance` shells, gap and directional refinement,
-`perpendicularAngle`, `minVolCollapseRatio`, explicit feature
-attraction (`explicitFeatureSnap`, the default with `nFeatureSnapIter`),
-`multiRegionFeatureSnap`,
+`perpendicularAngle`, `minVolCollapseRatio`,
+`multiRegionFeatureSnap`, `releasePoints`, `avoidDiagonal`,
+`baffleFeaturePoints`, `detectBaffles false`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
 with faceZones or constraint patches other than symmetry, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
@@ -1653,10 +1662,12 @@ as its Allrun runs it (a closed OBJ surface that is also its inside shell,
 snapping with 10 feature iterations), the cavitatingBullet tutorial
 with snapping (layers off; 429k points), closed STL shells inside and
 outside, snapping with feature iterations, implicit feature snapping
-on a box STL (plain and graded block) and a sphere STL, 7 snapping variants (sphere and
+on a box STL (plain and graded block) and a sphere STL, explicit
+feature snapping on the box STL with its eMesh (alone and with implicit
+snapping on a graded block), 7 snapping variants (sphere and
 icosphere STL surfaces, two spheres, a box STL, two regions, graded blocks
 that exercise the scale-back), the windAroundBuildings tutorial
-with snapping switched off (a 400k-triangle `buildings.obj.gz`, binary
+with snapping and explicit feature attraction (layers off; a 400k-triangle `buildings.obj.gz`, binary
 eMesh, `nCellsBetweenLevels 3`; 220k points), 9 shell variants on a plain and
 a sheared, graded block (box, sphere, cylinder, `outside` mode, levels up
 to 3, `nCellsBetweenLevels` 2 and 3, two shells, output to a new time) and 10

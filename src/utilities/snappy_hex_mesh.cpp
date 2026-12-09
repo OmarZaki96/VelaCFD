@@ -47,6 +47,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "foam_octree.hpp"
 #include "hex_refinement_faces.hpp"
 #include "mesh_quality.hpp"
 #include "tri_surface_io.hpp"
@@ -133,6 +134,10 @@ struct Shape {
         std::vector<std::vector<label>> cells;
     };
     mutable Grid grid;
+    // triSurfaceSearch::tree() (nearest queries: its visiting order breaks
+    // ties between equally near triangles).
+    mutable octree::Tree tree;
+    mutable bool treeBuilt = false;
     mutable std::vector<label> scratch;
     mutable std::vector<unsigned> stamp;
     mutable unsigned stampId = 0;
@@ -181,6 +186,17 @@ struct LineHit {
 
 Vec3 crossV(const Vec3& a, const Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 double dotV(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// line::nearestDist(p): nearest point of segment a-b to p.
+Vec3 lineNearest(const Vec3& a, const Vec3& b, const Vec3& p) {
+    const Vec3 v = b - a;
+    const Vec3 w = p - a;
+    const double c1 = dotV(v, w);
+    if (c1 <= 0) return a;
+    const double c2 = dotV(v, v);
+    if (c2 <= c1) return b;
+    return a + (c1 / c2) * v;
+}
 
 // triangle::intersection with HALF_RAY: hit when inside within tol; t is
 // the distance along dir.
@@ -1613,8 +1629,51 @@ bool triSurfaceInside(const Shape& s, const Vec3& p) {
 }
 
 
+// treeDataPrimitivePatch::overlaps(triangle, cubeBb): bounding boxes
+// overlap, then a vertex inside, then triangleFuncs::intersectBb (box
+// edges against the triangle, triangle edges against the box).
+bool triOverlapsBox(const Vec3& a, const Vec3& b, const Vec3& c, const octree::Box& bb) {
+    const Vec3 tmin{std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z})};
+    const Vec3 tmax{std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})};
+    if (!(tmax.x >= bb.min.x && tmin.x <= bb.max.x && tmax.y >= bb.min.y && tmin.y <= bb.max.y && tmax.z >= bb.min.z &&
+          tmin.z <= bb.max.z))
+        return false;
+    if (bb.contains(a) || bb.contains(b) || bb.contains(c)) return true;
+    auto corner = [&](int o) {
+        return Vec3{(o & 1) ? bb.max.x : bb.min.x, (o & 2) ? bb.max.y : bb.min.y, (o & 4) ? bb.max.z : bb.min.z};
+    };
+    static const int boxEdges[12][2] = {{0, 1}, {1, 3}, {2, 3}, {0, 2}, {4, 5}, {5, 7},
+                                        {6, 7}, {4, 6}, {0, 4}, {1, 5}, {3, 7}, {2, 6}};
+    for (const auto& e : boxEdges) {
+        const Vec3 st = corner(e[0]), en = corner(e[1]);
+        Vec3 hit;
+        double t;
+        if (triIntersect(a, b, c, st, en - st, 0.0, hit, t) && t <= 1) return true;
+    }
+    return bb.intersectsSegment(a, b) || bb.intersectsSegment(b, c) || bb.intersectsSegment(c, a);
+}
+
+void buildSurfaceTree(const Shape& sh) {
+    if (sh.treeBuilt) return;
+    sh.treeBuilt = true;
+    std::vector<char> used(sh.tp.size(), 0);
+    for (const auto& f : sh.tf)
+        for (label v : f) used[static_cast<std::size_t>(v)] = 1;
+    std::vector<Vec3> pts;
+    for (std::size_t i = 0; i < sh.tp.size(); ++i)
+        if (used[i]) pts.push_back(sh.tp[i]);
+    if (sh.tf.empty()) return;
+    sh.tree.build(octree::searchDomain(pts), static_cast<label>(sh.tf.size()),
+                  [&](label t, const octree::Box& b) {
+                      const auto& f = sh.tf[static_cast<std::size_t>(t)];
+                      return triOverlapsBox(sh.tp[static_cast<std::size_t>(f[0])], sh.tp[static_cast<std::size_t>(f[1])],
+                                            sh.tp[static_cast<std::size_t>(f[2])], b);
+                  },
+                  10);
+}
+
 // searchableSurface::findNearest within sqrt(distSqr) (strictly nearer for
-// triangles, triangles in index order: octree ties not emulated).
+// triangles, visited in triSurfaceSearch's octree order).
 LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
     LineHit h;
     if (sh.type == "sphere") {
@@ -1628,22 +1687,28 @@ LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
         return h;
     }
     if (sh.type != "triSurface") io::refuse("snappyHexMesh", "snapping to " + sh.type + " surfaces");
-    const double r = std::sqrt(distSqr);
-    const Vec3 lo{sample.x - r, sample.y - r, sample.z - r}, hi{sample.x + r, sample.y + r, sample.z + r};
-    double best = distSqr;
-    for (label ti : triCandidates(sh, lo, hi)) {
-        const auto& f = sh.tf[static_cast<std::size_t>(ti)];
-        const Vec3 np = triNearest(sh.tp[static_cast<std::size_t>(f[0])], sh.tp[static_cast<std::size_t>(f[1])],
-                                   sh.tp[static_cast<std::size_t>(f[2])], sample);
-        // treeDataPrimitivePatch::findNearestOp: sqr(mag(nearest - sample)).
-        const double dist = magV(np - sample);
-        const double d2 = dist * dist;
-        if (d2 < best) {
-            best = d2;
-            h.hit = true;
-            h.p = np;
-            h.index = ti;
-        }
+    buildSurfaceTree(sh);
+    Vec3 bestP{};
+    const label idx = sh.tree.findNearest(
+        sample, distSqr, [&](const std::vector<label>& ids, const Vec3& smp, double& best, label& bi) {
+            for (label ti : ids) {
+                const auto& f = sh.tf[static_cast<std::size_t>(ti)];
+                const Vec3 np = triNearest(sh.tp[static_cast<std::size_t>(f[0])], sh.tp[static_cast<std::size_t>(f[1])],
+                                           sh.tp[static_cast<std::size_t>(f[2])], smp);
+                // treeDataPrimitivePatch::findNearestOp: sqr(mag(nearest - sample)).
+                const double dist = magV(np - smp);
+                const double d2 = dist * dist;
+                if (d2 < best) {
+                    best = d2;
+                    bi = ti;
+                    bestP = np;
+                }
+            }
+        });
+    if (idx != -1) {
+        h.hit = true;
+        h.p = bestP;
+        h.index = idx;
     }
     return h;
 }
@@ -1993,8 +2058,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<std::vector<label>> pointEdges;
             std::vector<double> distances;
             std::vector<label> levels;
+            label nFeaturePts = 0;  // points with more than two edges (numbered first)
         };
         std::vector<Feature> features;
+        // refinementFeatures::buildTrees (built on first use by feature snapping).
+        std::vector<octree::Tree> featureEdgeTrees, featurePointTrees;
+        auto buildFeatureTrees = [&]() {
+            if (featureEdgeTrees.size() == features.size()) return;
+            featureEdgeTrees.assign(features.size(), {});
+            featurePointTrees.assign(features.size(), {});
+            for (std::size_t fi = 0; fi < features.size(); ++fi) {
+                const Feature& F = features[fi];
+                const octree::Box bb = octree::searchDomain(F.pts);
+                featureEdgeTrees[fi].build(bb, static_cast<label>(F.edges.size()), [&](label e, const octree::Box& b) {
+                    const auto& ed = F.edges[static_cast<std::size_t>(e)];
+                    return b.intersectsSegment(F.pts[static_cast<std::size_t>(ed[0])], F.pts[static_cast<std::size_t>(ed[1])]);
+                });
+                featurePointTrees[fi].build(bb, F.nFeaturePts, [&](label q, const octree::Box& b) {
+                    return b.contains(F.pts[static_cast<std::size_t>(q)]);
+                });
+            }
+        };
         std::cout << "Reading features.\n";
         if (refineDict.found("features")) {
             const io::TokenList& t = refineDict.lookupStream("features");
@@ -2149,6 +2233,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             oldToNew[q] = static_cast<label>(np.size());
                             np.push_back(ft.pts[q]);
                         }
+                    ft.nFeaturePts = static_cast<label>(np.size());
                     for (std::size_t q = 0; q < pe.size(); ++q)
                         if (oldToNew[q] == -1) {
                             oldToNew[q] = static_cast<label>(np.size());
@@ -4180,7 +4265,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         const auto& setFaces = regionToFaces.at(r);
                         std::vector<label> loop;
                         if (!outsideFace(mesh, setFaces, loop)) continue;
-                        if (!convexFace(minCos, mesh.points, loop, g.faceAreas[static_cast<std::size_t>(setFaces[0])]))
+                        // combineFaces::convexFace: the sign comes from the
+                        // merged (outside) face's own area normal.
+                        if (!convexFace(minCos, mesh.points, loop,
+                                        ofFaceAreaNormal(mesh.points, loop.data(), static_cast<label>(loop.size()))))
                             continue;
                         allSets.push_back(setFaces);
                     }
@@ -4560,10 +4648,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const label nFeatureSnap = snapDict.getOrDefault<label>("nFeatureSnapIter", -1);
             const bool doFeatures = nFeatureSnap > 0;
             const bool implicitSnap = snapDict.getOrDefault<bool>("implicitFeatureSnap", false);
+            const bool explicitSnap = snapDict.getOrDefault<bool>("explicitFeatureSnap", true);
+            const bool stringFeatures = snapDict.getOrDefault<bool>("stringFeatures", true);
             const label nFeatIter = doFeatures ? nFeatureSnap : 1;
             if (doFeatures) {
-                if (snapDict.getOrDefault<bool>("explicitFeatureSnap", true))
-                    io::refuse(kTool, "explicit feature snapping (explicitFeatureSnap)");
+                if (snapDict.getOrDefault<bool>("explicitFeatureSnap", true)) {
+                    if (snapDict.getOrDefault<bool>("releasePoints", false)) io::refuse(kTool, "releasePoints");
+                    if (snapDict.getOrDefault<bool>("avoidDiagonal", false)) io::refuse(kTool, "avoidDiagonal");
+                    if (snapDict.getOrDefault<bool>("baffleFeaturePoints", false)) io::refuse(kTool, "baffleFeaturePoints");
+                    if (!snapDict.getOrDefault<bool>("detectBaffles", true)) io::refuse(kTool, "detectBaffles false");
+                }
                 if (snapDict.getOrDefault<bool>("multiRegionFeatureSnap", false))
                     io::refuse(kTool, "multiRegionFeatureSnap");
                 if (snapDict.getOrDefault<label>("nFaceSplitInterval", std::numeric_limits<label>::min()) > 0)
@@ -5181,7 +5275,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                              "   implicit features    : "
                           << (implicitSnap ? "true" : "false")
                           << "\n"
-                             "   explicit features    : false\n"
+                             "   explicit features    : "
+                          << (explicitSnap ? "true" : "false") << "\n"
                              "   multi-patch features : false\n\n";
                 // pointConstraint: number of constraints and the direction.
                 struct PC {
@@ -5209,7 +5304,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<Vec3> patchAttraction(nPP, Vec3{0, 0, 0});
                 std::vector<PC> patchConstraints(nPP);
                 const std::vector<Vec3>& nearestDisp = patchDisp;
-                if (implicitSnap) {
+                if (implicitSnap || explicitSnap) {
                     // calcNearestFace: nearest surface to each patch face
                     // centre within the largest snap distance of its points.
                     const std::size_t nF = pp.faces.size();
@@ -5396,6 +5491,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         return Vec3{i00 * bx + i01 * by + i02 * bz, i10 * bx + i11 * by + i12 * bz,
                                     i20 * bx + i21 * by + i22 * bz};
                     };
+                    std::vector<Vec3> reconD(nPP, Vec3{0, 0, 0});
+                    std::vector<PC> reconC(nPP);
                     for (std::size_t i = 0; i < nPP; ++i) {
                         std::vector<Vec3> sp, sn;
                         const double sd = snapDist[i];
@@ -5456,11 +5553,322 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (sn.empty()) continue;
                         if (dotV(d, d) > sd * sd) d *= std::sqrt(sd * sd / dotV(d, d));
                         for (const Vec3& n : sn) c.apply(n);
-                        if (c.first > patchConstraints[i].first ||
-                            (c.first == patchConstraints[i].first &&
-                             dotV(d, d) < dotV(patchAttraction[i], patchAttraction[i]))) {
-                            patchAttraction[i] = d;
-                            patchConstraints[i] = c;
+                        reconD[i] = d;
+                        reconC[i] = c;
+                    }
+                    auto better = [](const PC& c, const Vec3& d, const PC& oc, const Vec3& od) {
+                        return c.first > oc.first || (c.first == oc.first && dotV(d, d) < dotV(od, od));
+                    };
+                    if (implicitSnap)
+                        for (std::size_t i = 0; i < nPP; ++i)
+                            if (better(reconC[i], reconD[i], patchConstraints[i], patchAttraction[i])) {
+                                patchAttraction[i] = reconD[i];
+                                patchConstraints[i] = reconC[i];
+                            }
+                    if (explicitSnap) {
+                        // featureAttractionUsingFeatureEdges.
+                        buildFeatureTrees();
+                        const std::size_t nFeat = features.size();
+                        std::vector<std::vector<std::vector<Vec3>>> edgeAttractors(nFeat);
+                        std::vector<std::vector<std::vector<PC>>> edgeConstraints(nFeat);
+                        std::vector<std::vector<label>> pointAttractor(nFeat);
+                        std::vector<std::vector<PC>> pointConstraints(nFeat);
+                        for (std::size_t ft = 0; ft < nFeat; ++ft) {
+                            edgeAttractors[ft].resize(features[ft].edges.size());
+                            edgeConstraints[ft].resize(features[ft].edges.size());
+                            pointAttractor[ft].assign(features[ft].pts.size(), -1);
+                            pointConstraints[ft].resize(features[ft].pts.size());
+                        }
+                        std::vector<Vec3> rawAttr(nPP, Vec3{0, 0, 0});
+                        std::vector<PC> rawCon(nPP);
+                        // refinementFeatures::findNearestEdge / findNearestPoint.
+                        auto nearestEdge = [&](const Vec3& sample, double distSqr, label& feat, label& edgeI, Vec3& hitPt) {
+                            feat = -1;
+                            edgeI = -1;
+                            for (std::size_t ft = 0; ft < nFeat; ++ft) {
+                                const Feature& F = features[ft];
+                                if (F.edges.empty()) continue;
+                                const double d2 = feat != -1 ? dotV(hitPt - sample, hitPt - sample) : distSqr;
+                                Vec3 np{};
+                                const label e = featureEdgeTrees[ft].findNearest(
+                                    sample, d2, [&](const std::vector<label>& idx, const Vec3& smp, double& best, label& bi) {
+                                        for (label k : idx) {
+                                            const auto& ed = F.edges[static_cast<std::size_t>(k)];
+                                            const Vec3 hp = lineNearest(F.pts[static_cast<std::size_t>(ed[0])],
+                                                                        F.pts[static_cast<std::size_t>(ed[1])], smp);
+                                            const double dist = magV(smp - hp);
+                                            if (dist * dist < best) {
+                                                best = dist * dist;
+                                                bi = k;
+                                                np = hp;
+                                            }
+                                        }
+                                    });
+                                if (e != -1) {
+                                    feat = static_cast<label>(ft);
+                                    edgeI = e;
+                                    hitPt = np;
+                                }
+                            }
+                        };
+                        auto nearestPoint = [&](const Vec3& sample, double distSqr, label& feat, label& ptI, Vec3& hitPt) {
+                            feat = -1;
+                            ptI = -1;
+                            for (std::size_t ft = 0; ft < nFeat; ++ft) {
+                                const Feature& F = features[ft];
+                                if (F.nFeaturePts == 0) continue;
+                                const double d2 = feat != -1 ? dotV(hitPt - sample, hitPt - sample) : distSqr;
+                                const label q = featurePointTrees[ft].findNearest(
+                                    sample, d2, [&](const std::vector<label>& idx, const Vec3& smp, double& best, label& bi) {
+                                        for (label k : idx) {
+                                            const Vec3 dd = F.pts[static_cast<std::size_t>(k)] - smp;
+                                            const double d = dotV(dd, dd);
+                                            if (d < best) {
+                                                best = d;
+                                                bi = k;
+                                            }
+                                        }
+                                    });
+                                if (q != -1) {
+                                    feat = static_cast<label>(ft);
+                                    ptI = q;
+                                    hitPt = F.pts[static_cast<std::size_t>(q)];
+                                }
+                            }
+                        };
+                        auto unitVec = [](const Vec3& a, const Vec3& b) {
+                            const Vec3 v = b - a;
+                            const double m = magV(v);
+                            return m < 1e-150 ? Vec3{0, 0, 0} : v / m;
+                        };
+                        // findNearFeatureEdge (not region edges).
+                        auto nearFeatureEdge = [&](std::size_t pi, const Vec3& estimatedPt) {
+                            label ft, e;
+                            Vec3 hp{};
+                            nearestEdge(estimatedPt, snapDist[pi] * snapDist[pi], ft, e, hp);
+                            if (ft == -1) return false;
+                            const Feature& F = features[static_cast<std::size_t>(ft)];
+                            const auto& ed = F.edges[static_cast<std::size_t>(e)];
+                            PC c;
+                            c.first = 2;
+                            c.second = unitVec(F.pts[static_cast<std::size_t>(ed[0])], F.pts[static_cast<std::size_t>(ed[1])]);
+                            edgeAttractors[static_cast<std::size_t>(ft)][static_cast<std::size_t>(e)].push_back(hp);
+                            edgeConstraints[static_cast<std::size_t>(ft)][static_cast<std::size_t>(e)].push_back(c);
+                            rawAttr[pi] = hp - lp[pi];
+                            rawCon[pi] = c;
+                            return true;
+                        };
+                        // findNearFeaturePoint (not region points).
+                        auto nearFeaturePoint = [&](std::size_t pi, const Vec3& estimatedPt) {
+                            label ft, fp;
+                            Vec3 featPt{};
+                            nearestPoint(estimatedPt, snapDist[pi] * snapDist[pi], ft, fp, featPt);
+                            if (ft == -1) return -1;
+                            const Vec3& pt = lp[pi];
+                            const double distSqr = dotV(featPt - pt, featPt - pt);
+                            label& attractor = pointAttractor[static_cast<std::size_t>(ft)][static_cast<std::size_t>(fp)];
+                            const label oldPointi = attractor;
+                            PC& pcon = pointConstraints[static_cast<std::size_t>(ft)][static_cast<std::size_t>(fp)];
+                            if (oldPointi != -1) {
+                                const Vec3 od = featPt - lp[static_cast<std::size_t>(oldPointi)];
+                                if (distSqr >= dotV(od, od)) return -1;
+                                attractor = static_cast<label>(pi);
+                                pcon.first = 3;
+                                pcon.second = Vec3{0, 0, 0};
+                                rawAttr[pi] = featPt - pt;
+                                rawCon[pi] = pcon;
+                                rawAttr[static_cast<std::size_t>(oldPointi)] = Vec3{0, 0, 0};
+                                rawCon[static_cast<std::size_t>(oldPointi)] = PC{};
+                                nearFeatureEdge(static_cast<std::size_t>(oldPointi), lp[static_cast<std::size_t>(oldPointi)]);
+                            } else {
+                                attractor = static_cast<label>(pi);
+                                pcon.first = 3;
+                                pcon.second = Vec3{0, 0, 0};
+                                rawAttr[pi] = featPt - pt;
+                                rawCon[pi] = pcon;
+                            }
+                            return ft;
+                        };
+                        // determineFeatures.
+                        for (std::size_t i = 0; i < nPP; ++i) {
+                            if (!better(reconC[i], reconD[i], rawCon[i], rawAttr[i])) continue;
+                            rawAttr[i] = reconD[i];
+                            rawCon[i] = reconC[i];
+                            if (rawCon[i].first == 2)
+                                nearFeatureEdge(i, lp[i] + rawAttr[i]);
+                            else if (rawCon[i].first == 3)
+                                nearFeaturePoint(i, lp[i] + rawAttr[i]);
+                        }
+                        // determineBaffleFeatures: patch edges whose two faces
+                        // fold back by more than 110 degrees.
+                        {
+                            std::vector<Vec3> fnrm(pp.faces.size());
+                            for (std::size_t f = 0; f < pp.faces.size(); ++f)
+                                fnrm[f] = ofNormalised(
+                                    ofFaceAreaNormal(mesh.points, mesh.face(pp.faces[f]), mesh.faceSize(pp.faces[f])));
+                            std::map<std::pair<label, label>, std::vector<label>> ef;
+                            for (std::size_t f = 0; f < pp.faces.size(); ++f) {
+                                const label mf = pp.faces[f];
+                                const label n = mesh.faceSize(mf);
+                                for (label k = 0; k < n; ++k) {
+                                    label a = pp.pointMap[static_cast<std::size_t>(mesh.face(mf)[k])];
+                                    label b = pp.pointMap[static_cast<std::size_t>(mesh.face(mf)[(k + 1) % n])];
+                                    if (a > b) std::swap(a, b);
+                                    ef[{a, b}].push_back(static_cast<label>(f));
+                                }
+                            }
+                            const double baffleCos = std::cos(110.0 * 3.14159265358979323846 / 180.0);
+                            std::vector<char> status(nPP, 0);
+                            label nBaffleEdges = 0;
+                            for (const auto& [e, fs] : ef)
+                                if (fs.size() == 2 &&
+                                    dotV(fnrm[static_cast<std::size_t>(fs[0])], fnrm[static_cast<std::size_t>(fs[1])]) < baffleCos) {
+                                    ++nBaffleEdges;
+                                    status[static_cast<std::size_t>(e.first)] = 1;
+                                    status[static_cast<std::size_t>(e.second)] = 1;
+                                }
+                            std::cout << "Detected " << nBaffleEdges << " baffle edges out of " << ef.size() << " edges.\n";
+                            label nBafflePoints = 0, nEdgeAttract = 0;
+                            for (std::size_t i = 0; i < nPP; ++i)
+                                if (status[i]) {
+                                    ++nBafflePoints;
+                                    if (nearFeatureEdge(i, lp[i])) ++nEdgeAttract;
+                                }
+                            std::cout << "Baffle points     : " << nBafflePoints
+                                      << " of which attracted to :\n    feature point : 0\n    feature edge  : " << nEdgeAttract
+                                      << "\n    rest          : " << nBafflePoints - nEdgeAttract << "\n\n";
+                        }
+                        // reverseAttractMeshPoints: each feature attractor
+                        // pulls the nearest selected patch point.
+                        {
+                            std::vector<char> sel(nPP, 0);
+                            label nFeats = 0;
+                            for (std::size_t i = 0; i < nPP; ++i)
+                                if (rawCon[i].first >= 2) {
+                                    sel[i] = 1;
+                                    ++nFeats;
+                                }
+                            std::cout << "Initially selected " << nFeats << " mesh points out of " << nPP
+                                      << " for reverse attraction.\n";
+                            std::vector<char> grown = sel;
+                            for (std::size_t f = 0; f < pp.faces.size(); ++f) {
+                                const label mf = pp.faces[f];
+                                bool any = false;
+                                for (label k = 0; k < mesh.faceSize(mf) && !any; ++k)
+                                    any = sel[static_cast<std::size_t>(pp.pointMap[static_cast<std::size_t>(mesh.face(mf)[k])])];
+                                if (any)
+                                    for (label k = 0; k < mesh.faceSize(mf); ++k)
+                                        grown[static_cast<std::size_t>(pp.pointMap[static_cast<std::size_t>(mesh.face(mf)[k])])] = 1;
+                            }
+                            std::vector<label> attractPoints;
+                            for (std::size_t i = 0; i < nPP; ++i)
+                                if (grown[i]) attractPoints.push_back(static_cast<label>(i));
+                            std::cout << "Selected " << attractPoints.size() << " mesh points out of " << nPP
+                                      << " for reverse attraction.\n";
+                            octree::Tree ppTree;
+                            ppTree.build(octree::searchDomain(lp), static_cast<label>(attractPoints.size()),
+                                         [&](label k, const octree::Box& b) {
+                                             return b.contains(lp[static_cast<std::size_t>(attractPoints[static_cast<std::size_t>(k)])]);
+                                         });
+                            auto nearestPP = [&](const Vec3& sample) {
+                                const label k = ppTree.findNearest(
+                                    sample, 1e30, [&](const std::vector<label>& idx, const Vec3& smp, double& best, label& bi) {
+                                        for (label q : idx) {
+                                            const Vec3 dd = lp[static_cast<std::size_t>(attractPoints[static_cast<std::size_t>(q)])] - smp;
+                                            const double d = dotV(dd, dd);
+                                            if (d < best) {
+                                                best = d;
+                                                bi = q;
+                                            }
+                                        }
+                                    });
+                                return k == -1 ? label(-1) : attractPoints[static_cast<std::size_t>(k)];
+                            };
+                            std::fill(patchAttraction.begin(), patchAttraction.end(), Vec3{0, 0, 0});
+                            std::fill(patchConstraints.begin(), patchConstraints.end(), PC{});
+                            for (std::size_t ft = 0; ft < nFeat; ++ft)
+                                for (std::size_t e = 0; e < edgeAttractors[ft].size(); ++e)
+                                    for (std::size_t k = 0; k < edgeAttractors[ft][e].size(); ++k) {
+                                        const Vec3& featPt = edgeAttractors[ft][e][k];
+                                        const label q = nearestPP(featPt);
+                                        if (q == -1) continue;
+                                        const std::size_t qi = static_cast<std::size_t>(q);
+                                        const Vec3 attraction = featPt - lp[qi];
+                                        if (patchConstraints[qi].first <= 1 ||
+                                            dotV(attraction, attraction) < dotV(patchAttraction[qi], patchAttraction[qi])) {
+                                            patchAttraction[qi] = attraction;
+                                            patchConstraints[qi] = edgeConstraints[ft][e][k];
+                                        }
+                                    }
+                            for (std::size_t ft = 0; ft < nFeat; ++ft)
+                                for (std::size_t fp = 0; fp < pointAttractor[ft].size(); ++fp) {
+                                    if (pointAttractor[ft][fp] == -1) continue;
+                                    const Vec3& featPt = features[ft].pts[fp];
+                                    const label q = nearestPP(featPt);
+                                    if (q == -1) continue;
+                                    const std::size_t qi = static_cast<std::size_t>(q);
+                                    const Vec3 attraction = featPt - lp[qi];
+                                    if (patchConstraints[qi].first <= 2 ||
+                                        dotV(attraction, attraction) < dotV(patchAttraction[qi], patchAttraction[qi])) {
+                                        patchAttraction[qi] = attraction;
+                                        patchConstraints[qi] = pointConstraints[ft][fp];
+                                    }
+                                }
+                        }
+                        // stringFeatureEdges.
+                        if (stringFeatures) {
+                            const std::vector<std::vector<label>> pNbrs = patchPointEdgeNbrs(mesh, pp);
+                            for (;;) {
+                                label nChanged = 0;
+                                for (std::size_t i = 0; i < nPP; ++i) {
+                                    if (patchConstraints[i].first != 2) continue;
+                                    const Vec3& pt = lp[i];
+                                    const Vec3 featVec = patchConstraints[i].second;
+                                    bool hasPos = false, hasNeg = false;
+                                    for (label nb : pNbrs[i]) {
+                                        const std::size_t ni = static_cast<std::size_t>(nb);
+                                        if (patchConstraints[ni].first > 1) {
+                                            const Vec3 featPt = lp[ni] + patchAttraction[ni];
+                                            if (dotV(featVec, featPt - pt) > 0) hasPos = true;
+                                            else hasNeg = true;
+                                        }
+                                    }
+                                    if (hasPos && hasNeg) continue;
+                                    label bestPos = -1, bestNeg = -1;
+                                    double minPos = 1e15, minNeg = 1e15;
+                                    for (label nb : pNbrs[i]) {
+                                        const std::size_t ni = static_cast<std::size_t>(nb);
+                                        if (!(patchConstraints[ni].first <= 1 && rawCon[ni].first > 1)) continue;
+                                        const Vec3& nbrFeatVec = rawCon[i].second;
+                                        if (!(std::abs(dotV(featVec, nbrFeatVec)) > featureCos)) continue;
+                                        const double d2 = dotV(rawAttr[ni], rawAttr[ni]);
+                                        const Vec3 featPt = lp[ni] + rawAttr[ni];
+                                        if (dotV(featVec, featPt - pt) > 0) {
+                                            if (!hasPos && d2 < minPos) {
+                                                minPos = d2;
+                                                bestPos = nb;
+                                            }
+                                        } else {
+                                            if (!hasNeg && d2 < minNeg) {
+                                                minNeg = d2;
+                                                bestNeg = nb;
+                                            }
+                                        }
+                                    }
+                                    if (bestPos != -1) {
+                                        patchAttraction[static_cast<std::size_t>(bestPos)] = 0.5 * rawAttr[static_cast<std::size_t>(bestPos)];
+                                        patchConstraints[static_cast<std::size_t>(bestPos)] = rawCon[static_cast<std::size_t>(bestPos)];
+                                        ++nChanged;
+                                    }
+                                    if (bestNeg != -1) {
+                                        patchAttraction[static_cast<std::size_t>(bestNeg)] = 0.5 * rawAttr[static_cast<std::size_t>(bestNeg)];
+                                        patchConstraints[static_cast<std::size_t>(bestNeg)] = rawCon[static_cast<std::size_t>(bestNeg)];
+                                        ++nChanged;
+                                    }
+                                }
+                                std::cout << "Stringing feature edges : changed " << nChanged << " points\n";
+                                if (nChanged == 0) break;
+                            }
                         }
                     }
                 }
