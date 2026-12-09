@@ -108,6 +108,9 @@ private:
 
 // ------------------------------------------------------------ geometry
 
+struct Shape;
+bool triSurfaceInside(const Shape& s, const Vec3& p);
+
 struct Shape {
     std::string name, type;  // box, sphere, cylinder, triSurface
     std::string ioName;      // geometry keyword (searchableSurface IOobject name)
@@ -134,6 +137,14 @@ struct Shape {
     mutable std::vector<unsigned> stamp;
     mutable unsigned stampId = 0;
     std::vector<label> levelField;  // refinementSurfaces::setMinLevelFields (-1: uncached)
+    // Inside/outside of closed triangulated surfaces: unit face normals,
+    // the faces of each edge and the edges of each point.
+    bool closed = false;  // closedTriSurfaceMesh
+    mutable bool sideBuilt = false;
+    mutable std::vector<Vec3> faceNormals;
+    mutable std::vector<std::array<label, 2>> edges;
+    mutable std::vector<std::vector<label>> edgeFaces, pointEdges;
+    mutable std::vector<std::array<label, 3>> faceEdges;
     label nRegions() const { return type == "triSurface" ? static_cast<label>(regionNames.size()) : 1; }
     // searchable*::getVolumeType
     bool inside(const Vec3& p) const {
@@ -147,6 +158,7 @@ struct Shape {
             const Vec3 d = p - a;
             return d.x * d.x + d.y * d.y + d.z * d.z <= radius * radius;
         }
+        if (type == "triSurface") return triSurfaceInside(*this, p);
         // cylinder
         const Vec3 dir = b - a;
         const double magDir = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
@@ -484,7 +496,7 @@ void writeLabelList(const fs::path& path, const std::string& cls, const std::str
     else
         s += labelListText(v);
     s += io::fileFooter();
-    io::writeFileContents(path.string(), s, false);
+    io::writeFileContents(path.string(), s, wo.compress);
 }
 
 // ------------------------------------------------------------ the mesh state
@@ -1353,6 +1365,76 @@ SnapPatch makeSnapPatch(const PolyMesh& m, const std::vector<label>& faces) {
     return pp;
 }
 
+// PrimitivePatch edge numbering (internal edges face by face, ordered by
+// their lowest neighbouring face, then boundary edges in face order); per
+// local point the other ends of its edges in ascending edge order.
+std::vector<std::vector<label>> patchPointEdgeNbrs(const PolyMesh& m, const SnapPatch& pp) {
+    const std::size_t nF = pp.faces.size();
+    std::vector<std::vector<label>> lf(nF);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label mf = pp.faces[f];
+        for (label k = 0; k < m.faceSize(mf); ++k) lf[f].push_back(pp.pointMap[static_cast<std::size_t>(m.face(mf)[k])]);
+    }
+    auto edgeOf = [&](std::size_t f, std::size_t i) {
+        const auto& F = lf[f];
+        return std::make_pair(F[i], F[(i + 1) % F.size()]);
+    };
+    auto sameEdge = [](std::pair<label, label> a, std::pair<label, label> b) {
+        return (a.first == b.first && a.second == b.second) || (a.first == b.second && a.second == b.first);
+    };
+    std::vector<std::vector<label>> faceEdges(nF);
+    for (std::size_t f = 0; f < nF; ++f) faceEdges[f].assign(lf[f].size(), -1);
+    std::vector<std::pair<label, label>> edges;
+    for (std::size_t f = 0; f < nF; ++f) {
+        const std::size_t nE = lf[f].size();
+        std::vector<std::vector<label>> neiFaces(nE), edgeOfNei(nE);
+        label nNbr = 0;
+        for (std::size_t e = 0; e < nE; ++e) {
+            if (faceEdges[f][e] >= 0) continue;
+            bool found = false;
+            const auto ed = edgeOf(f, e);
+            for (label nf : pp.pointFaces[static_cast<std::size_t>(ed.first)]) {
+                if (nf <= static_cast<label>(f)) continue;
+                for (std::size_t ne = 0; ne < lf[static_cast<std::size_t>(nf)].size(); ++ne)
+                    if (sameEdge(edgeOf(static_cast<std::size_t>(nf), ne), ed)) {
+                        found = true;
+                        neiFaces[e].push_back(nf);
+                        edgeOfNei[e].push_back(static_cast<label>(ne));
+                    }
+            }
+            if (found) ++nNbr;
+        }
+        for (label k = 0; k < nNbr; ++k) {
+            label next = -1, minNei = static_cast<label>(nF);
+            for (std::size_t e = 0; e < nE; ++e)
+                if (!neiFaces[e].empty() && neiFaces[e][0] < minNei) {
+                    next = static_cast<label>(e);
+                    minNei = neiFaces[e][0];
+                }
+            const std::size_t ne = static_cast<std::size_t>(next);
+            const label id = static_cast<label>(edges.size());
+            edges.push_back(edgeOf(f, ne));
+            faceEdges[f][ne] = id;
+            for (std::size_t c = 0; c < neiFaces[ne].size(); ++c)
+                faceEdges[static_cast<std::size_t>(neiFaces[ne][c])][static_cast<std::size_t>(edgeOfNei[ne][c])] = id;
+            neiFaces[ne].clear();
+            edgeOfNei[ne].clear();
+        }
+    }
+    for (std::size_t f = 0; f < nF; ++f)
+        for (std::size_t e = 0; e < faceEdges[f].size(); ++e)
+            if (faceEdges[f][e] < 0) {
+                faceEdges[f][e] = static_cast<label>(edges.size());
+                edges.push_back(edgeOf(f, e));
+            }
+    std::vector<std::vector<label>> nbrs(pp.meshPoints.size());
+    for (const auto& [a, b] : edges) {
+        nbrs[static_cast<std::size_t>(a)].push_back(b);
+        nbrs[static_cast<std::size_t>(b)].push_back(a);
+    }
+    return nbrs;
+}
+
 // PrimitivePatch::pointNormals: normalised sum of the unit face normals.
 std::vector<Vec3> patchPointNormals(const PolyMesh& m, const SnapPatch& pp) {
     std::vector<Vec3> fn(pp.faces.size());
@@ -1376,40 +1458,158 @@ Vec3 slipProject(const Vec3& v, const Vec3& n) {
     return Vec3{(v.x + t.x) / 2.0, (v.y + t.y) / 2.0, (v.z + t.z) / 2.0};
 }
 
-// triangle::nearestPointClassify (Ericson): the nearest point.
-Vec3 triNearest(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p) {
+// triangle::nearestPointClassify (Ericson): the nearest point, with where
+// it lies (nearType 0 interior, 1 vertex nearLabel, 2 edge nearLabel: 0 ab,
+// 1 bc, 2 ca).
+Vec3 triNearest(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, int& nearType, int& nearLabel) {
     const double rootVSmall = 1e-150;
     const Vec3 ab = b - a, ac = c - a, ap = p - a;
     const double d1 = dotV(ab, ap), d2 = dotV(ac, ap);
-    if (d1 <= 0.0 && d2 <= 0.0) return a;
+    nearType = 1;
+    if (d1 <= 0.0 && d2 <= 0.0) { nearLabel = 0; return a; }
     const Vec3 bp = p - b;
     const double d3 = dotV(ab, bp), d4 = dotV(ac, bp);
-    if (d3 >= 0.0 && d4 <= d3) return b;
+    if (d3 >= 0.0 && d4 <= d3) { nearLabel = 1; return b; }
     const double vc = d1 * d4 - d3 * d2;
     if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
-        if ((d1 - d3) < rootVSmall) return a;
+        if ((d1 - d3) < rootVSmall) { nearLabel = 0; return a; }
         const double v = d1 / (d1 - d3);
+        nearType = 2; nearLabel = 0;
         return a + v * ab;
     }
     const Vec3 cp = p - c;
     const double d5 = dotV(ab, cp), d6 = dotV(ac, cp);
-    if (d6 >= 0.0 && d5 <= d6) return c;
+    if (d6 >= 0.0 && d5 <= d6) { nearLabel = 2; return c; }
     const double vb = d5 * d2 - d1 * d6;
     if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
-        if ((d2 - d6) < rootVSmall) return a;
+        if ((d2 - d6) < rootVSmall) { nearLabel = 0; return a; }
         const double w = d2 / (d2 - d6);
+        nearType = 2; nearLabel = 2;
         return a + w * ac;
     }
     const double va = d3 * d6 - d5 * d4;
     if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-        if (((d4 - d3) + (d5 - d6)) < rootVSmall) return b;
+        if (((d4 - d3) + (d5 - d6)) < rootVSmall) { nearLabel = 1; return b; }
         const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        nearType = 2; nearLabel = 1;
         return b + w * (c - b);
     }
+    nearType = 0; nearLabel = 0;
     if ((va + vb + vc) < rootVSmall) return (1.0 / 3.0) * (a + b + c);
     const double denom = 1.0 / (va + vb + vc);
     const double v = vb * denom, w = vc * denom;
     return a + ab * v + ac * w;
+}
+Vec3 triNearest(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p) {
+    int t, l;
+    return triNearest(a, b, c, p, t, l);
+}
+
+// Edge, face and point addressing of a triangulated surface for the side
+// test; false when the surface is not closed (an edge without exactly two
+// faces).
+bool buildSideAddressing(const Shape& s) {
+    if (!s.sideBuilt) {
+        s.sideBuilt = true;
+        const std::size_t nT = s.tf.size();
+        s.faceNormals.resize(nT);
+        s.faceEdges.resize(nT);
+        std::map<std::pair<label, label>, label> edgeIndex;
+        for (std::size_t t = 0; t < nT; ++t) {
+            const auto& f = s.tf[t];
+            const Vec3 &a = s.tp[static_cast<std::size_t>(f[0])], &b = s.tp[static_cast<std::size_t>(f[1])],
+                       &c = s.tp[static_cast<std::size_t>(f[2])];
+            const Vec3 n = 0.5 * crossV(b - a, c - a);
+            const double m = magV(n);
+            s.faceNormals[t] = m < 1e-150 ? Vec3{0, 0, 0} : n / m;
+            for (int i = 0; i < 3; ++i) {
+                const label p0 = f[static_cast<std::size_t>(i)], p1 = f[static_cast<std::size_t>((i + 1) % 3)];
+                const auto key = std::make_pair(std::min(p0, p1), std::max(p0, p1));
+                auto it = edgeIndex.find(key);
+                if (it == edgeIndex.end()) {
+                    it = edgeIndex.emplace(key, static_cast<label>(s.edges.size())).first;
+                    s.edges.push_back({key.first, key.second});
+                    s.edgeFaces.emplace_back();
+                }
+                s.edgeFaces[static_cast<std::size_t>(it->second)].push_back(static_cast<label>(t));
+                s.faceEdges[t][static_cast<std::size_t>(i)] = it->second;
+            }
+        }
+        s.pointEdges.assign(s.tp.size(), {});
+        for (std::size_t e = 0; e < s.edges.size(); ++e)
+            for (label q : s.edges[e]) s.pointEdges[static_cast<std::size_t>(q)].push_back(static_cast<label>(e));
+    }
+    for (const auto& ef : s.edgeFaces)
+        if (ef.size() != 2) return false;
+    return true;
+}
+
+// triSurfaceTools::surfaceSide on the nearest triangle (an indexedOctree's
+// cached node types agree with it for closed surfaces).
+bool triSurfaceInside(const Shape& s, const Vec3& p) {
+    buildSideAddressing(s);
+    // Nearest triangle: grow the search box until the nearest lies inside.
+    const auto& g = s.grid;
+    if (!g.built) triCandidates(s, p, p);
+    double r = std::max({g.h[0], g.h[1], g.h[2]});
+    double best = 1e300;
+    label bestT = -1;
+    Vec3 bestP{};
+    int bestType = 0, bestLabel = 0;
+    for (;;) {
+        const Vec3 lo{p.x - r, p.y - r, p.z - r}, hi{p.x + r, p.y + r, p.z + r};
+        for (label ti : triCandidates(s, lo, hi)) {
+            const auto& f = s.tf[static_cast<std::size_t>(ti)];
+            int nt, nl;
+            const Vec3 np = triNearest(s.tp[static_cast<std::size_t>(f[0])], s.tp[static_cast<std::size_t>(f[1])],
+                                       s.tp[static_cast<std::size_t>(f[2])], p, nt, nl);
+            const double dist = magV(np - p);
+            const double d2 = dist * dist;
+            if (d2 < best) {
+                best = d2;
+                bestT = ti;
+                bestP = np;
+                bestType = nt;
+                bestLabel = nl;
+            }
+        }
+        if (bestT >= 0 && best <= r * r) break;
+        r *= 2;
+        if (r > 1e300) break;
+    }
+    if (bestT < 0) return false;
+    const std::size_t t = static_cast<std::size_t>(bestT);
+    auto edgeSide = [&](label e, const Vec3& nearest) {
+        const auto& ef = s.edgeFaces[static_cast<std::size_t>(e)];
+        if (ef.size() != 2) return false;  // UNKNOWN
+        const Vec3 n = 0.5 * (s.faceNormals[static_cast<std::size_t>(ef[0])] + s.faceNormals[static_cast<std::size_t>(ef[1])]);
+        return !(dotV(p - nearest, n) > 0);
+    };
+    if (bestType == 0) return !(dotV(p - bestP, s.faceNormals[t]) > 0);
+    if (bestType == 2) return edgeSide(s.faceEdges[t][static_cast<std::size_t>(bestLabel)], bestP);
+    // Nearest to a vertex: the edge from it whose unit-length point is
+    // nearest decides.
+    const label pi = s.tf[t][static_cast<std::size_t>(bestLabel)];
+    const Vec3& base = s.tp[static_cast<std::size_t>(pi)];
+    label minE = -1;
+    double minD = 1e300;
+    for (label e : s.pointEdges[static_cast<std::size_t>(pi)]) {
+        const auto& ed = s.edges[static_cast<std::size_t>(e)];
+        const label other = ed[0] == pi ? ed[1] : ed[0];
+        Vec3 ev = s.tp[static_cast<std::size_t>(other)] - base;
+        const double m = magV(ev);
+        if (m > 1e-300) {
+            ev = ev / m;
+            const Vec3 d = p - (base + ev);
+            const double dd = dotV(d, d);
+            if (dd < minD) {
+                minD = dd;
+                minE = e;
+            }
+        }
+    }
+    if (minE < 0) return false;
+    return edgeSide(minE, base);
 }
 
 
@@ -1577,6 +1777,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             } else if (g.get<std::string>("type") == "triSurfaceMesh" ||
                        g.get<std::string>("type") == "closedTriSurfaceMesh") {
                 s.type = "triSurface";
+                s.closed = g.get<std::string>("type") == "closedTriSurfaceMesh";
                 for (const io::Entry* k : g.entries())
                     if (k->keyword() != "type" && k->keyword() != "name" && k->keyword() != "file" &&
                         k->keyword() != "regions")
@@ -1688,7 +1889,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const io::Entry* e = regions.findEntry(shapes[g].name);
             if (!e) continue;
             unmatched.erase(e->keyword());
-            if (shapes[g].type == "triSurface") io::refuse(kTool, "triangulated surfaces as refinementRegions");
+            if (shapes[g].type == "triSurface" && !shapes[g].closed && !buildSideAddressing(shapes[g]))
+                fatal("Shell " + shapes[g].name + " does not support testing for inside/outside");
             const io::Dictionary& d = e->dict();
             const std::string mode = d.get<std::string>("mode");
             if (mode == "distance") io::refuse(kTool, "refinement regions of mode distance");
@@ -1711,7 +1913,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 fatal("Shell " + shapes[g].name + " has illegal refinement level " + std::to_string(sh.level));
             if (sh.level == -1) io::refuse(kTool, "refinement level -1 (cell removal)");
             shells.push_back(sh);
-            std::cout << "Refinement level " << sh.level << " for all cells " << mode << " " << shapes[g].name << "\n";
+            std::cout << "Refinement level " << sh.level << " for all cells " << mode << " " << shapes[g].ioName << "\n";
         }
         if (!unmatched.empty()) io::refuse(kTool, "refinementRegions entries that name no geometry");
         std::cout << "Read refinement shells in = " << timer.increment() << " s\n\n";
@@ -1735,7 +1937,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
                 const Vec3& b = sh.tp[static_cast<std::size_t>(f[1])];
                 const Vec3& c = sh.tp[static_cast<std::size_t>(f[2])];
-                const Vec3 ctr{(a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3};
+                const Vec3 ctr = (1.0 / 3.0) * (a + b + c);  // triFace::centre
                 minLevelField[t] = rs.regions[static_cast<std::size_t>(sh.treg[t])].minLevel;
                 shellLevel[t] = shellLevelAt(ctr, minLevelField[t]);
             }
@@ -4319,7 +4521,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     ls.precision(control.writePrecision);
                     ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n\n"
                        << io::fileFooter();
-                    io::writeFileContents((outDir / "level0Edge").string(), ls.str(), false);
+                    io::writeFileContents((outDir / "level0Edge").string(), ls.str(), wo.compress);
                 }
             }
             std::cout << "Wrote mesh in = " << timer.increment() << " s.\n";
@@ -4337,8 +4539,21 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const label nSmoothDispl = snapDict.get<label>("nSolveIter");
             const label nSnap = snapDict.get<label>("nRelaxIter");
             if (snapDict.getOrDefault<label>("nSmoothInternal", 0) > 0) io::refuse(kTool, "nSmoothInternal");
-            if (snapDict.getOrDefault<label>("nFeatureSnapIter", -1) > 0)
-                io::refuse(kTool, "feature snapping (nFeatureSnapIter)");
+            // Feature snapping: only the iteration scheme without attraction
+            // (implicit, explicit and multi-region feature snapping off).
+            const label nFeatureSnap = snapDict.getOrDefault<label>("nFeatureSnapIter", -1);
+            const bool doFeatures = nFeatureSnap > 0;
+            const label nFeatIter = doFeatures ? nFeatureSnap : 1;
+            if (doFeatures) {
+                if (snapDict.getOrDefault<bool>("explicitFeatureSnap", true))
+                    io::refuse(kTool, "explicit feature snapping (explicitFeatureSnap)");
+                if (snapDict.getOrDefault<bool>("implicitFeatureSnap", false))
+                    io::refuse(kTool, "implicit feature snapping (implicitFeatureSnap)");
+                if (snapDict.getOrDefault<bool>("multiRegionFeatureSnap", false))
+                    io::refuse(kTool, "multiRegionFeatureSnap");
+                if (snapDict.getOrDefault<label>("nFaceSplitInterval", std::numeric_limits<label>::min()) > 0)
+                    io::refuse(kTool, "face splitting (nFaceSplitInterval)");
+            }
             const bool detectNear = snapDict.getOrDefault<bool>("detectNearSurfacesSnap", true);
             if (snapDict.getOrDefault<bool>("strictRegionSnap", false)) io::refuse(kTool, "strictRegionSnap");
             const double featAngle = refineDict.get<double>("resolveFeatureAngle");
@@ -4373,6 +4588,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
             std::cout << "\nMorphing phase\n--------------\n\n";
             std::cout << "Duplicating 0 points on faceZones of type boundary\n";
+            if (doFeatures) std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
 
             // meshedPatches(): the surface patches (not constraint types).
             std::vector<label> adaptPatchIDs;
@@ -4797,8 +5013,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             correct();
             std::cout << "Patch points smoothed in = " << timer.increment() << " s\n\n\n";
 
-            // Morph iteration 0 (no feature snapping: one iteration).
-            std::cout << "\nMorph iteration 0\n-----------------\n";
+            for (label iter = 0; iter < nFeatIter; ++iter) {
+            std::cout << "\nMorph iteration " << iter << "\n-----------------\n";
             const std::vector<Vec3> lp = localPoints();
             std::vector<Vec3> patchDisp(nPP, Vec3{0, 0, 0});
             std::vector<Vec3> nearestPoint, nearestNormal;
@@ -4941,6 +5157,54 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Overriding nearest with intersection of close gaps at " << nOverride << " out of " << nPP
                           << " points.\n";
             }
+            // calcNearestSurfaceFeature without any attraction: every point
+            // unconstrained; the displacement is smoothed and relaxed.
+            if (doFeatures) {
+                const double featureAttract = static_cast<double>(iter + 1) / static_cast<double>(nFeatIter);
+                std::cout << "Overriding displacement on features :\n"
+                             "   implicit features    : false\n"
+                             "   explicit features    : false\n"
+                             "   multi-patch features : false\n\n";
+                Vec3 maxD{0, 0, 0}, sumD{0, 0, 0};
+                if (nPP > 0) maxD = patchDisp[0];
+                for (std::size_t i = 0; i < nPP; ++i) {
+                    if (dotV(patchDisp[i], patchDisp[i]) >= dotV(maxD, maxD)) maxD = patchDisp[i];
+                    sumD += patchDisp[i];
+                }
+                const Vec3 avgD = nPP > 0 ? sumD / static_cast<double>(nPP) : Vec3{1e300, 1e300, 1e300};
+                const Vec3 zeroAvg = nPP > 0 ? Vec3{0, 0, 0} : Vec3{1e300, 1e300, 1e300};
+                std::cout << "Attraction:\n    linear   : max:" << out.vec(maxD) << " avg:" << out.vec(avgD)
+                          << "\n    feature  : max:" << out.vec(Vec3{0, 0, 0}) << " avg:" << out.vec(zeroAvg) << "\n";
+                std::cout << "Feature analysis : total master points :" << nPP
+                          << " of which attracted to :\n    feature point   : 0\n    feature edge    : 0\n"
+                             "    nearest surface : 0\n    rest            : "
+                          << nPP << "\n\n";
+                if (featureAttract < 1 - 0.001) {
+                    const std::vector<std::vector<label>> pEdges = patchPointEdgeNbrs(mesh, pp);
+                    const std::vector<Vec3> pn = patchPointNormals(mesh, pp);
+                    auto smooth = [&](std::vector<Vec3>& d) {
+                        std::vector<Vec3> sum(nPP);
+                        for (int it = 0; it < 20; ++it) {
+                            for (std::size_t i = 0; i < nPP; ++i) {
+                                Vec3 acc{0, 0, 0};
+                                for (label nb : pEdges[i]) acc += d[static_cast<std::size_t>(nb)];
+                                sum[i] = acc;
+                            }
+                            for (std::size_t i = 0; i < nPP; ++i)
+                                if (!pEdges[i].empty())
+                                    d[i] = 0.5 * (d[i] + sum[i] / static_cast<double>(pEdges[i].size()));
+                        }
+                    };
+                    std::vector<Vec3> smoothed = patchDisp, tang = patchDisp;
+                    smooth(smoothed);
+                    for (std::size_t i = 0; i < nPP; ++i) tang[i] -= dotV(pn[i], patchDisp[i]) * pn[i];
+                    smooth(tang);
+                    for (std::size_t i = 0; i < nPP; ++i) tang[i] += dotV(pn[i], patchDisp[i]) * pn[i];
+                    for (std::size_t i = 0; i < nPP; ++i)
+                        patchDisp[i] = (1.0 - featureAttract) * smoothed[i] + featureAttract * tang[i];
+                }
+                for (std::size_t i = 0; i < nPP; ++i) patchDisp[i] *= featureAttract;
+            }
             // outwardsDisplacement: only a check.
             {
                 std::vector<Vec3> fn(pp.faces.size());
@@ -5053,6 +5317,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                              "    surfaces but the resulting mesh will not satisfy your quality constraints\n\n";
             }
             correct();
+            }  // morph iterations
 
             // repatchToSurface.
             std::cout << "Repatching faces according to nearest surface ...\n";

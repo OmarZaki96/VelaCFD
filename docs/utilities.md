@@ -42,7 +42,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela createBoxTurb` | createBoxTurb | done |
-| `vela snappyHexMesh` | snappyHexMesh | castellation and snapping (no feature snapping or layers yet) |
+| `vela snappyHexMesh` | snappyHexMesh | castellation and snapping (no feature attraction or layers yet) |
 
 ## setFields
 
@@ -1591,7 +1591,9 @@ OpenFOAM v1912 does:
   distance to the nearest feature edge);
 - `refinementRegions` shells inside or outside `box`, `sphere` and
   `cylinder` geometry (also as `searchableBox`/`searchableSphere`/
-  `searchableCylinder`), with `nCellsBetweenLevels` buffer layers
+  `searchableCylinder`) and closed triangulated surfaces
+  (`closedTriSurfaceMesh`, or a `triSurfaceMesh` whose edges all have two
+  triangles; inside/outside by the side of the nearest triangle), with `nCellsBetweenLevels` buffer layers
   (meshRefinement's consistent slow refinement, buffered from the
   surface-intersected faces and points; above 2 the distance-based
   variant hexRef8 uses then);
@@ -1616,17 +1618,21 @@ surface point within `tolerance` times the local edge length, the
 displacement smoothed into the mesh (`nSolveIter`) and scaled back where
 the faces fail `meshQualityControls` (`nRelaxIter`, `errorReduction`),
 repatching to the nearest surface, and the face and edge merging with
-undo again. The snapped mesh is written as a further time unless
+undo again. With `nFeatureSnapIter` the morph is repeated that many times
+with the displacement smoothed along the patch and relaxed by the
+iteration fraction, as v1912 does when no feature attraction is on
+(`explicitFeatureSnap false`, `implicitFeatureSnap false`). The snapped mesh is written as a further time unless
 `-overwrite`.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
-`surfaceIndex` and the log are OpenFOAM's; the mesh goes to constant
+`surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): triangulated shells, surface
+Refused (not approximated): open triangulated shells, surface
 zones, features stored as extendedFeatureEdgeMesh, `distance` shells, gap and directional refinement,
-`perpendicularAngle`, `minVolCollapseRatio`, feature snapping
-(`nFeatureSnapIter`), `nSmoothInternal`, `strictRegionSnap`, snapping
+`perpendicularAngle`, `minVolCollapseRatio`, feature attraction
+(`explicitFeatureSnap`, `implicitFeatureSnap`, `multiRegionFeatureSnap`),
+face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
 with faceZones or constraint patches other than symmetry, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
 and the debug flags. `maxLocalCells` only switches the order of
@@ -1637,8 +1643,11 @@ refinement and balancing, which is the same in serial. `writeFlags`
 
 The `snappyHexMesh` section of `tests/utilities/openfoam_validation.sh`
 runs the compartmentFire tutorial as its Allrun does (blockMesh, topoSet,
-`snappyHexMesh -overwrite`; 225k points), the cavitatingBullet tutorial
-with snapping (layers off; 429k points), 7 snapping variants (sphere and
+`snappyHexMesh -overwrite`; 225k points), the sloshingCylinder tutorial
+as its Allrun runs it (a closed OBJ surface that is also its inside shell,
+snapping with 10 feature iterations), the cavitatingBullet tutorial
+with snapping (layers off; 429k points), closed STL shells inside and
+outside, snapping with feature iterations, 7 snapping variants (sphere and
 icosphere STL surfaces, two spheres, a box STL, two regions, graded blocks
 that exercise the scale-back), the windAroundBuildings tutorial
 with snapping switched off (a 400k-triangle `buildings.obj.gz`, binary

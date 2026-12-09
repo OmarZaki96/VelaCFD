@@ -4318,9 +4318,9 @@ if selected snappyHexMesh; then
         local res bad=""
         if ! res=$(python3 "$HERE/compare_block_mesh.py" "$dir.of/$inst/polyMesh" "$dir.vela/$inst/polyMesh" 2>&1); then
             echo "$res" | tail -3; echo "FAIL $name"; fail=1; return; fi
-        shm_body() { sed -n '/^FoamFile/,$p' "$1" | grep -v '^ *arch '; }
+        shm_body() { if [ -e "$1.gz" ]; then zcat "$1.gz"; else cat "$1"; fi | sed -n '/^FoamFile/,$p' | grep -v '^ *arch '; }
         for f in cellLevel pointLevel surfaceIndex level0Edge sets/wrongFaces cellZones faceZones pointZones; do
-            if [ -e "$dir.of/$inst/polyMesh/$f" ] || [ -e "$dir.vela/$inst/polyMesh/$f" ]; then
+            if ls "$dir.of/$inst/polyMesh/$f"* >/dev/null 2>&1 || ls "$dir.vela/$inst/polyMesh/$f"* >/dev/null 2>&1; then
                 cmp -s <(shm_body "$dir.of/$inst/polyMesh/$f") <(shm_body "$dir.vela/$inst/polyMesh/$f") || bad="$bad $f"
             fi
         done
@@ -4348,6 +4348,15 @@ if selected snappyHexMesh; then
         sed -i 's/^addLayers .*/addLayers false;/' "$S/bullet/system/snappyHexMeshDict"
         (cd "$S/bullet" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_cavitatingBullet "$S/bullet" -overwrite
+    fi
+    # sloshingCylinder as its Allrun runs it: a closed OBJ surface that is
+    # also an inside shell, snapping with the feature iterations (no
+    # attraction).
+    SC=$TUT/multiphase/interFoam/laminar/sloshingCylinder
+    if [ -d "$SC" ]; then
+        cp -r "$SC" "$S/slosh" && chmod -R u+w "$S/slosh"
+        (cd "$S/slosh" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_sloshingCylinder "$S/slosh" -overwrite
     fi
     CF=$TUT/combustion/fireFoam/LES/compartmentFire
     if [ -d "$CF" ]; then
@@ -4393,7 +4402,7 @@ castellatedMeshControls
     allowFreeStandingZoneFaces true;
     $extra
 }
-snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; }
+snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; ${SNAPX:-} }
 addLayersControls { relativeSizes true; layers {} expansionRatio 1.0; finalLayerThickness 0.3; minThickness 0.1;
     nGrow 0; featureAngle 30; nRelaxIter 3; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10;
     maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3; minMedianAxisAngle 90; nBufferCellsNoExtrude 0;
@@ -4509,6 +4518,16 @@ EOF2
         SNAP=true MINDET=0.001 TRI=$S/ball2r.stl \
             SURF='ball { level (1 1); regions { top { level (2 2); patchInfo { type patch; } } } }' \
             shm_variant snapStlRegions plain 'ball { type triSurfaceMesh; file "ball2r.stl"; }' '' '' -overwrite
+        # Closed triangulated shells (closedTriSurfaceMesh and a closed
+        # triSurfaceMesh) and the feature-iteration scheme without attraction.
+        TRI=$S/ball.stl shm_variant triShellInside graded 'ball { type closedTriSurfaceMesh; file "ball.stl"; }' \
+            'ball { mode inside; levels ((1E15 2)); }' '' -overwrite
+        TRI=$S/ball.stl shm_variant triShellOutside plain 'ball { type triSurfaceMesh; file "ball.stl"; }' \
+            'ball { mode outside; levels ((1E15 1)); }' '' -overwrite
+        SNAP=true MINDET=0.001 TRI=$S/ball.stl SURF='ball { level (1 1); }' \
+            SNAPX='nFeatureSnapIter 5; explicitFeatureSnap false; implicitFeatureSnap false;' \
+            shm_variant snapFeatureIter graded "ball { type closedTriSurfaceMesh; file \"ball.stl\"; } $BOX" \
+            'bx { mode inside; levels ((1E15 2)); }' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.
         rm -rf "$S/ctl.of" "$S/ctl.vela" && cp -r "$S/sphere2" "$S/ctl.of" && cp -r "$S/sphere2" "$S/ctl.vela"
         sed -i 's/radius 0.22/radius 0.23/' "$S/ctl.vela/system/snappyHexMeshDict"
