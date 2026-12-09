@@ -272,10 +272,12 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         if (laminar && !t.model.empty() && t.model != "Stokes")
             io::refuse("twoPhaseEulerFoamTurbulence",
                        f + ": laminar model " + t.model + " in twoPhaseEulerFoam cases is not implemented yet");
-        const bool ras = t.simulationType == "RAS" && (t.model == "kEpsilon" || t.model == "mixtureKEpsilon" ||
-                                                       t.model == "phasePressure" || t.model == "kineticTheory");
-        const bool les = t.simulationType == "LES" && (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn" ||
-                                                       t.model == "Smagorinsky" || t.model == "SmagorinskyZhang");
+        const bool ras = t.simulationType == "RAS" &&
+                         (t.model == "kEpsilon" || t.model == "kOmegaSST" || t.model == "mixtureKEpsilon" ||
+                          t.model == "phasePressure" || t.model == "kineticTheory");
+        const bool les = t.simulationType == "LES" &&
+                         (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn" || t.model == "Smagorinsky" ||
+                          t.model == "SmagorinskyZhang" || t.model == "kEqn");
         if (reacting_ && ras && (t.model == "phasePressure" || t.model == "kineticTheory"))
             io::refuse("reactingTwoPhaseEulerFoamTurbulence",
                        f + ": RAS model " + t.model +
@@ -1023,15 +1025,23 @@ private:
 };
 
 void TwoPhaseEulerSolver::createPhaseTurbulence() {
+    // reactingMultiphaseEulerFoam's turbulence library has only the generic
+    // models (v1912: Stokes, kEpsilon, kOmegaSST, Smagorinsky, kEqn); the
+    // two-phase ones (mixtureKEpsilon, continuousGasKEqn, NicenoKEqn,
+    // SmagorinskyZhang, phasePressure, kineticTheory) do not exist there.
     if (multiphaseSystem_)
         for (const Phase& ph : phases_) {
             const io::TurbulenceProperties& t = *ph.turbProps;
-            if (t.simulationType != "laminar" && t.turbulence)
+            if (t.simulationType == "laminar" || !t.turbulence) continue;
+            const bool ok = (t.simulationType == "RAS" && (t.model == "kEpsilon" || t.model == "kOmegaSST")) ||
+                            (t.simulationType == "LES" && (t.model == "Smagorinsky" || t.model == "kEqn"));
+            if (!ok)
                 io::refuse("reactingMultiphaseEulerFoamTurbulence",
                            ph.name + ": " + t.simulationType + " model " + t.model +
-                               " in reactingMultiphaseEulerFoam cases is not implemented yet (laminar Stokes is)");
+                               " in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, "
+                               "LES Smagorinsky and kEqn there)");
         }
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < nPhases(); ++i) {
         Phase& ph = phases_[static_cast<std::size_t>(i)];
         const io::TurbulenceProperties& t = *ph.turbProps;
         if (t.simulationType == "laminar" || !t.turbulence) continue;
