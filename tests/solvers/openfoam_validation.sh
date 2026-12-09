@@ -2667,6 +2667,9 @@ for entry in "${cases[@]}"; do
     read -r name ofSolver velaSolver t fields <<<"$entry"
     # VELA_CASES=<regex>: run only the matching tight cases (development).
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    # VELA_SKIP_CASES=<regex>: skip the matching tight cases (CI runs them
+    # on another runner with VELA_CASES set to the same regex).
+    if [ -n "${VELA_SKIP_CASES:-}" ] && [[ $name =~ $VELA_SKIP_CASES ]]; then continue; fi
     c="$WORK/$name"
     # Generated cases may bring their own (refined) mesh.
     if [ -f "$c/system/blockMeshDict" ] && [ ! -f "$c/constant/polyMesh/owner" ]; then

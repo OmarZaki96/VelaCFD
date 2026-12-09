@@ -109,7 +109,8 @@
 # its first grading ratio changed from 1 to 1.01.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
-# VELA_CASES=<regex> runs only the matching cases.
+# VELA_CASES=<regex> runs only the matching cases; VELA_SKIP_CASES=<regex>
+# skips the matching ones (CI splits the groups across runners with these).
 
 set -eo pipefail
 
@@ -130,7 +131,10 @@ done
 echo "== OpenFOAM: $(command -v setFields), tutorials: $TUT, work dir: $WORK"
 
 fail=0
-selected() { [ -z "${VELA_CASES:-}" ] || [[ "$1" =~ $VELA_CASES ]]; }
+selected() {
+    { [ -z "${VELA_CASES:-}" ] || [[ "$1" =~ $VELA_CASES ]]; } &&
+        { [ -z "${VELA_SKIP_CASES:-}" ] || ! [[ "$1" =~ $VELA_SKIP_CASES ]]; }
+}
 
 # Restores the .orig fields of a copied tutorial, writes ASCII, runs blockMesh.
 prepare() {  # dir
