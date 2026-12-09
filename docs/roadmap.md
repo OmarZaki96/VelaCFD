@@ -126,7 +126,7 @@ Still to do, roughly in the order they are planned:
 
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
-| Lagrangian particles | uncoupledKinematicParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
+| Lagrangian particles | uncoupledKinematicParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | done |
 | Multiphase | potentialFreeSurfaceDyMFoam, cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam, overInterDyMFoam | in progress |
 | Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | rhoReactingBuoyantFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
@@ -187,8 +187,9 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
   `general` sizes): done, validated on the verticalChannel physics.
 - `coalChemistryFoam` (coal and limestone clouds, devolatilisation, char
   burnout, cloud radiation in P1): done, validated on simplifiedSiwek.
-- Next: simpleCoalParcelFoam, more breakup and atomization models (KHRT,
-  TAB, liquid cores).
+- `simpleCoalParcelFoam` (steady coal cloud with radiation): done,
+  validated on a channel with the simplifiedSiwek coal physics.
+- Next: more breakup and atomization models (KHRT, TAB, liquid cores).
 
 ## Meshing
 

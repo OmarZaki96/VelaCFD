@@ -1406,6 +1406,16 @@ void KinematicCloud::readSources(const std::string& timeDir) {
     if (!hs.empty()) hsTrans_.assign(toScalar(hs));
     const auto hc = readDimensionedValues(base + "hsCoeff", nc, 1);
     if (!hc.empty()) hsCoeff_.assign(toScalar(hc));
+    if (reacting_.radiation) {
+        // ThermoCloud: the radiation sums are READ_IF_PRESENT too.
+        if (radAreaP_.size() != static_cast<label>(nc)) resetRadiationSources();
+        for (auto [f, n] : {std::pair<Array<scalar>*, const char*>{&radAreaP_, "radAreaP"},
+                            {&radT4_, "radT4"},
+                            {&radAreaPT4_, "radAreaPT4"}}) {
+            const auto v = readDimensionedValues(base + n, nc, 1);
+            if (!v.empty()) f->assign(toScalar(v));
+        }
+    }
     if (static_cast<std::size_t>(rhoTrans_.size()) < carrierNames_.size() * nc) return;
     std::vector<scalar> rt = rhoTrans_.toHost();
     bool any = false;
@@ -1432,8 +1442,7 @@ void KinematicCloud::readProperties() {
         const io::Dictionary& sch = sol.subDict("sourceTerms").subDict("schemes");
         const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
         for (const std::string& k : sch.keys()) {
-            if (thermoCloud && k == "radiation") continue;
-            if (k != "U" && !(thermoCloud && (k == "rho" || k == "Yi" || k == "h")))
+            if (k != "U" && !(thermoCloud && (k == "rho" || k == "Yi" || k == "h" || k == "radiation")))
                 refuse("sourceTerms", rel + ": source term scheme for " + k + " (a kinematic cloud has U only)");
             const io::TokenList& t = sch.lookupStream(k);
             const std::string scheme = t.empty() ? "" : io::toString(io::TokenList(t.begin(), t.begin() + 1));
@@ -1450,6 +1459,9 @@ void KinematicCloud::readProperties() {
             } else if (k == "rho") {
                 semiImplicitRho_ = semi;
                 sourceCoeffRho_ = coeff;
+            } else if (k == "radiation") {
+                // The radiation sums are only scaled and relaxed.
+                sourceCoeffRad_ = coeff;
             } else {
                 semiImplicitYi_ = semi;
             }
@@ -3289,6 +3301,22 @@ void KinematicCloud::resetSources() {
     resetThermoSources();
 }
 
+namespace {
+
+// f = f0 + k (f - f0), and f *= k (source relaxation and scaling).
+void relaxArray(Array<scalar>& f, const Array<scalar>& f0, scalar k) {
+    scalar* a = f.data();
+    const scalar* a0 = f0.data();
+    parallel_for(f.size(), VELA_LAMBDA(label i) { a[i] = a0[i] + k * (a[i] - a0[i]); });
+}
+
+void scaleArray(Array<scalar>& f, scalar k) {
+    scalar* a = f.data();
+    parallel_for(f.size(), VELA_LAMBDA(label i) { a[i] *= k; });
+}
+
+}  // namespace
+
 void KinematicCloud::relaxSources() {
     // KinematicCloud::relax: field = field0 + coeff*(field - field0), with
     // field0 the sources before this evolve (U: UTrans, UCoeff; h: hsTrans,
@@ -3321,6 +3349,14 @@ void KinematicCloud::relaxSources() {
                 hc[i] = hc0[i] + kh * (hc[i] - hc0[i]);
             });
         parallel_for(rhoTrans_.size(), VELA_LAMBDA(label i) { rt[i] = rt0[i] + kr * (rt[i] - rt0[i]); });
+    }
+    if (c.radAreaP.size() == nc) {
+        // ThermoCloud::relaxSources: the radiation sums ("radiation").
+        const scalar k = static_cast<scalar>(sourceCoeffRad_);
+        for (auto [f, f0] : {std::pair<Array<scalar>*, const Array<scalar>*>{&radAreaP_, &c.radAreaP},
+                             {&radT4_, &c.radT4},
+                             {&radAreaPT4_, &c.radAreaPT4}})
+            relaxArray(*f, *f0, k);
     }
 }
 
@@ -3457,6 +3493,8 @@ void KinematicCloud::steadyEvolve(double time) {
     c.escapedParcels = escapedParcels_;
     c.escapedMass = escapedMass_;
     c.phaseChangeMass = phaseChangeMass_;
+    c.devolatilisationMass = devolatilisationMass_;
+    c.surfaceReactionMass = surfaceReactionMass_;
     const label nc = mesh_.mesh().nCells;
     if (coupled_) {
         if (UTrans_.size() != nc) resetSources();
@@ -3467,6 +3505,12 @@ void KinematicCloud::steadyEvolve(double time) {
             c.hsTrans.assign(hsTrans_.toHost());
             c.hsCoeff.assign(hsCoeff_.toHost());
             c.rhoTrans.assign(rhoTrans_.toHost());
+        }
+        if (reacting_.radiation) {
+            if (radAreaP_.size() != nc) resetRadiationSources();
+            c.radAreaP.assign(radAreaP_.toHost());
+            c.radT4.assign(radT4_.toHost());
+            c.radAreaPT4.assign(radAreaPT4_.toHost());
         }
     }
     log_ << "\nSolving " << mesh_.nGeometricD() << "-D cloud " << name_ << "\n";
@@ -3488,6 +3532,8 @@ void KinematicCloud::steadyEvolve(double time) {
     escapedParcels_ = c.escapedParcels;
     escapedMass_ = c.escapedMass;
     phaseChangeMass_ = c.phaseChangeMass;
+    devolatilisationMass_ = c.devolatilisationMass;
+    surfaceReactionMass_ = c.surfaceReactionMass;
     *origCounter_ = 0;
     steadyCopy_.reset();
 }
@@ -3542,6 +3588,11 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
                     hc[c] *= ch;
                 });
             parallel_for(nr, VELA_LAMBDA(label c) { rt[c] *= cr; });
+        }
+        if (radAreaP_.size() == mesh_.mesh().nCells && sourceCoeffRad_ != 1) {
+            // ThermoCloud::scaleSources: the radiation sums.
+            const scalar cr = static_cast<scalar>(sourceCoeffRad_);
+            for (Array<scalar>* f : {&radAreaP_, &radT4_, &radAreaPT4_}) scaleArray(*f, cr);
         }
     }
     info();

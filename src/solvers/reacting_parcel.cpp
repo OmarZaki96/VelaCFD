@@ -24,16 +24,18 @@ std::string& ReactingParcelSolver::cloudName() {
 }
 
 ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple,
-                                           bool coal)
+                                           bool coal, bool coalModels)
     : ReactingSolver(caseDir, log, !spray && !coal, false, !spray && !simple && !coal, simple, coal),
       spray_(spray),
       simple_(simple),
-      coal_(coal) {
+      coal_(coal),
+      simpleCoal_(simple && coalModels) {
     const fv::FvContext& ctx = *ctx_;
-    const std::string app = spray    ? "sprayFoam"
-                            : simple ? "simpleReactingParcelFoam"
-                            : coal   ? "coalChemistryFoam"
-                                     : "reactingParcelFoam";
+    const std::string app = spray         ? "sprayFoam"
+                            : simpleCoal_ ? "simpleCoalParcelFoam"
+                            : simple      ? "simpleReactingParcelFoam"
+                            : coal        ? "coalChemistryFoam"
+                                          : "reactingParcelFoam";
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
     if (parallel::active())
         io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
@@ -76,7 +78,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
     log_ << (spray ? "\nConstructing spray cloud\n"
-             : coal ? "\nConstructing coal cloud\n"
+             : (coal || simpleCoal_) ? "\nConstructing coal cloud\n"
                     : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
         spray    ? std::string("sprayCloud")
@@ -96,10 +98,10 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         if (!simple && !c->transient())
             io::refuse("solution",
                        app + ": steady-state cloud tracking (solution transient false) is not supported yet");
-        if (!coal && (c->reactingSettings().radiation || c->reactingSettings().coal.devol != 0 ||
+        if (!coal && !simpleCoal_ && (c->reactingSettings().radiation || c->reactingSettings().coal.devol != 0 ||
                       c->reactingSettings().coal.surface != 0))
             io::refuse("subModels", app + ": cloud radiation, devolatilisation and surface reactions are supported "
-                                          "in coalChemistryFoam only (for now)");
+                                          "in coalChemistryFoam and simpleCoalParcelFoam only (for now)");
         if (c->reactingSettings().radiation) {
             const fv::volScalarField* G = radiation_ ? radiation_->incidentRadiation() : nullptr;
             if (!G)
@@ -319,7 +321,7 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
     const scalar* he = thermo_->he().internal().data();
     const bool c1 = cloud_->coupled();
     const bool semi = c1 && cloud_->semiImplicitH();
-    const bool coal = coal_;
+    const bool coal = coal_ || simpleCoal_;
     const lagrangian::KinematicCloud* ls = limestone_ && limestone_->coupled() ? limestone_.get() : nullptr;
     const bool semi2 = ls && ls->semiImplicitH();
     const scalar* hs2 = ls ? ls->hsTrans().data() : nullptr;
@@ -672,6 +674,7 @@ void ReactingParcelSolver::simpleStep() {
     heConvectionWeights_ = nullptr;
     PressureCorrectorOptions o;
     o.simpleParcel = true;
+    o.simpleCoal = simpleCoal_;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
     correctPressureRho(*UEqn, o);

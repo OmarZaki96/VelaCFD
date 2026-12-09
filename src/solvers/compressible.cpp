@@ -1559,7 +1559,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     };
     if (!transient_ && o.simpleParcel) {
         relaxP();
-        correctThermoRho(psip0, false);
+        correctThermoRho(psip0, false, o.simpleCoal);
         continuityErrors(true);
         correctVelocity();
         rhoFromThermo();
@@ -2038,7 +2038,7 @@ void CompressibleSolver::updateDpdt() {
     }
 }
 
-void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool clip) {
+void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool clip, bool twoPart) {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const fv::volScalarField& psi = thermo_->psi();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax)
@@ -2051,12 +2051,24 @@ void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool 
     const scalar* qb = psip0.boundary().data();
     scalar* o1 = dc.data();
     scalar* o2 = db.data();
+    const scalar big = std::numeric_limits<scalar>::max();
+    if (twoPart) {
+        // simpleCoalParcelFoam: thermo.rho() -= psi*p before the pressure
+        // solution, thermo.rho() += psi*p after it.
+        parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = -qc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = -qb[b]; });
+        thermo_->correctRho(dc, db, -big, big);
+        parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = sb[b] * pb[b]; });
+        thermo_->correctRho(dc, db, -big, big);
+        return;
+    }
     parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c] - qc[c]; });
     parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = sb[b] * pb[b] - qb[b]; });
     if (clip)
         thermo_->correctRho(dc, db, rhoMin_, rhoMax_);
     else
-        thermo_->correctRho(dc, db, -std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max());
+        thermo_->correctRho(dc, db, -big, big);
 }
 
 void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {

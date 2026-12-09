@@ -184,6 +184,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/lagrangian/coal_validation.sh build "$RUNNER_TEMP/coal"
+      - name: Steady coal cloud (simpleCoalParcelFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/simple_coal_validation.sh build "$RUNNER_TEMP/simple-coal"
       - name: Molecular dynamics (mdFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

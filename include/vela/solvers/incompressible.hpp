@@ -155,6 +155,9 @@ struct PressureCorrectorOptions {
     // rho = thermo.rho() clipped to rhoMin / rhoMax and relaxed, and the
     // "p min/max" log line.
     bool simpleParcel = false;
+    // simpleCoalParcelFoam's pEqn.H: simpleParcel's with thermo.rho() -=
+    // psi*p before and += psi*p after the solution instead of correctRho.
+    bool simpleCoal = false;
 };
 
 // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the

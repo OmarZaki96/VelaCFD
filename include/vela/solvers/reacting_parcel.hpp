@@ -63,10 +63,12 @@ public:
 protected:
     // spray: sprayFoam (SpraySolver); simple: simpleReactingParcelFoam
     // (SimpleReactingParcelSolver).
+    // coal: coalChemistryFoam (CoalChemistrySolver); simple and coalModels:
+    // simpleCoalParcelFoam (SimpleCoalParcelSolver).
     ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple = false,
-                         bool coal = false);
+                         bool coal = false, bool coalModels = false);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
-    bool spray_ = false, simple_ = false, coal_ = false;
+    bool spray_ = false, simple_ = false, coal_ = false, simpleCoal_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
@@ -126,6 +128,18 @@ class SimpleReactingParcelSolver : public ReactingParcelSolver {
 public:
     SimpleReactingParcelSolver(const std::string& caseDir, std::ostream& log)
         : ReactingParcelSolver(caseDir, log, false, true) {}
+};
+
+// simpleCoalParcelFoam (OpenFOAM v1912): simpleReactingParcelFoam with a
+// coal cloud (constant/reactingCloud1Properties: devolatilisation, char
+// surface reaction and cloud radiation allowed). Differences: the energy
+// sources sum rho*(U&g) + Qdot before the cloud's, and the pressure
+// equation updates thermo.rho() by -psi*p before and +psi*p after the
+// solution.
+class SimpleCoalParcelSolver : public ReactingParcelSolver {
+public:
+    SimpleCoalParcelSolver(const std::string& caseDir, std::ostream& log)
+        : ReactingParcelSolver(caseDir, log, false, true, false, true) {}
 };
 
 }  // namespace vela::solvers

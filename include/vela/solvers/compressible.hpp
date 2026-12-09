@@ -159,7 +159,9 @@ public:
     void compressibleContinuityErrors();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax) with the
     // thermodynamic pressure.
-    void correctThermoRho(const fv::volScalarField& psip0, bool clip = true);
+    // thermo.correctRho(psi*p - psip0) (clipped to rhoMin/rhoMax), or with
+    // twoPart thermo.rho() -= psip0 then += psi*p (unclipped).
+    void correctThermoRho(const fv::volScalarField& psip0, bool clip = true, bool twoPart = false);
     // dpdt = fvc::ddt(p) of the thermodynamic pressure (if thermo.dpdt()).
     void updateDpdt();
     // Transient part of the pressure equation of the solved pressure p_:

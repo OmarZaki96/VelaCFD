@@ -370,7 +370,7 @@ private:
     Array<scalar> UCoeff_;
     Array<scalar> hsTrans_, hsCoeff_, rhoTrans_;
     bool semiImplicitH_ = false, semiImplicitRho_ = false, semiImplicitYi_ = false;
-    double sourceCoeffH_ = 1, sourceCoeffRho_ = 1;
+    double sourceCoeffH_ = 1, sourceCoeffRho_ = 1, sourceCoeffRad_ = 1;
     std::vector<std::string> carrierNames_;
     std::string startDir_;  // the start time's directory (readRestart)
     Array<int> srcMGid_;    // carrier specie of each srcM component
@@ -459,9 +459,9 @@ private:
         std::vector<WriteSum> stickMass, escapeMass;
         std::vector<label> stickN, escapeN;
         label escapedParcels = 0;
-        WriteSum escapedMass, phaseChangeMass;
+        WriteSum escapedMass, phaseChangeMass, devolatilisationMass, surfaceReactionMass;
         Array<Vec3> UTrans;
-        Array<scalar> UCoeff, hsTrans, hsCoeff, rhoTrans;
+        Array<scalar> UCoeff, hsTrans, hsCoeff, rhoTrans, radAreaP, radT4, radAreaPT4;
     };
     std::unique_ptr<SteadyState> steadyCopy_;
     std::vector<Injector> injectors_;

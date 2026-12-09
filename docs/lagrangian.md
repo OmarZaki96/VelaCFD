@@ -17,6 +17,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
 | `vela` | `coalChemistryFoam` | transonic compressible reacting carrier (PIMPLE, RAS, PaSR) with two clouds: coal (devolatilisation, char burnout, parcel radiation) and limestone (thermo-only), P1 radiation with cloud absorption and emission; validated on the simplifiedSiwek tutorial |
+| `vela` | `simpleCoalParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady coal cloud (devolatilisation, char burnout, parcel radiation in P1); validated on a channel with the simplifiedSiwek coal physics (v1912 has no tutorial) |
 
 ```bash
 vela -case hopperInitialState              # application icoUncoupledKinematicParcelFoam
@@ -27,6 +28,7 @@ vela -case parcelInBox                     # application reactingParcelFoam
 vela -case aachenBomb                      # application sprayFoam
 vela -case verticalChannel                 # application simpleReactingParcelFoam
 vela -case simplifiedSiwek                 # application coalChemistryFoam
+vela -case coalChannel                     # application simpleCoalParcelFoam
 ```
 
 ## icoUncoupledKinematicParcelFoam cases
@@ -323,9 +325,18 @@ coal's mass source; non-transonic cases use sprayFoam's.
 - `fixedTemperatureConstraint` and `limitTemperature` use the cell's
   mixture for multi-component thermo.
 
+simpleCoalParcelFoam is simpleReactingParcelFoam (below) with one coal
+cloud (`reactingCloud1`, the coal sub-models and cloud radiation above):
+the energy equation sums `rho (U & g)` and the heat release before the
+cloud's source, and the pressure equation takes `psi p` out of the
+thermo's density before the solution and adds it back after it. A steady
+coal cloud also relaxes its radiation sums (`sourceTerms` scheme
+`radiation`) and reads them back on restart; transient clouds scale them
+with the same coefficient.
+
 Not yet: other devolatilisation and surface reaction models, the
 `singleMixtureFraction` composition with several phases of one kind,
-`simpleCoalParcelFoam` (steady), soot.
+soot.
 
 ## sprayFoam cases
 
@@ -462,6 +473,18 @@ round-off reaches it at 5e-7, everything else stays within 1e-7. A
 restart from OpenFOAM's 2 ms output matches as well, and a 0.1% change of
 the limestone's heat capacity or a 0.5% change of the burnout rate
 constant must fail the comparison.
+
+`tests/lagrangian/simple_coal_validation.sh <build-dir>` runs
+simpleCoalParcelFoam on a case the gate builds, as v1912 has no tutorial
+for it: the simpleReactingParcelFoam gate's channel and steady cloud
+controls with the simplifiedSiwek tutorial's thermophysical properties
+(laminar chemistry), coal cloud and P1 radiation. Over 30 iterations
+(three cloud evolutions, with devolatilisation and a little char burnout)
+the carrier fields agree with OpenFOAM to ~1e-10, the cloud sources and
+radiation sums to ~1e-7 and the cloud summaries to ~3e-9, after a restart
+from OpenFOAM's iteration 10 as well; a 5% change of the burnout rate
+constant and a 1% change of the parcel emissivity must fail the
+comparison.
 
 `tests/lagrangian/spray_validation.sh <build-dir>` runs sprayFoam on the
 aachenBomb tutorial (n-heptane injected at 320 K into air at 800 K and
