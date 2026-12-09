@@ -215,22 +215,6 @@ std::vector<label> agglomeratePatch(const std::vector<std::vector<label>>& faces
     return top;
 }
 
-std::vector<PPoint> readPointsDouble(const fs::path& dir) {
-    std::string resolved;
-    io::Lexer lx(io::readFileContents((dir / "points").string(), &resolved), resolved);
-    io::FileHeader h;
-    if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
-    const std::vector<double> xyz = lx.readScalarList(3);
-    std::vector<PPoint> pts(xyz.size() / 3);
-    for (std::size_t i = 0; i < pts.size(); ++i) pts[i] = {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]};
-    return pts;
-}
-
-bool isCoupled(const std::string& t) {
-    return t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic" || t == "cyclicAMI" ||
-           t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" || t == "processorCyclic";
-}
-
 }  // namespace
 
 int runFaceAgglomerate(const std::vector<std::string>& argv) {
@@ -288,7 +272,7 @@ int runFaceAgglomerate(const std::vector<std::string>& argv) {
         const fs::path meshDir = root / "constant" / regionDir / "polyMesh";
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(meshDir.string(), &extras, false);
-        const std::vector<PPoint> pts = readPointsDouble(meshDir);
+        const std::vector<PPoint> pts = readMeshPointsDouble(meshDir.string());
         const std::size_t nPatches = mesh.patches.size();
         std::vector<std::vector<label>> finalAgglom(nPatches);
         for (const io::Entry* e : dict.entries()) {
@@ -297,7 +281,7 @@ int runFaceAgglomerate(const std::vector<std::string>& argv) {
                 bool hit = e->matches(pp.name);
                 if (!hit)
                     for (const std::string& g : extras.patches[p].groups) hit = hit || e->matches(g);
-                if (!hit || isCoupled(extras.patches[p].type)) continue;
+                if (!hit || isCoupledPatchType(extras.patches[p].type)) continue;
                 std::cout << "\nAgglomerating patch : " << pp.name << "\n";
                 const io::Dictionary* sub = dict.findDict(pp.name);
                 if (!sub) throw std::runtime_error("viewFactorsDict: no sub-dictionary for patch " + pp.name);
@@ -317,7 +301,7 @@ int runFaceAgglomerate(const std::vector<std::string>& argv) {
             }
         }
         for (std::size_t p = 0; p < nPatches; ++p)
-            if (finalAgglom[p].empty() || isCoupled(extras.patches[p].type)) {
+            if (finalAgglom[p].empty() || isCoupledPatchType(extras.patches[p].type)) {
                 finalAgglom[p].resize(static_cast<std::size_t>(mesh.patches[p].size));
                 for (std::size_t i = 0; i < finalAgglom[p].size(); ++i) finalAgglom[p][i] = static_cast<label>(i);
             }
@@ -329,21 +313,7 @@ int runFaceAgglomerate(const std::vector<std::string>& argv) {
             if (o.binary) io::refuse(kTool, "writeFormat binary");
             s += "\n" + std::to_string(nPatches) + "\n(\n";
             for (const auto& a : finalAgglom) {
-                // OpenFOAM's List output: "N{x}" when all of more than one
-                // entry are equal, "N(a b ..)" up to 10 entries, else one per line.
-                const bool uniform =
-                    a.size() > 1 && std::all_of(a.begin(), a.end(), [&](label v) { return v == a[0]; });
-                if (uniform) {
-                    s += std::to_string(a.size()) + "{" + std::to_string(a[0]) + "}\n";
-                } else if (a.size() <= 10) {
-                    s += std::to_string(a.size()) + "(";
-                    for (std::size_t i = 0; i < a.size(); ++i) s += (i ? " " : "") + std::to_string(a[i]);
-                    s += ")\n";
-                } else {
-                    std::string one;
-                    io::appendLabelList(one, a.data(), a.size(), o);
-                    s += one;
-                }
+                appendInnerList(s, a);
             }
             s += ")\n";
             s += io::fileFooter();

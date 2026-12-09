@@ -14,6 +14,7 @@
 #pragma once
 
 #include <array>
+#include <string>
 #include <vector>
 
 #include "vela/core/config.hpp"
@@ -43,5 +44,18 @@ PPoint faceAreaNormal(const std::vector<label>& f, const std::vector<PPoint>& p)
 PPoint faceUnitNormal(const std::vector<label>& f, const std::vector<PPoint>& p);
 PPoint faceCentreOf(const std::vector<label>& f, const std::vector<PPoint>& p);
 void meshFaceCentreArea(const std::vector<label>& f, const std::vector<PPoint>& p, PPoint& centre, PPoint& area);
+// OpenFOAM's face::triangles (split at the most concave corner, recursively).
+void faceTriangles(const std::vector<label>& f, const std::vector<PPoint>& p, std::vector<std::array<label, 3>>& out);
+
+// <polyMeshDir>/points as doubles (ASCII or binary).
+std::vector<PPoint> readMeshPointsDouble(const std::string& polyMeshDir);
+// Coupled patch types (cyclic*, processor*).
+bool isCoupledPatchType(const std::string& type);
+// An ASCII labelListList file (e.g. finalAgglom).
+std::vector<std::vector<label>> readLabelListListFile(const std::string& path);
+// OpenFOAM List output of one inner list: "N{x}" when more than one entry
+// and all equal, "N(a b ..)" up to 10 entries, else one entry per line.
+void appendInnerList(std::string& out, const std::vector<label>& v);
+void appendInnerList(std::string& out, const std::vector<double>& v, int precision);
 
 }  // namespace vela::utilities

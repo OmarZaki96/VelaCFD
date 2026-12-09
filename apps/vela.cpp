@@ -68,6 +68,7 @@
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
+#include "vela/utilities/view_factors_gen.hpp"
 
 namespace {
 
@@ -278,6 +279,7 @@ void printHelp() {
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
               << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
+              << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
               << "  reconstructParMesh join processor meshes by matching their processor faces\n"
@@ -362,6 +364,8 @@ int main(int argc, char** argv) {
         return utilities::runCreateExternalCoupledPatchGeometry(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "faceAgglomerate")
         return utilities::runFaceAgglomerate(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "viewFactorsGen")
+        return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
         return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeMesh")

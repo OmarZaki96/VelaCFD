@@ -3337,5 +3337,112 @@ writeFacesAgglomeration true;
     rm -rf "${A:?}"
 fi
 
+vfg_pair() {  # name input-dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    if [ -n "${VFG_VELA_CMD:-}" ]; then (cd "$WORK/$name.vela" && eval "$VFG_VELA_CMD"); fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" viewFactorsGen "$@" >log.vfg 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.vfg"; fail=1; return; }
+    (cd "$WORK/$name.of" && viewFactorsGen "$@" >log.vfg 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    local ok=1 res
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.vfg constant/polyMesh) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected viewFactorsGen; then
+    V=$WORK/vfg-cases
+    rm -rf "${V:?}" && mkdir -p "$V"
+    vfg_case() {  # dir blockMesh-body viewFactorsDict-body (then OpenFOAM's faceAgglomerate)
+        mkdir -p "$1/system" "$1/constant" "$1/0"
+        local h='FoamFile { version 2.0; format ascii; class dictionary; object'
+        printf '%s controlDict; }\napplication none; startFrom startTime; startTime 0; stopAt endTime; endTime 1;\ndeltaT 1; writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 6;\n' "$h" >"$1/system/controlDict"
+        printf '%s fvSchemes; }\nddtSchemes {} gradSchemes {} divSchemes {} laplacianSchemes {} interpolationSchemes {} snGradSchemes {}\n' "$h" >"$1/system/fvSchemes"
+        printf '%s fvSolution; }\n' "$h" >"$1/system/fvSolution"
+        printf '%s blockMeshDict; }\nscale 1;\n%s\n' "$h" "$2" >"$1/system/blockMeshDict"
+        printf '%s viewFactorsDict; }\n%s\n' "$h" "$3" >"$1/constant/viewFactorsDict"
+        (cd "$1" && blockMesh >log.blockMesh 2>&1 && faceAgglomerate -dict constant/viewFactorsDict >log.fa 2>&1)
+    }
+    G='inGroups (viewFactorWall);'
+    # Curved walls, agglomerated with feature angles.
+    vfg_case "$V/annulus" "
+vertices ( (1 0 0) (2 0 0) (0 2 0) (0 1 0) (1 0 0.5) (2 0 0.5) (0 2 0.5) (0 1 0.5) );
+blocks ( hex (0 1 2 3 4 5 6 7) (7 23 5) simpleGrading (1.5 1 1) );
+edges ( arc 1 2 (1.41421356 1.41421356 0) arc 0 3 (0.70710678 0.70710678 0)
+        arc 5 6 (1.41421356 1.41421356 0.5) arc 4 7 (0.70710678 0.70710678 0.5) );
+boundary ( inner { type wall; $G faces ((0 4 7 3)); } outer { type wall; $G faces ((1 2 6 5)); }
+ sides { type patch; faces ((0 1 5 4) (3 7 6 2)); } top { type wall; $G faces ((4 5 6 7)); }
+ bottom { type wall; $G faces ((0 3 2 1)); } );" "
+writeFacesAgglomeration false; writeViewFactorMatrix true;
+inner { nFacesInCoarsestLevel 9; featureAngle 5; }
+outer { nFacesInCoarsestLevel 4; featureAngle 30; mergeLevels 1; }
+\"(top|bottom)\" { nFacesInCoarsestLevel 13; }"
+    vfg_pair viewFactorsGen_annulus "$V/annulus" pass
+    # An L-shaped room: walls hide each other; a wall patch outside the group.
+    vfg_case "$V/lroom" "
+vertices ( (0 0 0) (1 0 0) (2 0 0) (0 1 0) (1 1 0) (2 1 0) (0 2 0) (1 2 0)
+           (0 0 1) (1 0 1) (2 0 1) (0 1 1) (1 1 1) (2 1 1) (0 2 1) (1 2 1) );
+blocks ( hex (0 1 4 3 8 9 12 11) (5 5 4) simpleGrading (1 1 1)
+         hex (1 2 5 4 9 10 13 12) (5 5 4) simpleGrading (1 1 1)
+         hex (3 4 7 6 11 12 15 14) (5 5 4) simpleGrading (1 1 1) );
+boundary ( walls { type wall; $G faces ((0 8 11 3) (3 11 14 6) (0 1 9 8) (1 2 10 9) (2 5 13 10)
+     (4 5 13 12) (4 12 15 7) (6 14 15 7)); }
+ floor { type wall; $G faces ((0 3 4 1) (1 4 5 2) (3 6 7 4)); }
+ ceiling { type wall; faces ((8 9 12 11) (9 10 13 12) (11 12 15 14)); } );" "
+writeFacesAgglomeration false; writeViewFactorMatrix true;
+walls { nFacesInCoarsestLevel 12; }
+floor { nFacesInCoarsestLevel 5; }"
+    vfg_pair viewFactorsGen_lroom "$V/lroom" pass
+    cp -r "$V/lroom" "$V/lroomRays" && echo 'dumpRays true;' >>"$V/lroomRays/constant/viewFactorsDict"
+    vfg_pair viewFactorsGen_dumpRays "$V/lroomRays" pass
+    VFG_VELA_CMD="sed -i '0,/2(viewFactorWall wall)/s//1(wall)/' constant/polyMesh/boundary" \
+        vfg_pair viewFactorsGen_control "$V/lroom" fail
+    # 2-D (empty patches): the crossed-strings formula.
+    vfg_case "$V/flat" "
+vertices ( (0 0 0) (2 0 0) (2 1.2 0) (0 1.2 0) (0 0 0.6) (2 0 0.6) (2 1.2 0.6) (0 1.2 0.6) );
+blocks ( hex (0 1 2 3 4 5 6 7) (8 6 1) simpleGrading (1 1 1) );
+boundary ( left { type wall; $G faces ((0 4 7 3)); } right { type wall; $G faces ((1 2 6 5)); }
+ lower { type wall; $G faces ((0 1 5 4)); } upper { type wall; $G faces ((3 7 6 2)); }
+ front { type empty; faces ((4 5 6 7)); } back { type empty; faces ((0 3 2 1)); } );" "
+writeFacesAgglomeration false; writeViewFactorMatrix true;
+\"(lower|upper)\" { nFacesInCoarsestLevel 3; }"
+    vfg_pair viewFactorsGen_2D "$V/flat" pass
+    # The tutorials, after their Allrun.pre steps and faceAgglomerate.
+    R=$TUT/heatTransfer/chtMultiRegionSimpleFoam/multiRegionHeaterRadiation
+    if [ -d "$R" ]; then
+        cp -r "$R" "$V/mhr" && chmod -R u+w "$V/mhr"
+        (
+            cd "$V/mhr" && cp -r 0.orig 0 && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1 &&
+                splitMeshRegions -cellZones -overwrite >log.split 2>&1
+            for r in bottomAir topAir heater leftSolid rightSolid; do changeDictionary -region $r >log.cd.$r 2>&1; done
+            for r in bottomAir topAir; do faceAgglomerate -region $r -dict constant/viewFactorsDict >log.fa.$r 2>&1; done
+        )
+        for r in bottomAir topAir; do
+            vfg_pair viewFactorsGen_heaterRadiation_$r "$V/mhr" pass -region $r
+        done
+    fi
+    R=$TUT/heatTransfer/chtMultiRegionFoam/externalSolarLoad
+    if [ -d "$R" ]; then
+        cp -r "$R" "$V/esl" && chmod -R u+w "$V/esl"
+        (
+            cd "$V/esl" && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1 &&
+                splitMeshRegions -cellZones -overwrite >log.split 2>&1
+            rm -rf 0 0/domain3 constant/domain3 system/domain3 && cp -r 0.orig 0
+            for r in air floor solid; do changeDictionary -region $r -subDict dictionaryReplacement >log.cd.$r 2>&1; done
+            faceAgglomerate -region air -dict constant/viewFactorsDict >log.fa 2>&1
+        )
+        vfg_pair viewFactorsGen_externalSolarLoad "$V/esl" pass -region air
+    fi
+    rm -rf "${V:?}"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

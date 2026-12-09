@@ -25,6 +25,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
 | `vela createExternalCoupledPatchGeometry` | createExternalCoupledPatchGeometry | done |
 | `vela faceAgglomerate` | faceAgglomerate | done |
+| `vela viewFactorsGen` | viewFactorsGen | done |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
@@ -886,6 +887,42 @@ compares both files with OpenFOAM v1912 for multiRegionHeaterRadiation
 (bottomAir, topAir), externalSolarLoad, a curved mesh with feature angles
 and mergeLevels, a graded box with cyclic patches and 2-D meshes with empty
 patches. A must-fail control changes `nFacesInCoarsestLevel`.
+
+## viewFactorsGen
+
+```bash
+vela viewFactorsGen [-case <dir>] [-region <name>]
+```
+
+Computes the view factors between the agglomerated faces (from
+`vela faceAgglomerate`) of the patches named `viewFactorWall` or in the
+`viewFactorWall` group, as OpenFOAM v1912 does for the `viewFactor`
+radiation model. Each agglomeration is one coarse face; rays run between
+the coarse faces that face each other and are blocked by the triangulated
+view-factor patches (a hit on the face's own agglomeration is shot again
+from the hit point, up to 10 times). Visible pairs get the area-integrated
+3-D view factor over their fine faces, or the crossed-strings formula on
+2-D meshes. Writes `constant/[<region>/]F`, `globalFaceFaces`,
+`visibleFaceFaces` and `mapDist`, and with `writeViewFactorMatrix true` the
+field `<startTime>/[<region>/]viewFactorField`; `dumpRays true` also writes
+`allVisibleFaces.obj`. Serial only; refuses coupled patches with faces,
+wedge and 1-D meshes, and binary writeFormat. `maxDynListLength` (default
+100000) limits the number of rays, as in OpenFOAM.
+
+Known gap: OpenFOAM finds ray hits through an octree. VelaCFD tests the
+triangles in order and, like OpenFOAM, lets a later triangle win a tie
+(a ray that grazes a wall or crosses a shared edge). Where OpenFOAM's
+octree visits the two tied triangles in different boxes, the result can
+differ for that one ray. This has not happened on any gate case.
+
+### Validation
+
+The `viewFactorsGen` section of `tests/utilities/openfoam_validation.sh`
+compares all files with OpenFOAM v1912 after OpenFOAM's faceAgglomerate:
+multiRegionHeaterRadiation (bottomAir, topAir, including rays that are shot
+again), externalSolarLoad, a curved mesh, an L-shaped room where walls hide
+each other, and a 2-D mesh. A must-fail control removes one patch from the
+`viewFactorWall` group in VelaCFD's copy.
 
 ## mergeMeshes
 

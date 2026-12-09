@@ -2,8 +2,15 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "primitive_patch.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <stdexcept>
 #include <unordered_map>
+
+#include "vela/io/lexer.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
 
 namespace vela::utilities {
 
@@ -206,6 +213,194 @@ void meshFaceCentreArea(const std::vector<label>& f, const std::vector<PPoint>& 
     }
     centre = divide(scale(1.0 / 3.0, sumAc), sumA);
     area = scale(0.5, sumN);
+}
+
+namespace {
+
+double dot(const PPoint& a, const PPoint& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+void splitFace(const std::vector<label>& f, const std::vector<PPoint>& p, std::vector<std::array<label, 3>>& out) {
+    const std::size_t n = f.size();
+    if (n < 3) throw std::runtime_error("cannot triangulate a face with fewer than 3 points");
+    if (n == 3) {
+        out.push_back({f[0], f[1], f[2]});
+        return;
+    }
+    auto P = [&](std::size_t i) -> const PPoint& { return p[static_cast<std::size_t>(f[i])]; };
+    auto fc = [&](std::size_t i) { return i + 1 < n ? i + 1 : 0; };
+    std::vector<PPoint> edges(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        PPoint v = sub(P(fc(i)), P(i));
+        edges[i] = divide(v, mag(v) + 1e-300);
+    }
+    // mostConcaveAngle
+    const PPoint an = faceAreaNormal(f, p);
+    std::size_t start = 0;
+    double maxAngle = -1e300;
+    for (std::size_t i = 0; i < n; ++i) {
+        const PPoint& le = edges[i == 0 ? n - 1 : i - 1];
+        const PPoint& re = edges[i];
+        const PPoint en = cross(re, le);
+        const double c = dot(le, re);
+        const double ang = std::acos(std::max(-1.0, std::min(1.0, c)));
+        const double angle = dot(en, an) > 0 ? M_PI + ang : M_PI - ang;
+        if (angle > maxAngle) {
+            maxAngle = angle;
+            start = i;
+        }
+    }
+    if (n == 4) {
+        const std::size_t next = fc(start), split = fc(next);
+        out.push_back({f[start], f[next], f[split]});
+        out.push_back({f[split], f[fc(split)], f[start]});
+        return;
+    }
+    const double bisect = maxAngle / 2;
+    const PPoint rightEdge = edges[start];
+    std::size_t index = fc(fc(start)), minIndex = index;
+    double minDiff = M_PI;
+    for (std::size_t i = 0; i + 3 < n; ++i) {
+        PPoint se = sub(P(index), P(start));
+        se = divide(se, mag(se) + 1e-300);
+        const double a = std::acos(std::max(-1.0, std::min(1.0, dot(se, rightEdge))));
+        const double d = std::fabs(a - bisect);
+        if (d < minDiff) {
+            minDiff = d;
+            minIndex = index;
+        }
+        index = fc(index);
+    }
+    const std::size_t diff = minIndex > start ? minIndex - start : minIndex + n - start;
+    std::vector<label> f1, f2;
+    index = start;
+    for (std::size_t i = 0; i < diff + 1; ++i, index = fc(index)) f1.push_back(f[index]);
+    index = minIndex;
+    for (std::size_t i = 0; i < n - diff + 1; ++i, index = fc(index)) f2.push_back(f[index]);
+    splitFace(f1, p, out);
+    splitFace(f2, p, out);
+}
+
+}  // namespace
+
+void faceTriangles(const std::vector<label>& f, const std::vector<PPoint>& p, std::vector<std::array<label, 3>>& out) {
+    splitFace(f, p, out);
+}
+
+std::vector<PPoint> readMeshPointsDouble(const std::string& polyMeshDir) {
+    std::string resolved;
+    io::Lexer lx(io::readFileContents(polyMeshDir + "/points", &resolved), resolved);
+    io::FileHeader h;
+    if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
+    const std::vector<double> xyz = lx.readScalarList(3);
+    std::vector<PPoint> pts(xyz.size() / 3);
+    for (std::size_t i = 0; i < pts.size(); ++i) pts[i] = {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]};
+    return pts;
+}
+
+bool isCoupledPatchType(const std::string& t) {
+    return t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic" || t == "cyclicAMI" ||
+           t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" || t == "processorCyclic";
+}
+
+std::vector<std::vector<label>> readLabelListListFile(const std::string& path) {
+    std::string resolved;
+    const std::string text = io::readFileContents(path, &resolved);
+    // Drop comments and the FoamFile header, then read tokens.
+    std::string s;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text.compare(i, 2, "//") == 0) {
+            while (i < text.size() && text[i] != '\n') ++i;
+            s += '\n';
+        } else if (text.compare(i, 2, "/*") == 0) {
+            const std::size_t e = text.find("*/", i + 2);
+            if (e == std::string::npos) break;
+            i = e + 1;
+            s += ' ';
+        } else {
+            s += text[i];
+        }
+    }
+    const std::size_t h = s.find("FoamFile");
+    if (h != std::string::npos) {
+        const std::size_t e = s.find('}', h);
+        if (e == std::string::npos) throw std::runtime_error(resolved + ": bad FoamFile header");
+        s.erase(0, e + 1);
+    }
+    if (s.find("binary") != std::string::npos || s.find('\0') != std::string::npos)
+        throw std::runtime_error(resolved + ": only ASCII lists can be read");
+    std::size_t pos = 0;
+    auto skip = [&]() {
+        while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) ++pos;
+    };
+    auto readInt = [&]() -> long {
+        skip();
+        std::size_t used = 0;
+        const long v = std::stol(s.substr(pos, 24), &used);
+        pos += used;
+        return v;
+    };
+    auto expect = [&](char c) {
+        skip();
+        if (pos >= s.size() || s[pos] != c)
+            throw std::runtime_error(resolved + ": expected '" + std::string(1, c) + "'");
+        ++pos;
+    };
+    auto readList = [&]() {
+        const long n = readInt();
+        std::vector<label> v;
+        skip();
+        if (pos < s.size() && s[pos] == '{') {
+            ++pos;
+            v.assign(static_cast<std::size_t>(n), static_cast<label>(readInt()));
+            expect('}');
+            return v;
+        }
+        expect('(');
+        for (long i = 0; i < n; ++i) v.push_back(static_cast<label>(readInt()));
+        expect(')');
+        return v;
+    };
+    const long n = readInt();
+    expect('(');
+    std::vector<std::vector<label>> out;
+    for (long i = 0; i < n; ++i) out.push_back(readList());
+    expect(')');
+    return out;
+}
+
+namespace {
+template <class T, class Fmt>
+void appendInnerImpl(std::string& out, const std::vector<T>& v, Fmt fmt) {
+    const bool uniform = v.size() > 1 && std::all_of(v.begin(), v.end(), [&](const T& x) { return x == v[0]; });
+    out += std::to_string(v.size());
+    if (uniform) {
+        out += "{";
+        fmt(out, v[0]);
+        out += "}\n";
+    } else if (v.size() <= 10) {
+        out += "(";
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            if (i) out += " ";
+            fmt(out, v[i]);
+        }
+        out += ")\n";
+    } else {
+        out += "\n(\n";
+        for (const T& x : v) {
+            fmt(out, x);
+            out += "\n";
+        }
+        out += ")\n";
+    }
+}
+}  // namespace
+
+void appendInnerList(std::string& out, const std::vector<label>& v) {
+    appendInnerImpl(out, v, [](std::string& o, label x) { o += std::to_string(x); });
+}
+
+void appendInnerList(std::string& out, const std::vector<double>& v, int precision) {
+    appendInnerImpl(out, v, [precision](std::string& o, double x) { io::appendScalar(o, x, precision); });
 }
 
 }  // namespace vela::utilities
