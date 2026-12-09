@@ -183,7 +183,10 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
 - `sprayFoam` (spray parcels, cone nozzle injection, ReitzDiwakar breakup,
   Bird correction, `cellValueSourceCorrection` for reacting clouds): done,
   validated on aachenBomb with and without chemistry.
-- Next: more breakup and atomization models (KHRT, TAB, liquid cores).
+- `simpleReactingParcelFoam` (steady clouds, `stochasticDispersionRAS`,
+  `general` sizes): done, validated on the verticalChannel physics.
+- Next: coalChemistryFoam and simpleCoalParcelFoam, more breakup and
+  atomization models (KHRT, TAB, liquid cores).
 
 ## Meshing
 

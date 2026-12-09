@@ -11,12 +11,12 @@
 #include "vela/solvers/compressible.hpp"
 
 #include <algorithm>
-#include <set>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 
@@ -828,7 +828,7 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
     }
     if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);  // + MRF.DDt(rho, U)
     addMomentumSource(*M);
-    fvOptions_->addSup(*M);                            // == fvOptions(rho, U)
+    fvOptions_->addSup(*M);  // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
     addMomentumResistance(*M);
@@ -1214,7 +1214,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 
     // psip0 = psi*p before the pressure solution (transient).
     fv::volScalarField psip0 = scalarTemp(ctx, "psip0");
-    if (transient_) product(psip0, psi, p);
+    if (transient_ || o.simpleParcel) product(psip0, psi, p);
 
     // rAU = 1/A, extrapolated to the boundary.
     fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
@@ -1363,7 +1363,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
                 ph[f] = ccf ? ph[f] + (ccf[f] - b) : ph[f] - b;
             });
     } else {
-        if (!transient_) closedVolume = adjustMassFlux(phiHbyA);
+        if (!transient_ && !o.simpleParcel) closedVolume = adjustMassFlux(phiHbyA);
         if (o.consistent) {
             fv::surfaceScalarField cc(ctx, "consistentFlux", scalar(0));
             consistentCorrection(cc);
@@ -1434,7 +1434,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         } else {
             *pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
         }
-        if (o.sprayP && o.Srho) {
+        if ((o.sprayP || o.simpleParcel) && o.Srho) {
             // == parcels.Srho()
             scalar* S = pEqn->source().data();
             const scalar* sr = o.Srho;
@@ -1445,7 +1445,8 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             const double a = fv::relaxFactor(case_.fvSolution(), "equations", pName, transient_ && o.finalOuter);
             if (a > 0) pEqn->relax(static_cast<scalar>(a));
         }
-        if (!transient_ && p.needReference() && pRefCell_ >= 0) pEqn->setReference(pRefCell_, pRefValue_);
+        if (!transient_ && !o.simpleParcel && p.needReference() && pRefCell_ >= 0)
+            pEqn->setReference(pRefCell_, pRefValue_);
         const bool finalInner = transient_ && o.finalOuter && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn->solve(linearSolver(finalInner ? pName + "Final" : pName)));
@@ -1518,7 +1519,32 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         fvOptions_->correct(U);
     };
 
-    if (!transient_) {
+    // min(f), max(f) over the cells and the boundary faces ("p min/max").
+    const auto minMax = [&](const fv::volScalarField& f, scalar& mn, scalar& mx) {
+        const scalar* fc = f.internal().data();
+        const scalar* fb = f.boundary().data();
+        mx = parallel::max(
+            std::max(parallel_max<scalar>(
+                         nc, VELA_LAMBDA(label c) { return fc[c]; }, -kGreat),
+                     parallel_max<scalar>(
+                         nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? fb[b] : -kGreat; }, -kGreat)));
+        mn = parallel::min(
+            std::min(-parallel_max<scalar>(
+                         nc, VELA_LAMBDA(label c) { return -fc[c]; }, -kGreat),
+                     -parallel_max<scalar>(
+                         nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? -fb[b] : -kGreat; }, -kGreat)));
+    };
+    if (!transient_ && o.simpleParcel) {
+        relaxP();
+        correctThermoRho(psip0, false);
+        continuityErrors(true);
+        correctVelocity();
+        rhoFromThermo();
+        sprayRho();
+        scalar mn, mx;
+        minMax(p, mn, mx);
+        log_ << "p min/max = " << num(mn) << ", " << num(mx) << "\n";
+    } else if (!transient_) {
         continuityErrors(false);
         relaxP();
         correctVelocity();
@@ -1980,7 +2006,7 @@ void CompressibleSolver::updateDpdt() {
     }
 }
 
-void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0) {
+void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool clip) {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const fv::volScalarField& psi = thermo_->psi();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax)
@@ -1995,7 +2021,10 @@ void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0) {
     scalar* o2 = db.data();
     parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c] - qc[c]; });
     parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = sb[b] * pb[b] - qb[b]; });
-    thermo_->correctRho(dc, db, rhoMin_, rhoMax_);
+    if (clip)
+        thermo_->correctRho(dc, db, rhoMin_, rhoMax_);
+    else
+        thermo_->correctRho(dc, db, -std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max());
 }
 
 void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {

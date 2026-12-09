@@ -14,6 +14,7 @@ summary and patch statistics are copied back to the host.
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
 | `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
+| `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
 
 ```bash
@@ -23,6 +24,7 @@ vela -case Goldschmidt                     # application DPMFoam
 vela -case column                          # application MPPICFoam
 vela -case parcelInBox                     # application reactingParcelFoam
 vela -case aachenBomb                      # application sprayFoam
+vela -case verticalChannel                 # application simpleReactingParcelFoam
 ```
 
 ## icoUncoupledKinematicParcelFoam cases
@@ -255,6 +257,37 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
 Not yet: cloud radiation, devolatilisation and surface reactions, surface
 films.
 
+## simpleReactingParcelFoam cases
+
+simpleReactingParcelFoam solves a steady compressible reacting carrier
+(`heRhoThermo` with a multi-component mixture, RAS turbulence) with
+OpenFOAM v1912's SIMPLE loop: the cloud evolves, then momentum (with
+`rho g` and the cloud's momentum source), species and energy (no time
+derivatives), the pressure equation with the cloud's mass source (no
+reference level, `p` relaxed, `rho` from the thermo clipped to the
+`SIMPLE` dictionary's `rhoMin`/`rhoMax` and relaxed) and the turbulence.
+
+The cloud (`reactingCloud1`, the reacting multiphase cloud of
+reactingParcelFoam, above) is steady (`transient no`, forced for
+`steadyState` ddt schemes):
+
+- it evolves every `calcFrequency` iterations and at write times: it
+  injects the whole flow rate once (`massFlowRate`, parcels of volume
+  fraction 1/n, no `SOI` needed), tracks every parcel for `maxTrackTime`,
+  relaxes the sources towards the previous ones (`sourceTerms schemes`
+  coefficients) and then restores the parcels, random numbers and
+  sub-model statistics, as OpenFOAM's `storeState`/`restoreState`; the
+  written cloud is therefore empty (no `lagrangian` files), and the
+  sources of the last evolve are read back on restart
+  (`resetOnStartup false`);
+- `stochasticDispersionRAS` (turbulent velocity fluctuations from `k` and
+  `epsilon`, or `omega` through `betaStar`) and the `general` size
+  distribution are supported for every reacting cloud.
+
+Not yet: steady tracking with collisions or MPPIC packing, and the
+`verticalChannel` tutorial's own mesh, on which OpenFOAM v1912 itself
+diverges at the first iteration (see the validation below).
+
 ## sprayFoam cases
 
 sprayFoam solves a compressible reacting carrier (`hePsiThermo` with a
@@ -356,6 +389,22 @@ sources and the linear solvers converged to 1e-14 (the evaporating droplet
 now drives a real flow of 1e-6 m/s), matches at 0.5 s to 1e-8 for the
 droplet, 4e-11 for the carrier fields and 1e-7 for the written cloud
 sources; the VelaCFD run made one-way must fail that comparison.
+
+`tests/lagrangian/simple_reacting_validation.sh <build-dir>` runs
+simpleReactingParcelFoam with the verticalChannel tutorial's settings
+(water droplets sprayed at 40 m/s into hot air, semi-implicit two-way
+coupling, kOmegaSST with `stochasticDispersionRAS`, `calcFrequency 10`,
+`maxTrackTime 5`) on a 25 x 400 x 10 mm channel of three blocks (11 x 40
+x 4 cells, walls instead of the symmetry planes): v1912 diverges on the
+tutorial's own mesh at the first iteration (potentialFoam leaves a
+non-conservative flux at its skewed inlet junction, and the unbounded
+multivariate upwind scheme drives T below zero; VelaCFD reproduces that
+too). Over 30 iterations (three cloud evolutions) with the linear solvers
+converged to 1e-14 the carrier fields agree with OpenFOAM to ~1e-10, the
+cloud sources to ~1e-7 and the cloud summaries to ~1e-9, with explicit
+sources and after a restart from OpenFOAM's iteration 10 as well; a 0.1%
+change of the injection temperature and the dispersion model turned off
+must fail the comparison.
 
 `tests/lagrangian/spray_validation.sh <build-dir>` runs sprayFoam on the
 aachenBomb tutorial (n-heptane injected at 320 K into air at 800 K and

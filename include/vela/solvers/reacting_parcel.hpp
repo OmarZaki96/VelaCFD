@@ -48,12 +48,18 @@ public:
     void evolveCloud();
     // sprayFoam's time step (SpraySolver).
     void sprayStep();
+    // simpleReactingParcelFoam's iteration (SimpleReactingParcelSolver).
+    void simpleStep();
+    void logTMinMax(bool equals) const;
+    // The carrier turbulence the dispersion model reads (k, epsilon).
+    void updateCloudTurbulence();
 
 protected:
-    // spray: sprayFoam (SpraySolver).
-    ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray);
+    // spray: sprayFoam (SpraySolver); simple: simpleReactingParcelFoam
+    // (SimpleReactingParcelSolver).
+    ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple = false);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
-    bool spray_ = false;
+    bool spray_ = false, simple_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
@@ -65,6 +71,7 @@ private:
     // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
     Array<scalar> rhoSrc_, Srho_;
     Array<Vec3> UP_;
+    Array<scalar> epsilonC_;  // kOmegaSST: epsilon = betaStar k omega
 };
 
 // sprayFoam (OpenFOAM v1912): transient compressible reacting flow
@@ -77,6 +84,20 @@ private:
 class SpraySolver : public ReactingParcelSolver {
 public:
     SpraySolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, true) {}
+};
+
+// simpleReactingParcelFoam (OpenFOAM v1912): steady compressible reacting
+// flow (heRhoThermo, multi-component mixture) with one reacting multiphase
+// parcel cloud (constant/reactingCloud1Properties) tracked in steady mode:
+// every calcFrequency iterations (and at write times) the cloud injects its
+// steady parcels, tracks them over maxTrackTime and relaxes its sources.
+// Per SIMPLE iteration: the cloud, then momentum (rho*g + the cloud's),
+// species, energy, the pressure equation with the cloud's mass source and
+// rho = thermo.rho() (clipped, relaxed), then the turbulence.
+class SimpleReactingParcelSolver : public ReactingParcelSolver {
+public:
+    SimpleReactingParcelSolver(const std::string& caseDir, std::ostream& log)
+        : ReactingParcelSolver(caseDir, log, false, true) {}
 };
 
 }  // namespace vela::solvers

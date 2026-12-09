@@ -146,6 +146,12 @@ struct PressureCorrectorOptions {
     // the pressure solution, Srho added after the laplacian, no pressure
     // limits, and the "rho min/max" log line.
     bool sprayP = false;
+    // simpleReactingParcelFoam's pEqn.H (steady): psip0, Srho after the
+    // laplacian, no flux adjustment or reference level, then p.relax,
+    // thermo.correctRho(psi*p - psip0) (unclipped), continuity errors, U,
+    // rho = thermo.rho() clipped to rhoMin / rhoMax and relaxed, and the
+    // "p min/max" log line.
+    bool simpleParcel = false;
 };
 
 // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the

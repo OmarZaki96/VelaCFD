@@ -34,11 +34,11 @@
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
 #include "vela/solvers/lagrangian.hpp"
-#include "vela/solvers/reacting_parcel.hpp"
 #include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
+#include "vela/solvers/reacting_parcel.hpp"
 #include "vela/solvers/rho_central.hpp"
 #include "vela/solvers/shallow_water.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
@@ -144,6 +144,7 @@ enum class Kind {
     dsmcInitialise,
     reactingParcel,
     spray,
+    simpleReactingParcel,
     mhd,
     magnetic,
     md,
@@ -211,6 +212,9 @@ const std::vector<Application> applications = {
     {"reactingParcelFoam", Kind::reactingParcel,
      "transient compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer and "
      "evaporation, one- or two-way coupled; -cloud <name>)"},
+    {"simpleReactingParcelFoam", Kind::simpleReactingParcel,
+     "steady compressible reacting flow (SIMPLE) with one reacting multiphase parcel cloud tracked in steady mode "
+     "(stochastic turbulent dispersion, heat transfer and evaporation, two-way coupled)"},
     {"sprayFoam", Kind::spray,
      "transient compressible reacting flow (hePsiThermo) with a spray cloud (cone nozzle injection, evaporation, "
      "ReitzDiwakar breakup)"},
@@ -594,6 +598,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str());
             case Kind::spray:
                 return apps::runSolver<solvers::SpraySolver>(o, label.c_str());
+            case Kind::simpleReactingParcel:
+                return apps::runSolver<solvers::SimpleReactingParcelSolver>(o, label.c_str());
             case Kind::potential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {

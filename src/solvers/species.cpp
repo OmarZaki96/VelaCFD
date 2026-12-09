@@ -138,7 +138,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         const std::string yn = Yi.name();
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)
         fv::fvScalarMatrix eqn(Yi);
-        addRhoDdt(eqn, Yi);
+        if (transient_) addRhoDdt(eqn, Yi);  // steady solvers (simpleReactingParcelFoam) have none
         eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
         eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(" + dn + "," + yn + ")"),
                                   schemes_.grad("grad(" + yn + ")"));

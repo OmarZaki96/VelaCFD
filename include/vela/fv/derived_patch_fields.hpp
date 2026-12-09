@@ -89,8 +89,7 @@ private:
 // rho).
 class PrghPressurePatchField : public MixedPatchField<scalar> {
 public:
-    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
-                           bool total = false);
+    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, bool total = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
@@ -294,6 +293,11 @@ class FlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     FlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
     bool updateOnConstruction() const override { return extrapolate_ && !deferred_; }
+    // OpenFOAM keeps the file's "value" until the first update (it
+    // evaluates at construction only without one): a restart's inlet
+    // velocity is the last step's, from the density field then, not the
+    // rhoInlet guess.
+    bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     // A mass flow rate: a solver whose density field is registered after the
     // velocity updates the condition again once it is.

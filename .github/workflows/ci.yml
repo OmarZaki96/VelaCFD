@@ -176,6 +176,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/lagrangian/spray_validation.sh build "$RUNNER_TEMP/spray"
+      - name: Steady reacting cloud (simpleReactingParcelFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/simple_reacting_validation.sh build "$RUNNER_TEMP/simple-reacting"
       - name: Molecular dynamics (mdFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

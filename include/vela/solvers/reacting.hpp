@@ -29,8 +29,9 @@ public:
     // set up by the derived class instead of the chemistry.
     // buoyant: the p_rgh form with reactingFoam's chemistry and transport
     // (reactingParcelFoam, ReactingParcelSolver).
+    // simple: simpleReactingParcelFoam's steady SIMPLE carrier (no p_rgh).
     ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false, bool fire = false,
-                   bool buoyant = false);
+                   bool buoyant = false, bool simple = false);
     int run() override;
     void step();
 

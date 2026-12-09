@@ -83,6 +83,9 @@ struct HostParcels {
     std::vector<TrackState> state;
     std::vector<Vec3> U, f, angularMomentum, torque, UCorrect;
     std::vector<scalar> d, rho, nParticle, age;
+    // Turbulent dispersion: the velocity fluctuation and its age.
+    std::vector<Vec3> UTurb;
+    std::vector<scalar> tTurb;
     // Thermo / reacting parcels: temperature, heat capacity, injected mass,
     // and nY mass fractions per parcel (ReactingParcel: its liquids;
     // ReactingMultiphaseParcel: the phase fractions gas, liquid, solid then
@@ -106,6 +109,8 @@ struct ParcelArrays {
     Array<TrackState> state;
     Array<Vec3> U;
     Array<scalar> d, rho, nParticle, age;
+    Array<Vec3> UTurb;  // see HostParcels
+    Array<scalar> tTurb;
     Array<scalar> T, Cp, mass0, Y;  // see HostParcels
     int nY = 0;
     Array<scalar> spray;  // see HostParcels
@@ -216,8 +221,21 @@ public:
         UP_ = UP;
         muP_ = muP;
     }
-    // KinematicCloud::evolve for the time step ending at `time`.
-    void evolve(double time, double deltaT);
+    // KinematicCloud::evolve for the time step ending at `time`: the cloud
+    // evolves when it is active and (cloudSolution::solveThisStep) at a
+    // write time or every calcFrequency time steps (timeIndex < 0: always).
+    // A steady cloud (cloudSolution transient false) injects its steady
+    // parcels, tracks them over maxTrackTime, relaxes its sources towards
+    // those of the last evolve and then removes them again.
+    void evolve(double time, double deltaT, long long timeIndex = -1, bool writeTime = false);
+    bool transient() const { return transient_; }
+    // stochasticDispersionRAS: the carrier turbulence (cell values of k and
+    // epsilon, as the solver's turbulence model gives them).
+    bool dispersion() const { return dispersion_; }
+    void setTurbulence(const Array<scalar>* k, const Array<scalar>* epsilon) {
+        kc_ = k;
+        epsc_ = epsilon;
+    }
     // Reads the cloud of time directory `timeDir` (lagrangian/<name>/ and
     // uniform/lagrangian/<name>/), if it has one.
     void readRestart(const std::string& timeDir);
@@ -269,6 +287,11 @@ public:
     // SprayCloud::penetration.
     double penetration(double fraction) const;
     void resetThermoSources();
+    void resetSources();
+    // The source fields of the start time (steady restart).
+    void readSources(const std::string& timeDir);
+    // Steady clouds: S = S0 + coeff (S - S0) for each source field.
+    void relaxSources();
 
 private:
     void readProperties();
@@ -305,6 +328,12 @@ private:
 
     // solution
     bool active_ = true, transient_ = true;
+    // Steady tracking (cloudSolution): evolve every calcFrequency
+    // iterations over maxTrackTime; the sources are relaxed towards the
+    // previous evolve's and the parcels removed again afterwards.
+    label calcFrequency_ = 1;
+    double maxTrackTime_ = 0;
+    bool resetSourcesOnStartup_ = true;
     bool coupled_ = false, semiImplicitU_ = true;
     double sourceCoeffU_ = 1;
     Array<Vec3> UTrans_;
@@ -313,7 +342,8 @@ private:
     bool semiImplicitH_ = false, semiImplicitRho_ = false, semiImplicitYi_ = false;
     double sourceCoeffH_ = 1, sourceCoeffRho_ = 1;
     std::vector<std::string> carrierNames_;
-    Array<int> srcMGid_;  // carrier specie of each srcM component
+    std::string startDir_;  // the start time's directory (readRestart)
+    Array<int> srcMGid_;    // carrier specie of each srcM component
     Array<label> srcOffsets_, srcList_;
     scalar alphaMax_ = 1;
     bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
@@ -355,7 +385,8 @@ private:
         double massInjected = 0;
         // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
         // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
-        int sizeDist = 0;
+        int sizeDist = 0;  // 4 general (generalXY, generalIntegral)
+        std::vector<double> generalX, generalY, generalIntegral;
         double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0, rrD = 0, rrN = 0;
         // coneNozzleInjection: injectionMethod point (0) or disc (1), flowType
         // constantVelocity (0) or flowRateAndDischarge (1), the nozzle, its
@@ -373,6 +404,8 @@ private:
         // patchInjection: patchInjectionBase's triangulated patch, a
         // constant flowRateProfile
         double duration = 0, parcelsPerSecond = 0, flowRate = 1, patchArea = 0;
+        // Steady clouds: the injected mass per second.
+        TimeFunction massFlowRate;
         std::vector<label> triPts, triToFace, cellOwners;
         std::vector<double> triCumulative;
         std::vector<Vec3> patchNormal;
@@ -382,6 +415,27 @@ private:
     // InjectionModel::findCellAtPosition (-1: not found).
     label findCellAtPosition(Vec3& p) const;
     double sampleSize(const Injector& in);
+    // Steady clouds: InjectionModel::injectSteadyState for every injector.
+    void injectSteady(double time);
+    // patchInjectionBase::setPositionAndCell (false: the point falls in the
+    // area beyond the last triangle, "another processor's").
+    bool patchInjectionPosition(const Injector& in, Vec3& p, label& cell);
+    void steadyEvolve(double time);
+    // KinematicCloud::storeState / restoreState of a steady evolve: the
+    // parcels, random numbers, injector, patch-interaction and phase-change
+    // counters (and the sources, the relaxation's old values).
+    struct SteadyState {
+        HostParcels parcels;
+        CloudRandom rnd;
+        std::vector<Injector> injectors;
+        std::vector<WriteSum> stickMass, escapeMass;
+        std::vector<label> stickN, escapeN;
+        label escapedParcels = 0;
+        WriteSum escapedMass, phaseChangeMass;
+        Array<Vec3> UTrans;
+        Array<scalar> UCoeff, hsTrans, hsCoeff, rhoTrans;
+    };
+    std::unique_ptr<SteadyState> steadyCopy_;
     std::vector<Injector> injectors_;
     // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the
     // injection and MPPIC isotropy models draw from it.
@@ -403,6 +457,11 @@ private:
     const Array<Vec3>* UP_ = nullptr;
     const Array<scalar>* muP_ = nullptr;
     Array<label> failed_;
+    // stochasticDispersionRAS (dispersionModel).
+    bool dispersion_ = false;
+    const Array<scalar>* kc_ = nullptr;
+    const Array<scalar>* epsc_ = nullptr;
+    Array<CloudRandom> rndDevice_;
 };
 
 }  // namespace vela::lagrangian

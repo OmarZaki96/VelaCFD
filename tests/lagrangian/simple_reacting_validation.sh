@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of simpleReactingParcelFoam (steady carrier, steady
+# cloud): VelaCFD (the `vela` command) against a real OpenFOAM installation
+# on the verticalChannel tutorial's physics: water droplets (general size
+# distribution, patchInjection at 40 m/s) sprayed into hot air, two-way
+# coupled with semi-implicit sources, RAS kOmegaSST carrier with
+# stochasticDispersionRAS, evolved every 10 SIMPLE iterations
+# (calcFrequency) over maxTrackTime 5 s and then restored (steady cloud).
+#
+# The tutorial's own mesh is not usable: v1912 diverges on it at the first
+# iteration (potentialFoam leaves a non-conservative flux at the skewed
+# inlet junction and the unbounded multivariate upwind drives T below
+# zero). The gate keeps the tutorial's constant/ and 0/ files but meshes a
+# 25 x 400 x 10 mm channel of three blocks (inletSides, inletCentral,
+# inletSides; 11 x 40 x 4 cells) with walls instead of the symmetry planes,
+# and converges every linear solver to 1e-14.
+#
+#   full       30 iterations (the cloud evolves at 10, 20 and 30): carrier
+#              (U, T, H2O, air, p, rho, k, omega, nut, alphat) to 1e-7,
+#              cloud sources (UTrans, UCoeff, hsTrans, hsCoeff,
+#              rhoTrans_<specie>) to 1e-4 of their largest value per cell
+#              and 1e-6 in their sum of magnitudes, the cloud summaries and
+#              the T and p min/max lines to 1e-7. (Typical differences are
+#              1e-10 in the carrier and 1e-7 in the sources: 5 s of tracking
+#              with random turbulent dispersion amplifies round-off, and a
+#              parcel leaving through the outlet near a cell's edge moves
+#              1e-5 of a source between cells.)
+#   explicit   as full with explicit source terms
+#   restart    restarted at iteration 10 from OpenFOAM's output, to 30
+#
+# Must-fail controls (VelaCFD copies of `full`): the injection temperature
+# changed by 0.1% (350 -> 350.35 K), and stochasticDispersionRAS replaced by
+# none; both comparisons must FAIL.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/lagrangian/simple_reacting_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+BUILD=$(cd "${1:?usage: simple_reacting_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v simpleReactingParcelFoam >/dev/null ||
+    { echo "OpenFOAM is not sourced (simpleReactingParcelFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+CLOUD=reactingCloud1
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/lagrangian/simpleReactingParcelFoam/verticalChannel" ]; then
+        TUT=$d
+        break
+    fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+TUT="$TUT/lagrangian/simpleReactingParcelFoam/verticalChannel"
+echo "== OpenFOAM: $(command -v simpleReactingParcelFoam), tutorial: $TUT, work dir: $WORK"
+
+# edit <file> <python expression on s>: rewrites a file with a substitution.
+edit() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+p, expr = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s2 = eval(expr, {"re": re, "s": s})
+if s2 == s:
+    sys.exit("edit had no effect on " + p + ": " + expr)
+open(p, "w").write(s2)
+PY
+}
+
+base="$WORK/channel"
+rm -rf "${base:?}"
+cp -r "$TUT" "$base"
+chmod -R u+w "$base"
+rm -rf "${base:?}/0" "$base"/log.* "$base/constant/polyMesh"
+cp -r "$base/0.orig" "$base/0"
+for f in "$base"/0/*; do
+    edit "$f" "re.sub(r'\n\s*(back|front)\s*\{[^}]*\}', '', s)"
+done
+cat > "$base/system/blockMeshDict" <<'EOF'
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      blockMeshDict;
+}
+scale 0.001;
+vertices
+(
+    (0 0 0) (9 0 0) (16 0 0) (25 0 0)
+    (0 400 0) (9 400 0) (16 400 0) (25 400 0)
+    (0 0 10) (9 0 10) (16 0 10) (25 0 10)
+    (0 400 10) (9 400 10) (16 400 10) (25 400 10)
+);
+blocks
+(
+    hex (0 1 5 4 8 9 13 12) (4 40 4) simpleGrading (1 1 1)
+    hex (1 2 6 5 9 10 14 13) (3 40 4) simpleGrading (1 1 1)
+    hex (2 3 7 6 10 11 15 14) (4 40 4) simpleGrading (1 1 1)
+);
+defaultPatch
+{
+    name walls;
+    type wall;
+}
+boundary
+(
+    inletCentral { type patch; faces ((1 2 10 9)); }
+    inletSides { type patch; faces ((0 1 9 8) (2 3 11 10)); }
+    outlet { type patch; faces ((4 12 13 5) (5 13 14 6) (6 14 15 7)); }
+);
+EOF
+# 30 iterations, written every 10, full precision, no function objects and
+# no cloud function objects (post-processing only).
+cd_=$base/system/controlDict
+edit "$cd_" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime 30;', s)"
+edit "$cd_" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval 10;', s)"
+edit "$cd_" "re.sub(r'\npurgeWrite\s+[^;]*;', '\npurgeWrite 0;', s)"
+edit "$cd_" "re.sub(r'\nwritePrecision\s+[^;]*;', '\nwritePrecision 17;', s)"
+edit "$cd_" "re.sub(r'\nfunctions\s*\{.*', '\n', s, flags=re.S)"
+edit "$base/constant/${CLOUD}Properties" \
+    "re.sub(r'\ncloudFunctions\s*\{.*', '\ncloudFunctions\n{\n}\n', s, flags=re.S)"
+# Every linear solver to 1e-14 (absolute, normalised), no relative tolerance.
+fs=$base/system/fvSolution
+edit "$fs" "re.sub(r'solver\s+GAMG;', 'solver PCG; preconditioner DIC;', s)"
+edit "$fs" "re.sub(r'solver\s+smoothSolver;', 'solver PBiCGStab; preconditioner DILU;', s)"
+edit "$fs" "re.sub(r'smoother\s+\w+;', '', s)"
+edit "$fs" "re.sub(r'tolerance\s+[^;]+;', 'tolerance 1e-14;', s)"
+edit "$fs" "re.sub(r'relTol\s+[^;]+;', 'relTol 0;', s)"
+edit "$fs" "re.sub(r'maxIter\s+[^;]+;', 'maxIter 5000;', s)"
+(cd "$base" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+(cd "$base" && potentialFoam > log.potentialFoam 2>&1) || { echo "potentialFoam failed"; exit 1; }
+
+mk() {  # name: copies the base case
+    rm -rf "${WORK:?}/$1"
+    cp -r "$base" "$WORK/$1"
+}
+mk full
+mk explicit
+edit "$WORK/explicit/constant/${CLOUD}Properties" \
+    "re.sub(r'(\n\s*(?:rho|U|Yi|h|radiation)\s+)semiImplicit', r'\g<1>explicit', s)"
+
+fail=0
+runOF() {
+    (cd "$1" && simpleReactingParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
+}
+runVela() {
+    "$BUILD/vela" -case "$1" > "$1/log.vela" 2>&1 || { echo "vela failed in $1"; tail -20 "$1/log.vela"; exit 1; }
+}
+# The cloud summaries, and the T gas and p min/max lines, of every
+# iteration, to a tolerance relative to each number.
+compareLog() {  # of-log vela-log tol
+    python3 - "$1" "$2" "$3" <<'PY'
+import re, sys
+num = r"-?\d+\.?\d*(?:e[-+]?\d+)?"
+def lines(p):
+    out, on = [], False
+    for line in open(p):
+        if line.startswith("Cloud: ") and "injector" not in line:
+            on = True
+            continue
+        if line.startswith(("ExecutionTime", "DILU", "DIC", "time step", "Time =")):
+            on = False
+        if line.startswith(("T gas min/max", "p min/max")) or (on and line.strip()):
+            out.append((line.split("=")[0].strip(), [float(x) for x in re.findall(num, line.split("=", 1)[-1])]))
+    return out
+a, b = lines(sys.argv[1]), lines(sys.argv[2])
+if len(a) != len(b) or not a:
+    sys.exit("logs differ in length: %d vs %d lines" % (len(a), len(b)))
+worst, where, nCloud = 0.0, "", 0
+for (la, x), (lb, y) in zip(a, b):
+    if la != lb or len(x) != len(y):
+        sys.exit("log lines differ: %s %s vs %s %s" % (la, x, lb, y))
+    nCloud += la.startswith("Current number of parcels")
+    for u, v in zip(x, y):
+        d = abs(u - v) / max(abs(u), abs(v), 1e-300)
+        if d > worst:
+            worst, where = d, la
+print("log: %d lines (%d cloud summaries), max relative difference %.3e (%s)" % (len(a), nCloud, worst, where))
+sys.exit(0 if worst <= float(sys.argv[3]) else 1)
+PY
+}
+# Carrier fields (internal values), each to a tolerance relative to its
+# largest magnitude, and the cloud source fields to a tolerance relative to
+# their largest value.
+compareFields() {  # of-time-dir vela-time-dir carrier-tol source-tol source-sum-tol
+    python3 - "$1" "$2" "$3" "$4" "$CLOUD" "$5" <<'PY'
+import glob, os, re, sys
+num = r"-?\d+\.?\d*(?:e[-+]?\d+)?"
+def read(p, key):
+    s = open(p).read()
+    s = s[s.index(key):]
+    m = re.match(key + r"\s+uniform\s+\(?([^;()]+)\)?;", s)
+    if m:
+        return [float(x) for x in m.group(1).split()], True
+    j = s.index("(")
+    k = s.index("\n)", j)
+    return [float(x) for x in re.findall(num, s[j + 1:k])], False
+def cmp(name, key, tol, sumTol=None):
+    (a, ua), (b, ub) = read(sys.argv[1] + "/" + name, key), read(sys.argv[2] + "/" + name, key)
+    if ua and not ub:
+        a = a * (len(b) // len(a))
+    if ub and not ua:
+        b = b * (len(a) // len(b))
+    if len(a) != len(b):
+        sys.exit("%s: %d vs %d values" % (name, len(a), len(b)))
+    scale = max([abs(x) for x in a] + [1e-300])
+    d = max(abs(x - y) for x, y in zip(a, b)) / scale
+    if sumTol is None:
+        print("  %-30s max difference %.3e of its largest value %.3e" % (name, d, scale))
+        return d / tol
+    sa, sb = sum(abs(x) for x in a), sum(abs(x) for x in b)
+    ds = abs(sa - sb) / max(sa, 1e-300)
+    print("  %-30s max difference %.3e of its largest value %.3e, sum of magnitudes %.3e" % (name, d, scale, ds))
+    return max(d / tol, ds / sumTol)
+worst = 0.0
+for f in ("U", "T", "H2O", "air", "p", "rho", "k", "omega", "nut", "alphat"):
+    worst = max(worst, cmp(f, "internalField", float(sys.argv[3])))
+names = sorted(os.path.basename(p) for p in glob.glob(sys.argv[1] + "/" + sys.argv[5] + ":*"))
+if not names:
+    sys.exit("no cloud source fields in " + sys.argv[1])
+for n in names:
+    worst = max(worst, cmp(n, "value", float(sys.argv[4]), float(sys.argv[6])))
+sys.exit(0 if worst <= 1 else 1)
+PY
+}
+# OpenFOAM writes no parcels for the restored steady cloud: neither may
+# VelaCFD.
+noParcels() {  # vela-time-dir
+    if [ -e "$1/lagrangian" ]; then
+        echo "$1: VelaCFD wrote a lagrangian directory for an empty (restored) cloud"
+        return 1
+    fi
+}
+compareCase() {  # name ok-variable
+    local name=$1 ok=1 t
+    for t in 10 20 30; do
+        [ -d "$WORK/$name/$t" ] || continue
+        echo "-- $name, iteration $t"
+        compareFields "$WORK/$name/$t" "$WORK/${name}_vela/$t" 1e-7 1e-4 1e-6 || ok=0
+        noParcels "$WORK/${name}_vela/$t" || ok=0
+    done
+    compareLog "$WORK/$name/log.of" "$WORK/${name}_vela/log.vela" 1e-7 || ok=0
+    [ "$ok" = 1 ] && echo "== $name: PASS" || { echo "== $name: FAIL"; fail=1; }
+}
+
+for c in full explicit; do
+    rm -rf "${WORK:?}/${c}_vela"
+    cp -r "$WORK/$c" "$WORK/${c}_vela"
+done
+for c in control_T0 control_dispersion; do
+    rm -rf "${WORK:?}/$c"
+    cp -r "$WORK/full" "$WORK/$c"
+done
+edit "$WORK/control_T0/constant/${CLOUD}Properties" "re.sub(r'(\n\s*T0\s+)350;', r'\g<1>350.35;', s)"
+edit "$WORK/control_dispersion/constant/${CLOUD}Properties" \
+    "re.sub(r'(\n\s*dispersionModel\s+)stochasticDispersionRAS;', r'\g<1>none;', s)"
+
+runOF "$WORK/full"
+runOF "$WORK/explicit"
+for c in full explicit; do
+    runVela "$WORK/${c}_vela"
+done
+grep -q "^VelaCFD .* vela (simpleReactingParcelFoam)" "$WORK/full_vela/log.vela" ||
+    { echo "vela did not run simpleReactingParcelFoam"; fail=1; }
+grep -qE "Mass transfer phase change +=  *[0.]*[1-9]" "$WORK/full/log.of" ||
+    { echo "full case: no phase change (the case does not test evaporation)"; fail=1; }
+compareCase full
+compareCase explicit
+
+# Restart from OpenFOAM's iteration 10.
+for c in restart restart_vela; do
+    rm -rf "${WORK:?}/$c"
+    mkdir "$WORK/$c"
+    cp -r "$WORK/full/0" "$WORK/full/10" "$WORK/full/constant" "$WORK/full/system" "$WORK/$c/"
+    edit "$WORK/$c/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\nstartFrom latestTime;', s)"
+done
+runOF "$WORK/restart"
+runVela "$WORK/restart_vela"
+compareCase restart
+
+for c in control_T0 control_dispersion; do
+    runVela "$WORK/$c"
+    echo "-- $c (VelaCFD), must FAIL"
+    if compareFields "$WORK/full/30" "$WORK/$c/30" 1e-7 1e-4 1e-6 >/dev/null; then
+        echo "== $c: the comparison did not detect the change"
+        fail=1
+    else
+        echo "== $c: detected (PASS)"
+    fi
+done
+
+[ "$fail" = 0 ] && echo "== simpleReactingParcelFoam validation: PASS" || echo "== simpleReactingParcelFoam validation: FAIL"
+exit "$fail"

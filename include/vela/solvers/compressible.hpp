@@ -159,7 +159,7 @@ public:
     void compressibleContinuityErrors();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax) with the
     // thermodynamic pressure.
-    void correctThermoRho(const fv::volScalarField& psip0);
+    void correctThermoRho(const fv::volScalarField& psip0, bool clip = true);
     // dpdt = fvc::ddt(p) of the thermodynamic pressure (if thermo.dpdt()).
     void updateDpdt();
     // Transient part of the pressure equation of the solved pressure p_:
@@ -364,7 +364,7 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
-    Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    Array<scalar> divRhoU_;       // moving mesh with correctPhi
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;

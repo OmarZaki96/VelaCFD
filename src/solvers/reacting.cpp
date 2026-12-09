@@ -14,11 +14,12 @@
 
 namespace vela::solvers {
 
-ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire,
-                               bool buoyant)
-    : CompressibleSolver(caseDir, log, "PIMPLE", fire || buoyant, "", fire) {
-    const char* app = fire      ? "fireFoam"
-                      : buoyant ? "reactingParcelFoam"
+ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire, bool buoyant,
+                               bool simple)
+    : CompressibleSolver(caseDir, log, simple ? "SIMPLE" : "PIMPLE", fire || buoyant, "", fire) {
+    const char* app = fire        ? "fireFoam"
+                      : simple    ? "simpleReactingParcelFoam"
+                      : buoyant   ? "reactingParcelFoam"
                       : rhoThermo ? "rhoReactingFoam"
                                   : "reactingFoam";
     if (!thermo_->multiComponent())
@@ -28,8 +29,8 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
         io::refuse("thermophysicalProperties",
                    std::string(app) + " uses hePsiThermo" + (fire ? std::string() : " (heRhoThermo: rhoReactingFoam)"));
     if (rhoThermo && thermo_->psiThermo())
-        io::refuse("thermophysicalProperties", std::string(app) + " uses heRhoThermo" +
-                                                   (buoyant ? std::string() : " (hePsiThermo: reactingFoam)"));
+        io::refuse("thermophysicalProperties",
+                   std::string(app) + " uses heRhoThermo" + (buoyant ? std::string() : " (hePsiThermo: reactingFoam)"));
     setupSpecies(rhoThermo, fire);
     if (fire) {
         // fireFoam: the combustion model, transport and pressure corrector
@@ -38,9 +39,10 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
         return;
     }
     const io::Dictionary& d = algorithmDict();
-    if (transonic_) io::refuse("PIMPLE", std::string(app) + ": transonic is not supported yet");
+    const char* alg = simple ? "SIMPLE" : "PIMPLE";
+    if (transonic_) io::refuse(alg, std::string(app) + ": transonic is not supported yet");
     if (d.getOrDefault<bool>("consistent", false))
-        io::refuse("PIMPLE", std::string(app) + ": consistent is not supported yet");
+        io::refuse(alg, std::string(app) + ": consistent is not supported yet");
     if (lts_) io::refuse("ddtSchemes", std::string(app) + ": local time stepping (localEuler) is not supported yet");
     // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's
     // (reactingParcelFoam: correctPressurePRgh).
