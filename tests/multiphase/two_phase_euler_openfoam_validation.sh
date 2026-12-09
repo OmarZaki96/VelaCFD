@@ -221,6 +221,21 @@ setTable "$(pp "$c")" lift '    (air in water) { type Tomiyama; } (water in air)
 setTable "$(pp "$c")" wallLubrication '    (air in water) { type Frank; Cwd 10; Cwc 10; p 1.7; } (water in air) { type Tomiyama; Cwd 1; }'
 cases+=("bubbleColumnTomiyama 0.02")
 
+# The other v1912 drag models, the Tomiyama swarm correction and the aspect
+# ratio models of twoPhaseEulerFoam's library (interfacial_variant.py a-c),
+# with Tomiyama lift on the bubbles in A and B (EoH2 from the aspect ratio;
+# B's Tomiyama aspect ratio uses the meshWave wall distance).
+for v in A B C; do
+    c="$WORK/bubbleColumnDrag$v"
+    columnCase "$c" 0.02
+    fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+    linearEnergy "$c"
+    wallDistMeshWave "$c"
+    python3 "$HERE/interfacial_variant.py" "$(echo "$v" | tr '[:upper:]' '[:lower:]')" "$c"
+    case $v in A | B) setTable "$(pp "$c")" lift '    (air in water) { type Tomiyama; }' ;; esac
+    cases+=("bubbleColumnDrag$v 0.02")
+done
+
 # Phase turbulence: the RAS tutorial with plain kEpsilon in both phases.
 # OpenFOAM's per-phase kEpsilon divides by zero where a phase is absent
 # (its equation vanishes with alpha), so the column starts with 1% air in

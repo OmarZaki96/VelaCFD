@@ -588,10 +588,7 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
     }
     for (const PairEntry& p : pairTable(pp, "aspectRatio", false)) {
         const int k = orderedIndex(p);
-        const std::string type = p.dict.get<std::string>("type");
-        if (type != "constant")
-            io::refuse("aspectRatioModel", src + ": aspect ratio model " + type + " is not implemented (constant)");
-        aspectE0_[static_cast<std::size_t>(k)] = entryValue(p.dict, "E0");
+        aspect_[static_cast<std::size_t>(k)] = readAspectModel(src, p.dict, "(" + p.first + " in " + p.second + ")");
     }
 
     const auto noSwarm = [&](const io::Dictionary& d) {
@@ -617,20 +614,14 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
             continue;
         }
         const int k = orderedIndex(p);
-        int t = -1;
-        if (type == "SchillerNaumann") t = 0;
-        if (type == "Ergun") t = 1;
-        if (type == "WenYu") t = 2;
-        if (type == "GidaspowErgunWenYu") t = 3;
-        if (t < 0)
-            io::refuse("dragModel", src + ": drag model " + type +
-                                        " is not implemented (SchillerNaumann, Ergun, WenYu, GidaspowErgunWenYu, "
-                                        "segregated)");
-        drag_[static_cast<std::size_t>(k)].present = true;
-        drag_[static_cast<std::size_t>(k)].type = t;
-        if (t != 1) drag_[static_cast<std::size_t>(k)].residualRe = entryValue(p.dict, "residualRe");
-        noSwarm(p.dict);
+        drag_[static_cast<std::size_t>(k)] = readDragModel(src, p.dict, "(" + p.first + " in " + p.second + ")", k);
     }
+    for (int k = 0; k < 2; ++k)
+        if (drag_[static_cast<std::size_t>(k)].present && drag_[static_cast<std::size_t>(k)].type == 9 &&
+            aspect_[static_cast<std::size_t>(k)].type < 0)
+            throw std::runtime_error(src + ": TomiyamaAnalytic drag: no aspect ratio model for (" +
+                                     phases_[static_cast<std::size_t>(k)].name + " in " +
+                                     phases_[static_cast<std::size_t>(1 - k)].name + ")");
     for (const PairEntry& p : pairTable(pp, "virtualMass", false)) {
         const std::string type = p.dict.get<std::string>("type");
         if (isUnordered(p) || type != "constantCoefficient")
@@ -699,7 +690,7 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
             m.type = t;
             const std::string& disp = phases_[static_cast<std::size_t>(k)].name;
             if (which == 0) {
-                readLiftModel(src, p.dict, m, t, aspectE0_[static_cast<std::size_t>(k)] > 0,
+                readLiftModel(src, p.dict, m, t, aspect_[static_cast<std::size_t>(k)].type >= 0,
                               "(" + disp + " in " + p.second + ")");
             } else if (which == 1) {
                 if (t == 0) {
@@ -848,9 +839,8 @@ void TwoPhaseEulerSolver::initFields() {
             for (label p = 0; p < ph.U->nPatches(); ++p) {
                 const fv::PatchField<Vec3>& pf = ph.U->patchField(p);
                 const std::string t = pf.type();
-                const bool fv =
-                    t == "slip" || dynamic_cast<const fv::PartialSlipPatchField*>(&pf) != nullptr ||
-                    (pf.fixesValue() && !pf.assignable() && t != "calculated");
+                const bool fv = t == "slip" || dynamic_cast<const fv::PartialSlipPatchField*>(&pf) != nullptr ||
+                                (pf.fixesValue() && !pf.assignable() && t != "calculated");
                 if (!fv) continue;
                 for (label k = 0; k < pf.size(); ++k) fixed[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
             }
@@ -1691,8 +1681,8 @@ VELA_HD inline scalar ktKappa(const KtCoeffs& c, scalar a, scalar Theta, scalar 
         // (2e - 1) a^2/(49/16 - 33e/16) + (15/32) sqrt(pi) a/(49/16 - 33e/16).
         const scalar den = scalar(49.0 / 16.0) - 33 * c.e / scalar(16.0);
         const scalar t1 = 2 * sqrS(a) * g0 * e1 / ktSqrtPi;
-        const scalar t2 = (scalar(9.0 / 8.0) * ktSqrtPi) * g0 * scalar(0.25) * sqrS(e1) * (2 * c.e - scalar(1)) *
-                          sqrS(a) / den;
+        const scalar t2 =
+            (scalar(9.0 / 8.0) * ktSqrtPi) * g0 * scalar(0.25) * sqrS(e1) * (2 * c.e - scalar(1)) * sqrS(a) / den;
         const scalar t3 = (scalar(15.0 / 32.0) * ktSqrtPi) * a / den;
         return rho * da * sqrtS(Theta) * ((t1 + t2) + t3);
     }
@@ -2592,37 +2582,52 @@ void TwoPhaseEulerSolver::dispersedDrag(int disp, fv::volScalarField& K) const {
 void TwoPhaseEulerSolver::dispersedCdRe(int disp, fv::volScalarField& CdRe) const { dragOrCdRe(disp, CdRe, true); }
 
 void TwoPhaseEulerSolver::dragOrCdRe(int disp, fv::volScalarField& K, bool cdReOnly) const {
-    const DragModel& m = drag_[static_cast<std::size_t>(disp)];
-    dragOrCdRe(disp, 1 - disp, m.type, m.residualRe, K, cdReOnly ? 1 : 0);
+    dragOrCdRe(disp, 1 - disp, drag_[static_cast<std::size_t>(disp)], aspect_[static_cast<std::size_t>(disp)], sigma_,
+               K, cdReOnly ? 1 : 0);
 }
 
-void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, int type, scalar resRe, fv::volScalarField& K,
-                                     int mode) const {
+void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, const AspectModel& am, scalar sigma,
+                                     fv::volScalarField& K, int mode) const {
     const bool cdReOnly = mode == 1, kiOnly = mode == 2;
-    // SchillerNaumann (no swarm correction):
-    //   Re = |Ur| d/nu_c, CdRe = 24 (1 + 0.15 Re^0.687) below Re 1000,
-    //   0.44 max(Re, residualRe) above;
-    //   K = max(alpha_d, residualAlpha_d) 0.75 CdRe rho_c nu_c/d^2.
+    // dragModel: Ki = 0.75 CdRe Cs rho_c nu_c/d^2 (Cs the swarm correction,
+    // 1 without one), K = max(alpha_d, residualAlpha_d) Ki; CdRe per model
+    // with Re = |Ur| d/nu_c (the v1912 expressions, in their operation
+    // order).
     const fv::FvContext& ctx = *ctx_;
     const Phase& pd = phases_[static_cast<std::size_t>(disp)];
     const Phase& pc = phases_[static_cast<std::size_t>(cont)];
+    const int type = dm.type;
     fv::volScalarField d = calculated(ctx, "d");
     fv::volScalarField nuc = calculated(ctx, "nu");
     phaseDiameter(disp, d);
     phaseNu(cont, nuc);
+    // Eotvos number (IshiiZuber, Tomiyama models) and aspect ratio
+    // (TomiyamaAnalytic) of the pair.
+    fv::volScalarField Eo = calculated(ctx, "Eo");
+    fv::volScalarField E = calculated(ctx, "E");
+    if (type == 6 || type == 9 || type == 10 || type == 11) eotvos(disp, cont, sigma, d, Eo);
+    if (type == 9) aspectRatio(am, disp, cont, sigma, E);
     const SP dd = rd(d);
     const SP nu = rd(nuc);
     const SP rc = rd(*pc.thermo->rhoField());
+    const SP mud = rd(pd.thermo->mu());
+    const SP muc = rd(pc.thermo->mu());
+    const SP eo = rd(Eo);
+    const SP ee = rd(E);
     const SP ad = rd(*pd.alpha);
     const VP Ud = rd(*pd.U);
     const VP Uc = rd(*pc.U);
     const scalar resA = pd.residualAlpha, resAc = pc.residualAlpha;
+    const scalar resRe = dm.residualRe, resEo = dm.residualEo, resE = dm.residualE, Acoef = dm.A;
+    const bool swarm = dm.swarm;
+    const scalar swResA = dm.swarmResidualAlpha, swL = dm.swarmL;
     const SP ac = rd(*pc.alpha);
     const SW o = wr(K);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool b) {
             const scalar magUr = magV(Ud(k, b) - Uc(k, b));
             const scalar Re = magUr * dd(k, b) / nu(k, b);
+            const auto step = [](bool x) { return x ? scalar(1) : scalar(0); };
             // Ergun: 4/3 (150 max(1 - alpha_c, ra_c)/max(alpha_c, ra_c) + 1.75 Re)
             const auto ergun = [&] {
                 return (scalar(4.0) / scalar(3.0)) *
@@ -2639,6 +2644,8 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, int type, scalar resRe,
                                       q * scalar(0.44) * maxS(Res, resRe);
                 return CdsRes * powS(a2, scalar(-3.65)) * maxS(ac(k, b), resAc);
             };
+            // alpha2 = max(1 - alpha_d, residualAlpha_c) of the dense models.
+            const scalar a2 = maxS(scalar(1) - ad(k, b), resAc);
             scalar CdRe;
             if (type == 1) {
                 CdRe = ergun();
@@ -2647,6 +2654,93 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, int type, scalar resRe,
             } else if (type == 3) {
                 const scalar x = ac(k, b) - scalar(0.8);
                 CdRe = (x >= 0 ? scalar(1) : scalar(0)) * wenYu() + (x < 0 ? scalar(1) : scalar(0)) * ergun();
+            } else if (type == 4) {
+                // GidaspowSchillerNaumann
+                const scalar Res = a2 * Re;
+                const scalar CdsRe = step(Res - scalar(1000) < 0) * scalar(24) *
+                                         (scalar(1.0) + scalar(0.15) * powS(Res, scalar(0.687))) / a2 +
+                                     step(Res - scalar(1000) >= 0) * scalar(0.44) * maxS(Res, resRe);
+                CdRe = CdsRe * powS(a2, scalar(-2.65)) * maxS(ac(k, b), resAc);
+            } else if (type == 5) {
+                // Gibilaro
+                CdRe = (scalar(4.0) / scalar(3.0)) * (scalar(17.3) / a2 + scalar(0.336) * Re) * maxS(ac(k, b), resAc) *
+                       powS(a2, scalar(-2.8));
+            } else if (type == 6) {
+                // IshiiZuber
+                const scalar md = mud(k, b), mc = muc(k, b);
+                const scalar muStar = (md + scalar(0.4) * mc) / (md + mc);
+                const scalar muMix = mc * powS(maxS(scalar(1) - ad(k, b), scalar(1e-3)), scalar(-2.5) * muStar);
+                const scalar ReM = Re * mc / muMix;
+                const scalar CdReS =
+                    step(scalar(1000) - ReM >= 0) * scalar(24) * (scalar(1) + scalar(0.1) * powS(ReM, scalar(0.75))) +
+                    step(scalar(1000) - ReM < 0) * scalar(0.44) * ReM;
+                const scalar F = maxS((mc / muMix) * sqrtS(scalar(1) - ad(k, b)), scalar(1e-3));
+                const scalar Ealpha = (scalar(1) + scalar(17.67) * powS(F, scalar(0.8571428))) / (scalar(18.67) * F);
+                const scalar CdReEllipse = Ealpha * scalar(0.6666) * sqrtS(eo(k, b)) * Re;
+                CdRe = step(CdReEllipse - CdReS >= 0) *
+                           minS(CdReEllipse, Re * sqrS(scalar(1) - ad(k, b)) * scalar(2.66667)) +
+                       step(CdReEllipse - CdReS < 0) * CdReS;
+            } else if (type == 7) {
+                // Lain
+                CdRe = step(Re - scalar(1.5) < 0) * scalar(16.0) +
+                       step(Re - scalar(1.5) >= 0) * step(Re - scalar(80) < 0) * scalar(14.9) * powS(Re, scalar(0.22)) +
+                       step(Re - scalar(80) >= 0) * step(Re - scalar(1500) < 0) * scalar(48) *
+                           (scalar(1) - scalar(2.21) / sqrtS(maxS(Re, kSmallValue))) +
+                       step(Re - scalar(1500) >= 0) * scalar(2.61) * Re;
+            } else if (type == 8) {
+                // SyamlalOBrien
+                const scalar A = powS(a2, scalar(4.14));
+                const scalar B = step(a2 - scalar(0.85) < 0) * (scalar(0.8) * powS(a2, scalar(1.28))) +
+                                 step(a2 - scalar(0.85) >= 0) * powS(a2, scalar(2.65));
+                const scalar Vr =
+                    scalar(0.5) * (A - scalar(0.06) * Re +
+                                   sqrtS(sqrS(scalar(0.06) * Re) + scalar(0.12) * Re * (scalar(2) * B - A) + sqrS(A)));
+                const scalar CdsRe = sqrS(scalar(0.63) * sqrtS(Re) + scalar(4.8) * sqrtS(Vr));
+                CdRe = CdsRe * maxS(ac(k, b), resAc) / sqrS(Vr);
+            } else if (type == 9) {
+                // TomiyamaAnalytic
+                const scalar Eom = maxS(eo(k, b), resEo);
+                const scalar Em = maxS(ee(k, b), resE);
+                const scalar OmEsq = maxS(scalar(1) - sqrS(Em), sqrS(resE));
+                const scalar rt = sqrtS(OmEsq);
+                const scalar F = maxS(std::asin(rt) - Em * rt, resE) / OmEsq;
+                CdRe = (scalar(8.0) / scalar(3.0)) * Eom /
+                       (Eom * powS(Em, scalar(2.0) / scalar(3.0)) / OmEsq +
+                        scalar(16) * powS(Em, scalar(4.0) / scalar(3.0))) /
+                       sqrS(F) * maxS(Re, resRe);
+            } else if (type == 10) {
+                // TomiyamaCorrelated
+                CdRe = maxS(Acoef * minS(scalar(1) + scalar(0.15) * powS(Re, scalar(0.687)), scalar(3)),
+                            scalar(8) * eo(k, b) * Re / (scalar(3) * eo(k, b) + scalar(12)));
+            } else if (type == 11) {
+                // TomiyamaKataokaZunSakaguchi
+                const scalar Eom = maxS(eo(k, b), resEo);
+                CdRe = maxS(scalar(24) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))) / maxS(Re, resRe),
+                            scalar(8) * Eom / (scalar(3) * (Eom + scalar(4.0)))) *
+                       maxS(Re, resRe);
+            } else if (type == 12) {
+                // Beetstra (alpha1 limited by the continuous residualAlpha)
+                const scalar a1 = maxS(ad(k, b), resAc);
+                const scalar Res = a2 * Re;
+                const scalar ResLim = maxS(Res, resRe);
+                const scalar F0 = scalar(10) * a1 / sqrS(a2) + sqrS(a2) * (scalar(1) + scalar(1.5) * sqrtS(a1));
+                const scalar F1 =
+                    scalar(0.413) * Res / (scalar(24) * sqrS(a2)) *
+                    (scalar(1.0) / a2 + scalar(3) * a1 * a2 + scalar(8.4) * powS(ResLim, scalar(-0.343))) /
+                    (scalar(1) +
+                     powS(scalar(10.0), scalar(3) * a1) * powS(ResLim, -(scalar(1) + scalar(4) * a1) / scalar(2.0)));
+                CdRe = scalar(24) * a2 * (F0 + F1);
+            } else if (type == 13) {
+                // Tenneti
+                const scalar a1 = maxS(ad(k, b), resAc);
+                const scalar Res = a2 * Re;
+                const scalar CdReIsolated =
+                    step(Res - scalar(1000) < 0) * scalar(24) * (scalar(1) + scalar(0.15) * powS(Res, scalar(0.687))) +
+                    step(Res - scalar(1000) >= 0) * scalar(0.44) * maxS(Res, resRe);
+                const scalar a13 = a1 * sqrS(a1);
+                const scalar F0 = scalar(5.81) * a1 / (a2 * sqrS(a2)) + scalar(0.48) * cbrtS(a1) / sqrS(sqrS(a2));
+                const scalar F1 = a13 * Res * (scalar(0.95) + scalar(0.61) * a13 / sqrS(a2));
+                CdRe = CdReIsolated + scalar(24) * sqrS(a2) * (F0 + F1);
             } else {
                 const scalar neg = Re - scalar(1000) < 0 ? scalar(1) : scalar(0);
                 const scalar pos0 = Re - scalar(1000) >= 0 ? scalar(1) : scalar(0);
@@ -2657,10 +2751,139 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, int type, scalar resRe,
                 o(k, b) = CdRe;
                 return;
             }
-            const scalar Cs = 1;
+            // Tomiyama swarm correction: Cs = max(alpha_c, residualAlpha)^(3 - 2 l).
+            const scalar Cs = swarm ? powS(maxS(ac(k, b), swResA), scalar(3) - scalar(2) * swL) : scalar(1);
             const scalar Ki = scalar(0.75) * CdRe * Cs * rc(k, b) * nu(k, b) / sqrS(dd(k, b));
             o(k, b) = kiOnly ? Ki : maxS(ad(k, b), resA) * Ki;
         });
+}
+
+void TwoPhaseEulerSolver::aspectRatio(const AspectModel& am, int disp, int cont, scalar sigma,
+                                      fv::volScalarField& E) const {
+    const fv::FvContext& ctx = *ctx_;
+    const SW o = wr(E);
+    if (am.type <= 0) {
+        // constant (E0)
+        const scalar E0 = am.E0;
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = E0; });
+        return;
+    }
+    fv::volScalarField d = calculated(ctx, "d");
+    phaseDiameter(disp, d);
+    if (am.type == 3) {
+        // Wellek: 1/(1 + 0.163 Eo^0.757)
+        fv::volScalarField Eo = calculated(ctx, "Eo");
+        eotvos(disp, cont, sigma, d, Eo);
+        const SP eo = rd(Eo);
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label k, bool b) {
+                o(k, b) = scalar(1) / (scalar(1) + scalar(0.163) * powS(eo(k, b), scalar(0.757)));
+            });
+        return;
+    }
+    // VakhrushevEfremov from Ta = Re Mo^0.23, Mo = |g| nu_c (nu_c rho_c/sigma)^3;
+    // Tomiyama: VakhrushevEfremov times max(1 - 0.35 y/d, 0.65).
+    const Phase& pd = phases_[static_cast<std::size_t>(disp)];
+    const Phase& pc = phases_[static_cast<std::size_t>(cont)];
+    fv::volScalarField nuc = calculated(ctx, "nu");
+    phaseNu(cont, nuc);
+    const SP dd = rd(d);
+    const SP nu = rd(nuc);
+    const SP rc = rd(*pc.thermo->rhoField());
+    const VP Ud = rd(*pd.U);
+    const VP Uc = rd(*pc.U);
+    const scalar magG = magV(g_), sig = sigma;
+    const bool wall = am.type == 2;
+    if (wall && !yWall_) throw std::logic_error("Tomiyama aspect ratio: wall distance not initialised");
+    const SP y = wall ? rd(*yWall_) : dd;
+    cellsAndFaces(
+        ctx, VELA_LAMBDA(label k, bool b) {
+            const scalar Re = magV(Ud(k, b) - Uc(k, b)) * dd(k, b) / nu(k, b);
+            const scalar x = nu(k, b) * rc(k, b) / sig;
+            const scalar Mo = magG * nu(k, b) * (x * sqrS(x));
+            const scalar Ta = Re * powS(Mo, scalar(0.23));
+            const scalar t =
+                scalar(0.81) + scalar(0.206) * std::tanh(scalar(1.6) - scalar(2) * std::log10(maxS(Ta, scalar(1))));
+            scalar e = (Ta - scalar(1) < 0 ? scalar(1) : scalar(0)) * scalar(1) +
+                       (Ta - scalar(1) >= 0 ? scalar(1) : scalar(0)) * (Ta - scalar(39.8) < 0 ? scalar(1) : scalar(0)) *
+                           (t * sqrS(t)) +
+                       (Ta - scalar(39.8) >= 0 ? scalar(1) : scalar(0)) * scalar(0.24);
+            if (wall) e = e * maxS(scalar(1) - scalar(0.35) * y(k, b) / dd(k, b), scalar(0.65));
+            o(k, b) = e;
+        });
+}
+
+TwoPhaseEulerSolver::AspectModel TwoPhaseEulerSolver::readAspectModel(const std::string& src, const io::Dictionary& d,
+                                                                      const std::string& pair) const {
+    AspectModel a;
+    const std::string type = d.get<std::string>("type");
+    if (type == "constant") {
+        a.type = 0;
+        a.E0 = entryValue(d, "E0");
+    } else if (type == "VakhrushevEfremov") {
+        a.type = 1;
+    } else if (type == "Tomiyama") {
+        a.type = 2;
+    } else if (type == "Wellek") {
+        a.type = 3;
+    } else {
+        io::refuse("aspectRatioModel", src + ": aspect ratio model " + type + " for " + pair +
+                                           " is not implemented (constant, VakhrushevEfremov, Tomiyama, "
+                                           "Wellek)");
+    }
+    return a;
+}
+
+TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::string& src, const io::Dictionary& d,
+                                                                  const std::string& pair, int disp) const {
+    // v1912's twoPhaseEulerFoam library lacks the last three.
+    static const char* const names[] = {"SchillerNaumann",
+                                        "Ergun",
+                                        "WenYu",
+                                        "GidaspowErgunWenYu",
+                                        "GidaspowSchillerNaumann",
+                                        "Gibilaro",
+                                        "IshiiZuber",
+                                        "Lain",
+                                        "SyamlalOBrien",
+                                        "TomiyamaAnalytic",
+                                        "TomiyamaCorrelated",
+                                        "TomiyamaKataokaZunSakaguchi",
+                                        "Beetstra",
+                                        "Tenneti"};
+    const int n = reacting_ ? 14 : 11;
+    const std::string type = d.get<std::string>("type");
+    DragModel m;
+    m.present = true;
+    m.type = -1;
+    for (int i = 0; i < n; ++i)
+        if (type == names[i]) m.type = i;
+    if (m.type < 0) {
+        std::string list;
+        for (int i = 0; i < n; ++i) list += std::string(i ? ", " : "") + names[i];
+        io::refuse("dragModel", src + ": drag model " + type + " for " + pair + " is not implemented (" + list +
+                                    (reacting_ ? ", segregated)" : ", segregated)"));
+    }
+    const int t = m.type;
+    if (t == 0 || t == 2 || t == 3 || t == 4 || t == 9 || t == 11 || t == 12 || t == 13)
+        m.residualRe = entryValue(d, "residualRe");
+    if (t == 9 || t == 11) m.residualEo = entryValue(d, "residualEo");
+    if (t == 9) m.residualE = entryValue(d, "residualE");
+    if (t == 10) m.A = entryValue(d, "A");
+    if (const io::Dictionary* s = d.findDict("swarmCorrection")) {
+        const std::string st = s->get<std::string>("type");
+        if (st == "Tomiyama") {
+            m.swarm = true;
+            m.swarmResidualAlpha = s->findEntry("residualAlpha")
+                                       ? entryValue(*s, "residualAlpha")
+                                       : phases_[static_cast<std::size_t>(disp)].residualAlpha;
+            m.swarmL = entryValue(*s, "l");
+        } else if (st != "none") {
+            io::refuse("swarmCorrection",
+                       src + ": swarm correction " + st + " for " + pair + " is not implemented (none, Tomiyama)");
+        }
+    }
+    return m;
 }
 
 bool TwoPhaseEulerSolver::hasInterfacialForce() const {
@@ -2740,7 +2963,7 @@ bool TwoPhaseEulerSolver::blendedForce(int model, fv::volVectorField& x) {
         if (!m.present) continue;
         any = true;
         fv::volVectorField Fk = calculatedV(ctx, "F");
-        pairForce(model, m, k, 1 - k, aspectE0_[static_cast<std::size_t>(k)], sigma_, Fk);
+        pairForce(model, m, k, 1 - k, aspect_[static_cast<std::size_t>(k)], sigma_, Fk);
         const VP Fm = rd(Fk);
         const VW o = wr(x);
         // twoPhaseEulerFoam weights (1 in 2) by 1 - f1, reactingEulerFoam
@@ -2794,8 +3017,8 @@ void TwoPhaseEulerSolver::zeroGradWallValues(fv::volVectorField& x) {
         });
 }
 
-void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, int cont, scalar E0, scalar sigma,
-                                          fv::volScalarField& Cl) {
+void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, int cont, const AspectModel& am,
+                                          scalar sigma, fv::volScalarField& Cl) {
     const fv::FvContext& ctx = *ctx_;
     const SW w = wr(Cl);
     if (t == 0) {
@@ -2815,10 +3038,13 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
     const VP Uc = rd(*pc.U);
     if (t == 1) {
         // Tomiyama: EoH2 = EoH(d/cbrt(E)), Re = |Ur| d/nu_c.
+        fv::volScalarField E = calculated(ctx, "E");
+        aspectRatio(am, disp, cont, sigma, E);
         fv::volScalarField dh = calculated(ctx, "dH");
         {
             const SW o = wr(dh);
-            cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = dd(kk, b) / cbrtS(E0); });
+            const SP e = rd(E);
+            cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = dd(kk, b) / cbrtS(e(kk, b)); });
         }
         fv::volScalarField Eo = calculated(ctx, "Eo");
         eotvos(disp, cont, sigma, dh, Eo);
@@ -2876,8 +3102,8 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
         });
 }
 
-void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma,
-                                    fv::volVectorField& F, bool fiOnly) {
+void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, int cont, const AspectModel& am,
+                                    scalar sigma, fv::volVectorField& F, bool fiOnly) {
     const fv::FvContext& ctx = *ctx_;
     const Phase& pd = phases_[static_cast<std::size_t>(disp)];
     const Phase& pc = phases_[static_cast<std::size_t>(cont)];
@@ -2890,7 +3116,7 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
     if (model == 3) {
         // Fi = Cl rho_c (Ur ^ curl(U_c)); curl = 2 *skew(grad(U_c)).
         fv::volScalarField Cl = calculated(ctx, "Cl");
-        liftCoefficient(m, m.type == 4 ? m.inner : m.type, disp, cont, E0, sigma, Cl);
+        liftCoefficient(m, m.type == 4 ? m.inner : m.type, disp, cont, am, sigma, Cl);
         const auto gUp = fv::fvc::gradShared(*pc.U, schemes_.grad("curl(" + pc.U->name() + ")"));
         const fv::volTensorField& gU = *gUp;
         const SP cl = rd(Cl);
@@ -4977,6 +5203,11 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
 }
 
 void TwoPhaseEulerSolver::step() {
+    // The Tomiyama aspect ratio uses the wall distance.
+    bool wallAspect = needsWallDistance(aspect_[0]) || needsWallDistance(aspect_[1]);
+    for (const MPair& pr : mpairs_)
+        wallAspect = wallAspect || needsWallDistance(pr.aspect[0]) || needsWallDistance(pr.aspect[1]);
+    if (wallAspect) ensureWallDistance();
     clearSolverRecords();
     storeStepOldTimes();
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
@@ -5338,34 +5569,34 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     }
     data.push_back(toFieldData(*pStatic_, pData_));
     if (thermalPhaseChange_)
-      for (const PcPair& pr : pcPairs_) {
-        // iDmdt is a field of the thermal system only (the interface
-        // composition system keeps its parts unwritten).
-        if (!interfaceComposition_) {
-            fv::volScalarField m = calculated(*ctx_, "iDmdt." + pr.name);
-            m.internal() = pr.iDmdt.clone();
-            m.correctBoundaryConditions();
-            data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
-            if (pr.wall) {
-                // ThermalPhaseChangePhaseSystem's wall mass and latent heat
-                // transfer (AUTO_WRITE).
-                fv::volScalarField wm = calculated(*ctx_, "wDmdt." + pr.name);
-                wm.internal() = pr.wDmdt.clone();
-                wm.correctBoundaryConditions();
-                data.push_back(toFieldData(wm, dimensions(1, -3, -1), "calculated"));
-                fv::volScalarField wl = calculated(*ctx_, "wMDotL." + pr.name);
-                wl.internal() = pr.wMDotL.clone();
-                wl.correctBoundaryConditions();
-                data.push_back(toFieldData(wl, dimensions(1, -1, -3), "calculated"));
+        for (const PcPair& pr : pcPairs_) {
+            // iDmdt is a field of the thermal system only (the interface
+            // composition system keeps its parts unwritten).
+            if (!interfaceComposition_) {
+                fv::volScalarField m = calculated(*ctx_, "iDmdt." + pr.name);
+                m.internal() = pr.iDmdt.clone();
+                m.correctBoundaryConditions();
+                data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
+                if (pr.wall) {
+                    // ThermalPhaseChangePhaseSystem's wall mass and latent heat
+                    // transfer (AUTO_WRITE).
+                    fv::volScalarField wm = calculated(*ctx_, "wDmdt." + pr.name);
+                    wm.internal() = pr.wDmdt.clone();
+                    wm.correctBoundaryConditions();
+                    data.push_back(toFieldData(wm, dimensions(1, -3, -1), "calculated"));
+                    fv::volScalarField wl = calculated(*ctx_, "wMDotL." + pr.name);
+                    wl.internal() = pr.wMDotL.clone();
+                    wl.correctBoundaryConditions();
+                    data.push_back(toFieldData(wl, dimensions(1, -1, -3), "calculated"));
+                }
             }
+            fv::volScalarField tf = calculated(*ctx_, "Tf." + pr.name);
+            tf.internal() = pr.Tf.clone();
+            tf.correctBoundaryConditions();
+            io::DimensionSet dT;
+            dT.exponents[3] = 1;
+            data.push_back(toFieldData(tf, dT, "calculated"));
         }
-        fv::volScalarField tf = calculated(*ctx_, "Tf." + pr.name);
-        tf.internal() = pr.Tf.clone();
-        tf.correctBoundaryConditions();
-        io::DimensionSet dT;
-        dT.exponents[3] = 1;
-        data.push_back(toFieldData(tf, dT, "calculated"));
-    }
     // Ur = U1 - U2 and the compressibility source dgdt (twoPhaseEulerFoam).
     if (reacting_) return;
     {

@@ -199,6 +199,32 @@ public:
     // Blending functions f1, f2 of a model (linear between the fully and
     // partly dispersed fractions).
     void blending(int model, fv::volScalarField& f1, fv::volScalarField& f2) const;
+    // A drag model of an ordered pair: 0 SchillerNaumann, 1 Ergun, 2 WenYu,
+    // 3 GidaspowErgunWenYu, 4 GidaspowSchillerNaumann, 5 Gibilaro,
+    // 6 IshiiZuber, 7 Lain, 8 SyamlalOBrien, 9 TomiyamaAnalytic,
+    // 10 TomiyamaCorrelated, 11 TomiyamaKataokaZunSakaguchi, 12 Beetstra,
+    // 13 Tenneti; with the Tomiyama swarm correction when swarm is set.
+    struct DragModel {
+        bool present = false;
+        int type = 0;
+        scalar residualRe = 0, residualEo = 0, residualE = 0, A = 0;
+        bool swarm = false;
+        scalar swarmResidualAlpha = 0, swarmL = 0;
+    };
+    // An aspect ratio model of an ordered pair: -1 none, 0 constant (E0),
+    // 1 VakhrushevEfremov, 2 Tomiyama (wall-corrected), 3 Wellek.
+    struct AspectModel {
+        int type = -1;
+        scalar E0 = 0;
+    };
+    // Reads a drag model of an ordered pair (dispersed phase disp) and its
+    // swarm correction; the type list depends on the solver.
+    DragModel readDragModel(const std::string& src, const io::Dictionary& d, const std::string& pair, int disp) const;
+    AspectModel readAspectModel(const std::string& src, const io::Dictionary& d, const std::string& pair) const;
+    // The aspect ratio E of phase disp dispersed in phase cont.
+    void aspectRatio(const AspectModel& a, int disp, int cont, scalar sigma, fv::volScalarField& E) const;
+    bool needsWallDistance(const AspectModel& a) const { return a.type == 2; }
+
     // Drag K (cells and boundary faces), virtual mass and heat transfer
     // coefficients (cells).
     void dragCoefficient(fv::volScalarField& Kd) const;
@@ -206,10 +232,11 @@ public:
     // The drag model's CdRe of the pair with phase disp dispersed.
     void dispersedCdRe(int disp, fv::volScalarField& CdRe) const;
     void dragOrCdRe(int disp, fv::volScalarField& out, bool cdReOnly) const;
-    // The same for phase disp dispersed in phase cont with the given model
-    // (0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu).
+    // The same for phase disp dispersed in phase cont with the given drag
+    // model (and the pair's aspect ratio model and surface tension).
     // mode 0: K = max(alpha_d, residualAlpha_d) Ki, 1: CdRe, 2: Ki.
-    void dragOrCdRe(int disp, int cont, int type, scalar residualRe, fv::volScalarField& out, int mode) const;
+    void dragOrCdRe(int disp, int cont, const DragModel& m, const AspectModel& a, scalar sigma, fv::volScalarField& out,
+                    int mode) const;
     // Lift plus wall lubrication (blended, zero on the faces where phase
     // 1's flux is fixed), the force on phase 1 (twoPhaseSystem::F).
     void interfacialForce(fv::volVectorField& F);
@@ -221,14 +248,14 @@ public:
     // wall-damped where the lift model asks for it, with the wall values
     // of Fi taken from the wall cells in reacting cases (zeroGradWalls).
     // fiOnly: Fi, without the alpha_d factor and the wall damping.
-    void pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma, fv::volVectorField& F,
-                   bool fiOnly = false);
+    void pairForce(int model, const ForceModel& m, int disp, int cont, const AspectModel& a, scalar sigma,
+                   fv::volVectorField& F, bool fiOnly = false);
     // faceMomentum: the blended face force Ff of lift (3) or wall
     // lubrication (4) on the stored pair's first phase, interpolate(alpha_d)
     // flux(Fi) per model; false if neither direction has a model.
     bool blendedFaceForce(int model, fv::surfaceScalarField& Ff);
     // The lift coefficient of lift model type t (not wallDamped).
-    void liftCoefficient(const ForceModel& m, int t, int disp, int cont, scalar E0, scalar sigma,
+    void liftCoefficient(const ForceModel& m, int t, int disp, int cont, const AspectModel& a, scalar sigma,
                          fv::volScalarField& Cl);
     void ensureWallDistance();
     void readLiftModel(const std::string& src, const io::Dictionary& d, ForceModel& m, int t, bool hasAspectRatio,
@@ -265,7 +292,7 @@ public:
     struct MPair {
         int a = 0, b = 0;
         bool drag[2] = {false, false};
-        scalar residualRe[2] = {0, 0};
+        DragModel dragM[2];
         bool segregated = false;
         scalar segM = 0, segN = 0;
         bool vm[2] = {false, false};
@@ -278,9 +305,9 @@ public:
         bool hasCAlpha = false;
         scalar cAlpha = 0;
         // Lift and wall lubrication of (a in b) [0] and (b in a) [1], and
-        // their aspect ratios E0.
+        // their aspect ratio models.
         ForceModel lift[2], wallLub[2];
-        scalar E0[2] = {0, 0};
+        AspectModel aspect[2];
         // v1912 pair orientation of the lift [0] and wall lubrication [1]
         // fluxes: +1, or -1 where its stored pair and blended model name
         // the phases in opposite orders; and the phase whose fixed fluxes
@@ -600,12 +627,6 @@ private:
     // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer, 3 lift,
     // 4 wall lubrication, 5 turbulent dispersion, 6 mass transfer.
     std::array<Blending, 7> blending_;
-    struct DragModel {
-        bool present = false;
-        // 0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu.
-        int type = 0;
-        scalar residualRe = 0;
-    };
     std::array<DragModel, 2> drag_;
     bool segregated_ = false;
     scalar segM_ = 0, segN_ = 0;
@@ -622,8 +643,8 @@ private:
     };
     MixtureTurbulence mixture_;
     std::array<scalar, 2> htResidualAlpha_{0, 0};
-    // Aspect ratio E0 per ordered pair (constant model; 0 when absent).
-    std::array<scalar, 2> aspectE0_{0, 0};
+    // Aspect ratio model per ordered pair.
+    std::array<AspectModel, 2> aspect_;
     std::array<ForceModel, 2> lift_, wallLub_, turbDisp_;
     // Reacting cases: v1912's orientation of the lift [0] and wall
     // lubrication [1] force (see MPair::forceSign) and the phase whose
@@ -641,7 +662,7 @@ private:
     bool thermalPhaseChange_ = false, phaseChange_ = false;
     int saturationType_ = 0;  // 0 constant, 1 Antoine, 2 function1 (a linear table)
     scalar Tsat_ = 0, satA_ = 0, satB_ = 0, satC_ = 0;
-    Array<scalar> satX_, satY_;                                // function1: the table's points
+    Array<scalar> satX_, satY_;  // function1: the table's points
     scalar iDmdtRelax_ = 1;
     // The phase-change pairs (the two-resistance heat transfer pairs; one in
     // two-phase cases): v1912's stored pair (phase1 a, phase2 b), its

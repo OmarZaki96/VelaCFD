@@ -94,7 +94,7 @@ void TwoPhaseEulerSolver::faceDragCoefficient(fv::surfaceScalarField& Kdf) const
         const DragModel& m = drag_[I(disp)];
         if (!m.present) continue;
         fv::volScalarField Ki = calculated(ctx, "Ki");
-        dragOrCdRe(disp, 1 - disp, m.type, m.residualRe, Ki, 2);
+        dragOrCdRe(disp, 1 - disp, m, aspect_[I(disp)], sigma_, Ki, 2);
         const Phase& pd = phases_[I(disp)];
         addBlended(Kdf, dispersedKf(*pd.alpha, pd.residualAlpha, Ki), disp == 0 ? f1f : f2f);
     }
@@ -162,7 +162,7 @@ bool TwoPhaseEulerSolver::blendedFaceForce(int model, fv::surfaceScalarField& Ff
         const ForceModel& m = ms[I(k)];
         if (!m.present) continue;
         fv::volVectorField Fi = calculatedV(ctx, "Fi");
-        pairForce(model, m, k, 1 - k, aspectE0_[I(k)], sigma_, Fi, true);
+        pairForce(model, m, k, 1 - k, aspect_[I(k)], sigma_, Fi, true);
         const fv::surfaceScalarField fl = fv::fvc::flux(Fi);
         const fv::surfaceScalarField ad = fv::fvc::interpolate(*phases_[I(k)].alpha);
         // wallDamped lift: damp(Ff) = interpolate(limiter) Ff.

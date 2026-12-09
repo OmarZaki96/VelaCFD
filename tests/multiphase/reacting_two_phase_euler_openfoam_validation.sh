@@ -237,6 +237,21 @@ setTable "$(pp "$c")" lift '    (air in water) { type wallDamped; lift { type Mo
     (water in air) { type wallDamped; lift { type constantCoefficient; Cl 0.25; } wallDamping { type linear; Cd 2; } }'
 cases+=("bubbleColumnWallDamped 0.02")
 
+# The other v1912 drag models, the Tomiyama swarm correction and the aspect
+# ratio models (no v1912 tutorial uses them), on bubbleColumnLinear to
+# 0.02 s via interfacial_variant.py: bubbleColumnDragA..E (see that file);
+# A and B add Tomiyama lift (air in water), whose EoH2 uses the aspect
+# ratio (B: Tomiyama, from the meshWave wall distance).
+for v in A B C D E; do
+    c="$WORK/bubbleColumnDrag$v"
+    columnCase "$c" 0.02 0.01
+    linearEnergy "$c"
+    wallDistMeshWave "$c"
+    python3 "$HERE/interfacial_variant.py" "$(echo "$v" | tr '[:upper:]' '[:lower:]')" "$c"
+    case $v in A | B) setTable "$(pp "$c")" lift '    (air in water) { type Tomiyama; }' ;; esac
+    cases+=("bubbleColumnDrag$v 0.02")
+done
+
 # Phase turbulence (the RAS and LES tutorials, linear convection, 0.02 s;
 # the k-epsilon and k-equation solvers converged to 1e-13 as well):
 #   bubbleColumnRAS         mixtureKEpsilon in both phases (the RAS

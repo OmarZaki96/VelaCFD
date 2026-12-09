@@ -106,7 +106,7 @@ void TwoPhaseEulerSolver::pairFaceDrag(const MPair& pr, fv::surfaceScalarField& 
         if (!pr.drag[k]) continue;
         const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
         fv::volScalarField Ki = calculated(ctx, "Ki");
-        dragOrCdRe(d, c, 0, pr.residualRe[k], Ki, 2);
+        dragOrCdRe(d, c, pr.dragM[k], pr.aspect[k], pr.sigma, Ki, 2);
         const Phase& pd = phases_[I(d)];
         addDispersedKf(Kf, *pd.alpha, pd.residualAlpha, Ki, k == 0 ? f1f : f2f);
     }
@@ -160,7 +160,7 @@ bool TwoPhaseEulerSolver::pairFaceForce(int model, const MPair& pr, fv::surfaceS
         if (!ms[k].present) continue;
         const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
         fv::volVectorField Fi = calculatedV(ctx, "Fi");
-        pairForce(model, ms[k], d, c, pr.E0[k], pr.sigma, Fi, true);
+        pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fi, true);
         const fv::surfaceScalarField fl = fv::fvc::flux(Fi);
         const fv::surfaceScalarField ad = fv::fvc::interpolate(*phases_[I(d)].alpha);
         // wallDamped lift: interpolate(limiter) Ff.

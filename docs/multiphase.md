@@ -721,13 +721,22 @@ thermophysical model, one dispersed in the other
   1" and (drag only) segregated regimes by the phase fractions, or not
   blended (`none` with a `continuousPhase`: only the models with that
   phase continuous act):
-  - drag: `SchillerNaumann`, `Ergun`, `WenYu` and `GidaspowErgunWenYu`
-    (Ergun below a continuous fraction of 0.8, Wen-Yu above) per ordered
-    pair, `swarmCorrection none`, and `segregated` (the unordered pair);
+  - drag: `SchillerNaumann`, `Ergun`, `WenYu`, `GidaspowErgunWenYu`
+    (Ergun below a continuous fraction of 0.8, Wen-Yu above),
+    `GidaspowSchillerNaumann`, `Gibilaro`, `IshiiZuber`, `Lain`,
+    `SyamlalOBrien`, `TomiyamaAnalytic` (needs an aspect ratio model) and
+    `TomiyamaCorrelated` per ordered pair, with `swarmCorrection` `none`
+    or `Tomiyama` (Cs = max(alpha_c, residualAlpha)^(3 - 2 l)); and
+    `segregated` (the unordered pair). reactingTwoPhaseEulerFoam and
+    reactingMultiphaseEulerFoam cases also have
+    `TomiyamaKataokaZunSakaguchi`, `Beetstra` and `Tenneti`, as v1912's
+    library; `AttouFerschneider` (three-phase) is refused;
   - virtual mass: `constantCoefficient`;
   - heat transfer: `RanzMarshall`;
-  - `aspectRatio constant` and `sigma` are read (no implemented model uses
-    them).
+  - aspect ratio (for Tomiyama lift's EoH2 and TomiyamaAnalytic drag):
+    `constant` (E0), `VakhrushevEfremov` (from the Tadaki number),
+    `Tomiyama` (VakhrushevEfremov times max(1 - 0.35 y/d, 0.65), y the
+    wall distance) and `Wellek`; `sigma` is read.
 - **Time step** from `maxCo` with the relative-velocity Courant number
   `0.5 max(sum |phi1 - phi2|/V) deltaT` included, as OpenFOAM's.
 - **MRF** zones (`constant/MRFProperties`), as v1912's solver: each
@@ -892,6 +901,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99]; two steps (one ULP moves OpenFOAM's own velocities by 1e-7 after four) | 0.01 | ~1e-9 |
 | bubbleColumnLift | as bubbleColumnLinear with constantCoefficient lift and Antal wall lubrication on the air bubbles | 0.02 | ~1.3e-8 |
 | bubbleColumnTomiyama | as bubbleColumnLinear with Tomiyama lift and Frank wall lubrication on the bubbles, constantCoefficient lift and Tomiyama wall lubrication on the water droplets | 0.02 | ~8e-9 |
+| bubbleColumnDragA, B, C | bubbleColumnLinear with the other drag models (interfacial_variant.py: IshiiZuber + Tomiyama swarm / Lain, TomiyamaAnalytic / SyamlalOBrien, TomiyamaCorrelated / GidaspowSchillerNaumann) and VakhrushevEfremov, Wellek and Tomiyama aspect ratios; A and B with Tomiyama lift | 0.02 | ~1e-8 |
 | bubbleColumnBurns | as bubbleColumnKEpsilon with Burns (air in water) and LopezDeBertodano (water in air) turbulent dispersion | 0.01 | ~8e-10 |
 | bubbleColumnGosman | as bubbleColumnKEpsilon with Gosman (air in water) and constantCoefficient (water in air) turbulent dispersion | 0.01 | ~1e-9 |
 | fluidisedBedKineticTheory | RAS fluidisedBed tutorial (particles kineticTheory, air kEpsilon), linear energy, Theta solved to 1e-18 | 0.001 | ~2e-8 |
@@ -1173,6 +1183,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnLiftSwapped | bubbleColumnLift with `(water and air)` in surfaceTension (lift sign flips) | 0.02 | ~5e-9 |
 | bubbleColumnTomiyama | Tomiyama lift, Frank and Tomiyama wall lubrication, sine-damped LegendreMagnaudet lift | 0.02 | ~7e-9 |
 | bubbleColumnWallDamped | cosine-damped Moraga and linearly damped constant lift | 0.02 | ~5e-9 |
+| bubbleColumnDragA..E | the other drag models, the Tomiyama swarm correction and aspect ratios (interfacial_variant.py; D: TomiyamaKataokaZunSakaguchi / Beetstra, E: Gibilaro / Tenneti), Tomiyama lift in A and B | 0.02 | ~1e-8 |
 | bubbleColumnRAS | RAS tutorial (mixtureKEpsilon), linear convection | 0.02 | ~1e-8 |
 | bubbleColumnKEpsilon | as bubbleColumnRAS with kEpsilon in both phases, initial air fraction within [0.01, 0.99] | 0.02 | ~5e-8 |
 | bubbleColumnLES | LES tutorial (NicenoKEqn water, continuousGasKEqn air), linear convection | 0.02 | ~7e-9 |
@@ -1270,8 +1281,8 @@ differs in these places:
   the momentum and virtual-mass terms, relative fluxes in the pressure
   equation and rotating wall velocities, as v1912.
 - `pressureWorkAlphaLimit` in a phase's `thermophysicalProperties` filters
-  its pressure work as v1912 does; `aspectRatio` is `constant` (E0, for
-  Tomiyama lift).
+  its pressure work as v1912 does; drag, swarm correction and aspect
+  ratio models as in reactingTwoPhaseEulerFoam cases.
 
 - Phase turbulence: v1912's N-phase library has only the generic models,
   RAS `kEpsilon` and `kOmegaSST` and LES `Smagorinsky` and `kEqn`, each on
@@ -1326,6 +1337,7 @@ tutorials, linear solvers at 1e-13:
 | bubbleColumnDispersionGosman | bubbleColumnKEpsilon with Gosman (air in water) and constantCoefficient (water in air) | ~8e-10 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
+| bubbleColumnDragA, B, D | the two-phase column with the drag, swarm and aspect ratio variants of interfacial_variant.py, 0.02 s | ~1e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
 | column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
 | bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |

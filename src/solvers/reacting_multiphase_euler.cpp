@@ -130,15 +130,10 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             noSwarm(p.dict);
             continue;
         }
-        if (type != "SchillerNaumann")
-            io::refuse("dragModel", src + ": drag model " + type +
-                                        " in reactingMultiphaseEulerFoam cases is not implemented yet "
-                                        "(SchillerNaumann, segregated)");
         MPair* pr = nullptr;
         const int k = side(p, pr);
         pr->drag[k] = true;
-        pr->residualRe[k] = entryValue(p.dict, "residualRe");
-        noSwarm(p.dict);
+        pr->dragM[k] = readDragModel(src, p.dict, "(" + p.first + " in " + p.second + ")", phaseIndex(p.first));
     }
     for (const PairEntry& p : pairTable(pp, "virtualMass", false)) {
         const std::string type = p.dict.get<std::string>("type");
@@ -189,17 +184,15 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             pr.hasCAlpha = true;
             pr.cAlpha = static_cast<scalar>(p.value);
         }
-    // Aspect ratios (constant E0) of the ordered pairs (Tomiyama lift).
+    // Aspect ratio models of the ordered pairs (Tomiyama lift and drag).
     if (pp.findEntry("aspectRatio"))
         for (const PairEntry& p : pairTable(pp, "aspectRatio", false)) {
-            const std::string type = p.dict.get<std::string>("type");
-            if (type != "constant" || p.kind != "in")
-                io::refuse("aspectRatioModel", src + ": aspect ratio model " + type + " for (" + p.first + " " +
-                                                   p.kind + " " + p.second +
-                                                   ") is not implemented (constant for an ordered pair)");
+            if (p.kind != "in")
+                io::refuse("aspectRatioModel", src + ": aspect ratio model for (" + p.first + " " + p.kind + " " +
+                                                   p.second + ") is not implemented (ordered pairs only)");
             MPair* pr = nullptr;
             const int k = side(p, pr);
-            pr->E0[k] = entryValue(p.dict, "E0");
+            pr->aspect[k] = readAspectModel(src, p.dict, "(" + p.first + " in " + p.second + ")");
         }
     // Lift: constantCoefficient, Tomiyama, LegendreMagnaudet, Moraga,
     // wallDamped; wall lubrication: Antal, Frank, Tomiyama.
@@ -273,8 +266,14 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
     for (const MPair& pr : mpairs_)
         for (int k = 0; k < 2; ++k)
             if ((pr.lift[k].present && (pr.lift[k].type == 1 || (pr.lift[k].type == 4 && pr.lift[k].inner == 1))) &&
-                pr.E0[k] <= 0)
+                pr.aspect[k].type < 0)
                 throw std::runtime_error(src + ": Tomiyama lift: no aspect ratio model for (" +
+                                         phases_[static_cast<std::size_t>(k == 0 ? pr.a : pr.b)].name + " in " +
+                                         phases_[static_cast<std::size_t>(k == 0 ? pr.b : pr.a)].name + ")");
+    for (const MPair& pr : mpairs_)
+        for (int k = 0; k < 2; ++k)
+            if (pr.drag[k] && pr.dragM[k].type == 9 && pr.aspect[k].type < 0)
+                throw std::runtime_error(src + ": TomiyamaAnalytic drag: no aspect ratio model for (" +
                                          phases_[static_cast<std::size_t>(k == 0 ? pr.a : pr.b)].name + " in " +
                                          phases_[static_cast<std::size_t>(k == 0 ? pr.b : pr.a)].name + ")");
     // Turbulent dispersion: constantCoefficient, LopezDeBertodano (Ctd),
@@ -372,8 +371,8 @@ void TwoPhaseEulerSolver::pairDrag(const MPair& pr, fv::volScalarField& Kd) cons
     fv::volScalarField K21 = calculated(ctx, "K21");
     const bool s = pr.segregated, d12 = pr.drag[0], d21 = pr.drag[1];
     if (s) segregatedDrag(pr.a, pr.b, pr.segM, pr.segN, Ks);
-    if (d12) dragOrCdRe(pr.a, pr.b, 0, pr.residualRe[0], K12, 0);
-    if (d21) dragOrCdRe(pr.b, pr.a, 0, pr.residualRe[1], K21, 0);
+    if (d12) dragOrCdRe(pr.a, pr.b, pr.dragM[0], pr.aspect[0], pr.sigma, K12, 0);
+    if (d21) dragOrCdRe(pr.b, pr.a, pr.dragM[1], pr.aspect[1], pr.sigma, K21, 0);
     const SP F1 = rd(f1);
     const SP F2 = rd(f2);
     const SP ks = rd(Ks);
@@ -678,7 +677,7 @@ void TwoPhaseEulerSolver::multiphaseForceFluxes(const std::vector<std::unique_pt
                 if (!ms[k].present) continue;
                 fv::volVectorField Fk = calculatedV(ctx, "Fk");
                 const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
-                pairForce(model, ms[k], d, c, pr.E0[k], pr.sigma, Fk);
+                pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
                 const VP Fm = rd(Fk);
                 const SP w = rd(k == 0 ? f1 : f2);
                 const VW o = wr(x);
@@ -792,7 +791,7 @@ void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalar
         fv::volScalarField nuc = calculated(ctx, "nu");
         fv::volScalarField d = calculated(ctx, "d");
         if (m.type >= 2) {
-            dragOrCdRe(di, ci, 0, pr.residualRe[k], cd, 1);
+            dragOrCdRe(di, ci, pr.dragM[k], pr.aspect[k], pr.sigma, cd, 1);
             phaseNu(ci, nuc);
             phaseDiameter(di, d);
         }
