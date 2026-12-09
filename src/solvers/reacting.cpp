@@ -15,7 +15,7 @@
 namespace vela::solvers {
 
 ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire, bool buoyant,
-                               bool simple)
+                               bool simple, bool transonicOk)
     : CompressibleSolver(caseDir, log, simple ? "SIMPLE" : "PIMPLE", fire || buoyant, "", fire) {
     const char* app = fire        ? "fireFoam"
                       : simple    ? "simpleReactingParcelFoam"
@@ -40,7 +40,7 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
     }
     const io::Dictionary& d = algorithmDict();
     const char* alg = simple ? "SIMPLE" : "PIMPLE";
-    if (transonic_) io::refuse(alg, std::string(app) + ": transonic is not supported yet");
+    if (transonic_ && !transonicOk) io::refuse(alg, std::string(app) + ": transonic is not supported yet");
     if (d.getOrDefault<bool>("consistent", false))
         io::refuse(alg, std::string(app) + ": consistent is not supported yet");
     if (lts_) io::refuse("ddtSchemes", std::string(app) + ": local time stepping (localEuler) is not supported yet");

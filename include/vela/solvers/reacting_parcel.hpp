@@ -50,6 +50,12 @@ public:
     void sprayStep();
     // simpleReactingParcelFoam's iteration (SimpleReactingParcelSolver).
     void simpleStep();
+    // coalChemistryFoam's time step (CoalChemistrySolver).
+    void coalStep();
+    // The clouds' rhoEff (rhoEffLagrangian), pDyn = 0.5 rho |U|^2, and the
+    // clouds' radiation absorption and emission for P1.
+    void updateCoalFields();
+    void updateDispersedRadiation();
     void logTMinMax(bool equals) const;
     // The carrier turbulence the dispersion model reads (k, epsilon).
     void updateCloudTurbulence();
@@ -57,9 +63,10 @@ public:
 protected:
     // spray: sprayFoam (SpraySolver); simple: simpleReactingParcelFoam
     // (SimpleReactingParcelSolver).
-    ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple = false);
+    ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple = false,
+                         bool coal = false);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
-    bool spray_ = false, simple_ = false;
+    bool spray_ = false, simple_ = false, coal_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
@@ -67,6 +74,10 @@ private:
     std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
     std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
     std::unique_ptr<lagrangian::KinematicCloud> cloud_;
+    // coalChemistryFoam: the limestone cloud (basicThermoCloud).
+    std::unique_ptr<lagrangian::KinematicCloud> limestone_;
+    std::unique_ptr<fv::volScalarField> rhoEffL_, pDyn_;
+    Array<scalar> aDisp_, EDisp_, rhoEffTmp_;
     Array<scalar> Cpc_, kappac_, rhoP_, muP_;
     // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
     Array<scalar> rhoSrc_, Srho_;
@@ -84,6 +95,23 @@ private:
 class SpraySolver : public ReactingParcelSolver {
 public:
     SpraySolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, true) {}
+};
+
+// coalChemistryFoam (OpenFOAM v1912): transient compressible reacting flow
+// (hePsiThermo, multi-component mixture, PaSR or another combustion model)
+// with a coal cloud (constant/coalCloud1Properties: reacting multiphase
+// parcels with devolatilisation and char surface reaction) and a limestone
+// cloud (constant/limestoneCloud1Properties: thermo parcels), both
+// optionally exchanging radiation with P1 (cloudAbsorptionEmission). Per
+// time step: rhoEffLagrangian and pDyn, the coal and limestone clouds
+// evolve, rhoEqn, the PIMPLE outer correctors (momentum with rho*g and both
+// clouds' sources, species with the coal cloud's, energy with both clouds'
+// and the radiation, sprayFoam's pressure correctors without density
+// clipping, turbulence) and rho = thermo.rho().
+class CoalChemistrySolver : public ReactingParcelSolver {
+public:
+    CoalChemistrySolver(const std::string& caseDir, std::ostream& log)
+        : ReactingParcelSolver(caseDir, log, false, false, true) {}
 };
 
 // simpleReactingParcelFoam (OpenFOAM v1912): steady compressible reacting

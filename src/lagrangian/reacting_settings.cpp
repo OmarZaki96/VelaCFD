@@ -3,6 +3,7 @@
 #include "vela/lagrangian/reacting_settings.hpp"
 
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 
 #include "vela/io/notices.hpp"
@@ -61,6 +62,54 @@ std::vector<CompositionPhase> readPhases(const io::Dictionary& coeffs, const std
     return phases;
 }
 
+// phaseProperties::reorder: the phase's components become `names` (all of
+// them, in that order); a component that is not among them is an error.
+void reorderPhase(CompositionPhase& ph, const std::vector<std::string>& names, const std::string& what,
+                  const std::string& rel) {
+    if (ph.names.empty()) return;
+    std::vector<double> Y(names.size(), 0.0);
+    for (std::size_t i = 0; i < ph.names.size(); ++i) {
+        std::size_t j = 0;
+        while (j < names.size() && names[j] != ph.names[i]) ++j;
+        if (j == names.size())
+            refuse("compositionModel", rel + ": " + ph.names[i] + " is not one of the thermophysicalProperties " + what);
+        Y[j] = ph.Y0[i];
+    }
+    ph.names = names;
+    ph.Y0 = Y;
+    ph.carrierIds.assign(names.size(), -1);
+}
+
+// solidMixtureProperties: built-in solids, and dictionaries that override
+// their values (solidProperties::readIfPresent).
+void readSolids(const io::Dictionary& sd, ReactingSettings& s, const std::string& rel) {
+    for (const std::string& k : sd.keys()) {
+        SolidProps p;
+        if (k == "C" || k == "ash")
+            p = SolidProps{2010, 710, 0.04, 0.0, 1.0, 12.011};
+        else if (k == "CaCO3")
+            p = SolidProps{2710, 850, 1.3, 0.0, 1.0, 100.086};
+        else
+            refuse("solids", rel + ": solid " + k + " (C, ash, CaCO3 are supported)");
+        if (const io::Dictionary* d = sd.findDict(k)) {
+            if (d->found("defaultCoeffs")) refuse("solids", rel + ": solid " + k + ": defaultCoeffs is not supported");
+            p.rho = d->getOrDefault<double>("rho", p.rho);
+            p.Cp = d->getOrDefault<double>("Cp", p.Cp);
+            p.kappa = d->getOrDefault<double>("kappa", d->getOrDefault<double>("K", p.kappa));
+            if (d->found("Hf")) d->findEntry("Hf")->markUsed();  // v1912 reads "Hf_"
+            p.emissivity = d->getOrDefault<double>("emissivity", p.emissivity);
+            p.W = d->getOrDefault<double>("W", p.W);
+        } else if (const io::Entry* e = sd.findEntry(k)) {
+            e->markUsed();
+        }
+        if (s.solids.size() >= static_cast<std::size_t>(kMaxSolids)) refuse("solids", rel + ": too many solids");
+        s.solidNames.push_back(k);
+        s.solids.push_back(p);
+    }
+}
+
+bool switchOn(const std::string& v) { return v == "on" || v == "true" || v == "yes" || v == "y" || v == "1"; }
+
 }  // namespace
 
 int ReactingSettings::nY() const {
@@ -90,14 +139,17 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     ReactingSettings s;
     s.kind = kind;
     s.spray = spray;
+    const bool thermoOnly = kind == CloudKind::thermo;
     const io::Dictionary& cp = dict.subDict("constantProperties");
     s.T0 = cp.get<double>("T0");
     s.Cp0 = cp.get<double>("Cp0");
     s.TMin = cp.getOrDefault<double>("TMin", 200.0);
     s.TMax = cp.getOrDefault<double>("TMax", 5000.0);
-    s.pMin = cp.getOrDefault<double>("pMin", 1000.0);
-    s.minParcelMass = cp.getOrDefault<double>("minParcelMass", 1e-15);
-    s.constantVolume = cp.get<bool>("constantVolume");
+    if (!thermoOnly) {
+        s.pMin = cp.getOrDefault<double>("pMin", 1000.0);
+        s.minParcelMass = cp.getOrDefault<double>("minParcelMass", 1e-15);
+        s.constantVolume = cp.get<bool>("constantVolume");
+    }
 
     const io::Dictionary& sol = dict.subDict("solution");
     if (const io::Dictionary* ig = sol.findDict("integrationSchemes")) {
@@ -111,15 +163,27 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         const io::Dictionary& sch = st->subDict("schemes");
         s.hSemiImplicit = readScheme(sch, "h", s.hCoeff, rel);
         // Both schemes are supported (the cloud applies them).
-        (void)readScheme(sch, "rho", s.rhoCoeff, rel);
-        (void)readScheme(sch, "Yi", s.YiCoeff, rel);
+        if (!thermoOnly) {
+            (void)readScheme(sch, "rho", s.rhoCoeff, rel);
+            (void)readScheme(sch, "Yi", s.YiCoeff, rel);
+        }
+        // The radiation sources are only relaxed (steady clouds) and scaled.
+        double rc = 1;
+        (void)readScheme(sch, "radiation", rc, rel);
     }
-    if (sol.getOrDefault<bool>("radiation", false) || dict.getOrDefault<bool>("radiation", false))
-        refuse("radiation", rel + ": cloud radiation is not supported yet");
+    if (sol.getOrDefault<bool>("radiation", false))
+        refuse("radiation", rel + ": solution radiation is not supported (subModels radiation on is)");
 
     const io::Dictionary& sm = dict.subDict("subModels");
-    if (const std::string r = sm.getOrDefault<std::string>("radiation", "off"); r != "off" && r != "false")
-        refuse("radiation", rel + ": cloud radiation is not supported yet");
+    // ThermoCloud: subModels radiation (on/off) and the parcels' radiation
+    // constants epsilon0 and f0.
+    if (sm.found("radiation")) {
+        s.radiation = switchOn(sm.get<std::string>("radiation"));
+        if (s.radiation) {
+            s.epsilon0 = cp.get<double>("epsilon0");
+            s.f0 = cp.get<double>("f0");
+        }
+    }
 
     // Heat transfer.
     const std::string ht = sm.getOrDefault<std::string>("heatTransferModel", "none");
@@ -129,12 +193,11 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     } else if (ht != "none") {
         refuse("heatTransferModel", rel + ": heat transfer model " + ht + " (none, RanzMarshall)");
     }
+    if (thermoOnly) return s;
 
-    // Liquids of the carrier thermo.
+    // Liquids and solids of the carrier thermo.
     if (const io::Dictionary* lq = thermoDict.findDict("liquids")) s.liquids = thermo::readLiquidMixture(*lq);
-    if (const io::Dictionary* sd = thermoDict.findDict("solids"); sd && !sd->keys().empty())
-        refuse("solids", rel + ": solid properties are not supported yet");
-
+    if (const io::Dictionary* sd = thermoDict.findDict("solids")) readSolids(*sd, s, rel);
     // Composition.
     const std::string cm = sm.get<std::string>("compositionModel");
     if (kind == CloudKind::reacting) {
@@ -164,14 +227,63 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         s.YMixture0[static_cast<std::size_t>(s.idSolid)] = c.get<double>("YSolidTot0");
         const double sum = s.YMixture0[0] + s.YMixture0[1] + s.YMixture0[2];
         if (std::fabs(sum - 1.0) > 1e-15) refuse("compositionModel", rel + ": the phase fractions do not sum to 1");
-        if (!s.phases[static_cast<std::size_t>(s.idSolid)].names.empty())
-            refuse("compositionModel", rel + ": solid parcel components are not supported yet");
-        auto noneModel = [&](const char* key) {
-            const std::string v = sm.getOrDefault<std::string>(key, "none");
-            if (v != "none") refuse(key, rel + ": " + key + " " + v + " is not supported yet (none)");
-        };
-        noneModel("devolatilisationModel");
-        noneModel("surfaceReactionModel");
+        // The solid phase becomes the thermo's solids, in their order
+        // (phaseProperties::reorder); the solid properties are indexed by
+        // the component.
+        CompositionPhase& sp = s.phases[static_cast<std::size_t>(s.idSolid)];
+        if (!sp.names.empty() && s.solidNames.empty())
+            refuse("solids", rel + ": the parcels' solid components need thermophysicalProperties solids");
+        reorderPhase(sp, s.solidNames, "solids", rel);
+        const CompositionPhase& gp = s.phases[static_cast<std::size_t>(s.idGas)];
+        CoalSettings& cs = s.coal;
+        // Devolatilisation.
+        const std::string dv = sm.getOrDefault<std::string>("devolatilisationModel", "none");
+        if (dv == "constantRateDevolatilisation") {
+            cs.devol = 1;
+            cs.TDevol = cp.get<double>("TDevol");
+            cs.LDevol = cp.get<double>("LDevol");
+            const io::Dictionary& c = sm.subDict(dv + "Coeffs");
+            cs.residualCoeff = c.get<double>("residualCoeff");
+            // volatileData ( (name A0) ... )
+            std::string text = io::toString(c.lookupStream("volatileData"));
+            for (char& ch : text)
+                if (ch == '(' || ch == ')') ch = ' ';
+            std::istringstream in(text);
+            std::string name, a0;
+            while (in >> name >> a0) {
+                if (cs.nVolatile >= kMaxVolatiles) refuse("volatileData", rel + ": too many volatiles");
+                int id = -1;
+                for (std::size_t i = 0; i < gp.names.size(); ++i)
+                    if (gp.names[i] == name) id = static_cast<int>(i);
+                if (id < 0) refuse("volatileData", rel + ": volatile " + name + " is not a gas phase component");
+                cs.volatileGas[cs.nVolatile] = id;
+                cs.A0[cs.nVolatile] = std::stod(a0);
+                cs.YVolatile0[cs.nVolatile] =
+                    s.YMixture0[static_cast<std::size_t>(s.idGas)] * gp.Y0[static_cast<std::size_t>(id)];
+                ++cs.nVolatile;
+            }
+            if (cs.nVolatile == 0) refuse("volatileData", rel + ": no volatile components");
+        } else if (dv != "none") {
+            refuse("devolatilisationModel",
+                   rel + ": devolatilisation model " + dv + " (none, constantRateDevolatilisation)");
+        }
+        // Surface reaction.
+        const std::string sr = sm.getOrDefault<std::string>("surfaceReactionModel", "none");
+        if (sr == "COxidationKineticDiffusionLimitedRate") {
+            cs.surface = 1;
+            cs.hRetentionCoeff = cp.get<double>("hRetentionCoeff");
+            const io::Dictionary& c = sm.subDict(sr + "Coeffs");
+            cs.Sb = c.get<double>("Sb");
+            cs.C1 = c.get<double>("C1");
+            cs.C2 = c.get<double>("C2");
+            cs.E = c.get<double>("E");
+            for (std::size_t i = 0; i < sp.names.size(); ++i)
+                if (sp.names[i] == "C") cs.CsLocal = static_cast<int>(i);
+            if (cs.CsLocal < 0) refuse("surfaceReactionModel", rel + ": " + sr + " needs a solid component C");
+        } else if (sr != "none") {
+            refuse("surfaceReactionModel",
+                   rel + ": surface reaction model " + sr + " (none, COxidationKineticDiffusionLimitedRate)");
+        }
     }
     // The liquid phase's components must be liquids of the thermo, in the
     // same order (OpenFOAM indexes the liquid properties by the component).
@@ -237,7 +349,8 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     return s;
 }
 
-void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel) {
+void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel,
+                       const std::vector<thermo::ThermoProperties>* props) {
     auto find = [&](const std::string& n) {
         for (std::size_t i = 0; i < carrierSpecies.size(); ++i)
             if (carrierSpecies[i] == n) return static_cast<int>(i);
@@ -250,6 +363,21 @@ void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carr
         const std::string& n = s.liquids.names[static_cast<std::size_t>(p.liqId[k])];
         p.carrierId[k] = find(n);
         if (p.carrierId[k] < 0) refuse("activeLiquids", rel + ": active liquid " + n + " is not a carrier specie");
+    }
+    CoalSettings& cs = s.coal;
+    if (cs.surface) {
+        // COxidationKineticDiffusionLimitedRate: carrier O2 and CO2, WC =
+        // W(CO2) - W(O2), the heat of formation of CO2.
+        cs.O2 = find("O2");
+        cs.CO2 = find("CO2");
+        if (cs.O2 < 0 || cs.CO2 < 0)
+            refuse("surfaceReactionModel", rel + ": COxidationKineticDiffusionLimitedRate needs carrier O2 and CO2");
+        if (!props) throw std::logic_error("mapCarrierSpecies: the surface reaction needs the carrier thermo");
+        const thermo::ThermoProperties& o2 = (*props)[static_cast<std::size_t>(cs.O2)];
+        const thermo::ThermoProperties& co2 = (*props)[static_cast<std::size_t>(cs.CO2)];
+        cs.WO2 = double(o2.W);
+        cs.WC = double(co2.W) - cs.WO2;
+        cs.HcCO2 = co2.capacity == thermo::ThermoProperties::janaf ? double(co2.janafHc()) : double(co2.Hf);
     }
 }
 

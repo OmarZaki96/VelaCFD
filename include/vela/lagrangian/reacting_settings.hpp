@@ -13,6 +13,7 @@
 
 #include "vela/io/dictionary.hpp"
 #include "vela/lagrangian/thermo_parcel.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 #include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::lagrangian {
@@ -21,6 +22,31 @@ enum class CloudKind : int {
     kinematic = 0,
     reacting = 1,            // ReactingCloud (sprayFoam's parcels): one phase
     reactingMultiphase = 2,  // ReactingMultiphaseCloud (reactingParcelFoam)
+    thermo = 3,              // ThermoCloud (coalChemistryFoam's limestone)
+};
+
+// solidProperties of the carrier thermo's solids (SLGThermo): rho, Cp,
+// kappa, Hf, emissivity, W. Built-in defaults for C, ash and CaCO3; a
+// dictionary entry overrides them (v1912 reads "Hf_", so Hf keeps its
+// default).
+constexpr int kMaxSolids = 8;
+struct SolidProps {
+    double rho = 0, Cp = 0, kappa = 0, Hf = 0, emissivity = 0, W = 0;
+};
+
+// Devolatilisation (constantRateDevolatilisation) and surface reaction
+// (COxidationKineticDiffusionLimitedRate) of ReactingMultiphase parcels.
+constexpr int kMaxVolatiles = 8;
+struct CoalSettings {
+    int devol = 0;  // 0 none, 1 constantRate
+    double TDevol = 0, LDevol = 0, residualCoeff = 0;
+    int nVolatile = 0;
+    int volatileGas[kMaxVolatiles] = {};  // local gas component
+    double A0[kMaxVolatiles] = {}, YVolatile0[kMaxVolatiles] = {};
+    int surface = 0;  // 0 none, 1 COxidationKineticDiffusionLimitedRate
+    double hRetentionCoeff = 0, Sb = 0, C1 = 0, C2 = 0, E = 0;
+    int CsLocal = -1, O2 = -1, CO2 = -1;  // solid C; carrier O2, CO2
+    double WC = 0, WO2 = 0, HcCO2 = 0;      // set with the carrier species
 };
 
 // One phase of the composition model (phases list entry).
@@ -59,6 +85,15 @@ struct ReactingSettings {
     int breakup = 0;
     double y0 = 0, yDot0 = 0;
     double Cbag = 6, Cb = 0.785, Cstrip = 0.5, Cs = 10;
+    // Cloud radiation (subModels radiation on): constantProperties epsilon0
+    // and f0.
+    bool radiation = false;
+    double epsilon0 = 0, f0 = 0;
+    // The carrier thermo's solids (thermophysicalProperties solids, in
+    // their order; the solid phase is reordered to it).
+    std::vector<std::string> solidNames;
+    std::vector<SolidProps> solids;
+    CoalSettings coal;
     // Per parcel mass fractions: reacting: the phase's components;
     // multiphase: 3 phase fractions, then the gas, liquid and solid
     // components.
@@ -74,7 +109,10 @@ struct ReactingSettings {
 ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict, const io::Dictionary& thermoDict,
                                       const std::string& rel, bool spray = false);
 
-// Maps the composition and the active liquids onto the carrier species.
-void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel);
+// Maps the composition and the active liquids onto the carrier species;
+// `props` (the carrier species' thermo) gives the surface reaction its
+// molecular weights and heat of formation.
+void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel,
+                       const std::vector<thermo::ThermoProperties>* props = nullptr);
 
 }  // namespace vela::lagrangian

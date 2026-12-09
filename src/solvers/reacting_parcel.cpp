@@ -5,6 +5,7 @@
 #include "vela/solvers/reacting_parcel.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <ostream>
 #include <stdexcept>
 
@@ -22,18 +23,26 @@ std::string& ReactingParcelSolver::cloudName() {
     return name;
 }
 
-ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple)
-    : ReactingSolver(caseDir, log, !spray, false, !spray && !simple, simple), spray_(spray), simple_(simple) {
+ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple,
+                                           bool coal)
+    : ReactingSolver(caseDir, log, !spray && !coal, false, !spray && !simple && !coal, simple, coal),
+      spray_(spray),
+      simple_(simple),
+      coal_(coal) {
     const fv::FvContext& ctx = *ctx_;
-    const std::string app = spray ? "sprayFoam" : simple ? "simpleReactingParcelFoam" : "reactingParcelFoam";
+    const std::string app = spray    ? "sprayFoam"
+                            : simple ? "simpleReactingParcelFoam"
+                            : coal   ? "coalChemistryFoam"
+                                     : "reactingParcelFoam";
+    const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
     if (parallel::active())
         io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     if (thermo_->he().name() != "h" && thermo_->he().name() != "e")
         throw std::runtime_error(app + ": the energy must be h or e");
     const io::Dictionary& d = algorithmDict();
-    if (!spray && !simple && d.getOrDefault<bool>("SIMPLErho", false))
+    if (parcelFoam && d.getOrDefault<bool>("SIMPLErho", false))
         io::refuse("PIMPLE", app + ": SIMPLErho is not supported yet");
-    if (!simple && !d.getOrDefault<bool>(spray ? "solveFlow" : "solvePrimaryRegion", true))
+    if (!simple && !coal && !d.getOrDefault<bool>(spray ? "solveFlow" : "solvePrimaryRegion", true))
         io::refuse("PIMPLE", app + (spray ? ": solveFlow" : ": solvePrimaryRegion") + " false is not supported yet");
     if (simple) {
         // createFields.H: rhoMax (GREAT) and rhoMin (0) from the SIMPLE dict.
@@ -41,7 +50,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         rhoMin_ = static_cast<scalar>(d.getOrDefault<double>("rhoMin", 0.0));
     }
     readGravity();
-    if (!spray && !simple) {
+    if (parcelFoam) {
         makeGh();
         // Force p_rgh to be consistent with p.
         pRghFromP();
@@ -52,7 +61,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
-    if (!spray && !simple) {
+    if (parcelFoam) {
         const std::string f = case_.constantDir() + "/surfaceFilmProperties";
         if (io::fileExists(f)) {
             static io::Dictionary sf;
@@ -66,38 +75,78 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
-    log_ << (spray ? "\nConstructing spray cloud\n" : "\nConstructing reacting cloud\n");
+    log_ << (spray ? "\nConstructing spray cloud\n"
+             : coal ? "\nConstructing coal cloud\n"
+                    : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
         spray    ? std::string("sprayCloud")
         : simple ? std::string("reactingCloud1")
+        : coal   ? std::string("coalCloud1")
                  : cloudName(),
         case_, *trackMesh_, g_, log_, "", false,
         spray ? lagrangian::CloudKind::reacting : lagrangian::CloudKind::reactingMultiphase, spray);
-    if (!simple && !cloud_->transient())
-        io::refuse("solution", app + ": steady-state cloud tracking (solution transient false) is not supported yet");
-    if (cloud_->dispersion()) updateCloudTurbulence();
+    if (coal) {
+        log_ << "\nConstructing limestone cloud\n";
+        limestone_ = std::make_unique<lagrangian::KinematicCloud>("limestoneCloud1", case_, *trackMesh_, g_, log_, "",
+                                                                  false, lagrangian::CloudKind::thermo);
+        limestone_->shareParticleCounter(*cloud_);
+    }
+    for (lagrangian::KinematicCloud* c : {cloud_.get(), limestone_.get()}) {
+        if (!c) continue;
+        if (!simple && !c->transient())
+            io::refuse("solution",
+                       app + ": steady-state cloud tracking (solution transient false) is not supported yet");
+        if (!coal && (c->reactingSettings().radiation || c->reactingSettings().coal.devol != 0 ||
+                      c->reactingSettings().coal.surface != 0))
+            io::refuse("subModels", app + ": cloud radiation, devolatilisation and surface reactions are supported "
+                                          "in coalChemistryFoam only (for now)");
+        if (c->reactingSettings().radiation) {
+            const fv::volScalarField* G = radiation_ ? radiation_->incidentRadiation() : nullptr;
+            if (!G)
+                io::refuse("radiation", "cloud " + c->name() + ": cloud radiation needs the P1 radiation model");
+            c->setRadiation(&G->internal(), stefanBoltzmann());
+        }
+    }
+    if (radiation_)
+        for (const std::string& n : radiation_->cloudNames())
+            if (!(n == cloud_->name() || (limestone_ && n == limestone_->name())) ||
+                !(n == cloud_->name() ? cloud_ : limestone_)->reactingSettings().radiation)
+                io::refuse("radiation", "radiationProperties: cloud " + n + " is not a cloud of " + app +
+                                            " with radiation on");
+    if (cloud_->dispersion() || (limestone_ && limestone_->dispersion())) updateCloudTurbulence();
     cloud_->readRestart(case_.dir() + "/" + startTimeName_);
+    if (limestone_) limestone_->readRestart(case_.dir() + "/" + startTimeName_);
     // SLGThermo: the cloud reads the liquids and solids of the carrier's
     // thermophysicalProperties (its own copy of the file).
+    const std::function<void(const io::Entry&)> markAll = [&](const io::Entry& e) {
+        e.markUsed();
+        if (e.isDict())
+            for (const std::string& key : e.dict().keys())
+                if (const io::Entry* c = e.dict().findEntry(key)) markAll(*c);
+    };
     for (const char* k : {"liquids", "solids"})
-        if (const io::Entry* e = thermo_->settings().dict.findEntry(k)) {
-            e->markUsed();
-            if (e->isDict())
-                for (const std::string& key : e->dict().keys())
-                    if (const io::Entry* c = e->dict().findEntry(key)) c->markUsed();
-        }
-    cloud_->setCarrier(&rho_->internal(), &U_->internal(), &thermo_->mu().internal(), &U_->boundary());
+        if (const io::Entry* e = thermo_->settings().dict.findEntry(k)) markAll(*e);
     Cpc_ = Array<scalar>(ctx.nCells());
     kappac_ = Array<scalar>(ctx.nCells());
-    {
+    bool needPoints = false, needUPoints = false;
+    for (lagrangian::KinematicCloud* c : {cloud_.get(), limestone_.get()}) {
+        if (!c) continue;
+        c->setCarrier(&rho_->internal(), &U_->internal(), &thermo_->mu().internal(), &U_->boundary());
         std::vector<const Array<scalar>*> Y;
         for (label i = 0; i < thermo_->nSpecies(); ++i) Y.push_back(&thermo_->Y(i).internal());
-        cloud_->setThermoCarrier(&thermo_->T().internal(), &Cpc_, &kappac_, &pt_->internal(),
-                                 thermo_->settings().species, thermo_->settings().speciesProps, Y);
+        c->setThermoCarrier(&thermo_->T().internal(), &Cpc_, &kappac_, &pt_->internal(), thermo_->settings().species,
+                            thermo_->settings().speciesProps, Y);
+        needPoints = needPoints || c->needsPointValues("rho") || c->needsPointValues("U") || c->needsPointValues("mu");
+        needUPoints = needUPoints || c->needsPointValues("U");
     }
-    if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
+    if (coal) {
+        // createFields.H: rhoEffLagrangian and pDyn (AUTO_WRITE, zero).
+        rhoEffL_ = std::make_unique<fv::volScalarField>(ctx, "rhoEffLagrangian", scalar(0), "calculated");
+        pDyn_ = std::make_unique<fv::volScalarField>(ctx, "pDyn", scalar(0), "calculated");
+    }
+    if (needPoints) {
         pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
-        if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
+        if (needUPoints && pointInterp_->hasConstraintPatches())
             io::refuse("interpolationSchemes",
                        "cellPoint interpolation of U on a mesh with symmetry or wedge patches (point constraints) "
                        "is not supported yet");
@@ -114,6 +163,7 @@ void ReactingParcelSolver::updateCloudCarrier() {
         std::vector<const Array<scalar>*> Y;
         for (label i = 0; i < thermo_->nSpecies(); ++i) Y.push_back(&thermo_->Y(i).internal());
         cloud_->setCarrierY(Y);
+        if (limestone_) limestone_->setCarrierY(Y);
     }
     // thermo.Cp() and thermo.kappa() of the mixture at the cell state.
     const thermo::FluidThermo::MixtureView mv = thermo_->mixtureView();
@@ -128,11 +178,16 @@ void ReactingParcelSolver::updateCloudCarrier() {
             ka[c] = m.kappa(pc[c], Tc[c]);
         });
     if (!pointInterp_) return;
-    if (cloud_->needsPointValues("rho")) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
-    if (cloud_->needsPointValues("U")) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
-    if (cloud_->needsPointValues("mu"))
-        pointInterp_->interpolate(thermo_->mu().internal(), thermo_->mu().boundary(), muP_);
-    cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr, muP_.size() ? &muP_ : nullptr);
+    const auto needs = [&](const char* f) {
+        return cloud_->needsPointValues(f) || (limestone_ && limestone_->needsPointValues(f));
+    };
+    if (needs("rho")) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
+    if (needs("U")) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
+    if (needs("mu")) pointInterp_->interpolate(thermo_->mu().internal(), thermo_->mu().boundary(), muP_);
+    for (lagrangian::KinematicCloud* c : {cloud_.get(), limestone_.get()})
+        if (c)
+            c->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr,
+                              muP_.size() ? &muP_ : nullptr);
 }
 
 void ReactingParcelSolver::updateCloudTurbulence() {
@@ -157,22 +212,94 @@ void ReactingParcelSolver::updateCloudTurbulence() {
         scalar* e = epsilonC_.data();
         parallel_for(nc, VELA_LAMBDA(label c) { e[c] = bs * kc[c] * om[c]; });
         cloud_->setTurbulence(&k->internal(), &epsilonC_);
+        if (limestone_) limestone_->setTurbulence(&k->internal(), &epsilonC_);
         return;
     }
     cloud_->setTurbulence(&k->internal(), &eps->internal());
+    if (limestone_) limestone_->setTurbulence(&k->internal(), &eps->internal());
 }
 
 void ReactingParcelSolver::evolveCloud() {
     updateCloudCarrier();
-    if (cloud_->dispersion()) updateCloudTurbulence();
-    if (!simple_) log_ << "Evolving " << cloud_->name() << "\n";
+    if (cloud_->dispersion() || (limestone_ && limestone_->dispersion())) updateCloudTurbulence();
+    if (!simple_ && !coal_) log_ << "Evolving " << cloud_->name() << "\n";
     cloud_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
+    if (limestone_) limestone_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
+    if (radiation_ && !radiation_->cloudNames().empty()) updateDispersedRadiation();
     profileMark("cloud");
+}
+
+void ReactingParcelSolver::updateDispersedRadiation() {
+    // cloudAbsorptionEmission: aDisp = sum ap, EDisp = 4 sum Ep, with
+    // ap = radAreaP eps/V/dt and Ep = radAreaPT4 eps sigma/V/dt.
+    const label nc = ctx_->nCells();
+    if (aDisp_.size() != nc) {
+        aDisp_ = Array<scalar>(nc);
+        EDisp_ = Array<scalar>(nc);
+    }
+    scalar* a = aDisp_.data();
+    scalar* E = EDisp_.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            a[c] = 0;
+            E[c] = 0;
+        });
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar sigma = static_cast<scalar>(stefanBoltzmann());
+    for (const std::string& n : radiation_->cloudNames()) {
+        const lagrangian::KinematicCloud& cl = n == cloud_->name() ? *cloud_ : *limestone_;
+        const scalar eps = static_cast<scalar>(cl.reactingSettings().epsilon0);
+        if (cl.radAreaP().size() != nc) continue;  // not evolved yet: zero
+        const scalar* ra = cl.radAreaP().data();
+        const scalar* rat = cl.radAreaPT4().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                a[c] += ra[c] * eps / m.V[c] / dt;
+                E[c] += rat[c] * eps * sigma / m.V[c] / dt;
+            });
+    }
+    parallel_for(nc, VELA_LAMBDA(label c) { E[c] = scalar(0) + scalar(4) * E[c]; });
+    radiation_->setDispersed(&aDisp_, &EDisp_);
+}
+
+void ReactingParcelSolver::updateCoalFields() {
+    // rhoEffLagrangian = coalParcels.rhoEff() + limestoneParcels.rhoEff();
+    // pDyn = 0.5*rho*magSqr(U).
+    const label nc = ctx_->nCells();
+    const FvMeshView m = ctx_->mesh().view();
+    Array<scalar> V(nc);
+    {
+        scalar* v = V.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { v[c] = m.V[c]; });
+    }
+    cloud_->rhoEff(V, rhoEffTmp_);
+    scalar* r = rhoEffL_->internal().data();
+    {
+        const scalar* a = rhoEffTmp_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = a[c]; });
+    }
+    limestone_->rhoEff(V, rhoEffTmp_);
+    {
+        const scalar* a = rhoEffTmp_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { r[c] += a[c]; });
+    }
+    const label nb = ctx_->view().nActiveBoundaryFaces;
+    const scalar* rc = rho_->internal().data();
+    const scalar* rb = rho_->boundary().data();
+    const Vec3* uc = U_->internal().data();
+    const Vec3* ub = U_->boundary().data();
+    scalar* pc = pDyn_->internal().data();
+    scalar* pb = pDyn_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { pc[c] = scalar(0.5) * rc[c] * dot(uc[c], uc[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = scalar(0.5) * rb[b] * dot(ub[b], ub[b]); });
 }
 
 void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
     // == rho*(U & g) + parcels.Sh(he) + Qdot
-    if (!cloud_->coupled()) {
+    // (coalChemistryFoam: rho*(U&g) + Qdot + coalParcels.Sh(he) +
+    // limestoneParcels.Sh(he))
+    if (!cloud_->coupled() && !(limestone_ && limestone_->coupled())) {
         addBuoyancyEnergySource(E);
         ReactingSolver::addEnergySource(E);
         return;
@@ -190,9 +317,19 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
     const Vec3 g = g_;
     const scalar* qd = chemistry_ ? Qdot_->internal().data() : nullptr;
     const scalar* he = thermo_->he().internal().data();
-    const bool semi = cloud_->semiImplicitH();
+    const bool c1 = cloud_->coupled();
+    const bool semi = c1 && cloud_->semiImplicitH();
+    const bool coal = coal_;
+    const lagrangian::KinematicCloud* ls = limestone_ && limestone_->coupled() ? limestone_.get() : nullptr;
+    const bool semi2 = ls && ls->semiImplicitH();
+    const scalar* hs2 = ls ? ls->hsTrans().data() : nullptr;
+    const scalar* hc2 = ls ? ls->hsCoeff().data() : nullptr;
+    if (!c1) {
+        hs = nullptr;
+        hc = nullptr;
+    }
     Array<scalar> cp;
-    if (semi) {
+    if (semi || semi2) {
         // thermo.Cp() of the mixture as it is now.
         cp = Array<scalar>(nc);
         const thermo::FluidThermo::MixtureView mv = thermo_->mixtureView();
@@ -201,26 +338,42 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
         scalar* o = cp.data();
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
     }
-    const scalar* cpc = semi ? cp.data() : nullptr;
+    const scalar* cpc = (semi || semi2) ? cp.data() : nullptr;
     scalar* D = E.ldu().diag().data();
     scalar* S = E.source().data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar V = m.V[c];
-            scalar rd = 0, rs;
-            if (cpc) {
-                // hsTrans/Vdt - fvm::SuSp(hsCoeff/(Cp Vdt), hs) + hsCoeff/(Cp Vdt)*hs
-                const scalar Vdt = V * dt;
-                const scalar sp = hc[c] / (cpc[c] * Vdt);
-                rd = -(V * (sp > 0 ? sp : scalar(0)));
-                rs = -(-(V * (sp < 0 ? sp : scalar(0))) * he[c]);
-                rs -= V * (hs[c] / Vdt);
-                rs -= V * (sp * he[c]);
+            // One cloud's Sh(he) matrix: diagonal rd, source rs.
+            const auto sh = [&](const scalar* hsT, const scalar* hcT, bool si, scalar& rd, scalar& rs) {
+                rd = 0;
+                if (!hsT) {
+                    rs = 0;
+                } else if (si) {
+                    // hsTrans/Vdt - fvm::SuSp(hsCoeff/(Cp Vdt), hs) + hsCoeff/(Cp Vdt)*hs
+                    const scalar Vdt = V * dt;
+                    const scalar sp = hcT[c] / (cpc[c] * Vdt);
+                    rd = -(V * (sp > 0 ? sp : scalar(0)));
+                    rs = -(-(V * (sp < 0 ? sp : scalar(0))) * he[c]);
+                    rs -= V * (hsT[c] / Vdt);
+                    rs -= V * (sp * he[c]);
+                } else {
+                    rs = -hsT[c] / dt;
+                }
+            };
+            scalar rd, rs;
+            sh(hs, hc, semi, rd, rs);
+            if (coal) {
+                // (rho*(U&g) + Qdot) + coal.Sh + limestone.Sh
+                rs -= V * (r[c] * dot(u[c], g) + (qd ? qd[c] : scalar(0)));
+                scalar rd2, rs2;
+                sh(hs2, hc2, semi2, rd2, rs2);
+                rd += rd2;
+                rs += rs2;
             } else {
-                rs = -hs[c] / dt;
+                rs -= V * (r[c] * dot(u[c], g));
+                if (qd) rs -= V * qd[c];
             }
-            rs -= V * (r[c] * dot(u[c], g));
-            if (qd) rs -= V * qd[c];
             D[c] -= rd;
             S[c] -= rs;
         });
@@ -229,8 +382,12 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
 void ReactingParcelSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
     // == parcels.SU(U) (sprayFoam, simpleReactingParcelFoam:
     // == rho()*g + parcels.SU(U))
-    const bool grav = spray_ || simple_;
+    const bool grav = spray_ || simple_ || coal_;
     const bool coupled = cloud_->coupled();
+    const lagrangian::KinematicCloud* ls = limestone_ && limestone_->coupled() ? limestone_.get() : nullptr;
+    const Vec3* ut2 = ls ? ls->UTrans().data() : nullptr;
+    const scalar* uc2 = ls ? ls->UCoeff().data() : nullptr;
+    const bool semi2 = ls && ls->semiImplicitU();
     if (!coupled && !grav) return;
     const label nc = ctx_->nCells();
     const FvMeshView m = ctx_->mesh().view();
@@ -259,6 +416,19 @@ void ReactingParcelSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
                 rs = Vec3{} - ut[c] / dt;
             }
             if (grav) rs = rs - V * (r[c] * g);
+            if (ut2) {
+                // + limestoneParcels.SU(U)
+                if (semi2) {
+                    const scalar Vdt = V * dt;
+                    const scalar sp = uc2[c] / Vdt;
+                    Vec3 r2 = Vec3{} - V * (ut2[c] / Vdt);
+                    r2 = r2 - V * (sp * U[c]);
+                    D[c] -= -(V * sp);
+                    rs = rs + r2;
+                } else {
+                    rs = rs + (Vec3{} - ut2[c] / dt);
+                }
+            }
             S[c] = S[c] - rs;
         });
 }
@@ -323,6 +493,10 @@ void ReactingParcelSolver::updateMassSources() {
 void ReactingParcelSolver::addWriteData(std::vector<io::FieldData>& data) const {
     ReactingSolver::addWriteData(data);
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0)));  // rho is AUTO_WRITE
+    if (rhoEffL_) {
+        data.push_back(toFieldData(*rhoEffL_, dimensions(1, -3, 0)));
+        data.push_back(toFieldData(*pDyn_, dimensions(1, -1, -2)));
+    }
 }
 
 void ReactingParcelSolver::step() {
@@ -332,6 +506,10 @@ void ReactingParcelSolver::step() {
     }
     if (simple_) {
         simpleStep();
+        return;
+    }
+    if (coal_) {
+        coalStep();
         return;
     }
     clearSolverRecords();
@@ -406,6 +584,51 @@ void ReactingParcelSolver::sprayStep() {
         solveSpecies();
         solveEnergy(final);
         logTMinMax(false);
+        heConvectionWeights_ = nullptr;
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPressureRho(*UEqn, o);
+            profileMark("pressure correction");
+        }
+        if (!turbFinalOnly || final) correctTurbulence(final);
+        profileMark("turbulence");
+    }
+    rhoFromThermo();
+}
+
+void ReactingParcelSolver::coalStep() {
+    // coalChemistryFoam.C: rhoEffLagrangian, pDyn, coalParcels.evolve(),
+    // limestoneParcels.evolve(), rhoEqn, the PIMPLE loop, rho = thermo.rho().
+    clearSolverRecords();
+    updateCoalFields();
+    evolveCloud();
+    storeOldTimesRho();
+    for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
+    const io::Dictionary& d = algorithmDict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.coalP = true;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    updateMassSources();
+    o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    solveContinuity();  // rhoEqn.H
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        storePrevIterRho();
+        auto UEqn = assembleMomentumRho(final);
+        if (momentumPredictor) {
+            solveMomentum(*UEqn, final);
+            updateK();
+        }
+        solveSpecies();
+        solveEnergy(final);
+        logTMinMax(true);
         heConvectionWeights_ = nullptr;
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
@@ -497,8 +720,9 @@ int ReactingParcelSolver::run() {
     startFunctionObjects();
     const auto write = [this] {
         writeFieldsRho();
-        cloud_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()),
-                      case_.control().writePrecision);
+        const std::string dir = case_.dir() + "/" + io::timeName(time_->value(), case_.control());
+        cloud_->write(dir, case_.control().writePrecision);
+        if (limestone_) limestone_->write(dir, case_.control().writePrecision);
     };
     while (time_->running()) {
         courantNumberRho(mean, co);

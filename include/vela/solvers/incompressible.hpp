@@ -146,6 +146,9 @@ struct PressureCorrectorOptions {
     // the pressure solution, Srho added after the laplacian, no pressure
     // limits, and the "rho min/max" log line.
     bool sprayP = false;
+    // coalChemistryFoam's pEqn.H: sprayFoam's without the density clipping
+    // and relaxation, the trailing p.relax and the "rho min/max" line.
+    bool coalP = false;
     // simpleReactingParcelFoam's pEqn.H (steady): psip0, Srho after the
     // laplacian, no flux adjustment or reference level, then p.relax,
     // thermo.correctRho(psi*p - psip0) (unclipped), continuity errors, U,

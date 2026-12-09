@@ -1337,7 +1337,30 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 
     bool closedVolume = false;
     std::unique_ptr<fv::surfaceScalarField> phid;
-    if (transonic) {
+    const bool legacyTransonic = transonic && legacyPressure_;
+    if (legacyTransonic) {
+        // reactingFoam / sprayFoam / coalChemistryFoam (v1912):
+        // phid = interpolate(psi)*(flux(HbyA) + rhorAUf*ddtCorr(rho, U, phi)
+        // /interpolate(rho)); the pressure equation has no fvc::div(phiHbyA)
+        // and phi == pEqn.flux().
+        const fv::surfaceScalarField psif = fv::fvc::interpolate(psi);
+        const fv::surfaceScalarField fluxH = fv::fvc::flux(HbyA);
+        fv::surfaceScalarField corr(ctx, "ddtCorr", scalar(0));
+        if (transient_) addRhoDdtCorr(rhorAUf, corr);
+        phid = std::make_unique<fv::surfaceScalarField>(ctx, "phid", scalar(0));
+        const scalar* sf = psif.values().data();
+        const scalar* rf = rhof.values().data();
+        const scalar* fh = fluxH.values().data();
+        const scalar* cr = corr.values().data();
+        scalar* pd = phid->values().data();
+        scalar* ph = phiHbyA.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                ph[f] = 0;
+                if (v.active(f) <= 0) return;
+                pd[f] = sf[f] * (fh[f] + cr[f] / rf[f]);
+            });
+    } else if (transonic) {
         // phid = (interpolate(psi)/interpolate(rho))*phiHbyA
         const fv::surfaceScalarField psif = fv::fvc::interpolate(psi);
         phid = std::make_unique<fv::surfaceScalarField>(ctx, "phid", scalar(0));
@@ -1434,13 +1457,13 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         } else {
             *pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
         }
-        if ((o.sprayP || o.simpleParcel) && o.Srho) {
+        if ((o.sprayP || o.coalP || o.simpleParcel) && o.Srho) {
             // == parcels.Srho()
             scalar* S = pEqn->source().data();
             const scalar* sr = o.Srho;
             parallel_for(nc, VELA_LAMBDA(label c) { S[c] += mv.V[c] * sr[c]; });
         }
-        if (transonic) {
+        if (transonic && !legacyTransonic) {
             // Relax the pressure equation to keep it diagonally dominant.
             const double a = fv::relaxFactor(case_.fvSolution(), "equations", pName, transient_ && o.finalOuter);
             if (a > 0) pEqn->relax(static_cast<scalar>(a));
@@ -1568,6 +1591,15 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
                 relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
         }
+    } else if (legacyPressure_ && o.coalP) {
+        // coalChemistryFoam pEqn.H: sprayFoam's without the density clipping
+        // and relaxation, p.relax and the rho log: rhoEqn, continuity
+        // errors, U, K, dpdt.
+        solveContinuity();
+        continuityErrors(true);
+        correctVelocity();
+        updateK();
+        updateDpdt();
     } else if (legacyPressure_ && o.sprayP) {
         // sprayFoam pEqn.H: rhoEqn, continuity errors, p.relax, rho, U, K,
         // dpdt.

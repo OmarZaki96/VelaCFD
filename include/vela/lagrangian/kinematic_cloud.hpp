@@ -92,6 +92,8 @@ struct HostParcels {
     // the liquid species). Kinematic clouds keep zeros and nY = 0.
     std::vector<scalar> T, Cp, mass0, Y;
     int nY = 0;
+    // ReactingMultiphaseParcel canCombust (0 not yet, 1 burning, -1 never).
+    std::vector<label> canCombust;
     // Spray parcels: nSpray (kSprayFields or 0) values per parcel.
     std::vector<scalar> spray;
     int nSpray = 0;
@@ -113,6 +115,7 @@ struct ParcelArrays {
     Array<scalar> tTurb;
     Array<scalar> T, Cp, mass0, Y;  // see HostParcels
     int nY = 0;
+    Array<label> canCombust;  // see HostParcels
     Array<scalar> spray;  // see HostParcels
     int nSpray = 0;
     Array<label> origId, typeId, active, keep;
@@ -209,6 +212,22 @@ public:
                           const std::vector<const Array<scalar>*>& Y);
     // Total mass transferred by phase change (ReactingCloud info).
     double phaseChangeMass() const { return phaseChangeMass_.total(); }
+    // Cloud radiation (ThermoCloud, subModels radiation on): the incident
+    // radiation G (cell values) the parcels absorb and the Stefan-Boltzmann
+    // constant; radAreaP (m2 s), radT4 (K4 s) and radAreaPT4 (m2 K4 s)
+    // summed over the parcels' sub-steps of the last evolve.
+    bool radiation() const { return reacting_.radiation; }
+    void setRadiation(const Array<scalar>* G, double sigma) {
+        G_ = G;
+        sigma_ = sigma;
+    }
+    const Array<scalar>& radAreaP() const { return radAreaP_; }
+    const Array<scalar>& radT4() const { return radT4_; }
+    const Array<scalar>& radAreaPT4() const { return radAreaPT4_; }
+    void resetRadiationSources();
+    // Shares this cloud's particle counter (origId source) with other, as
+    // OpenFOAM's static particle::particleCount_ does for all clouds.
+    void shareParticleCounter(const KinematicCloud& other) { origCounter_ = other.origCounter_; }
     // The carrier volume fraction the drag force reads (ErgunWenYuDrag
     // etc.: their alphac; empty if none) and its cell values.
     const std::string& alphacName() const { return alphacName_; }
@@ -263,6 +282,8 @@ public:
     // Volume fraction of the parcels per cell (KinematicCloud::theta), cell
     // volumes V.
     void theta(const Array<scalar>& V, Array<scalar>& out) const;
+    // Mass of the parcels per cell volume (KinematicCloud::rhoEff).
+    void rhoEff(const Array<scalar>& V, Array<scalar>& out) const;
     // constantProperties alphaMax (DPMFoam's alphacMin = 1 - alphaMax).
     scalar alphaMax() const { return alphaMax_; }
     // An MPPIC cloud with the implicit packing model needs the solver's
@@ -324,6 +345,12 @@ private:
     Array<scalar> parcelPhaseChange_;  // per parcel, last move
     // PhaseChangeModel mass: the value of the last write (base) + since.
     mutable WriteSum phaseChangeMass_;
+    // ReactingMultiphaseCloud: devolatilised and surface-reacted mass.
+    Array<scalar> parcelDevol_, parcelSurface_;
+    mutable WriteSum devolatilisationMass_, surfaceReactionMass_;
+    const Array<scalar>* G_ = nullptr;
+    double sigma_ = 0;
+    Array<scalar> radAreaP_, radT4_, radAreaPT4_;
     const io::Case& case_;
     const TrackMesh& mesh_;
     Vec3 g_;
@@ -448,7 +475,9 @@ private:
     Array<scalar> cellV_;
     label escapedParcels_ = 0;  // through non-wall patches
     mutable WriteSum escapedMass_;
-    label nextOrigId_ = 0;
+    // OpenFOAM's particle counter is one static shared by every cloud of
+    // a run (shareParticleCounter links the clouds).
+    std::shared_ptr<label> origCounter_ = std::make_shared<label>(0);
 
     ParcelArrays parcels_;
     const Array<scalar>* rho_ = nullptr;

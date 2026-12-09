@@ -726,10 +726,12 @@ namespace {
 template <class Fn>
 void forField(std::vector<std::unique_ptr<FvOption>>& opts, const std::string& field, Fn fn) {
     for (auto& o : opts) {
-        if (!o->isActive()) continue;
+        // OpenFOAM marks a source applied when its field's equation asks
+        // for it, active (e.g. in its time window) or not.
         const label fi = o->applyToField(field);
         if (fi < 0) continue;
         o->applied()[fi] = true;
+        if (!o->isActive()) continue;
         fn(*o, fi);
     }
 }

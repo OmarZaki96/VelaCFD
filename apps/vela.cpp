@@ -145,6 +145,7 @@ enum class Kind {
     reactingParcel,
     spray,
     simpleReactingParcel,
+    coalChemistry,
     mhd,
     magnetic,
     md,
@@ -215,6 +216,9 @@ const std::vector<Application> applications = {
     {"simpleReactingParcelFoam", Kind::simpleReactingParcel,
      "steady compressible reacting flow (SIMPLE) with one reacting multiphase parcel cloud tracked in steady mode "
      "(stochastic turbulent dispersion, heat transfer and evaporation, two-way coupled)"},
+    {"coalChemistryFoam", Kind::coalChemistry,
+     "transient compressible reacting flow (hePsiThermo, PaSR) with a coal cloud (evaporation, devolatilisation, "
+     "char oxidation) and a limestone cloud, both radiating with P1"},
     {"sprayFoam", Kind::spray,
      "transient compressible reacting flow (hePsiThermo) with a spray cloud (cone nozzle injection, evaporation, "
      "ReitzDiwakar breakup)"},
@@ -600,6 +604,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SpraySolver>(o, label.c_str());
             case Kind::simpleReactingParcel:
                 return apps::runSolver<solvers::SimpleReactingParcelSolver>(o, label.c_str());
+            case Kind::coalChemistry:
+                return apps::runSolver<solvers::CoalChemistrySolver>(o, label.c_str());
             case Kind::potential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {

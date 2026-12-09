@@ -76,9 +76,26 @@ public:
     // greyMeanAbsorptionEmission's EhrrCoeff turns into emission (v1912
     // looks it up by name; without it E is zero).
     void setHeatRelease(const fv::volScalarField* Qdot) { Qdot_ = Qdot; }
+    // P1 with cloudAbsorptionEmission (alone or as binaryAbsorptionEmission's
+    // second model) and cloudScatter: the clouds whose parcels absorb and
+    // emit, and their per-cell absorption aDisp = sum ap [1/m] and emission
+    // EDisp = 4 sum Ep [W/m3] of the current step (set before correct()).
+    // v1912's ThermoCloud::sigmap() is always zero, so cloudScatter adds
+    // nothing.
+    virtual const std::vector<std::string>& cloudNames() const {
+        static const std::vector<std::string> none;
+        return none;
+    }
+    // The incident radiation G (P1; null for the other models).
+    virtual const fv::volScalarField* incidentRadiation() const { return nullptr; }
+    void setDispersed(const Array<scalar>* aDisp, const Array<scalar>* EDisp) {
+        aDisp_ = aDisp;
+        EDisp_ = EDisp;
+    }
 
 protected:
     const fv::volScalarField* Qdot_ = nullptr;
+    const Array<scalar>*aDisp_ = nullptr, *EDisp_ = nullptr;
 
     explicit Radiation(long long solverFreq) : solverFreq_(solverFreq) {}
     virtual void calculate(bool finalIter) = 0;

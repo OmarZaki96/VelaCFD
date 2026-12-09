@@ -185,8 +185,10 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
   validated on aachenBomb with and without chemistry.
 - `simpleReactingParcelFoam` (steady clouds, `stochasticDispersionRAS`,
   `general` sizes): done, validated on the verticalChannel physics.
-- Next: coalChemistryFoam and simpleCoalParcelFoam, more breakup and
-  atomization models (KHRT, TAB, liquid cores).
+- `coalChemistryFoam` (coal and limestone clouds, devolatilisation, char
+  burnout, cloud radiation in P1): done, validated on simplifiedSiwek.
+- Next: simpleCoalParcelFoam, more breakup and atomization models (KHRT,
+  TAB, liquid cores).
 
 ## Meshing
 

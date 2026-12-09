@@ -16,6 +16,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
+| `vela` | `coalChemistryFoam` | transonic compressible reacting carrier (PIMPLE, RAS, PaSR) with two clouds: coal (devolatilisation, char burnout, parcel radiation) and limestone (thermo-only), P1 radiation with cloud absorption and emission; validated on the simplifiedSiwek tutorial |
 
 ```bash
 vela -case hopperInitialState              # application icoUncoupledKinematicParcelFoam
@@ -25,6 +26,7 @@ vela -case column                          # application MPPICFoam
 vela -case parcelInBox                     # application reactingParcelFoam
 vela -case aachenBomb                      # application sprayFoam
 vela -case verticalChannel                 # application simpleReactingParcelFoam
+vela -case simplifiedSiwek                 # application coalChemistryFoam
 ```
 
 ## icoUncoupledKinematicParcelFoam cases
@@ -254,8 +256,8 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
   mixed in (OpenFOAM's ReactingParcel correction; the parcels then move one
   after the other).
 
-Not yet: cloud radiation, devolatilisation and surface reactions, surface
-films.
+Cloud radiation, devolatilisation and surface reactions run in
+coalChemistryFoam only (below). Not yet: surface films.
 
 ## simpleReactingParcelFoam cases
 
@@ -287,6 +289,43 @@ reactingParcelFoam, above) is steady (`transient no`, forced for
 Not yet: steady tracking with collisions or MPPIC packing, and the
 `verticalChannel` tutorial's own mesh, on which OpenFOAM v1912 itself
 diverges at the first iteration (see the validation below).
+
+## coalChemistryFoam cases
+
+coalChemistryFoam solves a compressible reacting carrier (`hePsiThermo`
+with a multi-component mixture, RAS turbulence, chemistry and combustion)
+with two clouds, as OpenFOAM v1912's coalChemistryFoam: each step computes
+`rhoEffLagrangian` and `pDyn`, evolves `coalCloud1` then `limestoneCloud1`,
+solves `rhoEqn`, then the PIMPLE correctors (momentum with `rho g` and both
+clouds' momentum sources, species with the coal's mass sources, energy
+with `rho (U & g)`, the heat release, both clouds' enthalpy sources and
+the radiation source, and the pressure equation) and `rho = thermo.rho()`.
+The pressure equation is the legacy transonic form (`transonic yes`):
+`ddt(psi, p) + div(phid, p) - laplacian(rho rAU, p) == Srho`, with the
+coal's mass source; non-transonic cases use sprayFoam's.
+
+- `coalCloud1` is a reacting multiphase cloud (gas, liquid and solid
+  phases, the solids from `SLGThermo`: `C`, `ash`, `CaCO3` or a
+  `solids` dictionary) with `constantRateDevolatilisation` (volatiles
+  released at a constant rate above `TDevol`, until each is down to
+  `residualCoeff` of its initial mass; `LDevol` latent heat) and
+  `COxidationKineticDiffusionLimitedRate` (char burnout `C(s) + Sb O2 ->
+  CO2` once devolatilisation is done, with the reaction heat shared by
+  `hRetentionCoeff`).
+- `limestoneCloud1` is a thermo-only cloud (`basicThermoCloud`: constant
+  `Cp0`, heat transfer and radiation, no mass transfer).
+- Cloud radiation (`radiation on` in a cloud's `subModels`, `epsilon0`,
+  `f0`): parcels absorb `G/4` and emit `sigma T^4` over their projected
+  area, and each cloud writes `radAreaP`, `radT4` and `radAreaPT4`. The
+  `P1` model takes `binaryAbsorptionEmission` with a `constant` model and
+  `cloudAbsorptionEmission` (the clouds' absorption and emission added to
+  the gas's in the G equation) and `scatterModel cloudScatter`.
+- `fixedTemperatureConstraint` and `limitTemperature` use the cell's
+  mixture for multi-component thermo.
+
+Not yet: other devolatilisation and surface reaction models, the
+`singleMixtureFraction` composition with several phases of one kind,
+`simpleCoalParcelFoam` (steady), soot.
 
 ## sprayFoam cases
 
@@ -405,6 +444,24 @@ cloud sources to ~1e-7 and the cloud summaries to ~1e-9, with explicit
 sources and after a restart from OpenFOAM's iteration 10 as well; a 0.1%
 change of the injection temperature and the dispersion model turned off
 must fail the comparison.
+
+`tests/lagrangian/coal_validation.sh <build-dir>` runs coalChemistryFoam
+on the simplifiedSiwek tutorial (coal and limestone clouds, kEpsilon with
+`stochasticDispersionRAS`, PaSR with the tutorial's CH4/H2 mechanism, P1
+radiation with cloud absorption and emission) for 200 steps of 2e-5 s,
+with the linear solvers converged to 1e-14 and the ignition source
+switched on from the start instead of at 0.1 s, so the gas ignites, the
+coal heats up, dries and devolatilises and the chemistry runs. Every
+parcel of both clouds (matched by `origId`; one particle counter serves
+both clouds, as in OpenFOAM) agrees with OpenFOAM to 1e-11, the carrier
+fields and the cloud sources to 1e-11, the per-step summaries to 1e-10,
+the heat release and the species to 1e-6 (seulex's step control amplifies
+round-off). With devolatilisation 400 times faster the char burns from
+1.1 ms: the burnout rate goes as `exp(-E/(R Tc))` and the chemistry's
+round-off reaches it at 5e-7, everything else stays within 1e-7. A
+restart from OpenFOAM's 2 ms output matches as well, and a 0.1% change of
+the limestone's heat capacity or a 0.5% change of the burnout rate
+constant must fail the comparison.
 
 `tests/lagrangian/spray_validation.sh <build-dir>` runs sprayFoam on the
 aachenBomb tutorial (n-heptane injected at 320 K into air at 800 K and
