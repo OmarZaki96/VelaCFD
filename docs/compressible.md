@@ -500,6 +500,18 @@ As in OpenFOAM v1912's rhoCentralFoam, fvOptions act only on the
 turbulence model equations (their sources for rho, U and e are not
 applied) and `constant/MRFProperties` is not read; the log says so.
 
+`application rhoCentralDyMFoam;` runs the same on a moving mesh (a
+`dynamicMotionSolverFvMesh` in `constant/dynamicMeshDict`), as OpenFOAM
+v1912's rhoCentralDyMFoam: the time step is set first, from the previous
+step's Courant number (none at the first step, so it grows by 1.2), then
+the mesh moves (the motion solver's non-final settings: there is no PIMPLE
+loop) and the fluxes are built on the moved mesh with the volume fluxes
+relative to the motion (`phiv -= meshPhi`) and the pressure work absolute
+(`phiEp += meshPhi (a_pos p_pos + a_neg p_neg)`); the explicit updates and
+the viscous corrections take the old cell volumes on their old levels.
+There is no correctPhi, face momentum or dpdt. Local time stepping on a
+moving mesh is refused.
+
 Refused by name until implemented: other time schemes, `heRhoThermo` and
 the enthalpy.
 
@@ -530,6 +542,7 @@ every time step of the adjustable time stepping:
 | forwardStepRarefied | viscous forwardStep with the step a `maxwellSlipU` (thermal creep and curvature) and `smoluchowskiJumpT` wall |
 | forwardStepLTS (60 steps) | viscous forwardStep with local time stepping, JANAF thermodynamics (both coefficient ranges) and Sutherland viscosity; also compares rDeltaT |
 | forwardStepFvOptions | k-omega SST with fvOptions sources for U, e and k (only k's applied) and an MRFProperties file (not read) |
+| movingCone (to t = 2e-6, about 900 steps) | rhoCentralDyMFoam: the tutorial's cone moving at 160 m/s (velocityComponentLaplacian motion, movingWallVelocity, viscous, wedge); also meshPhi and cellMotionUx (~8e-10; the whole tutorial, 8650 steps to 2e-5, agrees to 7e-9 with identical time steps) |
 
 forwardStep is chaotic over long times (OpenFOAM's own round-off grows to
 5e-4 by t = 0.5), so the gate stops at t = 0.05. Each comparison has a

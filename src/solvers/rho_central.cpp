@@ -52,10 +52,13 @@ void soundSpeedKernel(label n, const scalar* psi, const scalar* p, const scalar*
 }
 
 // Wave speeds and flux weights on every face (zero on empty faces).
-void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* rhoP, const scalar* rhoN,
-                     const Vec3* rhoUP, const Vec3* rhoUN, const scalar* rPsiP, const scalar* rPsiN, const scalar* cP,
-                     const scalar* cN, Vec3* UP, Vec3* UN, scalar* pP, scalar* pN, scalar* aPos, scalar* aNeg,
-                     scalar* aSf, scalar* amaxSf, scalar* aphivP, scalar* aphivN) {
+// Moving: the volume fluxes are made relative to the mesh motion
+// (meshPhi, rhoCentralDyMFoam).
+template <bool Moving>
+void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* meshPhi, const scalar* rhoP,
+                     const scalar* rhoN, const Vec3* rhoUP, const Vec3* rhoUN, const scalar* rPsiP, const scalar* rPsiN,
+                     const scalar* cP, const scalar* cN, Vec3* UP, Vec3* UN, scalar* pP, scalar* pN, scalar* aPos,
+                     scalar* aNeg, scalar* aSf, scalar* amaxSf, scalar* aphivP, scalar* aphivN) {
     parallel_for(
         nf, VELA_LAMBDA(label f) {
             if (v.active(f) <= 0) {
@@ -73,6 +76,10 @@ void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* 
             pN[f] = rhoN[f] * rPsiN[f];
             scalar phivP = dot(up, Sf);
             scalar phivN = dot(un, Sf);
+            if constexpr (Moving) {
+                phivP -= meshPhi[f];
+                phivN -= meshPhi[f];
+            }
             const scalar cSfP = cP[f] * magSf;
             const scalar cSfN = cN[f] * magSf;
             const scalar ap = std::max(std::max(phivP + cSfP, phivN + cSfN), scalar(0));
@@ -98,9 +105,11 @@ void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* 
         });
 }
 
-// Mass, momentum and energy fluxes.
-void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates& s, scalar* phi, Vec3* phiUp,
-                scalar* phiEp) {
+// Mass, momentum and energy fluxes. Moving: the pressure work is made
+// absolute, phiEp += meshPhi*(a_pos p_pos + a_neg p_neg).
+template <bool Moving>
+void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates& s, const scalar* meshPhi, scalar* phi,
+                Vec3* phiUp, scalar* phiEp) {
     const scalar *rhoP = s.rhoP.data(), *rhoN = s.rhoN.data(), *pP = s.pP.data(), *pN = s.pN.data();
     const scalar *eP = s.eP.data(), *eN = s.eN.data();
     const Vec3 *UP = s.UP.data(), *UN = s.UN.data(), *rhoUP = s.rhoUP.data(), *rhoUN = s.rhoUN.data();
@@ -119,6 +128,7 @@ void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates
             phiEp[f] = avP[f] * (rhoP[f] * (eP[f] + scalar(0.5) * magSqr(UP[f])) + pP[f]) +
                        avN[f] * (rhoN[f] * (eN[f] + scalar(0.5) * magSqr(UN[f])) + pN[f]) + aSf[f] * pP[f] -
                        aSf[f] * pN[f];
+            if constexpr (Moving) phiEp[f] += meshPhi[f] * (aP[f] * pP[f] + aN[f] * pN[f]);
         });
 }
 
@@ -147,14 +157,15 @@ scalar localMax(label n, const scalar* x) {
 }
 
 // rDtCells: the per-cell reciprocal time step of localEuler (else rDt).
+// V0: the old cell volumes (the current ones on a static mesh).
 template <class T>
-void explicitUpdateKernel(const FvMeshView m, scalar rDtU, const scalar* rDtCells, const T* x0, const T* sum,
-                          const scalar* sumExtra, T* x) {
+void explicitUpdateKernel(const FvMeshView m, scalar rDtU, const scalar* rDtCells, const scalar* V0, const T* x0,
+                          const T* sum, const scalar* sumExtra, T* x) {
     parallel_for(
         m.nCells, VELA_LAMBDA(label c) {
             const scalar V = m.V[c];
             const scalar rDt = rDtCells ? rDtCells[c] : rDtU;
-            T src = rDt * x0[c] * V - V * (sum[c] / V);
+            T src = rDt * x0[c] * V0[c] - V * (sum[c] / V);
             addExtra(src, V, sumExtra, c);
             x[c] = src / (rDt * V);
         });
@@ -241,6 +252,21 @@ void viscousDdtKernel(const FvMeshView m, scalar rDtU, const scalar* rDtCells, c
         });
 }
 
+// The same on a moving mesh (Euler): source += rDt*rho0*psi0*V0 +
+// V*rDt*(rho*psi - rho0*psi0*V0/V).
+template <class T>
+void viscousDdtMovingKernel(const FvMeshView m, scalar rDt, const scalar* rho, const scalar* rho0, const T* psi,
+                            const T* psi0, scalar* diag, T* src) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            const scalar V0 = m.V0[c];
+            diag[c] += rDt * rho[c] * V;
+            src[c] += rDt * rho0[c] * psi0[c] * V0;
+            src[c] += V * (rDt * (rho[c] * psi[c] - rho0[c] * psi0[c] * V0 / V));
+        });
+}
+
 // source += V*f (an explicit cell field on the right-hand side).
 void addVolumeSourceKernel(const FvMeshView m, const Vec3* f, Vec3* src) {
     parallel_for(m.nCells, VELA_LAMBDA(label c) { src[c] += m.V[c] * f[c]; });
@@ -274,10 +300,15 @@ fv::SurfaceField<T> directed(const fv::surfaceScalarField& dir, const fv::VolFie
 
 // ============================================================== set-up
 
-RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log)
-    : CompressibleSolver(caseDir, log, "central"), faces_(std::make_unique<FaceStates>()) {
+RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+    : CompressibleSolver(caseDir, log, "central", false, "", true, movingMesh), faces_(std::make_unique<FaceStates>()) {
     const fv::FvContext& ctx = *ctx_;
     writePhi_ = false;
+    dynamicMesh_ = movingMesh;
+    // rhoCentralDyMFoam has no correctPhi and no face momentum.
+    motionCorrectPhi_ = false;
+    writeFaceVelocity_ = false;
+    dpdt_.reset();  // no dp/dt term (nor its field) in rhoCentralFoam
     const ThermoProperties& tp = thermo_->properties();
     if (!thermo_->psiThermo())
         io::refuse("thermophysicalProperties", "rhoCentralFoam needs type hePsiThermo (the density is psi*p)");
@@ -433,10 +464,11 @@ void RhoCentralSolver::reconstruct() {
         if (a->size() != nf) *a = Array<scalar>(nf);
     for (Array<Vec3>* a : {&s.UP, &s.UN})
         if (a->size() != nf) *a = Array<Vec3>(nf);
-    waveSpeedKernel(v, nf, kurganov_, s.rhoP.data(), s.rhoN.data(), s.rhoUP.data(), s.rhoUN.data(),
-                    rPsiP.values().data(), rPsiN.values().data(), cP.values().data(), cN.values().data(), s.UP.data(),
-                    s.UN.data(), s.pP.data(), s.pN.data(), s.aPos.data(), s.aNeg.data(), s.aSf.data(), s.amaxSf.data(),
-                    s.aphivP.data(), s.aphivN.data());
+    const auto waveSpeeds = meshMoving() ? waveSpeedKernel<true> : waveSpeedKernel<false>;
+    waveSpeeds(v, nf, kurganov_, meshMoving() ? meshPhi_.data() : nullptr, s.rhoP.data(), s.rhoN.data(), s.rhoUP.data(),
+               s.rhoUN.data(), rPsiP.values().data(), rPsiN.values().data(), cP.values().data(), cN.values().data(),
+               s.UP.data(), s.UN.data(), s.pP.data(), s.pN.data(), s.aPos.data(), s.aNeg.data(), s.aSf.data(),
+               s.amaxSf.data(), s.aphivP.data(), s.aphivN.data());
 }
 
 void RhoCentralSolver::courantNumberCentral(scalar& mean, scalar& max) const {
@@ -454,13 +486,11 @@ void RhoCentralSolver::courantNumberCentral(scalar& mean, scalar& max) const {
     mean = scalar(0.5) * (sumS / sumV) * dt;
 }
 
-void RhoCentralSolver::setDeltaTCentral() {
+void RhoCentralSolver::setDeltaTCentral(scalar co) {
     const io::ControlDict& c = case_.control();
     if (!c.dict.getOrDefault<bool>("adjustTimeStep", false)) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
-    scalar mean = 0, co = 0;
-    courantNumberCentral(mean, co);
     const double maxFact = maxCo / (co + 1e-15);
     const double fact = std::min(std::min(maxFact, 1.0 + 0.1 * maxFact), 1.2);
     time_->setDeltaT(std::min(fact * time_->deltaT(), maxDeltaT));
@@ -539,7 +569,13 @@ void RhoCentralSolver::step() {
     fv::surfaceScalarField phi(ctx, "phi", scalar(0));
     fv::surfaceVectorField phiUp(ctx, "phiUp", Vec3{});
     fv::surfaceScalarField phiEp(ctx, "phiEp", scalar(0));
-    fluxKernel(v, nf, s, phi.values().data(), phiUp.values().data(), phiEp.values().data());
+    const bool moving = meshMoving();
+    if (moving)
+        fluxKernel<true>(v, nf, s, meshPhi_.data(), phi.values().data(), phiUp.values().data(), phiEp.values().data());
+    else
+        fluxKernel<false>(v, nf, s, nullptr, phi.values().data(), phiUp.values().data(), phiEp.values().data());
+    // fvm::ddt on a moving mesh takes the old volumes on the old level.
+    const scalar* V0 = moving ? m.V0 : m.V;
     phi_->values() = phi.values().clone();
 
     // muEff = mu + rho*nut (laminar: mu) and tauMC = muEff*dev2(T(grad(U))).
@@ -564,7 +600,7 @@ void RhoCentralSolver::step() {
     // --- continuity: solve(ddt(rho) + div(phi))
     {
         const Array<scalar> sum = fv::fvc::surfaceIntegrate(phi);
-        explicitUpdateKernel<scalar>(m, rDt, rDtC, rho0.data(), sum.data(), nullptr, rho.internal().data());
+        explicitUpdateKernel<scalar>(m, rDt, rDtC, V0, rho0.data(), sum.data(), nullptr, rho.internal().data());
         rho.updateGhosts();
         evaluateConstraintPatches(rho);
         logDiagonal("rho");
@@ -572,7 +608,7 @@ void RhoCentralSolver::step() {
     // --- momentum: solve(ddt(rhoU) + div(phiUp)), U = rhoU/rho
     {
         const Array<Vec3> sum = fv::fvc::surfaceIntegrate(phiUp);
-        explicitUpdateKernel<Vec3>(m, rDt, rDtC, rhoU0.data(), sum.data(), nullptr, rhoU_->internal().data());
+        explicitUpdateKernel<Vec3>(m, rDt, rDtC, V0, rhoU0.data(), sum.data(), nullptr, rhoU_->internal().data());
         logDiagonal("rhoU", true);
         velocityKernel(nc, rhoU_->internal().data(), rho.internal().data(), U.internal().data());
         U.correctBoundaryConditions();
@@ -582,8 +618,12 @@ void RhoCentralSolver::step() {
             fv::fvVectorMatrix M = fv::fvm::laplacian(muEff, U, schemes_.laplacian("laplacian(muEff," + U.name() + ")"),
                                                       schemes_.grad("grad(U)"));
             M.negate();
-            viscousDdtKernel<Vec3>(m, rDt, rDtC, rho.internal().data(), rho0.data(), U.internal().data(), U0.data(),
-                                   M.ldu().diag().data(), M.source().data());
+            if (moving)
+                viscousDdtMovingKernel<Vec3>(m, rDt, rho.internal().data(), rho0.data(), U.internal().data(), U0.data(),
+                                             M.ldu().diag().data(), M.source().data());
+            else
+                viscousDdtKernel<Vec3>(m, rDt, rDtC, rho.internal().data(), rho0.data(), U.internal().data(), U0.data(),
+                                       M.ldu().diag().data(), M.source().data());
             const fv::volVectorField divTau = fv::fvc::div(*tauMC);
             addVolumeSourceKernel(m, divTau.internal().data(), M.source().data());
             logSolve(M.solve(linearSolver(U.name())));
@@ -606,7 +646,7 @@ void RhoCentralSolver::step() {
             sumSigma = std::make_unique<Array<scalar>>(fv::fvc::surfaceIntegrate(sigmaDotU));
         }
         const Array<scalar> sum = fv::fvc::surfaceIntegrate(phiEp);
-        explicitUpdateKernel<scalar>(m, rDt, rDtC, rhoE0.data(), sum.data(), sumSigma ? sumSigma->data() : nullptr,
+        explicitUpdateKernel<scalar>(m, rDt, rDtC, V0, rhoE0.data(), sum.data(), sumSigma ? sumSigma->data() : nullptr,
                                      rhoE_->internal().data());
         logDiagonal("rhoE");
         internalEnergyKernel(nc, rhoE_->internal().data(), rho.internal().data(), U.internal().data(),
@@ -625,8 +665,12 @@ void RhoCentralSolver::step() {
                 fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
                                    schemes_.grad("grad(" + e.name() + ")"));
             E.negate();
-            viscousDdtKernel<scalar>(m, rDt, rDtC, rho.internal().data(), rho0.data(), e.internal().data(), e0.data(),
-                                     E.ldu().diag().data(), E.source().data());
+            if (moving)
+                viscousDdtMovingKernel<scalar>(m, rDt, rho.internal().data(), rho0.data(), e.internal().data(),
+                                               e0.data(), E.ldu().diag().data(), E.source().data());
+            else
+                viscousDdtKernel<scalar>(m, rDt, rDtC, rho.internal().data(), rho0.data(), e.internal().data(),
+                                         e0.data(), E.ldu().diag().data(), E.source().data());
             logSolve(E.solve(linearSolver(e.name())));
             thermo_->correct();
             rhoEKernel(nc, rho.internal().data(), e.internal().data(), U.internal().data(), rhoE_->internal().data());
@@ -653,21 +697,40 @@ void RhoCentralSolver::step() {
 int RhoCentralSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
+    // rhoCentralDyMFoam: the time step from the previous step's Courant
+    // number (zero at the first step), then the mesh moves and the fluxes
+    // are built on the moved mesh.
+    scalar dymCo = 0;
     while (time_->running()) {
-        reconstruct();
-        profileMark("reconstruction");
-        scalar mean = 0, co = 0;
-        courantNumberCentral(mean, co);
-        log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";
-        if (lts_)
-            setRDeltaTCentral();
-        else
-            setDeltaTCentral();
+        if (dynamicMesh_) {
+            setDeltaTCentral(dymCo);
+        } else {
+            reconstruct();
+            profileMark("reconstruction");
+            scalar mean = 0, co = 0;
+            courantNumberCentral(mean, co);
+            log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";
+            if (lts_)
+                setRDeltaTCentral();
+            else
+                setDeltaTCentral(co);
+        }
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
+        if (dynamicMesh_) {
+            if (meshMoving()) {
+                moveMesh(false, false);  // no PIMPLE loop: never the final iteration
+                profileMark("mesh motion");
+            }
+            reconstruct();
+            profileMark("reconstruction");
+            scalar mean = 0;
+            courantNumberCentral(mean, dymCo);
+            log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(dymCo) << "\n";
+        }
         step();
         profileMark("update");
         ++nIterations_;

@@ -368,6 +368,7 @@ protected:
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
     Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    bool motionCorrectPhi_ = true;  // false: the solver has no correctPhi (rhoCentralDyMFoam)
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;

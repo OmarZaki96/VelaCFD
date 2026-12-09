@@ -628,7 +628,7 @@ void CompressibleSolver::snapshotExtraData(std::vector<io::FieldData>& data) con
     if (dpdt_) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
-    if (meshDynamic() && algorithmDict().getOrDefault<bool>("correctPhi", true)) {
+    if (meshDynamic() && motionCorrectPhi_ && algorithmDict().getOrDefault<bool>("correctPhi", true)) {
         auto& self = const_cast<CompressibleSolver&>(*this);
         self.storeDivRhoU();
         fv::volScalarField div(*ctx_, "divrhoU", scalar(0), "calculated");
