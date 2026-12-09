@@ -288,9 +288,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     if (transient_) {
         dpdt_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "dpdt"));
-        // createDpdt.H: read when present (written with the fields, so a
-        // restart continues with the previous step's dp/dt).
-        if (thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
+        // createDpdt.H: on a dynamic mesh read when present (written with the
+        // fields, so a restart continues with the previous step's dp/dt); on
+        // a static mesh never read nor written.
+        if (meshDynamic() && thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
             const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
             dpdt_->internal().assign(r.internalToHost());
             dpdt_->boundary().assign(r.boundaryToHost());
@@ -827,6 +828,7 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
         *M += divDevRhoReff();
     }
     if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);  // + MRF.DDt(rho, U)
+    addMomentumSource(*M);
     fvOptions_->addSup(*M);                            // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
@@ -1046,6 +1048,8 @@ void CompressibleSolver::solveContinuity() {
     const scalar* r0 = rho0_.c0.data();
     const scalar* r00 = bw ? rho0_.c00.data() : r0;
     scalar* r = rho_->internal().data();
+    const scalar* cs = continuitySource_;
+    const scalar* csp = continuitySuSp_;
     CnStep st;
     const scalar* d0 = nullptr;
     if (cn) {
@@ -1069,6 +1073,14 @@ void CompressibleSolver::solveContinuity() {
                 S = k.cell(c) * r0[c] * m.V0[c];
             }
             S -= V * dp[c];
+            // == SuSp(sp, rho) (moved over: diag -= V max(sp, 0), source
+            // += V min(sp, 0) rho) or the explicit source.
+            if (csp) {
+                const scalar sp = csp[c] / r[c];
+                D -= V * (sp > 0 ? sp : scalar(0));
+                S -= -(V * (sp < 0 ? sp : scalar(0))) * r[c];
+            }
+            if (cs) S += cs[c];
             r[c] = S / D;
         });
     // fvMatrix::solve evaluates the boundary conditions: constraint
@@ -1186,6 +1198,19 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     // rhoSimpleFoam pcEqn.H and rhoPimpleFoam (unless SIMPLErho) start
     // from the thermodynamic density.
     if ((!transient_ && o.consistent) || (transient_ && !simpleRho)) rhoFromThermo();
+    // sprayFoam: rho = max(min(thermo.rho(), rhoMax), rhoMin), rho.relax().
+    const auto sprayRho = [&]() {
+        scalar* rc = rho_->internal().data();
+        scalar* rb = rho_->boundary().data();
+        const scalar lo = rhoMin_, hi = rhoMax_;
+        parallel_for(nc, VELA_LAMBDA(label c) { rc[c] = minS(maxS(rc[c], lo), hi); });
+        parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = minS(maxS(rb[b], lo), hi); });
+        rho_->updateGhosts();
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), transient_ && o.finalOuter);
+        if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
+            relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+    };
+    if (o.sprayP) sprayRho();
     const fv::volScalarField& psi = thermo_->psi();
 
     // psip0 = psi*p before the pressure solution (transient).
@@ -1410,6 +1435,12 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         } else {
             *pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
         }
+        if (o.sprayP && o.Srho) {
+            // == parcels.Srho()
+            scalar* S = pEqn->source().data();
+            const scalar* sr = o.Srho;
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += mv.V[c] * sr[c]; });
+        }
         if (transonic) {
             // Relax the pressure equation to keep it diagonally dominant.
             const double a = fv::relaxFactor(case_.fvSolution(), "equations", pName, transient_ && o.finalOuter);
@@ -1512,6 +1543,32 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
                 relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
         }
+    } else if (legacyPressure_ && o.sprayP) {
+        // sprayFoam pEqn.H: rhoEqn, continuity errors, p.relax, rho, U, K,
+        // dpdt.
+        solveContinuity();
+        continuityErrors(true);
+        relaxP();
+        rhoFromThermo();
+        sprayRho();
+        {
+            const scalar* rc = rho_->internal().data();
+            const scalar* rb = rho_->boundary().data();
+            const scalar mx = parallel::max(
+                std::max(parallel_max<scalar>(
+                             nc, VELA_LAMBDA(label c) { return rc[c]; }, -kGreat),
+                         parallel_max<scalar>(
+                             nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? rb[b] : -kGreat; }, -kGreat)));
+            const scalar mn = parallel::min(std::min(
+                -parallel_max<scalar>(
+                    nc, VELA_LAMBDA(label c) { return -rc[c]; }, -kGreat),
+                -parallel_max<scalar>(
+                    nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? -rb[b] : -kGreat; }, -kGreat)));
+            log_ << "rho min/max : " << num(mn) << " " << num(mx) << "\n";
+        }
+        correctVelocity();
+        updateK();
+        updateDpdt();
     } else if (legacyPressure_) {
         // reactingFoam pEqn.H: rhoEqn, continuity errors, p.relax, U, K,
         // pressure limits, rho = thermo.rho(), dpdt.
@@ -2223,7 +2280,7 @@ void CompressibleSolver::writeFieldsRho() {
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
-    if (dpdt_ && thermo_->dpdt()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
+    if (dpdt_ && thermo_->dpdt() && meshDynamic()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     addWriteData(data);
