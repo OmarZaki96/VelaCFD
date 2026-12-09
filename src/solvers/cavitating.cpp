@@ -26,6 +26,16 @@ namespace vela::solvers {
 
 namespace {
 
+// o = a b on n entries (free functions: nvcc allows no device lambdas in
+// constructors).
+void multiplyInto(label n, const scalar* a, const scalar* b, scalar* o) {
+    parallel_for(n, VELA_LAMBDA(label i) { o[i] = a[i] * b[i]; });
+}
+// o = 1 - a on n entries.
+void oneMinusInto(label n, const scalar* a, scalar* o) {
+    parallel_for(n, VELA_LAMBDA(label i) { o[i] = scalar(1) - a[i]; });
+}
+
 #ifdef VELA_SINGLE_PRECISION
 constexpr scalar kSmall = 1e-6f;  // OpenFOAM SMALL (float)
 #else
@@ -183,10 +193,7 @@ CavitatingSolver::CavitatingSolver(const std::string& caseDir, std::ostream& log
     {
         rhoPhi_ = std::make_unique<fv::surfaceScalarField>(ctx, "rhoPhi", scalar(0));
         const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
-        const scalar* r = rf.values().data();
-        const scalar* ph = phi_->values().data();
-        scalar* o = rhoPhi_->values().data();
-        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = r[f] * ph[f]; });
+        multiplyInto(ctx.nFaces(), rf.values().data(), phi_->values().data(), rhoPhi_->values().data());
     }
     readPhases();
 
@@ -198,14 +205,8 @@ CavitatingSolver::CavitatingSolver(const std::string& caseDir, std::ostream& log
     alphaData_ = case_.readField(a1, startTimeName_);
     alpha1_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, alphaData_));
     alpha2_ = std::make_unique<fv::volScalarField>(ctx, "alpha." + phase2_, scalar(0), "calculated");
-    {
-        const scalar* ai = alpha1_->internal().data();
-        const scalar* ab = alpha1_->boundary().data();
-        scalar* oi = alpha2_->internal().data();
-        scalar* ob = alpha2_->boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = scalar(1) - ai[i]; });
-        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = scalar(1) - ab[i]; });
-    }
+    oneMinusInto(nc, alpha1_->internal().data(), alpha2_->internal().data());
+    oneMinusInto(nb, alpha1_->boundary().data(), alpha2_->boundary().data());
     ctx_->registry().add(*alpha1_);
     nu_ = std::make_unique<fv::volScalarField>(ctx, "nu", scalar(0), "calculated");
     mixtureNu(nc, alpha1_->internal().data(), rho1_, rho2_, nu1_, nu2_, nu_->internal().data());
@@ -654,10 +655,11 @@ void CavitatingSolver::courantNumbers(scalar& mean, scalar& co, scalar& acoustic
             e.v[3] = a / v.m.V[c];
             return e;
         });
-    const double mx = parallel::max(static_cast<double>(q.v[2]));
-    const double ma = parallel::max(static_cast<double>(q.v[3]));
-    const double sp = parallel::sum(static_cast<double>(q.v[0]));
-    const double sv = parallel::sum(static_cast<double>(q.v[1]));
+    const double mx = parallel::max(q.v[2]);
+    const double ma = parallel::max(q.v[3]);
+    scalar sums[2] = {q.v[0], q.v[1]};
+    parallel::sum(sums, 2);
+    const double sp = sums[0], sv = sums[1];
     const double dt = time_->deltaT();
     co = static_cast<scalar>(0.5 * mx * dt);
     mean = static_cast<scalar>(0.5 * (sp / sv) * dt);
