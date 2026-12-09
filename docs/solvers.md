@@ -16,6 +16,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (`heheuPsiThermo`); see [premixed.md](premixed.md) | `PIMPLE` |
 | `vela` | `XiDyMFoam` | XiFoam on a moving mesh (`dynamicMeshDict`); see [premixed.md](premixed.md#xidymfoam-moving-meshes) | `PIMPLE` |
 | `vela` | `coldEngineFoam` | cold-flow engine: compressible PIMPLE on a layered piston mesh (`constant/engineGeometry`); see [engine.md](engine.md) | `PIMPLE` |
+| `vela` | `sonicDyMFoam` | sonicFoam on a moving mesh (`dynamicMeshDict`); see [compressible.md](compressible.md#sonicdymfoam-moving-meshes) | `PIMPLE` |
 | `vela` | `chemFoam` | single-cell chemistry at constant pressure or volume (`initialConditions`); see [chem.md](chem.md) | none |
 | `vela` | `fireFoam` | buoyant fires and turbulent diffusion flames: single-step reaction (EDM, infinitelyFastChemistry), radiation, hydrostatic initialisation of `p_rgh`; see [fire.md](fire.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |

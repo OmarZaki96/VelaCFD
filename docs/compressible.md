@@ -13,6 +13,7 @@ linear solvers are converged tightly. `phi` is the mass flux.
 | `velaRhoPimple` | `rhoPimpleFoam` | transient PIMPLE / PISO, SIMPLEC, transonic | `PIMPLE` |
 | `velaRhoPimpleAdiabatic` | `rhoPimpleAdiabaticFoam` | transient PIMPLE, isentropic temperature (low Mach number aeroacoustics) | `PIMPLE` |
 | `velaSonic` | `sonicFoam` | transient PIMPLE, transonic pressure equation, internal energy | `PIMPLE` |
+| `vela` | `sonicDyMFoam` | sonicFoam on a moving mesh (`dynamicMeshDict`) | `PIMPLE` |
 | `velaSonicLiquid` | `sonicLiquidFoam` | transient PIMPLE, liquid of constant compressibility, laminar | `PIMPLE` |
 | `velaRhoCentral` | `rhoCentralFoam` | density-based, explicit central schemes (Kurganov, Tadmor) | none |
 
@@ -251,6 +252,23 @@ Refused by name until implemented: time schemes other than Euler, MRF
 zones, fvOptions on the pressure equation. Laminar, RAS and LES models
 work as in rhoPimpleFoam.
 
+### sonicDyMFoam: moving meshes
+
+`vela` with `application sonicDyMFoam` runs sonicFoam on a mesh moved by
+`constant/dynamicMeshDict` (the motion solvers of [Moving
+meshes](solvers.md#moving-meshes)), as OpenFOAM v1912's sonicDyMFoam: the
+Courant number and `adjustTimeStep` (setDeltaT, maxCo) before the time
+increment, then the mesh moves once per time step, before the continuity
+equation, with `correctPhi` (on by default: the compressible flux
+correction of rhoPimpleFoam, whose `fvm::ddt(psi, pcorr)` creates psi's old
+level) and `rho min/max` printed after it. The face momentum rhoUf is read
+or interpolated at the start and corrected after each pressure corrector;
+phid is made relative to the mesh motion, the pressure equation's
+`ddt(psi, p)` uses the old cell volumes, and the step ends with the
+density of the last continuity equation (sonicDyMFoam has no final rho =
+thermo.rho(), unlike sonicFoam). Mesh refinement (`dynamicRefineFvMesh`)
+is refused.
+
 `supersonicFreestream` (velocity): a mixed condition for supersonic far
 fields that turns the cell velocity by the Prandtl-Meyer angle for the
 local pressure (expansion where p >= pInf, compression where p < pInf) from
@@ -270,6 +288,7 @@ alphat for prism) to 1e-6 of the largest value (in practice 1e-12):
 | shockTube (to t = 0.007, 700 steps) | setFields initial state, the tutorial's limitedLinear schemes |
 | forwardStep (to t = 0.05) | Mach 3 over a step, nOuterCorrectors 2; e, K and div(phiv,p) with linearUpwind |
 | prism (to t = 1e-4, 200 steps) | k-epsilon with wall functions, compressible::alphatWallFunction, `supersonicFreestream` far field, `waveTransmissive` outlet, limitedLinearV |
+| movingCone (sonicDyMFoam, to t = 5e-7, 50 steps of 1e-8) | wedge mesh moved by velocityComponentLaplacian with the wedge point correction, correctPhi, rhoUf, movingWallVelocity; linearUpwind for U, e, K and div(phid,p) (a uniform start on deforming cells) |
 
 Two tutorial settings are changed where a round-off difference from the
 linear solvers would switch a discrete decision: forwardStep starts from a

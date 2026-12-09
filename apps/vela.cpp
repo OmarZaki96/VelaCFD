@@ -124,6 +124,7 @@ enum class Kind {
     coldEngine,
     xi,
     xiDyM,
+    sonicDyM,
     inter,
     rhoCentral,
     sonic,
@@ -269,6 +270,7 @@ const std::vector<Application> applications = {
     {"thermoFoam", Kind::thermo,
      "energy transport and thermodynamics on a frozen flow field, SIMPLE or PIMPLE (laminar, RAS, LES; radiation)"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
+    {"sonicDyMFoam", Kind::sonicDyM, "sonicFoam on a moving mesh (dynamicMeshDict)"},
     {"sonicLiquidFoam", Kind::sonicLiquid,
      "transient trans-sonic/supersonic compressible liquid, constant compressibility, PIMPLE (laminar)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
@@ -569,6 +571,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:
                 return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
+            case Kind::sonicDyM:
+                return apps::runSolver<solvers::SonicDyMSolver>(o, label.c_str());
             case Kind::sonicLiquid:
                 return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
             case Kind::rhoPimpleAdiabatic:

@@ -11,12 +11,12 @@
 #include "vela/solvers/compressible.hpp"
 
 #include <algorithm>
-#include <set>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 
@@ -171,18 +171,19 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                        bool buoyant, const std::string& region, bool rhoIO, bool movingMesh,
-                                       bool premixed, bool overset, bool engineMesh)
+                                       bool premixed, bool overset, bool engineMesh, bool sonic)
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
           s.movingMesh = movingMesh || engineMesh;
           s.overset = overset;
           s.engineMesh = engineMesh;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
-          s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
+          s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && !sonic && algorithm == "PIMPLE";
           return s;
       }()) {
     transient_ = algorithm_ != "SIMPLE";
     buoyant_ = buoyant;
+    sonic_ = sonic;
     rhoIO_ = rhoIO;
     const fv::FvContext& ctx = *ctx_;
     ctx_->registry().setMassFlux("phi");  // kg/s
@@ -2324,7 +2325,8 @@ void CompressibleSolver::writeFieldsRho() {
 
 void CompressibleSolver::setupMeshMotionRho() {
     if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
-    if (transonic_) io::refuse("dynamicMesh", "the transonic pressure equation on a moving mesh is not supported yet");
+    if (transonic_ && !sonic_)
+        io::refuse("dynamicMesh", "the transonic pressure equation on a moving mesh is not supported yet");
     if (!jayatilleke_.empty())
         io::refuse("dynamicMesh", "compressible::alphatJayatillekeWallFunction on a moving mesh is not supported yet");
     for (const std::string& term : {std::string("ddt(rho)"), std::string("ddt(rho,U)"), std::string("ddt(p)"),
@@ -2956,7 +2958,8 @@ void RhoPorousSimpleSolver::correctPressurePorous(fv::fvVectorMatrix& UEqn, labe
 
 // ============================================================== sonicFoam
 
-SonicSolver::SonicSolver(const std::string& caseDir, std::ostream& log) : CompressibleSolver(caseDir, log, "PIMPLE") {
+SonicSolver::SonicSolver(const std::string& caseDir, std::ostream& log, bool moving)
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, moving, false, false, false, true) {
     const thermo::ThermoProperties& tp = thermo_->properties();
     if (!thermo_->psiThermo())
         io::refuse("thermophysicalProperties", "sonicFoam needs type hePsiThermo (the density is psi*p)");
@@ -2985,7 +2988,8 @@ SonicSolver::SonicSolver(const std::string& caseDir, std::ostream& log) : Compre
                                      "sonicFoam starts from thermo.rho() and never reads rho", true});
     }
     const io::ControlDict& c = case_.control();
-    if (c.dict.getOrDefault<bool>("adjustTimeStep", false))
+    // sonicDyMFoam adjusts the time step (setDeltaT.H), sonicFoam does not.
+    if (!moving && c.dict.getOrDefault<bool>("adjustTimeStep", false))
         io::notices().ignored(case_.control().dict, "adjustTimeStep",
                               "sonicFoam runs with the fixed deltaT (as OpenFOAM's sonicFoam)");
 }
@@ -3050,6 +3054,11 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
         scalar* pd = phid.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) { pd[f] = v.active(f) > 0 ? sf[f] * (fh[f] + cr[f] / rf[f]) : scalar(0); });
+        if (meshMoving()) {
+            // fvc::makeRelative(phid, psi, U): phid -= interpolate(psi)*meshPhi.
+            const scalar* m = meshPhi_.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { pd[f] -= sf[f] * m[f]; });
+        }
     }
 
     // fvm::ddt(psi, p) (Euler): psi's old level is created by this first use.
@@ -3076,7 +3085,7 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = mv.V[c];
                     D[c] = rDt * ps[c] * V + D[c];
-                    S[c] = rDt * ps0[c] * pp0[c] * V + S[c];
+                    S[c] = rDt * ps0[c] * pp0[c] * mv.V0[c] + S[c];
                 });
         }
         pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
@@ -3107,6 +3116,8 @@ void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureC
         fvOptions_->correct(U);
     }
     updateK();
+    // fvc::correctRhoUf(rhoUf, rho, U, phi)
+    if (meshMoving()) correctRhoUf();
 }
 
 void SonicSolver::step() {
@@ -3121,7 +3132,27 @@ void SonicSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    if (meshMoving()) {
+        // sonicDyMFoam: the mesh moves once, before the continuity equation
+        // (divrhoU from the mesh before the move); correctPhi defaults to on.
+        const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
+        if (correctPhi) {
+            storeDivRhoU();
+            // CorrectPhi's fvm::ddt(psi, pcorr) creates psi's old level
+            // (the pressure equation then uses it).
+            psi0_.ensure0(thermo_->psi().internal(), thermo_->psi().boundary());
+        }
+        d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+        moveMesh(correctPhi, false);        // outside the PIMPLE loop: not the final iteration
+        profileMark("mesh motion");
+    }
     solveContinuity();
+    if (meshMoving()) {
+        const auto r = rho_->internal().toHost();
+        scalar lo = r.empty() ? 0 : r[0], hi = lo;
+        for (scalar x : r) lo = std::min(lo, x), hi = std::max(hi, x);
+        log_ << "rho min/max : " << num(parallel::min(lo)) << " " << num(parallel::max(hi)) << "\n";
+    }
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
@@ -3141,20 +3172,37 @@ void SonicSolver::step() {
         if (!turbFinalOnly || final) correctTurbulence(final);
         profileMark("turbulence");
     }
-    rhoFromThermo();
+    // sonicFoam ends the step with rho = thermo.rho(); sonicDyMFoam keeps
+    // the density of the last continuity equation.
+    if (!meshMoving()) rhoFromThermo();
 }
 
 int SonicSolver::run() {
     scalar mean = 0, co = 0;
+    const bool moving = meshMoving();
+    if (moving) {
+        // sonicDyMFoam: compressibleCourantNo.H and setInitialDeltaT.H.
+        courantNumberRho(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        adjustDeltaT(true, co);
+    }
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     while (time_->running()) {
+        if (moving) {
+            // The Courant number and setDeltaT.H before the time increment.
+            courantNumberRho(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            adjustDeltaT(false, co);
+        }
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
-        courantNumberRho(mean, co);
-        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        if (!moving) {
+            courantNumberRho(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();

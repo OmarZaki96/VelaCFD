@@ -95,9 +95,12 @@ public:
     // movingMesh: the solver moves the mesh of a dynamicMeshDict
     // (rhoPimpleFoam).
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
+    // sonic: sonicFoam/sonicDyMFoam (the transonic pressure equation is
+    // theirs, so it moves with the mesh; no refinement).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
-                       bool premixed = false, bool overset = false, bool engineMesh = false);
+                       bool premixed = false, bool overset = false, bool engineMesh = false,
+                       bool sonic = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -364,7 +367,7 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
-    Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    Array<scalar> divRhoU_;       // moving mesh with correctPhi
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
@@ -375,6 +378,7 @@ protected:
     scalar rhoMin_ = 0, rhoMax_ = 0;
     scalar initialMass_ = 0;
     bool transonic_ = false;
+    bool sonic_ = false;  // sonicFoam / sonicDyMFoam
     // Turbulent thermal diffusivity (RAS models): alphat field, model Prt,
     // and Prt per boundary face of compressible::alphatWallFunction
     // patches (0 elsewhere).
@@ -448,7 +452,9 @@ private:
 // is fixed (sonicFoam never adjusts it) and rho is not written.
 class SonicSolver : public CompressibleSolver {
 public:
-    SonicSolver(const std::string& caseDir, std::ostream& log);
+    // moving: sonicDyMFoam (the mesh of a dynamicMeshDict moves once at the
+    // start of each time step, before the continuity equation).
+    SonicSolver(const std::string& caseDir, std::ostream& log, bool moving = false);
     int run() override;
     void step();
     // pEqn.H of sonicFoam (public for nvcc device lambdas).
@@ -459,6 +465,12 @@ private:
     // (OpenFOAM's psi.oldTime(): in the first step that is psi after the
     // first energy equation).
     TimeLevels<scalar> psi0_;
+};
+
+// sonicDyMFoam: sonicFoam on a moving mesh.
+class SonicDyMSolver : public SonicSolver {
+public:
+    SonicDyMSolver(const std::string& caseDir, std::ostream& log) : SonicSolver(caseDir, log, true) {}
 };
 
 // rhoPimpleAdiabaticFoam: transient PIMPLE for weakly compressible, low Mach

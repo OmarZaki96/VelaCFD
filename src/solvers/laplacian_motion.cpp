@@ -309,7 +309,9 @@ public:
             if (p.type == "wedge" && p.size > 0 && mode_ == 0) {
                 Vec3 s{0, 0, 0};
                 for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
-                const Vec3 n = unit(s / static_cast<scalar>(p.size));
+                // OpenFOAM's wedge patch normal: the plain average of the
+                // face unit normals (not normalised again).
+                const Vec3 n = s / static_cast<scalar>(p.size);
                 auto part = [](scalar x) {
                     return x > 0 ? std::max(x, scalar(0.5)) - scalar(0.5) : -(std::max(-x, scalar(0.5)) - scalar(0.5));
                 };

@@ -1,0 +1,1 @@
+- `sonicDyMFoam`: sonicFoam on moving meshes (`dynamicMeshDict`), matching OpenFOAM v1912 on the movingCone tutorial to 6e-10 over 50 steps (gate movingCone in `tests/compressible/sonic_validation.sh`).
