@@ -4415,5 +4415,75 @@ EOF2
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
 fi
 
+if selected createBoxTurb; then
+    # decayIsoTurb as its Allrun runs it (createBoxTurb -createBlockMesh,
+    # decomposePar, createBoxTurb -parallel), smaller and with fewer modes,
+    # serial and on 2, 3 and 4 processors, binary and ASCII: mesh, log and the
+    # U, k and div(U) files (headers included) must be identical.
+    B=$WORK/createBoxTurb
+    rm -rf "${B:?}" && mkdir -p "$B"
+    DIT=$TUT/incompressible/pimpleFoam/LES/decayIsoTurb
+    cbt_norm() { sed -n '/^Create time/,$p' "$1" | sed -E 's/^ExecutionTime = .*/ExecutionTime/'; }
+    cbt_body() { sed -n '/^FoamFile/,$p' "$1"; }
+    cbt_pair() {  # name "Nx Ny Nz" nModes np controlDict-sed decomposition-n [vela-dict-sed]
+        local name=$1 N=$2 nm=$3 np=$4 csed=$5 nvec=$6 vsed=${7:-}
+        local D=$B/$name bad=""
+        cp -r "$DIT" "$D.of" && chmod -R u+w "$D.of"
+        sed -i "s/(64 64 64)/($N)/; s/nModes      5000/nModes      $nm/" "$D.of/constant/createBoxTurbDict"
+        [ -n "$csed" ] && sed -i "$csed" "$D.of/system/controlDict"
+        rm -rf "$D.of/0" && cp -r "$D.of/0.orig" "$D.of/0"
+        cp -r "$D.of" "$D.vela"
+        [ -n "$vsed" ] && sed -i "$vsed" "$D.vela/constant/createBoxTurbDict"
+        (cd "$D.of" && PWD=$D.of createBoxTurb -createBlockMesh >log.cbm 2>&1) || { echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+        (cd "$D.vela" && "$BUILD/vela" createBoxTurb -createBlockMesh >log.cbm 2>&1) || {
+            echo "FAIL $name: vela failed: $(tail -1 "$D.vela/log.cbm")"; fail=1; return; }
+        diff -q <(cbt_norm "$D.of/log.cbm") <(cbt_norm "$D.vela/log.cbm") >/dev/null || bad="$bad log.cbm"
+        python3 "$HERE/compare_block_mesh.py" "$D.of/constant/polyMesh" "$D.vela/constant/polyMesh" >/dev/null || bad="$bad mesh"
+        [ "$(ls "$D.of/constant/polyMesh")" = "$(ls "$D.vela/constant/polyMesh")" ] || bad="$bad polyMesh-files"
+        local dirs=.
+        if [ "$np" -gt 1 ]; then
+            for d in "$D.of" "$D.vela"; do
+                sed -i "s/numberOfSubdomains.*/numberOfSubdomains $np;/; s/n           (2 2 2)/n           ($nvec)/" \
+                    "$d/system/decomposeParDict"
+                (cd "$d" && PWD=$d decomposePar >log.dp 2>&1)
+            done
+            (cd "$D.of" && PWD=$D.of mpirun --allow-run-as-root --oversubscribe -np "$np" createBoxTurb -parallel \
+                >log.cbt 2>&1) || { echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+            (cd "$D.vela" && "$BUILD/vela" createBoxTurb -parallel >log.cbt 2>&1) || {
+                echo "FAIL $name: vela failed: $(tail -1 "$D.vela/log.cbt")"; fail=1; return; }
+            dirs=$(cd "$D.of" && ls -d processor*)
+        else
+            (cd "$D.of" && PWD=$D.of createBoxTurb >log.cbt 2>&1) || { echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+            (cd "$D.vela" && "$BUILD/vela" createBoxTurb >log.cbt 2>&1) || {
+                echo "FAIL $name: vela failed: $(tail -1 "$D.vela/log.cbt")"; fail=1; return; }
+        fi
+        diff -q <(cbt_norm "$D.of/log.cbt") <(cbt_norm "$D.vela/log.cbt") >/dev/null || bad="$bad log"
+        local p f
+        for p in $dirs; do
+            for f in U k "div(U)"; do
+                cmp -s <(cbt_body "$D.of/$p/0/$f") <(cbt_body "$D.vela/$p/0/$f") || bad="$bad $p/$f"
+            done
+        done
+        if [ -n "$vsed" ]; then
+            if [ -n "$bad" ]; then echo "ok   $name (must-fail control failed as it should)"
+            else echo "FAIL $name: must-fail control passed"; fail=1; fi
+            return
+        fi
+        if [ -n "$bad" ]; then echo "FAIL $name: differs:$bad"; fail=1; return; fi
+        echo "ok   $name"
+        [ -n "${VELA_KEEP:-}" ] || rm -rf "${D:?}.of" "${D:?}.vela"
+    }
+    if [ -d "$DIT" ]; then
+        ASCII='s/^writeFormat     binary;/writeFormat     ascii;/'
+        cbt_pair createBoxTurb_serial "6 5 4" 30 1 "" ""
+        cbt_pair createBoxTurb_ascii "5 7 3" 40 1 "$ASCII; s/^writePrecision  6;/writePrecision  12;/" ""
+        cbt_pair createBoxTurb_parallel2 "6 5 4" 30 2 "" "2 1 1"
+        cbt_pair createBoxTurb_parallel3 "6 5 4" 20 3 "" "1 3 1"
+        cbt_pair createBoxTurb_parallel4 "6 6 4" 25 4 "$ASCII" "2 2 1"
+        cbt_pair createBoxTurb_control "6 5 4" 30 1 "" "" "s/nModes      30/nModes      31/"
+    fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${B:?}"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

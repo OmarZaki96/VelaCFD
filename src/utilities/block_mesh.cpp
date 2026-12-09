@@ -362,6 +362,10 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
         }
     }
     b.points.resize(static_cast<std::size_t>(b.nPoints()));
+    bool curvedBlock = false;
+    for (int e = 0; e < 12; ++e)
+        if (curves.count({b.v[static_cast<std::size_t>(kEdge[e][0])], b.v[static_cast<std::size_t>(kEdge[e][1])]}))
+            curvedBlock = true;
     for (int k = 0; k <= b.n[2]; ++k)
         for (int j = 0; j <= b.n[1]; ++j)
             for (int i = 0; i <= b.n[0]; ++i) {
@@ -385,21 +389,37 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
                                             {1 - x1, y0, 1 - x2, y3}};
                 const double par[12] = {x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3};
                 const std::size_t idx[3] = {I, J, K};
+                // OpenFOAM's block::createPoints: the block vertices as
+                // given; else the edge points weighted per direction
+                // (normalised), summed in edge order and divided by 3, plus
+                // the curved-edge corrections when the block has curved edges.
+                const bool atI = i == 0 || i == b.n[0], atJ = j == 0 || j == b.n[1], atK = k == 0 || k == b.n[2];
+                if (atI && atJ && atK) {
+                    const int corner = (k == 0 ? 0 : 4) + (j == 0 ? (i == 0 ? 0 : 1) : (i == 0 ? 3 : 2));
+                    b.points[static_cast<std::size_t>(b.pointIndex(i, j, k))] =
+                        verts[static_cast<std::size_t>(b.v[static_cast<std::size_t>(corner)])];
+                    continue;
+                }
                 double imp[12];
-                double sum = 0, sumDir[3] = {0, 0, 0};
+                double sumDir[3] = {0, 0, 0};
                 for (int e = 0; e < 12; ++e) {
                     const double t = par[e];
                     imp[e] = (1 - t) * ends[e][0] * ends[e][1] + t * ends[e][2] * ends[e][3];
-                    sum += imp[e];
                     sumDir[e / 4] += imp[e];
                 }
-                Vec3 p{}, corr{};
-                for (int e = 0; e < 12; ++e) {
-                    const std::size_t m = idx[e / 4];
-                    p += imp[e] * straight[e][m];
-                    corr += (imp[e] / sumDir[e / 4]) * (curved[e][m] - straight[e][m]);
+                for (int e = 0; e < 12; ++e) imp[e] /= sumDir[e / 4];
+                Vec3 p = imp[0] * straight[0][I];
+                for (int e = 1; e < 12; ++e) p += imp[e] * straight[e][idx[e / 4]];
+                p /= scalar(3);
+                if (curvedBlock) {
+                    Vec3 corr = imp[0] * (curved[0][I] - straight[0][I]);
+                    for (int e = 1; e < 12; ++e) {
+                        const std::size_t m = idx[e / 4];
+                        corr += imp[e] * (curved[e][m] - straight[e][m]);
+                    }
+                    p += corr;
                 }
-                b.points[static_cast<std::size_t>(b.pointIndex(i, j, k))] = p / sum + corr;
+                b.points[static_cast<std::size_t>(b.pointIndex(i, j, k))] = p;
             }
 }
 

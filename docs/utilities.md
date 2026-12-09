@@ -41,6 +41,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZeroDirectory` | createZeroDirectory | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
+| `vela createBoxTurb` | createBoxTurb | done |
 | `vela snappyHexMesh` | snappyHexMesh | stage 1: castellation with refinement shells (no surfaces, snapping or layers yet) |
 
 ## setFields
@@ -1596,3 +1597,29 @@ and a sheared, graded block (box, sphere, cylinder, `outside` mode, levels
 up to 3, `nCellsBetweenLevels 2`, two shells, output to a new time): mesh,
 zones, level files, `wrongFaces` and log all identical. A must-fail control
 changes a sphere's radius; a dict with `snap true` must be refused.
+
+## createBoxTurb
+
+```bash
+vela createBoxTurb [-case <dir>] [-createBlockMesh] [-parallel]
+```
+
+Creates a box of isotropic turbulence from `constant/createBoxTurbDict`
+(`L`, `N`, `nModes` and the energy spectrum `Ek`, any Function1), as
+OpenFOAM v1912's createBoxTurb does: `nModes` equidistant wave numbers
+between 2&pi;/min(L) and &pi;/min(L/N), each with a random direction,
+velocity direction and phase from OpenFOAM's `Random(1234)` stream, summed
+in the same order so U, `k` and `div(U)` (Gauss linear) are OpenFOAM's to
+the last bit. `-createBlockMesh` writes the L-sized box with N cells and
+three cyclic pairs (patch0..patch5) instead. `-parallel` runs every
+`processor*` directory in one process and keeps v1912's parallel
+behaviour: the other processes draw only the phases from their own random
+stream, and `div(U)` sees zero U on processor faces.
+
+### Validation
+
+The `createBoxTurb` section of `tests/utilities/openfoam_validation.sh`
+runs the decayIsoTurb tutorial's steps (smaller box, fewer modes) serial
+in binary and ASCII and decomposed on 2, 3 and 4 processors: mesh, logs
+and every U, k and div(U) file identical. A must-fail control changes
+`nModes`.

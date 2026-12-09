@@ -1,0 +1,1 @@
+- `vela blockMesh` computes block points in OpenFOAM's order (normalised edge weights, sum / 3, vertices as given), so points are bit-identical to v1912's; `table` Function1 values interpolate with OpenFOAM's weights.

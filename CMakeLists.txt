@@ -261,6 +261,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_zero_directory.cpp
   src/utilities/chemkin_to_foam.cpp
   src/utilities/pdr_block_mesh.cpp
+  src/utilities/create_box_turb.cpp
   src/utilities/snappy_hex_mesh.cpp
   src/utilities/mesh_quality.cpp
   src/utilities/hex_refinement_faces.cpp

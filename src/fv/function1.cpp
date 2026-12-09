@@ -101,8 +101,11 @@ public:
         const auto& hi = *it;
         const auto& lo = *(it - 1);
         if (step_) return lo.second;
-        const scalar f = static_cast<scalar>((x - lo.first) / (hi.first - lo.first));
-        return lo.second + (hi.second - lo.second) * f;
+        // OpenFOAM's linearInterpolationWeights: w0 = (x1 - x)/(x1 - x0),
+        // w1 = 1 - w0, value = w0 y0 + w1 y1 (same rounding).
+        const double w0 = (hi.first - x) / (hi.first - lo.first);
+        const double w1 = 1.0 - w0;
+        return lo.second * static_cast<scalar>(w0) + hi.second * static_cast<scalar>(w1);
     }
 
 private:
