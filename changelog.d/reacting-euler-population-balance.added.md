@@ -1,0 +1,1 @@
+- reactingTwoPhaseEulerFoam cases: the population balance (`populationBalanceTwoPhaseSystem`, `velocityGroup` diameters with CoulaloglouTavlarides coalescence, exponential/uniformBinary breakup and densityChange drift), so the RAS bubbleColumnPolydisperse tutorial runs (validated against OpenFOAM v1912 to ~5e-10).

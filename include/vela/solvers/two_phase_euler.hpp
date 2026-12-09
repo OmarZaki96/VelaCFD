@@ -81,7 +81,7 @@ public:
         // Diameter: constant d, isothermal d0 (p0/p)^(1/3), or IATE (the
         // interfacial area concentration kappai transported, d = 6/kappai
         // limited to [dMin, dMax]).
-        bool isothermal = false, iate = false;
+        bool isothermal = false, iate = false, velocityGroup = false;
         // reactingEulerFoam: the isothermal diameter as fluid.correct() left
         // it (the pressure at the start of the outer corrector).
         std::unique_ptr<fv::volScalarField> dStored;
@@ -359,6 +359,14 @@ public:
     void correctIATEReacting(int i, bool finalIter);
     void iateDsm(int i, fv::volScalarField& d) const;
     void iateSource(int i, Array<scalar>& R) const;
+    // reactingTwoPhaseEulerFoam's population balance (velocityGroup
+    // diameter, reacting_population_balance.cpp): read, fields, and the
+    // size-group equations after the phase fractions (fluid.solve()).
+    void readPopulationBalance(const io::Dictionary& pp);
+    void initPopulationBalance();
+    void solvePopulationBalance(bool finalIter);
+    void popBalSources();
+    void popBalSauterDiameter();
     // contErrs.H.
     void continuityErrors(int i);
     // (fvOptions(alpha, rho) & rho) of phase i, the option mass source per
@@ -515,6 +523,32 @@ private:
     MBlending mblending_[6];
     scalar deltaN_ = 0;
     bool reacting_ = false;
+    // populationBalanceTwoPhaseSystem: one population balance with one
+    // velocity group (the phase whose diameterModel is velocityGroup).
+    struct PopulationBalance {
+        bool on = false;
+        std::string name, pairName;
+        int phase = -1, cont = -1;
+        scalar formFactor = 0;
+        io::FieldData fData;  // f.<phase>.<name>: the size groups' patch types
+        std::unique_ptr<fv::volScalarField> fField;
+        struct Group {
+            std::string name;
+            scalar d = 0, x = 0, value = 0;
+            io::FieldData data;
+            std::unique_ptr<fv::volScalarField> f;
+            Array<scalar> f0;
+        };
+        std::vector<Group> groups;
+        std::vector<std::array<scalar, 2>> coalescence;  // CoulaloglouTavlarides C1, C2
+        std::vector<std::array<scalar, 2>> breakup;      // exponential C, exponent (uniformBinary)
+        int nDrift = 0;                                  // densityChange
+        std::vector<std::vector<scalar>> nik;            // uniformBinary [k][i]
+        label sourceUpdateCounter = 0;
+        std::vector<Array<scalar>> Su, SuSp;
+        Array<scalar> dmdt;
+    };
+    PopulationBalance popBal_;
     bool firstKinematics_ = true;  ///< reacting: DUDt and K not evaluated yet this run
     bool multiphaseSystem_ = false;
     io::FieldData pData_, dgdtData_;

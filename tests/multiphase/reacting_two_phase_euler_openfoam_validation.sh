@@ -48,6 +48,10 @@
 #   LBend, LBendSeeded, LBendSeededPU, LBendFriction
 #                           kinetic theory with Johnson-Jackson walls and
 #                           Schaeffer friction (see below)
+#   bubbleColumnPolydisperse, bubbleColumnPolydisperseRenorm,
+#   bubbleColumnPolydisperseFace
+#                           a population balance of air size groups (see
+#                           below)
 #   wallBoiling, wallBoiling1D
 #                           the RAS wallBoiling tutorials with the heat flux
 #                           of their second stage from time 0 (wall boiling,
@@ -658,6 +662,63 @@ fd -entry PaSRCoeffs -remove "$c/constant/combustionProperties.gas"
 cases+=("bubbleColumnEvaporatingReactingLaminar 0.005")
 base[bubbleColumnEvaporatingReactingLaminar]="$reactFields"
 tfile[bubbleColumnEvaporatingReactingLaminar]=constant/thermophysicalProperties.liquid
+
+# Population balance: the bubbleColumnPolydisperse tutorial
+# (populationBalanceTwoPhaseSystem, 22 air size groups, CoulaloglouTavlarides
+# coalescence with the mixtureKEpsilon water epsilon, exponential breakup
+# into uniformBinary daughters, densityChange drift), 10 steps of 1e-3 s
+# with linear convection except the size groups' multivariate upwind
+# (OpenFOAM's multivariate schemes have no linear, and the tutorial's
+# multivariate limitedLinear depends on the last bits of the groups that
+# are equal across a face: their limiter takes the sign of a round-off
+# gradient, which moves the small groups by 1e-6 within one step):
+#   bubbleColumnPolydisperse          the tutorial's bubbles controls
+#                                     (one iteration, final outer only)
+#   bubbleColumnPolydisperseRenorm    two iterations every outer corrector,
+#                                     sources every second iteration,
+#                                     renormalized groups, 6 steps
+#   bubbleColumnPolydisperseFace      faceMomentum yes, 5 steps
+# polydisperseCase dst nSteps
+polydisperseCase() {
+    local c=$1
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/RAS/bubbleColumnPolydisperse" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 &&
+        of topoSet > log.topoSet 2>&1 && of setFields > log.setFields 2>&1) ||
+        { echo "$c: case generation failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry deltaT -set 1e-3 "$c/system/controlDict"
+    fd -entry endTime -set "$(python3 -c "print($2*0.001)")" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"e.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon|Theta).*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"f.*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/; s/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+    python3 -c 'import sys; f=sys.argv[1]; s=open(f).read(); o="\"div\\(alphaRhoPhi.*,(h|e|f).*\\)\"  Gauss linear;"; assert o in s, o; s=s.replace(o, "\"div\\(alphaRhoPhi.*,(h|e).*\\)\"  Gauss linear;\n    \"div\\(alphaRhoPhi.*,f\\)\" Gauss upwind;"); open(f,"w").write(s)' "$c/system/fvSchemes"
+}
+pbFields="d.air $(for i in $(seq 0 21); do printf 'f%d.air.bubbles ' "$i"; done)k.water epsilon.water km epsilonm"
+polydisperseCase "$WORK/bubbleColumnPolydisperse" 10
+cases+=("bubbleColumnPolydisperse 0.01")
+extra[bubbleColumnPolydisperse]="$pbFields"
+c="$WORK/bubbleColumnPolydisperseRenorm"
+polydisperseCase "$c" 6
+fd -entry solvers/bubbles -set '{ nCorr 2; tolerance 1e-30; renormalize true; solveOnFinalIterOnly false; sourceUpdateInterval 2; }' "$c/system/fvSolution"
+cases+=("bubbleColumnPolydisperseRenorm 0.006")
+extra[bubbleColumnPolydisperseRenorm]="$pbFields"
+c="$WORK/bubbleColumnPolydisperseFace"
+polydisperseCase "$c" 5
+fd -entry PIMPLE/faceMomentum -add yes "$c/system/fvSolution"
+cases+=("bubbleColumnPolydisperseFace 0.005")
+extra[bubbleColumnPolydisperseFace]="$pbFields"
 
 # Granular phases: the fluidisedBed tutorials (particles in air,
 # GidaspowErgunWenYu drag, Ranz-Marshall heat transfer, implicit phase

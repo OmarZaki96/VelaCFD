@@ -1055,6 +1055,20 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   corrected after the composition and before the thermo update, so the
   chemistry sees the temperature and density of the previous thermo
   correction. `EDC` in a phase is refused.
+- **Population balance** (`type populationBalanceTwoPhaseSystem`, the
+  bubbleColumnPolydisperse tutorial): a phase with `diameterModel
+  velocityGroup` carries size groups `f<i>.<phase>.<balance>` of volume
+  `x_i = formFactor d_i^3` (the patch types of `f.<phase>.<balance>`,
+  inletOutlet on the mixture flux, each group's own value; a start-time
+  file of a group is read). After the phase fractions (every outer
+  corrector, or the final one with `solveOnFinalIterOnly`) `nCorr` sweeps
+  of the group equations run with the phase's continuity and the birth and
+  death rates of `CoulaloglouTavlarides` coalescence (the continuous
+  phase's turbulence epsilon), `exponential` breakup with `uniformBinary`
+  daughters and `densityChange` drift (`sourceUpdateInterval`,
+  `renormalize`, `renormalizeAtRestart` honoured); the phase diameter
+  `d.<phase>` is the Sauter mean `1/sum(f_i/d_i)`. One velocity group;
+  binary breakup, nucleation and the other submodels are refused.
 - **Interface-composition phase change**
   (`type interfaceCompositionPhaseChangeTwoPhaseSystem`): the `saturated`
   interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
@@ -1132,8 +1146,8 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated and Henry
 interface-composition phase change. Refused:
-other phase systems (population balance, phase change with more than two
-phases), multi-component phases in N-phase systems, the `Raoult` and
+other phase systems (phase change with more than two phases; population
+balances with more than one velocity group), multi-component phases in N-phase systems, the `Raoult` and
 `nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
 only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
 `phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, and everything
@@ -1183,6 +1197,9 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
 | bubbleColumnEvaporatingReacting | the RAS tutorial (reactingPhaseModel gas, reversible water-gas shift with fractional orders, EulerImplicit, PaSR, kEpsilon gas, water evaporation), upwind, 10 steps | 0.01 | ~5e-10 |
 | bubbleColumnEvaporatingReactingLaminar | the same with the laminar combustion model, 5 steps | 0.005 | ~1e-10 |
+| bubbleColumnPolydisperse | the RAS tutorial (22 air size groups, CoulaloglouTavlarides, exponential/uniformBinary breakup, densityChange drift, mixtureKEpsilon), linear convection and multivariate upwind groups, 10 steps of 1e-3 s | 0.01 | ~5e-10 |
+| bubbleColumnPolydisperseRenorm | the same solving two sweeps every outer corrector, sources every second sweep, renormalized groups, 6 steps | 0.006 | ~5e-10 |
+| bubbleColumnPolydisperseFace | the same with faceMomentum yes, 5 steps | 0.005 | ~5e-10 |
 | bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
