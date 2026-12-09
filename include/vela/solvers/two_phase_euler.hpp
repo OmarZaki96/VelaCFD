@@ -30,6 +30,7 @@
 #include "vela/fv/function1.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/thermo/chemistry.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::fv {
@@ -145,6 +146,16 @@ public:
         bool multiComponent = false;
         scalar Sct = 1;
         label inert = -1;
+        // reactingPhaseModel: the phase's combustion model (laminar or PaSR,
+        // from combustionProperties.<phase>), its chemistry, PaSR's kappa
+        // (written as PaSR<rhoReactionThermo>:kappa.<phase>) and the heat
+        // release kappa Qdot of the last correctThermo. reactionDone: a
+        // correctThermo has run (the rates start at zero).
+        bool reactingPhase = false, reactionDone = false;
+        thermo::ChemistrySettings chem;
+        std::unique_ptr<thermo::Chemistry> chemistry;
+        std::unique_ptr<fv::volScalarField> combustionKappa;
+        Array<scalar> Qdot;
         Array<scalar> alphatWallPrt;
         // alphat patches of the phase-change wall functions
         // (alphatPhaseChangeJayatilleke and alphatWallBoiling), updated with
@@ -411,6 +422,8 @@ public:
     // composition correction of correctThermo.
     void solveSpecies(bool finalIter);
     void correctComposition(int i);
+    // ReactingPhaseModel::correctThermo's reaction->correct().
+    void correctPhaseReaction(int i);
     void saturationTemperature(Array<scalar>& Tsat) const;
     void initInterfaceThermo();
     void correctInterfaceThermo();

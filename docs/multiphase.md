@@ -1044,6 +1044,17 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   stabilisation from `solvers/Yi/residualAlpha`). Before each thermo update
   the inert specie takes the remainder `1 - sum Y` (or, without one, every
   fraction is normalised), then the fractions are clipped at zero.
+- **Reacting phases** (`reactingPhaseModel`, two-phase systems): a
+  multi-component phase with finite-rate chemistry from
+  `chemistryProperties.<phase>` (the reactingFoam reactions, EulerImplicit
+  and ODE solvers) and the `laminar` or `PaSR` combustion model of
+  `combustionProperties.<phase>` (PaSR's `kappa = tc/(tc + Cmix
+  sqrt(muEff/rho/epsilon))` from the phase's kEpsilon-family turbulence,
+  written as `PaSR<rhoReactionThermo>:kappa.<phase>`). The species gain
+  `alpha R(Yi)` and the energy `alpha Qdot`. As in v1912, the reaction is
+  corrected after the composition and before the thermo update, so the
+  chemistry sees the temperature and density of the previous thermo
+  correction. `EDC` in a phase is refused.
 - **Interface-composition phase change**
   (`type interfaceCompositionPhaseChangeTwoPhaseSystem`): the `saturated`
   interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
@@ -1170,6 +1181,8 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | LBendFriction | solids 0.2-0.51 (Schaeffer friction acts), 3 steps of 1e-6 s | 3e-6 | ~3e-9 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
+| bubbleColumnEvaporatingReacting | the RAS tutorial (reactingPhaseModel gas, reversible water-gas shift with fractional orders, EulerImplicit, PaSR, kEpsilon gas, water evaporation), upwind, 10 steps | 0.01 | ~5e-10 |
+| bubbleColumnEvaporatingReactingLaminar | the same with the laminar combustion model, 5 steps | 0.005 | ~1e-10 |
 | bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |

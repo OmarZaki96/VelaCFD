@@ -19,11 +19,12 @@ namespace vela::thermo {
 
 // ============================================================== settings
 
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, const std::string& phase) {
     ChemistrySettings s;
-    const std::string cp = c.constantDir() + "/combustionProperties";
+    const std::string sfx = phase.empty() ? std::string() : "." + phase;
+    const std::string cp = c.constantDir() + "/combustionProperties" + sfx;
     if (combustion && !io::fileExists(cp)) return s;
-    if (!combustion) return readChemistryProperties(c, s);
+    if (!combustion) return readChemistryProperties(c, s, phase);
     const io::Dictionary comb = io::readDictionary(cp, c.parseOptions());
     const std::string model = comb.getOrDefault<std::string>("combustionModel", "none");
     if (model == "none" || !comb.getOrDefault<bool>("active", true)) return s;
@@ -52,11 +53,11 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
         s.exp1 = static_cast<scalar>(coeffs.getOrDefault<double>("exp1", e1[s.edcVersion]));
         s.exp2 = static_cast<scalar>(coeffs.getOrDefault<double>("exp2", e2[s.edcVersion]));
     }
-    return readChemistryProperties(c, s);
+    return readChemistryProperties(c, s, phase);
 }
 
-ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s) {
-    const std::string ch = c.constantDir() + "/chemistryProperties";
+ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase) {
+    const std::string ch = c.constantDir() + "/chemistryProperties" + (phase.empty() ? std::string() : "." + phase);
     const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
     s.on = d.get<bool>("chemistry");
     if (!s.on) return s;

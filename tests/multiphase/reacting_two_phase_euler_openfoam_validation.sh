@@ -43,6 +43,8 @@
 #                           those cases with faceMomentum yes
 #   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace
 #                           granular particle phases (see below)
+#   bubbleColumnEvaporatingReacting, bubbleColumnEvaporatingReactingLaminar
+#                           a reacting gas phase (see below)
 #   LBend, LBendSeeded, LBendSeededPU, LBendFriction
 #                           kinetic theory with Johnson-Jackson walls and
 #                           Schaeffer friction (see below)
@@ -612,6 +614,50 @@ cases+=("bubbleColumnEvaporatingDissolving 0.05")
 base[bubbleColumnEvaporatingDissolving]="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid water.gas air.gas water.liquid air.liquid*alpha.liquid"
 extra[bubbleColumnEvaporatingDissolving]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporatingDissolving]=constant/thermophysicalProperties.liquid
+
+# Reacting gas phase: the RAS bubbleColumnEvaporatingReacting tutorial
+# (reactingPhaseModel gas with the reversible water-gas shift, fractional
+# orders, EulerImplicit chemistry and PaSR, kEpsilon gas, saturated water
+# evaporation into the gas), upwind convection, 10 steps of its 1e-3 s;
+# bubbleColumnEvaporatingReactingLaminar uses the laminar combustion model
+# (5 steps).
+reactingCase() {
+    local c=$1
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/RAS/bubbleColumnEvaporatingReacting" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.gas.orig 0/alpha.gas && cp 0/alpha.liquid.orig 0/alpha.liquid &&
+        blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+        { echo "$c: case generation failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry endTime -set "$(python3 -c "print($2*0.001)")" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon).*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"Yi.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; minIter 1; residualAlpha 1e-8; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+}
+reactFields="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid CO.gas CO2.gas H2.gas H2O.gas AIR.gas"
+reactingCase "$WORK/bubbleColumnEvaporatingReacting" 10 5
+cases+=("bubbleColumnEvaporatingReacting 0.01")
+base[bubbleColumnEvaporatingReacting]="$reactFields"
+extra[bubbleColumnEvaporatingReacting]="k.gas epsilon.gas PaSR<rhoReactionThermo>:kappa.gas"
+tfile[bubbleColumnEvaporatingReacting]=constant/thermophysicalProperties.liquid
+c="$WORK/bubbleColumnEvaporatingReactingLaminar"
+reactingCase "$c" 5 1
+fd -entry combustionModel -set laminar "$c/constant/combustionProperties.gas"
+fd -entry PaSRCoeffs -remove "$c/constant/combustionProperties.gas"
+cases+=("bubbleColumnEvaporatingReactingLaminar 0.005")
+base[bubbleColumnEvaporatingReactingLaminar]="$reactFields"
+tfile[bubbleColumnEvaporatingReactingLaminar]=constant/thermophysicalProperties.liquid
 
 # Granular phases: the fluidisedBed tutorials (particles in air,
 # GidaspowErgunWenYu drag, Ranz-Marshall heat transfer, implicit phase

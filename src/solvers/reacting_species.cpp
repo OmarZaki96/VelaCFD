@@ -6,6 +6,7 @@
 // fractions and before the momentum equations) and the composition
 // correction that precedes each thermo update (the inert specie takes the
 // remainder, or every fraction is normalised when there is none).
+#include <cmath>
 #include <string>
 
 #include "euler_io.hpp"
@@ -14,6 +15,7 @@
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 
 namespace vela::solvers {
@@ -89,20 +91,31 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                                                        ")*interpolate((muEff/Sct)))," + yn + ")"),
                                     gs);
             {
-                // - (fvc::ddt(rA rho, Y) - fvm::ddt(rA rho, Y)), the right-hand
-                // side assembled first (zero matrix + field - matrix).
+                // - (alpha R(Yi) + fvc::ddt(rA rho, Y) - fvm::ddt(rA rho, Y)),
+                // the right-hand side assembled first: R(Yi) is a matrix with
+                // the source -V RR (laminar), times kappa (PaSR), times alpha.
                 scalar* D = M.ldu().diag().data();
                 scalar* S = M.source().data();
                 const scalar* r = th.rhoField()->internal().data();
                 const scalar* y = Y.internal().data();
                 const scalar* y0 = Y.oldTime().data();
+                const bool react = ph.chemistry && ph.reactionDone;
+                const scalar* RR = react ? ph.chemistry->RR(k) : nullptr;
+                const scalar* kap = react && ph.combustionKappa ? ph.combustionKappa->internal().data() : nullptr;
+                const scalar* al = ph.alpha->internal().data();
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
                         const scalar V = v.m.V[c];
                         const scalar ar = rA * r[c];
                         const scalar fc = rDt * (ar * y[c] - ar * y0[c]);
                         const scalar dR = -(rDt * ar * V);
-                        const scalar sR = -(V * fc) - rDt * ar * y0[c] * V;
+                        scalar s0 = 0;
+                        if (RR) {
+                            s0 = -(V * RR[c]);
+                            if (kap) s0 = s0 * kap[c];
+                            s0 = s0 * al[c];
+                        }
+                        const scalar sR = RR ? (s0 - V * fc) - rDt * ar * y0[c] * V : -(V * fc) - rDt * ar * y0[c] * V;
                         D[c] = D[c] - dR;
                         S[c] = S[c] - sR;
                     });
@@ -187,6 +200,49 @@ void TwoPhaseEulerSolver::correctComposition(int i) {
         }
         clip(Y);
     }
+}
+
+void TwoPhaseEulerSolver::correctPhaseReaction(int i) {
+    // ReactingPhaseModel::correctThermo: reaction->correct() after the
+    // thermo. laminar: the chemistry over the time step; PaSR then
+    // kappa = tc/(tc + tk), tk = Cmix sqrt(max(muEff/rho/(epsilon + SMALL), 0))
+    // with the phase turbulence's muEff (rho nut + mu) and epsilon, kappa 1
+    // where tk <= SMALL. Qdot = (kappa) chemistry Qdot.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    thermo::FluidThermo& th = *ph.thermo;
+    ph.chemistry->solve(static_cast<scalar>(time_->deltaT()));
+    scalar* q = ph.Qdot.data();
+    ph.chemistry->Qdot(q);
+    if (ph.combustionKappa) {
+        const fv::volScalarField* epsF = ph.turbulence ? ph.turbulence->findField("epsilon") : nullptr;
+        if (!epsF)
+            io::refuse("combustionModel", "phase " + ph.name +
+                                              ": combustionModel PaSR needs a phase turbulence model with an "
+                                              "epsilon field (kEpsilon family)");
+        fv::volScalarField mut = calculated(ctx, "mut");
+        phaseMut(i, mut);
+        const scalar* mt = mut.internal().data();
+        const scalar* mu = th.mu().internal().data();
+        const scalar* rho = th.rhoField()->internal().data();
+        const scalar* eps = epsF->internal().data();
+        Array<scalar> tc(nc);
+        ph.chemistry->tc(tc.data());
+        const scalar* ptc = tc.data();
+        scalar* kap = ph.combustionKappa->internal().data();
+        const scalar Cmix = ph.chem.Cmix;
+        const scalar small = scalar(1e-15);  // OpenFOAM SMALL
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                scalar a = (mt[c] + mu[c]) / rho[c] / (eps[c] + small);
+                a = a > 0 ? a : scalar(0);
+                const scalar tk = Cmix * std::sqrt(a);
+                kap[c] = tk > small ? ptc[c] / (ptc[c] + tk) : scalar(1);
+                q[c] = kap[c] * q[c];
+            });
+    }
+    ph.reactionDone = true;
 }
 
 }  // namespace vela::solvers

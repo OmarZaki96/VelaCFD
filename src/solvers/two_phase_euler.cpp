@@ -199,11 +199,14 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
 void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     if (reacting_) {
         const std::string t = d.get<std::string>("type");
-        if (t != "purePhaseModel" && !(t == "multiComponentPhaseModel" && !multiphaseSystem_))
+        const bool mc = t == "multiComponentPhaseModel" || t == "reactingPhaseModel";
+        if (t != "purePhaseModel" && !(mc && !multiphaseSystem_))
             io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
                                                  " is not implemented yet (purePhaseModel; "
-                                                 "multiComponentPhaseModel in two-phase systems)");
-        ph.multiComponent = t == "multiComponentPhaseModel";
+                                                 "multiComponentPhaseModel and reactingPhaseModel in two-phase "
+                                                 "systems)");
+        ph.multiComponent = mc;
+        ph.reactingPhase = t == "reactingPhaseModel";
         // Sct: the turbulent Schmidt number of multi-component phases; pure
         // phases have no species to diffuse and do not read it.
         if (ph.multiComponent)
@@ -760,6 +763,23 @@ void TwoPhaseEulerSolver::initFields() {
             ph.inert = ph.thermo->inertIndex();
             if (!inertName.empty() && ph.inert < 0)
                 throw std::runtime_error("inertSpecie " + inertName + " is not a specie of phase " + ph.name);
+        }
+        if (ph.reactingPhase) {
+            // reactingPhaseModel: combustionModel::New(thermo, turbulence)
+            // from combustionProperties.<phase> and chemistryProperties.<phase>.
+            ph.chem = thermo::readChemistrySettings(case_, true, ph.name);
+            if (ph.chem.combustionModel == "EDC")
+                io::refuse("combustionModel", case_.constantDir() + "/combustionProperties." + ph.name +
+                                                  ": combustionModel EDC in a phase is not implemented yet "
+                                                  "(laminar, PaSR)");
+            if (ph.chem.on) ph.chemistry = std::make_unique<thermo::Chemistry>(ctx, *ph.thermo, ph.chem);
+            if (ph.chem.combustionModel == "PaSR") {
+                if (!ph.chemistry)
+                    io::refuse("combustionModel", "phase " + ph.name + ": combustionModel PaSR with the chemistry off");
+                ph.combustionKappa = std::make_unique<fv::volScalarField>(
+                    ctx, "PaSR<rhoReactionThermo>:kappa." + ph.name, scalar(0), "calculated");
+            }
+            zeroedArrayS(ph.Qdot, nc);
         }
         ph.K = std::make_unique<fv::volScalarField>(calculated(ctx, "K." + ph.name));
         zeroedArrayS(ph.contErr, nc);
@@ -3934,6 +3954,13 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                                                       gs);
             *M -= L;
         }
+        if (ph.chemistry && ph.reactionDone) {
+            // == alpha Qdot (ReactingPhaseModel: the combustion model's Qdot)
+            scalar* S = M->source().data();
+            const scalar* a = ph.alpha->internal().data();
+            const scalar* q = ph.Qdot.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (a[c] * q[c]); });
+        }
         const double relax = fv::relaxFactor(case_.fvSolution(), "equations", hn, finalIter);
         // reactingEulerFoam relaxes after the heat transfer and gravity work.
         if (relax > 0 && !reacting_) M->relax(static_cast<scalar>(relax));
@@ -3996,6 +4023,11 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             // The interfacial transfer follows the corrected fractions.
             if (interfaceComposition_) updateCompositionDmdt();
         }
+        // ReactingPhaseModel::correctThermo sits below AnisothermalPhaseModel's:
+        // the reaction is corrected after the composition and BEFORE the
+        // thermo, i.e. with the temperature, density and viscosity of the
+        // previous thermo correction.
+        if (phases_[static_cast<std::size_t>(i)].chemistry) correctPhaseReaction(i);
         th.correct();
         const scalar* T = th.T().internal().data();
         scalar mn = minOf(nc, T);
@@ -5105,6 +5137,7 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             for (io::FieldData& f : ph.turbulence->writeData()) data.push_back(std::move(f));
         if (ph.alphat) data.push_back(toFieldData(*ph.alphat, alphatWriteData(static_cast<int>(&ph - phases_.data()))));
         if (ph.dStored) data.push_back(toFieldData(*ph.dStored, dimensions(0, 1, 0), "calculated"));
+        if (ph.combustionKappa) data.push_back(toFieldData(*ph.combustionKappa, dimensions(0, 0, 0)));
         if (ph.iate) {
             data.push_back(toFieldData(*ph.kappai, ph.kappaiData));
             data.push_back(toFieldData(*ph.dIate, dimensions(0, 1, 0), "calculated"));
