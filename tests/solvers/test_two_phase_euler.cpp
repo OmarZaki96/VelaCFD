@@ -370,9 +370,9 @@ void testInterfaceCompositionRefusesRaoult() {
 }
 
 void testFaceMomentumRefusals() {
-    // faceMomentum yes is implemented for reactingTwoPhaseEulerFoam cases
-    // only: a twoPhaseEulerFoam case with it is refused by name, a reacting
-    // one constructs.
+    // faceMomentum yes is implemented for the reacting solvers only: a
+    // twoPhaseEulerFoam case with it is refused by name, a reacting one
+    // constructs.
     for (const bool reacting : {false, true}) {
         TempDir d(reacting ? "euler9r" : "euler9");
         writeBox(d.str(), "1027", "SchillerNaumann");

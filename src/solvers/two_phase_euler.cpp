@@ -3511,7 +3511,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                         // UgradU_i - (UgradU_j & U_j): no ddt terms.
                         D[c] = D[c] - V * dp[c];
                         if (acU) S[c] -= V * acU[c];
-                        S[c] += V * dd[c];
+                        if (dd) S[c] += V * dd[c];
                         return;
                     }
                     D[c] = rDt * V + D[c];
@@ -4626,7 +4626,10 @@ void TwoPhaseEulerSolver::step() {
             // UEqns (drag and virtual mass in the matrices), EEqns, pEqn,
             // fluid.correctKinematics() (laminar phases only).
             if (multiphaseSystem_) {
-                stepMultiphase(final, d);
+                if (faceMomentum_)
+                    stepMultiphaseFace(final, d);
+                else
+                    stepMultiphase(final, d);
                 continue;
             }
             solveAlpha(final);

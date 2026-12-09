@@ -410,6 +410,29 @@ fieldsOf[mixerVessel2D]="alpha.water alpha.oil alpha.mercury alpha.air p_rgh p
     U.water U.oil U.mercury U.air T.water T.oil T.mercury T.air phi.water phi.oil phi.mercury phi.air"
 velaEnv[mixerVessel2D]="VELA_EMULATE_V1912_ALIASING=1"
 
+# faceMomentum yes variants (pUf/UEqns.H and pUf/pEqn.H): face drag and
+# virtual mass, face lift, turbulent dispersion and MRF zones.
+for n in bubbleColumnLinear column3Phase column3PhaseLift column3PhaseMRF; do
+    for e in "${cases[@]}"; do
+        read -r name tEnd <<<"$e"
+        [ "$name" = "$n" ] || continue
+        rm -rf "$WORK/${n}Face"
+        cp -r "$WORK/$n" "$WORK/${n}Face"
+        fd -entry PIMPLE/faceMomentum -set yes "$WORK/${n}Face/system/fvSolution"
+        # Ten steps of 1e-3 s: with faceMomentum the column's start is
+        # chaotic (at 5e-3 s steps, a tighter p_rgh tolerance moves
+        # OpenFOAM's own velocities by 1e-7 within three steps).
+        fd -entry deltaT -set 0.001 "$WORK/${n}Face/system/controlDict"
+        fd -entry endTime -set 0.01 "$WORK/${n}Face/system/controlDict"
+        fd -entry writeInterval -set 0.005 "$WORK/${n}Face/system/controlDict"
+        fd -entry adjustTimeStep -set no "$WORK/${n}Face/system/controlDict"
+        cases+=("${n}Face 0.01")
+        [ -z "${gate[$n]:-}" ] || gate[${n}Face]=${gate[$n]}
+        [ -z "${fieldsOf[$n]:-}" ] || fieldsOf[${n}Face]=${fieldsOf[$n]}
+        [ -z "${velaEnv[$n]:-}" ] || velaEnv[${n}Face]=${velaEnv[$n]}
+    done
+done
+
 # --- run and compare -----------------------------------------------------------
 bubbleFields="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'

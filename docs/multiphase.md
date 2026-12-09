@@ -1047,8 +1047,7 @@ other phase systems (population balance, phase change with more than two
 phases), multi-component phases in N-phase systems, the `Raoult` and
 `nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
 only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
-`phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, MRF
-with `faceMomentum yes` (not implemented yet), and everything
+`phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, and everything
 `twoPhaseEulerFoam` cases refuse.
 
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`
@@ -1162,6 +1161,16 @@ differs in these places:
   pair: with the pair's stored first phase s1, `phiF_s1 +=
   interpolate(rAU_s1 D) snGrad(alpha_s1)|Sf|` and the other phase gets the
   opposite with its own `rAU`, as v1912's MomentumTransferPhaseSystem.
+- **Face momentum** (`PIMPLE { faceMomentum yes; }`, pUf): as in
+  reactingTwoPhaseEulerFoam cases, per pair. Each pair's face drag and
+  virtual mass enter the face coefficient of both its phases
+  (`rAUf_i = 1/(byDt(alphaRho0f_i) + interpolate(A_i) + AFf_i)`, AFf_i the
+  sum over the phase's pairs, each phase its own, unlike the two-phase
+  solver), the explicit virtual-mass, lift (wall-damped too), wall
+  lubrication and turbulent dispersion fluxes are face fluxes, the drag
+  fluxes use each pair's face drag and the other phase's absolute flux,
+  and the velocities are reconstructed from the phase fluxes. MRF zones
+  work as with faceMomentum no.
 
 Refused in this mode: `partialElimination`, `phaseTransfer` models, the two-phase turbulence models (mixtureKEpsilon,
 continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
@@ -1189,6 +1198,7 @@ the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
 | column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
+| bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 
 The sub-cycled cases are gated at 5e-7 (1e-4 in L2 for the tutorial,

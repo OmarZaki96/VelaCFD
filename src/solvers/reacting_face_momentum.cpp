@@ -61,7 +61,6 @@ void TwoPhaseEulerSolver::refuseFaceMomentum() const {
         io::refuse("twoPhaseEulerFoamFaceMomentum", "PIMPLE faceMomentum yes " + what + " is not implemented yet");
     };
     if (!reacting_) no("in twoPhaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
-    if (multiphaseSystem_) no("in reactingMultiphaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
 }
 
 void TwoPhaseEulerSolver::faceDragCoefficient(fv::surfaceScalarField& Kdf) const {

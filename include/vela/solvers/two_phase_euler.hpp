@@ -330,6 +330,17 @@ public:
     // Adds interface compression of pair (i, j) to mphir (= -phir).
     void interfaceCompression(int i, int j, scalar cAlpha, fv::surfaceScalarField& mphir) const;
     void correctPressureMultiphaseN(const std::vector<PhaseTransfer>& pt, bool finalIter);
+    // reactingMultiphaseEulerFoam with faceMomentum yes
+    // (reacting_multiphase_face.cpp): pUf/UEqns.H, the pairs' face drag,
+    // virtual mass and force fluxes, and pUf/pEqn.H's predicted fluxes.
+    void stepMultiphaseFace(bool finalIter, const io::Dictionary* pimple);
+    void pairFaceDrag(const MPair& pr, fv::surfaceScalarField& Kf) const;
+    void pairFaceVirtualMass(const MPair& pr, fv::surfaceScalarField& Vmf) const;
+    bool pairFaceForce(int model, const MPair& pr, fv::surfaceScalarField& Ff);
+    void multiphaseFaceCoefficients(std::vector<std::unique_ptr<fv::surfaceScalarField>>& rAUf,
+                                    std::vector<std::unique_ptr<fv::surfaceScalarField>>& alphaRho0f);
+    void multiphaseFaceForceFluxes(const std::vector<std::unique_ptr<fv::surfaceScalarField>>& rAUf,
+                                   std::vector<std::unique_ptr<fv::surfaceScalarField>>& phiFf);
     // One outer corrector of reactingMultiphaseEulerFoam.
     void stepMultiphase(bool finalIter, const io::Dictionary* pimple);
     // IATE: the kappai equation and the diameter (fluid.correct()).
@@ -611,10 +622,13 @@ private:
     bool faceMomentum_ = false;
     bool alpha1OldEvaluated_ = false;
     std::unique_ptr<fv::surfaceScalarField> KdfU_, VmfU_;
-    std::array<Array<scalar>, 2> dudtf_;
-    std::array<bool, 2> dudtfValid_ = {false, false};
+    std::vector<Array<scalar>> dudtf_ = std::vector<Array<scalar>>(2);
+    std::vector<bool> dudtfValid_ = std::vector<bool>(2, false);
     // (UgradU_i & U_i), UgradU_i = fvm::div(phi_i, U_i) - fvm::Sp(div(phi_i), U_i).
-    std::array<Array<Vec3>, 2> ugradUPsi_;
+    std::vector<Array<Vec3>> ugradUPsi_ = std::vector<Array<Vec3>>(2);
+    // reactingMultiphaseEulerFoam faceMomentum: each pair's face drag and
+    // virtual mass of the momentum equations (null where it has none).
+    std::vector<std::unique_ptr<fv::surfaceScalarField>> mKdf_, mVmf_;
 };
 
 }  // namespace vela::solvers
