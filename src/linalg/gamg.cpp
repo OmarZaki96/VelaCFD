@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -2103,16 +2102,6 @@ void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPo
         if (pre > 0) pre = std::min(pre + mult(c.preSweepsLevelMultiplier) * k, std::max(c.maxPreSweeps, pre));
     }
     nPre = symmetric ? std::max<label>(post, 1) : pre;
-    // Experiment: VELA_GAMG_SYM_SWEEPS="finest:coarse" sweeps per side of a
-    // symmetric cycle.
-    static const std::pair<label, label> symOverride = [] {
-        const char* e = std::getenv("VELA_GAMG_SYM_SWEEPS");
-        if (!e || !*e) return std::pair<label, label>{0, 0};
-        const char* c = std::strchr(e, ':');
-        const label f = std::atoi(e);
-        return std::pair<label, label>{f, c ? std::atoi(c + 1) : f};
-    }();
-    if (symmetric && symOverride.first > 0) nPre = l == 0 ? symOverride.first : symOverride.second;
     nPost = symmetric ? nPre : post;
     // OpenFOAM scales every correction except the one from the coarsest
     // level (where the factor is 1 for an exact coarse solve). An
