@@ -44,9 +44,18 @@ public:
     // changed, so that the caller maps its fields; the selection field is
     // mapped here. cellCentres/faceCentres(mesh) give the current geometry.
     // Logs OpenFOAM's lines to `log`. Returns true if the mesh changed.
+    // `candidates` (one flag per cell), if given, replaces the selection
+    // from the field (a decomposed run: each processor's own selection).
     bool update(std::vector<scalar> field,
                 const std::function<void(const PolyMesh&, std::vector<Vec3>&, std::vector<Vec3>&)>& geometry,
-                const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log);
+                const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log,
+                const std::vector<char>* candidates = nullptr);
+
+    // The refinement candidates of a mesh: cells with a point whose value
+    // (the plain mean of its cells' values) lies strictly inside
+    // (lowerRefineLevel, upperRefineLevel).
+    static std::vector<char> refinementCandidates(const PolyMesh& mesh, const std::vector<scalar>& field,
+                                                  const DynamicRefinementControls& controls);
 
     // Maps cell values through a refinement map (children copy the parent,
     // merged cells take the mean of the old cells).

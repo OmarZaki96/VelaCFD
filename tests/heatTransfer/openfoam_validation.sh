@@ -70,6 +70,7 @@
 #   movingBox            overBuoyantPimpleDyMFoam movingBox (overset: a box
 #                        oscillating through a background mesh, laminar,
 #                        10 steps of 2 ms), cellTypes, rhoUf and dpdt too
+#   movingBoxKEpsilon    the same with the tutorial's kEpsilon switched on
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -455,6 +456,19 @@ cases+=("movingBox 0.02")
 app[movingBox]=overBuoyantPimpleDyMFoam
 fieldList[movingBox]="U p_rgh p T phi rhoUf dpdt cellTypes"
 perturb[movingBox]="$HERE/../compressible/perturb_mu.py"
+
+# The same with the tutorial's kEpsilon model switched on (its 0/k,
+# epsilon, nut and alphat files): k, epsilon, nut and alphat are
+# interpolated with their old levels and the wall functions act on the
+# moving box.
+c="$WORK/movingBoxKEpsilon"
+rm -rf "$c" && cp -r "$WORK/movingBox" "$c"
+fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
+cases+=("movingBoxKEpsilon 0.02")
+app[movingBoxKEpsilon]=overBuoyantPimpleDyMFoam
+fieldList[movingBoxKEpsilon]="U p_rgh p T phi rhoUf dpdt k epsilon nut alphat cellTypes"
+perturb[movingBoxKEpsilon]="$HERE/../compressible/perturb_mu.py"
+tol[movingBoxKEpsilon]=1e-6
 
 for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
