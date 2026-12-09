@@ -237,6 +237,18 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         rhoFromThermo();
     }
     ctx_->registry().add(*rho_);
+    // Old-time boundary values of p and U (outletMachNumberPressure).
+    ctx_->registry().setOldTimeBoundary([this](const std::string& name) -> const void* {
+        if (name == p_->name()) {
+            p0_.ensure0(p_->internal(), p_->boundary());
+            return p0_.b0.data();
+        }
+        if (name == U_->name()) {
+            U0_.ensure0(U_->internal(), U_->boundary());
+            return U0_.b0.data();
+        }
+        return nullptr;
+    });
     // flowRateInletVelocity with massFlowRate and no stored value: OpenFOAM
     // evaluates it at construction with the density field (not the
     // rhoInlet guess), which exists only now here.
@@ -493,7 +505,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     mem::synchronize();
 }
 
-CompressibleSolver::~CompressibleSolver() = default;
+CompressibleSolver::~CompressibleSolver() { ctx_->registry().setOldTimeBoundary(nullptr); }
 
 const io::Dictionary& CompressibleSolver::algorithmDict() const {
     static const io::Dictionary empty;
