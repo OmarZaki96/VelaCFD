@@ -141,6 +141,7 @@ void VolField<T>::correctBoundaryConditions() {
             }
         }
     }
+    ctx_->unpinGhosts(internal_.data());
     PatchUpdateArgs args;
     args.internal = internal_.data();
     args.boundary = boundary_.data();

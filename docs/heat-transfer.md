@@ -319,10 +319,10 @@ The pressure equation follows buoyantPimpleFoam with an interpolated
 old face mask, no pressure reference cell, `U = cellMask (HbyA + ...)`
 and `phi *= faceMask` at the end; dpdt includes `-div(meshPhi, p)`. On a
 dynamic mesh dpdt is written, and read at a restart, as OpenFOAM does.
-The energy keeps the overset patch type of T. Only laminar flow is
-validated so far: turbulence models, `correctPhi`,
-`moveMeshOuterCorrectors`, radiation, MRF and internal energy are refused
-by name.
+The energy keeps the overset patch type of T. Laminar flow and kEpsilon
+(the turbulence models validated on overset meshes) are supported; other
+turbulence models, `correctPhi`, `moveMeshOuterCorrectors`, radiation, MRF
+and internal energy are refused by name.
 
 ## Not supported yet
 
@@ -362,7 +362,9 @@ movingBox runs the overBuoyantPimpleDyMFoam tutorial (a box oscillating
 through a background mesh, laminar air heated from the box) for 10 fixed
 steps of 2 ms with every solver to 1e-12: identical cell types, U, phi,
 rhoUf and dpdt to ~5e-8, T and p to ~1e-10; its control scales the
-Sutherland coefficient by 0.1%. Run with the tutorial's adjustable time
+Sutherland coefficient by 0.1%. movingBoxKEpsilon runs the same with the
+tutorial's kEpsilon model switched on (k, epsilon, nut, alphat to ~3e-8,
+U ~1e-7). Run with the tutorial's adjustable time
 step for 20 steps the time steps agree to ~1e-9 and U to 3e-7.
 
 `tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in

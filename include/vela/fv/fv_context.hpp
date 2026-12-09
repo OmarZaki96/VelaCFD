@@ -3,10 +3,10 @@
 #pragma once
 
 #include <map>
-#include <utility>
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -204,6 +204,15 @@ public:
     // T: scalar, Vec3 or Tensor.
     template <class T>
     void fillGhosts(T* x) const;
+    // Adaptive refinement in a decomposed run: values that a cell array
+    // keeps in the ghost slots [first, first + values.size()) instead of
+    // the exchanged ones, as OpenFOAM's processor patches keep their mapped
+    // values after a topology change until the field is next evaluated.
+    // `x` identifies the array (its data pointer); unpinGhosts() ends it.
+    template <class T>
+    void pinGhosts(const T* x, label first, const std::vector<T>& values) const;
+    void unpinGhosts(const void* x) const;
+    bool ghostsPinned(const void* x) const { return ghostPins_.count(x) != 0; }
     // Decomposed runs: the halo that fills the processor ghosts (slot 0 is
     // ghost ghostOffset), used by fillGhosts and by the matrices' row
     // products (LduAddressing halo).
@@ -260,6 +269,11 @@ private:
     bool solveDir_[3] = {true, true, true};
     mutable FieldRegistry registry_;
     mutable std::map<label, std::pair<Tensor, Tensor>> wedgeCache_;
+    struct GhostPin {
+        std::size_t offset = 0;  // bytes from the array start
+        Array<unsigned char> values;
+    };
+    mutable std::map<const void*, GhostPin> ghostPins_;
 };
 
 }  // namespace vela::fv
