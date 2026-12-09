@@ -4420,6 +4420,16 @@ EOF2
         TRIBALL='ball { type triSurfaceMesh; file "ball.stl"; }'
         TRI=$S/ball.stl SURF='ball { level (1 1); }' LOC=$OUT shm_variant stlOutside plain "$TRIBALL" '' '' -overwrite
         TRI=$S/ball.stl SURF='ball { level (2 2); }' LOC=$OUT shm_variant stlGraded graded "$TRIBALL" '' '' -overwrite
+        # With a box shell: coplanar split boundary faces merged, straight
+        # edge points removed, merges undone on the graded block (its cells
+        # fail minDeterminant), transition refinement at level 3.
+        SHB='b { type searchableBox; min (0.3 0.2 0.1); max (0.55 0.6 0.5); }'
+        TRI=$S/ball.stl SURF='ball { level (1 1); }' LOC=$OUT shm_variant stlShellMerge plain "$TRIBALL $SHB" \
+            'b { mode inside; levels ((1E15 2)); }' '' -overwrite
+        TRI=$S/ball.stl SURF='ball { level (1 1); }' LOC=$OUT shm_variant stlShellMergeUndo graded "$TRIBALL $SHB" \
+            'b { mode inside; levels ((1E15 2)); }' '' -overwrite
+        TRI=$S/ball.stl SURF='ball { level (2 2); }' LOC=$OUT shm_variant stlShellTransition plain "$TRIBALL $SHB" \
+            'b { mode inside; levels ((1E15 3)); }' '' -overwrite
         TRI=$S/ball2r.stl SURF='ball { level (1 1); }' shm_variant stlTwoRegions plain \
             'ball { type triSurfaceMesh; file "ball2r.stl"; }' '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.

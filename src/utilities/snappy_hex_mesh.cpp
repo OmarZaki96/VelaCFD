@@ -40,6 +40,9 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "hex_refinement_faces.hpp"
 #include "mesh_quality.hpp"
@@ -580,7 +583,7 @@ struct TopoFace {
 struct TopoResult {
     PolyMesh mesh;
     std::vector<label> cellMap, pointMap, faceMap;  // new -> old
-    std::vector<label> reverseFaceMap;              // old -> new (-1: removed)
+    std::vector<label> reverseFaceMap;              // old (and added) -> new (-1: removed)
 };
 
 std::vector<TopoFace> topoFaces(const PolyMesh& m) {
@@ -673,7 +676,7 @@ TopoResult changeMesh(const PolyMesh& m, const std::vector<TopoFace>& faces, con
     r.mesh.points.reserve(r.pointMap.size());
     for (label p : r.pointMap) r.mesh.points.push_back(m.points[static_cast<std::size_t>(p)]);
     r.mesh.faceOffsets.assign(1, 0);
-    r.reverseFaceMap.assign(static_cast<std::size_t>(m.nFaces()), -1);
+    r.reverseFaceMap.assign(faces.size(), -1);  // old faces, then added ones
     for (std::size_t k = 0; k < nF; ++k) {
         const label i = order[k];
         const label fi = live[static_cast<std::size_t>(i)];
@@ -687,7 +690,7 @@ TopoResult changeMesh(const PolyMesh& m, const std::vector<TopoFace>& faces, con
         r.mesh.owner.push_back(own[static_cast<std::size_t>(i)]);
         if (static_cast<label>(k) < nInternal) r.mesh.neighbour.push_back(nei[static_cast<std::size_t>(i)]);
         r.faceMap.push_back(t.master);
-        if (fi < m.nFaces()) r.reverseFaceMap[static_cast<std::size_t>(fi)] = static_cast<label>(k);
+        r.reverseFaceMap[static_cast<std::size_t>(fi)] = static_cast<label>(k);
     }
     return r;
 }
@@ -763,7 +766,7 @@ label duplicateFacePairs(const PolyMesh& m) {
 
 // removePoints::countPointUsage: points on exactly two (nearly) aligned
 // edges, or on none.
-label straightEdgePoints(const PolyMesh& m, double minCos) {
+label straightEdgePoints(const PolyMesh& m, double minCos, std::vector<char>* flags = nullptr) {
     std::set<std::pair<label, label>> edgeSet;
     for (label f = 0; f < m.nFaces(); ++f) {
         const label n = m.faceSize(f);
@@ -802,7 +805,136 @@ label straightEdgePoints(const PolyMesh& m, double minCos) {
                     --nCollapse;
                 }
     }
-    return static_cast<label>(std::count(canDelete.begin(), canDelete.end(), 1));
+    const label n = static_cast<label>(std::count(canDelete.begin(), canDelete.end(), 1));
+    if (flags) *flags = std::move(canDelete);
+    return n;
+}
+
+std::uint64_t edgeKey64(label a, label b) {
+    if (a > b) std::swap(a, b);
+    return (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint32_t>(b);
+}
+
+// OpenFOAM's edge numbering (primitiveMesh::calcEdges): sorted by lower then
+// higher point; when the points are numbered internal-first (every point of a
+// boundary face after all others) grouped as internal-internal, internal-
+// boundary, internal edges between boundary points, boundary-face edges.
+std::unordered_map<std::uint64_t, label> foamEdgeNumbers(const PolyMesh& m) {
+    const label nP = m.nPoints();
+    std::vector<char> onBoundary(static_cast<std::size_t>(nP), 0);
+    std::unordered_set<std::uint64_t> bEdges;
+    label nb = 0;
+    for (label f = m.nInternalFaces(); f < m.nFaces(); ++f) {
+        const label n = m.faceSize(f);
+        for (label i = 0; i < n; ++i) {
+            const label p = m.face(f)[i];
+            if (!onBoundary[static_cast<std::size_t>(p)]) {
+                onBoundary[static_cast<std::size_t>(p)] = 1;
+                ++nb;
+            }
+            bEdges.insert(edgeKey64(p, m.face(f)[(i + 1) % n]));
+        }
+    }
+    const label nip = nP - nb;
+    bool ordered = true;
+    for (label p = 0; p < nP && ordered; ++p)
+        if (!onBoundary[static_cast<std::size_t>(p)] && p >= nip) ordered = false;
+    std::vector<std::tuple<int, label, label>> all;
+    std::unordered_set<std::uint64_t> seen;
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label n = m.faceSize(f);
+        for (label i = 0; i < n; ++i) {
+            label a = m.face(f)[i], b = m.face(f)[(i + 1) % n];
+            const std::uint64_t k = edgeKey64(a, b);
+            if (!seen.insert(k).second) continue;
+            if (a > b) std::swap(a, b);
+            int cat = 0;
+            if (ordered) {
+                if (bEdges.count(k)) cat = 3;
+                else if (a < nip && b < nip) cat = 0;
+                else if (a < nip || b < nip) cat = 1;
+                else cat = 2;
+            }
+            all.emplace_back(cat, a, b);
+        }
+    }
+    std::sort(all.begin(), all.end());
+    std::unordered_map<std::uint64_t, label> idx;
+    idx.reserve(all.size() * 2);
+    for (std::size_t e = 0; e < all.size(); ++e)
+        idx[edgeKey64(std::get<1>(all[e]), std::get<2>(all[e]))] = static_cast<label>(e);
+    return idx;
+}
+
+// The outside loop of a set of faces (indirectPrimitivePatch::edgeLoops and
+// combineFaces::getOutsideFace): the boundary edges walked from the start of
+// the first boundary edge (first face, first such edge) in that face's
+// direction. Returns false when the faces do not form one manifold loop.
+bool outsideFace(const PolyMesh& m, const std::vector<label>& setFaces, std::vector<label>& loop) {
+    std::map<std::pair<label, label>, int> count;  // undirected edge -> number of faces
+    for (label f : setFaces) {
+        const label n = m.faceSize(f);
+        for (label i = 0; i < n; ++i) {
+            label a = m.face(f)[i], b = m.face(f)[(i + 1) % n];
+            if (a > b) std::swap(a, b);
+            ++count[{a, b}];
+        }
+    }
+    std::map<label, std::vector<label>> next;  // boundary edges in face direction
+    std::size_t nBoundary = 0;
+    label start = -1, second = -1;
+    for (label f : setFaces) {
+        const label n = m.faceSize(f);
+        for (label i = 0; i < n; ++i) {
+            const label a = m.face(f)[i], b = m.face(f)[(i + 1) % n];
+            if (count[{std::min(a, b), std::max(a, b)}] != 1) continue;
+            next[a].push_back(b);
+            ++nBoundary;
+            if (start < 0) {
+                start = a;
+                second = b;
+            }
+        }
+    }
+    if (start < 0) return false;
+    for (const auto& [p, nb] : next)
+        if (nb.size() != 1) return false;  // non-manifold point
+    loop.assign(1, start);
+    label cur = second;
+    while (cur != start) {
+        if (loop.size() > nBoundary) return false;
+        loop.push_back(cur);
+        const auto it = next.find(cur);
+        if (it == next.end()) return false;
+        cur = it->second[0];
+    }
+    return loop.size() == nBoundary;  // one loop only
+}
+
+// combineFaces::convexFace.
+bool convexFace(double minConcaveCos, const std::vector<Vec3>& pts, const std::vector<label>& f, const Vec3& areaNorm) {
+    auto sub = [](const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+    auto mag = [](const Vec3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); };
+    auto dot = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto cross = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    const double kSmall = 1e-15, kVSmall = 1e-300;
+    const std::size_t n = f.size();
+    Vec3 ePrev = sub(pts[static_cast<std::size_t>(f[0])], pts[static_cast<std::size_t>(f[n - 1])]);
+    double magEPrev = mag(ePrev);
+    ePrev = Vec3{ePrev.x / (magEPrev + kVSmall), ePrev.y / (magEPrev + kVSmall), ePrev.z / (magEPrev + kVSmall)};
+    for (std::size_t i = 0; i < n; ++i) {
+        Vec3 e10 = sub(pts[static_cast<std::size_t>(f[(i + 1) % n])], pts[static_cast<std::size_t>(f[i])]);
+        const double magE10 = mag(e10);
+        e10 = Vec3{e10.x / (magE10 + kVSmall), e10.y / (magE10 + kVSmall), e10.z / (magE10 + kVSmall)};
+        if (magEPrev > kSmall && magE10 > kSmall) {
+            if (dot(cross(ePrev, e10), areaNorm) < 0 && dot(ePrev, e10) < minConcaveCos) return false;
+        }
+        ePrev = e10;
+        magEPrev = magE10;
+    }
+    return true;
 }
 
 }  // namespace
@@ -1910,10 +2042,74 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
         }
         if (interfaceRefine) {
-            // Only faces hit by a surface start transition refinement.
-            std::cout
-                << "\nRefinement transition refinement iteration 0\n--------------------------------------------\n\n";
-            refineStop(0, true, "refinement");
+            // Cells with a surface-hit face of a higher level than the cell
+            // and another surface-hit face pointing the opposite way (outward
+            // normals more than 135 degrees apart).
+            const double oppositeCos = std::cos(135.0 * 3.14159265358979323846 / 180.0);
+            for (label iter = 0; iter < 100; ++iter) {
+                std::cout << "\nRefinement transition refinement iteration " << iter
+                          << "\n--------------------------------------------\n\n";
+                const auto cells = quality::cellFaces(mesh);
+                const MeshGeometry g = computeGeometry(mesh);
+                const auto& cl = hex.cellLevel();
+                const auto& pl = hex.pointLevel();
+                auto faceLevel = [&](label f) -> label {
+                    const label n = mesh.faceSize(f);
+                    const label* v = mesh.face(f);
+                    if (n <= 4) {
+                        label best = std::numeric_limits<label>::min();
+                        for (label i = 0; i < n; ++i) best = std::max(best, pl[static_cast<std::size_t>(v[i])]);
+                        return best;
+                    }
+                    const label own = cl[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    auto anchors = [&](label lvl) {
+                        label k = 0;
+                        for (label i = 0; i < n; ++i) k += pl[static_cast<std::size_t>(v[i])] <= lvl;
+                        return k;
+                    };
+                    if (anchors(own) == 4) return own;
+                    if (anchors(own + 1) == 4) return own + 1;
+                    return -1;
+                };
+                auto outward = [&](label c, label f) {
+                    Vec3 a = g.faceAreas[static_cast<std::size_t>(f)];
+                    const double m = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+                    a = Vec3{a.x / m, a.y / m, a.z / m};
+                    if (mesh.owner[static_cast<std::size_t>(f)] != c) a = Vec3{-a.x, -a.y, -a.z};
+                    return a;
+                };
+                std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    const auto& cF = cells[static_cast<std::size_t>(c)];
+                    const label cLevel = cl[static_cast<std::size_t>(c)];
+                    bool transition = false;
+                    for (label f : cF)
+                        if (surfaceIndex[static_cast<std::size_t>(f)] != -1 && faceLevel(f) != cLevel) transition = true;
+                    if (!transition) continue;
+                    bool found = false;
+                    for (label f : cF) {
+                        if (surfaceIndex[static_cast<std::size_t>(f)] == -1 || faceLevel(f) <= cLevel) continue;
+                        const Vec3 n = outward(c, f);
+                        for (label f2 : cF) {
+                            if (f2 == f || surfaceIndex[static_cast<std::size_t>(f2)] == -1) continue;
+                            const Vec3 n2 = outward(c, f2);
+                            if (n.x * n2.x + n.y * n2.y + n.z * n2.z < oppositeCos) {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (found) break;
+                    }
+                    if (found) flags[static_cast<std::size_t>(c)] = 1;
+                }
+                hex.consistentRefinement(flags);
+                std::vector<label> toRefine;
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
+                const label n = static_cast<label>(toRefine.size());
+                if (refineStop(n, n == 0 || (iter >= 1 && n <= minRefineCells), "refinement")) break;
+                refineCells(toRefine, "interface cell refinement iteration " + std::to_string(iter));
+            }
         }
 
         // ------------------------------------------------------------ baffles and zones
@@ -2353,14 +2549,505 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
 
         // mergePatchFaces only when preparing for snapping.
         if (handleSnapProblems) {
-            std::cout << "\nMerge refined boundary faces\n----------------------------\n\n";
-            std::cout << "Merging 0 sets of faces.\n\nNo faces merged ...\n";
             const double minCos = std::cos(45.0 * 3.14159265358979323846 / 180.0);
+            // motionSmoother::checkMesh of an undo iteration: faces in error.
+            auto undoCheck = [&](label iteration, std::vector<char>& wrong) {
+                std::cout << "\nUndo iteration " << iteration << "\n----------------\n";
+                const MeshGeometry g = computeGeometry(mesh);
+                const auto cells = quality::cellFaces(mesh);
+                std::vector<label> all(static_cast<std::size_t>(mesh.nFaces()));
+                std::iota(all.begin(), all.end(), 0);
+                std::string log;
+                const label nErrors = quality::checkMesh(mesh, g, cells, qc, all, {}, wrong, log);
+                std::cout << log;
+                return nErrors;
+            };
+            // Points added by an undo go after the existing ones: the change
+            // is made on a copy holding them, with their levels and zones.
+            auto withAddedPoints = [&](const std::vector<Vec3>& pts, const std::vector<label>& levels) {
+                PolyMesh ext = mesh;
+                for (std::size_t i = 0; i < pts.size(); ++i) {
+                    ext.points.push_back(pts[i]);
+                    fixedPointLevel.push_back(levels[i]);
+                    st.pointZone.push_back(-1);
+                }
+                return ext;
+            };
+            auto reversePointMap = [](const TopoResult& r, std::size_t nOld) {
+                std::vector<label> rev(nOld, -1);
+                for (std::size_t i = 0; i < r.pointMap.size(); ++i)
+                    rev[static_cast<std::size_t>(r.pointMap[i])] = static_cast<label>(i);
+                return rev;
+            };
+            // meshRefinement::growFaceCellFace: all faces of the cells on
+            // either side of the given faces, ascending.
+            auto growFaceCellFace = [](const PolyMesh& m, const std::vector<label>& faces) {
+                const auto cells = quality::cellFaces(m);
+                std::vector<char> sel(static_cast<std::size_t>(m.nFaces()), 0);
+                for (label f : faces) {
+                    for (label g : cells[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])])
+                        sel[static_cast<std::size_t>(g)] = 1;
+                    if (f < m.nInternalFaces())
+                        for (label g : cells[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])])
+                            sel[static_cast<std::size_t>(g)] = 1;
+                }
+                std::vector<label> out;
+                for (label f = 0; f < m.nFaces(); ++f)
+                    if (sel[static_cast<std::size_t>(f)]) out.push_back(f);
+                return out;
+            };
+
+            // ---- meshRefinement::mergePatchFacesUndo (combineFaces).
+            std::cout << "\nMerge refined boundary faces\n----------------------------\n\n";
+            {
+                static const std::set<std::string> kConstraint = {
+                    "empty", "symmetry", "symmetryPlane", "wedge", "cyclic", "cyclicAMI", "cyclicACMI",
+                    "cyclicSlip", "processor", "processorCyclic", "nonuniformTransformCyclic"};
+                const label nInt = mesh.nInternalFaces();
+                std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                    for (label i = 0; i < mesh.patches[pi].size; ++i)
+                        facePatch[static_cast<std::size_t>(mesh.patches[pi].start + i)] = static_cast<label>(pi);
+                std::vector<label> inserted;
+                for (const std::string& name : meshedPatches)
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        const Patch& pt = mesh.patches[pi];
+                        if (pt.name != name || kConstraint.count(pt.type)) continue;
+                        for (label i = 0; i < pt.size; ++i)
+                            inserted.push_back(mesh.owner[static_cast<std::size_t>(pt.start + i)]);
+                    }
+                {
+                    std::vector<char> seen(static_cast<std::size_t>(mesh.nCells), 0);
+                    std::vector<label> uniq;
+                    for (label c : inserted)
+                        if (!seen[static_cast<std::size_t>(c)]) {
+                            seen[static_cast<std::size_t>(c)] = 1;
+                            uniq.push_back(c);
+                        }
+                    inserted = std::move(uniq);
+                }
+                const std::vector<label> boundaryCells = labelHashSetOrder(inserted, mesh.nFaces() - nInt);
+                const MeshGeometry g = computeGeometry(mesh);
+                const auto cells = quality::cellFaces(mesh);
+                const auto edgeNo = foamEdgeNumbers(mesh);
+                auto unit = [](const Vec3& a) {
+                    const double n = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+                    return n > 1e-300 ? Vec3{a.x / n, a.y / n, a.z / n} : Vec3{0, 0, 0};
+                };
+                auto dotV3 = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+                std::vector<std::vector<label>> allSets;
+                for (label c : boundaryCells) {
+                    const auto& cF = cells[static_cast<std::size_t>(c)];
+                    // Per edge of the cell (labelHashSet order): its two faces.
+                    std::vector<label> edgeIns;
+                    std::map<label, std::vector<label>> edgeFaces;  // edge -> cell faces, ascending
+                    std::vector<label> sortedF(cF.begin(), cF.end());
+                    std::sort(sortedF.begin(), sortedF.end());
+                    for (label f : cF) {
+                        const label n = mesh.faceSize(f);
+                        for (label i = 0; i < n; ++i)
+                            edgeIns.push_back(edgeNo.at(edgeKey64(mesh.face(f)[i], mesh.face(f)[(i + 1) % n])));
+                    }
+                    for (label f : sortedF) {
+                        const label n = mesh.faceSize(f);
+                        for (label i = 0; i < n; ++i) {
+                            auto& ef = edgeFaces[edgeNo.at(edgeKey64(mesh.face(f)[i], mesh.face(f)[(i + 1) % n]))];
+                            if (ef.empty() || ef.back() != f) ef.push_back(f);
+                        }
+                    }
+                    {
+                        std::set<label> s2;
+                        std::vector<label> u;
+                        for (label e : edgeIns)
+                            if (s2.insert(e).second) u.push_back(e);
+                        edgeIns = std::move(u);
+                    }
+                    const std::vector<label> cEdges = labelHashSetOrder(edgeIns, 128);
+                    // regioniseFaces
+                    std::vector<label> regionKeys;  // faceRegion insertion order
+                    std::map<label, label> faceRegion;
+                    for (label e : cEdges) {
+                        const auto& ef = edgeFaces.at(e);
+                        if (ef.size() < 2) continue;
+                        const label f0 = ef[0], f1 = ef[1];
+                        const label p0 = facePatch[static_cast<std::size_t>(f0)],
+                                    p1 = facePatch[static_cast<std::size_t>(f1)];
+                        if (p0 == -1 || p1 == -1) continue;
+                        if (kConstraint.count(mesh.patches[static_cast<std::size_t>(p0)].type) ||
+                            kConstraint.count(mesh.patches[static_cast<std::size_t>(p1)].type))
+                            continue;
+                        if (p0 != p1) continue;
+                        if (dotV3(unit(g.faceAreas[static_cast<std::size_t>(f0)]),
+                                  unit(g.faceAreas[static_cast<std::size_t>(f1)])) <= minCos)
+                            continue;
+                        const auto i0 = faceRegion.find(f0), i1 = faceRegion.find(f1);
+                        const label r0 = i0 == faceRegion.end() ? -1 : i0->second;
+                        const label r1 = i1 == faceRegion.end() ? -1 : i1->second;
+                        auto insert = [&](label f, label r) {
+                            faceRegion[f] = r;
+                            regionKeys.push_back(f);
+                        };
+                        if (r0 == -1) {
+                            if (r1 == -1) {
+                                const label use = static_cast<label>(faceRegion.size());
+                                insert(f0, use);
+                                insert(f1, use);
+                            } else {
+                                insert(f0, r1);
+                            }
+                        } else if (r1 == -1) {
+                            insert(f1, r0);
+                        } else if (r0 != r1) {
+                            const label use = std::min(r0, r1), freeR = std::max(r0, r1);
+                            for (auto& kv : faceRegion)
+                                if (kv.second == freeR) kv.second = use;
+                        }
+                    }
+                    if (faceRegion.empty()) continue;
+                    // faceNeighboursValid
+                    if (faceRegion.size() > 1) {
+                        bool valid = true;
+                        for (label f : cF) {
+                            if (faceRegion.count(f)) continue;
+                            std::vector<label> nbrFaces;
+                            std::set<label> nbrRegions;
+                            const label n = mesh.faceSize(f);
+                            for (label i = 0; i < n; ++i) {
+                                const auto& ef =
+                                    edgeFaces.at(edgeNo.at(edgeKey64(mesh.face(f)[i], mesh.face(f)[(i + 1) % n])));
+                                label other = -1;
+                                if (ef.size() >= 2) other = ef[0] == f ? ef[1] : ef[0];
+                                const auto it = faceRegion.find(other);
+                                if (it != faceRegion.end())
+                                    nbrRegions.insert(it->second);
+                                else if (std::find(nbrFaces.begin(), nbrFaces.end(), other) == nbrFaces.end())
+                                    nbrFaces.push_back(other);
+                            }
+                            if (nbrFaces.size() + nbrRegions.size() < 3) {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        if (!valid) continue;
+                    }
+                    // Region -> faces in faceRegion's hash order; sets in the
+                    // hash order of the regions.
+                    const std::vector<label> faceOrder =
+                        labelHashSetOrder(regionKeys, static_cast<label>(cF.size()));
+                    std::map<label, std::vector<label>> regionToFaces;
+                    std::vector<label> regionIns;
+                    for (label f : faceOrder) {
+                        const label r = faceRegion.at(f);
+                        auto& v = regionToFaces[r];
+                        if (v.empty()) regionIns.push_back(r);
+                        v.push_back(f);
+                    }
+                    for (label r : labelHashSetOrder(regionIns, static_cast<label>(faceRegion.size()))) {
+                        const auto& setFaces = regionToFaces.at(r);
+                        std::vector<label> loop;
+                        if (!outsideFace(mesh, setFaces, loop)) continue;
+                        if (!convexFace(minCos, mesh.points, loop, g.faceAreas[static_cast<std::size_t>(setFaces[0])]))
+                            continue;
+                        allSets.push_back(setFaces);
+                    }
+                }
+                std::cout << "Merging " << allSets.size() << " sets of faces.\n\n";
+                if (allSets.empty()) {
+                    std::cout << "No faces merged ...\n";
+                } else {
+                    // combineFaces::setRefinement: the master (first) face
+                    // becomes the outside face, the others go, and so do
+                    // the points no face uses any more (kept for undo).
+                    std::vector<TopoFace> faces = topoFaces(mesh);
+                    std::vector<label> nPointFaces(static_cast<std::size_t>(mesh.nPoints()), 0);
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        for (label i = 0; i < mesh.faceSize(f); ++i) ++nPointFaces[static_cast<std::size_t>(mesh.face(f)[i])];
+                    std::vector<label> masterFace;
+                    std::vector<std::vector<std::vector<label>>> setVerts;
+                    for (const auto& setFaces : allSets) {
+                        std::vector<label> loop;
+                        outsideFace(mesh, setFaces, loop);
+                        masterFace.push_back(setFaces[0]);
+                        setVerts.emplace_back();
+                        for (label f : setFaces) setVerts.back().emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+                        faces[static_cast<std::size_t>(setFaces[0])].v = loop;
+                        for (std::size_t i = 1; i < setFaces.size(); ++i)
+                            faces[static_cast<std::size_t>(setFaces[i])].removed = true;
+                        for (label f : setFaces)
+                            for (label i = 0; i < mesh.faceSize(f); ++i) --nPointFaces[static_cast<std::size_t>(mesh.face(f)[i])];
+                        for (label p : loop) ++nPointFaces[static_cast<std::size_t>(p)];
+                    }
+                    std::vector<char> pointRemoved(static_cast<std::size_t>(mesh.nPoints()), 0);
+                    std::vector<Vec3> savedPoints;
+                    std::vector<label> savedLevel;
+                    std::vector<label> meshToSaved(static_cast<std::size_t>(mesh.nPoints()), -1);
+                    {
+                        const std::vector<label> lv = curPointLevel();
+                        for (std::size_t p = 0; p < pointRemoved.size(); ++p)
+                            if (nPointFaces[p] == 0) {
+                                pointRemoved[p] = 1;
+                                meshToSaved[p] = static_cast<label>(savedPoints.size());
+                                savedPoints.push_back(mesh.points[p]);
+                                savedLevel.push_back(lv[p]);
+                            }
+                    }
+                    for (auto& sv : setVerts)
+                        for (auto& f : sv)
+                            for (label& p : f)
+                                if (pointRemoved[static_cast<std::size_t>(p)]) p = -meshToSaved[static_cast<std::size_t>(p)] - 1;
+                    auto renumber = [&](const TopoResult& r, std::size_t nOldPoints) {
+                        const std::vector<label> rev = reversePointMap(r, nOldPoints);
+                        for (label& mf : masterFace)
+                            if (mf >= 0) mf = r.reverseFaceMap[static_cast<std::size_t>(mf)];
+                        for (auto& sv : setVerts)
+                            for (auto& f : sv)
+                                for (label& p : f)
+                                    if (p >= 0) p = rev[static_cast<std::size_t>(p)];
+                    };
+                    {
+                        const TopoResult r = changeMesh(mesh, faces, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0),
+                                                        pointRemoved);
+                        const std::size_t nOld = mesh.points.size();
+                        std::vector<label> newMasters;
+                        for (label f : masterFace) newMasters.push_back(r.reverseFaceMap[static_cast<std::size_t>(f)]);
+                        applyChange(r, growFaceCellFace(r.mesh, newMasters), false);
+                        renumber(r, nOld);
+                    }
+                    for (label iteration = 0; iteration < 100; ++iteration) {
+                        std::vector<char> wrong;
+                        if (undoCheck(iteration, wrong) == 0) break;
+                        // Masters whose cell uses a face in error.
+                        const auto cells = quality::cellFaces(mesh);
+                        std::vector<label> restoreSets;
+                        for (std::size_t si = 0; si < masterFace.size(); ++si) {
+                            const label mf = masterFace[si];
+                            if (mf < 0) continue;
+                            for (label f : cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mf)])])
+                                if (wrong[static_cast<std::size_t>(f)]) {
+                                    restoreSets.push_back(static_cast<label>(si));
+                                    break;
+                                }
+                        }
+                        std::cout << "Masters that need to be restored:" << restoreSets.size() << "\n";
+                        if (restoreSets.empty()) break;
+                        // combineFaces::setUnrefinement: the saved points come
+                        // back (first use first), the master face gets its
+                        // old points, the other faces are added after it.
+                        std::vector<TopoFace> tf = topoFaces(mesh);
+                        std::vector<label> added(savedPoints.size(), -1);
+                        std::vector<Vec3> newPts;
+                        std::vector<label> newLevels;
+                        std::vector<label> restoredTopo;
+                        const label nP = mesh.nPoints();
+                        for (label si : restoreSets) {
+                            auto& sv = setVerts[static_cast<std::size_t>(si)];
+                            for (auto& f : sv)
+                                for (label& p : f)
+                                    if (p < 0) {
+                                        const std::size_t li = static_cast<std::size_t>(-p - 1);
+                                        if (added[li] == -1) {
+                                            added[li] = nP + static_cast<label>(newPts.size());
+                                            newPts.push_back(savedPoints[li]);
+                                            newLevels.push_back(savedLevel[li]);
+                                        }
+                                        p = added[li];
+                                    }
+                            const label mf = masterFace[static_cast<std::size_t>(si)];
+                            TopoFace& m0 = tf[static_cast<std::size_t>(mf)];
+                            m0.v = sv[0];
+                            restoredTopo.push_back(mf);
+                            for (std::size_t i = 1; i < sv.size(); ++i) {
+                                TopoFace t;
+                                t.v = sv[i];
+                                t.own = m0.own;
+                                t.patch = m0.patch;
+                                t.master = mf;
+                                restoredTopo.push_back(static_cast<label>(tf.size()));
+                                tf.push_back(std::move(t));
+                            }
+                            sv.clear();
+                            masterFace[static_cast<std::size_t>(si)] = -1;
+                        }
+                        const PolyMesh ext = withAddedPoints(newPts, newLevels);
+                        const TopoResult r =
+                            changeMesh(ext, tf, std::vector<char>(static_cast<std::size_t>(ext.nCells), 0),
+                                       std::vector<char>(ext.points.size(), 0));
+                        std::vector<label> restored;
+                        for (label t : restoredTopo) restored.push_back(r.reverseFaceMap[static_cast<std::size_t>(t)]);
+                        applyChange(r, growFaceCellFace(r.mesh, restored), false);
+                        renumber(r, ext.points.size());
+                        std::cout << "\n";
+                    }
+                }
+            }
+
+            // ---- meshRefinement::mergeEdgesUndo (removePoints).
             std::cout << "\nMerging all points on surface that\n- are used by only two boundary faces and\n"
                          "- make an angle with a cosine of more than "
                       << out.num(minCos) << ".\n\n";
-            if (straightEdgePoints(mesh, minCos) > 0) io::refuse(kTool, "meshes with straight-edge points to remove");
-            std::cout << "No straight edges simplified and no points removed ...\n";
+            std::vector<char> canDelete;
+            const label nRemove = straightEdgePoints(mesh, minCos, &canDelete);
+            if (nRemove > 0) {
+                std::cout << "Removing " << nRemove << " straight edge points ...\n\n";
+                // removePoints::setRefinement (undoable): the points go, the
+                // faces using them (labelHashSet order) are saved.
+                std::vector<Vec3> savedPoints;
+                std::vector<char> pointRestored;
+                std::vector<label> pointToSaved(static_cast<std::size_t>(mesh.nPoints()), -1);
+                std::vector<label> inserted;
+                {
+                    std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        for (label i = 0; i < mesh.faceSize(f); ++i)
+                            pointFaces[static_cast<std::size_t>(mesh.face(f)[i])].push_back(f);
+                    std::vector<char> seen(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (label p = 0; p < mesh.nPoints(); ++p) {
+                        if (!canDelete[static_cast<std::size_t>(p)]) continue;
+                        pointToSaved[static_cast<std::size_t>(p)] = static_cast<label>(savedPoints.size());
+                        savedPoints.push_back(mesh.points[static_cast<std::size_t>(p)]);
+                        for (label f : pointFaces[static_cast<std::size_t>(p)])
+                            if (!seen[static_cast<std::size_t>(f)]) {
+                                seen[static_cast<std::size_t>(f)] = 1;
+                                inserted.push_back(f);
+                            }
+                    }
+                }
+                pointRestored.assign(savedPoints.size(), 0);
+                std::vector<label> savedFaceLabels = labelHashSetOrder(inserted, 4 * nRemove);
+                std::vector<std::vector<label>> savedFaces;
+                std::vector<TopoFace> faces = topoFaces(mesh);
+                for (label f : savedFaceLabels) {
+                    std::vector<label> nv, sv;
+                    for (label i = 0; i < mesh.faceSize(f); ++i) {
+                        const label p = mesh.face(f)[i];
+                        if (canDelete[static_cast<std::size_t>(p)]) {
+                            sv.push_back(-pointToSaved[static_cast<std::size_t>(p)] - 1);
+                        } else {
+                            nv.push_back(p);
+                            sv.push_back(p);
+                        }
+                    }
+                    faces[static_cast<std::size_t>(f)].v = std::move(nv);
+                    savedFaces.push_back(std::move(sv));
+                }
+                auto renumber = [&](const TopoResult& r, std::size_t nOldPoints) {
+                    const std::vector<label> rev = reversePointMap(r, nOldPoints);
+                    for (label& f : savedFaceLabels)
+                        if (f >= 0) f = r.reverseFaceMap[static_cast<std::size_t>(f)];
+                    for (auto& f : savedFaces)
+                        for (label& p : f)
+                            if (p >= 0) p = rev[static_cast<std::size_t>(p)];
+                };
+                {
+                    const TopoResult r = changeMesh(mesh, faces, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0),
+                                                    canDelete);
+                    const std::size_t nOld = mesh.points.size();
+                    std::vector<label> moved;
+                    for (label f : savedFaceLabels) moved.push_back(r.reverseFaceMap[static_cast<std::size_t>(f)]);
+                    applyChange(r, growFaceCellFace(r.mesh, moved), false);
+                    renumber(r, nOld);
+                }
+                // meshRefinement::doRestorePoints: removePoints::
+                // getUnrefimentSet + setUnrefinement for the given faces.
+                // Restored points get point level -1 (hexRef8 maps added
+                // points to -1 and nothing restores them).
+                auto restorePoints = [&](const std::vector<label>& undoFaces) {
+                    std::vector<char> undo(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (label f : undoFaces) undo[static_cast<std::size_t>(f)] = 1;
+                    std::vector<label> ins;
+                    std::vector<char> inSet(savedPoints.size(), 0);
+                    for (std::size_t si = 0; si < savedFaceLabels.size(); ++si) {
+                        if (!undo[static_cast<std::size_t>(savedFaceLabels[si])]) continue;
+                        for (label p : savedFaces[si])
+                            if (p < 0 && !inSet[static_cast<std::size_t>(-p - 1)]) {
+                                inSet[static_cast<std::size_t>(-p - 1)] = 1;
+                                ins.push_back(-p - 1);
+                            }
+                    }
+                    const std::vector<label> localPoints =
+                        labelHashSetOrder(ins, static_cast<label>(undoFaces.size()));
+                    std::vector<label> added(savedPoints.size(), -1);
+                    std::vector<Vec3> newPts;
+                    const label nP = mesh.nPoints();
+                    for (label li : localPoints) {
+                        if (pointRestored[static_cast<std::size_t>(li)]) fatal("internal: point restored twice");
+                        added[static_cast<std::size_t>(li)] = nP + static_cast<label>(newPts.size());
+                        newPts.push_back(savedPoints[static_cast<std::size_t>(li)]);
+                        pointRestored[static_cast<std::size_t>(li)] = 1;
+                    }
+                    std::vector<TopoFace> tf = topoFaces(mesh);
+                    std::vector<char> keep(savedFaceLabels.size(), 1);
+                    for (std::size_t si = 0; si < savedFaceLabels.size(); ++si) {
+                        bool touches = false;
+                        for (label p : savedFaces[si])
+                            if (p < 0 && inSet[static_cast<std::size_t>(-p - 1)]) touches = true;
+                        if (!touches) continue;
+                        std::vector<label> nv;
+                        bool hasSaved = false;
+                        for (label& p : savedFaces[si]) {
+                            if (p < 0) {
+                                const label a = added[static_cast<std::size_t>(-p - 1)];
+                                if (a != -1) {
+                                    p = a;
+                                    nv.push_back(a);
+                                } else {
+                                    hasSaved = true;
+                                }
+                            } else {
+                                nv.push_back(p);
+                            }
+                        }
+                        tf[static_cast<std::size_t>(savedFaceLabels[si])].v = std::move(nv);
+                        if (!hasSaved) keep[si] = 0;
+                    }
+                    {
+                        std::vector<label> fl;
+                        std::vector<std::vector<label>> fv;
+                        for (std::size_t si = 0; si < savedFaceLabels.size(); ++si)
+                            if (keep[si]) {
+                                fl.push_back(savedFaceLabels[si]);
+                                fv.push_back(std::move(savedFaces[si]));
+                            }
+                        savedFaceLabels = std::move(fl);
+                        savedFaces = std::move(fv);
+                    }
+                    const PolyMesh ext = withAddedPoints(newPts, std::vector<label>(newPts.size(), -1));
+                    const TopoResult r = changeMesh(ext, tf, std::vector<char>(static_cast<std::size_t>(ext.nCells), 0),
+                                                    std::vector<char>(ext.points.size(), 0));
+                    std::vector<label> retest;
+                    for (label f : undoFaces)
+                        if (r.reverseFaceMap[static_cast<std::size_t>(f)] >= 0)
+                            retest.push_back(r.reverseFaceMap[static_cast<std::size_t>(f)]);
+                    applyChange(r, growFaceCellFace(r.mesh, retest), false);
+                    renumber(r, ext.points.size());
+                };
+                for (label iteration = 0; iteration < 100; ++iteration) {
+                    std::vector<char> wrong;
+                    const label nErrors = undoCheck(iteration, wrong);
+                    if (nErrors == 0) break;
+                    std::vector<char> isSaved(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (label f : savedFaceLabels) isSaved[static_cast<std::size_t>(f)] = 1;
+                    std::vector<label> masterErrorFaces;
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        if (isSaved[static_cast<std::size_t>(f)] && wrong[static_cast<std::size_t>(f)])
+                            masterErrorFaces.push_back(f);
+                    std::cout << "Detected " << masterErrorFaces.size()
+                              << " error faces on boundaries that have been merged. These will be restored to their "
+                                 "original faces.\n\n";
+                    if (masterErrorFaces.empty()) {
+                        std::cout << "Detected " << nErrors
+                                  << " error faces in mesh. Restoring neighbours of faces in error.\n\n";
+                        std::vector<label> errorFaces;
+                        for (label f = 0; f < mesh.nFaces(); ++f)
+                            if (wrong[static_cast<std::size_t>(f)]) errorFaces.push_back(f);
+                        restorePoints(growFaceCellFace(mesh, errorFaces));
+                        break;
+                    }
+                    restorePoints(masterErrorFaces);
+                }
+            } else {
+                std::cout << "No straight edges simplified and no points removed ...\n";
+            }
         }
 
         // Remove patches without faces.
