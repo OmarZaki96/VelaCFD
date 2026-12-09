@@ -541,6 +541,7 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     for (int i = 0; i < np; ++i) continuityErrors(i);
     log_ << "Constructing momentum equations\n";
     for (Phase& ph : phases_) ph.U->updateCoeffs();
+    lazyFirstKinematics();
     std::vector<PhaseTransfer> pt;
     std::vector<std::unique_ptr<fv::volScalarField>> pairK;
     multiphaseTransfer(pt, pairK);
