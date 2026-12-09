@@ -46,7 +46,11 @@ struct MeshRefinement;
 // OpenFOAM's Time: current time, step and write control.
 class RunTime {
 public:
-    RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0);
+    // userScale: user time units per second (crank-angle engine time). The
+    // controlDict times (startTime as the directory value, endTime, deltaT,
+    // writeInterval of runTime writes, maxDeltaT) are then in user time and
+    // converted; value() is in seconds, timeName() in user time.
+    RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0, double userScale = 1);
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
@@ -59,6 +63,7 @@ public:
     double deltaT0() const { return dt0_; }
     long long timeIndex() const { return index_; }
     const std::string& timeName() const { return name_; }
+    double userTimeScale() const { return userScale_; }
     // True while time + 0.5*deltaT < endTime (stopAt endTime).
     bool running() const;
     // Advance by deltaT, updating the write flag.
@@ -86,6 +91,7 @@ private:
     void adjustDeltaTForWrite();
 
     io::ControlDict control_;
+    double userScale_ = 1;
     double start_, t_, dt_, dt0_, lastDt_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;

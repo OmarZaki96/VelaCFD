@@ -12,6 +12,7 @@
 // mass flux. They share the case set-up, time control, logging and
 // function objects of the incompressible solvers.
 
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -344,6 +345,20 @@ protected:
     // XiFoam's variant of it: no p.relax, pressure limits or rho =
     // thermo.rho() at its end.
     bool xiPressure_ = false;
+    // The engine solvers' UEqn has no relax().
+    bool momentumRelax_ = true;
+
+    // ---- engine solvers (coldEngineFoam, XiEngineFoam; src/solvers/engine.cpp)
+    // layeredEngineMesh::move(): moves the points (the flux is left as it
+    // is); logs deltaZ, clearance and piston speed.
+    void moveEngineMesh();
+    // engineTime::theta(): the time in user units (crank-angle degrees).
+    double engineTheta() const { return time_->value() * time_->userTimeScale(); }
+    // startSummary.H / logSummary.H: logSummary.<start>.dat with the mean p,
+    // T, u' (and 1 - mean b with `b`).
+    void openEngineSummary(bool withB);
+    void writeEngineSummary(const fv::volScalarField* b);
+    std::unique_ptr<std::ofstream> engineSummary_;
     // Face weights of the energy convection (a multivariate scheme); null:
     // the div(phi,he) scheme.
     const Array<scalar>* heConvectionWeights_ = nullptr;

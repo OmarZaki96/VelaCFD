@@ -151,14 +151,21 @@ void multiplyInto(const fv::FvContext& ctx, const fv::volScalarField& a, const f
 
 }  // namespace
 
-XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
-    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, movingMesh, true) {
+XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh, bool engineMesh)
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, movingMesh, true, false, engineMesh), engine_(engineMesh) {
     const io::Dictionary& d = algorithmDict();
     if (transonic_) io::refuse("PIMPLE", "XiFoam: transonic is not supported yet");
     if (lts_) io::refuse("ddtSchemes", "XiFoam: local time stepping (localEuler) is not supported");
     (void)d;
     legacyPressure_ = true;
     xiPressure_ = true;
+    if (engine_) {
+        // XiEngineFoam's UEqn.H: no relax, MRF or fvOptions.
+        momentumRelax_ = false;
+        if (!mrf_->empty()) io::refuse("MRFProperties", "XiEngineFoam: MRF is not supported on the engine mesh");
+        if (!fvOptions_->options().empty())
+            io::refuse("fvOptions", "XiEngineFoam: fvOptions are not supported on the engine mesh");
+    }
     // heheuPsiThermo keeps psi's old level from its construction on (the
     // first step's fvm::ddt(psi, p) sees the change of psi in that step).
     psi0_.ensure0(thermo_->psi().internal(), thermo_->psi().boundary());
@@ -240,6 +247,13 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
             s.diameter = static_cast<scalar>(sd.get<double>("diameter"));
             s.start = static_cast<scalar>(sd.get<double>("start"));
             s.duration = static_cast<scalar>(sd.get<double>("duration"));
+            if (engine_) {
+                // ignitionSite(Istream&, const engineTime&, ...): start and
+                // duration are in user time (crank-angle degrees).
+                const double k = time_->userTimeScale();
+                s.start = static_cast<scalar>(static_cast<double>(s.start) / k);
+                s.duration = static_cast<scalar>(static_cast<double>(s.duration) / k);
+            }
             s.strength = static_cast<scalar>(sd.get<double>("strength"));
             findIgnitionCells(s);
             sites_.push_back(std::move(s));
@@ -264,6 +278,7 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
     }
     St_ = std::make_unique<fv::volScalarField>(calcField(ctx, "St"));
     multiplyInto(ctx, *Xi_, *Su_, *St_);
+    if (engine_) openEngineSummary(true);
 }
 
 void XiSolver::findIgnitionCells(IgnitionSite& s) const {
@@ -989,7 +1004,7 @@ void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
 
 void XiSolver::step() {
     clearSolverRecords();
-    if (meshMoving() && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
+    if (meshMoving() && !engine_ && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
     Xi_->storeOldTime();
@@ -1003,7 +1018,9 @@ void XiSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
-    if (meshMoving()) {
+    if (engine_) {
+        moveEngineMesh();
+    } else if (meshMoving()) {
         // XiDyMFoam: the mesh moves once per step, before the continuity
         // equation and outside the PIMPLE loop (so never as its final
         // iteration); correctPhi (default on) maps the flux with divrhoU
@@ -1041,6 +1058,7 @@ void XiSolver::step() {
         if (!turbFinalOnly || final) correctTurbulence(final);
         profileMark("turbulence");
     }
+    if (engine_) writeEngineSummary(&thermo_->Y(bIndex_));
     rhoFromThermo();
 }
 
@@ -1058,7 +1076,10 @@ int XiSolver::run() {
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+        if (engine_)
+            log_ << "Crank angle = " << num(engineTheta()) << " CA-deg\n";
+        else
+            log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();
         step();

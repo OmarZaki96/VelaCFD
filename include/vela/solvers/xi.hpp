@@ -21,8 +21,9 @@ namespace vela::solvers {
 
 class XiSolver : public CompressibleSolver {
 public:
-    // movingMesh: XiDyMFoam (the mesh of a dynamicMeshDict moves).
-    XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
+    // movingMesh: XiDyMFoam (the mesh of a dynamicMeshDict moves);
+    // engineMesh: XiEngineFoam (the engine mesh of constant/engineGeometry).
+    XiSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false, bool engineMesh = false);
     int run() override;
     void step();
 
@@ -71,12 +72,23 @@ private:
     scalar SuMin_ = 0, SuMax_ = 0;
     // Multivariate convection weights of div(phi,ft_b_ha_hau).
     Array<scalar> mvWeights_;
+    bool engine_ = false;  // XiEngineFoam
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.
 class XiDyMSolver : public XiSolver {
 public:
     XiDyMSolver(const std::string& caseDir, std::ostream& log) : XiSolver(caseDir, log, true) {}
+};
+
+// XiEngineFoam: XiFoam in an internal combustion engine: the engine mesh
+// moves at the start of each step (crank-angle time with crankConRod), the
+// momentum equation is not relaxed and has no fvOptions, the pressure
+// equation is coldEngineFoam's, and logSummary.<start>.dat gets the mean p,
+// T, u' and 1 - mean b every step.
+class XiEngineSolver : public XiSolver {
+public:
+    XiEngineSolver(const std::string& caseDir, std::ostream& log) : XiSolver(caseDir, log, false, true) {}
 };
 
 }  // namespace vela::solvers

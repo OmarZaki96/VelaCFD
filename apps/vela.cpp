@@ -121,6 +121,7 @@ enum class Kind {
     rhoReacting,
     rhoReactingBuoyant,
     coldEngine,
+    xiEngine,
     xi,
     xiDyM,
     inter,
@@ -230,6 +231,7 @@ const std::vector<Application> applications = {
     {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
     {"rhoReactingBuoyantFoam", Kind::rhoReactingBuoyant, "rhoReactingFoam with buoyancy (p_rgh pressure equation)"},
     {"coldEngineFoam", Kind::coldEngine, "cold-flow engine: compressible PIMPLE on a layered piston mesh"},
+    {"XiEngineFoam", Kind::xiEngine, "XiFoam (premixed combustion) in an engine on a layered piston mesh"},
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
     {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
@@ -523,6 +525,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoReactingBuoyantSolver>(o, label.c_str());
             case Kind::coldEngine:
                 return apps::runSolver<solvers::ColdEngineSolver>(o, label.c_str());
+            case Kind::xiEngine:
+                return apps::runSolver<solvers::XiEngineSolver>(o, label.c_str());
             case Kind::xi:
                 return apps::runSolver<solvers::XiSolver>(o, label.c_str());
             case Kind::xiDyM:

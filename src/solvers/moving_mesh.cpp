@@ -62,6 +62,9 @@ void IncompressibleSolver::createMeshMotion(double t0) {
             }
         } else if (motion_->solidBody()) {
             movedMesh_->points = motion_->points(t0);
+        } else if (setup_.engineMesh) {
+            // An engine case starting at a non-zero (crank-angle) time from
+            // the mesh in constant/polyMesh, as OpenFOAM reads it.
         } else {
             io::refuse("dynamicMesh", "restarting a " + motion_->solver() + " mesh-motion run needs " + f);
         }
@@ -268,7 +271,7 @@ void IncompressibleSolver::moveBodies(bool firstIter) {
 
 void IncompressibleSolver::writeBodyState() const {
     if (!bodyMotion_) return;
-    const std::string tn = io::timeName(time_->value(), case_.control());
+    const std::string tn = time_->timeName();
     bodyMotion_->writeState(case_.dataDir() + "/" + tn, tn + "/uniform");
 }
 
@@ -355,8 +358,8 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
 void IncompressibleSolver::writeMovedPoints() const {
     if (!meshMoving()) return;
     // The moved points, as OpenFOAM writes them: <time>/polyMesh/points.
-    const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
-    io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
+    const std::string tdir = case_.dataDir() + "/" + time_->timeName();
+    io::writePoints(movedMesh_->points, tdir + "/polyMesh", time_->timeName() + "/polyMesh",
                     case_.control().writeOptions());
     writeBodyState();
 }

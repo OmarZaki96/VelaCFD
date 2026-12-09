@@ -59,8 +59,8 @@ the cell values matter). `alphat` must be present.
 Refused: laminar flow, RAS models without `epsilon` and LES models other
 than `kEqn`,
 `transonic`, local time stepping, Crank-Nicolson time schemes and other
-mixtures (`egrMixture`, `veryInhomogeneousMixture`). XiEngineFoam is a
-separate application and is not supported yet.
+mixtures (`egrMixture`, `veryInhomogeneousMixture`). XiEngineFoam (engine
+meshes) is described in [engine.md](engine.md).
 
 ## XiDyMFoam (moving meshes)
 
