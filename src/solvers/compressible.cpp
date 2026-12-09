@@ -171,10 +171,11 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                        bool buoyant, const std::string& region, bool rhoIO, bool movingMesh,
-                                       bool premixed, bool engineMesh)
+                                       bool premixed, bool overset, bool engineMesh)
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
           s.movingMesh = movingMesh || engineMesh;
+          s.overset = overset;
           s.engineMesh = engineMesh;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
           s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
@@ -1581,7 +1582,8 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
         });
 }
 
-void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv::surfaceScalarField& phiHbyA) {
+void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv::surfaceScalarField& phiHbyA,
+                                       const scalar* faceMask, bool phiOld) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const FvMeshView& mv = v.m;
@@ -1673,7 +1675,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     // Moving mesh (fvcDdtUfCorr): the old flux is Sf & rhoUf.oldTime(),
     // with the moved face areas.
     Array<scalar> phiUf0;
-    if (meshDynamic()) {
+    if (meshDynamic() && !phiOld) {
         phiUf0 = Array<scalar>(nf);
         const Vec3* uf0 = UfOld_.data();
         scalar* o = phiUf0.data();
@@ -1708,7 +1710,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
                 corr = (coeff * k.face(f)) * ((a0 * p0[f] - a00 * p00[f]) - dot(Sf, xf[f]));
             else
                 corr = (coeff * k.face(f)) * phiCorr;
-            ph[f] += rr[f] * corr;
+            ph[f] += faceMask ? faceMask[f] * (rr[f] * corr) : rr[f] * corr;
         });
     if (ddtCorr) {
         mrf_->zeroFilter(*ddtCorr);

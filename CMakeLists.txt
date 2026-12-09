@@ -107,6 +107,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/free_surface_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
@@ -159,6 +160,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
   src/solvers/shallow_water.cpp
+  src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/engine_motion.cpp
@@ -168,6 +170,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/rigid_body_motion.cpp
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
+  src/solvers/over_buoyant.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp

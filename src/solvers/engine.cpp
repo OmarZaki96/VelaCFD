@@ -34,7 +34,7 @@ scalar totalVolume(const fv::FvContext& ctx) {
 }  // namespace
 
 ColdEngineSolver::ColdEngineSolver(const std::string& caseDir, std::ostream& log)
-    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, false, false, true) {
+    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", true, false, false, false, true) {
     if (transonic_) io::refuse("PIMPLE", "coldEngineFoam: transonic is not supported yet");
     if (lts_) io::refuse("ddtSchemes", "coldEngineFoam: local time stepping (localEuler) is not supported");
     if (!thermo_->psiThermo()) io::refuse("thermophysicalProperties", "coldEngineFoam uses a psiThermo (hePsiThermo)");
