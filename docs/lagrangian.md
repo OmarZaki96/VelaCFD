@@ -13,7 +13,7 @@ summary and patch statistics are copied back to the host.
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
-| `vela` | `reactingParcelFoam` | in progress: one-way reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
+| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
 | | `sprayFoam` | planned (breakup, coupled sources, aachenBomb) |
 
 ```bash
@@ -234,9 +234,18 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
 - `phaseChangeModel liquidEvaporation` or `liquidEvaporationBoil`, with
   `enthalpyTransfer latentHeat` or `enthalpyDifference`;
 - carrier `T`, `Cp`, `kappa`, `p`, `rho` and `thermo:mu` interpolated with
-  `cell` (U also `cellPoint`); `uniform`, `normal` or `fixedValue` sizes.
+  `cell` (U also `cellPoint`); `uniform`, `normal` or `fixedValue` sizes;
+- two-way coupling (`coupled yes`): each parcel's evaporated mass (per
+  carrier specie), momentum and sensible enthalpy go to the carrier as
+  OpenFOAM's `rhoTrans_<specie>`, `UTrans`/`UCoeff` and `hsTrans`/`hsCoeff`
+  (written to the time directories, zero when one-way), entering `rhoEqn`
+  and the p_rgh equation (`Srho`), the momentum (`SU`), species (`SYi`) and
+  energy (`Sh`) equations, each with its `explicit` or `semiImplicit`
+  scheme and relaxation coefficient from `sourceTerms`. A parcel that falls
+  below `minParcelMass` gives its whole mass, momentum and enthalpy to the
+  carrier.
 
-Not yet: two-way coupling (`coupled yes`: the sources SU, SYi, Sh and Srho),
+Not yet: `cellValueSourceCorrection` with reacting clouds, cloud radiation,
 devolatilisation and surface reactions, surface films, breakup and the
 spray parcels of sprayFoam.
 
@@ -300,6 +309,11 @@ no reference level, so the velocity is round-off noise (1e-10 m/s) that
 differs between the codes, and the droplet's Nusselt number sees it
 through sqrt(Re). A restart from OpenFOAM's 0.2 s output matches as well,
 and a 0.1% change of the injection temperature must fail the comparison.
+The same case two-way coupled, with explicit and with semi-implicit
+sources and the linear solvers converged to 1e-14 (the evaporating droplet
+now drives a real flow of 1e-6 m/s), matches at 0.5 s to 1e-8 for the
+droplet, 4e-11 for the carrier fields and 1e-7 for the written cloud
+sources; the VelaCFD run made one-way must fail that comparison.
 
 `tests/lagrangian/dpm_validation.sh <build-dir>` runs DPMFoam on the
 Goldschmidt tutorial (24750 glass beads fluidised by air: coupled cloud,

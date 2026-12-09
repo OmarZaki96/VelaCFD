@@ -96,6 +96,12 @@ struct ParcelArrays {
     Array<label> srcN, srcCell;
     Array<Vec3> srcU;
     Array<scalar> srcSp;
+    // Coupled thermo / reacting parcels, per slot: the sensible enthalpy
+    // (hsTrans, J) and its implicit coefficient (hsCoeff, J/K), and the
+    // mass given to the carrier per gas and liquid component (srcM, nSrcM
+    // per slot, kg).
+    Array<scalar> srcH, srcHc, srcM;
+    int nSrcM = 0;
     // CollidingParcel: collision force, angular momentum and torque, and the
     // collision records (pair: other origId and tangential overlap; wall:
     // relative position and tangential overlap).
@@ -111,6 +117,9 @@ struct ParcelArrays {
 // Momentum-source slots per parcel and move (sub-steps of a coupled
 // parcel's track).
 constexpr int kSourceSlots = 32;
+// Coupled reacting parcels: at most this many gas + liquid components give
+// mass to the carrier.
+constexpr int kMaxSrcM = 16;
 
 class KinematicCloud {
 public:
@@ -143,6 +152,9 @@ public:
     // thermal conductivity and pressure (cell values), and the carrier
     // species (names, per-specie properties, cell mass fractions). The
     // arrays must outlive the cloud's evolve calls.
+    // The carrier mass fraction fields as they are now (call before each
+    // evolve).
+    void setCarrierY(const std::vector<const Array<scalar>*>& Y) { carrierYFields_ = Y; }
     void setThermoCarrier(const Array<scalar>* T, const Array<scalar>* Cp, const Array<scalar>* kappa,
                           const Array<scalar>* p, const std::vector<std::string>& species,
                           const std::vector<thermo::ThermoProperties>& speciesProps,
@@ -178,6 +190,15 @@ public:
     bool semiImplicitU() const { return semiImplicitU_; }
     const Array<Vec3>& UTrans() const { return UTrans_; }
     const Array<scalar>& UCoeff() const { return UCoeff_; }
+    // Coupled thermo / reacting clouds: the sensible enthalpy (hsTrans, J)
+    // and its coefficient (hsCoeff, J/K), and the mass per carrier specie
+    // (rhoTrans, kg; specie i at i*nCells), over the last evolve.
+    const Array<scalar>& hsTrans() const { return hsTrans_; }
+    const Array<scalar>& hsCoeff() const { return hsCoeff_; }
+    const Array<scalar>& rhoTrans() const { return rhoTrans_; }
+    bool semiImplicitH() const { return semiImplicitH_; }
+    bool semiImplicitRho() const { return semiImplicitRho_; }
+    bool semiImplicitYi() const { return semiImplicitYi_; }
     // Volume fraction of the parcels per cell (KinematicCloud::theta), cell
     // volumes V.
     void theta(const Array<scalar>& V, Array<scalar>& out) const;
@@ -202,6 +223,7 @@ public:
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
     void accumulateSources(const ParcelArrays& p);
+    void resetThermoSources();
 
 private:
     void readProperties();
@@ -217,6 +239,11 @@ private:
     const Array<scalar>*Tc_ = nullptr, *Cpc_ = nullptr, *kappac_ = nullptr, *pc_ = nullptr;
     Array<thermo::ThermoProperties> carrierProps_;
     Array<const scalar*> carrierY_;
+    // The carrier mass fraction fields (setCarrierY each step: the solver
+    // may replace them); the device pointer table is rebuilt when their
+    // storage changes.
+    std::vector<const Array<scalar>*> carrierYFields_;
+    std::vector<const scalar*> carrierYPtrs_;
     int nCarrier_ = 0;
     Array<thermo::LiquidMixtureView> liquidView_;
     Array<scalar> parcelPhaseChange_;  // per parcel, last move
@@ -233,6 +260,11 @@ private:
     double sourceCoeffU_ = 1;
     Array<Vec3> UTrans_;
     Array<scalar> UCoeff_;
+    Array<scalar> hsTrans_, hsCoeff_, rhoTrans_;
+    bool semiImplicitH_ = false, semiImplicitRho_ = false, semiImplicitYi_ = false;
+    double sourceCoeffH_ = 1, sourceCoeffRho_ = 1;
+    std::vector<std::string> carrierNames_;
+    Array<int> srcMGid_;  // carrier specie of each srcM component
     Array<label> srcOffsets_, srcList_;
     scalar alphaMax_ = 1;
     bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)

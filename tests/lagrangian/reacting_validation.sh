@@ -24,9 +24,22 @@
 #   restart   restarted at 0.2 s from OpenFOAM's own output (lagrangian and
 #             uniform/lagrangian state), to 0.5 s, compared as `full`
 #
-# Must-fail control: the early comparison is repeated with the injection
-# temperature changed by 0.1% (350 -> 350.35 K) in the VelaCFD copy, and that
-# comparison must FAIL.
+# Two-way coupling (coupled true: the droplet's mass, momentum and enthalpy
+# enter the carrier's continuity, momentum, species and energy equations):
+#   coupled      explicit source schemes, 0.5 s
+#   coupledSemi  semiImplicit rho, U, Yi and h sources, 0.5 s
+# with every linear solver converged to 1e-14 (the tutorial's GAMG stops at
+# 20 iterations, and the mass source now drives a real flow of 1e-6 m/s
+# that an unconverged pressure would make solver-dependent): the droplet to
+# 1e-6, its velocity to 1e-3, the carrier to 1e-9, the cloud summary to 1e-6
+# and the written cloud sources (UCoeff, hsTrans, hsCoeff, rhoTrans_<specie>)
+# to 1e-6 of their largest value (UTrans, the drag of the droplet moving with
+# the carrier's velocity noise, to 1e-2).
+#
+# Must-fail controls: the early comparison is repeated with the injection
+# temperature changed by 0.1% (350 -> 350.35 K) in the VelaCFD copy, and the
+# coupled comparison with the VelaCFD copy one-way coupled; both comparisons
+# must FAIL.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/lagrangian/reacting_validation.sh <build-dir> [work-dir]
 
@@ -88,6 +101,23 @@ mk early
 setControl "$WORK/early" 0.003 timeStep 1
 mk full
 setControl "$WORK/full" 0.5 adjustable 0.1
+# Every linear solver to 1e-14 (absolute, normalised), no relative tolerance.
+tightSolvers() {
+    edit "$1/system/fvSolution" "re.sub(r'solver\s+GAMG;', 'solver PCG; preconditioner DIC;', s)"
+    edit "$1/system/fvSolution" "re.sub(r'solver\s+smoothSolver;', 'solver PBiCGStab; preconditioner DILU;', s)"
+    edit "$1/system/fvSolution" "re.sub(r'smoother\s+\w+;', '', s)"
+    edit "$1/system/fvSolution" "re.sub(r'tolerance\s+[^;]+;', 'tolerance 1e-14;', s)"
+    edit "$1/system/fvSolution" "re.sub(r'relTol\s+[^;]+;', 'relTol 0;', s)"
+    edit "$1/system/fvSolution" "re.sub(r'maxIter\s+[^;]+;', 'maxIter 5000;', s)"
+}
+for c in coupled coupledSemi; do
+    mk $c
+    setControl "$WORK/$c" 0.5 adjustable 0.1
+    tightSolvers "$WORK/$c"
+    edit "$WORK/$c/constant/${CLOUD}Properties" "re.sub(r'(\n\s*coupled\s+)false;', r'\g<1>true;', s)"
+done
+edit "$WORK/coupledSemi/constant/${CLOUD}Properties" \
+    "re.sub(r'(\n\s*(?:rho|U|Yi|h)\s+)explicit', r'\g<1>semiImplicit', s)"
 
 fail=0
 runOF() {
@@ -149,6 +179,40 @@ for f in ("T", "H2O", "air", "p", "p_rgh", "rho"):
 sys.exit(0 if worst <= float(sys.argv[3]) else 1)
 PY
 }
+# Cloud source fields (UCoeff, hsTrans, hsCoeff, rhoTrans_<specie>), each to
+# a tolerance relative to its largest value; UTrans (the drag of a droplet
+# moving with the carrier's velocity noise) to 1e-2.
+compareSources() {  # of-time-dir vela-time-dir tol
+    python3 - "$1" "$2" "$3" "$CLOUD" <<'PY'
+import glob, os, re, sys
+def read(p):
+    s = open(p).read()
+    s = s[s.index("value"):]
+    m = re.match(r"value\s+uniform\s+\(?([^;()]+)\)?;", s)
+    if m:
+        return [float(x) for x in m.group(1).split()], True
+    body = s[s.index("(") + 1:s.rindex(")")]
+    return [float(x) for x in re.findall(r"-?\d+\.?\d*(?:e[-+]?\d+)?", body)], False
+names = sorted(os.path.basename(p) for p in glob.glob(sys.argv[1] + "/" + sys.argv[4] + ":*"))
+worst = 0.0
+for n in names:
+    (a, ua), (b, ub) = read(sys.argv[1] + "/" + n), read(sys.argv[2] + "/" + n)
+    if ua and not ub:
+        a = a * (len(b) // len(a))
+    if ub and not ua:
+        b = b * (len(a) // len(b))
+    if len(a) != len(b):
+        sys.exit("%s: %d vs %d values" % (n, len(a), len(b)))
+    scale = max([abs(x) for x in a] + [1e-300])
+    d = max(abs(x - y) for x, y in zip(a, b)) / scale
+    tol = 1e-2 if n.endswith(":UTrans") else float(sys.argv[3])
+    print("source %-28s max difference %.3e of its largest value %.3e (tolerance %g)" % (n, d, scale, tol))
+    worst = max(worst, d / tol)
+if not names:
+    sys.exit("no cloud source fields in " + sys.argv[1])
+sys.exit(0 if worst <= 1 else 1)
+PY
+}
 compareFull() {  # name time
     local name=$1 t=$2 ok=1
     echo "-- $name, t = $t"
@@ -186,6 +250,37 @@ compareSummary "$WORK/early/log.of" "$WORK/early_vela/log.vela" 1e-7 || ok=0
 compareFull full 0.5
 grep -q "Mass transfer phase change      = [1-9]" "$WORK/full/log.of" ||
     { echo "full case: no phase change (the case does not test evaporation)"; fail=1; }
+
+# Two-way coupling.
+for c in coupled coupledSemi; do
+    rm -rf "$WORK/${c}_vela"
+    cp -r "$WORK/$c" "$WORK/${c}_vela"
+done
+rm -rf "$WORK/coupled_control"
+cp -r "$WORK/coupled" "$WORK/coupled_control"
+edit "$WORK/coupled_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*coupled\s+)true;', r'\g<1>false;', s)"
+for c in coupled coupledSemi; do
+    runOF "$WORK/$c"
+    runVela "$WORK/${c}_vela"
+    ok=1
+    echo "-- $c, t = 0.5"
+    python3 "$COMPARE" "$WORK/$c/0.5/lagrangian/$CLOUD" "$WORK/${c}_vela/0.5/lagrangian/$CLOUD" 1e-6 "$FIELDS" || ok=0
+    python3 "$COMPARE" "$WORK/$c/0.5/lagrangian/$CLOUD" "$WORK/${c}_vela/0.5/lagrangian/$CLOUD" 1e-3 U || ok=0
+    for t in 0.1 0.5; do
+        compareCarrier "$WORK/$c/$t" "$WORK/${c}_vela/$t" 1e-9 || ok=0
+        compareSources "$WORK/$c/$t" "$WORK/${c}_vela/$t" 1e-6 || ok=0
+    done
+    compareSummary "$WORK/$c/log.of" "$WORK/${c}_vela/log.vela" 1e-6 || ok=0
+    [ "$ok" = 1 ] && echo "== $c: PASS" || { echo "== $c: FAIL"; fail=1; }
+done
+runVela "$WORK/coupled_control"
+echo "-- coupled control (VelaCFD one-way), must FAIL"
+if compareCarrier "$WORK/coupled/0.5" "$WORK/coupled_control/0.5" 1e-9; then
+    echo "== coupled control: the comparison did not detect the missing coupling"
+    fail=1
+else
+    echo "== coupled control: detected (PASS)"
+fi
 
 # Restart from OpenFOAM's 0.2 s output.
 for c in restart restart_vela; do

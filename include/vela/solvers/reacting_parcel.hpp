@@ -37,6 +37,11 @@ public:
     // Building blocks; public because they hold device lambdas (nvcc).
     // EEqn.H: rho (U.g) + Qdot on the right-hand side.
     void addEnergySource(fv::fvScalarMatrix& E) override;
+    // parcels.SU(U), parcels.SYi(i, Yi) (two-way coupled clouds).
+    void addMomentumSource(fv::fvVectorMatrix& UEqn) override;
+    void addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) override;
+    // parcels.Srho(rho) of rhoEqn and parcels.Srho() of pEqn (per volume).
+    void updateMassSources();
     // The carrier values the cloud reads: Cp, kappa (cells) and the U
     // point values of cellPoint interpolation.
     void updateCloudCarrier();
@@ -52,6 +57,8 @@ private:
     std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
     std::unique_ptr<lagrangian::KinematicCloud> cloud_;
     Array<scalar> Cpc_, kappac_, rhoP_, muP_;
+    // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
+    Array<scalar> rhoSrc_, Srho_;
     Array<Vec3> UP_;
 };
 

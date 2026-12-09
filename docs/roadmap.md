@@ -180,8 +180,10 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
 - `reactingParcelFoam` stage A (one-way reacting multiphase cloud: heat
   transfer, liquid evaporation, NSRDS liquids): done, validated on the
   parcelInBox tutorial.
-- Next: two-way coupled reacting clouds, then `sprayFoam` (spray parcels,
-  breakup, cone nozzle injection; aachenBomb with chemistry).
+- Two-way coupled reacting clouds (mass, momentum and enthalpy sources,
+  explicit or semi-implicit): done, validated on parcelInBox.
+- Next: `sprayFoam` (spray parcels, breakup, cone nozzle injection;
+  aachenBomb with chemistry).
 
 ## Release cadence
 

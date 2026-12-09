@@ -729,6 +729,7 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
         *M += divDevRhoReff();
     }
     if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);  // + MRF.DDt(rho, U)
+    addMomentumSource(*M);
     fvOptions_->addSup(*M);                            // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
@@ -948,6 +949,8 @@ void CompressibleSolver::solveContinuity() {
     const scalar* r0 = rho0_.c0.data();
     const scalar* r00 = bw ? rho0_.c00.data() : r0;
     scalar* r = rho_->internal().data();
+    const scalar* cs = continuitySource_;
+    const scalar* csp = continuitySuSp_;
     CnStep st;
     const scalar* d0 = nullptr;
     if (cn) {
@@ -971,6 +974,14 @@ void CompressibleSolver::solveContinuity() {
                 S = k.cell(c) * r0[c] * m.V0[c];
             }
             S -= V * dp[c];
+            // == SuSp(sp, rho) (moved over: diag -= V max(sp, 0), source
+            // += V min(sp, 0) rho) or the explicit source.
+            if (csp) {
+                const scalar sp = csp[c] / r[c];
+                D -= V * (sp > 0 ? sp : scalar(0));
+                S -= -(V * (sp < 0 ? sp : scalar(0))) * r[c];
+            }
+            if (cs) S += cs[c];
             r[c] = S / D;
         });
     // fvMatrix::solve evaluates the boundary conditions: constraint

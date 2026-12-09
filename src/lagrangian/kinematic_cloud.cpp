@@ -360,11 +360,22 @@ struct ReactingKernel {
     int integT = 0;
     int nY = 0, idG = -1, idL = -1, idS = -1;
     int offG = 0, offL = 0, offS = 0, nG = 0, nL = 0, nS = 0;
+    // Coupled clouds: the carrier specie of each gas and liquid component.
+    int gidG[kMaxSrcM] = {}, gidL[thermo::kMaxLiquids] = {};
 };
 
 struct ReactingStepResult {
     bool keep;
     double phaseChangeMass;  // np0 * mass evaporated
+};
+
+// A coupled parcel's sources of one sub-step, summed in OpenFOAM's order:
+// mass per gas then liquid component (m), momentum (U, with the implicit
+// coefficient UCoeff) and sensible enthalpy (hs, hsCoeff).
+struct ReactingSources {
+    double m[kMaxSrcM];
+    Vec3 U;
+    double UCoeff, hs, hsCoeff;
 };
 
 // One sub-step of ReactingMultiphaseParcel::calc / ReactingParcel::calc for
@@ -373,9 +384,17 @@ struct ReactingStepResult {
 VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label cell, scalar dt, scalar rhoc0,
                                                const Vec3& Uc, scalar muc, scalar np0, scalar& d, scalar& rhoP,
                                                scalar& T, scalar& Cp, scalar* Y, Vec3& Up, int dragModel, scalar ac,
-                                               bool grav, const Vec3& g, int integ) {
+                                               bool grav, const Vec3& g, int integ, ReactingSources* S,
+                                               const int* geomD) {
     const double pi = 3.14159265358979323846;
     ReactingStepResult res{true, 0};
+    if (S) {
+        for (int k = 0; k < kMaxSrcM; ++k) S->m[k] = 0;
+        S->U = Vec3{0, 0, 0};
+        S->UCoeff = 0;
+        S->hs = 0;
+        S->hsCoeff = 0;
+    }
     const thermo::LiquidMixtureView& liq = *K.liq;
     // setCellValues (ThermoParcel, ReactingParcel).
     double Tc = K.Tc[cell];
@@ -404,7 +423,9 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
             const double TMaxPC = liq.pvInvert(pc, X);
             const double Tdash = T0 < TMaxPC ? T0 : TMaxPC;
             const double Tsdash = sv.Ts < TMaxPC ? sv.Ts : TMaxPC;
-            phaseChangeCalculate(K.pcs, liq, K.gas, dt, Res, sv.mus / sv.rhos, d0, Tdash, Tsdash, pc, Tc, X, dMassPC);
+            CarrierCell gas = K.gas;
+            gas.cell = cell;
+            phaseChangeCalculate(K.pcs, liq, gas, dt, Res, sv.mus / sv.rhos, d0, Tdash, Tsdash, pc, Tc, X, dMassPC);
             double tot = 0;
             for (int i = 0; i < K.nL; ++i) {
                 const double cap = mass0 * YPhase * Yl[i];
@@ -425,6 +446,25 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
     if (multi) {
         if (double(np0) * mass1 < K.minParcelMass) {
             res.keep = false;
+            if (S) {
+                // Absorb the parcel into the carrier: its components' mass,
+                // momentum and HsEff(pc, T0).
+                const double dm = double(np0) * mass0;
+                const scalar* YG = Y + K.offG;
+                double HsG = 0, HsL = 0;
+                for (int i = 0; i < K.nG; ++i) {
+                    S->m[i] = dm * double(Y[K.idG]) * double(YG[i]);
+                    HsG += double(YG[i]) * double(K.gas.sp[K.gidG[i]].Hs(scalar(pc), scalar(T0)));
+                }
+                for (int i = 0; i < K.nL; ++i) {
+                    S->m[K.nG + i] = dm * double(Y[K.idL]) * double(YL[i]);
+                    HsL += double(YL[i]) * (liq.p[i].h(T0) - liq.p[i].h(298.15));
+                }
+                S->U = scalar(dm) * U0;
+                const double HsEff = (double(Y[K.idG]) * HsG + double(Y[K.idL]) * HsL) + double(Y[K.idS]) * 0.0;
+                S->hs = dm * HsEff;
+                res.phaseChangeMass += double(np0) * mass1;
+            }
             return res;
         }
         // updateMassFractions: per phase, then the phase fractions.
@@ -456,6 +496,17 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
         d = scalar(std::cbrt(mass1 / double(rhoP) * 6.0 / pi));
     if (!multi && double(np0) * mass1 < K.minParcelMass) {
         res.keep = false;
+        if (S) {
+            // ReactingParcel: absorb the parcel (Y as updated).
+            const double dm = double(np0) * mass0;
+            for (int i = 0; i < K.nL; ++i) {
+                const double dmi = dm * double(YL[i]);
+                S->m[i] = dmi;
+                S->hs += dmi * double(K.gas.sp[K.gidL[i]].Hs(scalar(pc), scalar(T0)));
+            }
+            S->U = scalar(dm) * U0;
+            res.phaseChangeMass += double(np0) * mass1;
+        }
         return res;
     }
     Res = parcelRe(scalar(sv.rhos), U0, Uc, d, scalar(sv.mus));
@@ -477,6 +528,36 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
     const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass1), d, rhoP, scalar(rhoc), scalar(sv.mus), scalar(Res),
                                            dt, dragModel, ac, grav, g, integ);
     Up = Up + vu.deltaU;
+    if (S) {
+        // Mass lost to the carrier with its momentum and enthalpy (gas
+        // components: no devolatilisation or surface reactions yet), then
+        // the momentum and heat transfer.
+        Vec3 Ut{0, 0, 0};
+        double hs = 0;
+        for (int i = 0; i < K.nG; ++i) {
+            const double dm = 0;
+            S->m[i] = dm;
+            Ut = Ut + scalar(dm) * U0;
+            hs += dm * double(K.gas.sp[K.gidG[i]].Hs(scalar(pc), scalar(T0)));
+        }
+        for (int i = 0; i < K.nL; ++i) {
+            const double dm = double(np0) * dMassPC[i];
+            S->m[K.nG + i] = dm;
+            Ut = Ut + scalar(dm) * U0;
+            hs += dm * double(K.gas.sp[K.gidL[i]].Hs(scalar(pc), scalar(T0)));
+        }
+        // calcVelocity: dUTrans = -massEff*deltaUcp (constrained), Spu = dt*Sp.
+        Vec3 dUTrans = Vec3{} - scalar(mass1) * (vu.deltaU - vu.ancp * dt);
+        if (geomD[3] < 3) {
+            if (geomD[0] == -1) dUTrans.x = 0;
+            if (geomD[1] == -1) dUTrans.y = 0;
+            if (geomD[2] == -1) dUTrans.z = 0;
+        }
+        S->U = Ut + np0 * dUTrans;
+        S->UCoeff = double(np0) * double(dt * vu.Sp);
+        S->hs = hs + double(np0) * ht.dhsTrans;
+        S->hsCoeff = double(np0) * ht.Sph;
+    }
     return res;
 }
 
@@ -549,10 +630,12 @@ void KinematicCloud::setThermoCarrier(const Array<scalar>* T, const Array<scalar
     if (species.size() > static_cast<std::size_t>(kMaxCarrierSpecies))
         refuse("species", "cloud " + name_ + ": more than " + std::to_string(kMaxCarrierSpecies) + " carrier species");
     nCarrier_ = static_cast<int>(species.size());
+    carrierNames_ = species;
     carrierProps_.assign(speciesProps);
-    std::vector<const scalar*> yp;
-    for (const Array<scalar>* a : Y) yp.push_back(a->data());
-    carrierY_.assign(yp);
+    carrierYFields_ = Y;
+    carrierYPtrs_.clear();
+    for (const Array<scalar>* a : Y) carrierYPtrs_.push_back(a->data());
+    carrierY_.assign(carrierYPtrs_);
     mapCarrierSpecies(reacting_, species, "constant/" + name_ + "Properties");
     liquidView_.assign(std::vector<thermo::LiquidMixtureView>{thermo::mixtureView(reacting_.liquids)});
 }
@@ -571,15 +654,28 @@ void KinematicCloud::readProperties() {
         const io::Dictionary& sch = sol.subDict("sourceTerms").subDict("schemes");
         const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
         for (const std::string& k : sch.keys()) {
-            if (thermoCloud && (k == "rho" || k == "Yi" || k == "h" || k == "radiation")) continue;
-            if (k != "U")
+            if (thermoCloud && k == "radiation") continue;
+            if (k != "U" && !(thermoCloud && (k == "rho" || k == "Yi" || k == "h")))
                 refuse("sourceTerms", rel + ": source term scheme for " + k + " (a kinematic cloud has U only)");
             const io::TokenList& t = sch.lookupStream(k);
             const std::string scheme = t.empty() ? "" : io::toString(io::TokenList(t.begin(), t.begin() + 1));
             if (scheme != "semiImplicit" && scheme != "explicit")
-                throw std::runtime_error(rel + ": sourceTerms schemes U: semiImplicit or explicit expected");
-            semiImplicitU_ = scheme == "semiImplicit";
-            sourceCoeffU_ = t.size() > 1 ? std::stod(io::toString(io::TokenList(t.begin() + 1, t.end()))) : 1.0;
+                throw std::runtime_error(rel + ": sourceTerms schemes " + k + ": semiImplicit or explicit expected");
+            const bool semi = scheme == "semiImplicit";
+            const double coeff =
+                t.size() > 1 ? std::stod(io::toString(io::TokenList(t.begin() + 1, t.end()))) : 1.0;
+            if (k == "U") {
+                semiImplicitU_ = semi;
+                sourceCoeffU_ = coeff;
+            } else if (k == "h") {
+                semiImplicitH_ = semi;
+                sourceCoeffH_ = coeff;
+            } else if (k == "rho") {
+                semiImplicitRho_ = semi;
+                sourceCoeffRho_ = coeff;
+            } else {
+                semiImplicitYi_ = semi;
+            }
         }
     }
     if (reacting_.kind != CloudKind::kinematic) {
@@ -605,7 +701,9 @@ void KinematicCloud::readProperties() {
                                                        std::string(f) + " only (for now)");
             if (interpRho_ != 0 || interpMu_ != 0)
                 refuse("interpolationSchemes", rel + ": thermo clouds support cell interpolation of rho and mu only");
-            if (coupled_) refuse("coupled", rel + ": two-way coupled thermo clouds are not supported yet");
+            if (cellValueSourceCorrection_)
+                refuse("cellValueSourceCorrection",
+                       rel + ": cellValueSourceCorrection with a thermo cloud is not supported yet");
             if (reacting_.bird) refuse("BirdCorrection", rel + ": the Bird correction is not supported yet");
         }
         const io::Dictionary* ig = sol.findDict("integrationSchemes");
@@ -787,6 +885,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
     // Thermo / reacting parcels.
     const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
     ReactingKernel RK;
+    int nSrcM = 0;
     scalar* Tp = nullptr;
     scalar* Cpp = nullptr;
     scalar* Yp = nullptr;
@@ -802,6 +901,16 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
         RK.pc = pc_->data();
         RK.gas.n = nCarrier_;
         RK.gas.sp = carrierProps_.data();
+        {
+            bool same = carrierYPtrs_.size() == carrierYFields_.size();
+            for (std::size_t k = 0; same && k < carrierYFields_.size(); ++k)
+                same = carrierYPtrs_[k] == carrierYFields_[k]->data();
+            if (!same) {
+                carrierYPtrs_.clear();
+                for (const Array<scalar>* a : carrierYFields_) carrierYPtrs_.push_back(a->data());
+                carrierY_.assign(carrierYPtrs_);
+            }
+        }
         RK.gas.Y = carrierY_.data();
         RK.liq = liquidView_.data();
         RK.pcs = r.phaseChange;
@@ -824,6 +933,33 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
             RK.nS = static_cast<int>(r.phases[static_cast<std::size_t>(r.idSolid)].names.size());
         }
         RK.nL = r.idLiquid >= 0 ? static_cast<int>(r.phases[static_cast<std::size_t>(r.idLiquid)].names.size()) : 0;
+        if (coupled_) {
+            auto gids = [&](int ph, int* out, int nMax) {
+                if (ph < 0) return 0;
+                const CompositionPhase& c = r.phases[static_cast<std::size_t>(ph)];
+                const int nn = static_cast<int>(c.names.size());
+                if (nn > nMax) throw std::runtime_error("cloud " + name_ + ": too many parcel components");
+                for (int k = 0; k < nn; ++k) {
+                    const int gid = c.carrierIds[static_cast<std::size_t>(k)];
+                    if (gid < 0)
+                        refuse("coupled", "cloud " + name_ + ": parcel component " + c.names[static_cast<std::size_t>(k)] +
+                                              " is not a carrier specie (a coupled cloud gives its mass to the "
+                                              "carrier)");
+                    out[k] = gid;
+                }
+                return nn;
+            };
+            const int ng = r.kind == CloudKind::reactingMultiphase ? gids(r.idGas, RK.gidG, kMaxSrcM) : 0;
+            const int nl = gids(r.kind == CloudKind::reactingMultiphase ? r.idLiquid : 0, RK.gidL, thermo::kMaxLiquids);
+            if (ng + nl > kMaxSrcM)
+                refuse("coupled", "cloud " + name_ + ": more than " + std::to_string(kMaxSrcM) +
+                                      " gas and liquid parcel components");
+            nSrcM = ng + nl;
+            std::vector<int> mg;
+            for (int k = 0; k < ng; ++k) mg.push_back(RK.gidG[k]);
+            for (int k = 0; k < nl; ++k) mg.push_back(RK.gidL[k]);
+            srcMGid_.assign(mg);
+        }
         Tp = P.T.data();
         Cpp = P.Cp.data();
         Yp = P.Y.data();
@@ -847,6 +983,16 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
         P.srcU.resize(n * kSourceSlots);
         P.srcSp.resize(n * kSourceSlots);
     }
+    const bool hSrc = coupled && thermoCloud;
+    if (hSrc && (P.srcH.size() != n * kSourceSlots || P.nSrcM != nSrcM)) {
+        P.srcH.resize(n * kSourceSlots);
+        P.srcHc.resize(n * kSourceSlots);
+        P.srcM.resize(n * kSourceSlots * (nSrcM > 0 ? nSrcM : 1));
+        P.nSrcM = nSrcM;
+    }
+    scalar* srcH = hSrc ? P.srcH.data() : nullptr;
+    scalar* srcHc = hSrc ? P.srcHc.data() : nullptr;
+    scalar* srcM = hSrc ? P.srcM.data() : nullptr;
     label* srcN = coupled ? P.srcN.data() : nullptr;
     label* srcCell = coupled ? P.srcCell.data() : nullptr;
     Vec3* srcU = coupled ? P.srcU.data() : nullptr;
@@ -945,11 +1091,26 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                         // cellValueSourceCorrection: Uc += UTrans/(rhoc V)
                         if (seq) Uc = Uc + utS[s.cell] / (rhoc * Vc[s.cell]);
                         if (thermoCloud) {
+                            ReactingSources src;
+                            const int geomD[4] = {gd0, gd1, gd2, nGD};
                             const ReactingStepResult rr =
                                 reactingStep(RK, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar,
                                              Yp + static_cast<std::size_t>(i) * nYp, Up, dragModel,
-                                             alc ? alc[s.cell] : scalar(1), grav, g, integ);
+                                             alc ? alc[s.cell] : scalar(1), grav, g, integ, coupled ? &src : nullptr,
+                                             geomD);
                             pcMass[i] += scalar(rr.phaseChangeMass);
+                            if (coupled) {
+                                if (nSrc < kSourceSlots) {
+                                    const label at = i * kSourceSlots + nSrc;
+                                    srcCell[at] = s.cell;
+                                    srcU[at] = src.U;
+                                    srcSp[at] = scalar(src.UCoeff);
+                                    srcH[at] = scalar(src.hs);
+                                    srcHc[at] = scalar(src.hsCoeff);
+                                    for (int k = 0; k < nSrcM; ++k) srcM[at * nSrcM + k] = scalar(src.m[k]);
+                                }
+                                ++nSrc;
+                            }
                             if (gd0 == -1 && nGD < 3) Up.x = 0;
                             if (gd1 == -1 && nGD < 3) Up.y = 0;
                             if (gd2 == -1 && nGD < 3) Up.z = 0;
@@ -1148,6 +1309,46 @@ void KinematicCloud::accumulateSources(const ParcelArrays& P) {
                 uc[c] += sp[l[j]];
             }
         });
+    if (P.srcH.size() && hsTrans_.size()) {
+        const scalar* sh = P.srcH.data();
+        const scalar* shc = P.srcHc.data();
+        const scalar* sm = P.srcM.data();
+        const int nm = P.nSrcM;
+        const int* gid = srcMGid_.data();
+        scalar* hs = hsTrans_.data();
+        scalar* hc = hsCoeff_.data();
+        scalar* rt = rhoTrans_.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                for (label j = o[c]; j < o[c + 1]; ++j) {
+                    const label at = l[j];
+                    for (int k = 0; k < nm; ++k) rt[static_cast<std::size_t>(gid[k]) * nc + c] += sm[at * nm + k];
+                    hs[c] += sh[at];
+                    hc[c] += shc[at];
+                }
+            });
+    }
+}
+
+void KinematicCloud::resetThermoSources() {
+    if (reacting_.kind == CloudKind::kinematic) return;
+    const label nc = mesh_.mesh().nCells;
+    const label nr = nc * static_cast<label>(nCarrier_);
+    if (hsTrans_.size() != nc) {
+        hsTrans_.resize(nc);
+        hsCoeff_.resize(nc);
+    }
+    if (rhoTrans_.size() != nr) rhoTrans_.resize(nr);
+    scalar* hs = hsTrans_.data();
+    scalar* hc = hsCoeff_.data();
+    scalar* rt = rhoTrans_.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            hs[c] = 0;
+            hc[c] = 0;
+        });
+    parallel_for(
+        nr, VELA_LAMBDA(label c) { rt[c] = 0; });
 }
 
 void KinematicCloud::theta(const Array<scalar>& V, Array<scalar>& out) const {
@@ -1619,6 +1820,7 @@ void KinematicCloud::evolve(double time, double deltaT) {
                 ut[c] = Vec3{0, 0, 0};
                 uc[c] = 0;
             });
+        resetThermoSources();
     }
     inject(time, deltaT);
     if (!collision_) {
@@ -1647,6 +1849,21 @@ void KinematicCloud::evolve(double time, double deltaT) {
                 ut[c] *= coeff;
                 uc[c] *= coeff;
             });
+        if (hsTrans_.size()) {
+            const scalar ch = static_cast<scalar>(sourceCoeffH_), cr = static_cast<scalar>(sourceCoeffRho_);
+            scalar* hs = hsTrans_.data();
+            scalar* hc = hsCoeff_.data();
+            scalar* rt = rhoTrans_.data();
+            const label nc = mesh_.mesh().nCells;
+            const label nr = rhoTrans_.size();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    hs[c] *= ch;
+                    hc[c] *= ch;
+                });
+            parallel_for(
+                nr, VELA_LAMBDA(label c) { rt[c] *= cr; });
+        }
     }
     info();
 }
@@ -2083,12 +2300,32 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         const std::tuple<std::string, std::string, std::string> fields[2] = {
             {"UCoeff", "volScalarField::Internal", "[1 0 0 0 0 0 0]"},
             {"UTrans", "volVectorField::Internal", "[1 1 -1 0 0 0 0]"}};
-        for (int k = 0; k < 2; ++k) {
-            const auto& [n, cls, dims] = fields[k];
+        auto writeField = [&](const std::string& n, const std::string& cls, const std::string& dims,
+                              const std::string& val) {
             std::ofstream os(dir + "/" + name_ + ":" + n);
             header(os, cls, time, name_ + ":" + n);
-            os << "dimensions      " << dims << ";\n\n\nvalue           " << vals[k]
+            os << "dimensions      " << dims << ";\n\n\nvalue           " << val
                << ";\n\n\n// ************************************************************************* //\n";
+        };
+        for (int k = 0; k < 2; ++k) {
+            const auto& [n, cls, dims] = fields[k];
+            writeField(n, cls, dims, vals[k]);
+        }
+        if (reacting_.kind != CloudKind::kinematic) {
+            // ThermoCloud: hsCoeff, hsTrans; ReactingCloud: rhoTrans_<specie>.
+            const std::vector<scalar> hs = hsTrans_.size() ? hsTrans_.toHost() : std::vector<scalar>{};
+            const std::vector<scalar> hc = hsCoeff_.size() ? hsCoeff_.toHost() : std::vector<scalar>{};
+            const std::vector<scalar> rt = rhoTrans_.size() ? rhoTrans_.toHost() : std::vector<scalar>{};
+            const std::vector<double> hsd(hs.begin(), hs.end()), hcd(hc.begin(), hc.end());
+            writeField("hsCoeff", "volScalarField::Internal", "[1 2 -2 -1 0 0 0]", value(hcd.data(), hcd.size(), 1));
+            writeField("hsTrans", "volScalarField::Internal", "[1 2 -2 0 0 0 0]", value(hsd.data(), hsd.size(), 1));
+            const std::size_t nc = static_cast<std::size_t>(mesh_.mesh().nCells);
+            for (std::size_t i = 0; i < carrierNames_.size(); ++i) {
+                std::vector<double> r;
+                if (rt.size() >= (i + 1) * nc) r.assign(rt.begin() + i * nc, rt.begin() + (i + 1) * nc);
+                writeField("rhoTrans_" + carrierNames_[i], "volScalarField::Internal", "[1 0 0 0 0 0 0]",
+                           value(r.data(), r.size(), 1));
+            }
         }
     }
 }

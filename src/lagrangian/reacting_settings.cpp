@@ -109,9 +109,9 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     if (const io::Dictionary* st = sol.findDict("sourceTerms"); st && st->findDict("schemes")) {
         const io::Dictionary& sch = st->subDict("schemes");
         s.hSemiImplicit = readScheme(sch, "h", s.hCoeff, rel);
-        if (readScheme(sch, "rho", s.rhoCoeff, rel))
-            refuse("sourceTerms", rel + ": semiImplicit rho source (explicit)");
-        if (readScheme(sch, "Yi", s.YiCoeff, rel)) refuse("sourceTerms", rel + ": semiImplicit Yi source (explicit)");
+        // Both schemes are supported (the cloud applies them).
+        (void)readScheme(sch, "rho", s.rhoCoeff, rel);
+        (void)readScheme(sch, "Yi", s.YiCoeff, rel);
     }
     if (sol.getOrDefault<bool>("radiation", false) || dict.getOrDefault<bool>("radiation", false))
         refuse("radiation", rel + ": cloud radiation is not supported yet");

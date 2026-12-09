@@ -132,6 +132,14 @@ public:
     // Further explicit sources of the energy equation (right-hand side),
     // added after the diffusion term: the buoyant solvers' rho (U.g).
     virtual void addEnergySource(fv::fvScalarMatrix& /*E*/) {}
+    // Further right-hand side terms of the momentum equation, before
+    // fvOptions (reactingParcelFoam: parcels.SU(U)).
+    virtual void addMomentumSource(fv::fvVectorMatrix& /*UEqn*/) {}
+    // Right-hand side of rhoEqn (solveContinuity), per cell: an explicit
+    // mass source (kg/s, source += S) or a per-volume source (kg/m3/s)
+    // taken implicitly as SuSp(S/rho, rho), each null when absent.
+    const scalar* continuitySource_ = nullptr;
+    const scalar* continuitySuSp_ = nullptr;
     // Pressure corrector (pEqn.H / pcEqn.H).
     void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // The p_rgh pressure corrector of the buoyant solvers (buoyantSimpleFoam,

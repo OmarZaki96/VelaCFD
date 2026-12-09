@@ -85,6 +85,11 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
 ReactingParcelSolver::~ReactingParcelSolver() = default;
 
 void ReactingParcelSolver::updateCloudCarrier() {
+    {
+        std::vector<const Array<scalar>*> Y;
+        for (label i = 0; i < thermo_->nSpecies(); ++i) Y.push_back(&thermo_->Y(i).internal());
+        cloud_->setCarrierY(Y);
+    }
     // thermo.Cp() and thermo.kappa() of the mixture at the cell state.
     const thermo::FluidThermo::MixtureView mv = thermo_->mixtureView();
     const scalar* pc = pt_->internal().data();
@@ -113,9 +118,145 @@ void ReactingParcelSolver::evolveCloud() {
 }
 
 void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
-    // == rho*(U & g) + parcels.Sh(he) (zero: one-way) + Qdot
-    addBuoyancyEnergySource(E);
-    ReactingSolver::addEnergySource(E);
+    // == rho*(U & g) + parcels.Sh(he) + Qdot
+    if (!cloud_->coupled()) {
+        addBuoyancyEnergySource(E);
+        ReactingSolver::addEnergySource(E);
+        return;
+    }
+    // OpenFOAM sums the right-hand side first (parcels.Sh(he) is a matrix:
+    // the fields are moved into its source), then subtracts it.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    const FvMeshView m = ctx.mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar* hs = cloud_->hsTrans().data();
+    const scalar* hc = cloud_->hsCoeff().data();
+    const scalar* r = rho_->internal().data();
+    const Vec3* u = U_->internal().data();
+    const Vec3 g = g_;
+    const scalar* qd = chemistry_ ? Qdot_->internal().data() : nullptr;
+    const scalar* he = thermo_->he().internal().data();
+    const bool semi = cloud_->semiImplicitH();
+    Array<scalar> cp;
+    if (semi) {
+        // thermo.Cp() of the mixture as it is now.
+        cp = Array<scalar>(nc);
+        const thermo::FluidThermo::MixtureView mv = thermo_->mixtureView();
+        const scalar* pc = pt_->internal().data();
+        const scalar* Tc = thermo_->T().internal().data();
+        scalar* o = cp.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
+    }
+    const scalar* cpc = semi ? cp.data() : nullptr;
+    scalar* D = E.ldu().diag().data();
+    scalar* S = E.source().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            scalar rd = 0, rs;
+            if (cpc) {
+                // hsTrans/Vdt - fvm::SuSp(hsCoeff/(Cp Vdt), hs) + hsCoeff/(Cp Vdt)*hs
+                const scalar Vdt = V * dt;
+                const scalar sp = hc[c] / (cpc[c] * Vdt);
+                rd = -(V * (sp > 0 ? sp : scalar(0)));
+                rs = -(-(V * (sp < 0 ? sp : scalar(0))) * he[c]);
+                rs -= V * (hs[c] / Vdt);
+                rs -= V * (sp * he[c]);
+            } else {
+                rs = -hs[c] / dt;
+            }
+            rs -= V * (r[c] * dot(u[c], g));
+            if (qd) rs -= V * qd[c];
+            D[c] -= rd;
+            S[c] -= rs;
+        });
+}
+
+void ReactingParcelSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
+    // == parcels.SU(U)
+    if (!cloud_->coupled()) return;
+    const label nc = ctx_->nCells();
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const Vec3* ut = cloud_->UTrans().data();
+    const scalar* uc = cloud_->UCoeff().data();
+    const Vec3* U = U_->internal().data();
+    const bool semi = cloud_->semiImplicitU();
+    scalar* D = UEqn.ldu().diag().data();
+    Vec3* S = UEqn.source().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            if (semi) {
+                // UTrans/Vdt - fvm::Sp(UCoeff/Vdt, U) + UCoeff/Vdt*U
+                const scalar Vdt = V * dt;
+                const scalar sp = uc[c] / Vdt;
+                Vec3 rs = Vec3{} - V * (ut[c] / Vdt);
+                rs = rs - V * (sp * U[c]);
+                D[c] -= -(V * sp);
+                S[c] = S[c] - rs;
+            } else {
+                S[c] = S[c] - (Vec3{} - ut[c] / dt);
+            }
+        });
+}
+
+void ReactingParcelSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
+    // == parcels.SYi(i, Yi)
+    if (!cloud_->coupled()) return;
+    const label nc = ctx_->nCells();
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar* rt = cloud_->rhoTrans().data() + static_cast<std::size_t>(specie) * nc;
+    const scalar* Y = thermo_->Y(specie).internal().data();
+    const bool semi = cloud_->semiImplicitYi();
+    scalar* D = eqn.ldu().diag().data();
+    scalar* S = eqn.source().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            if (semi) {
+                // fvm::Sp(neg(sf)*sf/(Yi + SMALL), Yi) + pos0(sf)*sf
+                const scalar sf = rt[c] / (dt * V);
+                const scalar ng = sf < 0 ? scalar(1) : scalar(0);
+                const scalar ps = sf >= 0 ? scalar(1) : scalar(0);
+                D[c] -= V * (ng * sf / (Y[c] + scalar(1e-15)));
+                S[c] += V * (ps * sf);
+            } else {
+                S[c] -= -rt[c] / dt;
+            }
+        });
+}
+
+void ReactingParcelSolver::updateMassSources() {
+    // Sum of the specie sources of the last evolve.
+    if (!cloud_->coupled()) {
+        continuitySource_ = continuitySuSp_ = nullptr;
+        return;
+    }
+    const label nc = ctx_->nCells();
+    const int ns = static_cast<int>(thermo_->nSpecies());
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    if (Srho_.size() != nc) {
+        Srho_ = Array<scalar>(nc);
+        rhoSrc_ = Array<scalar>(nc);
+    }
+    const scalar* rt = cloud_->rhoTrans().data();
+    scalar* sr = Srho_.data();
+    scalar* rs = rhoSrc_.data();
+    const bool semi = cloud_->semiImplicitRho();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            scalar sum = 0;
+            for (int i = 0; i < ns; ++i) sum += rt[static_cast<std::size_t>(i) * nc + c];
+            const scalar V = m.V[c];
+            sr[c] = sum / (dt * V);
+            rs[c] = -(-sum / dt);
+        });
+    continuitySource_ = semi ? nullptr : rhoSrc_.data();
+    continuitySuSp_ = semi ? Srho_.data() : nullptr;
 }
 
 void ReactingParcelSolver::addWriteData(std::vector<io::FieldData>& data) const {
@@ -137,6 +278,8 @@ void ReactingParcelSolver::step() {
     o.transient = true;
     o.parcelPRgh = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    updateMassSources();
+    o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
     if (nOuter <= 1) solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (nOuter > 1) log_ << "PIMPLE: iteration " << outer << "\n";
