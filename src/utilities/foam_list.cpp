@@ -27,13 +27,20 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
+#include <regex>
+#include <set>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/field_io.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
@@ -71,9 +78,10 @@ std::vector<Instant> findTimes(const fs::path& dir) {
     return times;
 }
 
-// OpenFOAM's timeSelector on `times`.
+// OpenFOAM's timeSelector on `times`; `withZero` null when the tool does
+// not offer -withZero (0/ then stays selected unless -noZero).
 std::vector<Instant> select(const std::vector<Instant>& times, bool latest, const std::string* ranges, bool constant,
-                            bool withZero, bool noZero) {
+                            const bool* withZero, bool noZero) {
     if (times.empty()) return times;
     std::vector<bool> sel(times.size(), true);
     int constantIdx = -1, zeroIdx = -1, latestIdx = -1;
@@ -127,7 +135,12 @@ std::vector<Instant> select(const std::vector<Instant>& times, bool latest, cons
     }
     if (latestIdx >= 0) sel[static_cast<std::size_t>(latestIdx)] = true;
     if (constantIdx >= 0) sel[static_cast<std::size_t>(constantIdx)] = constant;
-    if (zeroIdx >= 0) sel[static_cast<std::size_t>(zeroIdx)] = noZero ? false : withZero;
+    if (zeroIdx >= 0) {
+        if (noZero)
+            sel[static_cast<std::size_t>(zeroIdx)] = false;
+        else if (withZero)
+            sel[static_cast<std::size_t>(zeroIdx)] = *withZero;
+    }
     std::vector<Instant> out;
     for (std::size_t i = 0; i < times.size(); ++i)
         if (sel[i]) out.push_back(times[i]);
@@ -190,7 +203,7 @@ int runFoamListTimes(const std::vector<std::string>& argv) {
             if (procDirs.empty()) throw std::runtime_error("No processor* directories found");
         }
         const std::vector<Instant> times = select(findTimes(processor ? root / "processor0" : root), latest,
-                                                  ranges ? &*ranges : nullptr, constant, withZero, noZero);
+                                                  ranges ? &*ranges : nullptr, constant, &withZero, noZero);
         if (!rm) {
             for (const Instant& t : times) std::cout << t.name << "\n";
             std::cout.flush();
@@ -283,6 +296,513 @@ int runFoamListRegions(const std::vector<std::string>& argv) {
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela foamListRegions):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+}
+
+// ------------------------------------------------------------ patchSummary
+
+namespace {
+
+#include "patch_field_types.inc"
+
+// The field classes patchSummary reads, in the order it prints them.
+constexpr const char* kClasses[] = {
+    "volScalarField",   "volVectorField",   "volSphericalTensorField",   "volSymmTensorField",   "volTensorField",
+    "pointScalarField", "pointVectorField", "pointSphericalTensorField", "pointSymmTensorField", "pointTensorField"};
+constexpr const char* kValueTypes[] = {"scalar", "vector", "sphericalTensor", "symmTensor", "tensor"};
+
+int classIndex(const std::string& cls) {
+    for (int i = 0; i < 10; ++i)
+        if (cls == kClasses[i]) return i;
+    return -1;
+}
+
+// Whether OpenFOAM constructs patch field type `t` for class `cls` with
+// the libraries in `libs` loaded (else it reads it as "generic").
+bool knownPatchFieldType(int cls, const std::string& t, unsigned libs) {
+    const ClassTypes& ct = patchFieldTypes()[static_cast<std::size_t>(cls)];
+    const std::string base(ct.base);
+    std::size_t pos = 0;
+    while (pos < base.size()) {
+        std::size_t end = base.find(' ', pos);
+        if (end == std::string::npos) end = base.size();
+        if (base.compare(pos, end - pos, t) == 0 && end - pos == t.size()) return true;
+        pos = end + 1;
+    }
+    for (const LibType& e : ct.extra)
+        if (t == e.name) return (e.libs & libs) != 0;
+    return false;
+}
+
+// Bob Jenkins' public-domain lookup3 hashlittle, which OpenFOAM hashes
+// strings with (little-endian).
+std::uint32_t rotl(std::uint32_t x, int k) { return (x << k) | (x >> (32 - k)); }
+
+std::uint32_t hashString(const std::string& s, std::uint32_t seed = 0) {
+    std::size_t length = s.size();
+    const auto* k = reinterpret_cast<const unsigned char*>(s.data());
+    std::uint32_t a, b, c;
+    a = b = c = 0xdeadbeefu + static_cast<std::uint32_t>(length) + seed;
+    auto mix = [&] {
+        a -= c, a ^= rotl(c, 4), c += b;
+        b -= a, b ^= rotl(a, 6), a += c;
+        c -= b, c ^= rotl(b, 8), b += a;
+        a -= c, a ^= rotl(c, 16), c += b;
+        b -= a, b ^= rotl(a, 19), a += c;
+        c -= b, c ^= rotl(b, 4), b += a;
+    };
+    auto word = [&](std::size_t o, std::size_t n) {
+        std::uint32_t w = 0;
+        for (std::size_t i = 0; i < n; ++i) w += static_cast<std::uint32_t>(k[o + i]) << (8 * i);
+        return w;
+    };
+    while (length > 12) {
+        a += word(0, 4), b += word(4, 4), c += word(8, 4);
+        mix();
+        length -= 12;
+        k += 12;
+    }
+    if (length == 0) return c;
+    a += word(0, std::min<std::size_t>(length, 4));
+    if (length > 4) b += word(4, std::min<std::size_t>(length - 4, 4));
+    if (length > 8) c += word(8, length - 8);
+    c ^= b, c -= rotl(b, 14);
+    a ^= c, a -= rotl(c, 11);
+    b ^= a, b -= rotl(a, 25);
+    c ^= b, c -= rotl(b, 16);
+    a ^= c, a -= rotl(c, 4);
+    b ^= a, b -= rotl(a, 14);
+    c ^= b, c -= rotl(b, 24);
+    return c;
+}
+
+// OpenFOAM's HashTable<labelList> of patch groups (polyBoundaryMesh::
+// groupPatchIDs): 16 buckets, doubled once more than 0.8 full, new keys at
+// the head of their bucket. Returns the groups in iteration order.
+std::vector<std::pair<std::string, std::vector<int>>> groupPatchIDs(
+    const std::vector<io::PatchInfo>& patches, const std::vector<std::vector<std::string>>& groups) {
+    std::map<std::string, std::vector<int>> ids;
+    std::vector<std::vector<std::string>> table(16);
+    std::size_t size = 0;
+    auto bucket = [&](const std::string& key) { return hashString(key) & (table.size() - 1); };
+    for (std::size_t p = 0; p < patches.size(); ++p) {
+        for (const std::string& g : groups[p]) {
+            auto it = ids.find(g);
+            if (it != ids.end()) {
+                it->second.push_back(static_cast<int>(p));
+                continue;
+            }
+            ids[g] = {static_cast<int>(p)};
+            auto& chain = table[bucket(g)];
+            chain.insert(chain.begin(), g);
+            if (static_cast<double>(++size) / static_cast<double>(table.size()) > 0.8) {
+                std::vector<std::vector<std::string>> old(table.size() * 2);
+                old.swap(table);
+                for (const auto& ch : old)
+                    for (const std::string& key : ch) {
+                        auto& to = table[bucket(key)];
+                        to.insert(to.begin(), key);
+                    }
+            }
+        }
+    }
+    for (const io::PatchInfo& p : patches) ids.erase(p.name);
+    std::vector<std::pair<std::string, std::vector<int>>> out;
+    for (const auto& ch : table)
+        for (const std::string& key : ch)
+            if (ids.count(key)) out.emplace_back(key, ids[key]);
+    return out;
+}
+
+// Patch types that are OpenFOAM point constraints (pointPatch::
+// constraintType), and the constraint a point patch field type implements.
+std::string pointPatchConstraint(const std::string& patchType) {
+    static const std::set<std::string> c = {"wedge",     "symmetryPlane",   "symmetry",
+                                            "processor", "processorCyclic", "empty",
+                                            "cyclic",    "cyclicSlip",      "nonuniformTransformCyclic",
+                                            "cyclicAMI", "cyclicACMI"};
+    return c.count(patchType) ? patchType : std::string();
+}
+std::string pointFieldConstraint(const std::string& t) {
+    if (t == "cyclic" || t == "cyclicSlip" || t == "nonuniformTransformCyclic") return "cyclic";
+    if (t == "wedge" || t == "symmetryPlane" || t == "symmetry" || t == "processor" || t == "processorCyclic" ||
+        t == "empty" || t == "cyclicAMI" || t == "cyclicACMI")
+        return t;
+    return "";
+}
+
+// The patch types a constraint patch field type can be constructed on (its
+// constructor checks or casts the patch type); empty for other types.
+std::set<std::string> constraintPatchTypes(const std::string& t) {
+    static const std::set<std::string> cyclic = {"cyclic", "cyclicSlip", "nonuniformTransformCyclic"};
+    static const std::set<std::string> ami = {"cyclicAMI", "cyclicPeriodicAMI"};
+    if (t == "cyclic" || t == "fan" || t == "fixedJump" || t == "uniformJump") return cyclic;
+    if (t == "cyclicAMI" || t == "fixedJumpAMI" || t == "uniformJumpAMI") return ami;
+    if (t == "processor") return {"processor", "processorCyclic"};
+    if (t == "empty" || t == "wedge" || t == "symmetry" || t == "symmetryPlane" || t == "cyclicSlip" ||
+        t == "nonuniformTransformCyclic" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processorCyclic")
+        return {t};
+    return {};
+}
+
+// fileName::isBackup.
+bool isBackup(const std::string& s) {
+    if (s.empty()) return false;
+    if (s.back() == '~') return true;
+    const auto dot = s.rfind('.');
+    if (dot == std::string::npos || s.find('/', dot) != std::string::npos) return false;
+    const std::string ext = s.substr(dot + 1);
+    return ext == "bak" || ext == "BAK" || ext == "old" || ext == "save";
+}
+
+bool validFileName(const std::string& s) {
+    for (char c : s)
+        if (std::isspace(static_cast<unsigned char>(c)) || c == '"' || c == '\'' || c == '\\' || c == '/' || c == ';' ||
+            c == '{' || c == '}')
+            return false;
+    return !s.empty();
+}
+
+// The absolute path OpenFOAM names a file by (from $PWD, like its cwd()).
+std::string absolutePath(const fs::path& p) {
+    if (p.is_absolute()) return p.lexically_normal().string();
+    fs::path cwd = fs::current_path();
+    if (const char* pwd = std::getenv("PWD")) {
+        std::error_code ec;
+        if (fs::equivalent(pwd, cwd, ec)) cwd = pwd;
+    }
+    return (cwd / p).lexically_normal().string();
+}
+
+// IOobject::readHeader on a file of a time directory: true if it starts
+// with a FoamFile header; else prints OpenFOAM's warning and returns false.
+bool checkHeader(const fs::path& file, const std::string& location, const std::string& name) {
+    const std::string text = io::readFileContents(file.string());
+    std::size_t i = 0, line = 1;
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == '\n') {
+            ++line, ++i;
+        } else if (std::isspace(static_cast<unsigned char>(c))) {
+            ++i;
+        } else if (text.compare(i, 2, "//") == 0) {
+            while (i < text.size() && text[i] != '\n') ++i;
+        } else if (text.compare(i, 2, "/*") == 0) {
+            const std::size_t e = text.find("*/", i + 2);
+            const std::size_t stop = e == std::string::npos ? text.size() : e + 2;
+            line += static_cast<std::size_t>(
+                std::count(text.begin() + static_cast<long>(i), text.begin() + static_cast<long>(stop), '\n'));
+            i = stop;
+        } else {
+            break;
+        }
+    }
+    const bool foamFile = text.compare(i, 8, "FoamFile") == 0 &&
+                          (i + 8 == text.size() || !(std::isalnum(static_cast<unsigned char>(text[i + 8])) ||
+                                                     text[i + 8] == '_' || text[i + 8] == '.'));
+    if (foamFile) {
+        static const std::regex format(R"(FoamFile\s*\{[^}]*\bformat\s+\w+\s*;)");
+        static const std::regex cls(R"(FoamFile\s*\{[^}]*\bclass\s+[A-Za-z0-9_:<>]+\s*;)");
+        const std::string head = text.substr(i, 4096);
+        if (!std::regex_search(head, format) || !std::regex_search(head, cls))
+            io::refuse("patchSummary", file.string() + ": FoamFile header without format or class");
+        return true;
+    }
+    std::cout << "--> FOAM Warning : \n"
+                 "    From function bool Foam::IOobject::readHeader(Foam::Istream&)\n"
+                 "    in file db/IOobject/IOobjectReadHeader.C at line 118\n"
+                 "    Reading \""
+              << absolutePath(file) << "\" at line " << line
+              << "\n"
+                 "    First token could not be read or is not the keyword 'FoamFile'\n\n"
+                 "Check header is of the form:\n\n"
+                 "/*--------------------------------*- C++ -*----------------------------------*\\\n"
+                 "| =========                 |                                                 |\n"
+                 "| \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |\n"
+                 "|  \\\\    /   O peration     | Version:                                        |\n"
+                 "|   \\\\  /    A nd           | Website:  www.openfoam.com                      |\n"
+                 "|    \\\\/     M anipulation  |                                                 |\n"
+                 "\\*---------------------------------------------------------------------------*/\n"
+                 "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       IOobject;\n"
+                 "    location    \""
+              << location << "\";\n    object      " << name
+              << ";\n}\n"
+                 "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
+    return false;
+}
+
+struct SummaryField {
+    int cls;
+    std::string name;
+    std::vector<std::string> types;  // per patch
+};
+
+}  // namespace
+
+int runPatchSummary(const std::vector<std::string>& argv) {
+    try {
+        std::string caseDir = ".", region;
+        std::optional<std::string> ranges;
+        bool latest = false, constant = false, noZero = false, expand = false, parallel = false;
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            const bool more = i + 1 < argv.size();
+            if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela patchSummary [-case <dir>] [-region <name>] [-time <ranges>] [-latestTime]\n"
+                             "       [-constant] [-noZero] [-expand] [-parallel]\n"
+                             "Print the boundary condition type of every field on every patch (patches with\n"
+                             "the same types combined), as OpenFOAM's patchSummary does.\n";
+                return 0;
+            } else if (s == "-case" && more) {
+                caseDir = argv[++i];
+            } else if (s == "-region" && more) {
+                region = argv[++i];
+            } else if (s == "-time" && more) {
+                ranges = argv[++i];
+            } else if (s == "-latestTime") {
+                latest = true;
+            } else if (s == "-constant") {
+                constant = true;
+            } else if (s == "-noZero") {
+                noZero = true;
+            } else if (s == "-expand") {
+                expand = true;
+            } else if (s == "-parallel") {
+                parallel = true;
+            } else {
+                io::refuse("patchSummary", s + " is not supported");
+            }
+        }
+        const fs::path root(caseDir);
+        if (!fs::is_directory(root)) throw std::runtime_error("Case directory " + caseDir + " does not exist");
+        // In parallel only the master's (processor0's) summary is printed.
+        const fs::path base = parallel ? root / "processor0" : root;
+        if (parallel && !fs::is_directory(base)) throw std::runtime_error("No processor0 directory in " + caseDir);
+
+        // Libraries the case loads add patch field types.
+        unsigned libs = 0;
+        {
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            io::Dictionary cd;
+            try {
+                cd = io::readDictionary((root / "system" / "controlDict").string(), po);
+            } catch (const io::UnsupportedError&) {
+                throw;
+            } catch (const std::exception& e) {
+                io::refuse("patchSummary", std::string("cannot read system/controlDict: ") + e.what());
+            }
+            if (cd.found("libs")) {
+                for (const io::Token& t : cd.lookupStream("libs")) {
+                    if (t.isPunct()) continue;
+                    if (!t.isStringOrWord()) io::refuse("patchSummary", "cannot read the controlDict libs entry");
+                    std::string lib = t.text;
+                    if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
+                    if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
+                    bool found = false;
+                    for (std::size_t i = 0; i < std::size(kLibs); ++i)
+                        if (lib == kLibs[i]) libs |= 1u << i, found = true;
+                    for (const char* n : kNoBcLibs)
+                        if (lib == n) found = true;
+                    if (!found)
+                        io::refuse("patchSummary",
+                                   "the patch field types of library " + t.text + " (controlDict libs) are not known");
+                }
+            }
+        }
+
+        std::vector<Instant> times =
+            select(findTimes(base), latest, ranges ? &*ranges : nullptr, constant, nullptr, noZero);
+        std::cout << "Create time\n\n";
+        if (times.empty()) {
+            std::cout << "--> FOAM Warning : \n"
+                         "    From function static Foam::instantList Foam::timeSelector::select0(Foam::Time&, const "
+                         "Foam::argList&)\n"
+                         "    in file db/Time/timeSelector.C at line 258\n"
+                         "    No time specified or available, selecting 'constant'\n";
+            times.push_back(Instant{0, "constant"});
+        }
+        const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
+        for (const Instant& t : times)
+            if (t.name != "constant" && fs::exists(base / t.name / regionPath / "polyMesh"))
+                io::refuse("patchSummary", "meshes that change with time (" + t.name + "/polyMesh) are not supported");
+        std::cout << "Create mesh " << (region.empty() ? "" : region + " ") << "for time = " << times[0].name << "\n\n";
+        // The fvMesh OpenFOAM creates reads the region's schemes and solution.
+        for (const char* f : {"fvSchemes", "fvSolution"})
+            if (!io::fileExists((root / "system" / regionPath / f).string()))
+                throw std::runtime_error("cannot find file " + (root / "system" / regionPath / f).string());
+        const std::vector<io::PatchInfo> patches =
+            io::readBoundary((base / "constant" / regionPath / "polyMesh").string());
+        // Patch groups as OpenFOAM's polyPatch has them: inGroups, plus the
+        // type of constraint and wall patches.
+        std::vector<std::vector<std::string>> groups(patches.size());
+        for (std::size_t p = 0; p < patches.size(); ++p) {
+            const io::PatchInfo& pi = patches[p];
+            if (pi.dict.found("inGroups")) groups[p] = pi.dict.get<std::vector<std::string>>("inGroups");
+            const bool auto_ = pi.type == "wall" || !pointPatchConstraint(pi.type).empty();
+            if (auto_ && std::find(groups[p].begin(), groups[p].end(), pi.type) == groups[p].end())
+                groups[p].push_back(pi.type);
+        }
+        // Patch types OpenFOAM does not know become genericPatch.
+        std::vector<std::string> patchTypes;
+        for (const io::PatchInfo& pi : patches) {
+            static const std::set<std::string> known = {"cyclic",
+                                                        "cyclicACMI",
+                                                        "cyclicAMI",
+                                                        "cyclicPeriodicAMI",
+                                                        "cyclicSlip",
+                                                        "empty",
+                                                        "genericPatch",
+                                                        "mappedPatch",
+                                                        "mappedWall",
+                                                        "mappedWallVariableThickness",
+                                                        "nonuniformTransformCyclic",
+                                                        "oldCyclic",
+                                                        "patch",
+                                                        "processor",
+                                                        "processorCyclic",
+                                                        "symmetry",
+                                                        "symmetryPlane",
+                                                        "wall",
+                                                        "wedge"};
+            const bool ok = known.count(pi.type) || (pi.type == "overset" && (libs & 1u));
+            patchTypes.push_back(ok ? pi.type : "genericPatch");
+        }
+        std::vector<io::PatchInfo> lookupPatches = patches;
+        for (std::size_t p = 0; p < patches.size(); ++p) lookupPatches[p].groups = groups[p];
+        const auto groupIDs = groupPatchIDs(patches, groups);
+
+        for (const Instant& t : times) {
+            std::cout << "Time = " << t.name << "\n\n";
+            const fs::path dir = base / t.name / regionPath;
+            std::vector<std::string> names;
+            std::error_code ec;
+            // In directory order, as OpenFOAM's IOobjectList reads the
+            // headers (and warns about files without one).
+            for (const auto& e : fs::directory_iterator(dir, ec)) {
+                std::string n = e.path().filename().string();
+                if (!validFileName(n) || isBackup(n) || !e.is_regular_file(ec)) continue;
+                if (n.size() > 3 && n.compare(n.size() - 3, 3, ".gz") == 0) n.resize(n.size() - 3);
+                if (!checkHeader(dir / n, t.name + (region.empty() ? "" : "/" + region), n)) continue;
+                names.push_back(n);
+            }
+            std::sort(names.begin(), names.end());
+            names.erase(std::unique(names.begin(), names.end()), names.end());
+            std::cout << "Valid fields:\n";
+            std::vector<SummaryField> fields;
+            for (const std::string& n : names) {
+                const std::string path = (dir / n).string();
+                const int cls = classIndex(fieldClass(path));
+                if (cls < 0) continue;
+                io::ParseOptions po;
+                po.caseDir = base.string();
+                const io::FieldData f = io::readField(path, &lookupPatches, nullptr, -1, po);
+                SummaryField sf{cls, n, {}};
+                for (std::size_t p = 0; p < patches.size(); ++p) {
+                    const io::PatchFieldData& pd = f.patches[p];
+                    const std::string& ptype = patchTypes[p];
+                    std::string type = knownPatchFieldType(cls, pd.type, libs) ? pd.type : "generic";
+                    const bool patchTypeMatches = pd.dict.getOrDefault<std::string>("patchType", "") == ptype;
+                    if (!patchTypeMatches) {
+                        if (cls < 5) {
+                            if (knownPatchFieldType(cls, ptype, libs) && ptype != type)
+                                io::refuse("patchSummary", path + ": patch " + pd.name + " of type " + ptype +
+                                                               " has inconsistent condition " + pd.type +
+                                                               " (OpenFOAM stops)");
+                        } else if (pointFieldConstraint(type) != pointPatchConstraint(ptype)) {
+                            if (!knownPatchFieldType(cls, ptype, libs))
+                                io::refuse("patchSummary", path + ": patch " + pd.name + " of type " + ptype +
+                                                               " has inconsistent condition " + pd.type +
+                                                               " (OpenFOAM stops)");
+                            type = ptype;
+                        }
+                    }
+                    if (cls < 5 && type == "generic" && !pd.dict.found("value"))
+                        io::refuse("patchSummary", path + ": patch " + pd.name + ": condition " + pd.type +
+                                                       " is not known and has no value (OpenFOAM stops)");
+                    if (cls < 5 && type != "generic") {
+                        const std::set<std::string> on = constraintPatchTypes(type);
+                        if (!on.empty() && !on.count(ptype))
+                            io::refuse("patchSummary", path + ": patch " + pd.name + " of type " + ptype +
+                                                           " cannot have condition " + type + " (OpenFOAM stops)");
+                        if (type.find("WallFunction") != std::string::npos && ptype != "wall" && ptype != "mappedWall")
+                            io::refuse("patchSummary", path + ": wall function " + type + " on patch " + pd.name +
+                                                           " of type " + ptype + " (OpenFOAM stops)");
+                    }
+                    if (type == "turbulentDFSEMInlet" &&
+                        !fs::is_directory(base / "constant" / regionPath / "boundaryData" / pd.name))
+                        io::refuse("patchSummary", path + ": turbulentDFSEMInlet on patch " + pd.name +
+                                                       " needs constant/boundaryData/" + pd.name + " (OpenFOAM stops)");
+                    sf.types.push_back(type);
+                }
+                std::cout << "    " << kClasses[cls] << "\t" << n << "\n";
+                fields.push_back(std::move(sf));
+            }
+            std::cout << "\n";
+            std::stable_sort(fields.begin(), fields.end(),
+                             [](const SummaryField& a, const SummaryField& b) { return a.cls < b.cls; });
+            auto output = [&](std::size_t p) {
+                for (const SummaryField& f : fields)
+                    std::cout << "    " << kValueTypes[f.cls % 5] << "\t\t" << f.name << "\t\t" << f.types[p] << "\n";
+            };
+            auto header = [&](std::size_t p) { std::cout << patchTypes[p] << "\t: " << patches[p].name << "\n"; };
+            if (expand) {
+                for (std::size_t p = 0; p < patches.size(); ++p) {
+                    header(p);
+                    output(p);
+                    std::cout << "\n";
+                }
+                continue;
+            }
+            std::vector<std::map<std::string, std::string>> fieldToTypes;
+            std::vector<std::vector<int>> groupToPatches;
+            for (std::size_t p = 0; p < patches.size(); ++p) {
+                std::map<std::string, std::string> m;
+                for (const SummaryField& f : fields) m.emplace(f.name, f.types[p]);
+                auto it = std::find(fieldToTypes.begin(), fieldToTypes.end(), m);
+                if (it == fieldToTypes.end()) {
+                    fieldToTypes.push_back(std::move(m));
+                    groupToPatches.push_back({static_cast<int>(p)});
+                } else {
+                    groupToPatches[static_cast<std::size_t>(it - fieldToTypes.begin())].push_back(static_cast<int>(p));
+                }
+            }
+            for (const std::vector<int>& ids : groupToPatches) {
+                if (ids.size() > 1) {
+                    // polyBoundaryMesh::matchGroups
+                    std::set<int> nonGroup(ids.begin(), ids.end());
+                    std::vector<std::string> matched;
+                    for (const auto& [g, members] : groupIDs) {
+                        const std::set<int> gs(members.begin(), members.end());
+                        std::set<int> rest = nonGroup;
+                        std::size_t n = 0;
+                        for (int m : gs) n += rest.erase(m);
+                        if (n == gs.size()) {
+                            matched.push_back(g);
+                            nonGroup.swap(rest);
+                        } else if (n == 0) {
+                            nonGroup.swap(rest);
+                        }
+                    }
+                    for (int p : nonGroup) header(static_cast<std::size_t>(p));
+                    for (const std::string& g : matched) std::cout << "group\t: " << g << "\n";
+                    output(static_cast<std::size_t>(ids[0]));
+                    std::cout << "\n";
+                } else {
+                    header(static_cast<std::size_t>(ids[0]));
+                    output(static_cast<std::size_t>(ids[0]));
+                    std::cout << "\n";
+                }
+            }
+        }
+        std::cout << "End\n\n";
+        if (parallel) std::cout << "Finalising parallel run\n";
+        std::cout.flush();
+        return 0;
+    } catch (const std::exception& e) {
+        std::cout.flush();
+        std::cerr << "--> VelaCFD FATAL ERROR (vela patchSummary):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
 }

@@ -75,6 +75,10 @@
 #                 OpenFOAM's: listed times for every selection option (and
 #                 what -rm leaves) on a case with odd time names and
 #                 processor directories; regions of every tutorial
+#   patchSummary  `vela patchSummary` against patchSummary: the log on every
+#                 fourth blockMesh tutorial and on cavity variants (patch
+#                 groups, -expand, time options, region, -parallel, .gz and
+#                 header-less files, unknown types and libraries)
 #   foamDictionary  `vela foamDictionary` against foamDictionary: output,
 #                 exit status and the rewritten file for -entry/-value/
 #                 -keywords/-set/-add/-remove/-diff/-precision on tutorial
@@ -3050,6 +3054,118 @@ SURF
         fi
     done < <(find "$TUT" -path '*triSurface*' \( -name '*.obj' -o -name '*.stl' \) -size -2M | sort)
     rm -rf "${G:?}"
+fi
+
+if selected patchSummary; then
+    ps_pair() {  # name dir [options...]: compare the logs of both tools
+        local name=$1 dir=$2
+        shift 2
+        local orc=0 vrc=0
+        (cd "$dir" && PWD=$dir patchSummary "$@" >log.ps.of 2>&1) || orc=$?
+        (cd "$dir" && "$BUILD/vela" patchSummary "$@" >log.ps.vela 2>log.ps.err) || vrc=$?
+        if [ $orc -ne 0 ]; then
+            if [ $vrc -ne 0 ]; then echo "ok   $name (both stop)"
+            else echo "FAIL $name: OpenFOAM stops, vela patchSummary does not"; fail=1; fi
+        elif [ $vrc -eq 2 ]; then echo "skip $name: $(tail -1 "$dir/log.ps.err")"
+        elif [ $vrc -ne 0 ]; then echo "FAIL $name: vela patchSummary failed: $(tail -1 "$dir/log.ps.err")"; fail=1
+        elif out=$(python3 "$HERE/compare_patch_summary.py" "$dir/log.ps.of" "$dir/log.ps.vela"); then echo "ok   $name"
+        else echo "FAIL $name: $out"; fail=1; fi
+    }
+    P=$WORK/patchSummary
+    rm -rf "${P:?}" && mkdir -p "$P"
+    # Cavity variants.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$P/cavity"
+    (cd "$P/cavity" && PWD=$P/cavity blockMesh >/dev/null 2>&1)
+    ps_pair patchSummary_cavity "$P/cavity"
+    ps_pair patchSummary_cavityExpand "$P/cavity" -expand
+    cp -r "$P/cavity" "$P/groups"
+    # Same types on all walls; two groups cover both walls (the first in
+    # OpenFOAM's hash order wins), a third only one of them.
+    sed -i 's/type            noSlip;/type            fixedValue; value uniform (1 0 0);/' "$P/groups/0/U"
+    sed -i 's/inGroups        1(wall);/inGroups        3(wall grpA walls2);/' "$P/groups/constant/polyMesh/boundary"
+    sed -i '0,/inGroups        3(wall grpA walls2);/s//inGroups        4(wall grpA walls2 onlyMoving);/' \
+        "$P/groups/constant/polyMesh/boundary"
+    cp "$P/groups/0/p" "$P/groups/0/p.orig" && cp "$P/groups/0/p" "$P/groups/0/p~" && cp "$P/groups/0/p" "$P/groups/0/p.bak"
+    gzip -c "$P/groups/0/U" >"$P/groups/0/Ugz.gz"
+    printf '1 2 3\n' >"$P/groups/0/data.xy"
+    printf '\n// comment\n/* block\n*/ (1 2)\n' >"$P/groups/0/table"
+    : >"$P/groups/0/empty"
+    # A point field (constraint override on the empty patch) and an
+    # unknown condition (generic).
+    cat >"$P/groups/0/pointDisplacement" <<'PD'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField { movingWall { type fixedValue; value uniform (0 0 0); } ".*" { type someUnknownType; value uniform (0 0 0); } }
+PD
+    sed 's/zeroGradient/someUnknownType;\n        value uniform 0/' "$P/groups/0/p" >"$P/groups/0/q"
+    sed -i 's/object      p;/object      q;/' "$P/groups/0/q"
+    for t in 0.5 1; do cp -r "$P/groups/0" "$P/groups/$t"; done
+    rm "$P/groups/1/U"
+    ps_pair patchSummary_groups "$P/groups"
+    ps_pair patchSummary_groupsExpand "$P/groups" -expand
+    ps_pair patchSummary_latestTime "$P/groups" -latestTime
+    ps_pair patchSummary_time "$P/groups" -time '0.5:1' -noZero
+    ps_pair patchSummary_constant "$P/groups" -constant -time 0
+    # No time directories: warning, then constant.
+    cp -r "$P/cavity" "$P/noTime" && rm -rf "$P/noTime/0"
+    ps_pair patchSummary_noTime "$P/noTime"
+    # Unknown patch type (genericPatch) and a library adding types.
+    cp -r "$P/cavity" "$P/libs"
+    sed -i '0,/type            wall;/s//type            someNewPatch;/' "$P/libs/constant/polyMesh/boundary"
+    cat >"$P/libs/0/k" <<'KF'
+FoamFile { version 2.0; format ascii; class volScalarField; object k; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0.1;
+boundaryField { movingWall { type fixedValue; value uniform 0.1; } fixedWalls { type kqRWallFunction; value uniform 0.1; } frontAndBack { type empty; } }
+KF
+    ps_pair patchSummary_genericPatch "$P/libs"
+    echo 'libs ("libincompressibleTurbulenceModels.so");' >>"$P/libs/system/controlDict"
+    ps_pair patchSummary_libs "$P/libs"
+    # A region (cavity mesh and fields under constant/r1 and 0/r1).
+    mkdir -p "$P/region/constant/r1" "$P/region/0" "$P/region/system"
+    cp -r "$P/cavity/system/." "$P/region/system/" && cp -r "$P/cavity/constant/polyMesh" "$P/region/constant/r1/"
+    ps_pair patchSummary_regionNoSchemes "$P/region" -region r1
+    mkdir -p "$P/region/system/r1" && cp "$P/cavity/system/fvSchemes" "$P/cavity/system/fvSolution" "$P/region/system/r1/"
+    cp -r "$P/groups/0" "$P/region/0/r1"
+    ps_pair patchSummary_region "$P/region" -region r1
+    # -parallel: the master's summary (processor patches).
+    cp -r "$P/groups" "$P/parallel"
+    cat >"$P/parallel/system/decomposeParDict" <<'DD'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+coeffs { n (2 1 1); }
+DD
+    (cd "$P/parallel" && PWD=$P/parallel decomposePar -time 0 >/dev/null 2>&1)
+    orc=0
+    (cd "$P/parallel" && PWD=$P/parallel mpirun --allow-run-as-root --oversubscribe -np 2 patchSummary -parallel \
+        >log.ps.of 2>&1) || orc=$?
+    (cd "$P/parallel" && "$BUILD/vela" patchSummary -parallel >log.ps.vela 2>log.ps.err) || orc=1
+    if [ $orc -eq 0 ] && out=$(python3 "$HERE/compare_patch_summary.py" "$P/parallel/log.ps.of" "$P/parallel/log.ps.vela"); then
+        echo "ok   patchSummary_parallel"
+    else echo "FAIL patchSummary_parallel: ${out:-a run failed}"; fail=1; fi
+    # Must-fail control: the vela log of another case.
+    if ! python3 "$HERE/compare_patch_summary.py" "$P/groups/log.ps.of" "$P/cavity/log.ps.vela" >/dev/null; then
+        echo "ok   patchSummary_control (must-fail control failed as it should)"
+    else echo "FAIL patchSummary_control: must-fail control passed"; fail=1; fi
+    # Every fourth tutorial with a blockMeshDict (coded conditions need a
+    # compiler and a non-root user in OpenFOAM: skipped).
+    k=0
+    while IFS= read -r bm; do
+        k=$((k + 1))
+        [ $((k % 4)) -eq 1 ] || continue
+        c=$(dirname "$(dirname "$bm")")
+        rel=${c#"$TUT"/}
+        case $rel in */oscillatingCylinder | */pipeCyclic) continue ;; esac
+        d=$P/t_$(echo "$rel" | tr '/' '_')
+        cp -r "$c" "$d"
+        [ -d "$d/0" ] || { [ -d "$d/0.orig" ] && cp -r "$d/0.orig" "$d/0"; }
+        (cd "$d" && PWD=$d timeout 120 blockMesh >/dev/null 2>&1) || { rm -rf "$d"; continue; }
+        ps_pair "patchSummary_$(echo "$rel" | tr '/' '_')" "$d"
+        rm -rf "$d"
+    done < <(find "$TUT" -path '*/system/blockMeshDict' | sort)
+    rm -rf "${P:?}"
 fi
 
 if selected foamList; then

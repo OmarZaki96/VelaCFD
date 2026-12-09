@@ -12,5 +12,7 @@ namespace vela::utilities {
 // Arguments after "foamListTimes" / "foamListRegions". Return the exit code.
 int runFoamListTimes(const std::vector<std::string>& args);
 int runFoamListRegions(const std::vector<std::string>& args);
+// Arguments after "patchSummary". Returns the exit code.
+int runPatchSummary(const std::vector<std::string>& args);
 
 }  // namespace vela::utilities

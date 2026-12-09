@@ -298,7 +298,8 @@ void printHelp() {
               << "  surfaceTransformPoints translate, rotate and scale the points of a surface\n"
               << "  foamDictionary   print, query and change entries of a dictionary file\n"
               << "  foamListTimes    list (or remove) the time directories of a case\n"
-              << "  foamListRegions  list the regions of constant/regionProperties\n\n";
+              << "  foamListRegions  list the regions of constant/regionProperties\n"
+              << "  patchSummary     the boundary condition types of the fields on each patch\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -369,6 +370,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamListTimes(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamListRegions")
         return utilities::runFoamListRegions(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "patchSummary")
+        return utilities::runPatchSummary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamDictionary")
         return utilities::runFoamDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceTransformPoints")

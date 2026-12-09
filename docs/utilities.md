@@ -37,6 +37,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |
+| `vela patchSummary` | patchSummary | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 
@@ -1268,6 +1269,55 @@ compares 13 selections (and what two `-rm` runs leave) on a case with odd
 time names (`1e-05`, `1.5e+2`, `007`, `0.orig`) and processor directories,
 plus a must-fail control, and foamListRegions with four argument sets on
 every tutorial that has `constant/regionProperties`: all identical.
+
+## patchSummary
+
+```bash
+vela patchSummary [-case <dir>] [-region <name>] [-time <ranges>] [-latestTime]
+    [-constant] [-noZero] [-expand] [-parallel]
+```
+
+Prints the boundary condition type of every field on every patch, as
+OpenFOAM v1912's patchSummary does (the same log from `Create time` on):
+
+- Times: all time directories, `0/` included (`-noZero` drops it),
+  `constant/` with `-constant`; `-time`/`-latestTime` as foamListTimes.
+  With none, a warning and `constant`.
+- Fields: the vol and point fields of the time directory, by file name
+  (backup names such as `*~`, `*.bak`, `*.old` skipped, `.gz` stripped),
+  listed class by class. Files without a `FoamFile` header get OpenFOAM's
+  warning (absolute path, line of the first token, header template), in
+  directory order.
+- Types: the patch entry's type, or `generic` when OpenFOAM's tool does
+  not know it: patchSummary links only the finiteVolume, meshTools and
+  generic patch field libraries, plus the controlDict `libs` (a table of
+  the types each tutorial library adds, per field class, was extracted
+  from OpenFOAM). Unknown patch types print as `genericPatch`. Point
+  fields whose type does not fit a constraint patch take the patch's type.
+- Patches whose fields all have the same types are combined: patches not
+  covered by a whole patch group are printed, then the groups (OpenFOAM's
+  hash-table order of `inGroups` names: lookup3 string hash, 16 buckets,
+  newest first), then the types. `-expand` prints every patch.
+- `-parallel` prints `processor0`'s summary (what OpenFOAM's master
+  prints).
+
+Cases OpenFOAM stops on are refused: inconsistent patch and field types,
+constraint conditions on other patch types, wall functions on non-wall
+patches, unknown conditions without `value`, `turbulentDFSEMInlet`
+without `constant/boundaryData`, meshes in time directories, and libraries
+whose types are not in the table.
+
+### Validation
+
+The `patchSummary` section of `tests/utilities/openfoam_validation.sh`
+compares the logs (lines OpenFOAM's libraries print while reading, such
+as `Overriding DebugSwitches`, are ignored) on every fourth tutorial with
+a blockMeshDict, plus cases for patch groups, `-expand`, the time options,
+regions, `-parallel`, compressed and header-less files, and a must-fail
+control. A sweep of the 291 blockMesh tutorials whose mesh builds: 268 identical, 17 where
+both tools stop, 4 refused (time-dependent mesh, unknown libraries, a
+controlDict variable VelaCFD cannot expand) and 2 coded conditions
+OpenFOAM will not compile as root.
 
 ## foamDictionary
 
