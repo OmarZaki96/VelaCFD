@@ -232,6 +232,15 @@ public:
     // etc.: their alphac; empty if none) and its cell values.
     const std::string& alphacName() const { return alphacName_; }
     void setAlphac(const Array<scalar>* alphac) { alphac_ = alphac; }
+    // The interface force (MPPICInterFoam's InterfaceForce): the phase
+    // fraction it follows (empty: none), and grad(alpha (1 - alpha)) on the
+    // cells and, with cellPoint interpolation, the points (OpenFOAM's
+    // "gradAlpha", cached at the start of each evolve).
+    const std::string& interfaceAlphaName() const { return interfaceAlpha_; }
+    void setInterfaceGradient(const Array<Vec3>* cells, const Array<Vec3>* points) {
+        gradAlphaC_ = cells;
+        gradAlphaP_ = points;
+    }
     // The carrier velocity the collision model takes the wall velocity from
     // (pairCollisionCoeffs U; empty without collisions).
     std::string collisionUName() const;
@@ -390,6 +399,14 @@ private:
     // forces
     int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
     bool gravity_ = false;
+    // InterfaceForce: C and the phase fraction alpha; the cell (and, for
+    // cellPoint, point) values of grad(alpha (1 - alpha)).
+    bool interface_ = false;
+    scalar interfaceC_ = 0;
+    std::string interfaceAlpha_;
+    int interpGradAlpha_ = 0;
+    const Array<Vec3>* gradAlphaC_ = nullptr;
+    const Array<Vec3>* gradAlphaP_ = nullptr;
     std::string alphacName_;  // the dense drag models' carrier volume fraction
     const Array<scalar>* alphac_ = nullptr;
     // patches

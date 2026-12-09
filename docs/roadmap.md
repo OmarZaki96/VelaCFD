@@ -127,7 +127,7 @@ Still to do, roughly in the order they are planned:
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
 | Lagrangian particles | uncoupledKinematicParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | done |
-| Multiphase | potentialFreeSurfaceDyMFoam, cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam, overInterDyMFoam | in progress |
+| Multiphase | potentialFreeSurfaceDyMFoam, cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam (MPPICInterFoam done) | in progress |
 | Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | rhoReactingBuoyantFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
 | Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |

@@ -48,6 +48,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting flow with a steady two-way coupled reacting parcel cloud (dispersion, evaporation); see [lagrangian.md](lagrangian.md) | `SIMPLE` |
 | `vela` | `coalChemistryFoam` | transonic compressible reacting flow with a coal cloud (devolatilisation, char burnout, radiation) and a limestone cloud, P1 radiation with cloud absorption; see [lagrangian.md](lagrangian.md) | `PIMPLE` |
 | `vela` | `simpleCoalParcelFoam` | steady compressible reacting flow with a steady coal cloud (devolatilisation, char burnout, radiation); see [lagrangian.md](lagrangian.md) | `SIMPLE` |
+| `vela` | `MPPICInterFoam` | interFoam with a two-way coupled MPPIC cloud and the interface force; see [lagrangian.md](lagrangian.md) | laminar, RAS |
 | `vela` | `sprayFoam` | compressible reacting flow (psiThermo) with a two-way coupled spray cloud (cone nozzle injection, evaporation, ReitzDiwakar breakup); see [lagrangian.md](lagrangian.md) | `PIMPLE` |
 | `vela` | `dsmcFoam`, `dsmcInitialise` | direct simulation Monte Carlo of a rarefied gas, exact to v1912; see [dsmc.md](dsmc.md) | none |
 | `vela` | `mdFoam`, `mdEquilibrationFoam`, `mdInitialise` | molecular dynamics of rigid multi-site molecules, matching v1912 to round-off; see [md.md](md.md) | none |

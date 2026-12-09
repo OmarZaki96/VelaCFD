@@ -345,7 +345,8 @@ VELA_HD inline scalar parcelRe(scalar rho, const Vec3& Up, const Vec3& Uc, scala
 // rhoc: the carrier density of the buoyancy.
 VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scalar mass, scalar d, scalar rhoP,
                                            scalar rhoc, scalar muc, scalar Re, scalar dt, int dragModel, scalar ac,
-                                           bool grav, const Vec3& g, int integ) {
+                                           bool grav, const Vec3& g, int integ, bool iface = false,
+                                           scalar ifaceC = 0, const Vec3& gradAlpha = Vec3{}) {
     scalar Sp = 0;
     if (dragModel == 1) {
         Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
@@ -366,6 +367,8 @@ VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scala
     }
     Vec3 Su{};
     if (grav) Su = Su + (mass * g) * (scalar(1) - rhoc / rhoP);
+    // InterfaceForce: C mass grad(alpha (1 - alpha)) at the parcel.
+    if (iface) Su = Su + (ifaceC * mass) * gradAlpha;
     const scalar massEff = mass;
     const Vec3 acp = (Sp * Uc + Vec3{}) / massEff;
     const Vec3 ancp = (Su + Vec3{}) / massEff;
@@ -1281,6 +1284,7 @@ bool KinematicCloud::needsPointValues(const std::string& field) const {
     if (field == "rho") return interpRho_ == 1;
     if (field == "U") return interpU_ == 1;
     if (field == "mu") return interpMu_ == 1;
+    if (field == "gradAlpha") return interface_ && interpGradAlpha_ == 1;
     return false;
 }
 
@@ -1500,6 +1504,7 @@ void KinematicCloud::readProperties() {
         interpRho_ = interpolationKind(is, "rho" + sfx, rel);
         interpU_ = interpolationKind(is, "U" + sfx, rel);
         interpMu_ = interpolationKind(is, (reacting_.kind != CloudKind::kinematic ? "thermo:mu" : "mu") + sfx, rel);
+        interpGradAlpha_ = interpolationKind(is, "gradAlpha", rel);
         if (reacting_.kind != CloudKind::kinematic) {
             for (const char* f : {"T", "Cp", "kappa", "p", "G"})
                 if (interpolationKind(is, f, rel) != 0)
@@ -1541,10 +1546,18 @@ void KinematicCloud::readProperties() {
                 if (model >= 2) alphacName_ = pf.subDict(k).get<std::string>("alphac");
             } else if (k == "gravity") {
                 gravity_ = true;
+            } else if (k == "interface") {
+                // InterfaceForce (MPPICInterFoam): C mass grad(alpha (1 - alpha)).
+                if (reacting_.kind != CloudKind::kinematic)
+                    refuse("particleForces", rel + ": the interface force is supported for kinematic clouds only");
+                const io::Dictionary& d = pf.subDict(k);
+                interface_ = true;
+                interfaceC_ = static_cast<scalar>(d.get<double>("C"));
+                interfaceAlpha_ = d.get<std::string>("alpha");
             } else {
                 refuse("particleForces", rel + ": particle force " + k +
                                              " is not supported yet (sphereDrag, ErgunWenYuDrag, WenYuDrag, "
-                                             "PlessisMasliyahDrag, gravity)");
+                                             "PlessisMasliyahDrag, gravity, interface)");
             }
         }
     }
@@ -1872,6 +1885,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
     const int iR = interpRho_, iU = interpU_, iM = interpMu_, integ = integration_;
     const int dragModel = dragModel_;
     const bool grav = gravity_;
+    const bool iface = interface_;
+    const scalar ifaceC = interfaceC_;
+    const int iGA = interpGradAlpha_;
+    if (iface && (!gradAlphaC_ || (iGA == 1 && !gradAlphaP_)))
+        throw std::logic_error("cloud " + name_ + ": the interface force's grad(alpha (1 - alpha)) is not set");
+    const Vec3* gac = iface ? gradAlphaC_->data() : nullptr;
+    const Vec3* gap = iface && iGA == 1 ? gradAlphaP_->data() : nullptr;
     const scalar* alc = alphac_ ? alphac_->data() : nullptr;
     const Vec3 g = g_;
     const scalar maxCo = maxCo_, rhoMin = rhoMin_;
@@ -2160,9 +2180,15 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                         } else {
                             // calc: calcVelocity
                             const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
+                            Vec3 gA{};
+                            if (iface)
+                                gA = iGA == 0 ? gac[s.cell]
+                                              : ((gac[s.cell] * y.a + gap[tri[0]] * y.b) + gap[tri[1]] * y.c) +
+                                                    gap[tri[2]] * y.d;
                             const VelocityUpdate vu =
                                 calcVelocity(Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt,
-                                             dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ);
+                                             dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC,
+                                             gA);
                             const Vec3 deltaU = vu.deltaU;
                             const Vec3 ancp = vu.ancp;
                             const scalar Sp = vu.Sp;

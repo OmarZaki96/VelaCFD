@@ -18,6 +18,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
 | `vela` | `coalChemistryFoam` | transonic compressible reacting carrier (PIMPLE, RAS, PaSR) with two clouds: coal (devolatilisation, char burnout, parcel radiation) and limestone (thermo-only), P1 radiation with cloud absorption and emission; validated on the simplifiedSiwek tutorial |
 | `vela` | `simpleCoalParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady coal cloud (devolatilisation, char burnout, parcel radiation in P1); validated on a channel with the simplifiedSiwek coal physics (v1912 has no tutorial) |
+| `vela` | `MPPICInterFoam` | two immiscible incompressible fluids (VOF, as interFoam) carrying an MPPIC cloud, two-way coupled, with the interface force; laminar, kEpsilon or kOmegaSST mixture; validated on the twoPhasePachuka tutorial's physics |
 
 ```bash
 vela -case hopperInitialState              # application icoUncoupledKinematicParcelFoam
@@ -28,6 +29,7 @@ vela -case parcelInBox                     # application reactingParcelFoam
 vela -case aachenBomb                      # application sprayFoam
 vela -case verticalChannel                 # application simpleReactingParcelFoam
 vela -case simplifiedSiwek                 # application coalChemistryFoam
+vela -case twoPhasePachuka                 # application MPPICInterFoam
 vela -case coalChannel                     # application simpleCoalParcelFoam
 ```
 
@@ -202,6 +204,43 @@ The MPPICFoam `injectionChannel` tutorial cannot serve as a reference: in
 OpenFOAM v1912 its carrier diverges within three steps even with no
 parcels and any time step. Patch injection is validated instead on the
 column tutorial with two `patchInjection` models added (below).
+
+## MPPICInterFoam cases
+
+MPPICInterFoam is interFoam with an MPPIC cloud (the MPPICFoam cloud
+above) in the mixture. After the cloud has moved, the carrier volume
+fraction `alphac = max(1 - theta, 1 - alphaMax)` enters the VOF equations
+as in OpenFOAM v1912:
+
+- the phase fraction is transported with the carrier flux
+  `alphaPhic = interpolate(alphac) phi` (also in the compression flux), and
+  MULES sees `alphac` as the density (its implicit predictor gains
+  `-Sp(ddt(alphac) + div(alphaPhic), alpha)`);
+- the momentum equation is `ddt(alphac rho, U) - Sp(ddt(rho) +
+  div(rhoPhi), U) + div(rhoPhi, U)` plus the stress of the phase model
+  (`alpha = alphac`, `rho` the mixture density) and the cloud's momentum
+  source, whose explicit part, with surface tension and gravity, goes into
+  the face forces of the p_rgh equation
+  `laplacian(alphac_f rAUc_f, p_rgh) == ddt(alphac) + div(alphac_f phiHbyA)`;
+- the parcels feel the interface through the `interface` particle force
+  `C m grad(alpha (1 - alpha))` (interpolated `cell` or `cellPoint` as
+  `gradAlpha` in the cloud's `interpolationSchemes`), the mixture density
+  and viscosity, and `alphac` in the dense drag models.
+
+Two OpenFOAM v1912 details are reproduced because they change the
+numbers: reading `alphac`'s old level refreshes it once per time index,
+and the alpha sub-cycles run at their own time indices, so with
+`nAlphaSubCycles > 1` the `ddt(alphac)` terms are zero except in the first
+sub-cycle of the first step (the time index continues from
+`uniform/time` on restart); and `ddt(alphac rho, U)` takes its first old
+level from `alphac` as read (zero on a fresh start).
+
+Refused: local time stepping, time schemes other than Euler, moving
+meshes, `fvOptions`, coupled patches and `-parallel`.
+
+The twoPhasePachuka tutorial's curved mesh cannot serve as a reference:
+OpenFOAM v1912 diverges on it within two steps. The gate uses the
+tutorial's physics on a box of the same size (below).
 
 The MPPICFoam `cyclone` tutorial (snappyHexMesh mesh, kEqn LES carrier)
 cannot either. The Debian OpenFOAM v1912 build's `fvc::reconstruct`
@@ -529,6 +568,18 @@ Then:
   three times OpenFOAM's scatter plus a tenth of the default floor. A
   must-fail control (air viscosity raised by 20%) falls outside these bands
   at every time.
+
+`tests/lagrangian/mppic_inter_validation.sh <build-dir>` runs MPPICInterFoam
+with the twoPhasePachuka tutorial's fluids, kEpsilon model, cloud and
+boundary conditions on an axis-aligned box (22 x 22 x 66 cm, 11 x 11 x 33
+cells, the inlet made from one base face by the tutorial's topoSet and
+createPatch), tight linear solvers and a fixed 1 ms step: 50 steps at the
+tutorial's water level, 200 steps with the water only 2.5 cm deep (the
+parcels cross the interface) and a restart of both codes from OpenFOAM's
+0.1 s output. The cloud summaries agree to 1e-8, every parcel to about
+1e-10 and the carrier fields to about 1e-9. Must-fail controls (the
+interface force coefficient changed by 0.1%, the parcel density by 0.08%)
+are detected. It takes about 1.5 minutes.
 
 `tests/lagrangian/mppic_validation.sh <build-dir>` runs MPPICFoam on two
 tutorials and one variant, with the same tightened solvers:

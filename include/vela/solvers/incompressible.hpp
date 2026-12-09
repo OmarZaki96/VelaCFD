@@ -37,6 +37,10 @@ namespace vela::thermo {
 class FluidThermo;
 }  // namespace vela::thermo
 
+namespace vela::lagrangian {
+struct ImplicitPackingData;
+}
+
 namespace vela::solvers {
 
 class LaplacianMotion;
@@ -192,6 +196,11 @@ public:
     virtual ~IncompressibleSolver();
 
     // Runs the time / iteration loop to the end. Returns 0 on success.
+    // MPPIC clouds (DPMFoam, MPPICInterFoam): the finite-volume part of the
+    // implicit packing model (PackingModels::Implicit), with the carrier
+    // density rhoc. Public for nvcc device lambdas.
+    void mppicImplicitPacking(lagrangian::ImplicitPackingData& d, const fv::volScalarField& rhoc,
+                              const std::string& cloudName);
     virtual int run() = 0;
 
     // Public only because it holds extended __device__ lambdas (nvcc

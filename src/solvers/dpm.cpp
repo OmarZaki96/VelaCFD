@@ -210,14 +210,16 @@ void DPMSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi
         });
 }
 
-void DPMSolver::implicitPacking(lagrangian::ImplicitPackingData& d) {
+void DPMSolver::implicitPacking(lagrangian::ImplicitPackingData& d) { mppicImplicitPacking(d, *rhoc_, cloudName()); }
+
+void IncompressibleSolver::mppicImplicitPacking(lagrangian::ImplicitPackingData& d, const fv::volScalarField& rhoc,
+                                                const std::string& cn) {
     // PackingModels::Implicit::cacheFields, the finite-volume part.
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = v.nActiveBoundaryFaces;
     const scalar dt = d.deltaT, rDt = scalar(1) / d.deltaT;
     const std::string& an = d.alphaName;
-    const std::string cn = cloudName();
 
     fv::volScalarField alpha(ctx, an, scalar(0), "zeroGradient");
     fv::volScalarField rho(ctx, cn + ":rho", scalar(0), "zeroGradient");
@@ -243,10 +245,10 @@ void DPMSolver::implicitPacking(lagrangian::ImplicitPackingData& d) {
     // phiGByA = deltaT (g & Sf) interpolate(1 - rhoc/rho)
     std::unique_ptr<fv::surfaceScalarField> phiGByA;
     if (d.applyGravity) {
-        fv::volScalarField X(ctx, "(1-(" + rhoc_->name() + "|" + rho.name() + "))", scalar(0), "calculated");
+        fv::volScalarField X(ctx, "(1-(" + rhoc.name() + "|" + rho.name() + "))", scalar(0), "calculated");
         {
-            const scalar* hi = rhoc_->internal().data();
-            const scalar* hb = rhoc_->boundary().data();
+            const scalar* hi = rhoc.internal().data();
+            const scalar* hb = rhoc.boundary().data();
             const scalar* ri = rho.internal().data();
             const scalar* rb = rho.boundary().data();
             scalar* xi = X.internal().data();

@@ -31,6 +31,7 @@
 #include "vela/solvers/fire.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
+#include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
 #include "vela/solvers/lagrangian.hpp"
@@ -84,6 +85,7 @@ namespace {
 using namespace vela;
 
 enum class Kind {
+    mppicInter,
     chem,
     compressibleInter,
     compressibleMultiphaseInter,
@@ -211,6 +213,9 @@ const std::vector<Application> applications = {
     {"MPPICFoam", Kind::mppic,
      "DPMFoam with an MPPIC cloud: packing, damping and isotropy models instead of resolved collisions (laminar; "
      "-cloud <name>)"},
+    {"MPPICInterFoam", Kind::mppicInter,
+     "interFoam (VOF, two immiscible incompressible fluids) carrying an MPPIC particle cloud with two-way momentum "
+     "coupling and the parcels' volume fraction in the carrier's equations (laminar, kEpsilon, kOmegaSST)"},
     {"reactingParcelFoam", Kind::reactingParcel,
      "transient compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer and "
      "evaporation, one- or two-way coupled; -cloud <name>)"},
@@ -519,6 +524,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::FireSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
+            case Kind::mppicInter:
+                return apps::runSolver<solvers::MPPICInterSolver>(o, label.c_str());
             case Kind::interPhaseChange:
                 return apps::runSolver<solvers::InterPhaseChangeSolver>(o, label.c_str());
             case Kind::interCondensatingEvaporating:
