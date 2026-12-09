@@ -62,7 +62,6 @@ void TwoPhaseEulerSolver::refuseFaceMomentum() const {
     };
     if (!reacting_) no("in twoPhaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
     if (multiphaseSystem_) no("in reactingMultiphaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
-    if (!mrf_->empty()) no("with MRF zones");
 }
 
 void TwoPhaseEulerSolver::faceDragCoefficient(fv::surfaceScalarField& Kdf) const {
@@ -251,6 +250,16 @@ void TwoPhaseEulerSolver::stepFaceMomentum(bool final, const io::Dictionary& pim
         scalar* D = B.ldu().diag().data();
         const scalar* dp = divPhi.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { D[c] = D[c] - v.m.V[c] * dp[c]; });
+        // + MRF.DDt(U): the frame acceleration Omega x U as an explicit
+        // source, part of the matrix's residual (A psi - b).
+        if (!mrf_->empty()) {
+            Array<Vec3> acc(nc);
+            Vec3* ac = acc.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = Vec3{}; });
+            mrf_->addAcceleration(U, acc);
+            Vec3* S = B.source().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * ac[c]; });
+        }
         ugradUPsi_[I(i)] = B.applyToPsi();
     }
     Array<scalar> noDrag(nc);
@@ -293,6 +302,14 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
     Phase& p1 = phases_[0];
     Phase& p2 = phases_[1];
     const label* own = v.m.owner;
+    const bool mrf = !mrf_->empty();
+    // MRF.absolute(phi_i.oldTime()).
+    std::array<Array<scalar>, 2> phi0Abs;
+    if (mrf)
+        for (int i = 0; i < 2; ++i) {
+            phi0Abs[I(i)] = phases_[I(i)].phi0.clone();
+            mrf_->makeAbsolute(phi0Abs[I(i)]);
+        }
 
     // alphaf1, alphaf2 = 1 - alphaf1.
     const fv::surfaceScalarField af1 = fv::fvc::interpolate(*p1.alpha);
@@ -361,7 +378,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             scalar* o = phiFf[I(i)].values().data();
             const scalar* r = rAUf[I(i)]->values().data();
             const scalar* vm = VmfU.values().data();
-            const scalar* p0 = phases_[I(i)].phi0.data();
+            const scalar* p0 = mrf ? phi0Abs[I(i)].data() : phases_[I(i)].phi0.data();
             const scalar* d = dd.data();
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
@@ -469,15 +486,19 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
         mixtureDensity();
         pRghFromP();
         // MRF.correctBoundaryFlux: the fixed boundary fluxes from the
-        // velocities (no zones: faceMomentum with MRF is refused).
+        // velocities, relative to the rotating frames.
         if (nb > 0)
             for (Phase& ph : phases_) {
+                Array<scalar> fb(nb);
+                scalar* ob = fb.data();
                 const Vec3* ub = ph.U->boundary().data();
+                parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = dot(v.m.Sf[ni + b], ub[b]); });
+                if (mrf) mrf_->makeRelativeBoundary(fb);
                 scalar* pf = ph.phi->values().data();
                 const scalar* fx = ph.phiFixed.data();
                 parallel_for(
                     nb, VELA_LAMBDA(label b) {
-                        if (fx[b] != 0) pf[ni + b] = dot(v.m.Sf[ni + b], ub[b]);
+                        if (fx[b] != 0) pf[ni + b] = ob[b];
                     });
             }
         if (!hasPRghOld_) {
@@ -545,7 +566,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             scalar* o = phiHbyA[I(i)].values().data();
             const scalar* r = rAUf[I(i)]->values().data();
             const scalar* ar = aRho0f[I(i)]->values().data();
-            const scalar* p0 = ph.phi0.data();
+            const scalar* p0 = mrf ? phi0Abs[I(i)].data() : ph.phi0.data();
             const scalar* fh = fH.values().data();
             const scalar* pg = phigF[I(i)].values().data();
             const scalar* pc = ph.phi->values().data();
@@ -569,6 +590,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
         // alpharAUf1 + alphaf2 alpharAUf2).
         fv::surfaceScalarField phiHbyAm(ctx, "phiHbyA", scalar(0));
         fv::surfaceScalarField rAUfm(ctx, "rAUf", scalar(0));
+        Array<scalar> phiAbs1, phiAbs2;
         {
             scalar* o = phiHbyAm.values().data();
             scalar* orf = rAUfm.values().data();
@@ -579,8 +601,15 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             const scalar* r1 = rAUf[0]->values().data();
             const scalar* r2 = rAUf[1]->values().data();
             const scalar* kd = KdfU.values().data();
-            const scalar* f1 = p1.phi->values().data();
-            const scalar* f2 = p2.phi->values().data();
+            // The drag fluxes use the absolute phase fluxes.
+            if (mrf) {
+                phiAbs1 = p1.phi->values().clone();
+                phiAbs2 = p2.phi->values().clone();
+                mrf_->makeAbsolute(phiAbs1);
+                mrf_->makeAbsolute(phiAbs2);
+            }
+            const scalar* f1 = mrf ? phiAbs1.data() : p1.phi->values().data();
+            const scalar* f2 = mrf ? phiAbs2.data() : p2.phi->values().data();
             const scalar* ar1 = alpharAUf[0].values().data();
             const scalar* ar2 = alpharAUf[1].values().data();
             parallel_for(
@@ -596,6 +625,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
                     orf[f] = absS(a1[f] * ar1[f] + a2[f] * ar2[f]);
                 });
         }
+        if (mrf) mrf_->makeRelative(phiHbyAm);
         // fixedFluxPressure: snGrad = (phiHbyA - (alphaf1 phi1 + alphaf2 phi2))/(|Sf| rAUf)
         for (label i = 0; i < p.nPatches(); ++i) {
             auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
@@ -711,7 +741,13 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             // U_i = reconstruct(phi_i), its conditions corrected.
             for (int i = 0; i < 2; ++i) {
                 Phase& ph = phases_[I(i)];
-                const fv::volVectorField rec = fv::fvc::reconstruct(*ph.phi, emulateV1912Aliasing());
+                std::unique_ptr<fv::surfaceScalarField> phiA;
+                if (mrf) {
+                    phiA = std::make_unique<fv::surfaceScalarField>(ctx, ph.phi->name());
+                    phiA->values() = ph.phi->values().clone();
+                    mrf_->makeAbsolute(*phiA);
+                }
+                const fv::volVectorField rec = fv::fvc::reconstruct(mrf ? *phiA : *ph.phi, emulateV1912Aliasing());
                 ph.U->internal() = rec.internal().clone();
                 assignBoundary(*ph.U, rec.boundary());
                 ph.U->correctBoundaryConditions();

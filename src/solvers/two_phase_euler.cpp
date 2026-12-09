@@ -3434,7 +3434,12 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         const scalar* a = ph.alpha->internal().data();
         const scalar* r = ph.thermo->rhoField()->internal().data();
         const scalar* vm = Vm.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * ((a[c] * r[c] + vm[c]) * ac[c]); });
+        // UfEqn (faceMomentum): MRF.DDt(alpha rho, U) only; the virtual
+        // mass's frame term is in UgradU.
+        if (faceMomentum_)
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * ((a[c] * r[c]) * ac[c]); });
+        else
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * ((a[c] * r[c] + vm[c]) * ac[c]); });
         // MRF.DDt(Vm, U - U_other): the other phases' part.
         if (vmMrfOther) {
             const Vec3* mo = vmMrfOther->data();
@@ -3483,10 +3488,19 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         const fv::DivScheme dsp = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
         fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, dsp, gs);
         const auto divPhi = fv::fvc::div(*ph.phi);
+        // faceMomentum: UgradU_i carries + MRF.DDt(U) (Omega x U).
+        Array<Vec3> accU;
+        if (faceMomentum_ && !mrf_->empty()) {
+            accU = Array<Vec3>(nc);
+            Vec3* ac = accU.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = Vec3{}; });
+            mrf_->addAcceleration(U, accU);
+        }
         {
             scalar* D = B.ldu().diag().data();
             Vec3* S = B.source().data();
             const Vec3* u0 = U.oldTime().data();
+            const Vec3* acU = accU.empty() ? nullptr : accU.data();
             const scalar* dp = divPhi.internal().data();
             const Vec3* dd = ddOther;
             const bool face = faceMomentum_;
@@ -3496,6 +3510,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                     if (face) {
                         // UgradU_i - (UgradU_j & U_j): no ddt terms.
                         D[c] = D[c] - V * dp[c];
+                        if (acU) S[c] -= V * acU[c];
                         S[c] += V * dd[c];
                         return;
                     }

@@ -994,7 +994,6 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   flux(Fi)` face forces (wall-damped lift with `interpolate(limiter)`),
   turbulent dispersion as `rAUf interpolate(D) snGrad(alpha)|Sf|`, the
   phase pressure as `rAUf_i interpolate(pPrime_i) snGrad(alpha_i)|Sf|`.
-  With faceMomentum, MRF is refused (not implemented yet).
 - **Granular phases** (the fluidisedBed tutorials): RAS `phasePressure` and
   `kineticTheory` particle phases and the `Ergun`, `WenYu` and
   `GidaspowErgunWenYu` drags, as in twoPhaseEulerFoam cases. The phase
@@ -1009,7 +1008,12 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   phase's `MRF.DDt(alpha rho, U)`, the virtual mass's
   `MRF.DDt(Vm, U - U_other)` (`DUDt` itself has no frame term), the
   absolute old and other-phase fluxes in the ddt and drag corrections, and
-  the relative mixture flux in the pressure equation.
+  the relative mixture flux in the pressure equation. With
+  `faceMomentum yes`: `MRF.DDt(alpha rho, U)` in each phase's face
+  momentum equation, `MRF.DDt(U)` in the virtual mass's `UgradU` terms,
+  the absolute old fluxes in the predicted and virtual-mass fluxes, the
+  absolute other-phase fluxes in the drag fluxes, the relative mixture
+  flux, and velocities reconstructed from the absolute phase fluxes.
 - As in v1912, a phase's substantive derivative `DUDt` and kinetic energy
   `K` are first evaluated when the virtual mass or the energy equation asks
   for them, after the momentum matrices updated the velocity conditions
@@ -1073,6 +1077,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter, wake entrainment), fixed 5 ms steps, linear kappai convection | 0.05 | ~6e-9 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF rotor zone (2 rad/s) across the water column, 6 steps of 1e-3 s (rotation amplifies round-off: v1912's own velocities move by 2e-7 within two tutorial steps when the p_rgh tolerance changes) | 0.006 | L2 ~1e-7 |
+| bubbleColumnMRFFace | the same with faceMomentum yes | 0.006 | L2 ~1e-10 |
 | steamInjection | thermal phase change: the steamInjection tutorial without its injection source, faceMomentum no, upwind convection, a seeded steam cloud and temperatures around Tsat, 30 steps | 0.03 | ~4e-10 |
 | steamInjectionFace | as steamInjection with faceMomentum yes, as the tutorial ships | 0.03 | ~3e-9 |
 | steamInjectionSource | as steamInjection with the tutorial's fvOptions injection (steam mass, energy and the commented-out momentum source) from t = 0 | 0.03 | ~3e-10 |

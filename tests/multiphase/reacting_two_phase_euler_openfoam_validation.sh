@@ -22,7 +22,8 @@
 #                           (hRefConst, dpdt) for air and eRefConst water,
 #                           0.05 s
 #   bubbleColumnMRF         as bubbleColumnLinear with an MRF rotor zone,
-#                           six steps of 1e-3 s (L2 1e-6, see below)
+#                           six steps of 1e-3 s (L2 1e-6, see below);
+#                           bubbleColumnMRFFace with faceMomentum yes
 #   steamInjection          thermal phase change (thermalPhaseChangeTwo-
 #                           PhaseSystem, two-resistance heat transfer to the
 #                           saturation temperature, interfacial mass
@@ -670,8 +671,8 @@ done
 
 # faceMomentum yes variants of the interfacial-force cases (face lift, wall
 # lubrication with the swapped pair orientation, wall-damped lift, face
-# turbulent dispersion).
-for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSwapped; do
+# turbulent dispersion, MRF zones).
+for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSwapped bubbleColumnMRF; do
     for e in "${cases[@]}"; do
         read -r name tEnd <<<"$e"
         [ "$name" = "$n" ] || continue
