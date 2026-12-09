@@ -36,6 +36,8 @@
 #   steamInjectionFace      the same with faceMomentum yes (face momentum
 #                           equations, face drag and virtual mass), as the
 #                           tutorial runs
+#   injection               the laminar injection tutorial with its
+#                           fvOptions sources from time 0 (see below)
 #   steamInjectionSource, steamInjectionSourceFace
 #                           those two with the tutorial's injection
 #                           (fvOptions mass, energy and momentum sources of
@@ -552,6 +554,20 @@ EOP
     extra[$n]=${extra[steamInjection]}
     ctrl[$n]=${ctrl[steamInjection]}
 done
+
+# The laminar injection tutorial (closed column, air injected through
+# fvOptions point sources of mass, momentum and energy), the sources started
+# at 0 instead of 0.1 s, linear convection and five steps of
+# 1e-3 s (an energy source of 500 W in one cell heats the air there fast
+# enough that both codes stop in the second step of the tutorial's 5e-3 s).
+c="$WORK/injection"
+columnCase "$c" 0.005 0.0025 laminar/injection
+linearEnergy "$c"
+sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
+sed -i 's/timeStart       0.1;/timeStart       0;/' "$c/constant/fvOptions"
+grep -q "timeStart       0;" "$c/constant/fvOptions" || { echo "$c: fvOptions edit failed"; exit 1; }
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+cases+=("injection 0.005")
 
 # Multi-component gas and interface-composition phase change, on the
 # bubbleColumnEvaporating tutorial (gas: air and H2O, janaf/sutherland;
