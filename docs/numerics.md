@@ -99,7 +99,8 @@ Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
 
 - `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
-  polynomial, sine, square, ramps; `fv/function1.hpp`).
+  polynomial, sine, square, ramps, and `scale`: a scalar Function1 `scale`
+  times a Function1 `value`; `fv/function1.hpp`).
 - `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate`, as a
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
   the density field named by `rho` (default rho) in the compressible
@@ -114,6 +115,18 @@ OpenFOAM v1912 unless noted:
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
   value from the flux for inflow (directionMixed). As in v1912 the first
   boundary value is the file's `value`, not an evaluation of the condition.
+- `pressureInletOutletParSlipVelocity`: zero gradient for outflow; for
+  inflow the cell's tangential velocity plus the normal velocity of the
+  flux, `Ut + n phi/|Sf|` (mixed). Starts from the file's `value`.
+- `fixedNormalInletOutletVelocity`: the normal component from the
+  `normalVelocity` sub-condition (`fixedValue` or `uniformFixedValue`), the
+  tangential components zero gradient, or with `fixTangentialInflow yes`
+  fixed to `normalVelocity`'s where the flux enters (directionMixed,
+  valueFraction `n n`). As in v1912 both conditions are assignable: `HbyA`
+  keeps its own boundary values on them, and a field assignment keeps the
+  fixed normal component.
+- `waveSurfacePressure` (potentialFreeSurfaceFoam's `p_gh`; see
+  multiphase.md).
 - `cylindricalInletVelocity`: `axialVelocity`, `radialVelocity` and `rpm`
   (Function1s of time) about `origin` (or `centre`) and `axis`:
   `U = (omega a) x d + axialVelocity a + radialVelocity d/|d|`, with `d` the

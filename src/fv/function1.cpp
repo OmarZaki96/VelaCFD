@@ -162,6 +162,21 @@ private:
     std::unique_ptr<Function1<T>> scale_, level_;
 };
 
+// scale: a scalar Function1 times a Function1 of the entry's type (OpenFOAM
+// Function1Types::Scale, keywords scale and value).
+template <class T>
+class ScaleF : public Function1<T> {
+public:
+    ScaleF(std::unique_ptr<Function1<scalar>> scale, std::unique_ptr<Function1<T>> value)
+        : scale_(std::move(scale)), value_(std::move(value)) {}
+    std::string type() const override { return "scale"; }
+    T value(double t) const override { return scaleBy(value_->value(t), scale_->value(t)); }
+
+private:
+    std::unique_ptr<Function1<scalar>> scale_;
+    std::unique_ptr<Function1<T>> value_;
+};
+
 // Scalar ramps from 0 (t <= start) to 1 (t >= start + duration). For a
 // vector entry the ramp value is applied to all components.
 template <class T>
@@ -301,6 +316,10 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
             coeffs.getOrDefault<double>("t0", 0.0), coeffs.getOrDefault<double>("markSpace", 1.0), std::move(scale),
             std::move(level));
     }
+    if (type == "scale") {
+        if (!coeffs.found("scale") || !coeffs.found("value")) fail(owner, key, "scale needs 'scale' and 'value'");
+        return std::make_unique<ScaleF<T>>(Function1<scalar>::New("scale", coeffs), Function1<T>::New("value", coeffs));
+    }
     using S = typename RampF<T>::Shape;
     const std::pair<const char*, S> ramps[] = {{"linearRamp", S::linear},
                                                {"quadraticRamp", S::quadratic},
@@ -330,6 +349,7 @@ std::vector<std::string> supportedFunction1Types() {
             "polynomial",
             "sine",
             "square",
+            "scale",
             "linearRamp",
             "quadraticRamp",
             "halfCosineRamp",
