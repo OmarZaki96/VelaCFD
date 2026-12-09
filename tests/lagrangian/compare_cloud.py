@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Compares two OpenFOAM lagrangian cloud directories parcel by parcel.
 
-usage: compare_cloud.py <reference cloud dir> <vela cloud dir> [tolerance]
+usage: compare_cloud.py <reference cloud dir> <vela cloud dir> [tolerance] [fields]
 
-Parcels are matched by origId. Checks positions, U, d and age; prints the
-largest differences (relative to the field's scale) and exits non-zero when
-one is above the tolerance (default 1e-8) or the parcel sets differ.
+Parcels are matched by origId. Checks positions, U, d and age (or the
+comma-separated fields given, e.g. T,Cp,mass0,YH2O(l)); prints the largest
+differences (relative to the field's scale) and exits non-zero when one is
+above the tolerance (default 1e-8) or the parcel sets differ.
 """
 import re
 import sys
@@ -40,7 +41,7 @@ def read_list(path):
             items.append(parse_item(body[i:j + 1]))
             i = k
         else:
-            mm = re.match(r"\S+", body[i:])
+            mm = re.match(r"[^\s()]+", body[i:])
             items.append(parse_item(mm.group(0)))
             i += mm.end()
     return items
@@ -53,15 +54,19 @@ def parse_item(s):
     return float(s)
 
 
-def load(d):
+FIELDS = ("positions", "U", "d", "age")
+
+
+def load(d, fields):
     out = {}
-    for f in ("origId", "positions", "U", "d", "age"):
+    for f in ("origId",) + tuple(fields):
         out[f] = read_list(d + "/" + f)
     return {int(o): {f: out[f][i] for f in out} for i, o in enumerate(out["origId"])}
 
 
 def main():
-    ref, got = load(sys.argv[1]), load(sys.argv[2])
+    fields = tuple(sys.argv[4].split(",")) if len(sys.argv) > 4 else FIELDS
+    ref, got = load(sys.argv[1], fields), load(sys.argv[2], fields)
     tol = float(sys.argv[3]) if len(sys.argv) > 3 else 1e-8
     ok = True
     if set(ref) != set(got):
@@ -69,7 +74,7 @@ def main():
               % (len(ref), len(got), len(set(ref) & set(got))))
         ok = False
     common = sorted(set(ref) & set(got))
-    for f in ("positions", "U", "d", "age"):
+    for f in fields:
         scale = max((max(abs(x) for x in v[f]) if isinstance(v[f], tuple) else abs(v[f])) for v in ref.values())
         scale = scale or 1.0
         worst, wid = 0.0, -1

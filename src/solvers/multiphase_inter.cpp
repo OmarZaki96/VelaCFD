@@ -100,6 +100,9 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
 }
 
+MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
+    : InterSolver(caseDir, log, d) {}
+
 MultiphaseInterSolver::~MultiphaseInterSolver() = default;
 
 void MultiphaseInterSolver::readMultiphase() {
@@ -138,6 +141,12 @@ void MultiphaseInterSolver::readMultiphase() {
     }
     if (phases_.size() < 2) throw std::runtime_error(file + ": phases must name at least two phases");
 
+    readSigmas(tp, file);
+    readGravity();
+    readMultiphaseControls();
+}
+
+void MultiphaseInterSolver::readSigmas(const io::Dictionary& tp, const std::string& file) {
     // sigmas ( (a b) value ... )
     const io::Entry* se = tp.findEntry("sigmas");
     if (!se || !se->isStream()) throw std::runtime_error(file + ": sigmas ( (<phase> <phase>) <value> ... ) expected");
@@ -159,9 +168,9 @@ void MultiphaseInterSolver::readMultiphase() {
             if (!sigmas_.count(pairKey(phases_[i].name, phases_[j].name)))
                 throw std::runtime_error(file + ": sigmas: no value for the interface (" + phases_[i].name + " " +
                                          phases_[j].name + ")");
+}
 
-    readGravity();
-
+void MultiphaseInterSolver::readMultiphaseControls() {
     // alphaControls: solverDict("alpha"); MULES reads each phase's own.
     const std::string alphaKey = "alpha";
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaKey);
@@ -187,10 +196,10 @@ void MultiphaseInterSolver::readMultiphase() {
     phase2_ = phases_[1].name;
 }
 
-void MultiphaseInterSolver::initMultiphaseFields() {
+void MultiphaseInterSolver::readPhaseFractions() {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
-    const label nc = ctx.nCells(), nf = ctx.nFaces();
+    const label nc = ctx.nCells();
 
     for (Phase& ph : phases_) {
         const std::string name = "alpha." + ph.name;
@@ -209,6 +218,7 @@ void MultiphaseInterSolver::initMultiphaseFields() {
             if (!te || !te->isStream())
                 throw std::runtime_error(name + ": patch " + pd.name + ": alphaContactAngle needs thetaProperties");
             io::TokenStream ts(te->stream(), name + ": patch " + pd.name + ": thetaProperties");
+            if (!ts.eof() && ts.peek().isNumber()) ts.next();  // written form: N ( ... )
             ts.expectPunct('(');
             while (!ts.peek().isPunct(')')) {
                 ts.expectPunct('(');
@@ -239,6 +249,11 @@ void MultiphaseInterSolver::initMultiphaseFields() {
         parallel::sum(s, 2);
         deltaN_ = startValue("deltaN", scalar(1e-8) / std::cbrt(s[0] / s[1]));
     }
+}
+
+void MultiphaseInterSolver::initMultiphaseFields() {
+    const fv::FvContext& ctx = *ctx_;
+    readPhaseFractions();
 
     rho_ = std::make_unique<fv::volScalarField>(calculated(ctx, "rho"));
     nu_ = std::make_unique<fv::volScalarField>(calculated(ctx, "nu"));
@@ -249,7 +264,6 @@ void MultiphaseInterSolver::initMultiphaseFields() {
     ctx_->registry().add(*rho_);
     rho0_ = rho_->internal().clone();
     rhoPhi_ = std::make_unique<fv::surfaceScalarField>(ctx, "rhoPhi", scalar(0));
-    (void)nf;
 
     makeGh();
 
@@ -516,10 +530,10 @@ void MultiphaseInterSolver::solveMixture() {
     profileMark("alpha equation");
 }
 
-void MultiphaseInterSolver::solveAlphas(scalar dt) {
+std::vector<fv::surfaceScalarField> MultiphaseInterSolver::limitedCorrections(scalar dt) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
-    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
+    const label nf = ctx.nFaces();
     const fv::surfaceScalarField& phi = *phi_;
     const label n = nPhases();
     const scalar rDt = scalar(1) / dt;
@@ -609,6 +623,40 @@ void MultiphaseInterSolver::solveAlphas(scalar dt) {
         for (auto& c : corrs) ptrs.push_back(&c);
         fv::mules::limitSum(ptrs);
     }
+    return corrs;
+}
+
+void MultiphaseInterSolver::addUpwindFlux(label i, fv::surfaceScalarField& corr) const {
+    // upwind<scalar>(mesh, phi).flux(alpha): boundary faces take the
+    // boundary value.
+    const fv::FvView v = ctx_->view();
+    const fv::volScalarField& ai = *phases_[static_cast<std::size_t>(i)].alpha;
+    scalar* o = corr.values().data();
+    const scalar* ph = phi_->values().data();
+    const scalar* a = ai.internal().data();
+    const scalar* ab = ai.boundary().data();
+    parallel_for(
+        v.m.nFaces, VELA_LAMBDA(label f) {
+            if (v.active(f) == 0) {
+                o[f] = 0;
+                return;
+            }
+            scalar w;
+            if (f < v.m.nInternalFaces) {
+                w = ph[f] >= 0 ? a[v.m.owner[f]] : a[v.m.neighbour[f]];
+            } else {
+                w = ab[f - v.m.nInternalFaces];
+            }
+            o[f] += ph[f] * w;
+        });
+}
+
+void MultiphaseInterSolver::solveAlphas(scalar dt) {
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
+    const label n = nPhases();
+    const scalar rDt = scalar(1) / dt;
+    std::vector<fv::surfaceScalarField> corrs = limitedCorrections(dt);
 
     // alphaPhi = corr + upwind flux; explicit update; rhoPhi; sumAlpha.
     Array<scalar> sumI(nc), sumB(nb);
@@ -622,28 +670,7 @@ void MultiphaseInterSolver::solveAlphas(scalar dt) {
         Phase& pi = phases_[static_cast<std::size_t>(i)];
         fv::volScalarField& ai = *pi.alpha;
         fv::surfaceScalarField& ap = corrs[static_cast<std::size_t>(i)];
-        {
-            // upwind<scalar>(mesh, phi).flux(alpha): boundary faces take the
-            // boundary value.
-            scalar* o = ap.values().data();
-            const scalar* ph = phi.values().data();
-            const scalar* a = ai.internal().data();
-            const scalar* ab = ai.boundary().data();
-            parallel_for(
-                nf, VELA_LAMBDA(label f) {
-                    if (v.active(f) == 0) {
-                        o[f] = 0;
-                        return;
-                    }
-                    scalar w;
-                    if (f < v.m.nInternalFaces) {
-                        w = ph[f] >= 0 ? a[v.m.owner[f]] : a[v.m.neighbour[f]];
-                    } else {
-                        w = ab[f - v.m.nInternalFaces];
-                    }
-                    o[f] += ph[f] * w;
-                });
-        }
+        addUpwindFlux(i, ap);
         fv::mules::explicitUpdate(ai, pi.old, rDt, ap);
         {
             const scalar r = pi.rho;

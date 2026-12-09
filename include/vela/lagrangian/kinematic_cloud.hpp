@@ -13,7 +13,7 @@
 //   - carrier values at the parcel from the cell (`cell`) or the tet
 //     (`cellPoint`, with point values from the cells) interpolation;
 //   - injection: manualInjection (positions file), patchInjection (random
-//     points on a patch); fixedValue or normal size distributions;
+//     points on a patch); fixedValue, uniform or normal size distributions;
 //   - walls: standardWallInteraction (rebound, stick, escape); parcels
 //     reaching other patches escape.
 // Everything that would change the result and is not implemented is refused
@@ -28,6 +28,7 @@
 #include "vela/io/case.hpp"
 #include "vela/lagrangian/mppic.hpp"
 #include "vela/lagrangian/pair_collision.hpp"
+#include "vela/lagrangian/reacting_settings.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 
 namespace vela::lagrangian {
@@ -57,11 +58,40 @@ struct WriteSum {
     }
 };
 
+// SprayParcel state (sprayFoam), kSprayFields scalars per parcel.
+enum SprayField : int {
+    spSigma,
+    spMu,
+    spD0,
+    spLiquidCore,
+    spKHindex,
+    spY,
+    spYDot,
+    spTc,
+    spMs,
+    spInjector,
+    spTMom,
+    spUser,
+    spPos0x,
+    spPos0y,
+    spPos0z,
+    kSprayFields
+};
+
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
     std::vector<Vec3> U, f, angularMomentum, torque, UCorrect;
     std::vector<scalar> d, rho, nParticle, age;
+    // Thermo / reacting parcels: temperature, heat capacity, injected mass,
+    // and nY mass fractions per parcel (ReactingParcel: its liquids;
+    // ReactingMultiphaseParcel: the phase fractions gas, liquid, solid then
+    // the liquid species). Kinematic clouds keep zeros and nY = 0.
+    std::vector<scalar> T, Cp, mass0, Y;
+    int nY = 0;
+    // Spray parcels: nSpray (kSprayFields or 0) values per parcel.
+    std::vector<scalar> spray;
+    int nSpray = 0;
     std::vector<label> origId, typeId, active;
     // Collision records: kPairRecords / kWallRecords slots per parcel.
     std::vector<label> nPair, pairId, nWall;
@@ -76,6 +106,10 @@ struct ParcelArrays {
     Array<TrackState> state;
     Array<Vec3> U;
     Array<scalar> d, rho, nParticle, age;
+    Array<scalar> T, Cp, mass0, Y;  // see HostParcels
+    int nY = 0;
+    Array<scalar> spray;  // see HostParcels
+    int nSpray = 0;
     Array<label> origId, typeId, active, keep;
     // Patch interaction of the last move: 0 none, else 1 + 2*group + k with
     // k = 0 escape, 1 stick (interaction model statistics entry `group`);
@@ -87,6 +121,12 @@ struct ParcelArrays {
     Array<label> srcN, srcCell;
     Array<Vec3> srcU;
     Array<scalar> srcSp;
+    // Coupled thermo / reacting parcels, per slot: the sensible enthalpy
+    // (hsTrans, J) and its implicit coefficient (hsCoeff, J/K), and the
+    // mass given to the carrier per gas and liquid component (srcM, nSrcM
+    // per slot, kg).
+    Array<scalar> srcH, srcHc, srcM;
+    int nSrcM = 0;
     // CollidingParcel: collision force, angular momentum and torque, and the
     // collision records (pair: other origId and tangential overlap; wall:
     // relative position and tangential overlap).
@@ -99,9 +139,28 @@ struct ParcelArrays {
     void upload(const HostParcels& h);  // keep = 1
 };
 
+// A Function1 of time as the injection models read it: constant, or a
+// table with linear interpolation, clamped at its ends (OpenFOAM's
+// TableBase value and linearInterpolationWeights integration).
+// A double-precision vector (injection geometry on the host).
+struct D3v {
+    double x = 0, y = 0, z = 0;
+};
+
+struct TimeFunction {
+    bool table = false;
+    double c = 0;
+    std::vector<double> x, y;
+    double value(double t) const;
+    double integrate(double t1, double t2) const;
+};
+
 // Momentum-source slots per parcel and move (sub-steps of a coupled
 // parcel's track).
 constexpr int kSourceSlots = 32;
+// Coupled reacting parcels: at most this many gas + liquid components give
+// mass to the carrier.
+constexpr int kMaxSrcM = 16;
 
 class KinematicCloud {
 public:
@@ -109,8 +168,15 @@ public:
     // (DPMFoam's continuous phase), as the interpolationSchemes name them.
     // mppic: an MPPIC cloud (MPPICFoam's basicKinematicMPPICCloud: no
     // collision model, packing/damping/isotropy corrections after the move).
+    // kind: a thermo / reacting cloud (ReactingCloud, ReactingMultiphaseCloud)
+    // also reads the carrier's constant/thermophysicalProperties (liquids).
+    // spray: a SprayCloud (sprayFoam's basicSprayCloud; kind reacting).
     KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
-                   const std::string& phase = "", bool mppic = false);
+                   const std::string& phase = "", bool mppic = false, CloudKind kind = CloudKind::kinematic,
+                   bool spray = false);
+    CloudKind kind() const { return reacting_.kind; }
+    const ReactingSettings& reactingSettings() const { return reacting_; }
+    ReactingSettings& reactingSettings() { return reacting_; }
     ~KinematicCloud();
 
     const std::string& name() const { return name_; }
@@ -125,6 +191,19 @@ public:
         Ub_ = Ub;
     }
     bool needsPointValues(const std::string& field) const;
+    // Thermo / reacting clouds: the carrier temperature, heat capacity,
+    // thermal conductivity and pressure (cell values), and the carrier
+    // species (names, per-specie properties, cell mass fractions). The
+    // arrays must outlive the cloud's evolve calls.
+    // The carrier mass fraction fields as they are now (call before each
+    // evolve).
+    void setCarrierY(const std::vector<const Array<scalar>*>& Y) { carrierYFields_ = Y; }
+    void setThermoCarrier(const Array<scalar>* T, const Array<scalar>* Cp, const Array<scalar>* kappa,
+                          const Array<scalar>* p, const std::vector<std::string>& species,
+                          const std::vector<thermo::ThermoProperties>& speciesProps,
+                          const std::vector<const Array<scalar>*>& Y);
+    // Total mass transferred by phase change (ReactingCloud info).
+    double phaseChangeMass() const { return phaseChangeMass_.total(); }
     // The carrier volume fraction the drag force reads (ErgunWenYuDrag
     // etc.: their alphac; empty if none) and its cell values.
     const std::string& alphacName() const { return alphacName_; }
@@ -154,6 +233,15 @@ public:
     bool semiImplicitU() const { return semiImplicitU_; }
     const Array<Vec3>& UTrans() const { return UTrans_; }
     const Array<scalar>& UCoeff() const { return UCoeff_; }
+    // Coupled thermo / reacting clouds: the sensible enthalpy (hsTrans, J)
+    // and its coefficient (hsCoeff, J/K), and the mass per carrier specie
+    // (rhoTrans, kg; specie i at i*nCells), over the last evolve.
+    const Array<scalar>& hsTrans() const { return hsTrans_; }
+    const Array<scalar>& hsCoeff() const { return hsCoeff_; }
+    const Array<scalar>& rhoTrans() const { return rhoTrans_; }
+    bool semiImplicitH() const { return semiImplicitH_; }
+    bool semiImplicitRho() const { return semiImplicitRho_; }
+    bool semiImplicitYi() const { return semiImplicitYi_; }
     // Volume fraction of the parcels per cell (KinematicCloud::theta), cell
     // volumes V.
     void theta(const Array<scalar>& V, Array<scalar>& out) const;
@@ -178,13 +266,38 @@ public:
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
     void accumulateSources(const ParcelArrays& p);
+    // SprayCloud::penetration.
+    double penetration(double fraction) const;
+    void resetThermoSources();
 
 private:
     void readProperties();
+    // Thermo properties of the new parcel k of h (setParcelThermoProperties
+    // and checkParcelProperties of the thermo / reacting clouds).
+    void setParcelThermo(HostParcels& h, std::size_t k) const;
+    struct SprayLiquid {
+        double Cp, rho, sigma, mu;
+    };
+    SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
     void info() const;
 
     std::string name_, phase_;
+    ReactingSettings reacting_;
+    // Thermo carrier (setThermoCarrier).
+    const Array<scalar>*Tc_ = nullptr, *Cpc_ = nullptr, *kappac_ = nullptr, *pc_ = nullptr;
+    Array<thermo::ThermoProperties> carrierProps_;
+    Array<const scalar*> carrierY_;
+    // The carrier mass fraction fields (setCarrierY each step: the solver
+    // may replace them); the device pointer table is rebuilt when their
+    // storage changes.
+    std::vector<const Array<scalar>*> carrierYFields_;
+    std::vector<const scalar*> carrierYPtrs_;
+    int nCarrier_ = 0;
+    Array<thermo::LiquidMixtureView> liquidView_;
+    Array<scalar> parcelPhaseChange_;  // per parcel, last move
+    // PhaseChangeModel mass: the value of the last write (base) + since.
+    mutable WriteSum phaseChangeMass_;
     const io::Case& case_;
     const TrackMesh& mesh_;
     Vec3 g_;
@@ -196,6 +309,11 @@ private:
     double sourceCoeffU_ = 1;
     Array<Vec3> UTrans_;
     Array<scalar> UCoeff_;
+    Array<scalar> hsTrans_, hsCoeff_, rhoTrans_;
+    bool semiImplicitH_ = false, semiImplicitRho_ = false, semiImplicitYi_ = false;
+    double sourceCoeffH_ = 1, sourceCoeffRho_ = 1;
+    std::vector<std::string> carrierNames_;
+    Array<int> srcMGid_;  // carrier specie of each srcM component
     Array<label> srcOffsets_, srcList_;
     scalar alphaMax_ = 1;
     bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
@@ -227,7 +345,7 @@ private:
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
         std::string name;
-        int type = 0;  // 0 manualInjection, 1 patchInjection
+        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -235,10 +353,19 @@ private:
         Vec3 U0;
         label parcelsAddedTotal = 0, nInjections = 0;
         double massInjected = 0;
-        // sizeDistribution: 0 fixedValue, 1 normal (expectation, variance
-        // (the standard deviation, as OpenFOAM uses it), min, max)
+        // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
+        // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
         int sizeDist = 0;
-        double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0;
+        double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0, rrD = 0, rrN = 0;
+        // coneNozzleInjection: injectionMethod point (0) or disc (1), flowType
+        // constantVelocity (0) or flowRateAndDischarge (1), the nozzle, its
+        // direction and two tangents (drawn at construction), the cell of a
+        // point injector.
+        int injectionMethod = 0, flowType = 0;
+        double outerDiameter = 0, innerDiameter = 0, UMag = 0;
+        D3v position, direction, tanVec1, tanVec2;
+        label injectorCell = -1;
+        TimeFunction flowRateProfile, Cd, thetaInner, thetaOuter;
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
         std::vector<label> cells;
@@ -251,6 +378,9 @@ private:
         std::vector<Vec3> patchNormal;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    // InjectionModel::findCellAtPosition (-1: not found).
+    label findCellAtPosition(Vec3& p) const;
     double sampleSize(const Injector& in);
     std::vector<Injector> injectors_;
     // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the

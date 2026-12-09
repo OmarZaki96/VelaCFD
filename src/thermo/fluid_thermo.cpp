@@ -197,17 +197,20 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("thermo", thermo, "hConst, eConst, hRefConst, eRefConst, janaf, hPolynomial");
     if ((multi || solid) && (thermo == "hRefConst" || thermo == "eRefConst"))
         refuseModel("thermo", thermo + " with " + mixture, "single-component fluids");
-    // v1912's multi-component thermos: sutherland/janaf/perfectGas and the
+    // v1912's multi-component thermos: sutherland/janaf/perfectGas, the
     // const transport with hConst or eConst and perfectGas, perfectFluid,
-    // rhoConst or incompressiblePerfectGas.
-    const bool multiGas = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
-    const bool multiConst =
+    // rhoConst or incompressiblePerfectGas, and (not single-step)
+    // polynomial/hPolynomial/icoPolynomial.
+    const bool gasForm = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
+    const bool constForm =
         transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
         (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" || eos == "incompressiblePerfectGas");
-    if (multi && !multiGas && (!multiConst || mixture != "multiComponentMixture"))
+    const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
+    if (multi && !gasForm && !(constForm && mixture == "multiComponentMixture") && !(polyForm && !singleStep))
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
-                    "sutherland/janaf/perfectGas, or const/hConst|eConst/perfectGas|perfectFluid|rhoConst|"
-                    "incompressiblePerfectGas with multiComponentMixture");
+                    "sutherland/janaf/perfectGas, const/hConst|eConst/perfectGas|perfectFluid|rhoConst|"
+                    "incompressiblePerfectGas with multiComponentMixture, or polynomial/hPolynomial/icoPolynomial "
+                    "with a multi-component mixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
         eos != "rPolynomial" && eos != "icoPolynomial")
         refuseModel("equationOfState", eos,
