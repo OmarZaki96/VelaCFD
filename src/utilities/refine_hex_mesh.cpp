@@ -165,11 +165,8 @@ std::vector<label> orderInternalFaces(const PolyMesh& oldMesh, const std::vector
                     const auto& an = toAnchors[em];
                     const auto& fms = toFaceMids[em];
                     const label otherFm = fms.first == fmid ? fms.second : fms.first;
-                    std::vector<label> nf;
-                    if (faceOrder == owned)
-                        nf = {fmid, em, otherFm, cellMid};
-                    else
-                        nf = {otherFm, em, fmid, cellMid};
+                    const bool fwd = faceOrder == owned;
+                    std::vector<label> nf{fwd ? fmid : otherFm, em, fwd ? otherFm : fmid, cellMid};
                     const label otherAnchor = an.first == p0 ? an.second : an.first;
                     // Children are numbered by ascending anchor label.
                     if (!(p0 < otherAnchor)) std::reverse(nf.begin() + 1, nf.end());
