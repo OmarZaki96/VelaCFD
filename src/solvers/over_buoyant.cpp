@@ -194,9 +194,6 @@ OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std
     cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
     interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
     detail::refuseOversetTurbulence("overBuoyantPimpleDyMFoam", turbulence_->type());
-    if (turbulence_->type() != "Stokes")
-        io::refuse("turbulenceProperties",
-                   "overBuoyantPimpleDyMFoam: only laminar flow is validated so far (" + turbulence_->type() + ")");
     if (radiation_) io::refuse("radiation", "overBuoyantPimpleDyMFoam: radiation is not validated on overset meshes yet");
     if (!mrf_->empty()) io::refuse("MRF", "overBuoyantPimpleDyMFoam: MRF zones are not supported yet");
     if (thermo_->he().name() != "h")

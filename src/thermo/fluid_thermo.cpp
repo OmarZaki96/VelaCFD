@@ -6,6 +6,9 @@
 // constant/thermophysicalProperties.
 #include "vela/thermo/fluid_thermo.hpp"
 
+#include <cmath>
+#include <filesystem>
+#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +18,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/utilities/chemkin_to_foam.hpp"
 
 namespace vela::thermo {
 
@@ -348,12 +352,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             // v1912 defaults to chemkinReader (CHEMKINFile, ...).
             const std::string reader = s.dict.getOrDefault<std::string>(
                 "chemistryReader", s.dict.found("CHEMKINFile") ? "chemkinReader" : "foamChemistryReader");
-            if (reader == "chemkinReader")
-                io::refuse("chemistryReader",
-                           source +
-                               ": chemkinReader (CHEMKIN files) is not supported yet; convert them with "
-                               "chemkinToFoam and set chemistryReader foamChemistryReader");
-            if (reader != "foamChemistryReader") refuseModel("chemistryReader", reader, "foamChemistryReader");
+            if (reader != "foamChemistryReader" && reader != "chemkinReader")
+                refuseModel("chemistryReader", reader, "foamChemistryReader chemkinReader");
             const auto path = [&](const std::string& key) {
                 std::string f = s.dict.get<std::string>(key);
                 for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.constantDir()},
@@ -365,8 +365,28 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                     if (f.compare(0, var.size(), var) == 0) f = c.dir() + f.substr(var.size());
                 return f;
             };
-            chem = io::readDictionary(path("foamChemistryFile"), c.parseOptions());
-            thermoFile = io::readDictionary(path("foamChemistryThermoFile"), c.parseOptions());
+            if (reader == "chemkinReader") {
+                // OpenFOAM's chemkinReader: the CHEMKIN files converted as
+                // chemkinToFoam does, at full precision; relative names are
+                // relative to this file's directory.
+                const auto chemkinPath = [&](const std::string& key) {
+                    std::string f = path(key);
+                    if (!f.empty() && f[0] != '/') f = (std::filesystem::path(s.file).parent_path() / f).string();
+                    return f;
+                };
+                const bool newFormat = s.dict.getOrDefault<bool>("newFormat", false);
+                if (newFormat) std::cout << "Reading CHEMKIN thermo data in new file format\n";
+                const std::string mech = chemkinPath("CHEMKINFile");
+                const std::string therm = s.dict.found("CHEMKINThermoFile") ? chemkinPath("CHEMKINThermoFile") : "";
+                const auto conv = utilities::convertChemkin(
+                    mech, therm, chemkinPath("CHEMKINTransportFile"), newFormat,
+                    s.dict.getOrDefault<double>("imbalanceTolerance", std::sqrt(1.0e-15)), true);
+                chem = io::parseDictionary(conv.reactions, mech, c.parseOptions());
+                thermoFile = io::parseDictionary(conv.thermo, therm.empty() ? mech : therm, c.parseOptions());
+            } else {
+                chem = io::readDictionary(path("foamChemistryFile"), c.parseOptions());
+                thermoFile = io::readDictionary(path("foamChemistryThermoFile"), c.parseOptions());
+            }
             s.species = chem.get<std::vector<std::string>>("species");
             s.reactions = chem;
             thermoDict = &thermoFile;
