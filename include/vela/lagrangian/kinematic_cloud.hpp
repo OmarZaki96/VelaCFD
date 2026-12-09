@@ -266,6 +266,8 @@ public:
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
     void accumulateSources(const ParcelArrays& p);
+    // SprayCloud::penetration.
+    double penetration(double fraction) const;
     void resetThermoSources();
 
 private:
@@ -279,8 +281,6 @@ private:
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
     void info() const;
-    // SprayCloud::penetration.
-    double penetration(double fraction) const;
 
     std::string name_, phase_;
     ReactingSettings reacting_;

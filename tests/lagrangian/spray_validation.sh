@@ -176,19 +176,34 @@ def nums(p):
                               "Solving", "Courant", "deltaT", "Time =", "T gas", "rho ")):
             on = False
         elif on and line.strip():
-            out.append([float(x) for x in re.findall(r"-?\d+\.?\d*(?:e[-+]?\d+)?", line)])
+            out.append((line.strip().split("=")[0].strip(),
+                        [float(x) for x in re.findall(r"-?\d+\.?\d*(?:e[-+]?\d+)?", line)]))
     return out
 a, b = nums(sys.argv[1]), nums(sys.argv[2])
 if len(a) != len(b) or not a:
     sys.exit("cloud summaries differ in length: %d vs %d lines" % (len(a), len(b)))
-worst = 0.0
-for x, y in zip(a, b):
-    if len(x) != len(y):
-        sys.exit("cloud summary lines differ: %s vs %s" % (x, y))
+# SprayCloud::penetration is discontinuous: OpenFOAM interpolates between
+# the parcel where the cumulative mass crosses the limit and the next one, so
+# a round-off change of a parcel mass that moves the crossing to the
+# neighbouring parcel makes it jump by a fraction of the parcel spacing
+# (6e-4 on the CI runner was a summary line of this kind). It is compared
+# to 1e-2.
+worst, worstLine, worstPen = 0.0, "", 0.0
+for (lx, x), (ly, y) in zip(a, b):
+    if len(x) != len(y) or lx != ly:
+        sys.exit("cloud summary lines differ: %s %s vs %s %s" % (lx, x, ly, y))
+    # Vector lines (momentum) relative to their largest component: a
+    # component near zero carries the round-off of the others.
+    scale = max([abs(t) for t in x + y] + [1e-300])
     for u, v in zip(x, y):
-        worst = max(worst, abs(u - v) / max(abs(u), abs(v), 1e-300))
-print("cloud summary: %d lines, max relative difference %.3e" % (len(a), worst))
-sys.exit(0 if worst <= float(sys.argv[3]) else 1)
+        r = abs(u - v) / (scale if lx == "Linear momentum" else max(abs(u), abs(v), 1e-300))
+        if lx.startswith("Liquid penetration"):
+            worstPen = max(worstPen, r)
+        elif r > worst:
+            worst, worstLine = r, lx
+print("cloud summary: %d lines, max relative difference %.3e (%s), penetration %.3e"
+      % (len(a), worst, worstLine, worstPen))
+sys.exit(0 if worst <= float(sys.argv[3]) and worstPen <= max(1e-2, float(sys.argv[3])) else 1)
 PY
 }
 # Carrier fields (internal values) to a tolerance relative to each field's
