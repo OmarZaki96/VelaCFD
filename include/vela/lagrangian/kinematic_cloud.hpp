@@ -292,6 +292,9 @@ public:
     void readSources(const std::string& timeDir);
     // Steady clouds: S = S0 + coeff (S - S0) for each source field.
     void relaxSources();
+    // Steady clouds: InjectionModel::injectSteadyState for every injector
+    // (public: holds device lambdas).
+    void injectSteady(double time);
 
 private:
     void readProperties();
@@ -415,8 +418,6 @@ private:
     // InjectionModel::findCellAtPosition (-1: not found).
     label findCellAtPosition(Vec3& p) const;
     double sampleSize(const Injector& in);
-    // Steady clouds: InjectionModel::injectSteadyState for every injector.
-    void injectSteady(double time);
     // patchInjectionBase::setPositionAndCell (false: the point falls in the
     // area beyond the last triangle, "another processor's").
     bool patchInjectionPosition(const Injector& in, Vec3& p, label& cell);
