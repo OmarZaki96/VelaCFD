@@ -1,0 +1,1 @@
+- reactingMultiphaseEulerFoam cases: multi-component phases (`multiComponentPhaseModel`, `reactingPhaseModel`) with their species equations, in pU and faceMomentum runs (validated against OpenFOAM v1912 on a three-phase bubble column with an air/H2O gas to ~1e-7).

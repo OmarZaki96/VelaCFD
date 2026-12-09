@@ -557,6 +557,8 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     if (!mrf_->empty())
         for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
     for (int i = 0; i < np; ++i) continuityErrors(i);
+    // YEqns.H: the multi-component phases' species.
+    solveSpecies(final);
     log_ << "Constructing momentum equations\n";
     for (Phase& ph : phases_) ph.U->updateCoeffs();
     lazyFirstKinematics();

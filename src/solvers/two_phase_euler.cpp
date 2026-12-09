@@ -377,11 +377,10 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     if (reacting_) {
         const std::string t = d.get<std::string>("type");
         const bool mc = t == "multiComponentPhaseModel" || t == "reactingPhaseModel";
-        if (t != "purePhaseModel" && !(mc && !multiphaseSystem_))
+        if (t != "purePhaseModel" && !mc)
             io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
-                                                 " is not implemented yet (purePhaseModel; "
-                                                 "multiComponentPhaseModel and reactingPhaseModel in two-phase "
-                                                 "systems)");
+                                                 " is not implemented yet (purePhaseModel, "
+                                                 "multiComponentPhaseModel, reactingPhaseModel)");
         ph.multiComponent = mc;
         ph.reactingPhase = t == "reactingPhaseModel";
         // Sct: the turbulent Schmidt number of multi-component phases; pure

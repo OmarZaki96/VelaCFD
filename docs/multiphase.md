@@ -1075,8 +1075,8 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   (`iDmdt` of `pairName`) and `wallBoiling` (the other phase's boiling walls'
   `dmdt` and departure diameters). As v1912, `fluid.correct()` solves
   `kappai` again after each energy corrector.
-- **Multi-component phases** (`multiComponentPhaseModel`, two-phase
-  systems; `multiComponentMixture` with sutherland/janaf/perfectGas
+- **Multi-component phases** (`multiComponentPhaseModel`, two-phase and
+  multiphase systems; `multiComponentMixture` with sutherland/janaf/perfectGas
   species, or const transport with hConst or eConst and perfectGas,
   perfectFluid, rhoConst or incompressiblePerfectGas, such as a liquid
   with dissolved gas, mixed with OpenFOAM's mass-weighted `+=`): the mass fraction equations of the active species are solved
@@ -1085,7 +1085,7 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   stabilisation from `solvers/Yi/residualAlpha`). Before each thermo update
   the inert specie takes the remainder `1 - sum Y` (or, without one, every
   fraction is normalised), then the fractions are clipped at zero.
-- **Reacting phases** (`reactingPhaseModel`, two-phase systems): a
+- **Reacting phases** (`reactingPhaseModel`): a
   multi-component phase with finite-rate chemistry from
   `chemistryProperties.<phase>` (the reactingFoam reactions, EulerImplicit
   and ODE solvers) and the `laminar` or `PaSR` combustion model of
@@ -1200,7 +1200,7 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated and Henry
 interface-composition phase change. Refused:
-other phase systems (phase change with more than two phases), multi-component phases in N-phase systems, the `Raoult` and
+other phase systems (interface-composition phase change with more than two phases), the `Raoult` and
 `nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
 only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
 `phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, and everything

@@ -380,10 +380,15 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
         ugradUPsi_.resize(nps);
     }
     solveAlphasMultiphase();
+    // PopulationBalancePhaseSystem::solve(): the size groups after the
+    // phase fractions.
+    solvePopulationBalance(final);
     correctDiameters();
     if (!mrf_->empty())
         for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
     for (int i = 0; i < np; ++i) continuityErrors(i);
+    // YEqns.H: the multi-component phases' species.
+    solveSpecies(final);
     log_ << "Constructing face momentum equations\n";
     for (Phase& ph : phases_) ph.U->updateCoeffs();
     lazyFirstKinematics();
