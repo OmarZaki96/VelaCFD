@@ -32,6 +32,7 @@
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
 #include "vela/solvers/lagrangian.hpp"
+#include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
@@ -123,7 +124,10 @@ enum class Kind {
     dsmc,
     dsmcInitialise,
     mhd,
-    magnetic
+    magnetic,
+    md,
+    mdEquilibration,
+    mdInitialise
 };
 
 struct Application {
@@ -165,6 +169,11 @@ const std::vector<Application> applications = {
     {"dsmcFoam", Kind::dsmc, "direct simulation Monte Carlo of rarefied multi-species gas flows (the dsmc cloud)"},
     {"dsmcInitialise", Kind::dsmcInitialise,
      "fills a case with dsmc parcels from system/dsmcInitialiseDict (also `vela dsmcInitialise`)"},
+    {"mdFoam", Kind::md, "molecular dynamics of rigid multi-site molecules (the moleculeCloud)"},
+    {"mdEquilibrationFoam", Kind::mdEquilibration,
+     "mdFoam with the velocities rescaled to system/mdEquilibrationDict's targetTemperature at write times"},
+    {"mdInitialise", Kind::mdInitialise,
+     "fills the cell zones of a case with molecules from system/mdInitialiseDict (also `vela mdInitialise`)"},
     {"icoUncoupledKinematicParcelFoam", Kind::icoUncoupledKinematicParcel,
      "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
     {"DPMFoam", Kind::dpm,
@@ -249,6 +258,7 @@ void printHelp() {
               << "  reconstructPar   join processor directories back into the case\n"
               << "  mapFields        map the fields of another case onto this case's mesh\n"
               << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n"
+              << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
               << "  checkMesh        check the mesh and report its quality\n"
               << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
               << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
@@ -340,10 +350,12 @@ int main(int argc, char** argv) {
         return utilities::runTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "splitMeshRegions")
         return utilities::runSplitMeshRegions(std::vector<std::string>(argv + 2, argv + argc));
-    // `vela dsmcInitialise ...` is `vela -solver dsmcInitialise ...`.
+    // `vela dsmcInitialise ...` is `vela -solver dsmcInitialise ...` (and
+    // the same for mdInitialise).
     std::vector<char*> args(argv, argv + argc);
     std::string solverFlag = "-solver";
-    if (argc > 1 && std::string(argv[1]) == "dsmcInitialise") args.insert(args.begin() + 1, solverFlag.data());
+    if (argc > 1 && (std::string(argv[1]) == "dsmcInitialise" || std::string(argv[1]) == "mdInitialise"))
+        args.insert(args.begin() + 1, solverFlag.data());
     argc = static_cast<int>(args.size());
     argv = args.data();
     apps::Options o;
@@ -478,6 +490,12 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::DsmcSolver>(o, label.c_str());
             case Kind::dsmcInitialise:
                 return apps::runSolver<solvers::DsmcInitialiseSolver>(o, label.c_str());
+            case Kind::md:
+                return apps::runSolver<solvers::MdSolver>(o, label.c_str());
+            case Kind::mdEquilibration:
+                return apps::runSolver<solvers::MdEquilibrationSolver>(o, label.c_str());
+            case Kind::mdInitialise:
+                return apps::runSolver<solvers::MdInitialiseSolver>(o, label.c_str());
             case Kind::icoUncoupledKinematicParcel:
                 if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
                 return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str());

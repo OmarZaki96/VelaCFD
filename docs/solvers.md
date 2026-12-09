@@ -42,6 +42,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaDPM`, `vela` | `DPMFoam` | a coupled kinematic cloud in a laminar incompressible continuous phase, with the parcels' volume fraction; see [lagrangian.md](lagrangian.md) | laminar |
 | `velaMPPIC`, `vela` | `MPPICFoam` | DPMFoam with an MPPIC cloud (packing, damping and isotropy models); see [lagrangian.md](lagrangian.md) | laminar |
 | `vela` | `dsmcFoam`, `dsmcInitialise` | direct simulation Monte Carlo of a rarefied gas, exact to v1912; see [dsmc.md](dsmc.md) | none |
+| `vela` | `mdFoam`, `mdEquilibrationFoam`, `mdInitialise` | molecular dynamics of rigid multi-site molecules, matching v1912 to round-off; see [md.md](md.md) | none |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |

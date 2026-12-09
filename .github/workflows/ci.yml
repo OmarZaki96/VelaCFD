@@ -168,6 +168,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/lagrangian/dsmc_validation.sh build "$RUNNER_TEMP/dsmc"
+      - name: Molecular dynamics (mdFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/md_validation.sh build "$RUNNER_TEMP/md"
       - name: Multi-region solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

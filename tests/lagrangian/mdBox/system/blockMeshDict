@@ -1,0 +1,54 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  VelaCFD validation case: water and argon in a 4 x 4 x 3 nm box
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      blockMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// A solid argon layer (tethered) under a water/argon liquid; walls all
+// round except the outlet at x = 4 nm, through which the liquid's bulk
+// velocity carries molecules out.
+scale   1e-9;
+
+vertices
+(
+    (0 0 0) (4 0 0) (4 4 0) (0 4 0)
+    (0 0 1.2) (4 0 1.2) (4 4 1.2) (0 4 1.2)
+    (0 0 3) (4 0 3) (4 4 3) (0 4 3)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) solid (6 6 2) simpleGrading (1 1 1)
+    hex (4 5 6 7 8 9 10 11) liquid (6 6 3) simpleGrading (1 1 1)
+);
+
+edges ();
+
+boundary
+(
+    outlet
+    {
+        type patch;
+        faces ((1 2 6 5) (5 6 10 9));
+    }
+    walls
+    {
+        type wall;
+        faces
+        (
+            (0 4 7 3) (4 8 11 7)
+            (0 1 5 4) (4 5 9 8)
+            (3 7 6 2) (7 11 10 6)
+            (0 3 2 1) (8 9 10 11)
+        );
+    }
+);
+
+mergePatchPairs ();

@@ -189,6 +189,12 @@ TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view
     return s;
 }
 
+void markEntryTreeUsed(const io::Entry& e) {
+    e.markUsed();
+    if (e.isDict())
+        for (const io::Entry* x : e.dict().entries()) markEntryTreeUsed(*x);
+}
+
 label readParticleCount(const std::string& caseDir, const std::string& timeDir, const std::string& cloud) {
     const std::string up = timeDir + "/uniform/lagrangian/" + cloud + "/cloudProperties";
     if (!io::fileExists(up)) return 0;
