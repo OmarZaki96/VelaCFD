@@ -10,9 +10,12 @@
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -341,11 +344,44 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
     }
 }
 
+namespace {
+
+// constant/<uPlusTable> (OpenFOAM uniformInterpolationTable): data, x0, dx,
+// log10, bound.
+EddyViscosity::UPlusTable readUPlusTable(const io::Dictionary& patchDict, const io::Case& c, label patchi) {
+    const std::string name = patchDict.get<std::string>("uPlusTable");
+    const std::string path = c.constantDir() + "/" + name;
+    const io::Dictionary d = io::readDictionary(path, c.parseOptions());
+    std::vector<scalar> data;
+    for (const io::Token& t : d.lookupStream("data")) {
+        if (t.isCompound()) {
+            for (double v : t.compound->data) data.push_back(static_cast<scalar>(v));
+        } else if (t.isNumber()) {
+            data.push_back(static_cast<scalar>(t.number()));
+        }
+    }
+    // A leading list size ("51 ( ... )") is not a table value.
+    const io::TokenList& ts = d.lookupStream("data");
+    if (ts.size() > 1 && ts[0].isNumber() && ts[1].isPunct('(')) data.erase(data.begin());
+    if (data.size() < 2) throw std::runtime_error(path + ": the table needs at least two values");
+    EddyViscosity::UPlusTable t;
+    t.patch = patchi;
+    t.data.assign(data);
+    t.x0 = static_cast<scalar>(d.get<double>("x0"));
+    t.dx = static_cast<scalar>(d.get<double>("dx"));
+    t.log10 = d.getOrDefault<bool>("log10", false);
+    t.bound = d.getOrDefault<bool>("bound", false);
+    return t;
+}
+
+}  // namespace
+
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
     const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
     std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<label> maxIter(blendN.size(), 0);
+    std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
@@ -367,9 +403,35 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) maxIter[f - nIn] = it;
         } else if (nt == "nutLowReWallFunction") {
             nutLowRePatches_.push_back(pi);
+        } else if (nt == "nutUWallFunction") {
+            nutUPatches_.push_back(pi);
+        } else if (nt == "nutURoughWallFunction") {
+            const io::Dictionary& d = nutData_.patches[i].dict;
+            URough r{};
+            r.patch = pi;
+            r.height = static_cast<scalar>(d.get<double>("roughnessHeight"));
+            r.constant = static_cast<scalar>(d.get<double>("roughnessConstant"));
+            r.factor = static_cast<scalar>(d.get<double>("roughnessFactor"));
+            r.tolerance = coeff(d, "tolerance", scalar(0.0001));
+            r.maxIter = 10;
+            d.readIfPresent("maxIter", r.maxIter);
+            nutURoughPatches_.push_back(r);
+        } else if (nt == "nutTabulatedWallFunction") {
+            nutUTabulatedPatches_.push_back(readUPlusTable(nutData_.patches[i].dict, mc_.caseRef, pi));
+        } else if (nt == "nutkRoughWallFunction") {
+            nutkRoughPatches_.push_back(pi);
+            const io::Dictionary& d = nutData_.patches[i].dict;
+            const auto n = static_cast<std::size_t>(patches[i].size);
+            const std::vector<double> ks = io::readPatchEntry(d, "Ks", 1, n);
+            const std::vector<double> cs = io::readPatchEntry(d, "Cs", 1, n);
+            for (std::size_t j = 0; j < n; ++j) {
+                ksH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(ks[j]);
+                csH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(cs[j]);
+            }
         } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
             throw std::runtime_error(model + ": nut boundary condition " + nt + " on patch " + patches[i].name +
-                                     " is not implemented (use nutkWallFunction, nutUBlendedWallFunction,"
+                                     " is not implemented (use nutkWallFunction, nutkRoughWallFunction,"
+                                     " nutUWallFunction, nutURoughWallFunction, nutUBlendedWallFunction,"
                                      " nutUSpaldingWallFunction or nutLowReWallFunction)");
         } else {
             continue;
@@ -390,12 +452,20 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     }
     nutBlendN_.assign(blendN);
     nutMaxIter_.assign(maxIter);
+    if (!nutkRoughPatches_.empty()) {
+        nutKs_.assign(ksH);
+        nutCs_.assign(csH);
+    }
 }
 
 void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
     nutkWallFunction(k, nutkPatches_);
     for (label pi : nutUBlendedPatches_) nutUBlendedWallFunction(pi);
     for (label pi : nutUSpaldingPatches_) nutUSpaldingWallFunction(pi);
+    for (label pi : nutUPatches_) nutUWallFunction(pi, false);
+    for (const UPlusTable& t : nutUTabulatedPatches_) nutUTabulatedWallFunction(t.patch);
+    for (const URough& r : nutURoughPatches_) nutUWallFunction(r.patch, true);
+    if (!nutkRoughPatches_.empty()) nutkRoughWallFunction(k);
     scalar* nb = nut_.boundary().data();
     for (label pi : nutLowRePatches_) {
         const Patch& p = nut_.context().patches()[pi];
@@ -433,8 +503,195 @@ void EddyViscosity::nutUSpaldingWallFunction(label patchi) {
         });
 }
 
+namespace {
+
+// OpenFOAM nutUWallFunction::calcYPlus (smooth) and
+// nutURoughWallFunction::calcYPlus: fixed-point iteration from yPlusLam.
+VELA_HD inline scalar uWallYPlus(scalar magUp, scalar y, scalar nu, scalar kappa, scalar E, scalar yPlusLam, bool rough,
+                                 scalar height, scalar rc, scalar factor, scalar tol, label maxIter, scalar vSmall) {
+    const scalar Re = magUp * y / nu;
+    const scalar kappaRe = kappa * Re;
+    scalar yp = yPlusLam;
+    const scalar ryPlusLam = scalar(1) / yp;
+    int iter = 0;
+    scalar yPlusLast = 0;
+    if (!rough) {
+        do {
+            yPlusLast = yp;
+            yp = (kappaRe + yp) / (scalar(1) + std::log(E * yp));
+        } while (std::abs(ryPlusLam * (yp - yPlusLast)) > tol && ++iter < maxIter);
+        return maxS(scalar(0), yp);
+    }
+    const scalar c1 = scalar(1) / (scalar(90) - scalar(2.25)) + rc;
+    const scalar c2 = scalar(2.25) / (scalar(90) - scalar(2.25));
+    const scalar c3 = scalar(2) * std::atan(scalar(1)) / std::log(scalar(90) / scalar(2.25));
+    const scalar c4 = c3 * std::log(scalar(2.25));
+    const scalar dKsPlusdYPlus = height / y * factor;
+    do {
+        yPlusLast = yp;
+        const scalar KsPlus = yp * dKsPlusdYPlus;
+        scalar G = 0, yPlusGPrime = 0;
+        if (KsPlus >= 90) {
+            const scalar t1 = 1 + rc * KsPlus;
+            G = std::log(t1);
+            yPlusGPrime = rc * KsPlus / t1;
+        } else if (KsPlus > scalar(2.25)) {
+            const scalar t1 = c1 * KsPlus - c2;
+            const scalar t2 = c3 * std::log(KsPlus) - c4;
+            const scalar sint2 = std::sin(t2);
+            const scalar logt1 = std::log(t1);
+            G = logt1 * sint2;
+            yPlusGPrime = (c1 * sint2 * KsPlus / t1) + (c3 * logt1 * std::cos(t2));
+        }
+        const scalar denom = scalar(1) + std::log(E * yp) - G - yPlusGPrime;
+        if (std::abs(denom) > vSmall) yp = (kappaRe + yp * (1 - yPlusGPrime)) / denom;
+    } while (std::abs(ryPlusLam * (yp - yPlusLast)) > tol && ++iter < maxIter && yp > vSmall);
+    return maxS(scalar(0), yp);
+}
+
+}  // namespace
+
+void EddyViscosity::nutUWallFunction(label patchi, bool rough) {
+    URough r{patchi, 0, 0, 0, scalar(0.01), 10};
+    if (rough) {
+        for (const URough& u : nutURoughPatches_)
+            if (u.patch == patchi) r = u;
+    }
+    // A zero roughness height is the smooth law, with the rough patch's
+    // tolerance and maxIter.
+    const bool useRough = rough && r.height > 0;
+    const FvMeshView m = nut_.context().mesh().view();
+    const Patch& p = nut_.context().patches()[patchi];
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E, ypl = wf_.yPlusLam();
+    const scalar* vf = nuFaces();
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    const scalar vSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
+    const scalar* y = wall_.y.data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar nu = vf ? vf[b] : nu0;
+            const scalar magUp = mag(Ui[c] - Ub[b]);
+            const scalar yPlus = uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant, r.factor,
+                                            r.tolerance, r.maxIter, vSmall);
+            scalar nut = 0;
+            if (ypl < yPlus) {
+                if (rough) {
+                    const scalar Re = magUp * y[b] / nu + rootVSmall;
+                    nut = nu * (yPlus * yPlus / Re - 1);
+                } else {
+                    nut = nu * (yPlus * kappa / std::log(E * yPlus) - scalar(1));
+                }
+            }
+            nb[b] = nut;
+        });
+}
+
+void EddyViscosity::nutUTabulatedWallFunction(label patchi) {
+    const UPlusTable* tp = nullptr;
+    for (const UPlusTable& t : nutUTabulatedPatches_)
+        if (t.patch == patchi) tp = &t;
+    const scalar* tab = tp->data.data();
+    const label n = tp->data.size();
+    const scalar x0 = tp->x0, dx = tp->dx;
+    const bool lg = tp->log10, bound = tp->bound;
+    const scalar xMax = x0 + static_cast<scalar>(n - 1) * dx;
+    const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    const FvMeshView m = nut_.context().mesh().view();
+    const Patch& p = nut_.context().patches()[patchi];
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const scalar nu0 = nu_;
+    const scalar* vf = nuFaces();
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    const scalar* y = wall_.y.data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    scalar* nb = nut_.boundary().data();
+    // Out-of-range values stop OpenFOAM (FatalError); here they are counted
+    // and reported after the kernel.
+    Array<label> bad(1);
+    fillArray(bad, 1, label(0));
+    label* badp = bad.data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar nu = vf ? vf[b] : nu0;
+            const scalar magUp = mag(Ui[c] - Ub[b]);
+            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+            scalar x = magUp * y[b] / nu;
+            if (lg) {
+                if (x > 0)
+                    x = std::log10(x);
+                else if (bound)
+                    x = x0;
+                else
+                    badp[0] = 1;
+            }
+            if (bound) {
+                x = maxS(minS(xMax - small * dx, x), x0);
+            } else if (x < x0 || x > xMax) {
+                badp[0] = 1;
+                x = maxS(minS(x, xMax), x0);
+            }
+            label j = static_cast<label>((x - x0) / dx);
+            if (j > n - 2) j = n - 2;
+            const scalar xLo = x0 + static_cast<scalar>(j) * dx;
+            const scalar uPlus = (x - xLo) / dx * (tab[j + 1] - tab[j]) + tab[j];
+            const scalar r = magUp / (uPlus + rootVSmall);
+            nb[b] = maxS(scalar(0), r * r / (magGradU + rootVSmall) - nu);
+        });
+    if (bad.toHost()[0] != 0)
+        throw std::runtime_error("nutTabulatedWallFunction on patch " + p.name +
+                                 ": a value is outside the u+ table (and the table has bound no)");
+}
+
+void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
+    const FvMeshView m = k.context().mesh().view();
+    const scalar* ki = k.internal().data();
+    scalar* nb = nut_.boundary().data();
+    const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar* vf = nuFaces();
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar* y = wall_.y.data();
+    const scalar* ks = nutKs_.data();
+    const scalar* cs = nutCs_.data();
+    for (label pi : nutkRoughPatches_) {
+        // The previous wall nut (OpenFOAM's fixedValue-derived patch keeps
+        // it when nut is reassigned).
+        const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&nut_.patchField(pi));
+        if (!mp) throw std::runtime_error("nutkRoughWallFunction: unexpected patch field");
+        const scalar* old = mp->refValue().data();
+        const Patch& p = k.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label b = bstart + i;
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar uStar = Cmu25 * std::sqrt(ki[m.owner[start + i]]);
+                const scalar yPlus = uStar * y[b] / nu;
+                const scalar KsPlus = uStar * ks[b] / nu;
+                scalar Edash = E;
+                if (scalar(2.25) < KsPlus) {
+                    const scalar fn = KsPlus < scalar(90)
+                                          ? std::pow((KsPlus - scalar(2.25)) / scalar(87.75) + cs[b] * KsPlus,
+                                                     std::sin(scalar(0.4258) * (std::log(KsPlus) - scalar(0.811))))
+                                          : scalar(1) + cs[b] * KsPlus;
+                    Edash /= fn;
+                }
+                const scalar limiting = maxS(old[i], nu);
+                nb[b] = maxS(minS(nu * (yPlus * kappa / std::log(maxS(Edash * yPlus, scalar(1) + scalar(1e-4))) - 1),
+                                  2 * limiting),
+                             scalar(0.5) * limiting);
+            });
+    }
+}
+
 bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
-    constexpr int kNutk = 0, kLowRe = 1, kBlended = 2, kSpalding = 3;
+    constexpr int kNutk = 0, kLowRe = 1, kBlended = 2, kSpalding = 3, kU = 4;
     int mode;
     auto has = [patchi](const std::vector<label>& v) {
         for (label p : v)
@@ -449,8 +706,64 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         mode = kBlended;
     } else if (has(nutUSpaldingPatches_)) {
         mode = kSpalding;
+    } else if (has(nutkRoughPatches_)) {
+        mode = kNutk;  // nutkWallFunction::yPlus
+    } else if (has(nutUPatches_)) {
+        mode = kU;
     } else {
-        return false;
+        bool other = false;
+        for (const URough& r : nutURoughPatches_) other = other || r.patch == patchi;
+        for (const UPlusTable& t : nutUTabulatedPatches_) other = other || t.patch == patchi;
+        if (!other) return false;
+        mode = kU;
+    }
+    if (mode == kU) {
+        // y+ of the U-based laws: the iterated smooth or rough law, or
+        // Re_y/u+ of the table.
+        URough r{patchi, 0, 0, 0, scalar(0.01), 10};
+        bool rough = false;
+        for (const URough& u : nutURoughPatches_)
+            if (u.patch == patchi) r = u, rough = true;
+        const UPlusTable* tp = nullptr;
+        for (const UPlusTable& t : nutUTabulatedPatches_)
+            if (t.patch == patchi) tp = &t;
+        const FvMeshView m = nut_.context().mesh().view();
+        const Patch& p = nut_.context().patches()[patchi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E, ypl = wf_.yPlusLam();
+        const scalar* vf = nuFaces();
+        const scalar* y = wall_.y.data();
+        const Vec3* Ui = U_.internal().data();
+        const Vec3* Ub = U_.boundary().data();
+        const scalar vSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
+        const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+        const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+        const bool useRough = rough && r.height > 0;
+        const scalar* tab = tp ? tp->data.data() : nullptr;
+        const label n = tp ? tp->data.size() : 0;
+        const scalar x0 = tp ? tp->x0 : 0, dx = tp ? tp->dx : 1;
+        const bool lg = tp && tp->log10, bound = tp && tp->bound;
+        const scalar xMax = x0 + static_cast<scalar>(n - 1) * dx;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label f = start + i, b = bstart + i, c = m.owner[f];
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar magUp = mag(Ui[c] - Ub[b]);
+                if (tab) {
+                    const scalar Rey = magUp * y[b] / nu;
+                    scalar x = Rey;
+                    if (lg) x = x > 0 ? std::log10(x) : x0;
+                    x = bound ? maxS(minS(xMax - small * dx, x), x0) : maxS(minS(x, xMax), x0);
+                    label j = static_cast<label>((x - x0) / dx);
+                    if (j > n - 2) j = n - 2;
+                    const scalar uPlus = (x - (x0 + static_cast<scalar>(j) * dx)) / dx * (tab[j + 1] - tab[j]) + tab[j];
+                    out[b] = Rey / (uPlus + rootVSmall);
+                    return;
+                }
+                out[b] = uWallYPlus(magUp, y[b], nu, kappa, E, ypl, useRough, r.height, r.constant, r.factor,
+                                    r.tolerance, r.maxIter, vSmall);
+            });
+        return true;
     }
     const fv::volScalarField* k = mode == kNutk ? findField("k") : nullptr;
     if (mode == kNutk && !k) return false;

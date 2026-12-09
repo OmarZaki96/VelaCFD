@@ -21,8 +21,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `twoPhaseEulerFoam` | two compressible phases with their own velocities and temperatures (Euler-Euler: drag, virtual mass, heat transfer), PIMPLE; see [multiphase.md](multiphase.md#twophaseeulerfoam-cases) | `PIMPLE` |
-| `vela` | `reactingTwoPhaseEulerFoam` | two compressible phases, reactingEulerFoam's algorithm (basicTwoPhaseSystem, thermalPhaseChangeTwoPhaseSystem and interfaceCompositionPhaseChangeTwoPhaseSystem, pure and multi-component gas phases, laminar or k-epsilon, mixture k-epsilon and LES phase turbulence: drag, virtual mass, heat transfer, lift, wall lubrication, turbulent dispersion, two-resistance heat transfer with saturation-driven or species-driven mass transfer), PIMPLE; see [multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases) | `PIMPLE` |
-| `vela` | `reactingMultiphaseEulerFoam` | N compressible phases in basicMultiphaseSystem (per-phase fraction transport, pairwise drag, virtual mass, heat transfer, lift, wall lubrication, surface tension and interface compression, explicit drag in the pressure corrector, MRF), pure laminar phases, PIMPLE; see [multiphase.md](multiphase.md#reactingmultiphaseeulerfoam-cases) | `PIMPLE` |
+| `vela` | `reactingTwoPhaseEulerFoam` | two compressible phases, reactingEulerFoam's algorithm (basicTwoPhaseSystem, thermalPhaseChangeTwoPhaseSystem and interfaceCompositionPhaseChangeTwoPhaseSystem, pure and multi-component gas phases, laminar or k-epsilon, mixture k-epsilon and LES phase turbulence: drag, virtual mass, heat transfer, lift, wall lubrication, turbulent dispersion, two-resistance heat transfer with saturation-driven or species-driven mass transfer; `faceMomentum yes`; semi-implicit fvOptions), PIMPLE; see [multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases) | `PIMPLE` |
+| `vela` | `reactingMultiphaseEulerFoam` | N compressible phases in basicMultiphaseSystem (per-phase fraction transport, pairwise drag, virtual mass, heat transfer, lift, wall lubrication, surface tension and interface compression, explicit drag in the pressure corrector, MRF, semi-implicit fvOptions), pure laminar phases, PIMPLE; see [multiphase.md](multiphase.md#reactingmultiphaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseEulerFoam` | any number of incompressible phases with their own velocities (Euler-Euler: drag, virtual mass, surface tension), PIMPLE; see [multiphase.md](multiphase.md#multiphaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
@@ -47,6 +47,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
 | `vela` | `electrostaticFoam` | electric potential `phi` and space-charge density `rho`; see [electromagnetics.md](electromagnetics.md) | none |
+| `vela` | `mhdFoam` | laminar magnetohydrodynamics: PISO with the Lorentz force plus the magnetic induction `B` and its flux pressure `pB`; see [electromagnetics.md](electromagnetics.md) | `PISO`, `BPISO` |
+| `vela` | `magneticFoam` | magnetic field of permanent magnets (faceZones): one potential solve, then `H` and `B`; see [electromagnetics.md](electromagnetics.md) | `SIMPLE` |
 | `vela` | `financialFoam` | Black-Scholes equation for the value `V` of a commodity; see [below](#laplacianfoam-and-financialfoam) | none |
 | `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in motion (inverseDistance or cellVolumeWeight stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
 | `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance or cellVolumeWeight stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |
@@ -518,7 +520,25 @@ cellZones are kept through the changes (a refined cell's children stay
 in its zone, a merged cell takes its children's), so MRF zones and zone
 fvOptions work; an MRF zone with rotating walls (boundary faces outside
 `nonRotatingPatches`) is refused, as v1912 sets their velocity
-differently after a refinement.
+differently after a refinement. faceZones and pointZones follow the mesh
+as in v1912: the parts of a split face keep its zone and flip (as they
+are, also where a part's owner and neighbour swap), a merged face takes
+its parts' zone, new faces inside a refined cell and new points are in no
+zone, and a face or point listed in several zones keeps only the first
+(gate prismRefineZones).
+
+`cyclic` and `cyclicSlip` patches (translational or rotational) are refined as v1912 refines them: when a
+cell next to the cyclic is split, the partner face on the other side is
+split into the same four parts (the partner cell keeps its level), and
+2:1 consistency and the buffer layers reach across the coupling (gates
+cyclicRefine, cyclicRefine3D, cyclicRefineRotational and
+cyclicSlipRefineRotational; restarts from a
+refined cyclic mesh: cyclicRefine3DRestart, cyclicRefine3DFromVela,
+cyclicRefineRotationalRestart, cyclicRefineRotationalFromVela).
+`cyclicAMI` patches are refined as v1912 refines them: the refinement does
+not reach across the AMI (each side is split on its own, so the faces stop
+matching), and the AMI weights are rebuilt on each new mesh (gate
+cyclicAMIRefineRotational and its restarts).
 
 Function objects follow the refined mesh as v1912's do: `probes` find
 their cells again, `surfaceFieldValue` (patches) writes its header again
@@ -527,15 +547,37 @@ starting mesh, and `fieldAverage` means are mapped like the solver's
 fields. Supported: `probes`, `forces`, `forceCoeffs`, `fieldMinMax`,
 `volFieldValue`, `surfaceFieldValue` (patch), `fieldAverage`,
 `solverInfo`, `residuals`, `vorticity`, `Q`, `CourantNo`, `enstrophy`,
-`pressure`, `wallShearStress`, `yPlus`, `writeObjects`, `timeInfo` and
-`continuityError` (gate cavityRefineFO in
+`pressure`, `wallShearStress`, `yPlus`, `writeObjects`, `timeInfo`,
+`continuityError`, the field operations (`mag`, `magSqr`, `components`,
+`grad`, `div`, `add`, `subtract` and the like), `PecletNo`, `zeroGradient`,
+`surfaceInterpolate`, `flux`, `fieldExtents`, `histogram`,
+`writeDictionary`, `systemCall`, `abort` and `sets` with
+`interpolationScheme cell` (sampled again on each refined mesh) (gates cavityRefineFO and
+cavityRefineFO2 in
 `tests/functionObjects/openfoam_validation.sh`); other function objects are
 refused.
 
-Not yet (refused with `[dynamicMesh]`): `wedge` meshes, coupled patches, face and point zones, decomposed runs,
-`correctFluxes` with a velocity field other than `none`, interFoam with
-`correctPhi no`, other turbulence models and
-turbulence in `interFoam`, a `constant/polyMesh` that is itself refined
+Meshes with non-hex cells (the prisms at a wedge axis, or any other
+shape) are refined as v1912 refines them: only hex cells are split, the
+others are protected (logged, and written to the cellSet
+`constant/polyMesh/sets/protectedCells`), and a cell is not refined when
+2:1 consistency would require splitting a protected neighbour. Wedge
+meshes are refined in 3-D, as v1912 does (gates wedgeRefine and
+prismRefine). v1912's wedge refinement is unstable with an unsteady
+inlet; VelaCFD follows it to the blow-up.
+
+Refined meshes are numbered as v1912 numbers them: new points (cell
+centres by cell, edge midpoints by edge, face centres by face), new
+cells, and the boundary faces of each patch (the part of a split face at
+its first corner keeps the face's place, the other parts follow). The
+`meshWave` wall distance depends on that numbering, so the turbulence
+models that use it match v1912 on refined meshes, also in `interFoam`
+(gate damBreakWithObstacle_kOmegaSST in
+`tests/multiphase/openfoam_validation.sh`).
+
+Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
+`correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), interFoam with
+`correctPhi no`, other turbulence models, a `constant/polyMesh` that is itself refined
 (with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
 `pimpleFoam` and `interFoam`.
 
@@ -829,6 +871,22 @@ by up to 0.29 m in a 0.5 m pipe (VelaCFD's matches the true distance to
 the wall-face centres to 1e-12). Models that use y next to an AMI (k-omega
 SST, Spalart-Allmaras, DES) therefore differ from OpenFOAM there.
 
+## Maxwell viscoelastic model
+
+`simulationType laminar; laminar { laminarModel Maxwell; MaxwellCoeffs {
+nuM ...; lambda ...; } }` (OpenFOAM's laminarModels::Maxwell, incompressible
+solvers): the polymer stress `sigma` (read from the start time, written
+with the fields) is transported by
+
+    ddt(sigma) + div(phi, sigma) + sigma/lambda
+        = twoSymm(sigma & grad(U)) - (nuM/lambda) twoSymm(grad(U))
+
+after each pressure correction (relaxed and solved with the `sigma` solver
+settings), and the momentum equation gets div(nuM grad(U)) + div(sigma) -
+div(nu dev2(T(grad(U)))) - laplacian(nu + nuM, U): the polymer viscosity is
+implicit for stability and cancelled explicitly. The three div terms must
+be `Gauss linear`; compressible solvers refuse the model.
+
 ## Generalised-Newtonian viscosity
 
 `transportModel` in `constant/transportProperties` may be a strain-rate
@@ -876,9 +934,26 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   wall nut, then nut_w = max(0, u_tau^2/|snGrad(U)| - nu). Only the default
   `tolerance` 0.01 is accepted.
 - `nutLowReWallFunction`: nut_w = 0.
+- `nutkRoughWallFunction`: the k-based log law with E divided by the
+  roughness function of Ks+ = u* Ks/nu (per-face `Ks` and `Cs`; none below
+  Ks+ 2.25, the transitional fit up to 90, 1 + Cs Ks+ above), log argument
+  at least 1.0001, and nut_w limited to [0.5, 2] times max(previous wall
+  nut, nu).
+- `nutUWallFunction`: y+ from the cell velocity by fixed-point iteration of
+  the log law from yPlusLam (at most 10 times, to 1%), nut_w = nu (y+
+  kappa/log(E y+) - 1) above yPlusLam, else 0.
+- `nutURoughWallFunction`: the same iteration with the roughness term of
+  `roughnessHeight`, `roughnessConstant` and `roughnessFactor` (`maxIter`
+  10, `tolerance` 1e-4 by default; a zero height is the smooth law), nut_w
+  = nu (y+^2/Re_y - 1) above yPlusLam.
+- `nutTabulatedWallFunction`: u+ interpolated from the
+  `constant/<uPlusTable>` table of Re_y = |U_p| y/nu (OpenFOAM's
+  uniformInterpolationTable, as written by `wallFunctionTable`: `data`,
+  `x0`, `dx`, `log10`, `bound`), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| -
+  nu). A value outside an unbounded table stops the run, as in OpenFOAM.
 
-Other nut, k, epsilon and omega wall functions (`nutUWallFunction`,
-other low-Re models, ...) and wall-function
+The `yPlus` function object uses each law's own y+. Other nut, k, epsilon
+and omega wall functions (`kLowReWallFunction`, ...) and wall-function
 coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
 error.
 
@@ -1209,6 +1284,8 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, v2f | tutorial v2 and f fields and schemes, 10 iterations from a 3-iteration upwind start | fields agree to about 1e-7 |
 | pitzDaily, simpleFoam, kEpsilonPhitF | tutorial schemes, 10 iterations from the k-epsilon start plus 3 upwind-phit iterations | fields agree to about 1e-7 |
 | pitzDaily, simpleFoam, RNGkEpsilon | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 1e-8 |
+| pitzDaily, simpleFoam, kEpsilon | nutkRoughWallFunction (transitional and fully rough Ks+), nutUWallFunction, nutURoughWallFunction and nutTabulatedWallFunction (wallFunctionTable Spalding table) on the walls; 10 iterations from the non-uniform start | fields agree to about 1e-8 (nut 3e-8); each law changes nut by 2 to 37% against nutkWallFunction |
+| planarContraction and planarPoiseuille, pimpleFoam, Maxwell | tutorial schemes (vanAlbada sigma), 100 and 400 steps, solver tolerance 1e-14; must-fail control scales nuM by 1.001 | identical time steps; U, p and sigma agree to about 1e-11 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasDES/DDES (Spalding walls) and kOmegaSSTDES/DDES (k and omega wall functions); 20 steps from a 20-step DES start | identical time steps; fields agree to about 1e-9 |
@@ -1234,8 +1311,14 @@ in solver iteration paths do not hide discretisation differences:
 | cavityRefine, pimpleFoam (adaptive refinement) | the cavity made 3-D (8^3, walls), `dynamicRefineFvMesh` on p with refinement to level 2 and unrefinement, 20 steps | identical time steps; U, p, phi, Uf and cellLevel agree to about 1e-13, compared by cell and face position |
 | cavityRefine2DMRF, pimpleFoam (adaptive refinement, MRF) | cavityRefine2D with an MRF zone (a topoSet cellZone in a corner, 20 rad/s, walls not rotating) refined and unrefined with the mesh | U, p, phi, Uf and cellLevel agree to about 1e-13 |
 | cavityRefineRestart, cavityRefine2DRestart, pimpleFoam (adaptive refinement) | OpenFOAM runs cavityRefine and cavityRefine2D to the middle time; both codes restart from the refined mesh written there and refine and unrefine it further | U, p, phi, Uf and cellLevel agree to about 1e-12 |
+| cyclicRefine, cyclicRefine3D, pimpleFoam (adaptive refinement, cyclic) | a channel periodic in x driven by its top wall with a setFields disturbance: 2-D (10 x 10 x 1) refined and unrefined across the cyclic, and 3-D (8 x 8 x 4) over 15 steps | U, p, phi, Uf and cellLevel agree to about 1e-13 at every step |
+| cyclicRefineRotational, pimpleFoam (adaptive refinement, rotational cyclic) | a 90° annular sector (6 x 8 x 3) with its sides as a rotational cyclic pair, driven by its outer wall with a setFields disturbance next to one side, 15 steps to two levels with unrefinement; and restarts from OpenFOAM's and VelaCFD's middle-time mesh | U, p, phi, Uf and cellLevel agree to about 1e-13 at every step |
+| cyclicAMIRefineRotational, pimpleFoam (adaptive refinement, cyclicAMI) | the same sector with cyclicAMI sides, refined on each side independently (non-matching AMI faces in a closed domain), and restarts | U, p, phi, Uf and cellLevel agree to about 1e-11 at every step |
+| prismRefineZones, pimpleFoam (adaptive refinement, zones) | prismRefine to the first unrefinement with an oriented faceZone across the pipe, a faceZone on the outlet, an overlapping copy of the first, and a pointZone | fields agree to about 1e-11; zone members and orientations identical |
+| wedgeRefine, prismRefine, pimpleFoam (adaptive refinement) | a 5° pipe slice (40 x 12, prisms at the axis): as a wedge with a steady inlet, 3 steps; and with walls instead of the wedge and axis patches and a pulsing inlet, refined and unrefined over 20 steps | U, p, phi, Uf and cellLevel agree to about 1e-11 |
 | cavityRefine2D, pimpleFoam (adaptive refinement) | the 2-D cavity (10 x 10 x 1, empty front and back) with the same refinement, refined in 3-D as v1912 does, 10 steps | U, p, phi, Uf and cellLevel agree to about 1e-12 |
 | cavityRefine_kEpsilon, cavityRefine_realizableKE, cavityRefine_kOmegaSST, pimpleFoam (adaptive refinement, RAS) | cavityRefine with the pisoFoam RAS cavity's turbulence fields and wall functions, 20 steps (realizableKE: k and epsilon with minIter 40) | U, p, phi, Uf, k and epsilon agree to about 1e-12; omega (up to 3e5 at walls) and nut to about 5e-10 |
+| damBreakWithObstacle_kOmegaSST, interFoam (adaptive refinement, RAS) | the damBreakWithObstacle refinement gate with the tutorial's k, omega and nut fields and kOmegaSST, 50 steps that refine and unrefine | all fields, k, omega and nut agree to about 1e-9 |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |

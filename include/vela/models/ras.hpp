@@ -165,6 +165,32 @@ public:
     // Newton iteration (maxIter per face, tolerance 0.01) started from the
     // wall nut of the last update, then nut_w = max(0, u_tau^2/|snGrad(U)| - nu).
     void nutUSpaldingWallFunction(label patchi);
+    // nutUWallFunction / nutURoughWallFunction on one patch: y+ from the
+    // cell velocity by fixed-point iteration of the (rough) log law, then
+    // nut_w = nu (y+ kappa/log(E y+) - 1) (smooth) or nu (y+^2/Re - 1)
+    // (rough) where y+ > yPlusLam, else 0.
+    void nutUWallFunction(label patchi, bool rough);
+    // nutkRoughWallFunction on the given patches: the k-based law with E
+    // reduced by the roughness function of Ks+ (per-face Ks, Cs), limited
+    // to [0.5, 2] times max(previous wall nut, nu).
+    void nutkRoughWallFunction(const fv::volScalarField& k);
+    // nutUTabulatedWallFunction on one patch: u+ interpolated from the
+    // constant/<uPlusTable> table of Re_y = |U_p| y/nu (uniform in x, or
+    // in log10(x)), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| - nu).
+    void nutUTabulatedWallFunction(label patchi);
+    // nutURoughWallFunction settings of one patch (public: device lambdas
+    // capture it).
+    struct URough {
+        label patch;
+        scalar height, constant, factor, tolerance;
+        label maxIter;
+    };
+    struct UPlusTable {
+        label patch;
+        Array<scalar> data;
+        scalar x0, dx;
+        bool log10, bound;
+    };
     // Finds the nut wall-function patches of the nut file; throws for
     // wall functions that are not implemented.
     void readNutWallFunctions(const std::string& model);
@@ -189,6 +215,10 @@ protected:
     ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
+    std::vector<label> nutUPatches_, nutkRoughPatches_;
+    std::vector<URough> nutURoughPatches_;
+    Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
+    std::vector<UPlusTable> nutUTabulatedPatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
     Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
 };

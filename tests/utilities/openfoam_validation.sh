@@ -1200,7 +1200,31 @@ blocks (hex (0 1 2 3 4 5 6 7) (2 3 4) simpleGrading (1 1 1));
 defaultPatch { name sides; type wall; }
 boundary ( top { type patch; faces ((4 5 6 7)); } );
 DICT
-    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces; do
+    # Projected vertices and edges: a graded block on a tilted cylinder, a
+    # quarter shell on a sphere (both edge directions).
+    newcase projectCylinder <<'DICT'
+geometry { cyl { type cylinder; point1 (0.1 -0.2 -2); point2 (-0.1 0.3 2); radius 1.3; } }
+vertices
+(
+    project (1.4 0.1 0) (cyl) project (0.2 1.5 0.1) (cyl) (0.1 0.5 0.1) (0.6 0.1 0)
+    project (1.3 0.2 0.6) (cyl) project (0.1 1.4 0.7) (cyl) (0.1 0.5 0.7) (0.6 0.1 0.6)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (9 3 2) simpleGrading (3 1 0.5));
+edges ( project 0 1 (cyl) project 5 4 (cyl) );
+boundary ();
+DICT
+    newcase projectSphere <<'DICT'
+geometry { ball { type sphere; centre (0.1 0 -0.1); radius 2; } }
+vertices
+(
+    (1 0 0) (0 1 0) (0 1 1) (1 0 1)
+    project (2 0 0) (ball) project (0 2 0) (ball) project (0 2 1.5) (ball) project (2 0 1.5) (ball)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
+edges ( project 4 5 (ball) project 6 5 (ball) project 7 6 (ball) project 4 7 (ball) );
+boundary ();
+DICT
+    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere; do
         block_pair "blockMesh_$c" "$S/$c" pass
     done
     block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail
@@ -1939,8 +1963,8 @@ fi
 # <pair-function> (name dir sub expect args...): the outermost Allrun script
 # is run with stand-in run functions (meshing tools run, solvers do not)
 # that save the tutorial tree at each call, direct calls included.
-replay_calls() {  # utility pair-function work-dir
-    local util=$1 pair=$2 S=$3 allrun top d up parent name c n_ok=0
+replay_calls() {  # utility pair-function work-dir [grep pattern of the calls replayed]
+    local util=$1 pair=$2 S=$3 pattern=${4:-"$1( |\$)"} allrun top d up parent name c n_ok=0
     mkdir -p "$S/wm/bin/tools"
     # Tutorial scripts run under /bin/sh: the stand-ins are POSIX shell.
     sed "s/UTILITY/$util/g" >"$S/wm/bin/tools/RunFunctions" <<'SH'
@@ -2007,7 +2031,7 @@ SH
             if grep -q '^ok ' "$S/result.txt"; then n_ok=$((n_ok + 1)); fi
         done
         rm -rf "${S:?}/${name:?}.calls"
-    done < <(grep -rlE --include='All*' "^[^#]*\b$util( |\$)" "$TUT" | sort)
+    done < <(grep -rlE --include='All*' "^[^#]*\b$pattern" "$TUT" | sort)
     echo "ok   $util tutorial calls: $n_ok identical"
 }
 
@@ -2662,6 +2686,92 @@ if selected surfaceFeatureExtract; then
     SFE_VELA_DIR=$S/ctl sfe_pair surfaceFeatureExtract_control "$S/gen/shapes" . fail
     rm -rf "${S:?}/gen" "${S:?}/ctl"
     replay_calls surfaceFeatureExtract sfe_pair "$S"
+fi
+
+# Runs both mergeOrSplitBaffles on copies <name>.of / <name>.vela of <dir>, in
+# its subdirectory <sub>, and compares the whole copies (compare_trees.py;
+# the faceSet unordered). expect = pass | fail | tutorial (skipped when
+# OpenFOAM itself fails). A must-fail control gives VelaCFD the case
+# MSB_VELA_DIR.
+msb_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${MSB_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    (cd "$WORK/$name.of/$sub" && mergeOrSplitBaffles "$@" >log.mergeOrSplitBaffles 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM mergeOrSplitBaffles failed"
+        else echo "FAIL $name: OpenFOAM mergeOrSplitBaffles failed"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; }
+    local rc=0
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" mergeOrSplitBaffles "$@" >log.mergeOrSplitBaffles 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.mergeOrSplitBaffles")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela mergeOrSplitBaffles failed:"; tail -3 "$WORK/$name.vela/$sub/log.mergeOrSplitBaffles"
+        fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.mergeOrSplitBaffles) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected mergeOrSplitBaffles; then
+    S=$WORK/msb-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Cavity 6x5 with two face zones made baffles by createBaffles: on new
+    # patches (emptied by the merge), and on existing patches (which keep
+    # their other faces) with nonuniform and uniform patch values.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/base"
+    sed -i 's/(20 20 1)/(6 5 1)/' "$S/base/system/blockMeshDict"
+    prepare "$S/base"
+    cat >"$S/base/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name f; type faceSet; action new; source boxToFace; box (0.04 0.02 -1) (0.06 0.08 1); }
+    { name fz; type faceZoneSet; action new; source setToFaceZone; faceSet f; }
+    { name g; type faceSet; action new; source boxToFace; box (0.065 0.055 -1) (0.1 0.065 1); }
+    { name gc; type cellSet; action new; source boxToCell; box (0 0.06 -1) (1 1 1); }
+    { name gz; type faceZoneSet; action new; source setsToFaceZone; faceSet g; cellSet gc; }
+);
+DICT
+    (cd "$S/base" && topoSet >log.topoSet 2>&1)
+    H='FoamFile { version 2.0; format ascii; class dictionary; object createBafflesDict; }'
+    mk() {  # name dict-body
+        rm -rf "${S:?}/$1" && cp -r "$S/base" "$S/$1"
+        printf '%s\ninternalFacesOnly true;\nbaffles\n{\n%s\n}\n' "$H" "$2" >"$S/$1/system/createBafflesDict"
+        (cd "$S/$1" && createBaffles -overwrite >log.createBaffles 2>&1) || { echo "FAIL $1: createBaffles failed"; fail=1; }
+    }
+    mk sep 'b1 { type faceZone; zoneName fz; patches { master { name m1; type wall; } slave { name s1; type wall; } } }
+    b2 { type faceZone; zoneName gz; patches { master { name m2; type wall; } slave { name s2; type wall; } } }'
+    sed 's/object p;/object q;/; s/internalField   uniform 0;/internalField nonuniform List<scalar> 30(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30);/' \
+        "$S/base/0/p" >"$S/base/0/q"
+    sed -i '/fixedWalls/,/}/s/type            zeroGradient;/type fixedValue; value nonuniform List<scalar> 16(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);/' "$S/base/0/q"
+    sed 's/object p;/object T;/; s/internalField   uniform 0;/internalField uniform 300;/; s/type            zeroGradient;/type fixedValue; value uniform 300;/' \
+        "$S/base/0/p" >"$S/base/0/T"
+    sed -i '/movingWall/,/}/s/value uniform 300;/value uniform 310;/' "$S/base/0/T"
+    mk part 'b1 { type faceZone; zoneName fz; patches { master { name fixedWalls; type wall; }
+        slave { name s1; type wall; patchFields { q { type fixedValue; value uniform 7; } } } } }
+    b2 { type faceZone; zoneName gz; patches { master { name m2; type wall; } slave { name movingWall; type wall; } } }'
+    cp -r "$S/part" "$S/bin"
+    (cd "$S/bin" && foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null)
+    msb_pair mergeOrSplitBaffles_newTime "$S/sep" . pass
+    msb_pair mergeOrSplitBaffles_overwrite "$S/sep" . pass -overwrite
+    msb_pair mergeOrSplitBaffles_partial "$S/part" . pass -overwrite
+    msb_pair mergeOrSplitBaffles_detectOnly "$S/part" . pass -detectOnly
+    msb_pair mergeOrSplitBaffles_binary "$S/bin" . pass
+    MSB_VELA_DIR=$S/sep msb_pair mergeOrSplitBaffles_control "$S/part" . fail -overwrite
+    rc=0; (cd "$S/sep" && "$BUILD/vela" mergeOrSplitBaffles -split -overwrite >log.split 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   mergeOrSplitBaffles -split refused"; else echo "FAIL mergeOrSplitBaffles -split exit code $rc"; fail=1; fi
+    rm -rf "${S:?}/base" "${S:?}/sep" "${S:?}/part" "${S:?}/bin"
+    # The tutorial merges (-split, refused, is left out).
+    replay_calls mergeOrSplitBaffles msb_pair "$S" 'mergeOrSplitBaffles( -overwrite)?[[:space:]]*$'
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

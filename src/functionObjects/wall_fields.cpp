@@ -220,10 +220,12 @@ void WallFunctionObject::computeYPlus() {
         int mode = kGeneric;
         if (nut) {
             const std::string& t = nut->patchField(i).type();
-            if (t == "nutkWallFunction" && k) mode = kNutk;
-            // u_tau iterated from the wall nut (nutWallFunction::yPlus()).
-            if ((t == "nutUBlendedWallFunction" || t == "nutUSpaldingWallFunction") && ev &&
-                ev->wallFunctionYPlus(i, yPlus_->boundary().data()))
+            if ((t == "nutkWallFunction" || t == "nutkRoughWallFunction") && k) mode = kNutk;
+            // u_tau iterated from the wall nut (nutWallFunction::yPlus()), or
+            // the U-based laws' own y+.
+            if ((t == "nutUBlendedWallFunction" || t == "nutUSpaldingWallFunction" || t == "nutUWallFunction" ||
+                 t == "nutURoughWallFunction" || t == "nutTabulatedWallFunction") &&
+                ev && ev->wallFunctionYPlus(i, yPlus_->boundary().data()))
                 continue;
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),

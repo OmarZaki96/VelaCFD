@@ -8,7 +8,13 @@
 #     equation solved to 1e-14, compared at 1e-9 at two times;
 #   - chargedWireTutorial: the tutorial as given (relTol 0.2, the
 #     symGaussSeidel smoother for rho), whose transient depends on the linear
-#     solvers; compared at its steady state (t = 0.02) at 1e-4.
+#     solvers; compared at its steady state (t = 0.02) at 1e-4;
+#   - hartmann (mhdFoam): 20 steps with every equation solved to 1e-14,
+#     compared at 1e-9 at two times;
+#   - hartmannTutorial: the tutorial's solvers and 400 steps, compared at
+#     t = 1 and 2 at 1e-4 (U, p, B);
+#   - magnets (magneticFoam, no v1912 tutorial): the case in
+#     tests/electromagnetics/magnets, compared at 1e-9.
 # VelaCFD runs with -strict, so every setting of these cases must be
 # honoured.
 #
@@ -94,10 +100,39 @@ newCase "$c" electrostaticFoam/chargedWire
 # case's control changes epsilon0.
 cases+=("chargedWireTutorial 1e-4 constant/physicalProperties epsilon0 0.02 phi,rho")
 
+# mhdFoam: the controlDict's components(U) function object is removed (it is
+# not part of the solver, and Debian's v1912 aborts in its sha1 digest).
+c="$WORK/hartmann"
+newCase "$c" mhdFoam/hartmann
+rm -f "$c"/0/Ux "$c"/0/Uy "$c"/0/Uz
+fd -entry functions -remove "$c/system/controlDict"
+cp -r "$c" "$WORK/hartmannTutorial"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+tight "$c" symmetric:p symmetric:pFinal symmetric:pB symmetric:pBFinal U B
+cases+=("hartmann 1e-9 constant/transportProperties sigma 0.05,0.1 U,p,B,pB,phi,phiB")
+# The tutorial as given (p and pB to 1e-6 and 1e-5 absolute, U and B with
+# symGaussSeidel) for its 400 steps. pB is a Lagrange multiplier that only
+# keeps div(B) = 0 and carries the linear-solver tolerance (about 5e-4
+# relative), so it is compared in the tight case only.
+cases+=("hartmannTutorial 1e-4 constant/transportProperties sigma 1,2 U,p,B")
+
+# magneticFoam has no v1912 tutorial: tests/electromagnetics/magnets holds two
+# permanent magnets (faceZones from topoSet) on a skewed mesh with two
+# non-orthogonal correctors. v1912's H and B carry the Debian build's
+# tensor & vector aliasing defect (fvc::reconstruct: in odd cells y uses the
+# new x), which VELA_EMULATE_V1912_ALIASING=1 reproduces; psi is unaffected.
+c="$WORK/magnets"
+rm -rf "$c" && cp -r "$HERE/magnets" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && rm -rf constant/polyMesh/sets) ||
+    { echo "magnets: mesh generation failed"; exit 1; }
+cases+=("magnets 1e-9 constant/transportProperties Mr1 1 psi,H,B")
+declare -A velaEnv=([magnets]="VELA_EMULATE_V1912_ALIASING=1")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
-vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+vela() {  # case-dir log-file [VAR=value...]
+    env "${@:3}" "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 app() { foamDictionary -entry application -value "$1/system/controlDict"; }
 compareTimes() {  # vela-dir openfoam-dir tolerance times fields
@@ -118,12 +153,14 @@ for entry in "${cases[@]}"; do
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     (cd "$c" && "$a" > "log.$a" 2>&1) || { echo "$name: $a failed"; tail "$c/log.$a"; exit 1; }
-    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    # shellcheck disable=SC2086
+    vela "$v" "$v/log.vela" ${velaEnv[$name]:-} || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($a)" "$v/log.vela" || { echo "$name: vela did not run $a"; fail=1; }
     echo "== $name ($a, t = $times)"
     compareTimes "$v" "$c" "$tol" "$times" "$fields" || fail=1
     perturb "${v}_control/$cfile" "$ckey" 1.001
-    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    # shellcheck disable=SC2086
+    vela "${v}_control" "${v}_control/log.vela" ${velaEnv[$name]:-} || { echo "$name: control run failed"; fail=1; continue; }
     if compareTimes "${v}_control" "$c" "$tol" "$times" "$fields" > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
         cat "${v}_control/compare.txt"; fail=1

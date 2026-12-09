@@ -502,6 +502,23 @@ cases+=("damBreakWithObstacle 0.1")
 refined[damBreakWithObstacle]=1
 tolerance[damBreakWithObstacle]=1e-8
 extraFields[damBreakWithObstacle]="Uf rAU cellLevel"
+# The same with the tutorial's turbulence fields and kOmegaSST (the setup
+# of the RAS motorBike tutorial, which refines with turbulence). The wall
+# distance (meshWave) depends on the mesh numbering, so the refined meshes
+# must be numbered as OpenFOAM numbers them.
+cs="$WORK/damBreakWithObstacle_kOmegaSST"
+rm -rf "$cs" && cp -r "$c" "$cs"
+for f in k omega nut; do cp "$TUT/multiphase/interFoam/laminar/damBreakWithObstacle/0.orig/$f" "$cs/0/$f"; done
+fd -entry boundaryField/walls -set '{ type nutkWallFunction; value uniform 5e-07; }' "$cs/0/nut"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType RAS;\nRAS { RASModel kOmegaSST; turbulence on; printCoeffs on; }\n' \
+    > "$cs/constant/turbulenceProperties"
+fd -entry 'solvers/"(k|omega|B|nuTilda).*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; }' \
+    "$cs/system/fvSolution"
+fd -entry solvers/U/tolerance -set 1e-13 "$cs/system/fvSolution"
+cases+=("damBreakWithObstacle_kOmegaSST 0.1")
+refined[damBreakWithObstacle_kOmegaSST]=1
+tolerance[damBreakWithObstacle_kOmegaSST]=1e-8
+extraFields[damBreakWithObstacle_kOmegaSST]="Uf rAU cellLevel k omega nut"
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"
