@@ -35,6 +35,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
+| `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 
 ## setFields
 
@@ -1231,6 +1232,50 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+## surfaceTransformPoints
+
+```bash
+vela surfaceTransformPoints [-translate <vector>] [-origin <point>]
+    [-rotate '((a)(b))'] [-rotate-angle '((axis) degrees)']
+    [-rollPitchYaw <vector>] [-yawPitchRoll <vector>]
+    [-scale <scalar|vector>] <input> <output.obj>
+```
+
+Moves the points of a surface as OpenFOAM's surfaceTransformPoints does.
+The output OBJ matches OpenFOAM v1912 byte for byte (apart from the date
+line):
+
+- the operations run in a fixed order whatever the command line order:
+  `-translate`, minus `-origin`, one rotation (`-rotate`, else
+  `-rotate-angle`, else `-rollPitchYaw`, else `-yawPitchRoll`), `-scale`
+  (one or three factors), plus `-origin`. The origin is taken off and put
+  back even when nothing rotates or scales (this can change the last
+  digit);
+- OBJ input keeps polygons: `v` lines, `g` groups (faces before the first
+  group form `zone0`, a group given twice is gathered by a stable sort,
+  empty groups stay), `f` lines with 3 or more vertices (`a/b/c` uses
+  `a`), `\` line continuations; other records are skipped;
+- STL input (ASCII or binary, `.gz` too): coincident vertices are merged
+  as OpenFOAM's `mergePoints` does, which numbers the points by their
+  distance from the origin; solids are zones (`solid` when unnamed), each
+  binary facet attribute is a zone `zone<i>`; faces are sorted by zone;
+- the OBJ lists the zones in a header, the points at 6 significant digits
+  and the faces of each zone after `g <name>`.
+
+Refused: output formats other than OBJ, input formats other than OBJ and
+STL, relative (negative) OBJ face indices.
+
+### Validation
+
+The `surfaceTransformPoints` section of
+`tests/utilities/openfoam_validation.sh` runs both tutorial commands
+(distributedTriSurfaceMesh on the refined box, decompositionConstraints'
+`blob.stl.gz`), an OBJ with polygons, ungrouped faces, repeated and empty
+groups under every rotation option and both scale forms, ASCII and binary
+STL with several solids, and every tutorial OBJ/STL surface under 2 MB
+with all operations combined: 105 files, all identical. A must-fail
+control transforms another refinement level.
 
 ## surfaceRefineRedGreen
 

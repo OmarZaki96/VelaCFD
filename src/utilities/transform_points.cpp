@@ -30,6 +30,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "rotations.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/lexer.hpp"
@@ -45,10 +46,15 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kTool = "transformPoints";
-constexpr double kPi = 3.14159265358979323846;
 
-using V3 = std::array<double, 3>;
-using T33 = std::array<double, 9>;  // row-major
+using rotations::axisAngle;
+using rotations::mul;
+using rotations::rotationTensor;
+using rotations::rotX;
+using rotations::rotY;
+using rotations::rotZ;
+using rotations::T33;
+using rotations::V3;
 
 // The numbers of an option value such as "(1 0 0)" or "((1 0 0) 45)";
 // `counts` lists the accepted numbers of values.
@@ -63,62 +69,6 @@ std::vector<double> numbers(const std::string& opt, const std::string& text, std
     for (std::size_t c : counts)
         if (v.size() == c) return v;
     throw std::runtime_error(opt + ": cannot read '" + text + "'");
-}
-
-V3 unit(V3 a) {
-    const double m = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-    if (m == 0) throw std::runtime_error("zero-length rotation vector");
-    return {a[0] / m, a[1] / m, a[2] / m};
-}
-
-T33 mul(const T33& a, const T33& b) {
-    T33 c{};
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
-            for (int k = 0; k < 3; ++k) c[3 * i + j] += a[3 * i + k] * b[3 * k + j];
-    return c;
-}
-
-T33 rotX(double deg) {
-    const double c = std::cos(deg * kPi / 180), s = std::sin(deg * kPi / 180);
-    return {1, 0, 0, 0, c, -s, 0, s, c};
-}
-T33 rotY(double deg) {
-    const double c = std::cos(deg * kPi / 180), s = std::sin(deg * kPi / 180);
-    return {c, 0, s, 0, 1, 0, -s, 0, c};
-}
-T33 rotZ(double deg) {
-    const double c = std::cos(deg * kPi / 180), s = std::sin(deg * kPi / 180);
-    return {c, -s, 0, s, c, 0, 0, 0, 1};
-}
-
-// Rotation of `deg` degrees about `axis`, through its quaternion.
-T33 axisAngle(V3 axis, double deg) {
-    const V3 n = unit(axis);
-    const double h = 0.5 * deg * kPi / 180;
-    const double w = std::cos(h), x = std::sin(h) * n[0], y = std::sin(h) * n[1], z = std::sin(h) * n[2];
-    return {w * w + x * x - y * y - z * z, 2 * (x * y - w * z),         2 * (x * z + w * y),
-            2 * (x * y + w * z),         w * w - x * x + y * y - z * z, 2 * (y * z - w * x),
-            2 * (x * z - w * y),         2 * (y * z + w * x),         w * w - x * x - y * y + z * z};
-}
-
-// Rotation turning direction a onto direction b.
-T33 rotationTensor(V3 a, V3 b) {
-    a = unit(a);
-    b = unit(b);
-    const double c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    if (c < -1 + 1e-12) {
-        T33 r{1, 0, 0, 0, 1, 0, 0, 0, 1};
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j) r[3 * i + j] -= 2 * a[i] * a[j];
-        return r;
-    }
-    const V3 v{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-    const T33 k{0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0};
-    const T33 k2 = mul(k, k);
-    T33 r{1, 0, 0, 0, 1, 0, 0, 0, 1};
-    for (int i = 0; i < 9; ++i) r[i] += k[i] + k2[i] / (1 + c);
-    return r;
 }
 
 // Rotate nc-component tuples in place: vectors R v, tensors R T R^T,

@@ -71,6 +71,10 @@
 #                 surfaceRefineRedGreen: output bytes (date line dropped) for
 #                 a two-region OBJ in every format, the
 #                 distributedTriSurfaceMesh chain and every tutorial surface
+#   surfaceTransformPoints  `vela surfaceTransformPoints` against
+#                 surfaceTransformPoints: output bytes (date line dropped)
+#                 for both tutorial commands, OBJ/STL details and every
+#                 tutorial surface with all operations combined
 #   extrudeToRegionMesh  `vela extrudeToRegionMesh` against
 #                 extrudeToRegionMesh: the whole case (region mesh with its
 #                 addressing and mapped offsets, adapted mesh, dummy fv*
@@ -3037,6 +3041,137 @@ SURF
             srg_pair "surfaceRefineRedGreen_${n}_stlb" "$f" out.stlb tutorial
         fi
     done < <(find "$TUT" -path '*triSurface*' \( -name '*.obj' -o -name '*.stl' \) -size -2M | sort)
+    rm -rf "${G:?}"
+fi
+
+# Runs both surfaceTransformPoints on <input> (copied under its own name)
+# into out.obj in <name>.of / <name>.vela with the given options and
+# compares the bytes, the date line dropped. expect = pass | fail |
+# tutorial (refusals and OpenFOAM failures are skipped). A must-fail
+# control gives VelaCFD the input STP_VELA_INPUT.
+stp_pair() {  # name input expect [surfaceTransformPoints options...]
+    local name=$1 input=$2 expect=$3
+    shift 3
+    local in
+    in=$(basename "$input")
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    mkdir -p "$WORK/$name.of" "$WORK/$name.vela"
+    cp "$input" "$WORK/$name.of/$in"
+    cp "${STP_VELA_INPUT:-$input}" "$WORK/$name.vela/$in"
+    (cd "$WORK/$name.of" && surfaceTransformPoints "$@" "$in" out.obj >log 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM surfaceTransformPoints failed"
+        else echo "FAIL $name: OpenFOAM surfaceTransformPoints failed"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; }
+    local rc=0
+    (cd "$WORK/$name.vela" && "$BUILD/vela" surfaceTransformPoints "$@" "$in" out.obj >log 2>&1) || rc=$?
+    if [ $rc = 2 ] && [ "$expect" = tutorial ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/log" | cut -c1-90)"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela surfaceTransformPoints failed:"; tail -3 "$WORK/$name.vela/log"; fail=1; return; fi
+    local ok=1
+    cmp -s <(tail -n +2 "$WORK/$name.of/out.obj") <(tail -n +2 "$WORK/$name.vela/out.obj") || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: out.obj differs"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected surfaceTransformPoints; then
+    G=$WORK/stp-cases
+    rm -rf "${G:?}" && mkdir -p "$G"
+    # The two tutorial commands (box.obj stands in at 3 refinement levels).
+    B=$TUT/mesh/snappyHexMesh/distributedTriSurfaceMesh/constant/triSurface/box_12.obj
+    if [ -f "$B" ]; then
+        cp "$B" "$G/box_12_0.obj"
+        for i in 1 2 3; do (cd "$G" && surfaceRefineRedGreen "box_12_$((i - 1)).obj" "box_12_$i.obj" >/dev/null 2>&1); done
+        stp_pair surfaceTransformPoints_distributedTriSurfaceMesh "$G/box_12_3.obj" pass \
+            -rotate '((1 0 0)(1 0.8 0.9))' -translate '(0.1 0.101 0.103)'
+        STP_VELA_INPUT=$G/box_12_2.obj stp_pair surfaceTransformPoints_control "$G/box_12_3.obj" fail \
+            -rotate '((1 0 0)(1 0.8 0.9))'
+    fi
+    S=$TUT/preProcessing/decompositionConstraints/geometric/constant/triSurface/blob.stl.gz
+    [ -f "$S" ] && stp_pair surfaceTransformPoints_geometric "$S" pass \
+        -translate '(0 0 5)' -origin '(0 0 5)' -rotate-angle '((1 0 0) 45)'
+    # OBJ details: faces before any group, polygons, a group given twice
+    # out of order, an empty group, comments, '\' continuation, v/vt/vn
+    # indices, records MeshedSurface skips.
+    cat >"$G/poly.obj" <<'SURF'
+# comment
+o thing
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 \
+  0
+v 0.5 0.5 1.25
+vt 0 0
+f 1 2 3 4
+g sides
+f 1/1 2/1 5/1
+g empty
+g top
+f 2//1 3//1 5//1
+g sides
+f 3 4 5
+f 4 1 5
+l 1 2
+SURF
+    stp_pair surfaceTransformPoints_poly_translate "$G/poly.obj" pass -translate '(0.1 -2 3e-3)'
+    stp_pair surfaceTransformPoints_poly_rpy "$G/poly.obj" pass -origin '(0.5 0.5 0)' -rollPitchYaw '(10 20 30)' -scale 2
+    stp_pair surfaceTransformPoints_poly_ypr "$G/poly.obj" pass -yawPitchRoll '(30 -20 10)' -scale '(1 2 0.001)'
+    stp_pair surfaceTransformPoints_poly_flip "$G/poly.obj" pass -rotate '((0 0 1)(0 0 -1))'
+    stp_pair surfaceTransformPoints_poly_origin_only "$G/poly.obj" pass -translate '(0.3 0.1 0.7)' -origin '(1.1 2.3 0.7)'
+    # ASCII STL: an unnamed solid and named solids out of order.
+    cat >"$G/solids.stl" <<'SURF'
+solid
+  facet normal 0 0 -1
+    outer loop
+      vertex 0 0 0
+      vertex 1 1 0
+      vertex 1 0 0
+    endloop
+  endfacet
+endsolid
+solid b
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 1 0 0
+      vertex 0.5 0.5 1
+    endloop
+  endfacet
+endsolid b
+solid a
+  facet normal 0 0 1
+    outer loop
+      vertex 1 0 0
+      vertex 1 1 0
+      vertex 0.5 0.5 1
+    endloop
+  endfacet
+endsolid a
+solid b
+  facet normal 0 0 1
+    outer loop
+      vertex 1 1 0
+      vertex 0 1 0
+      vertex 0.5 0.5 1
+    endloop
+  endfacet
+endsolid b
+SURF
+    stp_pair surfaceTransformPoints_stl_solids "$G/solids.stl" pass -rotate-angle '((1 1 1) 33)' -scale 0.5
+    (cd "$G" && surfaceConvert solids.stl solidsb.stlb >/dev/null 2>&1 && mv solidsb.stlb solidsb.stl) &&
+        stp_pair surfaceTransformPoints_stl_binary "$G/solidsb.stl" pass -translate '(1 2 3)' -rollPitchYaw '(0 90 0)'
+    # Every tutorial OBJ and STL surface under 2 MB.
+    while IFS= read -r f; do
+        n=$(echo "${f#"$TUT"/}" | tr '/.' '__')
+        stp_pair "surfaceTransformPoints_$n" "$f" tutorial \
+            -translate '(0.01 -0.02 0.03)' -origin '(1 2 3)' -rollPitchYaw '(15 -25 35)' -scale '(1.5 0.5 2)'
+    done < <(find "$TUT" -path '*triSurface*' \( -name '*.obj' -o -name '*.stl' -o -name '*.obj.gz' -o -name '*.stl.gz' \) -size -2M | sort)
     rm -rf "${G:?}"
 fi
 
