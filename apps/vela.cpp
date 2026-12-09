@@ -121,7 +121,8 @@ enum class Kind {
     electrostatic,
     dsmc,
     dsmcInitialise,
-    mhd
+    mhd,
+    magnetic
 };
 
 struct Application {
@@ -157,6 +158,7 @@ const std::vector<Application> applications = {
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
+    {"magneticFoam", Kind::magnetic, "magnetic field of permanent magnets (one potential solve)"},
     {"mhdFoam", Kind::mhd, "incompressible laminar magnetohydrodynamics (PISO + magnetic induction)"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"dsmcFoam", Kind::dsmc, "direct simulation Monte Carlo of rarefied multi-species gas flows (the dsmc cloud)"},
@@ -458,6 +460,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
             case Kind::electrostatic:
                 return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str());
+            case Kind::magnetic:
+                return apps::runSolver<solvers::MagneticSolver>(o, label.c_str());
             case Kind::mhd:
                 return apps::runSolver<solvers::MhdSolver>(o, label.c_str());
             case Kind::financial:
