@@ -1,0 +1,1 @@
+- `vela mergeOrSplitBaffles` merges baffles (pairs of boundary faces with the same points) back into internal faces as OpenFOAM v1912 does, with `-overwrite` and `-detectOnly`; `-split` is refused for now.
