@@ -113,7 +113,8 @@ jobs:
             echo "Building VelaCFD at $ref (alternative build)"
             cmake -S "/opt/vela/src-$ref" -B "/opt/vela/build-$ref" -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
               -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
-            cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
+            cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target velaSimple velaPimple
+            for t in velaRhoSimple velaInter; do cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target $t || echo "no $t target in $ref"; done
             cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target vela_cli || echo "no vela_cli target in $ref"
           done
       - name: Generate cases
@@ -133,7 +134,7 @@ jobs:
           dirs="build"
           for ref in $VELA_ALT_REFS; do
             mkdir -p "/opt/vela/pkg/build-$ref"
-            cp "/opt/vela/build-$ref"/{velaSimple,velaPimple,velaRhoSimple,velaInter} "/opt/vela/pkg/build-$ref/"
+            for t in velaSimple velaPimple velaRhoSimple velaInter; do [ ! -f "/opt/vela/build-$ref/$t" ] || cp "/opt/vela/build-$ref/$t" "/opt/vela/pkg/build-$ref/"; done
             [ ! -x "/opt/vela/build-$ref/vela" ] || cp "/opt/vela/build-$ref/vela" "/opt/vela/pkg/build-$ref/"
             dirs="$dirs build-$ref"
           done
