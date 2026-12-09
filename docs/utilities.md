@@ -38,6 +38,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |
 | `vela patchSummary` | patchSummary | done |
+| `vela createZeroDirectory` | createZeroDirectory | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 
@@ -1269,6 +1270,51 @@ compares 13 selections (and what two `-rm` runs leave) on a case with odd
 time names (`1e-05`, `1.5e+2`, `007`, `0.orig`) and processor directories,
 plus a must-fail control, and foamListRegions with four argument sets on
 every tutorial that has `constant/regionProperties`: all identical.
+
+## createZeroDirectory
+
+```bash
+vela createZeroDirectory [-case <dir>] [-templateDir <dir>] [-parallel]
+```
+
+Writes the `0/` fields the case's solver and turbulence model need, from
+`system/[<region>/]caseProperties` and OpenFOAM's case set-up templates,
+as OpenFOAM v1912's createZeroDirectory does. The templates are
+OpenFOAM's own files: `$WM_PROJECT_DIR/etc/caseDicts/createZeroDirectoryTemplates`
+or `-templateDir` (VelaCFD does not ship them; without either it refuses).
+
+- Fields: `solvers/<application>` (`fluidFields`, `solidFields` for the
+  solid regions of `constant/regionProperties` when `multiRegion`), plus
+  the fields of `models/turbulence/<model>` (the RAS or LES model of
+  `constant/[<region>/]turbulenceProperties`, else laminar).
+- Patch entries: `boundaryConditions/<fluid|solid>/<category>` merged with
+  the solver type's version; `OPTIONS` pick sub-dictionaries of the
+  `*Options` files by the condition's `options`; `VALUE` stands for the
+  condition's `values`. A patch takes the last condition whose `patches`
+  names it, matches it (quoted pattern) or names one of its groups;
+  constraint patches get their own type and the internal field's value.
+- Output: the dictionary re-read with the caseProperties included and every
+  `${...}` expanded, written as OpenFOAM writes dictionaries (single-space
+  tokens, 6 digits); other caseProperties top-level entries stay, first.
+- The boundary file is rewritten: zero-face patches dropped (summed over
+  processors), non-constraint, non-mapped patches typed `wall` (category
+  wall) or `patch`; header format follows `writeFormat`.
+- `-parallel` writes every `processor*` directory.
+
+Refused: meshes in time directories, `writeCompression`, binary boundary
+files holding numbers other than labels, dictionary entries in the
+templates. Unknown categories, types and options, undefined patches and
+VALUEs the condition does not set stop as in OpenFOAM.
+
+### Validation
+
+The `createZeroDirectory` section of `tests/utilities/openfoam_validation.sh`
+compares the log, every field and the rewritten boundary files on the three
+tutorials (cavity; motorBike and snappyMultiRegionHeater with boundary
+files standing in for the snappyHexMesh meshes), kEpsilon and laminar
+variants with pattern/group selectors and extra caseProperties entries,
+`-parallel`, three cases both tools stop on, and a must-fail control: all
+identical.
 
 ## patchSummary
 

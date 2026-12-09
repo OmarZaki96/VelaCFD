@@ -75,6 +75,10 @@
 #                 OpenFOAM's: listed times for every selection option (and
 #                 what -rm leaves) on a case with odd time names and
 #                 processor directories; regions of every tutorial
+#   createZeroDirectory  `vela createZeroDirectory` against
+#                 createZeroDirectory: log, 0/ fields and rewritten boundary
+#                 files for the three tutorials (meshes stood in by boundary
+#                 files), laminar/RAS models, selectors, -parallel, failures
 #   patchSummary  `vela patchSummary` against patchSummary: the log on every
 #                 fourth blockMesh tutorial and on cavity variants (patch
 #                 groups, -expand, time options, region, -parallel, .gz and
@@ -3054,6 +3058,109 @@ SURF
         fi
     done < <(find "$TUT" -path '*triSurface*' \( -name '*.obj' -o -name '*.stl' \) -size -2M | sort)
     rm -rf "${G:?}"
+fi
+
+if selected createZeroDirectory; then
+    Z=$WORK/createZeroDirectory
+    rm -rf "${Z:?}" && mkdir -p "$Z"
+    CZ=$TUT/preProcessing/createZeroDirectory
+    cz_pair() {  # name dir [args...]: run both on copies, compare log and files
+        local name=$1 dir=$2
+        shift 2
+        rm -rf "$dir.of" "$dir.vela"
+        cp -r "$dir" "$dir.of" && cp -r "$dir" "$dir.vela"
+        local orc=0 vrc=0
+        if [ "${1:-}" = -parallel ]; then
+            (cd "$dir.of" && PWD=$dir.of mpirun --allow-run-as-root --oversubscribe -np 2 createZeroDirectory "$@" \
+                >log.czd 2>&1) || orc=$?
+        else
+            (cd "$dir.of" && PWD=$dir.of createZeroDirectory "$@" >log.czd 2>&1) || orc=$?
+        fi
+        (cd "$dir.vela" && "$BUILD/vela" createZeroDirectory "$@" >log.czd 2>&1) || vrc=$?
+        if [ $orc -ne 0 ]; then
+            if [ $vrc -ne 0 ]; then echo "ok   $name (both stop)"
+            else echo "FAIL $name: OpenFOAM stops, vela createZeroDirectory does not"; fail=1; fi
+            return
+        fi
+        if [ $vrc -ne 0 ]; then echo "FAIL $name: vela createZeroDirectory failed: $(tail -1 "$dir.vela/log.czd")"; fail=1; return; fi
+        if ! diff <(sed -n '/^Create time/,$p' "$dir.of/log.czd") "$dir.vela/log.czd" >/dev/null; then
+            echo "FAIL $name: logs differ"; fail=1; return; fi
+        local f n=0
+        while IFS= read -r f; do
+            n=$((n + 1))
+            if ! diff <(sed -n '/^FoamFile/,$p' "$dir.of/$f") <(sed -n '/^FoamFile/,$p' "$dir.vela/$f") >/dev/null; then
+                echo "FAIL $name: $f differs"; fail=1; return; fi
+        done < <(cd "$dir.of" && find . -path '*/0/*' -type f -o -path '*polyMesh/boundary' | sort)
+        if [ "$(cd "$dir.of" && find . -path '*/0/*' -type f | sort)" != "$(cd "$dir.vela" && find . -path '*/0/*' -type f | sort)" ]; then
+            echo "FAIL $name: different files written"; fail=1; return; fi
+        echo "ok   $name ($n files)"
+    }
+    # cavity (laminar icoFoam)
+    cp -r "$CZ/cavity" "$Z/cavity"
+    (cd "$Z/cavity" && PWD=$Z/cavity blockMesh >/dev/null 2>&1)
+    cz_pair createZeroDirectory_cavity "$Z/cavity"
+    # motorBike (simpleFoam, kOmegaSST, binary boundary): the blockMesh
+    # patches plus motorbike parts in motorBikeGroup and a zero-face patch.
+    cp -r "$CZ/motorBike" "$Z/motorBike"
+    (cd "$Z/motorBike" && PWD=$Z/motorBike blockMesh >/dev/null 2>&1)
+    python3 - "$Z/motorBike/constant/polyMesh/boundary" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p, "rb").read().decode("latin-1")
+i = s.rindex(")")
+parts = [("motorBike_frt-fairing:001%1", "wall", "2(wall motorBikeGroup)", 12),
+         ("motorBike_rider-body", "wall", "1(motorBikeGroup)", 3), ("emptyOne", "patch", None, 0)]
+extra = "".join("    %s\n    {\n        type            %s;\n%s        nFaces          %d;\n        startFace       9999;\n    }\n"
+                % (n, t, ("        inGroups        %s;\n" % g) if g else "", f) for n, t, g, f in parts)
+s = s[:i] + extra + s[i:]
+s = re.sub(r"\n(\d+)\n\(", lambda m: "\n%d\n(" % (int(m.group(1)) + len(parts)), s, count=1)
+open(p, "wb").write(s.encode("latin-1"))
+PY
+    cz_pair createZeroDirectory_motorBike "$Z/motorBike"
+    # Selectors: a pattern and a group, a later condition overriding an
+    # earlier one; extra caseProperties entries; kEpsilon.
+    cp -r "$Z/motorBike" "$Z/selectors"
+    python3 - "$Z/selectors/system/caseProperties" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("initialConditions\n{", 'note "extra entry";\nlevel 3;\n\ninitialConditions\n{\n    epsilon     uniform 14.855;', 1)
+s = s.replace("patches         (upperWall);", 'patches         ("upper.*" lowerWall);')
+s = s.replace("patches         (motorBikeGroup);", "patches         (motorBikeGroup wall);")
+open(p, "w").write(s)
+PY
+    sed -i 's/RASModel .*/RASModel        kEpsilon;/' "$Z/selectors/constant/turbulenceProperties"
+    cz_pair createZeroDirectory_selectors "$Z/selectors"
+    sed -i 's/simulationType .*/simulationType  laminar;/' "$Z/selectors/constant/turbulenceProperties"
+    cz_pair createZeroDirectory_laminar "$Z/selectors"
+    # Failures: a patch no condition names, an unknown condition type, a
+    # VALUE the values do not set.
+    cp -r "$Z/selectors" "$Z/undefined"
+    sed -i 's/patches         (motorBikeGroup wall);/patches         (wall);/' "$Z/undefined/system/caseProperties"
+    cz_pair createZeroDirectory_undefinedPatch "$Z/undefined"
+    cp -r "$Z/cavity" "$Z/badType" && sed -i '0,/type            noSlip;/s//type            sticky;/' "$Z/badType/system/caseProperties"
+    cz_pair createZeroDirectory_unknownType "$Z/badType"
+    cp -r "$Z/cavity" "$Z/noValue" && sed -i 's/            U           uniform (1 0 0);//' "$Z/noValue/system/caseProperties"
+    cz_pair createZeroDirectory_missingValue "$Z/noValue"
+    # snappyMultiRegionHeater (chtMultiRegionFoam, 5 regions).
+    cp -r "$CZ/snappyMultiRegionHeater" "$Z/heater"
+    python3 "$HERE/czd_fake_boundaries.py" "$Z/heater"
+    cz_pair createZeroDirectory_heater "$Z/heater"
+    # -parallel on the decomposed cavity (processor patches).
+    cp -r "$Z/cavity" "$Z/parallel"
+    cat >"$Z/parallel/system/decomposeParDict" <<'DD'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+coeffs { n (2 1 1); }
+DD
+    (cd "$Z/parallel" && mkdir -p 0 && PWD=$Z/parallel decomposePar -force >/dev/null 2>&1 && rm -rf 0)
+    cz_pair createZeroDirectory_parallel "$Z/parallel" -parallel
+    # Must-fail control: another case's field.
+    if ! diff <(sed -n '/^FoamFile/,$p' "$Z/cavity.of/0/U") <(sed -n '/^FoamFile/,$p' "$Z/motorBike.vela/0/U") >/dev/null; then
+        echo "ok   createZeroDirectory_control (must-fail control failed as it should)"
+    else echo "FAIL createZeroDirectory_control: must-fail control passed"; fail=1; fi
+    rm -rf "${Z:?}"
 fi
 
 if selected patchSummary; then
