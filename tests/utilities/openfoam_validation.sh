@@ -75,6 +75,10 @@
 #                 OpenFOAM's: listed times for every selection option (and
 #                 what -rm leaves) on a case with odd time names and
 #                 processor directories; regions of every tutorial
+#   chemkinToFoam  `vela chemkinToFoam` against chemkinToFoam: the reactions
+#                 and thermo files for every tutorial CHEMKIN set, a crafted
+#                 mechanism using every rate type and keyword (in four unit
+#                 systems, with and without -newFormat) and failures
 #   createZeroDirectory  `vela createZeroDirectory` against
 #                 createZeroDirectory: log, 0/ fields and rewritten boundary
 #                 files for the three tutorials (meshes stood in by boundary
@@ -4076,6 +4080,148 @@ EOF2
         rh_pair refineHexMesh_skewedBox "$H/box" pass c0
     fi
     rm -rf "${H:?}"
+fi
+
+if selected chemkinToFoam; then
+    K=$WORK/chemkinToFoam
+    rm -rf "${K:?}" && mkdir -p "$K"
+    ck_pair() {  # name dir chem therm [-newFormat]: run both, compare files
+        local name=$1 dir=$2 chem=$3 therm=$4
+        shift 4
+        local orc=0 vrc=0
+        (cd "$dir" && PWD=$dir chemkinToFoam "$@" "$chem" "$therm" transportProperties r.of t.of >log.of 2>&1) || orc=$?
+        (cd "$dir" && "$BUILD/vela" chemkinToFoam "$@" "$chem" "$therm" transportProperties r.vela t.vela >log.vela 2>&1) ||
+            vrc=$?
+        if [ $orc -ne 0 ]; then
+            local om vm
+            om=$(grep -A1 'FATAL ERROR' "$dir/log.of" | tail -1)
+            vm=$(sed -n 2p "$dir/log.vela")
+            # Same message (OpenFOAM prints the failing reaction on later lines).
+            if [ $vrc -ne 0 ] && [[ "${vm//\"/}" == "${om//\"/}"* ]]; then
+                echo "ok   $name (both stop)"
+            else echo "FAIL $name: OpenFOAM stops ($om), vela: $vm"; fail=1; fi
+            return
+        fi
+        if [ $vrc -ne 0 ]; then echo "FAIL $name: vela chemkinToFoam failed: $(tail -1 "$dir/log.vela")"; fail=1; return; fi
+        if ! cmp -s "$dir/r.of" "$dir/r.vela"; then echo "FAIL $name: reactions differ"; fail=1; return; fi
+        if ! cmp -s "$dir/t.of" "$dir/t.vela"; then echo "FAIL $name: thermo differs"; fail=1; return; fi
+        echo "ok   $name ($(grep -c ' type ' "$dir/r.of") reactions, $(grep -c '^    specie$' "$dir/t.of") species)"
+    }
+    for c in chemFoam/gri chemFoam/h2 chemFoam/ic8h18 chemFoam/nc7h16 reactingFoam/RAS/SandiaD_LTS; do
+        n=$(basename "$c")
+        cp -r "$TUT/combustion/$c/chemkin" "$K/$n"
+        chem=$(cd "$K/$n" && ls | grep -E '^(chem.inp|grimech30.dat)$')
+        therm=$(cd "$K/$n" && ls | grep -E '^(therm.dat|thermo30.dat)$')
+        ck_pair "chemkinToFoam_$n" "$K/$n" "$chem" "$therm"
+    done
+    # Crafted mechanism: REV, LT/RLT, JAN, FIT1, HIGH/LOW with Troe and SRI
+    # (3 and 4/5 coefficients), named third bodies, efficiencies, FORD/RORD,
+    # UNITS, DUP, '&', a '+' specie name, an isotope weight; thermo from the
+    # h2 tutorial plus a copy of O2 named Q2+.
+    C=$K/crafted
+    mkdir -p "$C"
+    cp "$TUT/combustion/chemFoam/h2/chemkin/"{therm.dat,transportProperties} "$C/"
+    python3 - "$C/therm.dat" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+k = next(i for i, l in enumerate(lines) if l.startswith("O2 ") and l.rstrip().endswith("1"))
+blk = lines[k:k + 4]
+blk[0] = "Q2+" + blk[0][3:]
+e = max(i for i, l in enumerate(lines) if l.strip() == "END")
+open(p, "w").write("\n".join(lines[:e] + blk + lines[e:]))
+PY
+    cat >"$C/mechanism" <<'EOF2'
+! crafted mechanism exercising the CHEMKIN reader
+ELEMENTS
+H O
+N /14.0/
+AR  END
+SPECIES
+H2 H O2 O OH HO2 H2O2 H2O AR N2 Q2+
+H2  ! duplicate
+END
+REACTIONS
+H+O2=>O+OH            1.0E14  0.0  1000.0   ! irreversible
+O+H2=H+OH             5.0E4   2.67 6290.0
+ REV / 1.0E4 2.6 4000.0 /
+H+H+M=H2+M            1.0E18 -1.0  0.0
+ H2O/6.0/ AR/0.7/
+ REV/ 1.0E17 -1.0 100.0 /
+H2+O2=OH+OH           1.0E13  0.0  40000.0
+ LT / 1.0 2.0 /
+H2+O2=HO2+H           1.0E13  0.5  30000.0
+ LT / 1.5 2.5 /
+ REV / 2.0E12 0.1 100.0 /
+ RLT / 3.0 4.0 /
+H+O=OH                1.0E10  0.0  0.0
+ JAN / 1 2 3 4 5 6 7 8 9 /
+H+OH=H2O              2.0D10  0.0  0.0
+ FIT1 / 1.0 2.0 3.0 4.0 /
+H+OH(+M)=H2O(+M)      1.0E10  0.0  0.0
+ HIGH / 1.0E14 0.0 0.0 /
+ TROE / 0.5 100.0 1000.0 /
+ H2O/12.0/
+H+O2(+M)=HO2(+M)      4.5E13  0.0  0.0
+ LOW / 1.0E19 -1.2 0.0 /
+ SRI / 0.5 100.0 1000.0 /
+H+O2(+AR)=HO2(+AR)    4.5E13  0.0  0.0
+ LOW / 1.0E19 -1.2 0.0 /
+ SRI / 0.5 100.0 1000.0 2.0 0.1 /
+O+O(+M)=O2(+M)        1.0E13  0.0  0.0
+ LOW / 1.0E17 -1.0 0.0 /
+ TROE / 0.6 50.0 500.0 5000.0 /
+H+OH(+N2)=H2O(+N2)    1.0E10  0.0  0.0
+ HIGH / 1.0E14 0.0 0.0 /
+2H2+O2=>2H2O          1.0E10  0.0  0.0
+ FORD / H2 1.5 /
+ FORD / O2 0.8 /
+H2O2=OH+OH            1.0E12  0.0  45000.0
+ RORD / OH 1.5 /
+H2+O+O=H2O+O          1.0E15  0.0  0.0
+H2+0.5O2=>H2O         1.0E10  0.0  0.0
+ UNITS /KCAL/
+H+HO2=H2+O2           1.0E13  0.0  1.0
+ DUP
+H+HO2=H2+O2           2.0E13  0.0  2.0
+ DUPLICATE
+ UNITS/KELV/
+Q2+=O2                1.0E5   0.0  0.0
+H+O2&
+=HO2                  1.0E12  0.5  0.0
+O2+H=OH+O             3.0E13  0.0  0.0
+ UNITS / JOUL /
+O+OH=O2+H             1.0E13  0.0  10.0
+ UNITS / KJOU /
+END
+EOF2
+    for u in "" "KCAL/MOLE  MOLES" KELVINS JOULES/MOLE; do
+        tag=${u%%/*}
+        tag=${tag%% *}
+        sed "s|^REACTIONS\$|REACTIONS $u|" "$C/mechanism" >"$C/chem$tag.inp"
+        ck_pair "chemkinToFoam_crafted${tag:+_$tag}" "$C" "chem$tag.inp" therm.dat
+        ck_pair "chemkinToFoam_crafted${tag:+_$tag}_newFormat" "$C" "chem$tag.inp" therm.dat -newFormat
+    done
+    # Failures (both must stop with the same message).
+    i=0
+    while IFS= read -r body; do
+        i=$((i + 1))
+        printf 'ELEMENTS\nH O AR N\nEND\nSPECIES\nH2 H O2 O OH HO2 H2O2 H2O AR N2\nEND\nREACTIONS\n%b\nEND\n' "$body" >"$C/bad$i.inp"
+        ck_pair "chemkinToFoam_failure$i" "$C" "bad$i.inp" therm.dat
+    done <<'EOF2'
+H+O2=OH 1e10 0 0
+H+XX=OH 1e10 0 0
+H+O2=HO2+H 1e10 0 0\n LOW / 1 2 3 /
+H+O2(+M)=HO2(+M) 1e10 0 0\n LOW / 1 2 3 /\n TROE / 1 2 /
+H+O2(+M)=HO2(+M) 1e10 0 0\n LOW / 1 2 /
+H+O2+M=HO2 1e10 0 0
+H+O2(+M)=HO2(+N2) 1e10 0 0\n LOW / 1 2 3 /
+H+O2=HO2 1e10 0 0\n REV / 1 2 /
+H+O2=HO2 1e10 0 0\n XYZ / 1 2 /
+H+O2=HO2 1e10 0 0\n HV / 1 /
+
+EOF2
+    rm -rf "${K:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

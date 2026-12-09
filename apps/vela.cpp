@@ -48,13 +48,17 @@
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
+#include "vela/utilities/chemkin_to_foam.hpp"
 #include "vela/utilities/create_baffles.hpp"
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_patch.hpp"
+#include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/face_agglomerate.hpp"
+#include "vela/utilities/foam_dictionary.hpp"
+#include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/merge_meshes.hpp"
@@ -71,9 +75,6 @@
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
-#include "vela/utilities/foam_dictionary.hpp"
-#include "vela/utilities/foam_list.hpp"
-#include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/view_factors_gen.hpp"
@@ -313,7 +314,8 @@ void printHelp() {
               << "  foamListTimes    list (or remove) the time directories of a case\n"
               << "  foamListRegions  list the regions of constant/regionProperties\n"
               << "  patchSummary     the boundary condition types of the fields on each patch\n"
-              << "  createZeroDirectory  0/ fields from system/caseProperties and OpenFOAM's templates\n\n";
+              << "  createZeroDirectory  0/ fields from system/caseProperties and OpenFOAM's templates\n"
+              << "  chemkinToFoam    convert CHEMKIN III mechanism/thermo files to OpenFOAM format\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -384,6 +386,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamListTimes(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamListRegions")
         return utilities::runFoamListRegions(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "chemkinToFoam")
+        return utilities::runChemkinToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createZeroDirectory")
         return utilities::runCreateZeroDirectory(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "patchSummary")

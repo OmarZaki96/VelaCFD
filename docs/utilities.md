@@ -1316,6 +1316,51 @@ variants with pattern/group selectors and extra caseProperties entries,
 `-parallel`, three cases both tools stop on, and a must-fail control: all
 identical.
 
+## chemkinToFoam
+
+```bash
+vela chemkinToFoam [-newFormat] <CHEMKINFile> <CHEMKINThermodynamicsFile> \
+    <CHEMKINTransport> <FOAMChemistryFile> <FOAMThermodynamicsFile>
+```
+
+Converts a CHEMKIN III mechanism and thermodynamics file (and an
+OpenFOAM-format transport dictionary, e.g. `".*" { transport { As 0; Ts 0; } }`)
+into the `reactions` and `thermo` files of OpenFOAM's
+`foamChemistryReader`, as OpenFOAM v1912's chemkinToFoam does: the same
+bytes.
+
+- The CHEMKIN files are tokenised as OpenFOAM's scanner does (longest
+  match, fixed-width thermo records, `!` comments, `&` continuations);
+  ELEMENTS (with isotope weights), SPECIES, THERMO [ALL] and REACTIONS
+  [units] sections, in either file.
+- Reactions: irreversible `=>`, reversible `=`/`<=>`, `REV` (non-equilibrium
+  reversible); `+M` third bodies with efficiencies, `(+M)`/`(+specie)`
+  fall-off with `LOW` (unimolecular) or `HIGH` (chemically activated) and
+  Lindemann, `TROE` (3 or 4 coefficients) or `SRI` (3 or 5); `LT`/`RLT`
+  Landau-Teller, `JAN` Janev, `FIT1` power series; `FORD`/`RORD` orders,
+  `UNITS`, `DUP`. A is converted to kmol/m^3 units, Ta = E/R in the
+  reaction's energy units.
+- Thermo: JANAF coefficients (through OpenFOAM's x R / R round trip),
+  molecular weights from CHEMKIN's periodic table, Sutherland `As`/`Ts`
+  from the transport dictionary, element counts; species in OpenFOAM's
+  hash-table order.
+- `-newFormat`: specie names may contain spaces (read as `_`).
+
+Errors stop as in OpenFOAM (unknown species, elemental imbalance, wrong
+coefficient counts, unsupported `HV`/`TDEP`/`EXCI`/`MOME`/`XSMI`). The
+solvers read CHEMKIN files directly too (`chemistryReader chemkinReader`,
+see [chem.md](chem.md)).
+
+### Validation
+
+The `chemkinToFoam` section of `tests/utilities/openfoam_validation.sh`
+compares both files byte for byte on every tutorial CHEMKIN set (gri, h2,
+ic8h18, nc7h16, GRI-Mech of the reactingFoam tutorials: up to 3796
+reactions and 1406 species), a crafted mechanism using every rate type and
+keyword in four energy units with and without `-newFormat`, and checks
+that both tools stop with the same message on 11 faulty mechanisms: all
+identical.
+
 ## patchSummary
 
 ```bash
