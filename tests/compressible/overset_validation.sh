@@ -13,15 +13,17 @@
 # masking and rhoUf blending on uncovered faces; dpdt with the mesh flux.
 # Ten fixed steps of 2e-5 s (the tutorial adjusts the step; its coded
 # function object is left out). Variants: ddtCorr on, two outer
-# correctors, and kEpsilon (the tutorial's k, epsilon, nut and alphat files
-# with simulationType RAS).
+# correctors, kEpsilon (the tutorial's k, epsilon, nut and alphat files
+# with simulationType RAS) and realizableKE. kOmegaSST is not gated: from
+# the uniform start OpenFOAM itself moves k by 1e-2 when the rotation speed
+# changes by 1e-12 (the near-wall F1 blending amplifies round-off).
 #
 # overRhoSimpleFoam/hotCylinder: a heated cylinder mesh (extruded around a
 # surface) in a background mesh, inverseDistance stencil, kEpsilon with
 # wall functions, heRhoThermo; five SIMPLE iterations with the momentum
 # predictor masked by cellMask, rhorAUf = faceMask interpolate(rho rAU),
 # HbyA = cellMask rAU H, pressure limits and two non-orthogonal
-# correctors. Variants: laminar, and oversetAdjustPhi. The tutorial's two
+# correctors. Variants: laminar, oversetAdjustPhi and realizableKE. The tutorial's two
 # typos are fixed in the copy (a missing ';' after epsilon's inletValue,
 # which OpenFOAM swallows, and `diffusivity uniform 1`).
 #
@@ -97,9 +99,14 @@ c="$WORK/twoSimpleRotorsKEpsilon"
 rm -rf "$c" && cp -r "$base" "$c"
 fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
 cases+=(twoSimpleRotorsKEpsilon)
+c="$WORK/twoSimpleRotorsRealizableKE"
+rm -rf "$c" && cp -r "$WORK/twoSimpleRotorsKEpsilon" "$c"
+fd -entry RAS/RASModel -set realizableKE "$c/constant/turbulenceProperties"
+cases+=(twoSimpleRotorsRealizableKE)
 declare -A app endt fields tol
 for n in "${cases[@]}"; do app[$n]=overRhoPimpleDyMFoam; endt[$n]=$END; fields[$n]=$FIELDS; tol[$n]=1e-8; done
 fields[twoSimpleRotorsKEpsilon]="$FIELDS k epsilon nut alphat"
+fields[twoSimpleRotorsRealizableKE]="$FIELDS k epsilon nut alphat"
 
 # overRhoSimpleFoam/hotCylinder
 hc="$WORK/hotCylinderTutorial"
@@ -133,6 +140,10 @@ v="$WORK/hotCylinderAdjustPhi"
 rm -rf "$v" && cp -r "$c" "$v"
 fd -entry SIMPLE/oversetAdjustPhi -set yes "$v/system/fvSolution"
 hcases+=(hotCylinderAdjustPhi)
+v="$WORK/hotCylinderRealizableKE"
+rm -rf "$v" && cp -r "$c" "$v"
+fd -entry RAS/RASModel -set realizableKE "$v/constant/turbulenceProperties"
+hcases+=(hotCylinderRealizableKE)
 for n in "${hcases[@]}"; do app[$n]=overRhoSimpleFoam; endt[$n]=5; fields[$n]=$HFIELDS; tol[$n]=1e-8; done
 fields[hotCylinderLaminar]="U p@1e5 T@300 rho phi cellTypes"
 # Laminar, rAU is large: U = HbyA - rAU grad(p) turns the round-off of the

@@ -108,7 +108,9 @@ OverRhoSimpleSolver::OverRhoSimpleSolver(const std::string& caseDir, std::ostrea
     }
     writeDivRhoU_ = false;
     writeFaceVelocity_ = false;
-    detail::refuseOversetTurbulence("overRhoSimpleFoam", turbulence_->type());
+    // realizableKE is validated here (hotCylinder) too.
+    if (const std::string t = turbulence_->type(); t != "realizableKE")
+        detail::refuseOversetTurbulence("overRhoSimpleFoam", t);
     if (!mrf_->empty()) io::refuse("MRF", "overRhoSimpleFoam: MRF zones are not supported yet");
     if (transonic_) io::refuse("SIMPLE", "overRhoSimpleFoam: transonic is not validated on overset meshes yet");
     const io::Dictionary& d = algorithmDict();

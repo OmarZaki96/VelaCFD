@@ -135,7 +135,10 @@ OverRhoPimpleSolver::OverRhoPimpleSolver(const std::string& caseDir, std::ostrea
     const label n = ctx_->nCells();
     cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
     interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
-    detail::refuseOversetTurbulence("overRhoPimpleDyMFoam", turbulence_->type());
+    // realizableKE is validated here (twoSimpleRotors) but not in
+    // overPimpleDyMFoam, which shares the other checks.
+    if (const std::string t = turbulence_->type(); t != "realizableKE")
+        detail::refuseOversetTurbulence("overRhoPimpleDyMFoam", t);
     if (!mrf_->empty()) io::refuse("MRF", "overRhoPimpleDyMFoam: MRF zones are not supported yet");
     if (lts_) io::refuse("ddtSchemes", "overRhoPimpleDyMFoam: local time stepping is not supported");
     if (transonic_) io::refuse("PIMPLE", "overRhoPimpleDyMFoam: transonic is not validated on overset meshes yet");

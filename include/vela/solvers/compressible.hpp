@@ -470,7 +470,7 @@ protected:
 };
 
 // overRhoPimpleDyMFoam: rhoPimpleFoam on moving overset meshes
-// (inverseDistance or cellVolumeWeight stencils; laminar and kEpsilon).
+// (inverseDistance or cellVolumeWeight stencils; laminar, kEpsilon and realizableKE).
 class OverRhoPimpleSolver : public RhoPimpleSolver {
 public:
     OverRhoPimpleSolver(const std::string& caseDir, std::ostream& log);

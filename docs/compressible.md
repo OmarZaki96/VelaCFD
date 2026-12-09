@@ -258,13 +258,16 @@ OpenFOAM v1912's solver:
   interpolated cells. On a dynamic mesh dpdt is written, and read at a
   restart.
 
-Laminar and kEpsilon flow are validated; other turbulence models, MRF,
-local time stepping, the transonic and consistent pressure equations and
+Laminar, kEpsilon and realizableKE flow are validated; other turbulence
+models (kOmegaSST: from the tutorial's uniform start OpenFOAM's own result
+moves by 1e-2 under a 1e-12 change of the rotation speed), MRF, local time
+stepping, the transonic and consistent pressure equations and
 `moveMeshOuterCorrectors` are refused by name.
 
 `tests/compressible/overset_validation.sh` runs the twoSimpleRotors
 tutorial (cellVolumeWeight, two rotors) for 10 fixed steps, also with
-`ddtCorr`, with two outer correctors and with kEpsilon, and compares U, p,
+`ddtCorr`, with two outer correctors and with kEpsilon and realizableKE,
+and compares U, p,
 T, rho, phi, rhoUf, dpdt and cellTypes (and k, epsilon, nut, alphat) (~5e-10 of the largest value; tolerance 1e-8).
 div(phi,h) is linear there: h starts uniform, and limitedLinear then
 depends on round-off (both codes 5e-8 apart after one step otherwise).
@@ -290,12 +293,12 @@ stencil), before any field is read. Each SIMPLE iteration:
   the pressure limits, the closed-volume correction and `rho =
   thermo.rho()` relaxed.
 
-Laminar and kEpsilon flow are validated; other turbulence models, MRF, the
-transonic and consistent (SIMPLEC) pressure equations are refused by name.
+Laminar, kEpsilon and realizableKE flow are validated; other turbulence
+models, MRF, the transonic and consistent (SIMPLEC) pressure equations are refused by name.
 
 `tests/compressible/overset_validation.sh` also runs the hotCylinder
 tutorial (inverseDistance, kEpsilon, heRhoThermo) for 5 iterations, plus a
-laminar and an oversetAdjustPhi variant, and compares U, p, T, rho, phi,
+laminar, an oversetAdjustPhi and a realizableKE variant, and compares U, p, T, rho, phi,
 k, epsilon, nut, alphat and cellTypes (~5e-11; laminar ~2e-8 with
 tolerance 1e-7, because the large laminar `rAU` turns the round-off of the
 converged absolute pressure into U differences that OpenFOAM's own
