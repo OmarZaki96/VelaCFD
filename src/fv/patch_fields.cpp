@@ -436,7 +436,7 @@ void MixedPatchField<T>::snGrad(const T* internal, T* out) const {
         parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = rg ? rg[i] : rg0; });
         return;
     }
-    if (fromFile_ && !fluxSeen_ && kind_ != Kind::mixed) {
+    if (fromFile_ && !fluxSeen_ && plainFlux()) {
         // OpenFOAM's constructor coefficients (valueFraction 0, refGradient 0).
         parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = T{}; });
         return;
