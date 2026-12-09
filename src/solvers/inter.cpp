@@ -127,6 +127,26 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         log_ << "Using LTS\n";
     }
     createTurbulence();
+    setupCorrectPhiAndMotion();
+    reportNotices(false);
+    mem::synchronize();
+    resetProfileMark();
+    loopStart_ = lastMark_;
+    setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
+}
+
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
+          Setup s{d.pressureName, true, d.compressible};
+          s.pressureReference = d.pressureReference;
+          s.movingMesh = d.movingMesh;
+          s.refiningMesh = d.refiningMesh;
+          return s;
+      }()) {
+    checkSupport();
+}
+
+void InterSolver::setupCorrectPhiAndMotion() {
     // initCorrectPhi.H, at the start of the run only (not in a solver
     // rebuilt on a refined mesh).
     if (!io::caseOverlay()) correctPhiInitial();
@@ -150,27 +170,13 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
             } else {
                 motionRAU_ = std::make_unique<fv::volScalarField>(*ctx_, "rAU", scalar(1), "calculated");
             }
-        } else if (!meshMoving() && io::caseOverlay() && case_.hasField("nHatf", startTimeName_)) {
+        } else if (nHatf_ && !meshMoving() && io::caseOverlay() && case_.hasField("nHatf", startTimeName_)) {
             // Without correctPhi the first alpha solve after a refinement
             // uses the interface normal flux nHatf as mapped (new internal
             // faces interpolated like phi), not one of the new mesh.
             nHatf_->values() = makeSurfaceField(*ctx_, case_.readField("nHatf", startTimeName_)).values().clone();
         }
     }
-    reportNotices(false);
-    mem::synchronize();
-    resetProfileMark();
-    loopStart_ = lastMark_;
-    setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
-}
-
-InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
-          Setup s{d.pressureName, true, d.compressible};
-          s.pressureReference = d.pressureReference;
-          return s;
-      }()) {
-    checkSupport();
 }
 
 InterSolver::~InterSolver() = default;

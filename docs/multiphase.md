@@ -1506,8 +1506,19 @@ MULES.
 - **Outer correctors.** With `nOuterCorrectors` > 1, alpha is advected again
   from the step start in every corrector with the mean of the step-start and
   latest U and phi, as OpenFOAM's.
+- **Moving meshes** (`constant/dynamicMeshDict`, the motion solvers of
+  pimpleFoam/interFoam): the mesh moves at the first outer corrector (every
+  one with `moveMeshOuterCorrectors`), then gh, ghf and, with `correctPhi`
+  (on by default), the corrected absolute flux of Uf made relative, as
+  interFoam. The advection uses U relative to the mesh motion (U minus the
+  reconstructed mesh flux, on the cells and on the patches that take
+  arithmetic updates; fixed-value, mixed and slip patches keep their
+  values), scales alpha by Vsc0/Vsc after the isosurface fluxes (the old and
+  new cell volumes, interpolated within sub-cycles) and divides the face
+  volumes by Vsc. The run starts with interFoam's initial CorrectPhi (rAUf =
+  1, or the stored rAU with `correctPhi`, written as `rAU`).
 - **Not yet:** `gradAlphaNormal`, `writeIsoFaces` / `writeSurfCells` /
-  `writeBoundedCells`, moving or refining meshes, decomposed runs and coupled
+  `writeBoundedCells`, refining meshes, decomposed runs and coupled
   (cyclic) patches, LTS and ddt schemes other than Euler are refused. The
   advection runs on the host (the interface cells are few and irregular); the
   flow solution stays on the device.
@@ -1520,7 +1531,13 @@ with 2 outer correctors and the momentum predictor, without snapping and
 clipping, with kEpsilon, and restarted from OpenFOAM's own output; the
 frozen-flow discInConstantFlow tutorial to 4 s; and a sphere carried by a
 uniform flow through a 3-D box whose interior points are moved at random
-(non-planar faces). They agree to 1e-10 or better, with identical time steps.
+(non-planar faces); the sloshingTank2D tutorial (solid-body SDA motion) to
+0.5 s; and damBreakSqueezed, the damBreak tank whose right wall moves in
+(displacementLaplacian, correctPhi, 3 sub-cycles) to 0.05 s. They agree to
+1e-10 or better, with identical time steps, except damBreakSqueezed (1e-8,
+compared to 1e-7): in its first step the flux through the atmosphere is
+round-off, so the inflow switch of pressureInletOutletVelocity at the top
+left corner face follows the round-off, as in interFoam's damBreakStretched.
 The damBreak cases stop before the splash on the right wall, which amplifies
 round-off in OpenFOAM itself, and the skewed case stops after 4 steps: the
 isoAdvector is discontinuous in alpha, and there one ULP of U moves single

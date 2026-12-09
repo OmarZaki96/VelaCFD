@@ -61,10 +61,21 @@ public:
         scalar minAfter = 0, maxAfter = 0;    // conservative bounding
     };
     Stats advect(std::vector<scalar>& alpha, const std::vector<scalar>& alphaB, const std::vector<Vec3>& U,
-                 const std::vector<Vec3>& UB, const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf);
+                 const std::vector<Vec3>& UB, const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
+                 const std::vector<scalar>* Vsc0 = nullptr, const std::vector<scalar>* Vsc = nullptr);
+
+    // The mesh points moved (same topology): the geometry, the point
+    // interpolation and the cutter follow. On a moving mesh advect() takes
+    // the cell volumes Vsc0 and Vsc of fvMesh (V0 and V, or within
+    // sub-cycles interpolated to the sub-cycle's start and end): alpha is
+    // scaled by Vsc0/Vsc after the isosurface fluxes, before the flux
+    // limiting, and surfaceIntegrate divides by Vsc.
+    void meshMoved();
+    const std::vector<scalar>& cellVolumes() const { return geo_.cellVolumes; }
 
     // fvc::surfaceIntegrate in OpenFOAM's summation order (internal faces,
-    // then the non-empty boundary faces), divided by the cell volumes.
+    // then the non-empty boundary faces), divided by the cell volumes
+    // (Vsc during a moving-mesh advect()).
     std::vector<scalar> surfaceIntegrate(const std::vector<scalar>& faceValues) const;
 
 private:
@@ -92,6 +103,7 @@ private:
     std::vector<label> cellCellOffsets_, cellCells_;
     std::unique_ptr<functionObjects::CellPointInterpolation> interp_;
     std::unique_ptr<Cutter> cutter_;
+    const std::vector<scalar>* vsc_ = nullptr;
 };
 
 }  // namespace vela::fv

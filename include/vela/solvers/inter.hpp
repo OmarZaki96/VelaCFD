@@ -116,7 +116,14 @@ protected:
         bool pressureReference = false;
         // The solved pressure (cavitatingFoam: p).
         std::string pressureName = "p_rgh";
+        // dynamicMeshDict motion / refinement allowed (the derived solver
+        // then calls setupCorrectPhiAndMotion and handles the mesh update).
+        bool movingMesh = false;
+        bool refiningMesh = false;
     };
+    // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
+    // correction and, on a dynamic mesh, the motion set-up and rAU.
+    void setupCorrectPhiAndMotion();
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.

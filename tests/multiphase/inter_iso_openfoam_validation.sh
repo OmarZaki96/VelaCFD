@@ -21,6 +21,10 @@
 #   skewedSphere         a 3-D box with its interior points moved at random
 #                        (non-planar faces, skewed cells), a setAlphaField
 #                        sphere in a frozen uniform flow, 4 steps
+#   sloshingTank2D       the moving-mesh tutorial (solidBody SDA), to 0.5 s
+#   damBreakSqueezed     the damBreak tank with its right wall moving in
+#                        (displacementLaplacian, correctPhi, 3 sub-cycles),
+#                        to 0.05 s (tolerance 1e-7, see below)
 # The damBreak cases stop before the water hits the right wall: the splash
 # that follows amplifies round-off in OpenFOAM itself (a 1e-14 change of the
 # pressure tolerance moves alpha by 5e-11 at 0.18 s and more after). The
@@ -197,14 +201,99 @@ tutorialCase sphereInReversedVortexFlow "$c"
 ) || { echo "skewedSphere set-up failed"; exit 1; }
 cases+=("skewedSphere 0.01 frozen U:(0.6006_0.4004_0.3003)")
 
+# Moving meshes. sloshingTank2D: the tutorial (m4 blockMesh, solidBody SDA
+# roll/heave/sway, 3 alpha sub-cycles, correctPhi off) to 0.5 s. The tilted
+# cells make the Debian v1912 build's fvc::reconstruct defect act (in even
+# cells here; see tests/multiphase/openfoam_validation.sh), so Vela repeats
+# it.
+declare -A tol aliased
+c="$WORK/sloshingTank2D"
+rm -rf "$c"
+cp -r "$TUT/$APP/sloshingTank2D" "$c"
+chmod -R u+w "$c"
+(
+    cd "$c" && gunzip -f -r . 2>/dev/null
+    m4 system/blockMeshDict.m4 > system/blockMeshDict
+    of blockMesh > log.blockMesh 2>&1
+    gunzip -f -r constant 2>/dev/null
+    cp 0/alpha.water.orig 0/alpha.water
+    of setFields > log.setFields 2>&1
+    sed -i '/^functions/,$d' system/controlDict
+    fd -entry writeCompression -set off system/controlDict
+    fd -entry writePrecision -set 17 system/controlDict
+    fd -entry endTime -set 0.5 system/controlDict
+    fd -entry writeInterval -set 0.5 system/controlDict
+    # interIsoFoam reads no nAlphaCorr.
+    fd -entry solvers/alpha.water/nAlphaCorr -remove system/fvSolution
+    rm -f log.*
+) || { echo "sloshingTank2D set-up failed"; exit 1; }
+converged "$c"
+cases+=("sloshingTank2D 0.5 laminar rho")
+aliased[sloshingTank2D]=even
+
+# damBreakSqueezed: the damBreak tank (32 x 32, no obstacle) whose right
+# wall moves in at 0.2 m/s (displacementLaplacian, movingWallVelocity
+# walls, slip top and bottom points), correctPhi on, 3 alpha sub-cycles: the
+# cells deform, so alpha is scaled by Vsc0/Vsc of each sub-cycle. In the
+# first step the flux through the atmosphere is round-off (U = 0, the top
+# faces slide), so pressureInletOutletVelocity's inflow switch at the top
+# left corner face follows the round-off (as in interFoam's
+# damBreakStretched): U and phi agree to ~1e-8, compared to 1e-7.
+c="$WORK/damBreakSqueezed"
+damBreakCase "$c" 0.05
+(
+    cd "$c"
+    cat > system/blockMeshDict <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.146;
+vertices ((0 0 -0.05)(4 0 -0.05)(4 4 -0.05)(0 4 -0.05)(0 0 0.05)(4 0 0.05)(4 4 0.05)(0 4 0.05));
+blocks (hex (0 1 2 3 4 5 6 7) (32 32 1) simpleGrading (1 1 1));
+boundary (
+ leftWall { type wall; faces ((0 4 7 3)); }
+ rightWall { type wall; faces ((2 6 5 1)); }
+ lowerWall { type wall; faces ((1 5 4 0)); }
+ atmosphere { type patch; faces ((3 7 6 2)); }
+ defaultFaces { type empty; faces ((0 3 2 1)(4 5 6 7)); }
+);
+EOF2
+    rm -rf constant/polyMesh 0
+    cp -r 0.orig 0
+    of blockMesh > log.blockMesh 2>&1
+    of setFields > log.setFields 2>&1
+    sed -i 's/type *noSlip;/type movingWallVelocity; value uniform (0 0 0);/' 0/U
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }' \
+        'dynamicFvMesh dynamicMotionSolverFvMesh;' 'motionSolverLibs (fvMotionSolvers);' \
+        'motionSolver displacementLaplacian; displacementLaplacianCoeffs { diffusivity uniform; }' \
+        > constant/dynamicMeshDict
+    cat > 0/pointDisplacement <<'EOF2'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    leftWall { type fixedValue; value uniform (0 0 0); }
+    rightWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (-0.2 0 0))); }
+    lowerWall { type slip; }
+    atmosphere { type slip; }
+    defaultFaces { type empty; }
+}
+EOF2
+    fd -entry 'solvers/"cellDisplacement.*"' -set '{ solver PCG; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 5000; }' system/fvSolution
+    fd -entry "$(iso nAlphaSubCycles)" -set 3 system/fvSolution
+    rm -f log.*
+) || { echo "damBreakSqueezed set-up failed"; exit 1; }
+cases+=("damBreakSqueezed 0.05 laminar rho")
+tol[damBreakSqueezed]=1e-7
+
 # --- run and compare -----------------------------------------------------------
 t=1e-9
 fail=0
 vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    VELA_EMULATE_V1912_ALIASING=${aliased[$(basename "${1%_vela*}")]:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 for entry in "${cases[@]}"; do
     read -r name tEnd kind control <<<"$entry"
+    t=${tol[$name]:-1e-9}
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     fields="U p_rgh p phi alpha.water"
     [ "$kind" = RAS ] && fields="$fields k epsilon nut"

@@ -13,6 +13,7 @@
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -64,7 +65,12 @@ void accumulate(label n, scalar w, const scalar* x, scalar* sum) {
 // ============================================================== set-up
 
 InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
-    : InterSolver(caseDir, log, DeferSetup{false, false}) {
+    : InterSolver(caseDir, log, [] {
+          DeferSetup d{false, false};
+          d.movingMesh = true;
+          d.refiningMesh = true;
+          return d;
+      }()) {
     if (lts_) io::refuse("interIsoFoamLTS", "local time stepping (localEuler) is not available in interIsoFoam");
     for (const char* term : {"ddt(rho,U)", "ddt(U)"}) {
         if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
@@ -78,6 +84,7 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     initFields();
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
+    setupCorrectPhiAndMotion();
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
     reportNotices(false);
     mem::synchronize();
@@ -119,6 +126,8 @@ void InterIsoSolver::readAlphaControls() {
 void InterIsoSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*alpha1_, alpha1data_));
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
+    // initCorrectPhi.H: rAU is written (and read on a restart).
+    if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
 }
 
 // ============================================================== alpha
@@ -140,24 +149,55 @@ void InterIsoSolver::blendFlow(bool average) {
     euler::assignBoundary(U, newB);
 }
 
-void InterIsoSolver::isoAlphaEqn(scalar dt) {
+void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, const std::vector<scalar>* Vsc) {
     const fv::FvContext& ctx = *ctx_;
-    const label nInt = ctx.nInternalFaces();
     const PolyMesh& pm = polyMeshRef();
     const std::vector<label>& pf = ctx.mesh().polyFaces();
 
     // Host copies in PolyMesh numbering.
     std::vector<scalar> alpha = alpha1_->internalToHost();
     const std::vector<scalar> alphaB = alpha1_->boundaryToHost();
-    const std::vector<Vec3> U = U_->internalToHost();
-    const std::vector<Vec3> UB = U_->boundaryToHost();
+    std::vector<Vec3> U = U_->internalToHost();
+    std::vector<Vec3> UB = U_->boundaryToHost();
+    // U -= fvc::reconstruct(mesh.phi()) on a moving mesh: the cells and
+    // the patches that take arithmetic updates (not fixedValue, mixed,
+    // directionMixed, slip and the ones derived from them), with the
+    // reconstructed field's boundary values = its cell values.
+    std::vector<Vec3> rU;
+    std::vector<scalar> arith;
+    const bool moving = meshMoving() && ctx_->mesh().moving();
+    if (moving) {
+        fv::surfaceScalarField mp(ctx, "meshPhi", scalar(0));
+        mp.values() = meshPhi_.clone();
+        rU = fv::fvc::reconstruct(mp).internalToHost();
+        arith = euler::reactingArithmeticFaces(*U_).toHost();
+        for (label i = 0; i < U_->nPatches(); ++i) {
+            const fv::PatchField<Vec3>& up = U_->patchField(i);
+            const std::string& t = up.type();
+            if (t == "slip" || t == "partialSlip" || t == "fixedNormalSlip" || t == "directionMixed") {
+                for (label k = 0; k < up.size(); ++k) arith[static_cast<std::size_t>(up.boundaryStart() + k)] = 0;
+            }
+        }
+        for (std::size_t c = 0; c < U.size(); ++c) U[c] = U[c] - rU[c];
+        for (std::size_t b = 0; b < UB.size(); ++b) {
+            if (arith[b] != 0) UB[b] = UB[b] - rU[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pm.nInternalFaces()) + b])];
+        }
+    }
     const std::vector<scalar> phiFv = phi_->values().toHost();
     std::vector<scalar> phi(static_cast<std::size_t>(pm.nFaces()), scalar(0));
     for (std::size_t i = 0; i < phiFv.size(); ++i) phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
-    (void)nInt;
 
     std::vector<scalar> dVfPoly;
-    const fv::IsoAdvection::Stats st = iso_->advect(alpha, alphaB, U, UB, phi, dt, dVfPoly);
+    const fv::IsoAdvection::Stats st = iso_->advect(alpha, alphaB, U, UB, phi, dt, dVfPoly, Vsc0, Vsc);
+    if (moving) {
+        // U += fvc::reconstruct(mesh.phi()): U - r + r, as OpenFOAM.
+        for (std::size_t c = 0; c < U.size(); ++c) U[c] = U[c] + rU[c];
+        for (std::size_t b = 0; b < UB.size(); ++b) {
+            if (arith[b] != 0) UB[b] = UB[b] + rU[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pm.nInternalFaces()) + b])];
+        }
+        U_->internal().assign(U);
+        U_->boundary().assign(UB);
+    }
     log_ << "Number of isoAdvector surface cells = " << st.nSurfaceCells << "\n";
     log_ << "isoAdvection: Before conservative bounding: min(alpha) = " << num(st.minBefore)
          << ", max(alpha) = 1 + " << num(st.maxBefore) << "\n";
@@ -196,18 +236,43 @@ void InterIsoSolver::solveIsoAlpha(bool firstIter, bool multipleOuter) {
         }
     }
     const scalar dt = static_cast<scalar>(time_->deltaT());
+    // Moving mesh: alpha *= Vsc0/Vsc in each advection (V0/V, or within
+    // sub-cycles the volumes interpolated to the sub-cycle's start and end
+    // times, as fvMesh::Vsc0/Vsc).
+    const bool moving = meshMoving() && ctx_->mesh().moving();
+    const std::vector<scalar>& V = iso_->cellVolumes();
+    std::vector<scalar> vsc0, vsc;
+    auto volumes = [&](double f0, double f1) -> bool {
+        if (!moving) return false;
+        vsc0.resize(V.size());
+        vsc.resize(V.size());
+        for (std::size_t c = 0; c < V.size(); ++c) {
+            const scalar v0 = isoV0_[c], v = V[c];
+            vsc0[c] = f0 > 1e-15 ? v0 + static_cast<scalar>(f0) * (v - v0) : v0;
+            vsc[c] = f1 < 1 - 1e-15 ? v0 + static_cast<scalar>(f1) * (v - v0) : v;
+        }
+        return true;
+    };
     if (nAlphaSubCycles_ > 1) {
         const label nf = ctx_->nFaces();
         Array<scalar> sum(nf);
         zeroFill(nf, sum.data());
         const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
+        // Time::subCycle: the time steps back to the step start and
+        // advances by dt/n in each sub-cycle.
+        const double tEnd = time_->value(), dtd = time_->deltaT();
+        const double dtsd = dtd / static_cast<double>(nAlphaSubCycles_);
+        double ts = tEnd - dtd;
         for (label i = 0; i < nAlphaSubCycles_; ++i) {
-            isoAlphaEqn(dts);
+            ts += dtsd;
+            const double f1 = (ts - (tEnd - dtd)) / dtd;
+            const double f0 = ((ts - dtsd) - (tEnd - dtd)) / dtd;
+            isoAlphaEqn(dts, volumes(f0, f1) ? &vsc0 : nullptr, &vsc);
             accumulate(nf, dts / dt, rhoPhi_->values().data(), sum.data());
         }
         rhoPhi_->values() = std::move(sum);
     } else {
-        isoAlphaEqn(dt);
+        isoAlphaEqn(dt, volumes(0, 1) ? &vsc0 : nullptr, &vsc);
     }
     if (multipleOuter && !firstIter) blendFlow(false);
     updateRho();
@@ -232,9 +297,34 @@ void InterIsoSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (meshDynamic()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
+        // With refinement the first line comes before the mesh update (run).
+        if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // mesh.update(); gh and ghf on the moved mesh; with correctPhi
+            // the corrected flux of Uf made relative, then the mixture.
+            if (outer == 1) isoV0_ = iso_->cellVolumes();
+            moveMesh(correctPhi, final);
+            iso_->meshMoved();
+            makeGh(false);
+            if (correctPhi) correctMixture();
+            profileMark("mesh motion");
+        } else if (outer == 1 && topoChanged_) {
+            // The mesh was refined (this solver was rebuilt on it): gh and
+            // ghf of the new mesh; with correctPhi the flux of the mapped
+            // Uf, CorrectPhi, the mixture.
+            makeGh(false);
+            if (correctPhi) {
+                correctPhiTopoChange();
+                correctMixture();
+            }
+            profileMark("mesh motion");
+        }
         storePrevIter();
         solveIsoAlpha(outer == 1, nOuter > 1);
         correctMixture();
@@ -253,6 +343,7 @@ void InterIsoSolver::step() {
             profileMark("turbulence");
         }
     }
+    topoChanged_ = false;
 }
 
 }  // namespace vela::solvers

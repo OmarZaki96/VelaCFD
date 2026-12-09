@@ -671,6 +671,13 @@ IsoAdvection::IsoAdvection(const PolyMesh& mesh, const Controls& controls)
 
 IsoAdvection::~IsoAdvection() = default;
 
+void IsoAdvection::meshMoved() {
+    geo_ = computeGeometry(mesh_);
+    for (label f = 0; f < mesh_.nFaces(); ++f) magSf_[sz(f)] = mag(geo_.faceAreas[sz(f)]);
+    interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
+    cutter_ = std::make_unique<Cutter>(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
+}
+
 std::vector<scalar> IsoAdvection::surfaceIntegrate(const std::vector<scalar>& s) const {
     const label nCells = mesh_.nCells, nFaces = mesh_.nFaces();
     std::vector<scalar> out(sz(nCells), 0);
@@ -682,7 +689,8 @@ std::vector<scalar> IsoAdvection::surfaceIntegrate(const std::vector<scalar>& s)
         if (emptyFace(f)) continue;
         out[sz(mesh_.owner[sz(f)])] += s[sz(f)];
     }
-    for (label c = 0; c < nCells; ++c) out[sz(c)] /= geo_.cellVolumes[sz(c)];
+    const std::vector<scalar>& V = vsc_ ? *vsc_ : geo_.cellVolumes;
+    for (label c = 0; c < nCells; ++c) out[sz(c)] /= V[sz(c)];
     return out;
 }
 
@@ -837,7 +845,8 @@ void IsoAdvection::limitFluxes(const std::vector<scalar>& alpha, const std::vect
 
 IsoAdvection::Stats IsoAdvection::advect(std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
                                          const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
-                                         const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf) {
+                                         const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
+                                         const std::vector<scalar>* Vsc0, const std::vector<scalar>* Vsc) {
     const label nFaces = mesh_.nFaces(), nCells = mesh_.nCells;
     Stats stats;
     // Upwind volumes phi alpha_upwind dt (interpolated as OpenFOAM's
@@ -858,10 +867,15 @@ IsoAdvection::Stats IsoAdvection::advect(std::vector<scalar>& alpha, const std::
     cutter_->ap = interp_->pointValues(alpha, alphaB);
     std::vector<char> checkBounding(sz(nCells), 0);
     stats.nSurfaceCells = timeIntegratedFlux(alpha, U, UB, phi, dt, dVf, checkBounding);
+    if (Vsc0 && Vsc) {
+        for (label c = 0; c < nCells; ++c) alpha[sz(c)] *= (*Vsc0)[sz(c)] / (*Vsc)[sz(c)];
+        vsc_ = Vsc;
+    }
 
     limitFluxes(alpha, phi, dt, dVf, checkBounding, stats);
 
     const std::vector<scalar> div = surfaceIntegrate(dVf);
+    vsc_ = nullptr;
     for (label c = 0; c < nCells; ++c) alpha[sz(c)] = alpha[sz(c)] - div[sz(c)];
     scalar mx = -std::numeric_limits<scalar>::max(), mn = std::numeric_limits<scalar>::max();
     for (label c = 0; c < nCells; ++c) {
