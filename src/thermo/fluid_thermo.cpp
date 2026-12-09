@@ -40,6 +40,7 @@ void readPoly(const io::Dictionary& d, const std::string& name, scalar (&c)[Ther
 const std::vector<io::UnreadRule> thermoRules = {
     // Comments and alternatives that tutorials keep in the file.
     {"mixture/specie/nMoles", L::quiet},
+    {"*/specie/nMoles", L::quiet},  // multi-component species
     {"mixture/specie/massFraction", L::quiet},
     // pRef of the buoyant tutorials (hotRoom), which OpenFOAM v1912 does
     // not read either.
@@ -135,7 +136,7 @@ double dimensionedValue(const io::Dictionary& d, const std::string& key) {
 
 }  // namespace
 
-ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase) {
+ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase, bool constMultiComponent) {
     ThermoSettings s;
     s.file = c.constantDir() + "/thermophysicalProperties" + (phase.empty() ? "" : "." + phase);
     if (!io::fileExists(s.file)) {
@@ -145,10 +146,11 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
     }
     io::Dictionary d = io::readDictionary(s.file, c.parseOptions());
     io::notices().watch(d, s.file, thermoRules);
-    return parseThermoSettings(std::move(d), s.file, &c);
+    return parseThermoSettings(std::move(d), s.file, &c, constMultiComponent);
 }
 
-ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* cp) {
+ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* cp,
+                                   bool constMultiComponent) {
     ThermoSettings s;
     s.file = source;
     s.dict = std::move(dict);
@@ -200,14 +202,22 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("thermo", thermo + " with " + mixture, "single-component fluids");
     const bool gasForm = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
     const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
-    if (multi && !gasForm && !(polyForm && !singleStep))
+    // icoReactingMultiphaseInterFoam's phases: incompressible species with
+    // constant or polynomial properties.
+    const bool icoForm = constMultiComponent && mixture == "multiComponentMixture" &&
+                         (transport == "const" || transport == "polynomial") &&
+                         (thermo == "hConst" || thermo == "hPolynomial") &&
+                         (eos == "rhoConst" || eos == "incompressiblePerfectGas" || eos == "icoPolynomial" ||
+                          eos == "Boussinesq");
+    if (multi && !gasForm && !(polyForm && !singleStep) && !icoForm)
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
                     "sutherland/janaf/perfectGas or polynomial/hPolynomial/icoPolynomial with a multi-component "
                     "mixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
-        eos != "rPolynomial" && eos != "icoPolynomial")
+        eos != "rPolynomial" && eos != "icoPolynomial" && eos != "Boussinesq")
         refuseModel("equationOfState", eos,
-                    "perfectGas, rhoConst, incompressiblePerfectGas, perfectFluid, rPolynomial, icoPolynomial");
+                    "perfectGas, rhoConst, incompressiblePerfectGas, perfectFluid, rPolynomial, icoPolynomial, "
+                    "Boussinesq");
     // OpenFOAM v1912 builds hePsiThermo only with perfectGas (psi = 0 otherwise).
     if (eos != "perfectGas" && s.type == "hePsiThermo")
         refuseModel("equationOfState", eos + " with hePsiThermo", "perfectGas with hePsiThermo; use heRhoThermo");
@@ -234,6 +244,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 : eos == "perfectFluid"  ? ThermoProperties::perfectFluid
                 : eos == "rPolynomial"   ? ThermoProperties::rPolynomial
                 : eos == "icoPolynomial" ? ThermoProperties::icoPolynomial
+                : eos == "Boussinesq"    ? ThermoProperties::Boussinesq
                                          : ThermoProperties::incompressiblePerfectGas;
         if (eos != "perfectGas") {
             const io::Dictionary& ed = mix.subDict("equationOfState");
@@ -249,6 +260,10 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 for (int i = 0; i < 5; ++i) p.C[i] = static_cast<scalar>(c[i]);
             } else if (eos == "icoPolynomial") {
                 readPoly(ed, "rhoCoeffs", p.rhoC);
+            } else if (eos == "Boussinesq") {
+                p.rho0 = static_cast<scalar>(ed.get<double>("rho0"));
+                p.T0 = static_cast<scalar>(ed.get<double>("T0"));
+                p.beta = static_cast<scalar>(ed.get<double>("beta"));
             } else {
                 p.pRef = static_cast<scalar>(ed.get<double>("pRef"));
             }
@@ -272,6 +287,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             // hs = integral of Cp, offset so that it equals Hf at Tstd.
             p.capacity = ThermoProperties::hPolynomial;
             p.Hf = static_cast<scalar>(td.get<double>("Hf"));
+            (void)td.get<double>("Sf");  // required by OpenFOAM; entropy only
             readPoly(td, "CpCoeffs", p.CpC);
             p.hC[0] = 0;
             for (int i = 0; i < ThermoProperties::kPoly; ++i) p.hC[i + 1] = p.CpC[i] / static_cast<scalar>(i + 1);

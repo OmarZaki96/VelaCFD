@@ -1673,8 +1673,10 @@ scalar ChtMultiRegionSolver::solidDiffusionNumber() const {
 }
 
 void ChtMultiRegionSolver::write() {
+    case_->setTimePrecision(time_->control().timePrecision);
     for (auto& rp : regions_) {
         Region& r = *rp;
+        if (r.cs) r.cs->setTimePrecision(time_->control().timePrecision);
         if (r.fluid) {
             r.fluid->writeFieldsRho();
             continue;

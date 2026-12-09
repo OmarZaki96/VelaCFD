@@ -240,6 +240,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/inter_iso_openfoam_validation.sh build "$RUNNER_TEMP/interIso"
+      - name: N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh build "$RUNNER_TEMP/icoReactingMultiphase"
       - name: Compressible N-phase VOF (compressibleMultiphaseInterFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

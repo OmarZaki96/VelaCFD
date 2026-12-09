@@ -182,6 +182,7 @@ void IncompressibleSolver::updateStaticPressure(bool setReferenceLevel) {
 }
 
 void IncompressibleSolver::continuityErrors() {
+    if (!logContinuityErrors_) return;
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
     const auto contErr = fv::fvc::div(*phi_);

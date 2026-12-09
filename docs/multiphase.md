@@ -1528,3 +1528,56 @@ cells of OpenFOAM's own alpha by 1e-5 at the fifth step. Each comparison is
 repeated with rho of water (frozen flow: the velocity) raised by 0.1% in the
 VelaCFD copy and must fail, and a determinism gate requires identical bytes
 from two runs (and different bytes after a one-ULP change of rho).
+
+## icoReactingMultiphaseInterFoam cases
+
+A case whose `system/controlDict` names `application icoReactingMultiphaseInterFoam;`
+runs OpenFOAM's (v1912) N-phase VOF solver with heat and mass transfer
+(`src/solvers/ico_reacting_multiphase_inter.cpp`): incompressible phases that
+share one temperature, each with its own thermophysical model, species in
+multi-component phases, Lee phase change and melting solids.
+
+- **Phase system** (`constant/phaseProperties`, `type
+  massTransferMultiphaseSystem`): phases of type `pureMovingPhaseModel`,
+  `pureStaticPhaseModel`, `pureStaticSolidPhaseModel` (heSolidThermo) and
+  `multiComponentMovingPhaseModel`, each read from
+  `thermophysicalProperties.<phase>` (rhoConst, incompressiblePerfectGas,
+  icoPolynomial or Boussinesq; hConst or hPolynomial; const or polynomial
+  transport). Phases are taken in OpenFOAM's hash-table order, which fixes
+  the order of every sum. `surfaceTension` (constant) per pair,
+  `interfacePorous` (VollerPrakash) and `massTransferModel` (Lee, on the
+  temperature, optionally naming the specie it feeds).
+- **Phase fractions.** Every phase is moved by MULES with the pair-wise
+  compression of `cAlphas`, the mass-transfer sources and `nAlphaSubCycles`
+  and `nAlphaCorr`; static phases are carried by the mixture flux too.
+  Species of multi-component phases are carried as volume fractions with
+  `cYi`, then converted to mass fractions.
+- **Momentum, pressure, energy.** rho is solved from continuity; the
+  momentum equation gets the interface porosity, the p_rgh equation the
+  volume sources of the mass transfer, and the temperature equation (in
+  rhoCp form) the latent heat of the Lee models. The time step also obeys
+  `maxAlphaDdt` and `maxDi` (diffusion number of static phases).
+- **Turbulence:** laminar, kEpsilon (RAS), Smagorinsky and kEqn (LES), the
+  models OpenFOAM v1912 builds for this solver.
+- **Not yet:** other mass transfer models, more than one model per specie,
+  `nYiSubCycles` > 1, `nOuterCorrectors` > 1, fvOptions, LTS and ddt schemes
+  other than Euler, decomposed runs and coupled patches are refused.
+
+`tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh <build-dir>`
+runs OpenFOAM v1912 `icoReactingMultiphaseInterFoam` and `vela -strict` with
+the linear solvers converged to round-off: the inertMultiphaseMultiComponent
+tutorial (4 phases, species, surface tension) to 0.02 s, also with the
+momentum predictor and with Smagorinsky LES; the evaporationMultiComponent
+tutorial (Lee evaporation into vapour.gas, kEpsilon) for 7 steps; and the
+solidMelting2D tutorial (static solid, Boussinesq melt, porosity) to 2 s.
+They agree to 1e-9 (melting: 5e-7) with identical time steps. The
+evaporation tutorial starts from rest, so its first flux through the open
+top is round-off whose sign switches the outlet conditions; OpenFOAM's own
+result then moves by 1e-3 when its pressure tolerance changes. The gate
+therefore uses zero-gradient top conditions with a fixed p_rgh, and starts
+the two liquid rows under the surface above Tactivate so evaporation acts
+from the first step. The melt convection grows OpenFOAM's own round-off
+tenfold per second, so that case stops at 2 s and is compared to 1e-6. Each
+comparison is repeated with the density of oil or the Lee coefficient raised
+by 0.1% and must fail, and a determinism gate requires identical bytes from
+two runs (and different bytes after a one-ULP change of a density).

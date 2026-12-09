@@ -2264,6 +2264,7 @@ void CompressibleSolver::addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<
 
 void CompressibleSolver::writeFieldsRho() {
     mem::synchronize();
+    case_.setTimePrecision(time_->control().timePrecision);
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<io::FieldData> data;
     data.push_back(toFieldData(*U_, Udata_));

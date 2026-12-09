@@ -1147,6 +1147,7 @@ void InterSolver::setDeltaT(bool initial, scalar co, scalar aCo) {
     }
     double maxFact = maxCo / (co + 1e-15);
     if (alphaCourantControl_) maxFact = std::min(maxFact, c.dict.get<double>("maxAlphaCo") / (aCo + 1e-15));
+    maxFact = std::min(maxFact, extraMaxDeltaTFactor());
     const double fact = std::min(std::min(maxFact, 1.0 + 0.1 * maxFact), 1.2);
     time_->setDeltaT(std::min(fact * dt, maxDeltaT));
     log_ << "deltaT = " << num(time_->deltaT()) << "\n";
@@ -1389,6 +1390,7 @@ int InterSolver::run() {
             (void)case_.control().dict.get<double>("maxAlphaCo");
             alphaCourantNumber(am, ac);
             log_ << "Interface Courant Number mean: " << num(am) << " max: " << num(ac) << "\n";
+            logAlphaCourantExtras();
         }
         setDeltaT(false, co, ac);
         time_->increment();

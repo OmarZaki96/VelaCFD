@@ -102,6 +102,7 @@ void RunTime::adjustDeltaTForWrite() {
 void RunTime::increment() {
     dt0_ = index_ > startIndex_ ? lastDt_ : dt_;
     lastDt_ = dt_;
+    const double oldT = t_;
     t_ += dt_;
     ++index_;
     // Snap to round-off of the time name, as OpenFOAM does for clean names.
@@ -119,6 +120,24 @@ void RunTime::increment() {
         }
     } else {
         throw std::runtime_error("controlDict: writeControl " + wc + " is not supported");
+    }
+    // OpenFOAM Time::operator++: at a write time, raise timePrecision until
+    // the name read back differs from the previous time by deltaT (within
+    // max(min(10^-precision, 0.1 deltaT), SMALL)); the raised precision stays.
+    if (writeTime_) {
+        const int maxPrecision = 3 + 15;  // 3 - log10(SMALL)
+        const double tol = std::max(std::min(std::pow(10.0, -control_.timePrecision), 0.1 * dt_), 1e-15);
+        auto off = [&] {
+            char* end = nullptr;
+            const double v = std::strtod(name_.c_str(), &end);
+            return end != name_.c_str() && std::abs(v - oldT - dt_) > tol;
+        };
+        if (off()) {
+            while (control_.timePrecision < maxPrecision && off()) {
+                ++control_.timePrecision;
+                name_ = io::timeName(t_, control_);
+            }
+        }
     }
 }
 
@@ -1446,6 +1465,7 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
 
 void IncompressibleSolver::writeFields() {
     mem::synchronize();
+    case_.setTimePrecision(time_->control().timePrecision);
     const auto t0 = std::chrono::steady_clock::now();
     const std::vector<io::FieldData> data = collectFieldData(false);
     std::vector<const io::FieldData*> ptrs;

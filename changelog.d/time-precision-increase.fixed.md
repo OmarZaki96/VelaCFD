@@ -1,0 +1,2 @@
+- Time directories are named as OpenFOAM names them when an adjustable time step makes a write time need more digits: `timePrecision` is raised until the name tells the time apart from the previous one (OpenFOAM's "Increased the timePrecision" rule), instead of writing a rounded name.
+- `hPolynomial` thermo now reads `Sf` (required by OpenFOAM), and `nMoles` of multi-component species is no longer reported as unread.

@@ -73,6 +73,11 @@ public:
     // co, alphaCo: the Courant numbers just computed for this time step
     // (alphaCo unused when initial).
     void setDeltaT(bool initial, scalar co, scalar alphaCo);
+    // Extra upper bound on maxDeltaFact (icoReactingMultiphaseInterFoam's
+    // alpha-ddt and diffusion limits); none by default.
+    virtual double extraMaxDeltaTFactor() const { return 1e300; }
+    // Further lines logged after the interface Courant number.
+    virtual void logAlphaCourantExtras() {}
     // Local time stepping (ddtSchemes default localEuler): the per-cell
     // reciprocal time step from the local flow and interface Courant
     // numbers, smoothed and damped (OpenFOAM VoF setRDeltaT.H).

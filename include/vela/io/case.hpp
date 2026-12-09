@@ -150,6 +150,9 @@ public:
     const ParseOptions& parseOptions() const { return parse_; }
 
     const ControlDict& control() const { return control_; }
+    // OpenFOAM raises timePrecision at run time when a write-time name would
+    // not tell neighbouring times apart (Time::operator++).
+    void setTimePrecision(int p) { control_.timePrecision = p; }
     const Dictionary& fvSchemes() const { return fvSchemes_; }
     const Dictionary& fvSolution() const { return fvSolution_; }
     // Re-read system/ files (runTimeModifiable).
