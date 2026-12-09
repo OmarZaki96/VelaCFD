@@ -1316,6 +1316,29 @@ variants with pattern/group selectors and extra caseProperties entries,
 `-parallel`, three cases both tools stop on, and a must-fail control: all
 identical.
 
+## PDRblockMesh
+
+```bash
+vela PDRblockMesh [-case <dir>] [-dict <file>] [-noClean] [-time <time>]
+```
+
+Writes a rectilinear polyMesh from `system/PDRblockMeshDict`, as OpenFOAM
+v1912's PDRblockMesh does: for each of `x`, `y`, `z` the control `points`
+(times `scale`), `nCells` per segment and optional expansion `ratios`
+(negative means the inverse); `boundary` entries name a type and the block
+faces they take (0/1 x-min/max, 2/3 y, 4/5 z); the faces no entry takes go
+to `defaultPatch` (`defaultFaces`, `empty`). Point, face and patch order,
+the boundary file and the log are OpenFOAM's (duplicate, invalid and
+already-used faces are ignored with its warnings).
+
+### Validation
+
+The `PDRblockMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the mesh and the log for the three tutorials that run it and 11
+variants (no ratios, uniform lists, scale, default patch, ignored faces,
+one-cell segments, non-monotonic and miscounted inputs, `-time`, `-noClean`,
+`-dict`): all identical.
+
 ## chemkinToFoam
 
 ```bash

@@ -75,6 +75,10 @@
 #                 OpenFOAM's: listed times for every selection option (and
 #                 what -rm leaves) on a case with odd time names and
 #                 processor directories; regions of every tutorial
+#   PDRblockMesh  `vela PDRblockMesh` against PDRblockMesh: the polyMesh and
+#                 the log for the three tutorials and variants (no ratios,
+#                 uniform lists, scale, default patch, duplicate/invalid
+#                 faces, -dict, -time, -noClean)
 #   chemkinToFoam  `vela chemkinToFoam` against chemkinToFoam: the reactions
 #                 and thermo files for every tutorial CHEMKIN set, a crafted
 #                 mechanism using every rate type and keyword (in four unit
@@ -4222,6 +4226,75 @@ H+O2=HO2 1e10 0 0\n HV / 1 /
 
 EOF2
     rm -rf "${K:?}"
+fi
+
+if selected PDRblockMesh; then
+    P=$WORK/PDRblockMesh
+    rm -rf "${P:?}" && mkdir -p "$P"
+    pdr_pair() {  # name dir [args...]: run both on copies, compare log and mesh
+        local name=$1 dir=$2
+        shift 2
+        rm -rf "$dir.of" "$dir.vela"
+        cp -r "$dir" "$dir.of" && cp -r "$dir" "$dir.vela"
+        local orc=0 vrc=0
+        (cd "$dir.of" && PWD=$dir.of PDRblockMesh "$@" >log.pdr 2>&1) || orc=$?
+        (cd "$dir.vela" && "$BUILD/vela" PDRblockMesh "$@" >log.pdr 2>&1) || vrc=$?
+        if [ $orc -ne 0 ]; then
+            if [ $vrc -ne 0 ]; then echo "ok   $name (both stop)"
+            else echo "FAIL $name: OpenFOAM stops, vela PDRblockMesh does not"; fail=1; fi
+            return
+        fi
+        if [ $vrc -ne 0 ]; then echo "FAIL $name: vela PDRblockMesh failed: $(tail -1 "$dir.vela/log.pdr")"; fail=1; return; fi
+        # (warnings compared by their text only)
+        if ! diff <(sed -n '/^Create time/,$p' "$dir.of/log.pdr" | grep -v 'FOAM Warning\|    From \|    in file' |
+            sed 's/^    Patch: /Warning: Patch: /') "$dir.vela/log.pdr" >/dev/null; then
+            echo "FAIL $name: logs differ"; fail=1; return; fi
+        local inst=constant
+        [ "${1:-}" = -time ] && inst=$2
+        local res
+        if ! res=$(python3 "$HERE/compare_block_mesh.py" "$dir.of/$inst/polyMesh" "$dir.vela/$inst/polyMesh"); then
+            echo "$res" | head -5; echo "FAIL $name"; fail=1; return; fi
+        if [ "$(cd "$dir.of" && find . -path '*polyMesh*' | sort)" != "$(cd "$dir.vela" && find . -path '*polyMesh*' | sort)" ]; then
+            echo "FAIL $name: different files"; fail=1; return; fi
+        echo "ok   $name ($res)"
+    }
+    for c in mesh/PDRblockMesh/box0 combustion/PDRFoam/pipeLattice preProcessing/PDRsetFields/simplePipeCage; do
+        n=$(basename "$c")
+        cp -r "$TUT/$c" "$P/$n"
+        rm -rf "$P/$n/constant/polyMesh"
+        pdr_pair "PDRblockMesh_$n" "$P/$n"
+    done
+    # Variants of box0.
+    B=$P/box0
+    pdr_variant() {  # name python-edit [args...]
+        local name=$1 edit=$2
+        shift 2
+        rm -rf "$P/$name" && cp -r "$B" "$P/$name"
+        python3 - "$P/$name/system/PDRblockMeshDict" "$edit" <<'PY'
+import sys
+p, edit = sys.argv[1], sys.argv[2]
+s = open(p).read()
+for part in edit.split("|"):
+    a, b = part.split("=>")
+    s = s.replace(a, b)
+open(p, "w").write(s)
+PY
+        pdr_pair "PDRblockMesh_$name" "$P/$name" "$@"
+    }
+    pdr_variant noRatios "    ratios  ( -5.16 1 5.16 );=>"
+    pdr_variant uniform "nCells  ( 10 10 );=>nCells  ( 4 4 );|ratios  ( 1 5.16 );=>ratios  ( 2 2 );"
+    pdr_variant scale "scale   1;=>scale   0.001;"
+    pdr_variant noDefault "defaultPatch=>otherPatch|faces   ( 4 );=>faces   ( 4 4 7 1 );"
+    pdr_variant allDefault "boundary=>boundaryUnused"
+    pdr_variant notMonotonic "( 0.00 4.80 17.26 )=>( 0.00 18 17.26 )"
+    pdr_variant badCount "nCells  ( 10 10 );=>nCells  ( 10 );"
+    pdr_variant oneCell "nCells  ( 10 10 );=>nCells  ( 1 3 );"
+    pdr_variant time "scale   1;=>scale   1;" -time 0.5
+    mkdir -p "$P/time/constant/polyMesh/sets" && touch "$P/time/constant/polyMesh/sets/x"
+    pdr_pair PDRblockMesh_noClean "$P/time" -noClean
+    cp "$B/system/PDRblockMeshDict" "$P/time/system/otherDict"
+    pdr_pair PDRblockMesh_dict "$P/time" -dict system/otherDict
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${P:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
