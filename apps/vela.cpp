@@ -22,6 +22,7 @@
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
+#include "vela/solvers/compressible_multiphase_inter.hpp"
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/dpm.hpp"
 #include "vela/solvers/drift_flux.hpp"
@@ -33,6 +34,7 @@
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
 #include "vela/solvers/lagrangian.hpp"
+#include "vela/solvers/reacting_parcel.hpp"
 #include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
@@ -84,6 +86,7 @@ using namespace vela;
 enum class Kind {
     chem,
     compressibleInter,
+    compressibleMultiphaseInter,
     fire,
     interPhaseChange,
     interCondensatingEvaporating,
@@ -139,6 +142,8 @@ enum class Kind {
     electrostatic,
     dsmc,
     dsmcInitialise,
+    reactingParcel,
+    spray,
     mhd,
     magnetic,
     md,
@@ -203,6 +208,12 @@ const std::vector<Application> applications = {
     {"MPPICFoam", Kind::mppic,
      "DPMFoam with an MPPIC cloud: packing, damping and isotropy models instead of resolved collisions (laminar; "
      "-cloud <name>)"},
+    {"reactingParcelFoam", Kind::reactingParcel,
+     "transient compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer and "
+     "evaporation, one- or two-way coupled; -cloud <name>)"},
+    {"sprayFoam", Kind::spray,
+     "transient compressible reacting flow (hePsiThermo) with a spray cloud (cone nozzle injection, evaporation, "
+     "ReitzDiwakar breakup)"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"reactingFoam", Kind::reacting,
@@ -236,6 +247,8 @@ const std::vector<Application> applications = {
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
+     "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
@@ -510,6 +523,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::MultiphaseEulerSolver>(o, label.c_str());
             case Kind::compressibleInter:
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
+            case Kind::compressibleMultiphaseInter:
+                return apps::runSolver<solvers::CompressibleMultiphaseInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:
                 return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str());
             case Kind::boussinesqPimple:
@@ -574,6 +589,11 @@ int main(int argc, char** argv) {
                 if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
                 solvers::DPMSolver::mppic() = true;
                 return apps::runSolver<solvers::DPMSolver>(o, label.c_str());
+            case Kind::reactingParcel:
+                if (!o.cloud.empty()) solvers::ReactingParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str());
+            case Kind::spray:
+                return apps::runSolver<solvers::SpraySolver>(o, label.c_str());
             case Kind::potential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {

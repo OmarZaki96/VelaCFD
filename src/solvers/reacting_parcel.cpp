@@ -1,0 +1,425 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// reactingParcelFoam (vela/solvers/reacting_parcel.hpp).
+#include "vela/solvers/reacting_parcel.hpp"
+
+#include <algorithm>
+#include <ostream>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::solvers {
+
+std::string& ReactingParcelSolver::cloudName() {
+    static std::string name = "reactingCloud1";
+    return name;
+}
+
+ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray)
+    : ReactingSolver(caseDir, log, !spray, false, !spray), spray_(spray) {
+    const fv::FvContext& ctx = *ctx_;
+    const std::string app = spray ? "sprayFoam" : "reactingParcelFoam";
+    if (parallel::active())
+        io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
+    if (thermo_->he().name() != "h" && thermo_->he().name() != "e")
+        throw std::runtime_error(app + ": the energy must be h or e");
+    const io::Dictionary& d = algorithmDict();
+    if (!spray && d.getOrDefault<bool>("SIMPLErho", false))
+        io::refuse("PIMPLE", app + ": SIMPLErho is not supported yet");
+    if (!d.getOrDefault<bool>(spray ? "solveFlow" : "solvePrimaryRegion", true))
+        io::refuse("PIMPLE", app + (spray ? ": solveFlow" : ": solvePrimaryRegion") + " false is not supported yet");
+    readGravity();
+    if (!spray) {
+        makeGh();
+        // Force p_rgh to be consistent with p.
+        pRghFromP();
+        // createDpdt.H: the old level of p.
+        pt0_.ensure0(pt_->internal(), pt_->boundary());
+    }
+    // createRadiationModel.H.
+    radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
+    if (radiation_)
+        radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+    if (!spray) {
+        const std::string f = case_.constantDir() + "/surfaceFilmProperties";
+        if (io::fileExists(f)) {
+            static io::Dictionary sf;
+            sf = io::readDictionary(f, case_.parseOptions());
+            const std::string m = sf.getOrDefault<std::string>("surfaceFilmModel", "none");
+            if (m != "none" && sf.getOrDefault<bool>("active", true))
+                io::refuse("surfaceFilmProperties",
+                           "reactingParcelFoam: surface film model " + m + " is not supported yet");
+        }
+    }
+
+    polyGeometry_ = computeGeometry(*polyMesh_);
+    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
+    log_ << (spray ? "\nConstructing spray cloud\n" : "\nConstructing reacting cloud\n");
+    cloud_ = std::make_unique<lagrangian::KinematicCloud>(
+        spray ? std::string("sprayCloud") : cloudName(), case_, *trackMesh_, g_, log_, "", false,
+        spray ? lagrangian::CloudKind::reacting : lagrangian::CloudKind::reactingMultiphase, spray);
+    cloud_->readRestart(case_.dir() + "/" + startTimeName_);
+    // SLGThermo: the cloud reads the liquids and solids of the carrier's
+    // thermophysicalProperties (its own copy of the file).
+    for (const char* k : {"liquids", "solids"})
+        if (const io::Entry* e = thermo_->settings().dict.findEntry(k)) {
+            e->markUsed();
+            if (e->isDict())
+                for (const std::string& key : e->dict().keys())
+                    if (const io::Entry* c = e->dict().findEntry(key)) c->markUsed();
+        }
+    cloud_->setCarrier(&rho_->internal(), &U_->internal(), &thermo_->mu().internal(), &U_->boundary());
+    Cpc_ = Array<scalar>(ctx.nCells());
+    kappac_ = Array<scalar>(ctx.nCells());
+    {
+        std::vector<const Array<scalar>*> Y;
+        for (label i = 0; i < thermo_->nSpecies(); ++i) Y.push_back(&thermo_->Y(i).internal());
+        cloud_->setThermoCarrier(&thermo_->T().internal(), &Cpc_, &kappac_, &pt_->internal(),
+                                 thermo_->settings().species, thermo_->settings().speciesProps, Y);
+    }
+    if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
+            io::refuse("interpolationSchemes",
+                       "cellPoint interpolation of U on a mesh with symmetry or wedge patches (point constraints) "
+                       "is not supported yet");
+    }
+    updateCloudCarrier();
+    reportNotices(false);
+    mem::synchronize();
+}
+
+ReactingParcelSolver::~ReactingParcelSolver() = default;
+
+void ReactingParcelSolver::updateCloudCarrier() {
+    {
+        std::vector<const Array<scalar>*> Y;
+        for (label i = 0; i < thermo_->nSpecies(); ++i) Y.push_back(&thermo_->Y(i).internal());
+        cloud_->setCarrierY(Y);
+    }
+    // thermo.Cp() and thermo.kappa() of the mixture at the cell state.
+    const thermo::FluidThermo::MixtureView mv = thermo_->mixtureView();
+    const scalar* pc = pt_->internal().data();
+    const scalar* Tc = thermo_->T().internal().data();
+    scalar* cp = Cpc_.data();
+    scalar* ka = kappac_.data();
+    parallel_for(
+        ctx_->nCells(), VELA_LAMBDA(label c) {
+            const thermo::ThermoProperties m = mv.cell(c);
+            cp[c] = m.Cp(pc[c], Tc[c]);
+            ka[c] = m.kappa(pc[c], Tc[c]);
+        });
+    if (!pointInterp_) return;
+    if (cloud_->needsPointValues("rho")) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
+    if (cloud_->needsPointValues("U")) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
+    if (cloud_->needsPointValues("mu"))
+        pointInterp_->interpolate(thermo_->mu().internal(), thermo_->mu().boundary(), muP_);
+    cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr, muP_.size() ? &muP_ : nullptr);
+}
+
+void ReactingParcelSolver::evolveCloud() {
+    updateCloudCarrier();
+    log_ << "Evolving " << cloud_->name() << "\n";
+    cloud_->evolve(time_->value(), time_->deltaT());
+    profileMark("cloud");
+}
+
+void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
+    // == rho*(U & g) + parcels.Sh(he) + Qdot
+    if (!cloud_->coupled()) {
+        addBuoyancyEnergySource(E);
+        ReactingSolver::addEnergySource(E);
+        return;
+    }
+    // OpenFOAM sums the right-hand side first (parcels.Sh(he) is a matrix:
+    // the fields are moved into its source), then subtracts it.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    const FvMeshView m = ctx.mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar* hs = cloud_->hsTrans().data();
+    const scalar* hc = cloud_->hsCoeff().data();
+    const scalar* r = rho_->internal().data();
+    const Vec3* u = U_->internal().data();
+    const Vec3 g = g_;
+    const scalar* qd = chemistry_ ? Qdot_->internal().data() : nullptr;
+    const scalar* he = thermo_->he().internal().data();
+    const bool semi = cloud_->semiImplicitH();
+    Array<scalar> cp;
+    if (semi) {
+        // thermo.Cp() of the mixture as it is now.
+        cp = Array<scalar>(nc);
+        const thermo::FluidThermo::MixtureView mv = thermo_->mixtureView();
+        const scalar* pc = pt_->internal().data();
+        const scalar* Tc = thermo_->T().internal().data();
+        scalar* o = cp.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
+    }
+    const scalar* cpc = semi ? cp.data() : nullptr;
+    scalar* D = E.ldu().diag().data();
+    scalar* S = E.source().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            scalar rd = 0, rs;
+            if (cpc) {
+                // hsTrans/Vdt - fvm::SuSp(hsCoeff/(Cp Vdt), hs) + hsCoeff/(Cp Vdt)*hs
+                const scalar Vdt = V * dt;
+                const scalar sp = hc[c] / (cpc[c] * Vdt);
+                rd = -(V * (sp > 0 ? sp : scalar(0)));
+                rs = -(-(V * (sp < 0 ? sp : scalar(0))) * he[c]);
+                rs -= V * (hs[c] / Vdt);
+                rs -= V * (sp * he[c]);
+            } else {
+                rs = -hs[c] / dt;
+            }
+            rs -= V * (r[c] * dot(u[c], g));
+            if (qd) rs -= V * qd[c];
+            D[c] -= rd;
+            S[c] -= rs;
+        });
+}
+
+void ReactingParcelSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
+    // == parcels.SU(U) (sprayFoam: == rho()*g + parcels.SU(U))
+    const bool grav = spray_;
+    const bool coupled = cloud_->coupled();
+    if (!coupled && !grav) return;
+    const label nc = ctx_->nCells();
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const Vec3* ut = coupled ? cloud_->UTrans().data() : nullptr;
+    const scalar* uc = coupled ? cloud_->UCoeff().data() : nullptr;
+    const Vec3* U = U_->internal().data();
+    const scalar* r = rho_->internal().data();
+    const Vec3 g = g_;
+    const bool semi = coupled && cloud_->semiImplicitU();
+    scalar* D = UEqn.ldu().diag().data();
+    Vec3* S = UEqn.source().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            // rs: the right-hand side matrix's source (OpenFOAM's sign).
+            Vec3 rs{};
+            if (semi) {
+                // UTrans/Vdt - fvm::Sp(UCoeff/Vdt, U) + UCoeff/Vdt*U
+                const scalar Vdt = V * dt;
+                const scalar sp = uc[c] / Vdt;
+                rs = Vec3{} - V * (ut[c] / Vdt);
+                rs = rs - V * (sp * U[c]);
+                D[c] -= -(V * sp);
+            } else if (ut) {
+                rs = Vec3{} - ut[c] / dt;
+            }
+            if (grav) rs = rs - V * (r[c] * g);
+            S[c] = S[c] - rs;
+        });
+}
+
+void ReactingParcelSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
+    // == parcels.SYi(i, Yi)
+    if (!cloud_->coupled()) return;
+    const label nc = ctx_->nCells();
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    const scalar* rt = cloud_->rhoTrans().data() + static_cast<std::size_t>(specie) * nc;
+    const scalar* Y = thermo_->Y(specie).internal().data();
+    const bool semi = cloud_->semiImplicitYi();
+    scalar* D = eqn.ldu().diag().data();
+    scalar* S = eqn.source().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            if (semi) {
+                // fvm::Sp(neg(sf)*sf/(Yi + SMALL), Yi) + pos0(sf)*sf
+                const scalar sf = rt[c] / (dt * V);
+                const scalar ng = sf < 0 ? scalar(1) : scalar(0);
+                const scalar ps = sf >= 0 ? scalar(1) : scalar(0);
+                D[c] -= V * (ng * sf / (Y[c] + scalar(1e-15)));
+                S[c] += V * (ps * sf);
+            } else {
+                S[c] -= -rt[c] / dt;
+            }
+        });
+}
+
+void ReactingParcelSolver::updateMassSources() {
+    // Sum of the specie sources of the last evolve.
+    if (!cloud_->coupled()) {
+        continuitySource_ = continuitySuSp_ = nullptr;
+        return;
+    }
+    const label nc = ctx_->nCells();
+    const int ns = static_cast<int>(thermo_->nSpecies());
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    if (Srho_.size() != nc) {
+        Srho_ = Array<scalar>(nc);
+        rhoSrc_ = Array<scalar>(nc);
+    }
+    const scalar* rt = cloud_->rhoTrans().data();
+    scalar* sr = Srho_.data();
+    scalar* rs = rhoSrc_.data();
+    const bool semi = cloud_->semiImplicitRho();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            scalar sum = 0;
+            for (int i = 0; i < ns; ++i) sum += rt[static_cast<std::size_t>(i) * nc + c];
+            const scalar V = m.V[c];
+            sr[c] = sum / (dt * V);
+            rs[c] = -(-sum / dt);
+        });
+    continuitySource_ = semi ? nullptr : rhoSrc_.data();
+    continuitySuSp_ = semi ? Srho_.data() : nullptr;
+}
+
+void ReactingParcelSolver::addWriteData(std::vector<io::FieldData>& data) const {
+    ReactingSolver::addWriteData(data);
+    data.push_back(toFieldData(*rho_, dimensions(1, -3, 0)));  // rho is AUTO_WRITE
+}
+
+void ReactingParcelSolver::step() {
+    if (spray_) {
+        sprayStep();
+        return;
+    }
+    clearSolverRecords();
+    evolveCloud();
+    storeOldTimesRho();
+    for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
+    const io::Dictionary& d = algorithmDict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.parcelPRgh = true;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    updateMassSources();
+    o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    if (nOuter <= 1) solveContinuity();  // rhoEqn.H
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        if (nOuter > 1) log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        storePrevIterRho();
+        auto UEqn = assembleMomentumRho(final);
+        if (momentumPredictor) {
+            solveMomentumPRgh(*UEqn, final);
+            updateK();
+        }
+        solveSpecies();
+        solveEnergy(final);
+        {
+            const std::vector<scalar> T = thermo_->T().internal().toHost();
+            scalar mn = 1e30f, mx = -1e30f;
+            for (scalar t : T) mn = std::min(mn, t), mx = std::max(mx, t);
+            log_ << "T gas min/max   = " << num(parallel::min(mn)) << ", " << num(parallel::max(mx)) << "\n";
+        }
+        heConvectionWeights_ = nullptr;
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPressurePRgh(*UEqn, o);
+            profileMark("pressure correction");
+        }
+        if (!turbFinalOnly || final) correctTurbulence(final);
+        profileMark("turbulence");
+    }
+    rhoFromThermo();
+}
+
+void ReactingParcelSolver::sprayStep() {
+    // sprayFoam.C: parcels.evolve(), rhoEqn, the PIMPLE loop, rho =
+    // thermo.rho().
+    clearSolverRecords();
+    evolveCloud();
+    storeOldTimesRho();
+    for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
+    const io::Dictionary& d = algorithmDict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.sprayP = true;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    updateMassSources();
+    o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    solveContinuity();  // rhoEqn.H
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        storePrevIterRho();
+        auto UEqn = assembleMomentumRho(final);
+        if (momentumPredictor) {
+            solveMomentum(*UEqn, final);
+            updateK();
+        }
+        solveSpecies();
+        solveEnergy(final);
+        {
+            const std::vector<scalar> T = thermo_->T().internal().toHost();
+            scalar mn = 1e30f, mx = -1e30f;
+            for (scalar t : T) mn = std::min(mn, t), mx = std::max(mx, t);
+            log_ << "T gas min/max   " << num(parallel::min(mn)) << ", " << num(parallel::max(mx)) << "\n";
+        }
+        heConvectionWeights_ = nullptr;
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPressureRho(*UEqn, o);
+            profileMark("pressure correction");
+        }
+        if (!turbFinalOnly || final) correctTurbulence(final);
+        profileMark("turbulence");
+    }
+    rhoFromThermo();
+}
+
+int ReactingParcelSolver::run() {
+    scalar mean = 0, co = 0;
+    courantNumberRho(mean, co);
+    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+    adjustDeltaT(true, co);
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    startFunctionObjects();
+    const auto write = [this] {
+        writeFieldsRho();
+        cloud_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()),
+                      case_.control().writePrecision);
+    };
+    while (time_->running()) {
+        courantNumberRho(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        adjustDeltaT(false, co);
+        time_->increment();
+        ctx_->registry().setTime(time_->value());
+        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        profileMark("other (logging, time control)");
+        mem::orderFreeBlocks();
+        step();
+        ++nIterations_;
+        if (time_->writeTime()) write();
+        logExecutionTime();
+        executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, write)) break;
+        if (nIterations_ == 1) reportNotices(true);
+    }
+    endFunctionObjects();
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+}  // namespace vela::solvers

@@ -309,3 +309,24 @@ title = "Decomposed-run validation against OpenFOAM -parallel"
 shard = "heat-combustion-particles"
 script = "tests/parallel/parallel_validation.sh"
 estimate = 663
+
+[[gate]]
+name = "reactingParcel"
+title = "Reacting parcel cloud validation against OpenFOAM"
+shard = "heat-combustion-particles"
+script = "tests/lagrangian/reacting_validation.sh"
+estimate = 300
+
+[[gate]]
+name = "spray"
+title = "Spray (sprayFoam) validation against OpenFOAM"
+shard = "heat-combustion-particles"
+script = "tests/lagrangian/spray_validation.sh"
+estimate = 300
+
+[[gate]]
+name = "compressibleMultiphaseInter"
+title = "Compressible N-phase VOF (compressibleMultiphaseInterFoam) validation against OpenFOAM"
+shard = "multiphase"
+script = "tests/multiphase/compressible_multiphase_openfoam_validation.sh"
+estimate = 120
