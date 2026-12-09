@@ -604,9 +604,18 @@ functionObjects::Host& IncompressibleSolver::functionObjectHost() {
     return *foHost_;
 }
 
-void IncompressibleSolver::startFunctionObjects() {
+fv::volScalarField* IncompressibleSolver::functionObjectScalar(const std::string& name) {
+    if (!foHost_) return nullptr;
+    const auto& m = static_cast<functionObjects::Host&>(*foHost_).functionObjectScalars;
+    const auto it = m.find(name);
+    return it == m.end() ? nullptr : const_cast<fv::volScalarField*>(it->second);
+}
+
+void IncompressibleSolver::startFunctionObjects() { startFunctionObjects(case_.control().dict); }
+
+void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDict) {
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
-    functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
+    functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
     if (refinement_) {
         std::string list;
         for (const auto& n : functionObjects_->withoutMeshChange()) list += (list.empty() ? "" : ", ") + n;

@@ -683,6 +683,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "adjointOutletPressure, adjointOutletVelocity (adjointShapeOptimizationFoam)",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "compressible::turbulentTemperatureRadCoupledMixed (multi-region cases)",
+            "humidityTemperatureCoupledMixed (multi-region cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
             "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",

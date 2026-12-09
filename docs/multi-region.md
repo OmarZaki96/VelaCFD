@@ -132,6 +132,21 @@ the ambient), with `relaxation` and `qrRelaxation`, as v1912 (including its
 quirk that the wall temperature is recomputed from the enthalpy after each
 solve).
 
+Between a fluid and a solid, `humidityTemperatureCoupledMixed` (the
+windshieldCondensation tutorial) adds a water film on the wall: `mode`
+`inert`, `condensation`, `vaporization` or `condensationAndEvaporation`,
+`specie` (the fluid's vapour mass fraction, for example `H2O` carried by a
+`scalarTransport` function object with `region <fluid>`),
+`carrierMolWeight`, `L`, `Tvap`, the `liquid` properties (`defaultCoeffs
+yes` or NSRDS coefficients) and an initial `thickness`. As v1912, the film
+condenses below the dew point (Magnus formula) with a condensation heat
+transfer coefficient, evaporates above `Tvap` by a Sherwood correlation,
+adds its latent heat and heat capacity to the wall's balance on both sides,
+sets the vapour's wall gradient, and its thickness is written as
+`<specie>Thickness` in the fluid region. `constantMass` and renamed
+`p`/`U`/`rho`/`mu`/`qr` fields are refused; on restart the film starts from
+`thickness` again (v1912 does not read the mass back either).
+
 The enthalpy takes the corresponding `mixedEnergy` condition. Regions solved
 later in an iteration see the temperatures the earlier ones just computed.
 
@@ -329,7 +344,8 @@ patches; cyclic patches in regions; time schemes other than Euler (and
 `steadyState` in solids); the
 `energyCoupling` loops of `SIMPLE`/`PIMPLE` (used by the
 externalCoupledHeater tutorial); function objects other than
-`externalCoupled`. Fluid
+`externalCoupled` and `scalarTransport` (in fluid regions, with
+`region`). Fluid
 regions support what the buoyant solvers do (see
 [heat-transfer.md](heat-transfer.md)).
 
@@ -383,6 +399,8 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | externalSolarLoadSolar (the same with `radiationModel solarLoad`) | chtMultiRegionFoam | 4e-9 |
 | solarBeamWithTrees (the tutorial: fvDOM in two bands, absorbing tree zones, the sun's beam through the open sides; 3 steps) | chtMultiRegionFoam | 1e-9 (air T deviation 1e-10) |
 | reverseBurner (the tutorial to t = 5e-4, lit at once in lean premixed methane: one-step chemistry, PaSR, kEpsilon gas; steady steel solid with an external wall) | chtMultiRegionFoam | gas 1e-9 (species 4e-9, Qdot 2e-9, nut 7e-7), solid 5e-10; identical time steps |
+| windshieldCondensation (the tutorial's dictionaries on a 2-D box: humid cabin air over a 260 K windshield, `humidityTemperatureCoupledMixed` with a 0.1 um film, H2O by `scalarTransport`; 100 steps) | chtMultiRegionFoam | cabin T 2e-11, H2O 5e-10, film 9e-11; glass 7e-14 |
+| windshieldEvaporation (the same with a warm 290 K wall, a 10 um film and drier air) | chtMultiRegionFoam | cabin T 2e-12, H2O 2e-10, film 3e-13 |
 | iceMelting (windshieldDefrost's cabin and ice dictionaries on a 2-D box: warm air next to ice at 274 K, `solidificationMeltingSource`; 20 steps. v1912 blows up on the tutorial's own mesh) | chtMultiRegionFoam | ice 1e-11 (alpha1 3e-12), air 6e-8 |
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
@@ -400,7 +418,8 @@ solver: it sends the first values, archives every `.out` it receives
 Fluid regions compare T, U, p_rgh, p and the turbulence fields. Each
 comparison has a must-fail control (one region's conductivity x 1.001, the
 applied voltage x 1.001 in the Joule heating cases, the air's viscosity
-x 1.001 in the fluid cases, or `htcConst` x 1.001 in the interRegion cases,
+x 1.001 in the fluid cases, `htcConst` x 1.001 in the interRegion cases, or
+the film thickness or `L` x 1.001 in the humidity cases,
 must fail), and a determinism gate runs the transient case twice with
 binary output (identical bytes) and once with a conductivity changed by one
 ULP (different bytes). The ctest `test_cht_multi_region` solves a

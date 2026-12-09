@@ -390,12 +390,14 @@ void setRegionCouplingActive(bool active);
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
 // The same with radiative fluxes (qr, qrNbr) in the energy balance.
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
+// The same with condensation and evaporation on the fluid side's wall.
+inline const char* humidityCoupledTemperatureType() { return "humidityTemperatureCoupledMixed"; }
 // externalWallHeatFluxTemperature (multi-region cases set its coefficients).
 inline const char* externalWallTemperatureType() { return "externalWallHeatFluxTemperature"; }
 // lumpedMassWallTemperature (multi-region cases update its wall temperature).
 inline const char* lumpedMassWallTemperatureType() { return "lumpedMassWallTemperature"; }
 inline bool isCoupledTemperatureType(const std::string& t) {
-    return t == coupledTemperatureType() || t == radCoupledTemperatureType();
+    return t == coupledTemperatureType() || t == radCoupledTemperatureType() || t == humidityCoupledTemperatureType();
 }
 
 }  // namespace vela::fv
