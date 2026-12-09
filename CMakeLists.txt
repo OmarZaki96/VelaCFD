@@ -118,6 +118,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fvc_reconstruct.cpp
   src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
+  src/fv/iso_advection.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_energy.cpp
@@ -180,6 +181,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
   src/solvers/inter_mixing.cpp
+  src/solvers/inter_iso.cpp
   src/solvers/two_phase_euler.cpp
   src/solvers/reacting_multiphase_euler.cpp
   src/solvers/reacting_multiphase_alpha.cpp

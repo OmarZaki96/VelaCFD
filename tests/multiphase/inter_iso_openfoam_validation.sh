@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gates for interIsoFoam: VelaCFD (`vela`) against a real
+# OpenFOAM v1912 interIsoFoam (isoAdvector phase-fraction advection).
+#   damBreak             the tutorial (blockMesh, setFields, snapTol 1e-12,
+#                        clipping), its adjustable time step to 0.15 s
+#   damBreakSubCycles    3 alpha sub-cycles, to 0.1 s
+#   damBreakOuter        2 outer correctors with the momentum predictor
+#                        (alpha re-advected with the mean flow), to 0.05 s
+#   damBreakNoClip       no snapping or clipping, isoFaceTol and surfCellTol
+#                        1e-8, to 0.1 s
+#   damBreakRAS          kEpsilon (k, epsilon, nut and wall functions of the
+#                        interFoam RAS damBreak tutorial, upwind k/epsilon),
+#                        to 0.05 s
+#   damBreakRestart      damBreak restarted from OpenFOAM's own 0.05 s, to
+#                        0.1 s
+#   discInConstantFlow   the frozen-flow tutorial (setAlphaField disc in a
+#                        uniform oblique flow), to 4 s
+#   skewedSphere         a 3-D box with its interior points moved at random
+#                        (non-planar faces, skewed cells), a setAlphaField
+#                        sphere in a frozen uniform flow, 4 steps
+# The damBreak cases stop before the water hits the right wall: the splash
+# that follows amplifies round-off in OpenFOAM itself (a 1e-14 change of the
+# pressure tolerance moves alpha by 5e-11 at 0.18 s and more after). The
+# isoAdvector is discontinuous in alpha (the isovalue bracketing jumps
+# between cell points), so on the skewed 3-D mesh one ULP of U moves single
+# cells of OpenFOAM's own alpha by 1e-5 after 5 steps; that case stops at 4.
+# The pressure solvers use the diagonal preconditioner and every linear
+# solver is converged to round-off. U, p_rgh, p, phi and alpha.water (and k,
+# epsilon, nut) are compared to 1e-9 of their largest reference values.
+# VelaCFD runs with -strict.
+#
+# Must-fail controls: each comparison is repeated with rho of water raised by
+# 0.1% (frozen-flow cases: the velocity raised by 0.1%) in the VelaCFD copy,
+# and must FAIL. A determinism gate runs damBreak to 0.05 s twice with binary
+# output and requires identical bytes; its control changes rho of water by
+# one unit in the last place and requires different bytes.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/multiphase/inter_iso_openfoam_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: inter_iso_openfoam_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+APP=interIsoFoam
+command -v $APP >/dev/null || { echo "OpenFOAM is not sourced ($APP not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+COMPARE="$HERE/../solvers/compare_fields.py"
+PERTURB="$HERE/../solvers/perturb_points.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/multiphase/$APP/damBreak" ]; then TUT=$d/multiphase; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+RASTUT=$TUT/interFoam/RAS/damBreak/damBreak
+[ -d "$RASTUT" ] || RASTUT=$TUT/interFoam/RAS/damBreak
+echo "== OpenFOAM: $(command -v $APP), tutorials: $TUT, work dir: $WORK"
+
+# Ubuntu's v1912 package aborts in dictionary::digest() (SHA1 stream); a
+# one-function shim library replaces it.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+of() { LD_PRELOAD="$PRELOAD" "$@"; }
+fd() { foamDictionary "$@" >/dev/null; }
+
+# tutorialCase name dst: a tutorial's start (0.orig, blockMesh).
+tutorialCase() {
+    rm -rf "$2"
+    cp -r "$TUT/$APP/$1" "$2"
+    chmod -R u+w "$2"
+    (
+        cd "$2" && gunzip -f -r . 2>/dev/null
+        rm -rf 0 && cp -r 0.orig 0
+        fd -entry writeCompression -set off system/controlDict
+        fd -entry writePrecision -set 17 system/controlDict
+        fd -entry writeFormat -set ascii system/controlDict
+        fd -entry functions -remove system/controlDict
+        of blockMesh > log.blockMesh 2>&1
+    ) || { echo "$1: blockMesh failed"; tail "$2"/log.*; exit 1; }
+}
+converged() {  # case: linear solvers converged to round-off
+    local pcg='solver PCG; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 5000;'
+    local bicg='solver PBiCGStab; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 1000;'
+    fd -entry 'solvers/"pcorr.*"' -set "{ $pcg }" "$1/system/fvSolution"
+    fd -entry solvers/p_rgh -remove "$1/system/fvSolution"
+    fd -entry solvers/p_rghFinal -remove "$1/system/fvSolution"
+    fd -entry solvers/U -remove "$1/system/fvSolution"
+    fd -entry 'solvers/"p_rgh.*"' -set "{ $pcg }" "$1/system/fvSolution"
+    fd -entry 'solvers/"(U|k|epsilon).*"' -set "{ $bicg }" "$1/system/fvSolution"
+}
+
+# The damBreak start (blockMesh, setFields), made once.
+BASE="$WORK/base"
+tutorialCase damBreak "$BASE"
+(
+    cd "$BASE" && of setFields > log.setFields 2>&1
+    # setRefCell reads no reference with the fixed-level atmosphere.
+    fd -entry PIMPLE/pRefCell -remove system/fvSolution
+    fd -entry PIMPLE/pRefValue -remove system/fvSolution
+) || { echo "damBreak set-up failed"; tail "$BASE"/log.*; exit 1; }
+converged "$BASE"
+rm -f "$BASE"/log.*
+
+# damBreakCase dst endTime: the tutorial written at endTime.
+damBreakCase() {
+    rm -rf "$1"
+    cp -r "$BASE" "$1"
+    fd -entry endTime -set "$2" "$1/system/controlDict"
+    fd -entry writeInterval -set "$2" "$1/system/controlDict"
+}
+iso() { echo "solvers/\"alpha.water.*\"/$1"; }
+
+cases=()
+
+c="$WORK/damBreak"
+damBreakCase "$c" 0.15
+cases+=("damBreak 0.15 laminar rho")
+
+c="$WORK/damBreakSubCycles"
+damBreakCase "$c" 0.1
+fd -entry "$(iso nAlphaSubCycles)" -set 3 "$c/system/fvSolution"
+cases+=("damBreakSubCycles 0.1 laminar rho")
+
+c="$WORK/damBreakOuter"
+damBreakCase "$c" 0.05
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
+fd -entry PIMPLE/momentumPredictor -set yes "$c/system/fvSolution"
+cases+=("damBreakOuter 0.05 laminar rho")
+
+c="$WORK/damBreakNoClip"
+damBreakCase "$c" 0.1
+fd -entry "$(iso clip)" -set false "$c/system/fvSolution"
+fd -entry "$(iso snapTol)" -set 0 "$c/system/fvSolution"
+fd -entry "$(iso isoFaceTol)" -set 1e-8 "$c/system/fvSolution"
+fd -entry "$(iso surfCellTol)" -set 1e-8 "$c/system/fvSolution"
+cases+=("damBreakNoClip 0.1 laminar rho")
+
+c="$WORK/damBreakRAS"
+damBreakCase "$c" 0.05
+for f in k epsilon nut; do
+    if [ -f "$RASTUT/0/$f.gz" ]; then zcat "$RASTUT/0/$f.gz" > "$c/0/$f"; else cp "$RASTUT/0/$f" "$c/0/$f"; fi
+done
+if [ -f "$RASTUT/constant/turbulenceProperties.gz" ]; then
+    zcat "$RASTUT/constant/turbulenceProperties.gz" > "$c/constant/turbulenceProperties"
+else
+    cp "$RASTUT/constant/turbulenceProperties" "$c/constant/turbulenceProperties"
+fi
+chmod u+w "$c"/0/* "$c/constant/turbulenceProperties"
+fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,epsilon)' -set 'Gauss upwind' "$c/system/fvSchemes"
+cases+=("damBreakRAS 0.05 RAS rho")
+
+# The restart starts from OpenFOAM's own 0.05 s (alpha.water, U, p_rgh, phi).
+c="$WORK/damBreakRestart"
+damBreakCase "$c" 0.05
+(cd "$c" && of $APP > log.prep 2>&1) || { echo "restart preparation failed"; tail "$c/log.prep"; exit 1; }
+rm -f "$c/log.prep"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+cases+=("damBreakRestart 0.1 laminar rho")
+
+c="$WORK/discInConstantFlow"
+tutorialCase discInConstantFlow "$c"
+(cd "$c" && of setAlphaField > log.setAlphaField 2>&1) || { echo "disc set-up failed"; exit 1; }
+rm -f "$c"/log.*
+fd -entry endTime -set 4 "$c/system/controlDict"
+fd -entry writeInterval -set 4 "$c/system/controlDict"
+cases+=("discInConstantFlow 4 frozen U:(1.001_0_0.5)")
+
+c="$WORK/skewedSphere"
+tutorialCase sphereInReversedVortexFlow "$c"
+(
+    cd "$c"
+    sed -i 's/^nx .*;/nx 20;/; s/^ny .*;/ny 20;/; s/^nz .*;/nz 20;/' system/blockMeshDict
+    of blockMesh > log.blockMesh 2>&1
+    python3 "$PERTURB" . 0.01
+    of setAlphaField > log.setAlphaField 2>&1
+    fd -entry PIMPLE/pRefCell -remove system/fvSolution
+    fd -entry PIMPLE/pRefValue -remove system/fvSolution
+    fd -entry internalField -set "uniform (0.6 0.4 0.3)" 0/U
+    fd -entry boundaryField/sides -set "{ type fixedValue; value uniform (0.6 0.4 0.3); }" 0/U
+    fd -entry endTime -set 0.01 system/controlDict
+    fd -entry writeInterval -set 0.01 system/controlDict
+    rm -f log.*
+) || { echo "skewedSphere set-up failed"; exit 1; }
+cases+=("skewedSphere 0.01 frozen U:(0.6006_0.4004_0.3003)")
+
+# --- run and compare -----------------------------------------------------------
+t=1e-9
+fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
+for entry in "${cases[@]}"; do
+    read -r name tEnd kind control <<<"$entry"
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    fields="U p_rgh p phi alpha.water"
+    [ "$kind" = RAS ] && fields="$fields k epsilon nut"
+    [ "$kind" = frozen ] && fields="phi alpha.water"
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    (cd "$c" && of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
+    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela ($APP)" "$v/log.vela" || { echo "$name: vela did not run $APP"; fail=1; }
+    echo "== $name (t = $tEnd, tolerance $t)"
+    python3 "$COMPARE" "$v/$tEnd" "$c/$tEnd" "$t" $fields || fail=1
+    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
+    b=$(grep -E "^deltaT|^Time =" "$c/log.$APP" || true)
+    if [ "$a" = "$b" ]; then
+        echo "  time steps: identical ($(grep -c "^Time =" "$c/log.$APP"))"
+    else
+        echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
+    fi
+    # Must-fail control: rho of water, or the frozen velocity, x 1.001.
+    if [ "$control" = rho ]; then
+        fd -entry water/rho -set 1001 "${v}_control/constant/transportProperties"
+    else
+        u=${control#U:}
+        u=${u//_/ }
+        fd -entry internalField -set "uniform $u" "${v}_control/0/U"
+        if [ "$name" = skewedSphere ]; then
+            fd -entry boundaryField/sides/value -set "uniform $u" "${v}_control/0/U"
+        fi
+    fi
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" "$t" $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the 0.1% change"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+if [ -n "${VELA_CASES:-}" ]; then
+    if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+    echo "== selected cases passed"; exit 0
+fi
+
+# Determinism gate: the same run twice gives identical bytes (binary
+# output); one ULP in rho of water gives different bytes.
+d="$WORK/damBreak_determinism"
+for k in 1 2 ulp; do
+    damBreakCase "$d$k" 0.05
+    fd -entry writeFormat -set binary "$d$k/system/controlDict"
+done
+sed -i 's/^\( *rho *\[[^]]*\] *\)1000;/\11000.0000000000001;/' "${d}ulp/constant/transportProperties"
+grep -q "1000.0000000000001" "${d}ulp/constant/transportProperties" || { echo "determinism: the ULP change did not apply"; exit 1; }
+dfail=0
+for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+echo "== determinism (damBreak to 0.05 s, binary output)"
+files="U p_rgh p phi alpha.water"
+if [ "$dfail" -ne 0 ]; then
+    fail=1
+else
+    if cmp -s <(cd "${d}1/0.05" && cat $files) <(cd "${d}2/0.05" && cat $files); then
+        echo "  repeat run: identical bytes"
+    else
+        echo "  repeat run: DIFFERENT bytes"; fail=1
+    fi
+    if cmp -s <(cd "${d}1/0.05" && cat $files) <(cd "${d}ulp/0.05" && cat $files); then
+        echo "  ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
+    else
+        echo "  ULP control: different bytes (as required)"
+    fi
+fi
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== all $APP validation gates passed"

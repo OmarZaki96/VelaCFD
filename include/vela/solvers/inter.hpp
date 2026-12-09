@@ -115,7 +115,7 @@ protected:
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
-    void readAlphaControls();
+    virtual void readAlphaControls();
     void readSigma(const io::Dictionary& d, const std::string& file);
 
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
