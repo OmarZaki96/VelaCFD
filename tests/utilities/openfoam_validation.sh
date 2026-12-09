@@ -4528,6 +4528,16 @@ EOF2
             SNAPX='nFeatureSnapIter 5; explicitFeatureSnap false; implicitFeatureSnap false;' \
             shm_variant snapFeatureIter graded "ball { type closedTriSurfaceMesh; file \"ball.stl\"; } $BOX" \
             'bx { mode inside; levels ((1E15 2)); }' '' -overwrite
+        # Implicit feature snapping (corners and edges of a box STL, a sphere).
+        SNAP=true MINDET=0.001 TRI=$TB/tbox.stl SURF='tbox { level (1 2); }' \
+            SNAPX='nFeatureSnapIter 10; explicitFeatureSnap false; implicitFeatureSnap true;' \
+            shm_variant snapImplicitBox plain "$TBOX" '' '' -overwrite
+        SNAP=true MINDET=0.001 TRI=$TB/tbox.stl SURF='tbox { level (1 1); }' \
+            SNAPX='nFeatureSnapIter 4; explicitFeatureSnap false; implicitFeatureSnap true;' \
+            shm_variant snapImplicitBoxGraded graded "$TBOX" '' '' -overwrite
+        SNAP=true MINDET=0.001 TRI=$S/ball.stl SURF='ball { level (1 2); }' \
+            SNAPX='nFeatureSnapIter 5; explicitFeatureSnap false; implicitFeatureSnap true;' \
+            shm_variant snapImplicitBall graded "$TRIBALL" '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.
         rm -rf "$S/ctl.of" "$S/ctl.vela" && cp -r "$S/sphere2" "$S/ctl.of" && cp -r "$S/sphere2" "$S/ctl.vela"
         sed -i 's/radius 0.22/radius 0.23/' "$S/ctl.vela/system/snappyHexMeshDict"

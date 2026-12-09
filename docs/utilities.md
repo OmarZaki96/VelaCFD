@@ -42,7 +42,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela createBoxTurb` | createBoxTurb | done |
-| `vela snappyHexMesh` | snappyHexMesh | castellation and snapping (no feature attraction or layers yet) |
+| `vela snappyHexMesh` | snappyHexMesh | castellation and snapping with implicit features (no explicit features, zones or layers yet) |
 
 ## setFields
 
@@ -1620,8 +1620,12 @@ the faces fail `meshQualityControls` (`nRelaxIter`, `errorReduction`),
 repatching to the nearest surface, and the face and edge merging with
 undo again. With `nFeatureSnapIter` the morph is repeated that many times
 with the displacement smoothed along the patch and relaxed by the
-iteration fraction, as v1912 does when no feature attraction is on
-(`explicitFeatureSnap false`, `implicitFeatureSnap false`). The snapped mesh is written as a further time unless
+iteration fraction. `implicitFeatureSnap true` adds v1912's implicit
+feature attraction: per patch point the surface normals seen from the
+nearest surface points of its faces (and of the other boundary faces at
+open patch edges) are binned by `resolveFeatureAngle`, and the point is
+attracted to the reconstructed plane, edge or corner (with face-squeeze
+prevention). An unnamed ASCII STL `solid` is the region `solid`. The snapped mesh is written as a further time unless
 `-overwrite`.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
@@ -1630,8 +1634,9 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 
 Refused (not approximated): open triangulated shells, surface
 zones, features stored as extendedFeatureEdgeMesh, `distance` shells, gap and directional refinement,
-`perpendicularAngle`, `minVolCollapseRatio`, feature attraction
-(`explicitFeatureSnap`, `implicitFeatureSnap`, `multiRegionFeatureSnap`),
+`perpendicularAngle`, `minVolCollapseRatio`, explicit feature
+attraction (`explicitFeatureSnap`, the default with `nFeatureSnapIter`),
+`multiRegionFeatureSnap`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
 with faceZones or constraint patches other than symmetry, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
@@ -1647,7 +1652,8 @@ runs the compartmentFire tutorial as its Allrun does (blockMesh, topoSet,
 as its Allrun runs it (a closed OBJ surface that is also its inside shell,
 snapping with 10 feature iterations), the cavitatingBullet tutorial
 with snapping (layers off; 429k points), closed STL shells inside and
-outside, snapping with feature iterations, 7 snapping variants (sphere and
+outside, snapping with feature iterations, implicit feature snapping
+on a box STL (plain and graded block) and a sphere STL, 7 snapping variants (sphere and
 icosphere STL surfaces, two spheres, a box STL, two regions, graded blocks
 that exercise the scale-back), the windAroundBuildings tutorial
 with snapping switched off (a 400k-triangle `buildings.obj.gz`, binary
