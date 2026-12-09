@@ -18,8 +18,10 @@ namespace vela::solvers {
 class BuoyantSolver : public CompressibleSolver {
 public:
     // `region`: a fluid region of a multi-region case (chtMultiRegion).
+    // `reacting`: rhoReactingBuoyantFoam (species, combustion model,
+    // reactingFoam's energy equation and its own pressure corrector).
     BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                  const std::string& region = "");
+                  const std::string& region = "", bool reacting = false);
     ~BuoyantSolver() override;
 
     // p_rgh is p(); the thermodynamic pressure p = p_rgh + rho g.h is
@@ -45,6 +47,7 @@ public:
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
+    bool reacting_ = false;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {
@@ -57,7 +60,8 @@ public:
 
 class BuoyantPimpleSolver : public BuoyantSolver {
 public:
-    BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "");
+    BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "",
+                        bool reacting = false);
     int run() override;
     void step();
     // Pieces of step() (chtMultiRegionFoam drives them per region): the
@@ -65,6 +69,16 @@ public:
     // correctors, optionally turbulence).
     void beginStep();
     void outerCorrector(bool final, bool turbulence);
+};
+
+// rhoReactingBuoyantFoam: reactingFoam (heRhoThermo, species with one
+// multivariate convection scheme shared with the energy, combustion model)
+// with buoyantPimpleFoam's p_rgh momentum and pressure equations, without
+// a pressure reference, pressure limits or rho bounds.
+class RhoReactingBuoyantSolver : public BuoyantPimpleSolver {
+public:
+    RhoReactingBuoyantSolver(const std::string& caseDir, std::ostream& log)
+        : BuoyantPimpleSolver(caseDir, log, "", true) {}
 };
 
 }  // namespace vela::solvers

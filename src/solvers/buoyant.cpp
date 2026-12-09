@@ -7,6 +7,7 @@
 #include "vela/solvers/buoyant.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <ostream>
 
@@ -53,8 +54,8 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 }  // namespace
 
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                             const std::string& region)
-    : CompressibleSolver(caseDir, log, algorithm, true, region) {
+                             const std::string& region, bool reacting)
+    : CompressibleSolver(caseDir, log, algorithm, true, region), reacting_(reacting) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
@@ -63,7 +64,20 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // species of a multi-component mixture and a combustion model
     // (YEqn.H); buoyantPimpleFoam and chtMultiRegionSimpleFoam keep the
     // composition frozen.
-    if (!region.empty() && transient_) {
+    if (reacting_) {
+        if (!thermo_->multiComponent())
+            io::refuse("thermophysicalProperties",
+                       "rhoReactingBuoyantFoam needs a multi-component mixture (multiComponentMixture or "
+                       "reactingMixture)");
+        if (thermo_->psiThermo())
+            io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
+        if (lts_)
+            io::refuse("ddtSchemes", "rhoReactingBuoyantFoam: local time stepping (localEuler) is not supported yet");
+        setupSpecies(true, false);
+        // pEqn.H: thermo.correctRho(psi*p - psip0) without rho bounds.
+        rhoMin_ = std::numeric_limits<scalar>::lowest();
+        rhoMax_ = std::numeric_limits<scalar>::max();
+    } else if (!region.empty() && transient_) {
         if (thermo_->multiComponent())
             setupSpecies(true, false);
         else
@@ -75,7 +89,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     pRghFromP();
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
     // fixed level (p_rgh keeps its values).
-    if (transient_ && p_->needReference()) shiftThermoPressure(pRefValue_ - cellValue(*pt_, pRefCell_));
+    if (transient_ && !reacting_ && p_->needReference()) shiftThermoPressure(pRefValue_ - cellValue(*pt_, pRefCell_));
     // createDpdt.H: fvc::ddt(p) creates p's old level. A fluid region of
     // chtMultiRegionFoam has no createDpdt.H: the level is created by the
     // first fvc::ddt(p), in the first pressure corrector.
@@ -118,6 +132,10 @@ void BuoyantSolver::shiftThermoPressure(scalar shift) {
 }
 
 void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
+    if (reacting_) {  // reactingFoam's EEqn.H: == Qdot
+        addQdot(E);
+        return;
+    }
     // == rho*(U & g)
     const label nc = ctx_->nCells();
     Array<scalar> s(nc);
@@ -269,7 +287,7 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
             pEqn = std::make_unique<fv::fvScalarMatrix>(fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP) ==
                                                         divPhiHbyA.internal());
         }
-        if (pRgh.needReference()) {
+        if (pRgh.needReference() && !reacting_) {
             const scalar ref = (tr && !compressible) ? pRefValue_ : cellValue(pRgh, pRefCell_);
             if (pRefCell_ >= 0) pEqn->setReference(pRefCell_, ref);
         }
@@ -361,6 +379,15 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
         return;
     }
 
+    if (reacting_) {
+        // rhoReactingBuoyantFoam: correctRho, dpdt, rhoEqn (rho itself is
+        // reset from the thermo at the next corrector and the step's end).
+        correctThermoRho(*psip0);
+        updateDpdt();
+        solveContinuity();
+        compressibleContinuityErrors();
+        return;
+    }
     limitPressure();
     if (pRgh.needReference()) {
         if (!compressible) {
@@ -436,8 +463,9 @@ int BuoyantSimpleSolver::run() {
 
 // ------------------------------------------------------------- PIMPLE
 
-BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region)
-    : BuoyantSolver(caseDir, log, "PIMPLE", region) {}
+BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region,
+                                         bool reacting)
+    : BuoyantSolver(caseDir, log, "PIMPLE", region, reacting) {}
 
 void BuoyantPimpleSolver::beginStep() {
     clearSolverRecords();
@@ -459,9 +487,15 @@ void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
         solveMomentumPRgh(*UEqn, final);
         updateK();
     }
-    // YEqn.H; the energy keeps its own div(phi,he) scheme.
-    if (hasSpecies()) solveSpecies(false, final);
+    // YEqn.H; the energy keeps its own div(phi,he) scheme (reactingFoam's
+    // YEqn.H: one multivariate scheme for the species and the energy, and
+    // the species solver settings "Yi" in every outer corrector).
+    if (reacting_)
+        solveSpecies(true, false);
+    else if (hasSpecies())
+        solveSpecies(false, final);
     solveEnergy(final);
+    heConvectionWeights_ = nullptr;
     o.finalOuter = final;
     for (label corr = 1; corr <= nCorr; ++corr) {
         o.finalCorrector = corr == nCorr;
