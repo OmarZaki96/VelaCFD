@@ -2641,6 +2641,15 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, fv::volScalarField& K, bool cdReO
 void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, const AspectModel& am, scalar sigma,
                                      fv::volScalarField& K, int mode) const {
     const bool cdReOnly = mode == 1, kiOnly = mode == 2;
+    if (dm.type == 14) {
+        if (cdReOnly)
+            io::refuse("AttouFerschneiderCdRe",
+                       "the AttouFerschneider drag model defines no drag coefficient (OpenFOAM v1912 stops with "
+                       "\"Not implemented\"), so models that need CdRe (turbulent dispersion Burns/Gosman, "
+                       "mixtureKEpsilon) cannot use it");
+        attouFerschneiderK(dm, disp, cont, K);
+        return;
+    }
     // dragModel: Ki = 0.75 CdRe Cs rho_c nu_c/d^2 (Cs the swarm correction,
     // 1 without one), K = max(alpha_d, residualAlpha_d) Ki; CdRe per model
     // with Re = |Ur| d/nu_c (the v1912 expressions, in their operation
@@ -2810,6 +2819,63 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
         });
 }
 
+void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, fv::volScalarField& K) const {
+    // v1912 AttouFerschneider::K(), by the pair's phases:
+    // gas-liquid E2 mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
+    //            + E2 rho_g |U_g - U_l| (1 - a_g)/d_s R,
+    //   oms = max(1 - a_g, ra_l), R = cbrt(max(a_s, ra_s)/oms);
+    // gas-solid  E1 mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
+    //            + E2 rho_g |U_g| (1 - a_g)/d_s R, oms = max(1 - a_g, ra_s);
+    // liquid-solid E1 mu_l (max(a_s, ra_s)/d_s)^2/max(a_l, ra_l)
+    //            + E2 rho_l |U_g| a_s/d_s.
+    const fv::FvContext& ctx = *ctx_;
+    const int g = dm.afGas, l = dm.afLiquid, so = dm.afSolid;
+    const auto is = [&](int x, int y) { return (a == x && b == y) || (a == y && b == x); };
+    int kind;
+    if (is(g, l))
+        kind = 0;
+    else if (is(g, so))
+        kind = 1;
+    else if (is(l, so))
+        kind = 2;
+    else
+        throw std::runtime_error("AttouFerschneider: the pair (" + phases_[static_cast<std::size_t>(a)].name + ", " +
+                                 phases_[static_cast<std::size_t>(b)].name +
+                                 ") does not contain two of the gas, liquid and solid phases");
+    const Phase& pg = phases_[static_cast<std::size_t>(g)];
+    const Phase& pl = phases_[static_cast<std::size_t>(l)];
+    const Phase& ps = phases_[static_cast<std::size_t>(so)];
+    fv::volScalarField ds = calculated(ctx, "d");
+    phaseDiameter(so, ds);
+    const SP dd = rd(ds);
+    const SP ag = rd(*pg.alpha);
+    const SP al = rd(*pl.alpha);
+    const SP as = rd(*ps.alpha);
+    const SP mug = rd(pg.thermo->mu());
+    const SP mul = rd(pl.thermo->mu());
+    const SP rg = rd(*pg.thermo->rhoField());
+    const SP rl = rd(*pl.thermo->rhoField());
+    const VP Ug = rd(*pg.U);
+    const VP Ul = rd(*pl.U);
+    const scalar rag = pg.residualAlpha, ral = pl.residualAlpha, ras = ps.residualAlpha;
+    const scalar E1 = dm.E1, E2 = dm.E2;
+    const SW o = wr(K);
+    cellsAndFaces(
+        ctx, VELA_LAMBDA(label k, bool bf) {
+            const scalar d = dd(k, bf), aG = ag(k, bf), aS = as(k, bf);
+            if (kind == 2) {
+                o(k, bf) = E1 * mul(k, bf) * sqrS(maxS(aS, ras) / d) / maxS(al(k, bf), ral) +
+                           E2 * rl(k, bf) * magV(Ug(k, bf)) * aS / d;
+                return;
+            }
+            const scalar oms = maxS(scalar(1) - aG, kind == 0 ? ral : ras);
+            const scalar R = cbrtS(maxS(aS, ras) / oms);
+            const scalar mag = kind == 0 ? magV(Ug(k, bf) - Ul(k, bf)) : magV(Ug(k, bf));
+            o(k, bf) = (kind == 0 ? E2 : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
+                       E2 * rg(k, bf) * mag * (scalar(1) - aG) / d * R;
+        });
+}
+
 void TwoPhaseEulerSolver::aspectRatio(const AspectModel& am, int disp, int cont, scalar sigma,
                                       fv::volScalarField& E) const {
     const fv::FvContext& ctx = *ctx_;
@@ -2965,8 +3031,11 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
                                         "TomiyamaCorrelated",
                                         "TomiyamaKataokaZunSakaguchi",
                                         "Beetstra",
-                                        "Tenneti"};
-    const int n = reacting_ ? 14 : 11;
+                                        "Tenneti",
+                                        "AttouFerschneider"};
+    // AttouFerschneider needs the gas, liquid and solid phases of a
+    // multiphase system.
+    const int n = reacting_ ? (multiphaseSystem_ ? 15 : 14) : 11;
     const std::string type = d.get<std::string>("type");
     DragModel m;
     m.present = true;
@@ -2980,6 +3049,19 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
                                     (reacting_ ? ", segregated)" : ", segregated)"));
     }
     const int t = m.type;
+    if (t == 14) {
+        const auto idx = [&](const char* key) {
+            const std::string nm = d.get<std::string>(key);
+            for (std::size_t i = 0; i < phases_.size(); ++i)
+                if (phases_[i].name == nm) return static_cast<int>(i);
+            throw std::runtime_error(src + ": AttouFerschneider " + key + " phase " + nm + " is not a phase");
+        };
+        m.afGas = idx("gas");
+        m.afLiquid = idx("liquid");
+        m.afSolid = idx("solid");
+        m.E1 = entryValue(d, "E1");
+        m.E2 = entryValue(d, "E2");
+    }
     if (t == 0 || t == 2 || t == 3 || t == 4 || t == 9 || t == 11 || t == 12 || t == 13)
         m.residualRe = entryValue(d, "residualRe");
     if (t == 9 || t == 11) m.residualEo = entryValue(d, "residualEo");

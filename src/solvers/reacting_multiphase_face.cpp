@@ -108,6 +108,16 @@ void TwoPhaseEulerSolver::pairFaceDrag(const MPair& pr, fv::surfaceScalarField& 
         fv::volScalarField Ki = calculated(ctx, "Ki");
         dragOrCdRe(d, c, pr.dragM[k], pr.aspect[k], pr.sigma, Ki, 2);
         const Phase& pd = phases_[I(d)];
+        if (pr.dragM[k].type == 14) {
+            // AttouFerschneider::Kf = interpolate(K).
+            const fv::surfaceScalarField kf = fv::fvc::interpolate(Ki);
+            const fv::surfaceScalarField& w = k == 0 ? f1f : f2f;
+            scalar* x = Kf.values().data();
+            const scalar* kv = kf.values().data();
+            const scalar* wv = w.values().data();
+            parallel_for(nf, VELA_LAMBDA(label j) { x[j] += kv[j] * wv[j]; });
+            continue;
+        }
         addDispersedKf(Kf, *pd.alpha, pd.residualAlpha, Ki, k == 0 ? f1f : f2f);
     }
     zeroFixed(Kf, phases_[I(pr.a)].phiFixed);

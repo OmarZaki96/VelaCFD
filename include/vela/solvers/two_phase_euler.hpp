@@ -210,7 +210,13 @@ public:
         scalar residualRe = 0, residualEo = 0, residualE = 0, A = 0;
         bool swarm = false;
         scalar swarmResidualAlpha = 0, swarmL = 0;
+        // AttouFerschneider (N-phase): the gas, liquid and solid phases and
+        // E1, E2; K is given directly (no CdRe, no swarm correction).
+        int afGas = -1, afLiquid = -1, afSolid = -1;
+        scalar E1 = 0, E2 = 0;
     };
+    // AttouFerschneider's K of the pair (a, b) (any order).
+    void attouFerschneiderK(const DragModel& dm, int a, int b, fv::volScalarField& K) const;
     // An aspect ratio model of an ordered pair: -1 none, 0 constant (E0),
     // 1 VakhrushevEfremov, 2 Tomiyama (wall-corrected), 3 Wellek.
     struct AspectModel {

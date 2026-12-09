@@ -35,6 +35,7 @@
 #                           tension, a trace of air in the liquid; 0.02 s
 #   column3PhaseLift        column3Phase with lift and wall lubrication on
 #                           every pair
+#   column3PhaseAttou       column3Phase with the AttouFerschneider drag
 #   column3PhaseCompression column3Phase with interface compression
 #   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
 #                           middle of the column; 0.06 s
@@ -384,6 +385,23 @@ cases+=("column3PhaseLift 0.02")
 gate[column3PhaseLift]=3e-7
 fieldsOf[column3PhaseLift]=$threeFields
 
+# column3Phase with the AttouFerschneider drag (gas air, liquid water,
+# solid oil) on four ordered pairs covering all three of its pair forms
+# (water in air keeps SchillerNaumann, air and water keeps segregated).
+c="$WORK/column3PhaseAttou"
+columnCase "$c" 0.02 0.01 3
+linearEnergy "$c"
+af='{ type AttouFerschneider; gas air; liquid water; solid oil; E1 180; E2 1.8; swarmCorrection { type none; } }'
+setTable "$c/constant/phaseProperties" drag "    (air in water) $af
+    (water in air) { type SchillerNaumann; residualRe 1e-3; swarmCorrection { type none; } }
+    (air in oil) $af
+    (oil in air) $af
+    (oil in water) $af
+    (air and water) { type segregated; m 0.5; n 8; swarmCorrection { type none; } }"
+cases+=("column3PhaseAttou 0.02")
+gate[column3PhaseAttou]=3e-7
+fieldsOf[column3PhaseAttou]=$threeFields
+
 # The other v1912 drag models, the Tomiyama swarm correction and the aspect
 # ratio models on the two-phase column (interfacial_variant.py a, b, d, f),
 # with Tomiyama lift on the bubbles in A and B.
@@ -521,7 +539,7 @@ nphaseBoilingCase wallBoiling1D_3phase wallBoiling1D_3phase "gas gas2" \
 
 # faceMomentum yes variants (pUf/UEqns.H and pUf/pEqn.H): face drag and
 # virtual mass, face lift, turbulent dispersion and MRF zones.
-for n in bubbleColumnLinear bubbleColumnCyclic column3Phase column3PhaseLift column3PhaseMRF; do
+for n in bubbleColumnLinear bubbleColumnCyclic column3Phase column3PhaseLift column3PhaseMRF column3PhaseAttou; do
     for e in "${cases[@]}"; do
         read -r name tEnd <<<"$e"
         [ "$name" = "$n" ] || continue

@@ -1,0 +1,1 @@
+- reactingMultiphaseEulerFoam: the three-phase `AttouFerschneider` drag model (gas-liquid, gas-solid and liquid-solid forms; also with `faceMomentum`), validated against OpenFOAM v1912 on a three-phase bubble column (~1e-8).

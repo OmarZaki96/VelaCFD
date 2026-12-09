@@ -730,7 +730,10 @@ thermophysical model, one dispersed in the other
     `segregated` (the unordered pair). reactingTwoPhaseEulerFoam and
     reactingMultiphaseEulerFoam cases also have
     `TomiyamaKataokaZunSakaguchi`, `Beetstra` and `Tenneti`, as v1912's
-    library; `AttouFerschneider` (three-phase) is refused;
+    library; reactingMultiphaseEulerFoam cases also have
+    `AttouFerschneider` (`gas`, `liquid`, `solid` phases, `E1`, `E2`; K
+    given directly, face K the interpolated K; models that need its CdRe
+    are refused, as v1912 stops there);
   - virtual mass: `constantCoefficient` and `Lamb` (Cvm from the aspect
     ratio E; refused with continuousGas, mixtureKEpsilon and population
     balance models, which read Cvm themselves);
@@ -1365,10 +1368,11 @@ tutorials, linear solvers at 1e-13:
 | bubbleColumnDispersionGosman | bubbleColumnKEpsilon with Gosman (air in water) and constantCoefficient (water in air) | ~8e-10 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
+| column3PhaseAttou | column3Phase with AttouFerschneider drag on four ordered pairs (all three pair forms), 0.02 s | ~7e-9 |
 | bubbleColumnDragA, B, D, F | the two-phase column with the interfacial_variant.py variants, 0.02 s (F 0.01 s: OpenFOAM's own velocities move 2e-6 with a tighter p_rgh tolerance by 0.02 s) | ~1e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
 | column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
-| bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
+| bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace, column3PhaseAttouFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 | wallBoiling1D_2phase | the tutorial with both walls heated from t = 0 (q = 5e5), vapour seeded at 0.01, every phase at the saturation temperature, linear convection, 40 steps of 1e-4 s | ~5e-9 |
 | wallBoiling1D_3phase | the same with two vapour phases, each wall boiling into its own one (two phase-change pairs) | ~7e-10 |
