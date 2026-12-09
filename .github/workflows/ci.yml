@@ -311,3 +311,26 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/lagrangian/mppic_validation.sh build "$RUNNER_TEMP/mppic"
+
+  adjoint-optimisation:
+    # adjointOptimisationFoam (singleRun sensitivity maps) against OpenFOAM:
+    # laminar sbend and naca0012 (drag, moment), then the adjoint
+    # Spalart-Allmaras tutorials sbend lowRe and naca0012 lift with wall
+    # functions (tests/adjoint/adjoint_optimisation_validation.sh).
+    name: adjointOptimisationFoam validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install OpenFOAM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
+          cmake --build build --target vela_cli -j 3
+      - name: Adjoint optimisation (adjointOptimisationFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/adjoint/adjoint_optimisation_validation.sh build "$RUNNER_TEMP/adjointOptimisation"

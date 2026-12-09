@@ -149,6 +149,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
   src/solvers/srf.cpp
+  src/solvers/adjoint_optimisation.cpp
+  src/solvers/adjoint_turbulence.cpp
+  src/solvers/adjoint_parameterisation.cpp
   src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp

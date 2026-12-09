@@ -35,6 +35,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `SRFSimpleFoam`, `SRFPimpleFoam` | steady SIMPLE / transient PIMPLE in a single rotating frame (`constant/SRFProperties`), solving the relative velocity `Urel`; see [below](#single-rotating-frame-srfsimplefoam-and-srfpimplefoam) | `SIMPLE` / `PIMPLE` |
 | `vela` | `adjointShapeOptimizationFoam` | steady SIMPLE with the adjoint flow (`Ua`, `pa`) and the porosity `alpha` of duct shape optimisation; see [below](#adjointshapeoptimizationfoam) | `SIMPLE` |
+| `vela` | `adjointOptimisationFoam` | steady primal and continuous adjoint flow with surface sensitivity maps (`optimisationDict`, single run); see [below](#adjointoptimisationfoam) | `SIMPLE` |
 | `vela` | `solidDisplacementFoam` | linear-elastic solid displacement `D` (plane stress or strain, thermal stress); see [below](#stress-analysis-soliddisplacementfoam) | `stressAnalysis` |
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | a kinematic particle cloud carried by a frozen `U`; see [lagrangian.md](lagrangian.md) | none |
@@ -886,12 +887,22 @@ delta.
 
 The wall distance y for kOmegaSST, SpalartAllmaras, Prandtl and DES is OpenFOAM's `wallDist` with the
 `meshWave` method (`fvSchemes` `wallDist { method meshWave; }`; meshWave is
-assumed when the entry is missing, other methods are rejected): a face-cell
+assumed when the entry is missing): a face-cell
 wave of the nearest wall-face centre with OpenFOAM's update order and 1%
 propagation tolerance, then (`correctWalls`, default on) exact distances for
 the cells that share a face or a point with a wall. The wave also carries
 the unit normal of the nearest wall face (OpenFOAM `wallDist` `n`, used by
 IDDESDelta). It is computed once on the host.
+
+`method advectionDiffusion` (with `advectionDiffusionCoeffs { method
+meshWave; tolerance; maxIter; epsilon; }`, defaults 1e-3, 10 and 0.1) starts
+from the meshWave distance and then solves v1912's Eikonal-like equation
+`div(yPhi,y) - Sp(div(yPhi),y) - epsilon y laplacian(y) = 1` on the field
+`yWall` (walls fixed, other patches zero gradient, relaxed with the
+`yWall` equation factor), with yPhi the face flux of the normalised
+gradient, until the initial residual drops below `tolerance` or after
+`maxIter` iterations; the result is limited to SMALL. Other methods are
+rejected.
 
 Across a `cyclicAMI` the wave deliberately differs from OpenFOAM v1912:
 each AMI face takes the nearest wall point of the neighbour faces it
@@ -1080,6 +1091,137 @@ SMALL)`) are supported. A `pa` that needs a reference level is refused.
 
 Validation: the pitzDaily tutorial (k-epsilon) matches v1912 to 2e-10 after
 10 iterations.
+
+## adjointOptimisationFoam
+
+A port of OpenFOAM v1912's continuous adjoint library, driven by
+`system/optimisationDict`. A `singleRun` optimisation has no design
+update: one primal and one adjoint solve followed by the sensitivity map.
+Per adjoint solver (`adjointSimple`):
+
+1. the primal `simple` solver runs until the `residualControl` of
+   `solutionControls` is met or `nIters` iterations have passed (the end
+   time becomes start + `nIters`, as in v1912), printing the objective each
+   iteration;
+2. the adjoint SIMPLE corrector solves `div(-phi,Ua) - laplacian(nuEff,Ua)
+   - div(nuEff dev(T(grad(Ua))))` plus the adjoint transpose convection
+   (`ATCModel standard`, or `cancel`) with the `adjointInletVelocity`,
+   `adjointWallVelocity`, `adjointOutletVelocity`, `adjointOutletPressure`,
+   `adjointFarFieldVelocity` and `adjointFarFieldPressure` conditions (the
+   far-field ones switch between inflow and outflow treatment with the sign
+   of the primal flux); the objective's boundary derivatives are frozen at
+   the converged primal;
+3. the `surfacePoints` sensitivities solve the adjoint eikonal equation
+   `da` (turbulent runs with `includeDistance`, the default) and the
+   adjoint mesh movement `ma`, and write `pointSensNormal<adjointSolver>ESI`
+   (plus `pointSensVec` and `pointSensNormalVec` with
+   `writeAllSurfaceFiles`), `ma` and `da`;
+4. the `volumetricBSplines` (surface-integral, also `ESI` forms) and
+   `volumetricBSplinesFI` (field-integral) sensitivity types give the
+   derivatives with respect to the control points of the morphing boxes of
+   `constant/dynamicMeshDict` (`volumetricBSplinesMotionSolverCoeffs`,
+   cartesian boxes, inline or `fromFile` control points, the v1912 rules
+   for active control points and confined movement). The parametric
+   coordinates of the mesh points inside each box come from v1912's Newton
+   inversion (or `0/parametricCoordinates<box>`) and are written as
+   `parametricCoordinates<box>`; the control points go to
+   `optimisation/controlPoints/<box>cpsBsplines<time>.csv` and
+   `constant/controlPoints/`, and the derivatives to
+   `optimisation/<type>Derivatives/<type><solver><time>` in v1912's
+   format. `sensitivityType multiple` runs several types (`sensTypes`)
+   from one adjoint solution, each with its own options.
+
+With a Spalart-Allmaras primal (`adjointRASModel adjointSpalartAllmaras` in
+`constant/adjointRASProperties`) the adjoint step also solves `nuaTilda`
+after the adjoint pressure, with v1912's `adjointMeanFlowSource` in the `Ua`
+equation, the nuaTilda boundary source in the adjoint velocity and pressure
+conditions (one iteration late, as in v1912), the `adjointOutletNuaTilda`
+and `adjointFarFieldNuaTilda` conditions and the turbulence terms of the
+sensitivities (the field-integral term, the wall-shape term and the
+distance sensitivities through `da`). On `nutUSpaldingWallFunction` walls
+the adjoint wall velocity takes its tangential part from the cell
+(`Uap_t = (Ua_c & t) t`) and the wall-function terms enter the `Ua`
+matrix source (`kappa` and `E` from the `Ua` patch, default 0.41 and 9.8)
+and the distance sensitivities (0.41 and 9.8 fixed, as in v1912).
+
+A primal solver can have several laminar adjoint solvers (each with its
+own objectives; `useSolverNameForFields true` names their fields
+`Ua<solver>`, `pa<solver>`, `phia<solver>`, `ma<solver>`, read from that
+file if present and from `Ua`, `pa` otherwise). As in v1912 each adjoint
+solve continues the time count after the previous one, and each solver
+writes its own sensitivities. The `partialVolume` objective
+(`(V - V0)/V0` with `V = -1/3 sum Sf.Cf` over its patches, `V0` from
+`initialVolume` or the starting mesh) has no flow dependence: its adjoint
+fields stay zero and only its geometric terms enter the sensitivities.
+
+The objective files `optimisation/objective/<time>/<name>Instant<solver>`
+and `<name><solver>` are written as v1912 writes them. Supported:
+the `PtLosses`, `force`, `moment` and `partialVolume` objectives (`force` has no `rhoInf` in
+its coefficient, `moment` does, as in v1912), `adjointLaminar` with a
+laminar primal, `adjointSpalartAllmaras` with a `SpalartAllmaras` primal
+(either wall distance method), the
+`surfacePoints`, `volumetricBSplines`, `volumetricBSplinesFI` and
+`multiple` sensitivity types with `adjointMeshMovementSolver` (`ma` is
+created as zero with fixed-value patches when the case has no `0/ma`). Other
+objectives, sensitivity types (`Bezier`, `BezierFI`, `surface`),
+cylindrical morphing boxes, adjoint turbulence models, several
+primal solvers (multi-point runs), `adjointWallVelocityLowRe`,
+`adjointOutletVelocityFlux` and `adjointZeroInlet` are refused.
+
+`optimisationManager steadyOptimisation` runs the shape optimisation loop:
+each time step of `controlDict` is an optimisation cycle. From the second
+cycle on, the design update comes first: the `updateMethod`
+(`steepestDescent`; `conjugateGradient` with `betaType` FletcherReeves,
+PolakRibiere or PolakRibiereRestarted; the quasi-Newton `BFGS`, damped
+`DBFGS` (`gamma`), limited-memory `LBFGS` (`nPrevSteps`) and `SR1`
+(`ratioThreshold`), with `etaHessian`, `nSteepestDescent`,
+`scaleFirstHessian` and `activeDesignVariables`; with adjoint solvers
+marked `isConstraint true`, the constrained `SQP` (damped BFGS Hessian of
+the Lagrangian, `dumpingThreshold`, Lagrange multipliers, the
+`optimisation/objective/<time>/meritFunction` file, merit `J + mu |c|`
+for the line search with `delta`) and `constraintProjection`
+(`useCorrection`)) turns the control-point
+sensitivities of the last cycle into a correction; with `lineSearch {
+type ArmijoConditions; }` (`c1` in `ArmijoConditionsCoeffs`,
+`initialStep`, `maxIters`, `extrapolateInitialStep`, `minStep`, and the
+`bisection` (`ratio`) or `quadratic` (`minRatio`) `stepUpdateType`) each
+trial step re-solves the primal equations and a rejected one resets the
+mesh and control points (state in `<time>/uniform/lineSearch`); without `eta`, the
+first step is scaled so the largest boundary displacement is
+`maxAllowedDisplacement` (`meshMovement type volumetricBSplines`); the
+control points move and the mesh points inside the boxes follow them
+(`<time>/polyMesh/points` with `writeEachMesh`). Then the primal and the
+adjoint solves sub-cycle the cycle's time step into `nIters` iterations
+(`nInitialIters` in the first cycle), and the sensitivities are computed.
+The objective files gain a row per cycle; the corrections go to
+`optimisation/correction/` and `<time>/uniform/updateMethodDict`. After a
+move the `advectionDiffusion` wall distance iterates on from the previous
+distance, as v1912's (its meshWave predictor runs only once). As in
+v1912 the `controlDict` function objects are not executed. Refused: the
+constrained update methods (`SQP` and
+`constraintProjection` need constraint adjoint solvers), other mesh movements, `writeMeshQualityMetrics`, and restarting from a
+time that has an `updateMethodDict`.
+
+Validation: the laminar sbend tutorial with tight linear solvers, 40 primal
+and 40 adjoint iterations, matches v1912 to 3e-10 in `U`, `p`, `Ua`, `pa`,
+`ma`, the sensitivity map and the objective; the laminar naca0012
+tutorials (drag, lift, moment), 40 + 40 iterations, match to 3e-10 (`ma`)
+and 4e-13 (sensitivity map); the turbulent sbend tutorials (lowRe and
+highRe with wall functions) and naca0012 lift (wall functions, full
+setup), 40 + 40 iterations, match to 3e-10 in every field (`nuTilda`,
+`nuaTilda`, `da` included) and the sensitivity maps. The turbulent sbend
+full setup (one morphing box, `multiple` with the FI, ESI and SI B-spline
+types) reproduces v1912's parametric coordinates and control points
+exactly and its control-point derivatives to 7e-11. Three cycles of the
+sbend BFGS optimisation tutorials (40 + 40 iterations per cycle) match
+v1912 to 1e-10: laminar, and turbulent with the advection-diffusion wall
+distance run for a fixed 15 iterations (its 1e-6 stopping test is met at
+round-off level on the moved meshes). Four cycles of the laminar tutorial
+with `conjugateGradient` (PolakRibiereRestarted), `LBFGS`, `DBFGS` (its
+damped update active) and `SR1` match to 1e-10, as do three cycles with
+an Armijo line search (bisection, and quadratic steps with rejected trials). With the sbend tutorial's own
+solver settings the converged sensitivity map agrees to 1.4e-5 (the linear
+solvers differ, see [Linear solvers](numerics.md#linear-solvers-fvsolution)).
 
 ## nonNewtonianIcoFoam
 

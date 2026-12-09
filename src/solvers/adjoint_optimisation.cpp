@@ -1,0 +1,3054 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// adjointOptimisationFoam, singleRun (OpenFOAM v1912's adjoint optimisation
+// library): the primal flow by SIMPLE until system/optimisationDict's
+// residualControl is met, the objectives, the adjoint flow by adjointSimple
+// (adjoint boundary conditions from the objectives' boundary derivatives,
+// ATC), then the surface-point shape sensitivities (E-SI, with the adjoint
+// mesh movement equation).
+#include "vela/solvers/adjoint_optimisation.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <regex>
+#include <sstream>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/fv/patch_fields.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
+#include "vela/models/momentum_transport.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::solvers {
+
+namespace {
+
+constexpr scalar vSmall = 1e-300;
+
+// ---- small tensor helpers (OpenFOAM operator order) ------------------------
+
+// A & B (inner product of two tensors).
+VELA_HD inline Tensor innerTT(const Tensor& a, const Tensor& b) {
+    return {a.xx * b.xx + a.xy * b.yx + a.xz * b.zx, a.xx * b.xy + a.xy * b.yy + a.xz * b.zy,
+            a.xx * b.xz + a.xy * b.yz + a.xz * b.zz, a.yx * b.xx + a.yy * b.yx + a.yz * b.zx,
+            a.yx * b.xy + a.yy * b.yy + a.yz * b.zy, a.yx * b.xz + a.yy * b.yz + a.yz * b.zz,
+            a.zx * b.xx + a.zy * b.yx + a.zz * b.zx, a.zx * b.xy + a.zy * b.yy + a.zz * b.zy,
+            a.zx * b.xz + a.zy * b.yz + a.zz * b.zz};
+}
+
+// nu*dev(T(g)) (the adjoint laminar stress, dev and not dev2).
+VELA_HD inline Tensor nuDevT(scalar nu, const Tensor& g) {
+    Tensor t = transpose(g);
+    const scalar d = tr(t) / 3;
+    t.xx -= d;
+    t.yy -= d;
+    t.zz -= d;
+    return nu * t;
+}
+
+Vec3 unitNormal(const FvMeshView& m, label f) { return m.Sf[f] / m.magSf[f]; }
+
+// Values of patch `p` of a boundary array.
+template <class T>
+const T* patchSlice(const fv::FvContext& ctx, const Array<T>& b, label patchi) {
+    const auto& p = ctx.patches()[patchi];
+    return b.data() + (p.start - ctx.view().m.nInternalFaces);
+}
+
+// ---- adjoint boundary conditions ------------------------------------------
+
+// Fixed-value adjoint conditions whose value comes from the solver.
+class AdjointVelocityPatchField : public fv::MixedPatchField<Vec3> {
+public:
+    enum class Kind { wall, inlet, outlet, farField };
+    AdjointVelocityPatchField(const fv::FvContext& ctx, label patchi, const fv::PatchFieldSpec<Vec3>& spec,
+                              const AdjointOptimisationSolver& s, Kind kind, std::string typeName)
+        : fv::MixedPatchField<Vec3>(ctx, patchi, fv::MixedPatchField<Vec3>::Kind::fixedValue, spec,
+                                    std::move(typeName)),
+          s_(s),
+          kind_(kind) {}
+
+    bool assignable() const override { return kind_ == Kind::outlet; }
+    // adjointOutletVelocity::operator=: the normal component only.
+    void assign(const Vec3* values, Vec3* boundary) const override {
+        const FvMeshView m = ctx_.view().m;
+        const label start = start_;
+        Vec3* b = boundary + bstart_;
+        const Vec3* v = values + bstart_;
+        mem::synchronize();
+        for (label i = 0; i < size_; ++i) {
+            const Vec3 nf = unitNormal(m, start + i);
+            b[i] = nf * dot(nf, v[i]);
+        }
+    }
+    // The outlet value is set in evaluate (assignBoundaryValue), the others
+    // in updateCoeffs.
+    bool valueSetOnUpdate() const override { return kind_ != Kind::outlet; }
+    void updateCoeffs(const fv::PatchUpdateArgs&) override {
+        if (kind_ == Kind::outlet || size_ == 0) return;
+        Array<Vec3>& rv = refValue();
+        mem::synchronize();
+        if (kind_ == Kind::wall) {
+            s_.adjointWallVelocityValue(patchi_, rv.data());
+        } else if (kind_ == Kind::farField) {
+            s_.adjointFarFieldVelocityValue(patchi_, rv.data());
+        } else {
+            const std::vector<Vec3> src = s_.normalVelocitySource(patchi_);
+            for (label i = 0; i < size_; ++i) rv.data()[i] = -src[i];
+        }
+    }
+    void evaluate(const Vec3* internal, Vec3* boundary) const override {
+        if (kind_ == Kind::outlet && size_ > 0) {
+            mem::synchronize();
+            auto& rv = const_cast<Array<Vec3>&>(refValue());
+            s_.adjointOutletVelocityValue(patchi_, rv.data());
+        }
+        fv::MixedPatchField<Vec3>::evaluate(internal, boundary);
+    }
+    // adjointInletVelocity: valueInternalCoeffs one, valueBoundaryCoeffs zero.
+    // adjointFarFieldVelocity: the same where the primal flow enters
+    // (neg(phi)), fixed value where it leaves (pos(phi), phi = 0 included).
+    void valueInternalCoeffs(Vec3* out) const override {
+        if (kind_ != Kind::inlet && kind_ != Kind::farField) return fv::MixedPatchField<Vec3>::valueInternalCoeffs(out);
+        mem::synchronize();
+        const scalar* phi = s_.primalFlux() + start_;
+        for (label i = 0; i < size_; ++i)
+            out[bstart_ + i] = (kind_ == Kind::inlet || phi[i] < 0) ? Vec3{1, 1, 1} : Vec3{};
+    }
+    void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override {
+        if (kind_ != Kind::inlet && kind_ != Kind::farField)
+            return fv::MixedPatchField<Vec3>::valueBoundaryCoeffs(internal, boundary, out);
+        mem::synchronize();
+        const scalar* phi = s_.primalFlux() + start_;
+        for (label i = 0; i < size_; ++i)
+            out[bstart_ + i] = (kind_ == Kind::inlet || phi[i] < 0) ? Vec3{} : boundary[bstart_ + i];
+    }
+    bool batchableEvaluate() const override { return false; }
+
+private:
+    const AdjointOptimisationSolver& s_;
+    Kind kind_;
+};
+
+// adjointOutletPressure, and adjointFarFieldPressure: fixed value where
+// the primal flow leaves (pos(phi)), the cell value with zero gradient
+// coefficients where it enters.
+class AdjointPressurePatchField : public fv::MixedPatchField<scalar> {
+public:
+    AdjointPressurePatchField(const fv::FvContext& ctx, label patchi, const fv::PatchFieldSpec<scalar>& spec,
+                              const AdjointOptimisationSolver& s, bool farField)
+        : fv::MixedPatchField<scalar>(ctx, patchi, fv::MixedPatchField<scalar>::Kind::fixedValue, spec,
+                                      farField ? "adjointFarFieldPressure" : "adjointOutletPressure"),
+          s_(s),
+          farField_(farField) {}
+    void updateCoeffs(const fv::PatchUpdateArgs&) override {
+        if (size_ == 0) return;
+        Array<scalar>& rv = refValue();
+        mem::synchronize();
+        if (farField_)
+            s_.adjointFarFieldPressureValue(patchi_, rv.data());
+        else
+            s_.adjointOutletPressureValue(patchi_, rv.data());
+    }
+    bool batchableEvaluate() const override { return false; }
+    // adjointFarFieldPressure::operator=: only the inflow faces take the
+    // assigned value.
+    void assign(const scalar* values, scalar* boundary) const override {
+        if (!farField_) return fv::MixedPatchField<scalar>::assign(values, boundary);
+        mem::synchronize();
+        const scalar* phi = s_.primalFlux() + start_;
+        for (label i = 0; i < size_; ++i)
+            if (phi[i] < 0) boundary[bstart_ + i] = values[bstart_ + i];
+    }
+    void valueInternalCoeffs(scalar* out) const override {
+        if (!farField_) return fv::MixedPatchField<scalar>::valueInternalCoeffs(out);
+        mem::synchronize();
+        const scalar* phi = s_.primalFlux() + start_;
+        for (label i = 0; i < size_; ++i) out[bstart_ + i] = phi[i] < 0 ? scalar(1) : scalar(0);
+    }
+    void valueBoundaryCoeffs(const scalar* internal, const scalar* boundary, scalar* out) const override {
+        if (!farField_) return fv::MixedPatchField<scalar>::valueBoundaryCoeffs(internal, boundary, out);
+        mem::synchronize();
+        const scalar* phi = s_.primalFlux() + start_;
+        for (label i = 0; i < size_; ++i) out[bstart_ + i] = phi[i] < 0 ? scalar(0) : boundary[bstart_ + i];
+    }
+    void gradientInternalCoeffs(scalar* out) const override {
+        if (!farField_) return fv::MixedPatchField<scalar>::gradientInternalCoeffs(out);
+        mem::synchronize();
+        const scalar* phi = s_.primalFlux() + start_;
+        const scalar* dc = ctx_.view().m.deltaCoeffs + start_;
+        for (label i = 0; i < size_; ++i) out[bstart_ + i] = phi[i] < 0 ? scalar(0) : -dc[i];
+    }
+    void gradientBoundaryCoeffs(const scalar* internal, const scalar* boundary, scalar* out) const override {
+        if (!farField_) return fv::MixedPatchField<scalar>::gradientBoundaryCoeffs(internal, boundary, out);
+        mem::synchronize();
+        const scalar* phi = s_.primalFlux() + start_;
+        const scalar* dc = ctx_.view().m.deltaCoeffs + start_;
+        for (label i = 0; i < size_; ++i) out[bstart_ + i] = phi[i] < 0 ? scalar(0) : dc[i] * boundary[bstart_ + i];
+    }
+
+private:
+    const AdjointOptimisationSolver& s_;
+    bool farField_;
+};
+
+// ---- dictionary helpers ------------------------------------------------------
+
+std::vector<label> selectPatches(const fv::FvContext& ctx, const std::vector<std::string>& names,
+                                 const std::string& what) {
+    std::vector<label> out;
+    std::vector<bool> taken(ctx.patches().size(), false);
+    for (const std::string& n : names) {
+        const bool pattern = n.find_first_of(".*+?[]()|^$\\") != std::string::npos;
+        bool found = false;
+        for (std::size_t i = 0; i < ctx.patches().size(); ++i) {
+            const std::string& pn = ctx.patches()[i].name;
+            if (pattern ? std::regex_match(pn, std::regex(n)) : pn == n) {
+                found = true;
+                taken[i] = true;
+            }
+        }
+        if (!found && !pattern) throw std::runtime_error(what + ": no patch named '" + n + "'");
+    }
+    // OpenFOAM's patchSet (a labelHashSet): sorted patch indices.
+    for (std::size_t i = 0; i < taken.size(); ++i)
+        if (taken[i]) out.push_back(static_cast<label>(i));
+    return out;
+}
+
+// The residualControl entries are matched as patterns against the solved
+// fields: read each one once so that -strict sees them used.
+void markResidualControl(const io::Dictionary* rc) {
+    if (!rc) return;
+    for (const std::string& k : rc->keys()) (void)rc->get<scalar>(k);
+}
+
+std::string fmtG(double x, int prec) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", prec, x);
+    return buf;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+
+AdjointOptimisationSolver::AdjointOptimisationSolver(const std::string& caseDir, std::ostream& log)
+    : SimpleSolver(caseDir, log) {
+    readOptimisationDict();
+    for (label k = 0; k < nAdjointSolvers(); ++k) {
+        activateAdjoint(k);
+        readAdjointFields();
+    }
+    activateAdjoint(0);
+    reportNotices(false);
+}
+
+AdjointOptimisationSolver::~AdjointOptimisationSolver() {
+    for (label i = 0; i < nAdjointSolvers(); ++i) {
+        const std::string sfx = i == activeAdjoint_ ? fieldSuffix_ : adjointStates_[i].fieldSuffix;
+        for (const char* b : {"ma", "phia", "Ua", "pa"}) ctx_->registry().remove(b + sfx);
+    }
+}
+
+void AdjointOptimisationSolver::swapAdjointState(AdjointState& s) {
+    std::swap(adjointName_, s.name);
+    std::swap(fieldSuffix_, s.fieldSuffix);
+    std::swap(isConstraint_, s.isConstraint);
+    std::swap(adjointIters_, s.iters);
+    std::swap(adjointInitialIters_, s.initialIters);
+    std::swap(adjointResidualControl_, s.residualControl);
+    std::swap(objectives_, s.objectives);
+    std::swap(atcModel_, s.atcModel);
+    std::swap(atcLimiter_, s.atcLimiter);
+    std::swap(Uadata_, s.Uadata);
+    std::swap(padata_, s.padata);
+    std::swap(madata_, s.madata);
+    std::swap(Ua_, s.Ua);
+    std::swap(ma_, s.ma);
+    std::swap(pa_, s.pa);
+    std::swap(phia_, s.phia);
+    std::swap(paPrevIter_, s.paPrevIter);
+    std::swap(paPrevIterBoundary_, s.paPrevIterBoundary);
+    std::swap(adjointContErr_, s.contErr);
+    std::swap(maCreated_, s.maCreated);
+    std::swap(maWritten_, s.maWritten);
+    std::swap(objectiveFileStarted_, s.fileStarted);
+    std::swap(solverSens_, s.sens);
+}
+
+void AdjointOptimisationSolver::activateAdjoint(label i) {
+    if (i == activeAdjoint_) return;
+    swapAdjointState(adjointStates_[activeAdjoint_]);  // park the active solver
+    swapAdjointState(adjointStates_[i]);
+    activeAdjoint_ = i;
+    Uap_ = Ua_.get();
+    pap_ = pa_.get();
+    phiap_ = phia_.get();
+}
+
+void AdjointOptimisationSolver::aggregateSensitivities() {
+    // adjointSolverManager::aggregateSensitivities (objective solvers) and
+    // constraintSensitivities / constraintValues (constraint solvers).
+    const label active = activeAdjoint_;
+    objectiveSens_.clear();
+    constraintSens_.clear();
+    constraintValues_.clear();
+    for (label k = 0; k < nAdjointSolvers(); ++k) {
+        activateAdjoint(k);
+        if (isConstraint_) {
+            constraintSens_.push_back(solverSens_);
+            scalar v = 0;
+            for (const Objective& o : objectives_) v += o.weight * o.J;
+            constraintValues_.push_back(operatingPointWeight_ * v);
+            continue;
+        }
+        if (objectiveSens_.empty()) objectiveSens_.assign(solverSens_.size(), 0);
+        for (std::size_t i = 0; i < solverSens_.size(); ++i) objectiveSens_[i] += solverSens_[i];
+    }
+    activateAdjoint(active);
+}
+
+void AdjointOptimisationSolver::readOptimisationDict() {
+    io::ParseOptions po;
+    po.caseDir = case_.dir();
+    optDict_ = io::readDictionary(case_.dir() + "/system/optimisationDict", po);
+    io::notices().watch(optDict_, "system/optimisationDict", {});
+    const io::Dictionary& d = optDict_;
+    const std::string manager = d.get<std::string>("optimisationManager");
+    if (manager != "singleRun" && manager != "steadyOptimisation")
+        io::refuse("optimisationManager",
+                   "optimisationManager " + manager + " (singleRun and steadyOptimisation are supported)");
+    steadyOpt_ = manager == "steadyOptimisation";
+    // v1912's adjointOptimisationFoam never executes the controlDict
+    // function objects (its loop does not call Time::run()).
+    if (const io::Entry* fo = case_.control().dict.findEntry("functions")) {
+        std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& dd) {
+            for (const std::string& k : dd.keys()) {
+                const io::Entry* e = dd.findEntry(k);
+                if (e && e->isDict()) markAll(e->dict());
+            }
+        };
+        if (fo->isDict()) markAll(fo->dict());
+        log_ << "Note: the function objects of system/controlDict are not executed (as in v1912's "
+                "adjointOptimisationFoam)\n";
+    }
+    log_ << "optimisationManager type : " << manager << "\n";
+
+    // Primal solver: one incompressible simple solver.
+    const io::Dictionary& primals = d.subDict("primalSolvers");
+    const auto pk = primals.keys();
+    if (pk.size() != 1) io::refuse("primalSolvers", "more than one primal solver");
+    primalName_ = pk[0];
+    const io::Dictionary& p1 = primals.subDict(primalName_);
+    if (!p1.getOrDefault<bool>("active", true)) io::refuse("primalSolvers", "an inactive primal solver");
+    if (p1.get<std::string>("type") != "incompressible")
+        io::refuse("primalSolvers", "primal solver type " + p1.get<std::string>("type"));
+    if (p1.get<std::string>("solver") != "simple")
+        io::refuse("primalSolvers", "primal solver " + p1.get<std::string>("solver") + " (only simple)");
+    (void)p1.getOrDefault<bool>("useSolverNameForFields", false);
+    const io::Dictionary& pc = p1.subDict("solutionControls");
+    primalIters_ = pc.get<label>("nIters");
+    // SIMPLEControlOpt: the first optimisation cycle may iterate longer.
+    primalInitialIters_ = steadyOpt_ ? pc.getOrDefault<label>("nInitialIters", primalIters_) : primalIters_;
+    primalResidualControl_ = pc.findDict("residualControl");
+    markResidualControl(primalResidualControl_);
+    if (pc.findDict("averaging") && pc.subDict("averaging").getOrDefault<bool>("average", false))
+        io::refuse("averaging", "averaged primal fields");
+
+    // Adjoint manager and solver.
+    const io::Dictionary& managers = d.subDict("adjointManagers");
+    const auto mk = managers.keys();
+    if (mk.size() != 1) io::refuse("adjointManagers", "more than one adjoint manager");
+    managerName_ = mk[0];
+    const io::Dictionary& am = managers.subDict(managerName_);
+    if (am.get<std::string>("primalSolver") != primalName_)
+        throw std::runtime_error("optimisationDict: adjoint manager " + managerName_ + " names primal solver " +
+                                 am.get<std::string>("primalSolver"));
+    if (am.findEntry("operatingPointWeights")) io::refuse("operatingPointWeights", "multi-point optimisation");
+    // Weights this operating point in the aggregated sensitivities of a
+    // shape optimisation; a single run writes the solver's own maps.
+    operatingPointWeight_ = am.getOrDefault<scalar>("operatingPointWeight", 1);
+    const io::Dictionary& adjs = am.subDict("adjointSolvers");
+    const auto ak = adjs.keys();
+    if (ak.empty()) throw std::runtime_error("optimisationDict: no adjoint solver in " + managerName_);
+    adjointStates_.resize(ak.size());
+    for (label k = 0; k < static_cast<label>(ak.size()); ++k) {
+        activateAdjoint(k);
+        adjointName_ = ak[k];
+        const io::Dictionary& as = adjs.subDict(adjointName_);
+        if (!as.getOrDefault<bool>("active", true)) io::refuse("adjointSolvers", "an inactive adjoint solver");
+        if (as.get<std::string>("type") != "incompressible")
+            io::refuse("adjointSolvers", "adjoint solver type " + as.get<std::string>("type"));
+        if (as.get<std::string>("solver") != "adjointSimple")
+            io::refuse("adjointSolvers", "adjoint solver " + as.get<std::string>("solver") + " (only adjointSimple)");
+        // useSolverNameForFields: the fields are <base><solver name> (read
+        // from that file if present, else from the base file).
+        fieldSuffix_ = as.getOrDefault<bool>("useSolverNameForFields", false) ? adjointName_ : std::string();
+        if (ak.size() > 1 && fieldSuffix_.empty())
+            throw std::runtime_error("optimisationDict: adjoint solver " + adjointName_ +
+                                     " shares its field names with another solver (set useSolverNameForFields)");
+        isConstraint_ = as.getOrDefault<bool>("isConstraint", false);
+        (void)as.getOrDefault<bool>("computeSensitivities", true);
+        const io::Dictionary& ac = as.subDict("solutionControls");
+        adjointIters_ = ac.get<label>("nIters");
+        adjointInitialIters_ = steadyOpt_ ? ac.getOrDefault<label>("nInitialIters", adjointIters_) : adjointIters_;
+        adjointResidualControl_ = ac.findDict("residualControl");
+        markResidualControl(adjointResidualControl_);
+        if (ac.findDict("averaging") && ac.subDict("averaging").getOrDefault<bool>("average", false))
+            io::refuse("averaging", "averaged adjoint fields");
+        (void)ac.getOrDefault<bool>("printMaxMags", false);
+
+        // Objectives.
+        const io::Dictionary& od = as.subDict("objectives");
+        if (od.get<std::string>("type") != "incompressible")
+            io::refuse("objectives", "objective type " + od.get<std::string>("type"));
+        const io::Dictionary& names = od.subDict("objectiveNames");
+        log_ << "\nConstructing objective functions \n\n";
+        for (const std::string& n : names.keys()) {
+            const io::Dictionary& o = names.subDict(n);
+            Objective obj;
+            obj.name = n;
+            obj.type = o.get<std::string>("type");
+            obj.weight = o.get<scalar>("weight");
+            if (o.getOrDefault<bool>("normalize", false)) io::refuse("normalize", "normalised objectives");
+            if (o.findEntry("integrationStartTime") || o.findEntry("integrationEndTime"))
+                io::refuse("integrationStartTime", "time-integrated objectives");
+            log_ << "Creating objective function : " << n << " of type " << obj.type << "\n";
+            if (obj.type == "PtLosses") {
+                if (o.findEntry("patches")) {
+                    obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), "PtLosses");
+                } else {
+                    // The patches with a mass flow (non-coupled patches whose
+                    // initial flux sums to more than SMALL).
+                    log_ << "\n--> FOAM Warning : No patches provided to PtLosses. Chossing them according to the "
+                            "patch mass flows\n\n";
+                    const std::vector<scalar> phiH = phi_->values().toHost();
+                    const auto& ps = ctx_->patches();
+                    for (label pi = 0; pi < static_cast<label>(ps.size()); ++pi) {
+                        if (ctx_->coupledPatch(pi) || ps[pi].type == "empty") continue;
+                        scalar mass = 0;
+                        for (label i = 0; i < ps[pi].size; ++i) mass += phiH[ps[pi].start + i];
+                        if (std::abs(parallel::sum(mass)) > scalar(1e-15)) obj.patches.push_back(pi);
+                    }
+                }
+                if (obj.patches.empty()) throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
+                log_ << "Minimizing " << obj.type << " in patches:\n";
+                for (label p : obj.patches) log_ << "\t " << ctx_->patches()[p].name << "\n";
+            } else if (obj.type == "force" || obj.type == "moment") {
+                obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
+                if (obj.patches.empty()) throw std::runtime_error("No valid patch name on which to minimize " + obj.type);
+                obj.direction = o.get<Vec3>("direction");
+                const scalar Aref = o.get<scalar>("Aref");
+                obj.rhoInf = o.get<scalar>("rhoInf");
+                const scalar UInf = o.get<scalar>("UInf");
+                if (obj.type == "force") {
+                    // objectiveForce: no rhoInf in the coefficient.
+                    obj.denom = scalar(0.5) * UInf * UInf * Aref;
+                } else {
+                    obj.centre = o.get<Vec3>("rotationCenter");
+                    const scalar lRef = o.get<scalar>("lRef");
+                    obj.invDenom = scalar(2.) / (obj.rhoInf * UInf * UInf * Aref * lRef);
+                }
+            } else if (obj.type == "partialVolume") {
+                // objectivePartialVolume: (V - V0)/V0 with V = -1/3 sum Sf.Cf
+                // over the patches; V0 given or the initial volume.
+                obj.patches = selectPatches(*ctx_, o.get<std::vector<std::string>>("patches"), obj.type);
+                std::sort(obj.patches.begin(), obj.patches.end());
+                if (o.findEntry("initialVolume")) {
+                    obj.initVol = o.get<scalar>("initialVolume");
+                } else {
+                    obj.initVol = 0;
+                    for (label pi : obj.patches) obj.initVol -= scalar(1.0 / 3.0) * partialVolumePatchSum(pi);
+                }
+            } else {
+                io::refuse("objective " + obj.type, "objective " + n + " of type " + obj.type +
+                                                        " (PtLosses, force, moment and partialVolume are supported)");
+            }
+            objectives_.push_back(std::move(obj));
+        }
+
+        // ATC.
+        const io::Dictionary& atc = as.subDict("ATCModel");
+        atcModel_ = atc.get<std::string>("ATCModel");
+        adjointRASProperties_ = io::readDictionary(case_.dir() + "/constant/adjointRASProperties", po);
+        log_ << "Selecting adjointRAS turbulence model " << adjointRASProperties_.get<std::string>("adjointRASModel")
+             << "\n";
+        if (atcModel_ != "standard" && atcModel_ != "cancel")
+            io::refuse("ATCModel " + atcModel_, "ATCModel " + atcModel_ + " (standard and cancel are supported)");
+        log_ << "ATCModel type " << atcModel_ << "\n";
+        if (atc.getOrDefault<scalar>("extraConvection", 0) > 0 || atc.getOrDefault<scalar>("extraDiffusion", 0) > 0)
+            io::refuse("extraConvection", "ATC extraConvection/extraDiffusion");
+        if (atc.getOrDefault<label>("nSmooth", 0) > 0) io::refuse("nSmooth", "ATC limiter smoothing");
+        if (atc.getOrDefault<bool>("reconstructGradients", false))
+            io::refuse("reconstructGradients", "ATC with reconstructed gradients");
+        if (atc.getOrDefault<std::string>("maskType", "faceCells") != "faceCells")
+            io::refuse("maskType", "ATC maskType " + atc.get<std::string>("maskType"));
+        if (atc.findEntry("zeroATCZones")) io::refuse("zeroATCZones", "ATC zones");
+        {
+            const label nc = ctx_->nCells();
+            std::vector<scalar> lim(nc, 1);
+            label n = 0;
+            if (atc.findEntry("zeroATCPatchTypes")) {
+                const auto types = atc.get<std::vector<std::string>>("zeroATCPatchTypes");
+                const FvMeshView m = ctx_->view().m;
+                mem::synchronize();
+                for (const auto& p : ctx_->patches())
+                    for (const std::string& t : types)
+                        if (p.type == t)
+                            for (label i = 0; i < p.size; ++i) {
+                                lim[m.owner[p.start + i]] = 0;
+                                ++n;
+                            }
+            }
+            log_ << "Setting limiter on " << n << " cells\n\n";
+            atcLimiter_ = Array<scalar>(lim);
+        }
+    }
+    activateAdjoint(0);
+
+    // Adjoint turbulence: adjointLaminar, or adjointSpalartAllmaras with
+    // the primal SpalartAllmaras.
+    {
+        const io::Dictionary& ar = adjointRASProperties_;
+        io::notices().watch(ar, "constant/adjointRASProperties", {});
+        const std::string model = ar.get<std::string>("adjointRASModel");
+        if (!ar.getOrDefault<bool>("adjointTurbulence", true)) io::refuse("adjointTurbulence", "adjointTurbulence off");
+        (void)ar.getOrDefault<bool>("printCoeffs", false);
+        if (model == "adjointLaminar") {
+            if (!dynamic_cast<const models::LaminarStokes*>(turbulence_.get()))
+                io::refuse("adjointOptimisation turbulence",
+                           "adjointLaminar with a turbulent primal flow (frozen turbulence)");
+        } else if (model == "adjointSpalartAllmaras") {
+            if (nAdjointSolvers() > 1)
+                io::refuse("adjointSpalartAllmaras", "adjointSpalartAllmaras with several adjoint solvers");
+            saRead(ar);
+        } else {
+            io::refuse("adjointRASModel " + model,
+                       "adjointRASModel " + model + " (adjointLaminar and adjointSpalartAllmaras are supported)");
+        }
+    }
+
+    // Sensitivities.
+    const io::Dictionary& sens = d.subDict("optimisation").subDict("sensitivities");
+    const std::string sensType = sens.get<std::string>("type");
+    log_ << "\nadjointSensitivity type : " << sensType << "\n";
+    if (sensType == "multiple") {
+        multipleSens_ = true;
+        const auto parentPatches = sens.get<std::vector<std::string>>("patches");
+        const io::Dictionary& types = sens.subDict("sensTypes");
+        for (const std::string& k : types.keys()) {
+            if (!types.isDict(k)) continue;
+            SensitivitySpec sp;
+            readSensitivitySpec(types.subDict(k), k, parentPatches, sp);
+            log_ << "adjointSensitivity type : " << sp.type << "\n";
+            sensSpecs_.push_back(std::move(sp));
+        }
+    } else {
+        SensitivitySpec sp;
+        readSensitivitySpec(sens, "", {}, sp);
+        sensSpecs_.push_back(std::move(sp));
+    }
+    for (const SensitivitySpec& sp : sensSpecs_) {
+        includeDistance_ = includeDistance_ || sp.includeDistance;
+        includeMeshMovement_ = includeMeshMovement_ || sp.includeMeshMovement;
+        writeAllSurfaceFiles_ = writeAllSurfaceFiles_ || sp.writeAll;
+    }
+    log_ << "Found 0 adjoint solvers acting as constraints\n";
+    if (steadyOpt_) readOptimisationLoop();
+}
+
+// steadyOptimisation: optimisationType shapeOptimisation, the update method
+// and the volumetricBSplines mesh movement.
+void AdjointOptimisationSolver::readOptimisationLoop() {
+    const io::Dictionary& opt = optDict_.subDict("optimisation");
+    const io::Dictionary& ot = opt.subDict("optimisationType");
+    const std::string type = ot.get<std::string>("type");
+    log_ << "optimisationType type : " << type << "\n";
+    if (type != "shapeOptimisation")
+        io::refuse("optimisationType " + type, "optimisationType " + type + " (only shapeOptimisation)");
+    writeEachMesh_ = ot.getOrDefault<bool>("writeEachMesh", false);
+    updateGeometry_ = ot.getOrDefault<bool>("updateGeometry", true);
+    if (sensSpecs_.size() != 1 || multipleSens_ ||
+        (sensSpecs_[0].type != "volumetricBSplines" && sensSpecs_[0].type != "volumetricBSplinesFI"))
+        io::refuse("shapeOptimisation sensitivities",
+                   "a shape optimisation with sensitivities other than volumetricBSplines(FI)");
+    optPatches_ = sensSpecs_[0].patches;
+
+    const io::Dictionary& um = opt.subDict("updateMethod");
+    updateMethod_ = um.get<std::string>("method");
+    log_ << "updateMethod type : " << updateMethod_ << "\n";
+    if (updateMethod_ != "steepestDescent" && updateMethod_ != "conjugateGradient" && updateMethod_ != "BFGS" &&
+        updateMethod_ != "DBFGS" && updateMethod_ != "LBFGS" && updateMethod_ != "SR1" && updateMethod_ != "SQP" &&
+        updateMethod_ != "constraintProjection")
+        io::refuse("updateMethod " + updateMethod_,
+                   "updateMethod " + updateMethod_ +
+                       " (steepestDescent, conjugateGradient, BFGS, DBFGS, LBFGS, SR1, SQP and constraintProjection"
+                       " are supported)");
+    (void)um.getOrDefault<bool>("globalSum", false);
+    if (um.findEntry("eta")) {
+        eta_ = um.get<scalar>("eta");
+        etaSet_ = true;
+    }
+    lineSearchType_.clear();
+    if (const io::Dictionary* ls = um.findDict("lineSearch")) {
+        const std::string type = ls->getOrDefault<std::string>("type", "none");
+        if (type != "none" && type != "ArmijoConditions")
+            io::refuse("lineSearch " + type, "lineSearch type " + type + " (only ArmijoConditions)");
+        if (type == "ArmijoConditions") {
+            // lineSearch: coefficients in the dictionary itself, model
+            // coefficients in the optional <type>Coeffs subdictionaries.
+            lineSearchType_ = type;
+            initialStep_ = ls->getOrDefault<scalar>("initialStep", 1);
+            minStep_ = ls->getOrDefault<scalar>("minStep", 0.3);
+            lineSearchMaxIters_ = ls->getOrDefault<label>("maxIters", 4);
+            extrapolateInitialStep_ = ls->getOrDefault<bool>("extrapolateInitialStep", false);
+            const io::Dictionary* lc = ls->findDict(type + "Coeffs");
+            c1_ = lc ? lc->getOrDefault<scalar>("c1", 1e-4) : scalar(1e-4);
+            stepUpdateType_ = ls->getOrDefault<std::string>("stepUpdateType", "bisection");
+            if (stepUpdateType_ != "bisection" && stepUpdateType_ != "quadratic")
+                throw std::runtime_error("lineSearch: unknown stepUpdateType " + stepUpdateType_ +
+                                         " (bisection, quadratic)");
+            const io::Dictionary* sc = ls->findDict(stepUpdateType_ + "Coeffs");
+            if (stepUpdateType_ == "bisection")
+                stepRatio_ = sc ? sc->getOrDefault<scalar>("ratio", 0.7) : scalar(0.7);
+            else
+                stepRatio_ = sc ? sc->getOrDefault<scalar>("minRatio", 0.1) : scalar(0.1);
+            log_ << "lineSearch type : " << type << "\nstepUpdate type : " << stepUpdateType_ << "\n";
+        }
+    }
+    if (lineSearchType_.empty())
+        log_ << "lineSearch type : none\nNo line search method specified. Proceeding with constant step\n";
+    if (updateMethod_ != "steepestDescent") {
+        // updateMethod::coeffsDict: the subdictionary named after the method.
+        static const io::Dictionary empty;
+        const io::Dictionary* cd = um.findDict(updateMethod_);
+        const io::Dictionary& c = cd ? *cd : empty;
+        if (updateMethod_ == "constraintProjection") {
+            useCorrection_ = c.getOrDefault<bool>("useCorrection", true);
+        } else if (updateMethod_ == "SQP") {
+            etaHessian_ = c.getOrDefault<scalar>("etaHessian", 1);
+            scaleFirstHessian_ = c.getOrDefault<bool>("scaleFirstHessian", false);
+            dampingGamma_ = c.getOrDefault<scalar>("dumpingThreshold", 0.2);
+            sqpDelta_ = c.getOrDefault<scalar>("delta", 0.1);
+            // (read by the tutorials' dictionaries, not by v1912's SQP)
+            (void)c.getOrDefault<label>("nSteepestDescent", 1);
+        } else if (updateMethod_ == "conjugateGradient") {
+            betaType_ = c.getOrDefault<std::string>("betaType", "FletcherReeves");
+            if (betaType_ != "FletcherReeves" && betaType_ != "PolakRibiere" && betaType_ != "PolakRibiereRestarted")
+                throw std::runtime_error("conjugateGradient: invalid betaType " + betaType_ +
+                                         ". Valid options are FletcherReeves, PolakRibiere, PolakRibiereRestarted");
+        } else {
+            etaHessian_ = c.getOrDefault<scalar>("etaHessian", 1);
+            nSteepestDescent_ = c.getOrDefault<label>("nSteepestDescent", 1);
+        }
+        if (updateMethod_ == "BFGS" || updateMethod_ == "DBFGS") {
+            scaleFirstHessian_ = c.getOrDefault<bool>("scaleFirstHessian", false);
+            curvatureThreshold_ = c.getOrDefault<scalar>("curvatureThreshold", 1e-10);
+        }
+        if (updateMethod_ == "DBFGS") dampingGamma_ = c.getOrDefault<scalar>("gamma", 0.2);
+        if (updateMethod_ == "LBFGS") nPrevSteps_ = c.getOrDefault<label>("nPrevSteps", 10);
+        if (updateMethod_ == "SR1") ratioThreshold_ = c.getOrDefault<scalar>("ratioThreshold", 1e-8);
+        if (updateMethod_ == "constraintProjection") {
+            // (no active design variables: every control point moves)
+        } else if (c.findEntry("activeDesignVariables")) {
+            activeDesignVars_ = c.get<std::vector<label>>("activeDesignVariables");
+        } else {
+            log_ << "\t Did not find explicit definition of active design variables. Treating all available ones "
+                    "as active\n";
+        }
+    }
+
+    {
+        // optimisationType: constraint solvers need a constrained method.
+        const label active = activeAdjoint_;
+        label nConstraints = 0;
+        for (label k = 0; k < nAdjointSolvers(); ++k) {
+            activateAdjoint(k);
+            if (isConstraint_) ++nConstraints;
+        }
+        activateAdjoint(active);
+        const bool constrained = updateMethod_ == "SQP" || updateMethod_ == "constraintProjection";
+        if (nConstraints && !constrained)
+            throw std::runtime_error("optimisationDict: found " + std::to_string(nConstraints) +
+                                     " adjoint solvers corresponding to constraints but the optimisation method used (" +
+                                     updateMethod_ +
+                                     ") is not a constrainedOptimisationMethod (SQP, constraintProjection)");
+        if (!nConstraints && constrained)
+            log_ << "\n--> FOAM Warning : Did not find any adjoint solvers corresponding to constraints but the "
+                    "optimisation method used ("
+                 << updateMethod_ << ") is a constrainedOptimisationMethod.\n\n";
+    }
+
+    const io::Dictionary& mm = opt.subDict("meshMovement");
+    const std::string mtype = mm.get<std::string>("type");
+    log_ << "optMeshMovement type : " << mtype << "\n";
+    if (mtype != "volumetricBSplines")
+        io::refuse("meshMovement " + mtype, "meshMovement " + mtype + " (only volumetricBSplines)");
+    if (mm.getOrDefault<bool>("writeMeshQualityMetrics", false))
+        io::refuse("writeMeshQualityMetrics", "mesh quality metric fields");
+    if (mm.findEntry("maxAllowedDisplacement")) {
+        maxAllowedDisplacement_ = mm.get<scalar>("maxAllowedDisplacement");
+        maxDispSet_ = true;
+    }
+    if (!etaSet_ && !maxDispSet_)
+        throw std::runtime_error(
+            "optimisationDict: neither eta (updateMethod) nor maxAllowedDisplacement "
+            "(meshMovement) have been set");
+    // A restart would read the update method's state from
+    // <time>/uniform/updateMethodDict.
+    const std::string umd = case_.dir() + "/" + startTimeName_ + "/uniform/updateMethodDict";
+    if (std::filesystem::exists(umd) || std::filesystem::exists(umd + ".gz"))
+        io::refuse("updateMethodDict",
+                   "restarting a shape optimisation (" + startTimeName_ + "/uniform/updateMethodDict)");
+    log_ << "displacementMethod type : volumetricBSplinesMotionSolver\n";
+}
+
+// One sensitivity type (adjointSensitivity, with the parent dictionaries
+// searched for its patches as v1912 does).
+void AdjointOptimisationSolver::readSensitivitySpec(const io::Dictionary& d, const std::string& name,
+                                                    const std::vector<std::string>& parentPatches, SensitivitySpec& s) {
+    s.name = name;
+    s.type = d.get<std::string>("type");
+    const std::vector<std::string> patchNames =
+        d.found("patches") ? d.get<std::vector<std::string>>("patches") : parentPatches;
+    s.patches = selectPatches(*ctx_, patchNames, "sensitivities");
+    // The surface part: the dictionary itself (surfacePoints) or its
+    // surfaceSensitivities (volumetricBSplines).
+    const bool si = s.type == "volumetricBSplines";
+    const bool fi = s.type == "volumetricBSplinesFI";
+    if (s.type != "surfacePoints" && !si && !fi)
+        io::refuse("sensitivities " + s.type,
+                   "sensitivities of type " + s.type +
+                       " (surfacePoints, volumetricBSplines, volumetricBSplinesFI and multiple are supported)");
+    const io::Dictionary* sd = &d;
+    if (si) {
+        if (const io::Dictionary* sub = d.findDict("surfaceSensitivities")) sd = sub;
+    }
+    s.surfacePatches = sd != &d && sd->found("patches")
+                           ? selectPatches(*ctx_, sd->get<std::vector<std::string>>("patches"), "sensitivities")
+                           : s.patches;
+    s.includeSurfaceArea = sd->getOrDefault<bool>("includeSurfaceArea", si);
+    s.includePressure = sd->getOrDefault<bool>("includePressure", true);
+    s.includeGradStress = sd->getOrDefault<bool>("includeGradStressTerm", true);
+    s.includeTransposeStresses = sd->getOrDefault<bool>("includeTransposeStresses", true);
+    s.includeDivTerm = sd->getOrDefault<bool>("includeDivTerm", false);
+    // includeDistance defaults to the adjoint turbulence model's choice
+    // (true for adjointSpalartAllmaras).
+    s.includeDistance = sd->getOrDefault<bool>("includeDistance", sa_ != nullptr);
+    if (s.includeDistance && !sa_)
+        io::refuse("includeDistance", "distance sensitivities without an adjoint turbulence model that uses them");
+    if (const io::Dictionary* ed = sd->findDict("adjointEikonalSolver")) {
+        s.eikonalIters = ed->getOrDefault<label>("iters", 1000);
+        s.eikonalTolerance = ed->getOrDefault<scalar>("tolerance", 1e-6);
+        s.eikonalEpsilon = ed->getOrDefault<scalar>("epsilon", 0.1);
+    }
+    s.includeMeshMovement = !fi && sd->getOrDefault<bool>("includeMeshMovement", true);
+    s.includeObjective = sd->getOrDefault<bool>("includeObjectiveContribution", true);
+    s.writeAll = sd->getOrDefault<bool>("writeAllSurfaceFiles", false);
+    if (const io::Dictionary* mm = sd->findDict("adjointMeshMovementSolver")) {
+        s.meshMovementIters = mm->getOrDefault<label>("iters", 1000);
+        s.meshMovementTolerance = mm->getOrDefault<scalar>("tolerance", 1e-6);
+    }
+    if (si) {
+        // SIBase: the surface area is always included, and the objective
+        // terms are taken by the parameterisation, not the surface part.
+        s.cpObjective = d.getOrDefault<bool>("includeObjectiveContribution", true);
+        if (sd != &d && sd->found("includeSurfaceArea") && !s.includeSurfaceArea)
+            log_ << "includeSurfaceArea is always on for volumetricBSplines\n";
+        s.includeSurfaceArea = true;
+        if (s.cpObjective) s.includeObjective = false;
+        if (s.includeObjective)
+            io::refuse("includeObjectiveContribution",
+                       "volumetricBSplines with the objective terms in surfaceSensitivities only");
+    }
+    if (si || fi) readVolBSplines();
+}
+
+// volBSplinesBase: the morphing boxes of constant/dynamicMeshDict
+// (volumetricBSplinesMotionSolverCoeffs), built once.
+void AdjointOptimisationSolver::readVolBSplines() {
+    if (!boxes_.empty()) return;
+    const io::Dictionary dm = io::readDictionary(case_.dir() + "/constant/dynamicMeshDict");
+    const io::Dictionary& coeffs = dm.subDict("volumetricBSplinesMotionSolverCoeffs");
+    const auto numf = [this](double x) { return num(x); };
+    const std::string cpsDir = case_.dir() + "/constant/controlPoints";
+    for (const std::string& k : coeffs.keys()) {
+        if (!coeffs.isDict(k)) continue;
+        const io::Dictionary& bd = coeffs.subDict(k);
+        log_ << "NURBS3DVolume type : " << bd.get<std::string>("type") << "\n";
+        adjoint::VolBSplinesBox box(k, bd, cpsDir, startTimeName_);
+        // The control points as placed (constant/controlPoints) and as CSV.
+        log_ << "Writing control point positions to file\n";
+        writeControlPoints(box, startTimeName_);
+        // Parametric coordinates, read back when a previous run wrote them.
+        const std::string stored = case_.dir() + "/" + startTimeName_ + "/parametricCoordinates" + k;
+        std::vector<Vec3> storedValues;
+        const bool readStored = bd.getOrDefault<bool>("readStoredData", true) &&
+                                (std::filesystem::exists(stored) || std::filesystem::exists(stored + ".gz"));
+        if (readStored) {
+            const io::FieldData fd = io::readField(std::filesystem::exists(stored) ? stored : stored + ".gz");
+            const std::vector<double> v = fd.internalValues(static_cast<std::size_t>(polyMesh_->nPoints()));
+            storedValues.resize(static_cast<std::size_t>(polyMesh_->nPoints()));
+            for (std::size_t i = 0; i < storedValues.size(); ++i)
+                storedValues[i] = Vec3{static_cast<scalar>(v[3 * i]), static_cast<scalar>(v[3 * i + 1]),
+                                       static_cast<scalar>(v[3 * i + 2])};
+        }
+        box.computeParametricCoordinates(polyMesh_->points, readStored ? &storedValues : nullptr, log_, numf);
+        boxes_.push_back(std::move(box));
+    }
+    if (boxes_.empty())
+        throw std::runtime_error("dynamicMeshDict: no morphing box in volumetricBSplinesMotionSolverCoeffs");
+    // parametricCoordinates<box> in the start time.
+    writeExtraFiles(case_.dir() + "/" + startTimeName_);
+}
+
+void AdjointOptimisationSolver::writeControlPoints(const adjoint::VolBSplinesBox& box,
+                                                   const std::string& timeName) const {
+    if (!parallel::master()) return;
+    const std::string cpsDir = case_.dir() + "/constant/controlPoints";
+    std::filesystem::create_directories(case_.dir() + "/optimisation/controlPoints");
+    std::filesystem::create_directories(cpsDir);
+    const auto numf = [this](double x) { return num(x); };
+    io::writeFileContents(case_.dir() + "/optimisation/controlPoints/" + box.name() + "cpsBsplines" + timeName + ".csv",
+                          box.cpsCsv(numf), false);
+    const io::WriteOptions o = case_.control().writeOptions();
+    std::string out = io::fileHeader("dictionary", "constant/controlPoints", box.name() + "cpsBsplines" + timeName, o);
+    out += "controlPoints   " + std::to_string(box.nCPs()) + " (";
+    for (const Vec3& c : box.controlPoints()) out += " ( " + num(c.x) + " " + num(c.y) + " " + num(c.z) + " )";
+    out += " );\n" + io::fileFooter();
+    io::writeFileContents(cpsDir + "/" + box.name() + "cpsBsplines" + timeName, out, o.compress);
+}
+
+void AdjointOptimisationSolver::readAdjointFields() {
+    const fv::FvContext& ctx = *ctx_;
+    const auto convert = [&](io::FieldData data, const std::vector<std::string>& types) {
+        for (auto& pd : data.patches)
+            for (const std::string& t : types)
+                if (pd.type == t) pd.type = "fixedValue";
+        return data;
+    };
+    // variablesSet::readFieldOK: <base><suffix> if that file exists, else
+    // the base file, renamed.
+    const auto readAdjoint = [&](const std::string& base) {
+        const std::string custom = base + fieldSuffix_;
+        io::FieldData fd = case_.readField(
+            !fieldSuffix_.empty() && case_.hasField(custom, startTimeName_) ? custom : base, startTimeName_);
+        fd.name = custom;
+        return fd;
+    };
+    padata_ = readAdjoint("pa");
+    pa_ = std::make_unique<fv::volScalarField>(
+        makeVolField<scalar>(ctx, convert(padata_, {"adjointOutletPressure", "adjointFarFieldPressure"})));
+    Uadata_ = readAdjoint("Ua");
+    Ua_ = std::make_unique<fv::volVectorField>(
+        makeVolField<Vec3>(ctx, convert(Uadata_, {"adjointWallVelocity", "adjointInletVelocity",
+                                                  "adjointOutletVelocity", "adjointFarFieldVelocity"})));
+    for (std::size_t i = 0; i < Uadata_.patches.size(); ++i) {
+        const auto& pd = Uadata_.patches[i];
+        const label pi = static_cast<label>(i);
+        if (pd.type == "adjointWallVelocityLowRe" || pd.type == "adjointOutletVelocityFlux" ||
+            pd.type == "adjointZeroInlet")
+            io::refuse(pd.type, "patch " + pd.name + ": Ua condition " + pd.type + " is not implemented yet");
+        AdjointVelocityPatchField::Kind k;
+        if (pd.type == "adjointWallVelocity")
+            k = AdjointVelocityPatchField::Kind::wall;
+        else if (pd.type == "adjointInletVelocity")
+            k = AdjointVelocityPatchField::Kind::inlet;
+        else if (pd.type == "adjointOutletVelocity")
+            k = AdjointVelocityPatchField::Kind::outlet;
+        else if (pd.type == "adjointFarFieldVelocity")
+            k = AdjointVelocityPatchField::Kind::farField;
+        else
+            continue;
+        fv::PatchFieldSpec<Vec3> spec;
+        spec.type = "fixedValue";
+        spec.fieldName = "Ua" + fieldSuffix_;
+        const auto vals = Uadata_.patchValues(i, ctx.patches()[i].size);
+        for (std::size_t j = 0; j + 2 < vals.size(); j += 3)
+            spec.value.push_back(
+                Vec3{static_cast<scalar>(vals[j]), static_cast<scalar>(vals[j + 1]), static_cast<scalar>(vals[j + 2])});
+        if (spec.value.empty()) spec.value.push_back(Vec3{});
+        (void)pd.dict.getOrDefault<std::string>("solverName", "");
+        Ua_->setPatchField(pi, std::make_unique<AdjointVelocityPatchField>(ctx, pi, spec, *this, k, pd.type));
+    }
+    for (std::size_t i = 0; i < padata_.patches.size(); ++i) {
+        const auto& pd = padata_.patches[i];
+        const label pi = static_cast<label>(i);
+        if (pd.type != "adjointOutletPressure" && pd.type != "adjointFarFieldPressure") continue;
+        fv::PatchFieldSpec<scalar> spec;
+        spec.type = "fixedValue";
+        spec.fieldName = "pa" + fieldSuffix_;
+        for (double v : padata_.patchValues(i, ctx.patches()[i].size)) spec.value.push_back(static_cast<scalar>(v));
+        if (spec.value.empty()) spec.value.push_back(0);
+        (void)pd.dict.getOrDefault<std::string>("solverName", "");
+        pa_->setPatchField(pi, std::make_unique<AdjointPressurePatchField>(ctx, pi, spec, *this,
+                                                                           pd.type == "adjointFarFieldPressure"));
+    }
+    if (case_.hasField("phia" + fieldSuffix_, startTimeName_) ||
+        (fieldSuffix_.empty() && case_.hasField("phia", startTimeName_))) {
+        phia_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(ctx, readAdjoint("phia")));
+    } else {
+        phia_ = std::make_unique<fv::surfaceScalarField>(ctx, "phia" + fieldSuffix_);
+        phia_->values() = fv::fvc::flux(*Ua_).values().clone();
+    }
+    ctx_->registry().add(*pa_);
+    ctx_->registry().add(*Ua_);
+    ctx_->registry().add(*phia_);
+    Up_ = U_.get();
+    pp_ = p_.get();
+    phip_ = phi_.get();
+    Uap_ = Ua_.get();
+    pap_ = pa_.get();
+    phiap_ = phia_.get();
+    if (sa_) saReadFields();
+    if (includeDistance_) {
+        // adjointEikonalSolver: da, read if present, else zero; fixedValue
+        // except zeroGradient on the walls.
+        if (case_.hasField("da", startTimeName_)) {
+            daData_ = case_.readField("da", startTimeName_);
+            da_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, daData_));
+        } else {
+            da_ = std::make_unique<fv::volScalarField>(ctx, "da", scalar(0), "fixedValue");
+            for (std::size_t pi = 0; pi < ctx.patches().size(); ++pi) {
+                if (!isWallPatchType(ctx.patches()[pi].type)) continue;
+                fv::PatchFieldSpec<scalar> spec;
+                spec.type = "zeroGradient";
+                spec.fieldName = "da";
+                da_->setPatchField(static_cast<label>(pi),
+                                   fv::makePatchField<scalar>(ctx, static_cast<label>(pi), spec));
+            }
+            da_->correctBoundaryConditions();
+            daCreated_ = true;
+        }
+        ctx_->registry().add(*da_);
+    }
+    if (pa_->needReference())
+        io::refuse("pa", "adjointOptimisationFoam with a pa that needs a reference level is not implemented");
+    if (includeMeshMovement_) {
+        if (case_.hasField("ma" + fieldSuffix_, startTimeName_) || case_.hasField("ma", startTimeName_)) {
+            madata_ = readAdjoint("ma");
+            ma_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, madata_));
+        } else {
+            // variablesSet::autoCreateMeshMovementField: zero, fixedValue on
+            // every non-constraint patch.
+            ma_ = std::make_unique<fv::volVectorField>(ctx, "ma" + fieldSuffix_, Vec3{}, "fixedValue");
+            maCreated_ = true;
+        }
+        ctx_->registry().add(*ma_);
+    }
+}
+
+// ---- boundary contributions ----------------------------------------------------
+
+std::vector<Vec3> AdjointOptimisationSolver::normalVelocitySource(label patchi) const {
+    const auto& p = ctx_->patches()[patchi];
+    const label b0 = p.start - ctx_->view().m.nInternalFaces;
+    std::vector<Vec3> s(p.size, Vec3{});
+    for (const Objective& o : objectives_)
+        for (label i = 0; i < p.size; ++i) s[i] += o.weight * o.dJdp[b0 + i];
+    return s;
+}
+
+std::vector<Vec3> AdjointOptimisationSolver::tangentVelocitySource(label patchi) const {
+    const auto& p = ctx_->patches()[patchi];
+    const label b0 = p.start - ctx_->view().m.nInternalFaces;
+    std::vector<Vec3> s(p.size, Vec3{});
+    for (const Objective& o : objectives_)
+        for (label i = 0; i < p.size; ++i) s[i] += o.weight * o.dJdvt[b0 + i];
+    if (sa_) {
+        // The adjoint turbulence model's momentum boundary source, tangential part.
+        const FvMeshView m = ctx_->view().m;
+        for (label i = 0; i < p.size; ++i) {
+            const Vec3 nf = unitNormal(m, p.start + i);
+            const Vec3& t = adjMomentumBCSource_[b0 + i];
+            s[i] += t - dot(t, nf) * nf;
+        }
+    }
+    return s;
+}
+
+std::vector<scalar> AdjointOptimisationSolver::pressureSource(label patchi) const {
+    const auto& p = ctx_->patches()[patchi];
+    const label b0 = p.start - ctx_->view().m.nInternalFaces;
+    std::vector<scalar> s(p.size, 0);
+    for (const Objective& o : objectives_)
+        for (label i = 0; i < p.size; ++i) s[i] += o.weight * o.dJdvn[b0 + i];
+    if (sa_) {
+        const FvMeshView m = ctx_->view().m;
+        for (label i = 0; i < p.size; ++i) s[i] += dot(adjMomentumBCSource_[b0 + i], unitNormal(m, p.start + i));
+    }
+    return s;
+}
+
+std::vector<Tensor> AdjointOptimisationSolver::patchGradUa(label patchi) const {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const auto& pt = ctx.patches()[patchi];
+    // interpolate(Ua) with the interpolation scheme (linear).
+    const fv::SurfaceField<Vec3> Uaf = fv::fvc::interpolate(*Uap_);
+    mem::synchronize();
+    const Vec3* uf = Uaf.values().data();
+    const Vec3* ub = Uap_->boundary().data();
+    const Vec3* ui = Uap_->internal().data();
+    std::vector<Tensor> g(pt.size);
+    for (label i = 0; i < pt.size; ++i) {
+        const label f0 = pt.start + i;
+        const label c = m.owner[f0];
+        Tensor r{};
+        for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
+            const label f = m.cellFaces[k];
+            if (f < m.nInternalFaces) {
+                const Tensor flux = outer(m.Sf[f], uf[f]);
+                if (m.owner[f] == c)
+                    r += flux;
+                else
+                    r -= flux;
+            } else {
+                r += outer(m.Sf[f], ub[f - m.nInternalFaces]);
+            }
+        }
+        r = r / m.V[c];
+        const Vec3 nf = unitNormal(m, f0);
+        const label b = f0 - m.nInternalFaces;
+        const Vec3 sn = (ub[b] - ui[c]) * m.deltaCoeffs[f0];
+        // nf*snGrad + (g - nf*(nf & g))
+        r = outer(nf, sn) + (r - outer(nf, dot(nf, r)));
+        g[i] = r;
+    }
+    return g;
+}
+
+void AdjointOptimisationSolver::adjointOutletVelocityValue(label patchi, Vec3* out) const {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const auto& pt = ctx.patches()[patchi];
+    const label b0 = pt.start - m.nInternalFaces;
+    const std::vector<Tensor> g = patchGradUa(patchi);
+    const std::vector<Vec3> src = tangentVelocitySource(patchi);
+    const scalar* phib = phip_->values().data() + pt.start;
+    const scalar* phiab = phiap_->values().data() + pt.start;
+    const scalar* nub = turbulence_->nuEff().boundary().data() + b0;
+    const Vec3* ui = Uap_->internal().data();
+    for (label i = 0; i < pt.size; ++i) {
+        const label f = pt.start + i;
+        const scalar magSf = m.magSf[f];
+        const Vec3 nf = unitNormal(m, f);
+        const scalar phiOverSurf = phib[i] / magSf;
+        const Vec3 Uac = ui[m.owner[f]];
+        const Vec3 Uac_t = Uac - nf * dot(Uac, nf);
+        Tensor dg = g[i];
+        const scalar t3 = tr(dg) / 3;
+        dg.xx -= t3;
+        dg.yy -= t3;
+        dg.zz -= t3;
+        const Vec3 expl = dot(nub[i] * dg, nf);
+        const Vec3 expl_t = expl - dot(expl, nf) * nf;
+        const scalar nd = nub[i] * m.deltaCoeffs[f];
+        const scalar denom = phiOverSurf + nd;
+        const Vec3 Uat = (nd * Uac_t - expl_t - src[i]) / denom;
+        out[i] = (phiab[i] / magSf) * nf + Uat;
+    }
+}
+
+void AdjointOptimisationSolver::adjointOutletPressureValue(label patchi, scalar* out) const {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const auto& pt = ctx.patches()[patchi];
+    const label b0 = pt.start - m.nInternalFaces;
+    const std::vector<Tensor> g = patchGradUa(patchi);
+    const std::vector<scalar> src = pressureSource(patchi);
+    const scalar* phib = phip_->values().data() + pt.start;
+    const scalar* nub = turbulence_->nuEff().boundary().data() + b0;
+    const Vec3* uab = Uap_->boundary().data() + b0;
+    const Vec3* ui = Uap_->internal().data();
+    for (label i = 0; i < pt.size; ++i) {
+        const label f = pt.start + i;
+        const Vec3 nf = unitNormal(m, f);
+        const Vec3 snGradUa = (uab[i] - ui[m.owner[f]]) * m.deltaCoeffs[f];
+        const scalar snGradUan = dot(snGradUa, nf);
+        const scalar Uap_n = dot(uab[i], nf);
+        const scalar phiOverSurf = phib[i] / m.magSf[f];
+        Tensor dg = g[i];
+        const scalar t3 = tr(dg) / 3;
+        dg.xx -= t3;
+        dg.yy -= t3;
+        dg.zz -= t3;
+        const Vec3 expl = dot(nub[i] * dg, nf);
+        const scalar normalExpl = dot(expl, nf);
+        out[i] = (Uap_n * phiOverSurf) + nub[i] * snGradUan + normalExpl + src[i];
+    }
+}
+
+void AdjointOptimisationSolver::adjointWallVelocityValue(label patchi, Vec3* out) const {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const auto& pt = ctx.patches()[patchi];
+    const std::vector<Vec3> src = normalVelocitySource(patchi);
+    const Vec3* ui = Up_->internal().data();
+    const Vec3* uai = Uap_->internal().data();
+    // With nutUSpaldingWallFunction the t1 component is the cell's adjoint
+    // velocity (the second term v1912 leaves out is left out here too).
+    const bool spalding = isSpaldingPatch(patchi);
+    for (label i = 0; i < pt.size; ++i) {
+        const label f = pt.start + i;
+        const Vec3 nf = unitNormal(m, f);
+        const Vec3 Uc = ui[m.owner[f]];
+        const Vec3 Uc_t = Uc - dot(Uc, nf) * nf;
+        const Vec3 tf1 = Uc_t / mag(Uc_t);
+        const Vec3 c = cross(tf1, nf);
+        const Vec3 tf2 = c / mag(c);
+        const Vec3 Uan = -dot(src[i], nf) * nf;
+        const Vec3 Uap_t1 = spalding ? dot(uai[m.owner[f]], tf1) * tf1 : -dot(src[i], tf1) * tf1;
+        const Vec3 Uap_t2 = -dot(src[i], tf2) * tf2;
+        out[i] = Uan + Uap_t1 + Uap_t2;
+    }
+}
+
+const scalar* AdjointOptimisationSolver::primalFlux() const { return phip_->values().data(); }
+
+void AdjointOptimisationSolver::adjointFarFieldVelocityValue(label patchi, Vec3* out) const {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const auto& pt = ctx.patches()[patchi];
+    const label b0 = pt.start - m.nInternalFaces;
+    const std::vector<Vec3> srcV = tangentVelocitySource(patchi);
+    const std::vector<Vec3> srcP = normalVelocitySource(patchi);
+    const scalar* phib = phip_->values().data() + pt.start;
+    const scalar* nub = turbulence_->nuEff().boundary().data() + b0;
+    const Vec3* ui = Uap_->internal().data();
+    for (label i = 0; i < pt.size; ++i) {
+        const label f = pt.start + i;
+        const Vec3 nf = unitNormal(m, f);
+        if (phib[i] < 0) {
+            out[i] = -srcP[i];
+            continue;
+        }
+        const scalar phiOverSurf = phib[i] / m.magSf[f];
+        const Vec3 Uac = ui[m.owner[f]];
+        const Vec3 Uac_t = Uac - nf * dot(Uac, nf);
+        const scalar nd = nub[i] * m.deltaCoeffs[f];
+        const scalar denom = phiOverSurf + nd;
+        out[i] = dot(Uac, nf) * nf + (Uac_t * nd - srcV[i]) / denom;
+    }
+}
+
+void AdjointOptimisationSolver::adjointFarFieldPressureValue(label patchi, scalar* out) const {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const auto& pt = ctx.patches()[patchi];
+    const label b0 = pt.start - m.nInternalFaces;
+    const std::vector<scalar> src = pressureSource(patchi);
+    const scalar* phib = phip_->values().data() + pt.start;
+    const scalar* nub = turbulence_->nuEff().boundary().data() + b0;
+    const Vec3* uab = Uap_->boundary().data() + b0;
+    const Vec3* uai = Uap_->internal().data();
+    const scalar* pai = pap_->internal().data();
+    for (label i = 0; i < pt.size; ++i) {
+        const label f = pt.start + i, c = m.owner[f];
+        if (phib[i] < 0) {
+            out[i] = pai[c];
+            continue;
+        }
+        const Vec3 nf = unitNormal(m, f);
+        const scalar Uac_n = dot(uai[c], nf);
+        const scalar Uap_n = dot(uab[i], nf);
+        const scalar phiOverSurf = phib[i] / m.magSf[f];
+        const scalar snGradUan = m.deltaCoeffs[f] * (Uap_n - Uac_n);
+        out[i] = Uap_n * phiOverSurf + 2 * nub[i] * snGradUan + src[i];
+    }
+}
+
+// ---- objectives ---------------------------------------------------------------
+
+void AdjointOptimisationSolver::allAdjointObjectives(double t) {
+    // The objectives of every adjoint solver after a primal iteration.
+    const label active = activeAdjoint_;
+    for (label k = 0; k < nAdjointSolvers(); ++k) {
+        activateAdjoint(k);
+        computeObjectives(false);
+        for (const Objective& o : objectives_) log_ << o.name << " : " << num(o.J) << "\n";
+        writeObjectiveInstant(t);
+    }
+    activateAdjoint(active);
+}
+
+scalar AdjointOptimisationSolver::partialVolumePatchSum(label pi) const {
+    // gSum(patch.Sf() & patch.Cf()).
+    const FvMeshView m = ctx_->view().m;
+    mem::synchronize();
+    const auto& pt = ctx_->patches()[pi];
+    scalar sum = 0;
+    for (label i = 0; i < pt.size; ++i) sum += dot(m.Sf[pt.start + i], m.Cf[pt.start + i]);
+    return parallel::sum(sum);
+}
+
+void AdjointOptimisationSolver::computeObjectives(bool updateDerivatives) {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const label nb = ctx.view().nBoundaryFaces;
+    mem::synchronize();
+    const Vec3* Ub = U_->boundary().data();
+    const scalar* pb = p_->boundary().data();
+    // devReff = -nuEff dev(twoSymm(grad(U))) on the boundary faces, for the
+    // force and moment objectives.
+    std::vector<Tensor> devReff;
+    for (const Objective& o : objectives_) {
+        if (o.type != "force" && o.type != "moment") continue;
+        const auto gradU = fv::fvc::grad(*U_, schemes_.grad("grad(" + U_->name() + ")"));
+        mem::synchronize();
+        const scalar* nub = turbulence_->nuEff().boundary().data();
+        devReff.resize(nb);
+        for (label b = 0; b < nb; ++b) {
+            const Tensor g = gradU.boundary().data()[b];
+            Tensor t = g + transpose(g);
+            const scalar d = tr(t) / 3;
+            t.xx -= d;
+            t.yy -= d;
+            t.zz -= d;
+            devReff[b] = -(nub[b] * t);
+        }
+        break;
+    }
+    for (Objective& o : objectives_) {
+        if (o.type == "force" || o.type == "moment") {
+            forceObjective(o, devReff, updateDerivatives);
+            continue;
+        }
+        if (o.type == "partialVolume") {
+            const scalar oneThird = scalar(1.0 / 3.0);
+            o.J = 0;
+            for (label pi : o.patches) o.J -= oneThird * partialVolumePatchSum(pi);
+            o.J -= o.initVol;
+            o.J /= o.initVol;
+            if (!updateDerivatives) continue;
+            // No flow dependence; the geometric multipliers of d(Sf)/db and
+            // dx/db.
+            o.dJdp.assign(nb, Vec3{});
+            o.dJdv.assign(nb, Vec3{});
+            o.dJdvt.assign(nb, Vec3{});
+            o.dJdvn.assign(nb, 0);
+            o.dSdbMult.assign(nb, Vec3{});
+            o.dxdbDirectMult.assign(nb, Vec3{});
+            for (label pi : o.patches) {
+                const auto& pt = ctx.patches()[pi];
+                for (label i = 0; i < pt.size; ++i) {
+                    const label f = pt.start + i, b = f - m.nInternalFaces;
+                    o.dxdbDirectMult[b] = -oneThird * unitNormal(m, f) / o.initVol;
+                    o.dSdbMult[b] = -oneThird * m.Cf[f] / o.initVol;
+                }
+            }
+            continue;
+        }
+        // PtLosses.
+        o.J = 0;
+        o.patchValues.assign(o.patches.size(), 0);
+        for (std::size_t k = 0; k < o.patches.size(); ++k) {
+            const auto& pt = ctx.patches()[o.patches[k]];
+            double s = 0;
+            for (label i = 0; i < pt.size; ++i) {
+                const label f = pt.start + i, b = f - m.nInternalFaces;
+                s += dot(Ub[b], m.Sf[f]) * (pb[b] + scalar(0.5) * magSqr(Ub[b]));
+            }
+            s = parallel::sum(static_cast<scalar>(s));
+            const scalar pt_ = static_cast<scalar>(-s);
+            o.patchValues[k] = std::abs(pt_);
+            o.J += pt_;
+        }
+        if (!updateDerivatives) continue;
+        o.dJdp.assign(nb, Vec3{});
+        o.dJdv.assign(nb, Vec3{});
+        o.dJdvt.assign(nb, Vec3{});
+        o.dJdvn.assign(nb, 0);
+        for (label pi : o.patches) {
+            const auto& pt = ctx.patches()[pi];
+            for (label i = 0; i < pt.size; ++i) {
+                const label f = pt.start + i, b = f - m.nInternalFaces;
+                const Vec3 nf = unitNormal(m, f);
+                const Vec3 U = Ub[b];
+                const scalar Un = dot(U, nf);
+                o.dJdp[b] = -Un * nf;
+                o.dJdv[b] = -(pb[b] + scalar(0.5) * magSqr(U)) * nf - Un * U;
+                o.dJdvn[b] = -pb[b] - scalar(0.5) * magSqr(U) - Un * Un;
+                o.dJdvt[b] = -Un * (U - Un * nf);
+            }
+        }
+    }
+}
+
+// objectiveForce and objectiveMoment.
+void AdjointOptimisationSolver::forceObjective(Objective& o, const std::vector<Tensor>& devReff,
+                                               bool updateDerivatives) {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const label nb = ctx.view().nBoundaryFaces;
+    const scalar* pb = p_->boundary().data();
+    const bool moment = o.type == "moment";
+    Vec3 pressure{}, viscous{};
+    for (label pi : o.patches) {
+        const auto& pt = ctx.patches()[pi];
+        Vec3 sp{}, sv{};
+        for (label i = 0; i < pt.size; ++i) {
+            const label f = pt.start + i, b = f - m.nInternalFaces;
+            const Vec3 Sf = m.Sf[f];
+            if (moment) {
+                const Vec3 dx = m.Cf[f] - o.centre;
+                sp += o.rhoInf * cross(dx, Sf) * pb[b];
+                sv += o.rhoInf * cross(dx, dot(devReff[b], Sf));
+            } else {
+                sp += Sf * pb[b];
+                sv += dot(devReff[b], Sf);
+            }
+        }
+        scalar r[6] = {sp.x, sp.y, sp.z, sv.x, sv.y, sv.z};
+        parallel::sum(r, 6);
+        pressure += Vec3{r[0], r[1], r[2]};
+        viscous += Vec3{r[3], r[4], r[5]};
+    }
+    const scalar value = dot(pressure + viscous, o.direction);
+    o.J = moment ? value * o.invDenom : value / o.denom;
+    if (!updateDerivatives) return;
+    o.dJdp.assign(nb, Vec3{});
+    o.dJdv.assign(nb, Vec3{});
+    o.dJdvt.assign(nb, Vec3{});
+    o.dJdvn.assign(nb, 0);
+    o.dSdbMult.assign(nb, Vec3{});
+    o.dxdbDirectMult.assign(nb, Vec3{});
+    const Vec3& d = o.direction;
+    for (label pi : o.patches) {
+        const auto& pt = ctx.patches()[pi];
+        for (label i = 0; i < pt.size; ++i) {
+            const label f = pt.start + i, b = f - m.nInternalFaces;
+            if (moment) {
+                const Vec3 dx = m.Cf[f] - o.centre;
+                const Vec3 a = cross(d, dx);
+                o.dJdp[b] = a * o.invDenom * o.rhoInf;
+                o.dSdbMult[b] = (o.rhoInf * dot(a, devReff[b]) + o.rhoInf * a * pb[b]) * o.invDenom;
+                const Vec3 nf = unitNormal(m, f);
+                const Vec3 force = o.rhoInf * (pb[b] * nf + dot(devReff[b], nf));
+                o.dxdbDirectMult[b] = cross(force, d) * o.invDenom * o.rhoInf;
+            } else {
+                o.dJdp[b] = d / o.denom;
+                o.dSdbMult[b] = (dot(d, devReff[b]) + d * pb[b]) / o.denom;
+            }
+        }
+    }
+}
+
+void AdjointOptimisationSolver::writeObjectiveInstant(double t) const {
+    if (!parallel::master()) return;
+    const int prec = logPrecision();
+    for (const Objective& o : objectives_) {
+        const std::string path = objectiveDir_ + "/" + o.name + "Instant" + adjointName_;
+        std::ofstream f(path, std::ios::app);
+        f << fmtG(t, prec) << "\t" << fmtG(o.J, prec) << "\n";
+    }
+}
+
+void AdjointOptimisationSolver::writeObjectiveFile(double t) const {
+    if (!parallel::master()) return;
+    const int prec = logPrecision();
+    const int width = prec + 5;
+    for (const Objective& o : objectives_) {
+        const std::string path = objectiveDir_ + "/" + o.name + adjointName_;
+        // One file per run: the header once, then a row per optimisation cycle.
+        std::ofstream f(path, objectiveFileStarted_ ? std::ios::app : std::ios::trunc);
+        if (o.type == "partialVolume") {  // objectivePartialVolume::write
+            const int w = prec + 6;
+            if (!objectiveFileStarted_)
+                f << std::setw(4) << "#" << " " << std::setw(w) << "(V - VInit)/VInit" << " " << std::setw(w)
+                  << "VInit" << "\n";
+            f << std::setw(4) << fmtG(t, prec) << " " << std::setw(w) << fmtG(o.J, prec) << " " << std::setw(w)
+              << fmtG(o.initVol, prec) << "\n";
+            continue;
+        }
+        if (o.type != "PtLosses") {  // objective::write
+            f << fmtG(t, prec) << "\t" << fmtG(o.J, prec) << "\n";
+            continue;
+        }
+        if (!objectiveFileStarted_) {
+            f << std::setw(4) << "#" << " " << std::setw(width) << "ptLosses" << " ";
+            for (label p : o.patches) f << std::setw(width) << ctx_->patches()[p].name << " ";
+            f << "\n";
+        }
+        f << std::setw(4) << fmtG(t, prec) << " " << std::setw(width) << fmtG(o.J, prec) << " ";
+        for (scalar v : o.patchValues) f << std::setw(width) << fmtG(v, prec) << " ";
+        f << "\n";
+    }
+    objectiveFileStarted_ = true;
+}
+
+bool AdjointOptimisationSolver::criteriaSatisfied(const io::Dictionary* rc) const {
+    if (!rc || residuals_.empty()) return false;
+    bool checked = false, achieved = true;
+    for (const auto& [field, res] : residuals_) {
+        const io::Entry* e = rc->findEntry(field);
+        if (!e || !e->isStream()) continue;
+        checked = true;
+        achieved = achieved && res < rc->get<scalar>(field);
+    }
+    return checked && achieved;
+}
+
+// ---- the adjoint flow ------------------------------------------------------------
+
+namespace {
+void negate(label n, const scalar* a, scalar* b) {
+    parallel_for(n, VELA_LAMBDA(label f) { b[f] = -a[f]; });
+}
+
+// ATC = limiter * (grad(U) & Ua).
+void atcKernel(label n, const Tensor* g, const Vec3* Ua, const scalar* lim, Vec3* out) {
+    parallel_for(n, VELA_LAMBDA(label c) { out[c] = dot(g[c], Ua[c]) * lim[c]; });
+}
+
+void devStressKernel(label n, const scalar* nu, const Tensor* g, Tensor* t) {
+    parallel_for(n, VELA_LAMBDA(label i) { t[i] = nuDevT(nu[i], g[i]); });
+}
+}  // namespace
+
+fv::fvVectorMatrix AdjointOptimisationSolver::adjointMomentum() {
+    fv::volVectorField& Ua = *Ua_;
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    fv::surfaceScalarField negPhi(ctx, "(-phi)");
+    negate(ctx.nFaces(), phi_->values().data(), negPhi.values().data());
+    const fv::DivScheme ds = schemes_.div("div(-phi," + Ua.name() + ")");
+    const fv::GradScheme gUa = schemes_.grad("grad(" + Ua.name() + ")");
+    const fv::GradScheme dg = ds.interp.gradName.empty() ? gUa : schemes_.grad(ds.interp.gradName);
+    fv::fvVectorMatrix M = fv::fvm::div(negPhi, Ua, ds, dg);
+
+    // adjointLaminar::divDevReff: -laplacian(nuEff, Ua) - div(nuEff*dev(T(grad(Ua)))).
+    {
+        const fv::volScalarField& nuEff = turbulence_->nuEff();
+        const auto gradUa = fv::fvc::grad(Ua, gUa);
+        fv::volTensorField tau(ctx, "(nuEff*dev(T(grad(Ua))))", fv::volTensorField::Unset{}, "calculated");
+        devStressKernel(nc, nuEff.internal().data(), gradUa.internal().data(), tau.internal().data());
+        devStressKernel(ctx.view().nActiveBoundaryFaces, nuEff.boundary().data(), gradUa.boundary().data(),
+                        tau.boundary().data());
+        auto divTau = fv::fvc::div(tau);
+        M -= fv::fvm::laplacian(nuEff, Ua, schemes_.laplacian("laplacian(nuEff," + Ua.name() + ")"), gUa);
+        M.addSource(divTau.internal(), 1);
+    }
+    // adjointSpalartAllmaras::adjointMeanFlowSource (after the boundary
+    // coefficients were updated with the previous boundary source).
+    if (sa_) M.addSource(saMeanFlowSource(), -1);
+    // adjointWallVelocity::manipulateMatrix (nutUSpaldingWallFunction walls).
+    if (sa_) saWallFunctionMomentumSource(M);
+
+    // ATC (standard): + fvm::Su(limiter*(grad(U) & Ua)).
+    if (atcModel_ == "standard") {
+        const auto gradU = fv::fvc::grad(*U_, schemes_.grad("gradUATC"));
+        Array<Vec3> atc(nc);
+        atcKernel(nc, gradU.internal().data(), Ua.internal().data(), atcLimiter_.data(), atc.data());
+        M.addSource(atc, -1);
+    }
+    const double r = fv::relaxFactor(case_.fvSolution(), "equations", Ua.name(), false);
+    if (r > 0) M.relax(static_cast<scalar>(r));
+    fvOptions_->constrain(M);
+    return M;
+}
+
+void AdjointOptimisationSolver::adjointIterate() {
+    clearSolverRecords();
+    paPrevIter_ = pa_->internal().clone();
+    paPrevIterBoundary_ = pa_->boundary().clone();
+    fv::fvVectorMatrix M = adjointMomentum();
+    std::swap(U_, Ua_);
+    std::swap(p_, pa_);
+    std::swap(phi_, phia_);
+    std::swap(pPrevIter_, paPrevIter_);
+    std::swap(pPrevIterBoundary_, paPrevIterBoundary_);
+    std::swap(cumulativeContErr_, adjointContErr_);
+    const auto restore = [this] {
+        std::swap(U_, Ua_);
+        std::swap(p_, pa_);
+        std::swap(phi_, phia_);
+        std::swap(pPrevIter_, paPrevIter_);
+        std::swap(pPrevIterBoundary_, paPrevIterBoundary_);
+        std::swap(cumulativeContErr_, adjointContErr_);
+    };
+    try {
+        const io::Dictionary& d = dict();
+        if (d.getOrDefault<bool>("momentumPredictor", true)) solveMomentum(M, false);
+        PressureCorrectorOptions o;
+        o.consistent = d.getOrDefault<bool>("consistent", false);
+        o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+        correctPressure(M, o);
+    } catch (...) {
+        restore();
+        throw;
+    }
+    restore();
+    // adjointSimple ends with pa.correctBoundaryConditions(): the outlet
+    // condition is updated again with the corrected Ua.
+    pa_->correctBoundaryConditions();
+    if (sa_) saCorrect();
+}
+
+// ---- run -------------------------------------------------------------------------------
+
+int AdjointOptimisationSolver::run() {
+    if (steadyOpt_) return runOptimisation();
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    objectiveDir_ = case_.dir() + "/optimisation/objective/" + startTimeName_;
+    if (parallel::master()) std::filesystem::create_directories(objectiveDir_);
+
+    // Primal.
+    double t0 = time_->value();
+    log_ << "Setting endTime to " << num(t0 + primalIters_) << "\n";
+    time_->setEndTime(t0 + primalIters_);
+    bool converged = false;
+    while (true) {
+        if (nIterations_ > 0 && criteriaSatisfied(primalResidualControl_)) {
+            log_ << "\n" << primalName_ << " solution converged in " << time_->timeName() << " iterations\n\n";
+            converged = true;
+            break;
+        }
+        if (!time_->running()) break;
+        storePrevIter();
+        time_->increment();
+        ctx_->registry().setTime(time_->value());
+        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        iterate();
+        ++nIterations_;
+        if (time_->writeTime()) writeFields();
+        log_ << "\n";
+        allAdjointObjectives(time_->value());
+        logExecutionTime();
+        if (nIterations_ == 1) reportNotices(true);
+    }
+    if (!converged)
+        log_ << "\n" << primalName_ << " solution reached max. number of iterations " << primalIters_ << "\n\n";
+    time_->forceWrite();
+    writeFields();
+
+    for (label k = 0; k < nAdjointSolvers(); ++k) {
+        activateAdjoint(k);
+        // Objectives and their boundary derivatives.
+        computeObjectives(true);
+        {
+            scalar total = 0;
+            for (const Objective& o : objectives_) {
+                log_ << o.type << " : " << num(o.J) << "\n";
+                total += o.weight * o.J;
+            }
+            log_ << "Objective function manager\n    Weighted Lagrangian  : " << num(total) << "\n\n";
+            writeObjectiveFile(time_->value());
+        }
+
+        // Adjoint.
+        adjointPhase_ = true;
+        t0 = time_->value();
+        log_ << "Setting endTime to " << num(t0 + adjointIters_) << "\n";
+        time_->setEndTime(t0 + adjointIters_);
+        converged = false;
+        label nAdj = 0;
+        while (true) {
+            if (nAdj > 0 && criteriaSatisfied(adjointResidualControl_)) {
+                log_ << "\n" << adjointName_ << " solution converged in " << time_->timeName() << " iterations\n\n";
+                converged = true;
+                break;
+            }
+            if (!time_->running()) break;
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            adjointIterate();
+            ++nAdj;
+            if (time_->writeTime()) writeFields();
+            logExecutionTime();
+        }
+        if (!converged)
+            log_ << "\n" << adjointName_ << " solution reached max. number of iterations " << adjointIters_ << "\n\n";
+        time_->forceWrite();
+        writeFields();
+    }
+    for (label k = 0; k < nAdjointSolvers(); ++k) {
+        activateAdjoint(k);
+        computeSensitivities();
+    }
+    activateAdjoint(0);
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+// ---- steadyOptimisation ----------------------------------------------------------------
+
+void AdjointOptimisationSolver::subCycledSolve(bool adjoint) {
+    const bool first = time_->timeIndex() == cycleStartIndex_ + 1;
+    const label n =
+        adjoint ? (first ? adjointInitialIters_ : adjointIters_) : (first ? primalInitialIters_ : primalIters_);
+    const io::Dictionary* rc = adjoint ? adjointResidualControl_ : primalResidualControl_;
+    const std::string& name = adjoint ? adjointName_ : primalName_;
+    // subCycleTime: the cycle's step split into n iterations, from the
+    // start of the cycle.
+    const double T = time_->value();
+    const std::string Tname = time_->timeName();
+    const long long Tindex = time_->timeIndex();
+    const double dtc = time_->deltaT();
+    const double dts = dtc / static_cast<double>(n);
+    double t = T - dtc;
+    log_ << "Solving equations for solver " << name << "\n\n";
+    for (label k = 1;; ++k) {
+        if (k > 1 && criteriaSatisfied(rc)) {
+            log_ << "\n" << name << " solution converged in " << k << " iterations\n\n";
+            break;
+        }
+        if (k > n) {
+            log_ << "\n" << name << " solution reached max. number of iterations " << n << "\n\n";
+            break;
+        }
+        if (!adjoint) storePrevIter();
+        t += dts;
+        time_->setTime(t, io::timeName(t, case_.control()));
+        ctx_->registry().setTime(t);
+        ctx_->registry().setTimeStep(dts, dts, time_->timeIndex(), time_->timeName());
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        if (adjoint) {
+            adjointIterate();
+        } else {
+            iterate();
+            ++nIterations_;
+            log_ << "\n";
+            allAdjointObjectives(t);
+        }
+        logExecutionTime();
+        if (!adjoint && nIterations_ == 1) reportNotices(true);
+    }
+    time_->setTime(T, Tname, Tindex);
+    ctx_->registry().setTime(T);
+    ctx_->registry().setTimeStep(dtc, dtc, Tindex, Tname);
+    if (time_->writeTime()) writeFields();
+}
+
+void AdjointOptimisationSolver::primalObjectives() {
+    computeObjectives(true);
+    scalar total = 0;
+    for (const Objective& o : objectives_) {
+        log_ << o.type << " : " << num(o.J) << "\n";
+        total += o.weight * o.J;
+    }
+    log_ << "Objective function manager\n    Weighted Lagrangian  : " << num(total) << "\n\n";
+    writeObjectiveFile(time_->value());
+}
+
+int AdjointOptimisationSolver::runOptimisation() {
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    objectiveDir_ = case_.dir() + "/optimisation/objective/" + startTimeName_;
+    if (parallel::master()) {
+        std::filesystem::create_directories(objectiveDir_);
+        std::filesystem::create_directories(case_.dir() + "/optimisation/correction");
+    }
+    cycleStartIndex_ = time_->timeIndex();
+    while (time_->running()) {
+        time_->increment();
+        ctx_->registry().setTime(time_->value());
+        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+        log_ << "\n* * * * * * * * * * * * * * * * *\nOptimisation cycle " << time_->timeName()
+             << "\n* * * * * * * * * * * * * * * * *\n\n";
+        // steadyOptimisation::update(): not in the run's first time index.
+        // With a line search, the update solves the primal equations of
+        // every trial step itself (steadyOptimisation::lineSearchUpdate).
+        const bool update = time_->timeIndex() != 1;
+        if (update) updateDesign();
+        if (!update || lineSearchType_.empty()) subCycledSolve(false);
+        if (sa_) sa_->primalChanged = true;
+        adjointPhase_ = true;
+        for (label k = 0; k < nAdjointSolvers(); ++k) {
+            activateAdjoint(k);
+            primalObjectives();
+            subCycledSolve(true);
+        }
+        for (label k = 0; k < nAdjointSolvers(); ++k) {
+            activateAdjoint(k);
+            computeSensitivities();
+        }
+        activateAdjoint(0);
+        aggregateSensitivities();
+        log_ << std::flush;
+    }
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+namespace {
+
+// Dense helpers of OpenFOAM's updateMethod (row-major n x n matrices).
+std::vector<scalar> leftMult(const std::vector<scalar>& v, const std::vector<scalar>& M) {
+    const std::size_t n = v.size();
+    std::vector<scalar> r(n, 0);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) r[i] += v[j] * M[j * n + i];
+    return r;
+}
+
+std::vector<scalar> rightMult(const std::vector<scalar>& M, const std::vector<scalar>& v) {
+    const std::size_t n = v.size();
+    std::vector<scalar> r(n, 0);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) r[i] += M[i * n + j] * v[j];
+    return r;
+}
+
+scalar dot(const std::vector<scalar>& a, const std::vector<scalar>& b) {
+    scalar r = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) r += a[i] * b[i];
+    return r;
+}
+
+// Inverse by LU decomposition with implicit partial pivoting (Crout) and
+// one back-substitution per unit column, as OpenFOAM's updateMethod::inv.
+std::vector<scalar> denseInverse(std::vector<scalar> a, std::size_t m) {
+    std::vector<scalar> vv(m);
+    std::vector<std::size_t> piv(m, 0);
+    for (std::size_t i = 0; i < m; ++i) {
+        scalar big = 0;
+        for (std::size_t j = 0; j < m; ++j) big = std::max(big, std::abs(a[i * m + j]));
+        if (big == 0) throw std::runtime_error("updateMethod::inv: singular matrix");
+        vv[i] = scalar(1) / big;
+    }
+    for (std::size_t j = 0; j < m; ++j) {
+        for (std::size_t i = 0; i < j; ++i) {
+            scalar sum = a[i * m + j];
+            for (std::size_t k = 0; k < i; ++k) sum -= a[i * m + k] * a[k * m + j];
+            a[i * m + j] = sum;
+        }
+        std::size_t iMax = 0;
+        scalar big = 0;
+        for (std::size_t i = j; i < m; ++i) {
+            scalar sum = a[i * m + j];
+            for (std::size_t k = 0; k < j; ++k) sum -= a[i * m + k] * a[k * m + j];
+            a[i * m + j] = sum;
+            const scalar t = vv[i] * std::abs(sum);
+            if (t >= big) {
+                big = t;
+                iMax = i;
+            }
+        }
+        piv[j] = iMax;
+        if (j != iMax) {
+            for (std::size_t k = 0; k < m; ++k) std::swap(a[j * m + k], a[iMax * m + k]);
+            vv[iMax] = vv[j];
+        }
+        if (a[j * m + j] == 0) a[j * m + j] = 1e-15;  // SMALL
+        if (j != m - 1) {
+            const scalar r = scalar(1) / a[j * m + j];
+            for (std::size_t i = j + 1; i < m; ++i) a[i * m + j] *= r;
+        }
+    }
+    std::vector<scalar> inv(m * m, 0), b(m);
+    for (std::size_t c = 0; c < m; ++c) {
+        std::fill(b.begin(), b.end(), scalar(0));
+        b[c] = 1;
+        std::size_t ii = 0;
+        for (std::size_t i = 0; i < m; ++i) {
+            const std::size_t ip = piv[i];
+            scalar sum = b[ip];
+            b[ip] = b[i];
+            if (ii != 0) {
+                for (std::size_t j = ii - 1; j < i; ++j) sum -= a[i * m + j] * b[j];
+            } else if (sum != 0) {
+                ii = i + 1;
+            }
+            b[i] = sum;
+        }
+        for (std::size_t i = m; i-- > 0;) {
+            scalar sum = b[i];
+            for (std::size_t j = i + 1; j < m; ++j) sum -= a[i * m + j] * b[j];
+            b[i] = sum / a[i * m + i];
+        }
+        for (std::size_t i = 0; i < m; ++i) inv[i * m + c] = b[i];
+    }
+    return inv;
+}
+
+}  // namespace
+
+std::vector<scalar> AdjointOptimisationSolver::computeCorrection() {
+    const std::size_t n = objectiveSens_.size();
+    std::vector<scalar> corr(n, 0);
+    const auto steepest = [&](const char* note) {
+        log_ << note;
+        for (std::size_t i = 0; i < n; ++i) corr[i] = -eta_ * objectiveSens_[i];
+    };
+    if (updateMethod_ == "steepestDescent") {
+        steepest("");
+        return corr;
+    }
+    const std::size_t nc = constraintSens_.size();
+    if (updateMethod_ == "constraintProjection") {
+        // constraintProjection::computeCorrection: the objective derivatives
+        // minus their projection on the constraint derivatives, times -eta,
+        // minus the non-linear correction that drives the constraints to 0.
+        std::vector<scalar> MMT(nc * nc);
+        for (std::size_t i = 0; i < nc; ++i)
+            for (std::size_t j = 0; j < nc; ++j) MMT[i * nc + j] = dot(constraintSens_[i], constraintSens_[j]);
+        const std::vector<scalar> invM = denseInverse(MMT, nc);
+        std::vector<scalar> cc(n, 0), nl(n, 0);
+        for (std::size_t i = 0; i < nc; ++i)
+            for (std::size_t j = 0; j < nc; ++j) {
+                const scalar gj = dot(constraintSens_[j], objectiveSens_);
+                for (std::size_t k = 0; k < n; ++k) {
+                    cc[k] += constraintSens_[i][k] * invM[i * nc + j] * gj;
+                    if (useCorrection_) nl[k] += constraintSens_[i][k] * invM[i * nc + j] * constraintValues_[j];
+                }
+            }
+        for (std::size_t k = 0; k < n; ++k) {
+            corr[k] = -eta_ * (objectiveSens_[k] - cc[k]);
+            if (useCorrection_) corr[k] -= nl[k];
+        }
+        return corr;
+    }
+    if (updateMethod_ == "SQP") return sqpCorrection();
+    if (bfgsCounter_ == 0 && activeDesignVars_.empty())
+        for (std::size_t i = 0; i < n; ++i) activeDesignVars_.push_back(static_cast<label>(i));
+    const std::size_t na = activeDesignVars_.size();
+    // y = derivatives - old derivatives and s = the previous correction,
+    // over the active design variables.
+    std::vector<scalar> y(na), s(na), activeDerivs(na);
+    for (std::size_t i = 0; i < na; ++i) {
+        const label a = activeDesignVars_[i];
+        activeDerivs[i] = objectiveSens_[a];
+        if (bfgsCounter_ > 0 && updateMethod_ != "conjugateGradient") {
+            y[i] = objectiveSens_[a] - derivativesOld_[a];
+            s[i] = correctionOld_[a];
+        }
+    }
+    const auto quasiNewton = [&](const std::vector<scalar>& Hinv) {
+        const std::vector<scalar> c = rightMult(Hinv, activeDerivs);
+        for (std::size_t i = 0; i < na; ++i) corr[activeDesignVars_[i]] = -etaHessian_ * c[i];
+    };
+
+    if (updateMethod_ == "conjugateGradient") {
+        std::vector<scalar> dx(na);
+        for (std::size_t i = 0; i < na; ++i) dx[i] = -activeDerivs[i];
+        if (bfgsCounter_ == 0) {
+            steepest("Using steepest descent for the first iteration\n");
+            dxOld_ = dx;
+            sOld_ = dxOld_;
+        } else {
+            const scalar dd = dot(dxOld_, dxOld_);
+            scalar beta = 0;
+            if (betaType_ == "FletcherReeves") {
+                beta = dot(dx, dx) / dd;
+            } else {
+                scalar num = 0;
+                for (std::size_t i = 0; i < na; ++i) num += dx[i] * (dx[i] - dxOld_[i]);
+                beta = num / dd;
+                if (betaType_ == "PolakRibiereRestarted") {
+                    beta = std::max(scalar(0), beta);
+                    if (beta == 0) log_ << "Computed negative beta. Resetting to zero\n";
+                }
+            }
+            std::vector<scalar> sNew(na);
+            for (std::size_t i = 0; i < na; ++i) sNew[i] = dx[i] + beta * sOld_[i];
+            for (std::size_t i = 0; i < na; ++i) corr[activeDesignVars_[i]] = eta_ * sNew[i];
+            dxOld_ = dx;
+            sOld_ = sNew;
+        }
+        ++bfgsCounter_;
+        return corr;
+    }
+
+    if (updateMethod_ == "LBFGS") {
+        if (bfgsCounter_ == 0) {
+            lbfgsY_.assign(nPrevSteps_, std::vector<scalar>(na, 0));
+            lbfgsS_.assign(nPrevSteps_, std::vector<scalar>(na, 0));
+        } else {
+            // pivotFields: fill the next slot, then shift the oldest out.
+            const auto pivot = [&](std::vector<std::vector<scalar>>& list, const std::vector<scalar>& f) {
+                if (bfgsCounter_ > nPrevSteps_) {
+                    std::rotate(list.begin(), list.begin() + 1, list.end());
+                    list.back() = f;
+                } else {
+                    list[bfgsCounter_ - 1] = f;
+                }
+            };
+            pivot(lbfgsY_, y);
+            pivot(lbfgsS_, s);
+        }
+        if (bfgsCounter_ < nSteepestDescent_) {
+            steepest("Using steepest descent to update design variables\n");
+        } else {
+            // Two-loop recursion. Inactive variables keep the previous
+            // correction (OpenFOAM leaves them in correction_).
+            if (correction_.size() == n) corr = correction_;
+            const label nSteps = std::min(bfgsCounter_, nPrevSteps_);
+            const label nLast = nSteps - 1;
+            std::vector<scalar> q = activeDerivs, a(nSteps, 0), r(nSteps, 0);
+            for (label i = nLast; i > -1; --i) {
+                r[i] = scalar(1) / dot(lbfgsY_[i], lbfgsS_[i]);
+                a[i] = r[i] * dot(lbfgsS_[i], q);
+                for (std::size_t k = 0; k < na; ++k) q[k] -= a[i] * lbfgsY_[i][k];
+            }
+            const scalar gamma = dot(lbfgsY_[nLast], lbfgsS_[nLast]) / dot(lbfgsY_[nLast], lbfgsY_[nLast]);
+            for (scalar& v : q) v *= gamma;
+            for (label i = 0; i < nSteps; ++i) {
+                const scalar b = r[i] * dot(lbfgsY_[i], q);
+                for (std::size_t k = 0; k < na; ++k) q[k] += lbfgsS_[i][k] * (a[i] - b);
+            }
+            for (std::size_t i = 0; i < na; ++i) corr[activeDesignVars_[i]] = -etaHessian_ * q[i];
+        }
+        derivativesOld_ = objectiveSens_;
+        correctionOld_ = corr;
+        ++bfgsCounter_;
+        return corr;
+    }
+
+    // BFGS (inverse Hessian), DBFGS (damped Hessian) and SR1 (inverse
+    // Hessian) keep a dense matrix over the active design variables.
+    if (bfgsCounter_ == 0) {
+        hessianInvOld_.assign(na * na, 0);
+        for (std::size_t i = 0; i < na; ++i) hessianInvOld_[i * na + i] = 1;
+        hessianInv_ = hessianInvOld_;
+    } else if (updateMethod_ == "BFGS") {
+        const scalar ys = dot(s, y);
+        if (bfgsCounter_ == 1 && scaleFirstHessian_) {
+            const scalar scaleFactor = ys / dot(y, y);
+            log_ << "Scaling Hessian with factor " << num(scaleFactor) << "\n";
+            for (std::size_t i = 0; i < na; ++i) hessianInvOld_[i * na + i] *= scaleFactor;
+        }
+        if (ys < curvatureThreshold_) {
+            log_
+                << "\n--> FOAM Warning : \n    From void Foam::BFGS::updateHessian()\n     y*s is below threshold! y*s="
+                << num(ys) << "\n";
+        }
+        const std::vector<scalar>& H = hessianInvOld_;
+        const std::vector<scalar> yH = leftMult(y, H), Hy = rightMult(H, y);
+        const scalar yHy = dot(yH, y);
+        const scalar c = (ys + yHy) / (ys * ys);
+        const scalar r = scalar(1) / ys;
+        hessianInv_.assign(na * na, 0);
+        for (std::size_t i = 0; i < na; ++i)
+            for (std::size_t j = 0; j < na; ++j)
+                hessianInv_[i * na + j] = H[i * na + j] + c * (s[i] * s[j]) - r * (Hy[i] * s[j] + s[i] * yH[j]);
+    } else if (updateMethod_ == "DBFGS") {
+        std::vector<scalar>& B = hessianInvOld_;  // the Hessian itself
+        const scalar ys = dot(s, y);
+        if (bfgsCounter_ == 1 && scaleFirstHessian_) {
+            const scalar scaleFactor = ys / dot(y, y);
+            log_ << "Scaling Hessian with factor " << num(scaleFactor) << "\n";
+            for (std::size_t i = 0; i < na; ++i) B[i * na + i] /= scaleFactor;
+        }
+        const scalar sBs = dot(leftMult(s, B), s);
+        scalar theta = 1;
+        if (ys < dampingGamma_ * sBs) {
+            log_ << "\n--> FOAM Warning : \n    From void Foam::DBFGS::updateHessian()\n     y*s is below "
+                    "threshold. Using damped form\n";
+            theta = (scalar(1) - dampingGamma_) * sBs / (sBs - ys);
+        }
+        const std::vector<scalar> Bs = rightMult(B, s);
+        std::vector<scalar> r(na);
+        for (std::size_t i = 0; i < na; ++i) r[i] = theta * y[i] + (scalar(1) - theta) * Bs[i];
+        std::vector<scalar> sScaled(na);
+        for (std::size_t i = 0; i < na; ++i) sScaled[i] = s[i] / sBs;
+        const std::vector<scalar> sB = leftMult(sScaled, B);
+        const scalar sr = dot(s, r);
+        std::vector<scalar> rScaled(na);
+        for (std::size_t i = 0; i < na; ++i) rScaled[i] = r[i] / sr;
+        hessianInv_.assign(na * na, 0);
+        for (std::size_t i = 0; i < na; ++i)
+            for (std::size_t j = 0; j < na; ++j)
+                hessianInv_[i * na + j] = B[i * na + j] - Bs[i] * sB[j] + r[i] * rScaled[j];
+    } else {  // SR1
+        const std::vector<scalar> Hy = rightMult(hessianInvOld_, y);
+        std::vector<scalar> temp(na);
+        for (std::size_t i = 0; i < na; ++i) temp[i] = s[i] - Hy[i];
+        const scalar tempMag = std::sqrt(dot(temp, temp));
+        const scalar yMag = std::sqrt(dot(y, y));
+        const scalar hessYMag = std::sqrt(dot(Hy, Hy));
+        if (tempMag > ratioThreshold_ * yMag * hessYMag) {
+            const scalar f = scalar(1) / dot(temp, y);
+            hessianInv_.assign(na * na, 0);
+            for (std::size_t i = 0; i < na; ++i)
+                for (std::size_t j = 0; j < na; ++j)
+                    hessianInv_[i * na + j] = hessianInvOld_[i * na + j] + f * (temp[i] * temp[j]);
+        } else {
+            log_ << "\n--> FOAM Warning : \n    From void Foam::SR1::updateHessian()\n     Denominator of update "
+                    "too small. Keeping old Hessian\n";
+            hessianInv_ = hessianInvOld_;
+        }
+    }
+    if (bfgsCounter_ < nSteepestDescent_) {
+        steepest(updateMethod_ == "SR1" ? "Using steepest descent to update design variables ... \n"
+                                        : "Using steepest descent to update design variables\n");
+    } else if (updateMethod_ == "DBFGS") {
+        quasiNewton(denseInverse(hessianInv_, na));
+    } else {
+        quasiNewton(hessianInv_);
+    }
+    derivativesOld_ = objectiveSens_;
+    correctionOld_ = corr;
+    hessianInvOld_ = hessianInv_;
+    ++bfgsCounter_;
+    return corr;
+}
+
+std::vector<scalar> AdjointOptimisationSolver::sqpCorrection() {
+    // SQP::computeCorrection: a damped BFGS approximation of the Hessian of
+    // the Lagrangian (unit matrix first), then the Lagrange multipliers and
+    // the correction from the linearised constraints.
+    const std::size_t n = objectiveSens_.size(), nc = constraintSens_.size();
+    if (bfgsCounter_ == 0) {
+        if (activeDesignVars_.empty())
+            for (std::size_t i = 0; i < n; ++i) activeDesignVars_.push_back(static_cast<label>(i));
+        const std::size_t na = activeDesignVars_.size();
+        hessianInvOld_.assign(na * na, 0);
+        for (std::size_t i = 0; i < na; ++i) hessianInvOld_[i * na + i] = 1;
+        hessianInv_ = hessianInvOld_;
+        lamdas_.assign(nc, 0);
+    }
+    const std::size_t na = activeDesignVars_.size();
+    const auto active = [&](const std::vector<scalar>& f) {
+        std::vector<scalar> a(na);
+        for (std::size_t i = 0; i < na; ++i) a[i] = f[activeDesignVars_[i]];
+        return a;
+    };
+    std::vector<scalar> lagrangianDerivs = objectiveSens_;
+    if (bfgsCounter_ != 0) {
+        // updateHessian (the multipliers are the previous cycle's).
+        std::vector<scalar> lagrangianOld = derivativesOld_;
+        for (std::size_t c = 0; c < nc; ++c)
+            for (std::size_t k = 0; k < n; ++k) {
+                lagrangianDerivs[k] -= lamdas_[c] * constraintSens_[c][k];
+                lagrangianOld[k] -= lamdas_[c] * constraintSensOld_[c][k];
+            }
+        std::vector<scalar> y(na), s = active(correctionOld_);
+        for (std::size_t i = 0; i < na; ++i)
+            y[i] = lagrangianDerivs[activeDesignVars_[i]] - lagrangianOld[activeDesignVars_[i]];
+        std::vector<scalar>& B = hessianInvOld_;
+        const scalar ys = dot(s, y);
+        if (bfgsCounter_ == 1 && scaleFirstHessian_) {
+            if (ys > 0) {
+                const scalar scaleFactor = ys / dot(y, y);
+                log_ << "Scaling Hessian with factor " << num(scaleFactor) << "\n";
+                for (std::size_t i = 0; i < na; ++i) B[i * na + i] /= scaleFactor;
+            } else {
+                log_ << "\n--> FOAM Warning : \n    From void Foam::SQP::updateHessian()\n      y*s is negative. "
+                        "Skipping the scaling of the first Hessian\n";
+            }
+        }
+        const scalar sBs = dot(leftMult(s, B), s);
+        scalar theta = 1;
+        if (ys < dampingGamma_ * sBs) {
+            log_ << "\n--> FOAM Warning : \n    From void Foam::SQP::updateHessian()\n     y*s is below threshold. "
+                    "Using damped form\n";
+            theta = (scalar(1) - dampingGamma_) * sBs / (sBs - ys);
+        }
+        const std::vector<scalar> Bs = rightMult(B, s);
+        std::vector<scalar> r(na), sScaled(na), rScaled(na);
+        for (std::size_t i = 0; i < na; ++i) r[i] = theta * y[i] + (scalar(1) - theta) * Bs[i];
+        for (std::size_t i = 0; i < na; ++i) sScaled[i] = s[i] / sBs;
+        const std::vector<scalar> sB = leftMult(sScaled, B);
+        const scalar sr = dot(s, r);
+        for (std::size_t i = 0; i < na; ++i) rScaled[i] = r[i] / sr;
+        hessianInv_.assign(na * na, 0);
+        for (std::size_t i = 0; i < na; ++i)
+            for (std::size_t j = 0; j < na; ++j)
+                hessianInv_[i * na + j] = B[i * na + j] - Bs[i] * sB[j] + r[i] * rScaled[j];
+    }
+    // computeLagrangeMultipliersAndCorrect.
+    const std::vector<scalar> W = denseInverse(hessianInv_, na);
+    const std::vector<scalar> WgradL = rightMult(W, active(lagrangianDerivs));
+    std::vector<std::vector<scalar>> gradC(nc), WA(nc);
+    std::vector<scalar> lamdaRHS(nc);
+    for (std::size_t c = 0; c < nc; ++c) {
+        gradC[c] = active(constraintSens_[c]);
+        lamdaRHS[c] = dot(gradC[c], WgradL) - constraintValues_[c];
+        WA[c] = rightMult(W, gradC[c]);
+    }
+    std::vector<scalar> AWA(nc * nc);
+    for (std::size_t j = 0; j < nc; ++j)
+        for (std::size_t i = 0; i < nc; ++i) AWA[i * nc + j] = dot(gradC[i], WA[j]);
+    const std::vector<scalar> deltaLamda = rightMult(denseInverse(AWA, nc), lamdaRHS);
+    for (std::size_t c = 0; c < nc; ++c) lamdas_[c] += deltaLamda[c];
+    std::vector<scalar> activeCorr(na);
+    for (std::size_t i = 0; i < na; ++i) activeCorr[i] = -WgradL[i];
+    for (std::size_t c = 0; c < nc; ++c)
+        for (std::size_t i = 0; i < na; ++i) activeCorr[i] += WA[c][i] * deltaLamda[c];
+    std::vector<scalar> corr(n, 0);
+    for (std::size_t i = 0; i < na; ++i) corr[activeDesignVars_[i]] = etaHessian_ * activeCorr[i];
+    if (bfgsCounter_ == 0)
+        for (scalar& c : corr) c *= eta_;
+    // storeOldFields.
+    derivativesOld_ = objectiveSens_;
+    constraintSensOld_ = constraintSens_;
+    correctionOld_ = corr;
+    hessianInvOld_ = hessianInv_;
+    ++bfgsCounter_;
+    return corr;
+}
+
+std::vector<Vec3> AdjointOptimisationSolver::controlPointMovement(const std::vector<scalar>& correction) const {
+    std::vector<Vec3> mv(correction.size() / 3);
+    for (std::size_t i = 0; i < mv.size(); ++i)
+        mv[i] = {correction[3 * i], correction[3 * i + 1], correction[3 * i + 2]};
+    label passed = 0;
+    for (const auto& box : boxes_) {
+        box.boundMovement(mv.data() + passed);
+        passed += box.nCPs();
+    }
+    return mv;
+}
+
+void AdjointOptimisationSolver::moveMesh(const std::vector<Vec3>& cpMovement) {
+    const auto t0 = std::chrono::steady_clock::now();
+    // The case's mesh itself moves (the turbulence models and the wall
+    // distance hold it), as OpenFOAM's polyMesh::movePoints.
+    PolyMesh& pm = const_cast<PolyMesh&>(*polyMesh_);
+    const std::vector<Vec3> oldPoints = pm.points;
+    std::vector<Vec3> newPoints = oldPoints;
+    label passed = 0;
+    for (auto& box : boxes_) {
+        // NURBS3DVolume::computeNewPoints: move the control points, write
+        // them, and place every parameterised point on the new volume.
+        std::vector<Vec3> cps = box.controlPoints();
+        for (label cp = 0; cp < box.nCPs(); ++cp) cps[cp] += cpMovement[passed + cp];
+        box.setControlPoints(cps);
+        log_ << "Writing control point positions to file\n";
+        writeControlPoints(box, time_->timeName());
+        const auto& u = box.parametricCoordinates();
+        for (label p : box.map()) newPoints[p] += box.coordinates(u[p]) - oldPoints[p];
+        passed += box.nCPs();
+    }
+    scalar maxMove = 0;
+    for (std::size_t i = 0; i < newPoints.size(); ++i) maxMove = std::max(maxMove, mag(newPoints[i] - oldPoints[i]));
+    log_ << "Max mesh movement magnitude " << num(parallel::max(maxMove)) << "\n";
+    pm.points = std::move(newPoints);
+    mesh_->movePoints(pm, oldPoints);
+    ctx_->meshMoved();
+    if (turbulence_) turbulence_->meshMoved();
+    log_ << "Mesh movement took " << num(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count())
+         << " seconds\n";
+}
+
+scalar AdjointOptimisationSolver::objectiveAndConstraintValues() {
+    // adjointSolverManager::objectiveValue (the objective solvers) then
+    // constraintValues (the constraint solvers), each an objectiveManager
+    // printout of the current objective values.
+    const label active = activeAdjoint_;
+    std::vector<scalar> constraints;
+    scalar objective = 0;
+    for (int pass = 0; pass < 2; ++pass)
+        for (label k = 0; k < nAdjointSolvers(); ++k) {
+            activateAdjoint(k);
+            if (isConstraint_ != (pass == 1)) continue;
+            scalar total = 0;
+            for (const Objective& o : objectives_) {
+                log_ << o.type << " : " << num(o.J) << "\n";
+                total += o.weight * o.J;
+            }
+            log_ << "Objective function manager\n    Weighted Lagrangian  : " << num(total) << "\n\n";
+            if (pass == 0)
+                objective += total;
+            else
+                constraints.push_back(operatingPointWeight_ * total);
+        }
+    activateAdjoint(active);
+    objectiveValue_ = operatingPointWeight_ * objective;
+    constraintValues_ = constraints;
+    return objectiveValue_;
+}
+
+void AdjointOptimisationSolver::updateDesign() {
+    // computeDirection: the objective and constraint values and the correction.
+    objectiveAndConstraintValues();
+    std::vector<scalar> direction = computeCorrection();
+    if (!lineSearchType_.empty()) {
+        lineSearchUpdate(direction);
+        return;
+    }
+    // steadyOptimisation::fixedStepUpdate.
+    computeEta(direction);
+    applyCorrection(direction);
+    writeUpdate(direction);
+}
+
+void AdjointOptimisationSolver::computeEta(std::vector<scalar>& direction) {
+    // shapeOptimisation::computeEta: the first step moves the boundary by
+    // maxAllowedDisplacement.
+    if (!etaSet_) {
+        const std::vector<Vec3> mv = controlPointMovement(direction);
+        scalar maxDisp = 0;
+        const auto& patches = ctx_->patches();
+        const label nIF = ctx_->view().m.nInternalFaces;
+        (void)nIF;
+        label passed = 0;
+        for (const auto& box : boxes_) {
+            adjoint::VolBSplinesBox moved = box;
+            std::vector<Vec3> cps = box.controlPoints();
+            for (label cp = 0; cp < box.nCPs(); ++cp) cps[cp] += mv[passed + cp];
+            moved.setControlPoints(cps);
+            const auto& u = box.parametricCoordinates();
+            for (label pi : optPatches_)
+                for (label i = 0; i < patches[pi].size; ++i) {
+                    const label f = patches[pi].start + i;
+                    const label* fv = polyMesh_->face(f);
+                    for (label k = 0; k < polyMesh_->faceSize(f); ++k) {
+                        const label p = fv[k];
+                        if (!box.parameterised(p)) continue;
+                        maxDisp = std::max(maxDisp, mag(moved.coordinates(u[p]) - polyMesh_->points[p]));
+                    }
+                }
+            passed += box.nCPs();
+        }
+        maxDisp = parallel::max(maxDisp);
+        log_ << "maxAllowedDisplacement/maxDisplacement of boundary\t" << num(maxAllowedDisplacement_) << "/"
+             << num(maxDisp) << "\n";
+        const scalar eta = maxAllowedDisplacement_ / maxDisp;
+        log_ << "Setting eta value to " << num(eta) << "\n";
+        for (scalar& c : direction) c *= eta;
+        eta_ = eta;
+        etaSet_ = true;
+    }
+}
+
+void AdjointOptimisationSolver::applyCorrection(const std::vector<scalar>& direction) {
+    if (updateGeometry_) {
+        moveMesh(controlPointMovement(direction));
+        if (writeEachMesh_) {
+            log_ << "  Writing new mesh points \n";
+            const std::string tn = time_->timeName();
+            io::writePoints(polyMesh_->points, case_.dataDir() + "/" + tn + "/polyMesh", tn + "/polyMesh",
+                            case_.control().writeOptions());
+        }
+    }
+}
+
+void AdjointOptimisationSolver::writeUpdate(const std::vector<scalar>& direction) {
+    // updateOldCorrection and write: the step actually taken.
+    correction_ = direction;
+    if (updateMethod_ == "conjugateGradient") {
+        // conjugateGradient::updateOldCorrection: s = correction / eta.
+        for (std::size_t i = 0; i < activeDesignVars_.size(); ++i) sOld_[i] = direction[activeDesignVars_[i]] / eta_;
+    } else if (updateMethod_ != "steepestDescent") {
+        correctionOld_ = direction;
+    }
+    if (parallel::master()) {
+        const std::string tn = time_->timeName();
+        const io::WriteOptions o = case_.control().writeOptions();
+        std::string out = io::fileHeader("dictionary", tn + "/uniform", "updateMethodDict", o);
+        out += "eta             " + num(eta_) + ";\n\ncorrection      " + std::to_string(correction_.size()) + " (";
+        // (the dictionary writes negative zeros as 0, unlike the correction files)
+        for (scalar c : correction_) out += " " + (c == 0 ? std::string("0") : num(c));
+        out += " );\n\n\n" + io::fileFooter();
+        std::filesystem::create_directories(case_.dir() + "/" + tn + "/uniform");
+        io::writeFileContents(case_.dir() + "/" + tn + "/uniform/updateMethodDict", out, o.compress);
+        if (cumulativeCorrection_.empty()) cumulativeCorrection_.assign(correction_.size(), 0);
+        std::string cf, ccf;
+        for (std::size_t i = 0; i < correction_.size(); ++i) {
+            cumulativeCorrection_[i] += correction_[i];
+            cf += std::to_string(i) + " " + num(correction_[i]) + "\n";
+            ccf += std::to_string(i) + " " + num(cumulativeCorrection_[i]) + "\n";
+        }
+        const std::string dir = case_.dir() + "/optimisation/correction/";
+        io::writeFileContents(dir + "correction" + tn, cf, false);
+        io::writeFileContents(dir + "cumulativeCorrection" + tn, ccf, false);
+    }
+    if (updateMethod_ == "SQP") writeMeritFunction();
+}
+
+scalar AdjointOptimisationSolver::meritFunction() {
+    // optimisationType::computeMeritFunction: the current (cycle) objective
+    // and constraint values; SQP adds mu |constraints| (mu raised to
+    // max|lamda| + 2 delta whenever it falls below max|lamda| + delta).
+    objectiveAndConstraintValues();
+    if (updateMethod_ != "SQP") return objectiveValue_;
+    scalar maxLamda = 0;
+    for (scalar l : lamdas_) maxLamda = std::max(maxLamda, std::abs(l));
+    if (mu_ < maxLamda + sqpDelta_) mu_ = maxLamda + 2 * sqpDelta_;
+    scalar sumC = 0;
+    for (scalar c : constraintValues_) sumC += std::abs(c);
+    return objectiveValue_ + mu_ * sumC;
+}
+
+void AdjointOptimisationSolver::writeMeritFunction() {
+    // SQP::write: optimisation/objective/<start time>/meritFunction, one row
+    // per update (labelled with the previous cycle).
+    if (!parallel::master()) return;
+    const int prec = logPrecision();
+    const int width = prec + 6;
+    const int cw = static_cast<int>(lamdas_.size()) * (width + 1) + 2;
+    scalar constraintPart = 0;
+    for (scalar c : constraintValues_) constraintPart += std::abs(c);
+    std::ofstream f(objectiveDir_ + "/meritFunction", meritFileStarted_ ? std::ios::app : std::ios::trunc);
+    if (!meritFileStarted_)
+        f << "#" << " " << std::setw(width) << "merit" << " " << std::setw(width) << "J" << " " << std::setw(cw)
+          << "lamdas" << " " << std::setw(cw) << "constraints" << " " << std::setw(width) << "mu" << " "
+          << std::setw(width) << "constraintContr" << "\n";
+    f << fmtG(time_->value() - 1, prec) << " " << std::setw(width) << fmtG(objectiveValue_ + mu_ * constraintPart, prec)
+      << " " << std::setw(width) << fmtG(objectiveValue_, prec) << " " << "(";
+    for (scalar l : lamdas_) f << std::setw(width) << fmtG(l, prec) << " ";
+    f << std::setw(3) << ")(";
+    for (scalar c : constraintValues_) f << std::setw(width) << fmtG(c, prec) << " ";
+    f << std::setw(2) << ") " << std::setw(width) << fmtG(mu_, prec) << " " << std::setw(width)
+      << fmtG(constraintPart, prec) << "\n";
+    meritFileStarted_ = true;
+}
+
+void AdjointOptimisationSolver::lineSearchUpdate(std::vector<scalar>& direction) {
+    // steadyOptimisation::lineSearchUpdate with ArmijoConditions: store the
+    // design, then try steps along the direction (each with a full primal
+    // solve) until the Armijo condition holds or maxIters is reached.
+    const std::vector<Vec3> pointsInit = polyMesh_->points;
+    std::vector<std::vector<Vec3>> cpsInit;
+    for (const auto& box : boxes_) cpsInit.push_back(box.controlPoints());
+    const scalar oldMerit = meritFunction();
+    // updateMethod::meritFunctionDirectionalDerivative: the derivatives
+    // times the update method's correction (before any eta scaling).
+    scalar dirDeriv = 0;
+    for (std::size_t i = 0; i < direction.size(); ++i) dirDeriv += objectiveSens_[i] * direction[i];
+    if (updateMethod_ == "SQP") {  // SQP::meritFunctionDirectionalDerivative
+        scalar sumC = 0;
+        for (scalar c : constraintValues_) sumC += std::abs(c);
+        dirDeriv -= mu_ * sumC;
+    }
+    // lineSearch::reset.
+    if (extrapolateInitialStep_ && lineSearchIter_ != 0) {
+        step_ = std::max(std::min(step_ * prevMeritDeriv_ / dirDeriv, scalar(1)), minStep_);
+        log_ << "\n------- Computing initial step-------\nold dphi(0) " << num(prevMeritDeriv_) << "\ndphi(0) "
+             << num(dirDeriv) << "\nSetting initial step value " << num(step_) << "\n\n";
+    } else {
+        step_ = initialStep_;
+    }
+    for (label iter = 0; iter < lineSearchMaxIters_; ++iter) {
+        log_ << "\n- - - - - - - - - - - - - - -\nLine search iteration " << iter
+             << "\n- - - - - - - - - - - - - - -\n\n";
+        // shapeOptimisation::update(direction): eta (first time only, in
+        // place), then the step.
+        computeEta(direction);
+        std::vector<scalar> correction = direction;
+        for (scalar& c : correction) c *= step_;
+        applyCorrection(correction);
+        subCycledSolve(false);
+        const scalar newMerit = meritFunction();
+        // ArmijoConditions::converged.
+        const scalar extrapolated = oldMerit + c1_ * step_ * dirDeriv;
+        log_ << "New merit function value " << num(newMerit) << "\nOld merit function value " << num(oldMerit)
+             << "\nExtrapolated merit function value " << num(extrapolated) << "\n";
+        const bool converged = newMerit < extrapolated;
+        const bool last = iter == lineSearchMaxIters_ - 1;
+        if (converged || last) {
+            if (converged)
+                log_ << "Line search converged in " << iter + 1 << " iterations.\n";
+            else
+                log_ << "Line search reached max. number of iterations.\nProceeding to the next optimisation "
+                        "cycle\n";
+            std::vector<scalar> scaled = direction;
+            for (scalar& c : scaled) c *= step_;
+            writeUpdate(scaled);
+            // lineSearch::operator++: <time>/uniform/lineSearch.
+            ++lineSearchIter_;
+            prevMeritDeriv_ = dirDeriv;
+            if (parallel::master()) {
+                const std::string tn = time_->timeName();
+                io::WriteOptions o = case_.control().writeOptions();
+                o.binary = false;
+                std::string out = io::fileHeader("dictionary", tn + "/uniform", "lineSearch", o);
+                out += "prevMeritDeriv  " + num(prevMeritDeriv_) + ";\n\niter            " +
+                       std::to_string(lineSearchIter_) + ";\n\n\n" + io::fileFooter();
+                std::filesystem::create_directories(case_.dir() + "/" + tn + "/uniform");
+                io::writeFileContents(case_.dir() + "/" + tn + "/uniform/lineSearch", out, false);
+            }
+            break;
+        }
+        // optMeshMovementVolumetricBSplines::resetDesignVariables.
+        log_ << "optMeshMovement:: reseting mesh points\n";
+        {
+            PolyMesh& pm = const_cast<PolyMesh&>(*polyMesh_);
+            const std::vector<Vec3> movedPoints = pm.points;
+            pm.points = pointsInit;
+            mesh_->movePoints(pm, movedPoints);
+            ctx_->meshMoved();
+            if (turbulence_) turbulence_->meshMoved();
+        }
+        for (std::size_t b = 0; b < boxes_.size(); ++b) boxes_[b].setControlPoints(cpsInit[b]);
+        // ArmijoConditions::updateStep.
+        if (stepUpdateType_ == "bisection") {
+            step_ *= stepRatio_;
+        } else {
+            log_ << "f(0)" << num(oldMerit) << "\nf(a0)" << num(newMerit) << "\ndf(0)" << num(dirDeriv) << "\na0 "
+                 << num(step_) << "\n";
+            const scalar coeff1 = (newMerit - dirDeriv * step_ - oldMerit) * (scalar(1) / (step_ * step_));
+            const scalar tempStep = -0.5 * dirDeriv / coeff1;
+            step_ = tempStep < stepRatio_ * step_ ? stepRatio_ * step_ : tempStep;
+        }
+        log_ << "Using step " << num(step_) << "\n";
+    }
+}
+
+// ---- sensitivities ------------------------------------------------------------------------
+
+namespace {
+
+// Derivatives of a face's centre, area vector and unit normal with respect
+// to its vertex k (deltaBoundary::makeFaceCentresAndAreas_d with p_d = I
+// at k).
+void pointDerivatives(const std::vector<Vec3>& p, std::size_t k, Tensor& dCf, Tensor& dSf, Tensor& dnf) {
+    std::vector<Tensor> pd(p.size(), Tensor{});
+    pd[k] = Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    adjoint::faceCentreAndAreaDerivatives(p, pd, dCf, dSf, dnf);
+}
+
+}  // namespace
+
+void AdjointOptimisationSolver::computeSensitivities() {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.view().m;
+    const label nc = ctx.nCells();
+    const label nIF = m.nInternalFaces;
+    const auto& patches = ctx.patches();
+    const fv::volScalarField& nuEff = turbulence_->nuEff();
+    const fv::volVectorField& U = *U_;
+    const fv::volVectorField& Ua = *Ua_;
+    const fv::volScalarField& pa = *pa_;
+
+    auto gradU = fv::fvc::grad(U, schemes_.grad("grad(" + U.name() + ")"));
+    auto gradUa = fv::fvc::grad(Ua, schemes_.grad("grad(" + Ua.name() + ")"));
+    auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + p_->name() + ")"));
+    mem::synchronize();
+    const auto activePatch = [&](label pi) { return patches[pi].type != "empty" && patches[pi].size > 0; };
+    // On walls grad(U) is nf*snGrad(U).
+    for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+        if (!isWallPatchType(patches[pi].type)) continue;
+        for (label i = 0; i < patches[pi].size; ++i) {
+            const label f = patches[pi].start + i, b = f - nIF;
+            const Vec3 sn = (U.boundary().data()[b] - U.internal().data()[m.owner[f]]) * m.deltaCoeffs[f];
+            gradU.boundary().data()[b] = outer(unitNormal(m, f), sn);
+        }
+    }
+    const Tensor* gUi = gradU.internal().data();
+    const Tensor* gUb = gradU.boundary().data();
+    const Tensor* gUai = gradUa.internal().data();
+    const Tensor* gUab = gradUa.boundary().data();
+    const scalar* nui = nuEff.internal().data();
+    const scalar* nub = nuEff.boundary().data();
+
+    // stressX/Y/Z: the rows of nuEff*(grad(U) + grad(U)^T), and their gradients.
+    fv::volVectorField sX(ctx, "stressX", Vec3{}, "calculated"), sY(ctx, "stressY", Vec3{}, "calculated"),
+        sZ(ctx, "stressZ", Vec3{}, "calculated");
+    // nuEff*Ua & (grad(U) + grad(U)^T), for term 4.
+    fv::volVectorField w(ctx, "((nuEff*Ua)&(grad(U)+grad(U).T()))", Vec3{}, "calculated");
+    mem::synchronize();
+    const auto rows = [](const Tensor& g, scalar nu, Vec3& x, Vec3& y, Vec3& z) {
+        const Tensor s = nu * (g + transpose(g));
+        x = {s.xx, s.xy, s.xz};
+        y = {s.yx, s.yy, s.yz};
+        z = {s.zx, s.zy, s.zz};
+    };
+    for (label c = 0; c < nc; ++c) {
+        rows(gUi[c], nui[c], sX.internal().data()[c], sY.internal().data()[c], sZ.internal().data()[c]);
+        w.internal().data()[c] = dot(nui[c] * Ua.internal().data()[c], gUi[c] + transpose(gUi[c]));
+    }
+    for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+        if (!activePatch(pi)) continue;
+        for (label i = 0; i < patches[pi].size; ++i) {
+            const label b = patches[pi].start + i - nIF;
+            rows(gUb[b], nub[b], sX.boundary().data()[b], sY.boundary().data()[b], sZ.boundary().data()[b]);
+            w.boundary().data()[b] = dot(nub[b] * Ua.boundary().data()[b], gUb[b] + transpose(gUb[b]));
+        }
+    }
+    sX.updateGhosts();
+    sY.updateGhosts();
+    sZ.updateGhosts();
+    w.updateGhosts();
+    auto gSX = fv::fvc::grad(sX, schemes_.grad("grad(stressX)"));
+    auto gSY = fv::fvc::grad(sY, schemes_.grad("grad(stressY)"));
+    auto gSZ = fv::fvc::grad(sZ, schemes_.grad("grad(stressZ)"));
+    auto gW = fv::fvc::grad(w, schemes_.grad("grad(" + w.name() + ")"));
+    mem::synchronize();
+    const Tensor* gpX = gSX.internal().data();
+    (void)gpX;
+
+    // The adjoint mesh movement source -div(flowTerm^T).
+    const Vec3* Ui = U.internal().data();
+    const Vec3* Ub = U.boundary().data();
+    const Vec3* Uai = Ua.internal().data();
+    const Vec3* Uab = Ua.boundary().data();
+    const scalar* pai = pa.internal().data();
+    const scalar* pab = pa.boundary().data();
+    const Vec3* gpi = gradp.internal().data();
+    const Vec3* gpb = gradp.boundary().data();
+    const scalar* lim = atcLimiter_.data();
+    const bool atc = atcModel_ == "standard";
+    const auto flow = [&](const Tensor& gU, const Tensor& gUa, const Vec3& u, const Vec3& ua, const Vec3& gp, scalar nu,
+                          scalar paV, scalar mask) {
+        Tensor t{};
+        if (atc) t = -(outer(dot(gU, ua), u) * mask);
+        t = t - outer(gp, ua);
+        t = t - nu * innerTT(gU, gUa + transpose(gUa));
+        return std::make_pair(t, paV * gU);
+    };
+    // flowTerm^T (FIBase gradDxDbMult; the adjoint mesh movement source is
+    // -div of it).
+    // Term 6 of the flow term: the adjoint turbulence model's.
+    std::vector<Tensor> turbTerm;
+    if (sa_) turbTerm = saFISensitivityTerm();
+    mem::synchronize();
+    fv::volTensorField ft(ctx, "flowTerm.T()", Tensor{}, "calculated");
+    mem::synchronize();
+    for (label c = 0; c < nc; ++c) {
+        auto [t, t5] = flow(gUi[c], gUai[c], Ui[c], Uai[c], gpi[c], nui[c], pai[c], lim[c]);
+        const Tensor term4 = -(nui[c] * innerTT(gUai[c], gUi[c] + transpose(gUi[c]))) + gW.internal().data()[c];
+        Tensor total = t + term4 + t5;
+        if (sa_) total = total + transpose(turbTerm[c]);
+        ft.internal().data()[c] = transpose(total);
+    }
+    for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+        if (!activePatch(pi)) continue;
+        for (label i = 0; i < patches[pi].size; ++i) {
+            const label f = patches[pi].start + i, b = f - nIF;
+            auto [t, t5] = flow(gUb[b], gUab[b], Ub[b], Uab[b], gpb[b], nub[b], pab[b], lim[m.owner[f]]);
+            const Tensor term4 = Uab[b].x * gSX.boundary().data()[b] + Uab[b].y * gSY.boundary().data()[b] +
+                                 Uab[b].z * gSZ.boundary().data()[b];
+            Tensor total = t + term4 + t5;
+            if (sa_) total = total + transpose(turbTerm[nc + b]);
+            ft.boundary().data()[b] = transpose(total);
+        }
+    }
+    ft.updateGhosts();
+
+    // The initial ma and da: every sensitivity type solves them afresh.
+    std::vector<Vec3> maInit;
+    std::vector<scalar> daInit;
+    mem::synchronize();
+    if (ma_) {
+        maInit.assign(ma_->internal().data(), ma_->internal().data() + nc);
+        maInit.insert(maInit.end(), ma_->boundary().data(), ma_->boundary().data() + ctx.view().nBoundaryFaces);
+    }
+    if (da_) {
+        daInit.assign(da_->internal().data(), da_->internal().data() + nc);
+        daInit.insert(daInit.end(), da_->boundary().data(), da_->boundary().data() + ctx.view().nBoundaryFaces);
+    }
+    const auto resetMa = [&] {
+        mem::synchronize();
+        std::copy(maInit.begin(), maInit.begin() + nc, ma_->internal().data());
+        std::copy(maInit.begin() + nc, maInit.end(), ma_->boundary().data());
+        ma_->updateGhosts();
+    };
+    const label nb = ctx.view().nBoundaryFaces;
+    // The adjoint eikonal equation (distance sensitivities).
+    const auto solveEikonal = [&](const SensitivitySpec& sp) {
+        mem::synchronize();
+        std::copy(daInit.begin(), daInit.begin() + nc, da_->internal().data());
+        std::copy(daInit.begin() + nc, daInit.end(), da_->boundary().data());
+        da_->updateGhosts();
+        eikonalIters_ = sp.eikonalIters;
+        eikonalTolerance_ = sp.eikonalTolerance;
+        eikonalEpsilon_ = sp.eikonalEpsilon;
+        sensPatches_ = sp.surfacePatches;
+        solveAdjointEikonal(saDistanceSensitivities());
+        daWritten_ = true;
+    };
+    // sensitivitySurface / sensitivitySurfacePoints face sensitivities
+    // (times the face area when includeSurfaceArea): the adjoint eikonal
+    // and mesh movement equations first.
+    const auto surfaceFaceSens = [&](const SensitivitySpec& sp) {
+        std::vector<Vec3> distanceSens;
+        if (sp.includeDistance) {
+            solveEikonal(sp);
+            log_ << "Calculating distance sensitivities \n";
+            distanceSens = eikonalDistanceSensitivities();
+        }
+        if (sp.includeMeshMovement) {
+            resetMa();
+            auto divFt = fv::fvc::div(ft);
+            mem::synchronize();
+            Array<Vec3> source(nc);
+            for (label c = 0; c < nc; ++c) source.data()[c] = -divFt.internal().data()[c];
+            if (sp.includeDistance) {
+                // source -= div(adjointEikonalSolver::getFISensitivityTerm().T()).
+                const std::vector<Tensor> e = eikonalFISensitivityTerm();
+                fv::volTensorField eT(ctx, "distanceSensFI.T()", Tensor{}, "calculated");
+                mem::synchronize();
+                for (label c = 0; c < nc; ++c) eT.internal().data()[c] = transpose(e[c]);
+                for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+                    if (!activePatch(pi)) continue;
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label b = patches[pi].start + i - nIF;
+                        eT.boundary().data()[b] = transpose(e[nc + b]);
+                    }
+                }
+                eT.updateGhosts();
+                const auto divE = fv::fvc::div(eT);
+                mem::synchronize();
+                for (label c = 0; c < nc; ++c) source.data()[c] -= divE.internal().data()[c];
+            }
+
+            // laplacian(ma) + source = 0.
+            fv::volVectorField& ma = *ma_;
+            for (label iter = 0; iter < sp.meshMovementIters; ++iter) {
+                log_ << "Adjoint Mesh Movement Iteration: " << iter << "\n";
+                fv::fvVectorMatrix maEqn =
+                    fv::fvm::laplacian(scalar(1), ma, schemes_.laplacian("laplacian(" + ma.name() + ")"),
+                                       schemes_.grad("grad(" + ma.name() + ")"));
+                maEqn.addSource(source, -1);
+                const auto perf = maEqn.solve(linearSolver(ma.name()));
+                logSolve(perf, false);
+                scalar r2 = 0;
+                for (const auto& sperf : perf) r2 += sperf.initialResidual * sperf.initialResidual;
+                const scalar residual = std::sqrt(r2);
+                mem::synchronize();
+                scalar mx = 0;
+                for (label c = 0; c < nc; ++c) mx = std::max(mx, mag(ma.internal().data()[c]));
+                mx = parallel::max(mx);
+                log_ << "Max ma " << num(mx) << "\n";
+                logExecutionTime();
+                if (residual < sp.meshMovementTolerance) {
+                    log_ << "\n***Reached adjoint mesh movement convergence limit, iteration " << iter << "***\n\n";
+                    break;
+                }
+            }
+
+            maWritten_ = true;
+            log_ << "Calculating mesh movement sensitivities \n";
+        }
+        const std::vector<Vec3> wallShape = sa_ ? saWallShapeSensitivities() : std::vector<Vec3>{};
+        mem::synchronize();
+        std::vector<Vec3> faceSens(nb, Vec3{});
+        for (label pi : sp.surfacePatches) {
+            for (label i = 0; i < patches[pi].size; ++i) {
+                const label f = patches[pi].start + i, b = f - nIF, c = m.owner[f];
+                const Vec3 nf = unitNormal(m, f);
+                const scalar dc = m.deltaCoeffs[f];
+                const Vec3 snUa = (Uab[b] - Uai[c]) * dc;
+                const Vec3 snU = (Ub[b] - Ui[c]) * dc;
+                Vec3 stressTerm = -(dot(snUa, snU)) * nub[b] * nf;
+                Vec3 gradStressTerm{};
+                if (sp.includeGradStress) {
+                    gradStressTerm = -(dot(Uab[b], nf) * gpb[b]);
+                    const Tensor gs = Uab[b].x * gSX.boundary().data()[b] + Uab[b].y * gSY.boundary().data()[b] +
+                                      Uab[b].z * gSZ.boundary().data()[b];
+                    gradStressTerm += dot(gs, nf);
+                }
+                const scalar tt = dot(snUa, nf) * dot(nf, snU);
+                if (sp.includeTransposeStresses) stressTerm -= nub[b] * tt * nf;
+                if (sp.includeDivTerm) stressTerm += scalar(1. / 3.) * nub[b] * tt * nf;
+                Vec3 pressureTerm{};
+                if (sp.includePressure) pressureTerm = (pab[b] * dot(nf, snU)) * nf;
+                Vec3 dxdbTot{};
+                if (sp.includeObjective)
+                    for (const Objective& o : objectives_)
+                        if (!o.dxdbDirectMult.empty()) dxdbTot += o.weight * o.dxdbDirectMult[b];
+                const Vec3 adjointTM = wallShape.empty() ? Vec3{} : wallShape[b];
+                Vec3 fs = stressTerm + gradStressTerm + pressureTerm + adjointTM + dxdbTot;
+                if (sp.includeDistance) fs += distanceSens[b];
+                if (sp.includeMeshMovement) {
+                    const Vec3 snMa = (ma_->boundary().data()[b] - ma_->internal().data()[c]) * dc;
+                    fs += -snMa;
+                }
+                faceSens[b] = sp.includeSurfaceArea ? fs * m.magSf[f] : fs;
+            }
+        }
+
+        return faceSens;
+    };
+
+    // Objective multipliers of the parameterised types (SIBase/FIBase):
+    // d(Sf)/db per face, dx/db (direct) times the face area.
+    std::vector<Vec3> dSfdbMultCP(nb, Vec3{}), dxdbDirectMultCP(nb, Vec3{});
+    for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi)
+        for (label i = 0; i < patches[pi].size; ++i) {
+            const label f = patches[pi].start + i, b = f - nIF;
+            for (const Objective& o : objectives_) {
+                if (!o.dSdbMult.empty()) dSfdbMultCP[b] += o.weight * o.dSdbMult[b] * scalar(1);
+                if (!o.dxdbDirectMult.empty()) dxdbDirectMultCP[b] += o.weight * o.dxdbDirectMult[b] * m.magSf[f];
+            }
+        }
+
+    // Global control-point lists over the boxes.
+    label nCPs = 0;
+    for (const auto& box : boxes_) nCPs += box.nCPs();
+    const PolyMesh& pmesh = *polyMesh_;
+    // sum over the faces of mult & d(Cf)/db (or d(Sf)/db) of every control
+    // point (NURBS3DVolume::computeControlPointSensitivities and
+    // dndbBasedSensitivities).
+    const auto cpFaceSensitivities = [&](const std::vector<Vec3>& mult, const std::vector<label>& sensPatches,
+                                         bool areaDerivative) {
+        std::vector<Vec3> out(static_cast<std::size_t>(nCPs), Vec3{});
+        label passed = 0;
+        for (const auto& box : boxes_) {
+            const auto& u = box.parametricCoordinates();
+            for (label cp = 0; cp < box.nCPs(); ++cp) {
+                Vec3 sum{};
+                for (label pi : sensPatches)
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label f = patches[pi].start + i, b = f - nIF;
+                        const label* fv = pmesh.face(f);
+                        const label n = pmesh.faceSize(f);
+                        std::vector<Vec3> pts(n);
+                        std::vector<Tensor> pd(n, Tensor{});
+                        bool any = false;
+                        for (label k = 0; k < n; ++k) {
+                            pts[k] = pmesh.points[fv[k]];
+                            if (box.parameterised(fv[k])) {
+                                const scalar bk = box.cpDerivative(u[fv[k]], cp);
+                                pd[k] = Tensor{bk, 0, 0, 0, bk, 0, 0, 0, bk};
+                                any = any || bk != 0;
+                            }
+                        }
+                        if (!any) continue;
+                        Tensor dCf, dSf, dnf;
+                        adjoint::faceCentreAndAreaDerivatives(pts, pd, dCf, dSf, dnf);
+                        sum += dot(mult[b], areaDerivative ? dSf : dCf);
+                    }
+                out[passed + cp] = sum;
+            }
+            box.boundMovement(out.data() + passed);
+            passed += box.nCPs();
+        }
+        return out;
+    };
+    // volumetricBSplinesFI: the volume integrals of gradDxDbMult (and of the
+    // distance term) with grad(dx/db), dx/db interpolated from the points to
+    // the cells (pointVolInterpolation: inverse-distance weights; boundary
+    // faces take the mean of their points).
+    std::vector<std::vector<label>> cellPoints;
+    std::vector<std::vector<scalar>> cellWeights;
+    const auto fiSensitivities = [&](const fv::volTensorField& gradDxDbMult, const std::vector<Tensor>& distanceFI,
+                                     std::vector<Vec3>& flowSens, std::vector<Vec3>& distSens) {
+        if (cellPoints.empty()) {
+            cellPoints.assign(static_cast<std::size_t>(nc), {});
+            for (label f = 0; f < pmesh.nFaces(); ++f) {
+                const label* fv = pmesh.face(f);
+                for (label k = 0; k < pmesh.faceSize(f); ++k) {
+                    cellPoints[pmesh.owner[f]].push_back(fv[k]);
+                    if (f < pmesh.nInternalFaces()) cellPoints[pmesh.neighbour[f]].push_back(fv[k]);
+                }
+            }
+            cellWeights.assign(static_cast<std::size_t>(nc), {});
+            for (label c = 0; c < nc; ++c) {
+                auto& cp = cellPoints[c];
+                std::sort(cp.begin(), cp.end());
+                cp.erase(std::unique(cp.begin(), cp.end()), cp.end());
+                auto& w = cellWeights[c];
+                w.resize(cp.size());
+                scalar sw = 0;
+                for (std::size_t k = 0; k < cp.size(); ++k) w[k] = scalar(1.0) / mag(m.C[c] - pmesh.points[cp[k]]);
+                for (std::size_t k = 0; k < cp.size(); ++k) sw += w[k];
+                for (std::size_t k = 0; k < cp.size(); ++k) w[k] /= sw;
+            }
+        }
+        flowSens.assign(static_cast<std::size_t>(nCPs), Vec3{});
+        distSens.assign(static_cast<std::size_t>(nCPs), Vec3{});
+        mem::synchronize();
+        const Tensor* M = gradDxDbMult.internal().data();
+        const fv::GradScheme gs = schemes_.grad("grad(dxdb)");
+        std::vector<scalar> pb(static_cast<std::size_t>(pmesh.nPoints()));
+        label passed = 0;
+        for (const auto& box : boxes_) {
+            const auto& u = box.parametricCoordinates();
+            for (label cp = 0; cp < box.nCPs(); ++cp) {
+                std::fill(pb.begin(), pb.end(), scalar(0));
+                for (label p : box.map()) pb[p] = box.cpDerivative(u[p], cp);
+                fv::volScalarField s(ctx, "dxdb", scalar(0), "calculated");
+                mem::synchronize();
+                for (label c = 0; c < nc; ++c) {
+                    scalar v = 0;
+                    for (std::size_t k = 0; k < cellPoints[c].size(); ++k)
+                        v += cellWeights[c][k] * pb[cellPoints[c][k]];
+                    s.internal().data()[c] = v;
+                }
+                for (label pi = 0; pi < static_cast<label>(patches.size()); ++pi) {
+                    if (!activePatch(pi)) continue;
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label f = patches[pi].start + i;
+                        const label* fv = pmesh.face(f);
+                        const label n = pmesh.faceSize(f);
+                        scalar v = 0;
+                        for (label k = 0; k < n; ++k) v += pb[fv[k]];
+                        s.boundary().data()[f - nIF] = v / scalar(n);
+                    }
+                }
+                s.updateGhosts();
+                const auto g = fv::fvc::grad(s, gs);
+                mem::synchronize();
+                const Vec3* gc = g.internal().data();
+                // gradDxDb1..3: grad of (s,0,0), (0,s,0), (0,0,s).
+                const auto ddot = [](const Tensor& A, const Tensor& B) {
+                    scalar r = 0;
+                    for (int k = 0; k < 9; ++k) r += A[k] * B[k];
+                    return r;
+                };
+                Vec3 fl{}, di{};
+                for (int dir = 0; dir < 3; ++dir) {
+                    scalar sf = 0, sd = 0;
+                    for (label c = 0; c < nc; ++c) {
+                        Tensor G{};
+                        G[0 * 3 + dir] = gc[c].x;
+                        G[1 * 3 + dir] = gc[c].y;
+                        G[2 * 3 + dir] = gc[c].z;
+                        sf += ddot(M[c], G) * m.V[c];
+                        if (!distanceFI.empty()) sd += ddot(transpose(distanceFI[c]), G) * m.V[c];
+                    }
+                    (dir == 0 ? fl.x : dir == 1 ? fl.y : fl.z) = parallel::sum(sf);
+                    (dir == 0 ? di.x : dir == 1 ? di.y : di.z) = parallel::sum(sd);
+                }
+                flowSens[passed + cp] = fl;
+                distSens[passed + cp] = di;
+            }
+            box.boundMovement(flowSens.data() + passed);
+            box.boundMovement(distSens.data() + passed);
+            passed += box.nCPs();
+        }
+    };
+    // The derivatives file of a parameterised type: one row per active
+    // control point (sensitivityVolBSplines(FI)::write).
+    const auto recordVolBSplinesSensitivities = [&](const SensitivitySpec& sp, const std::vector<Vec3>& flow,
+                                                    const std::vector<Vec3>& dSdb, const std::vector<Vec3>& dndb,
+                                                    const std::vector<Vec3>& dxdb, const std::vector<Vec3>& dist,
+                                                    std::vector<std::pair<std::string, std::string>>& later) {
+        const bool fi = sp.type == "volumetricBSplinesFI";
+        const auto at = [](const std::vector<Vec3>& v, label i) { return v.empty() ? Vec3{} : v[i]; };
+        std::vector<std::vector<Vec3>> cols;
+        std::vector<std::string> names{"total", "flow", "dSdb", "dndb", "dxdbDirect"};
+        if (fi) names.insert(names.end(), {"dVdb", "distance", "options"});
+        std::vector<Vec3> total(static_cast<std::size_t>(nCPs));
+        for (label i = 0; i < nCPs; ++i)
+            total[i] = fi ? at(flow, i) + at(dSdb, i) + at(dndb, i) + Vec3{} + at(dist, i) + at(dxdb, i) + Vec3{}
+                          : at(flow, i) + at(dSdb, i) + at(dndb, i) + at(dxdb, i);
+        const auto full = [&](const std::vector<Vec3>& v) {
+            return v.empty() ? std::vector<Vec3>(static_cast<std::size_t>(nCPs), Vec3{}) : v;
+        };
+        cols = {total, full(flow), full(dSdb), full(dndb), full(dxdb)};
+        if (fi) cols.insert(cols.end(), {full({}), full(dist), full({})});
+        const std::string content = volBSplinesDerivativeFile(cols, names);
+        const std::string dir = case_.dir() + "/optimisation/" + sp.type + "Derivatives/";
+        log_ << "Writing control point sensitivities to file\n";
+        derivativeFiles_.emplace_back(dir + sp.type + adjointName_ + time_->timeName(), content);
+        if (steadyOpt_) {
+            solverSens_.assign(static_cast<std::size_t>(3 * nCPs), 0);
+            for (label i = 0; i < nCPs; ++i) {
+                solverSens_[3 * i] = operatingPointWeight_ * total[i].x;
+                solverSens_[3 * i + 1] = operatingPointWeight_ * total[i].y;
+                solverSens_[3 * i + 2] = operatingPointWeight_ * total[i].z;
+            }
+        }
+        if (multipleSens_) later.emplace_back(dir + sp.name + adjointName_ + time_->timeName(), content);
+    };
+
+    derivativeFiles_.clear();
+    std::vector<std::pair<std::string, std::string>> laterFiles;
+    for (const SensitivitySpec& sp : sensSpecs_) {
+        if (multipleSens_) log_ << "Computing sensitivities " << sp.name << "\n";
+        if (sp.type == "surfacePoints") {
+            SensitivitySpec spa = sp;
+            spa.includeSurfaceArea = true;
+            const std::vector<Vec3> faceSens = surfaceFaceSens(spa);
+            // Point sensitivities: faceSens & dCf/dx over the faces around each point.
+            const PolyMesh& pm = *polyMesh_;
+            const label np = pm.nPoints();
+            std::vector<Vec3> pointSens(np, Vec3{}), pointNormals(np, Vec3{});
+            std::vector<scalar> pointMagSf(np, 0);
+            std::vector<char> onPatch(np, 0);
+            // Objective multipliers of d(Sf)/dx (the unit-normal multipliers of the
+            // supported objectives are zero).
+            std::vector<Vec3> dSfdbMult(nb, Vec3{});
+            if (sp.includeObjective)
+                for (label pi : sp.patches)
+                    for (label i = 0; i < patches[pi].size; ++i) {
+                        const label b = patches[pi].start + i - nIF;
+                        for (const Objective& o : objectives_)
+                            if (!o.dSdbMult.empty()) dSfdbMult[b] += o.weight * scalar(1) * o.dSdbMult[b];
+                    }
+            for (label pi : sp.patches) {
+                for (label i = 0; i < patches[pi].size; ++i) {
+                    const label f = patches[pi].start + i, b = f - nIF;
+                    const label* fv = pm.face(f);
+                    const label n = pm.faceSize(f);
+                    std::vector<Vec3> pts(n);
+                    for (label k = 0; k < n; ++k) pts[k] = pm.points[fv[k]];
+                    const Vec3 nf = unitNormal(m, f);
+                    for (label k = 0; k < n; ++k) {
+                        Tensor dCf, dSf, dnf;
+                        pointDerivatives(pts, static_cast<std::size_t>(k), dCf, dSf, dnf);
+                        pointSens[fv[k]] += dot(faceSens[b], dCf);
+                        if (sp.includeObjective) pointSens[fv[k]] += dot(dSfdbMult[b], dSf);
+                        pointNormals[fv[k]] += nf;
+                        pointMagSf[fv[k]] += m.magSf[f];
+                        onPatch[fv[k]] = 1;
+                    }
+                }
+            }
+            pointSensNormal_.assign(np, 0);
+            if (writeAllSurfaceFiles_) {
+                pointSensVec_.assign(np, Vec3{});
+                pointSensNormalVec_.assign(np, Vec3{});
+            }
+            for (label pt = 0; pt < np; ++pt) {
+                if (!onPatch[pt]) continue;
+                const Vec3 n = pointNormals[pt] / (mag(pointNormals[pt]) + vSmall);
+                Vec3 sv = pointSens[pt];
+                sv = sv / pointMagSf[pt];
+                pointSensNormal_[pt] = dot(sv, n);
+                if (writeAllSurfaceFiles_) {
+                    pointSensVec_[pt] = sv;
+                    pointSensNormalVec_[pt] = pointSensNormal_[pt] * n;
+                }
+            }
+            pointSensSuffix_ = adjointName_ + (sp.includeMeshMovement ? "ESI" : "SI");
+            continue;
+        }
+        // Volumetric B-splines: control-point sensitivities.
+        std::vector<Vec3> flowSens, distSens;
+        if (sp.type == "volumetricBSplines") {
+            const std::vector<Vec3> faceSens = surfaceFaceSens(sp);
+            flowSens = cpFaceSensitivities(faceSens, sp.patches, false);
+        } else {
+            std::vector<Tensor> distanceFI;
+            if (sp.includeDistance) {
+                solveEikonal(sp);
+                distanceFI = eikonalFISensitivityTerm();
+            }
+            fiSensitivities(ft, distanceFI, flowSens, distSens);
+        }
+        const bool obj = sp.type == "volumetricBSplinesFI" || sp.cpObjective;
+        std::vector<Vec3> dSdbSens, dndbSens, dxdbSens;
+        if (obj) {
+            dSdbSens = cpFaceSensitivities(dSfdbMultCP, sp.patches, true);
+            dndbSens.assign(dSdbSens.size(), Vec3{});
+            dxdbSens = cpFaceSensitivities(dxdbDirectMultCP, sp.patches, false);
+        }
+        recordVolBSplinesSensitivities(sp, flowSens, dSdbSens, dndbSens, dxdbSens, distSens, laterFiles);
+    }
+    if (multipleSens_)
+        for (auto& f : laterFiles) {
+            log_ << "Writing control point sensitivities to file\n";
+            derivativeFiles_.push_back(std::move(f));
+        }
+    if (parallel::master())
+        for (const auto& [path, content] : derivativeFiles_) {
+            std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+            io::writeFileContents(path, content, false);
+        }
+    // ma and the point sensitivities go into the final time directory (in
+    // an optimisation, the cycle's write time).
+    if (!steadyOpt_) time_->forceWrite();
+    if (time_->writeTime()) writeFields();
+}
+
+std::string AdjointOptimisationSolver::volBSplinesDerivativeFile(const std::vector<std::vector<Vec3>>& columns,
+                                                                 const std::vector<std::string>& names) const {
+    label nCPs = 0;
+    for (const auto& box : boxes_) nCPs += box.nCPs();
+    const int widthDV = std::max(static_cast<int>(std::to_string(3 * nCPs).size()), 3);
+    const int width = logPrecision() + 7;
+    std::ostringstream o;
+    o << std::setw(widthDV) << "#cp";
+    for (const std::string& n : names)
+        for (const char* c : {"::x", "::y", "::z"}) o << " " << std::setw(width) << (n + c);
+    o << "\n";
+    label passed = 0, lastActive = -1;
+    for (const auto& box : boxes_) {
+        for (label cp = 0; cp < box.nCPs(); ++cp) {
+            if (!box.activeControlPoint(cp)) continue;
+            const label g = passed + cp;
+            if (g != lastActive + 1) o << "\n";
+            lastActive = g;
+            o << std::setw(widthDV) << g;
+            for (const auto& col : columns)
+                for (scalar v : {col[g].x, col[g].y, col[g].z}) o << " " << std::setw(width) << num(v);
+            o << "\n";
+        }
+        passed += box.nCPs();
+    }
+    return o.str();
+}
+
+void AdjointOptimisationSolver::extraWriteData(std::vector<io::FieldData>& data) const {
+    // Every adjoint solver's fields (the parked ones too).
+    for (label k = 0; k < nAdjointSolvers(); ++k) {
+        const bool act = k == activeAdjoint_;
+        const AdjointState& st = adjointStates_[k];
+        const bool maW = act ? maWritten_ : st.maWritten;
+        const auto& ma = act ? ma_ : st.ma;
+        if (maW)
+            data.push_back((act ? maCreated_ : st.maCreated) ? toFieldData(*ma, dimensions(0, 3, -3), "fixedValue")
+                                                             : toFieldData(*ma, act ? madata_ : st.madata));
+        data.push_back(toFieldData(act ? *pa_ : *st.pa, act ? padata_ : st.padata));
+        data.push_back(toFieldData(act ? *Ua_ : *st.Ua, act ? Uadata_ : st.Uadata));
+        data.push_back(toFieldData(act ? *phia_ : *st.phia, dimensions(0, 3, -1)));
+    }
+    if (nuaTilda_) data.push_back(toFieldData(*nuaTilda_, nuaData_));
+    if (da_ && daWritten_) {
+        if (daCreated_) {
+            io::FieldData fd = toFieldData(*da_, dimensions(0, 2, -3), "fixedValue");
+            for (std::size_t i = 0; i < fd.patches.size() && i < ctx_->patches().size(); ++i)
+                if (isWallPatchType(ctx_->patches()[i].type)) fd.patches[i].type = "zeroGradient";
+            data.push_back(std::move(fd));
+        } else {
+            data.push_back(toFieldData(*da_, daData_));
+        }
+    }
+}
+
+const fv::volScalarField* AdjointOptimisationSolver::findExtraScalarField(const std::string& name) const {
+    if (name == "pa" + fieldSuffix_) return pa_.get();
+    return nullptr;
+}
+
+void AdjointOptimisationSolver::writeExtraFiles(const std::string& timeDir) const {
+    if (!parallel::master() || (pointSensNormal_.empty() && boxes_.empty())) return;
+    const io::WriteOptions o = case_.control().writeOptions();
+    // sensitivitySurfacePoints writes point fields with the values in the
+    // internal field and calculated (empty) boundaries.
+    auto writePointField = [&](const std::string& name, const std::vector<double>& v, int nc) {
+        const bool vec = nc == 3;
+        std::string out = io::fileHeader(vec ? "pointVectorField" : "pointScalarField", time_->timeName(), name, o);
+        out += std::string("dimensions      [0 0 0 0 0 0 0];\n\n\ninternalField   nonuniform List<") +
+               (vec ? "vector" : "scalar") + "> \n";
+        io::appendScalarList(out, v.data(), v.size() / static_cast<std::size_t>(nc), nc, o);
+        out += ";\n\nboundaryField\n{\n";
+        for (const auto& p : ctx_->patches()) {
+            out += "    " + p.name + "\n    {\n        type            " +
+                   std::string(p.type == "empty" ? "empty" : "calculated") + ";\n    }\n";
+        }
+        out += "}\n\n\n" + io::fileFooter();
+        io::writeFileContents(timeDir + "/" + name, out, o.compress);
+    };
+    auto flatten = [](const std::vector<Vec3>& a) {
+        std::vector<double> v;
+        v.reserve(3 * a.size());
+        for (const Vec3& x : a) {
+            v.push_back(x.x);
+            v.push_back(x.y);
+            v.push_back(x.z);
+        }
+        return v;
+    };
+    // The parametric coordinates of the morphing boxes (AUTO_WRITE).
+    for (const auto& box : boxes_) {
+        std::vector<Vec3> pc = box.parametricCoordinates();
+        writePointField("parametricCoordinates" + box.name(), flatten(pc), 3);
+    }
+    if (pointSensNormal_.empty()) return;
+    writePointField("pointSensNormal" + pointSensSuffix_,
+                    std::vector<double>(pointSensNormal_.begin(), pointSensNormal_.end()), 1);
+    if (writeAllSurfaceFiles_) {
+        writePointField("pointSensVec" + pointSensSuffix_, flatten(pointSensVec_), 3);
+        writePointField("pointSensNormalVec" + pointSensSuffix_, flatten(pointSensNormalVec_), 3);
+    }
+}
+
+}  // namespace vela::solvers

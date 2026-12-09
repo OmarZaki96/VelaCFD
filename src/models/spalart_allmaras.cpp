@@ -65,12 +65,19 @@ SpalartAllmaras::SpalartAllmaras(const ModelContext& mc, const io::Dictionary& c
     }
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres,
                          std::vector<bool>(patches.size(), false));
-    y_.assign(caseWallDistance(mc, "SpalartAllmaras").cells);
+    WallDistance wd = caseWallDistance(mc, "SpalartAllmaras");
+    y_.assign(wd.cells);
+    yBoundary_ = std::move(wd.boundary);
 }
 
 void SpalartAllmaras::meshMoved() {
     EddyViscosity::meshMoved();
-    y_.assign(caseWallDistance(mc_, "SpalartAllmaras").cells);
+    WallDistance prev;
+    prev.cells = y_.toHost();
+    prev.boundary = yBoundary_;
+    WallDistance wd = caseWallDistance(mc_, "SpalartAllmaras", false, &prev);
+    y_.assign(wd.cells);
+    yBoundary_ = std::move(wd.boundary);
 }
 
 void SpalartAllmaras::validate() { correctNut(); }
