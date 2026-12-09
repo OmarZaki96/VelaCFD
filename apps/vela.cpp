@@ -33,6 +33,7 @@
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
 #include "vela/solvers/lagrangian.hpp"
+#include "vela/solvers/reacting_parcel.hpp"
 #include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
@@ -139,6 +140,8 @@ enum class Kind {
     electrostatic,
     dsmc,
     dsmcInitialise,
+    reactingParcel,
+    spray,
     mhd,
     magnetic,
     md,
@@ -203,6 +206,12 @@ const std::vector<Application> applications = {
     {"MPPICFoam", Kind::mppic,
      "DPMFoam with an MPPIC cloud: packing, damping and isotropy models instead of resolved collisions (laminar; "
      "-cloud <name>)"},
+    {"reactingParcelFoam", Kind::reactingParcel,
+     "transient compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer and "
+     "evaporation, one- or two-way coupled; -cloud <name>)"},
+    {"sprayFoam", Kind::spray,
+     "transient compressible reacting flow (hePsiThermo) with a spray cloud (cone nozzle injection, evaporation, "
+     "ReitzDiwakar breakup)"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"reactingFoam", Kind::reacting,
@@ -574,6 +583,11 @@ int main(int argc, char** argv) {
                 if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
                 solvers::DPMSolver::mppic() = true;
                 return apps::runSolver<solvers::DPMSolver>(o, label.c_str());
+            case Kind::reactingParcel:
+                if (!o.cloud.empty()) solvers::ReactingParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str());
+            case Kind::spray:
+                return apps::runSolver<solvers::SpraySolver>(o, label.c_str());
             case Kind::potential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {

@@ -1,0 +1,227 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Heat and mass transfer of thermo / reacting parcels (OpenFOAM v1912
+// ThermoParcel, ReactingParcel and their sub-models), as device functions
+// of plain data so that the cloud's move kernel and host tests share them.
+//
+//   surface values   Ts = (2T + Tc)/3, carrier rho, mu and kappa scaled by
+//                    Tc/Ts, Pr = Cpc mus/kappas
+//   RanzMarshall     Nu = 2 + 0.6 Re^1/2 Pr^1/3, htc = Nu kappa/d, with
+//                    the optional Bird correction phi/(exp(phi) - 1)
+//   heat transfer    dT/dt = (htc As/(m Cp)) (Tc - T) + Sh/(m Cp),
+//                    integrated as the velocity (Euler or analytical)
+//   evaporation      liquidEvaporation (mass transfer coefficient from
+//                    Sh = 2 + 0.6 Re^1/2 Sc^1/3) and liquidEvaporationBoil
+//                    (adds the boiling regime)
+
+#include "vela/core/config.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
+#include "vela/thermo/liquid_properties.hpp"
+
+namespace vela::lagrangian {
+
+constexpr int kMaxCarrierSpecies = 64;
+// OpenFOAM's RR = 1e3*NA*k [J/(kmol K)] (thermodynamicConstants).
+constexpr double kThermoRR = 1e3 * (thermo::kAvogadro * thermo::kBoltzmann);
+constexpr double kThermoSmall = 1e-15, kThermoRootVSmall = 1e-150, kThermoGreat = 1e15;
+
+// The absolute enthalpy of one carrier specie (per unit mass).
+VELA_HD inline double carrierHa(const thermo::ThermoProperties& s, double p, double T) {
+    const double hc = s.capacity == thermo::ThermoProperties::janaf ? double(s.janafHc()) : double(s.Hf);
+    return double(s.Hs(scalar(p), scalar(T))) + hc;
+}
+
+struct SurfaceValues {
+    double Ts, rhos, mus, kappas, Pr;
+};
+
+// ThermoParcel::calcSurfaceValues.
+VELA_HD inline SurfaceValues surfaceValues(double T, double Tc, double rhoc, double muc, double kappac, double Cpc,
+                                           double TMin) {
+    SurfaceValues s;
+    s.Ts = (2.0 * T + Tc) / 3.0;
+    if (s.Ts < TMin) s.Ts = TMin;
+    const double TRatio = Tc / s.Ts;
+    s.rhos = rhoc * TRatio;
+    s.mus = muc / TRatio;
+    s.kappas = kappac / TRatio;
+    s.Pr = Cpc * s.mus / s.kappas;
+    if (s.Pr < kThermoRootVSmall) s.Pr = kThermoRootVSmall;
+    return s;
+}
+
+// HeatTransferModel::htc with RanzMarshall's Nusselt number.
+VELA_HD inline double htcRanzMarshall(double d, double Re, double Pr, double kappa, double NCpW, bool bird) {
+    const double Nu = 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Pr);
+    double htc = Nu * kappa / d;
+    const double ah = htc < 0 ? -htc : htc, an = NCpW < 0 ? -NCpW : NCpW;
+    if (bird && ah > kThermoRootVSmall && an > kThermoRootVSmall) {
+        double phit = NCpW / htc;
+        if (phit > 50) phit = 50;
+        if (phit > 0.001) htc *= phit / (std::exp(phit) - 1.0);
+    }
+    return htc;
+}
+
+// The integration schemes' effective time step for dphi/dt = Alpha - Beta phi
+// (integ 0 Euler, 1 analytical).
+VELA_HD inline double integrationDtEff(double dt, double Beta, int integ) {
+    if (integ == 0) return dt / (1 + Beta * dt);
+    const double bdt = Beta * dt;
+    return (bdt < 0 ? -bdt : bdt) > kThermoSmall ? (1 - std::exp(-Beta * dt)) / Beta : dt;
+}
+
+struct HeatTransferResult {
+    double T, dhsTrans, Sph;
+};
+
+// ThermoParcel::calcHeatTransfer without radiation. Returns the parcel's
+// unchanged temperature when the heat transfer model is off (htcOn false).
+VELA_HD inline HeatTransferResult heatTransfer(double T, double Cp, double d, double rho, double Tc, double dt,
+                                               double htc, double Sh, double TMin, double TMax, int integ,
+                                               bool htcOn) {
+    HeatTransferResult r{T, 0, 0};
+    if (!htcOn) return r;
+    const double pi = 3.14159265358979323846;
+    const double As = pi * d * d;
+    const double V = pi / 6.0 * d * d * d;
+    const double m = rho * V;
+    const double bcp = htc * As / (m * Cp);
+    const double acp = bcp * Tc;
+    double ancp = Sh;
+    ancp /= m * Cp;
+    const double deltaT = ((acp + ancp) - bcp * T) * integrationDtEff(dt, bcp, integ);
+    const double deltaTncp = ancp * dt;
+    const double deltaTcp = deltaT - deltaTncp;
+    double Tnew = T + deltaT;
+    Tnew = Tnew > TMin ? Tnew : TMin;
+    Tnew = Tnew < TMax ? Tnew : TMax;
+    r.T = Tnew;
+    r.dhsTrans = -(m * Cp * deltaTcp);
+    r.Sph = dt * m * Cp * bcp;
+    return r;
+}
+
+// The carrier gas in the parcel's cell, as the phase-change models see it.
+struct CarrierCell {
+    int n = 0;                                  // carrier species
+    const thermo::ThermoProperties* sp = nullptr;  // per specie
+    const scalar* const* Y = nullptr;           // per specie: cell values
+    label cell = 0;
+    VELA_HD double Yi(int i) const { return double(Y[i][cell]); }
+};
+
+// Evaporation settings: model (1 liquidEvaporation, 2 liquidEvaporationBoil),
+// enthalpy transfer (0 latentHeat, 1 enthalpyDifference), and the active
+// liquids (local liquid index and carrier specie index).
+struct PhaseChangeSettings {
+    int model = 0;
+    int enthalpyTransfer = 1;
+    int nActive = 0;
+    int liqId[thermo::kMaxLiquids] = {};
+    int carrierId[thermo::kMaxLiquids] = {};
+};
+
+// PhaseChangeModel::calculate: adds the mass transferred in dt to dMass
+// (per liquid).
+VELA_HD inline void phaseChangeCalculate(const PhaseChangeSettings& pc, const thermo::LiquidMixtureView& liq,
+                                         const CarrierCell& gas, double dt, double Re, double nu, double d,
+                                         double T, double Ts, double p, double Tc, const double* X, double* dMass) {
+    const double pi = 3.14159265358979323846;
+    if (liq.Tc(X) - T < kThermoSmall) {
+        for (int k = 0; k < pc.nActive; ++k) dMass[pc.liqId[k]] = kThermoGreat;
+        return;
+    }
+    // Carrier mole fractions in the cell.
+    double Xc[kMaxCarrierSpecies];
+    double sumXc = 0;
+    for (int i = 0; i < gas.n; ++i) {
+        Xc[i] = gas.Yi(i) / double(gas.sp[i].W);
+        sumXc += Xc[i];
+    }
+    for (int i = 0; i < gas.n; ++i) Xc[i] /= sumXc;
+    if (pc.model == 1) {
+        for (int k = 0; k < pc.nActive; ++k) {
+            const int lid = pc.liqId[k], gid = pc.carrierId[k];
+            const thermo::LiquidProperties& l = liq.p[lid];
+            const double Dab = l.D(p, Ts);
+            const double pSat = l.pv(T);
+            const double Sc = nu / (Dab + kThermoRootVSmall);
+            const double Shw = 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Sc);
+            const double kc = Shw * Dab / (d + kThermoRootVSmall);
+            const double Cs = pSat / (kThermoRR * Ts);
+            const double Cinf = Xc[gid] * p / (kThermoRR * Ts);
+            double Ni = kc * (Cs - Cinf);
+            if (Ni < 0) Ni = 0;
+            dMass[lid] += Ni * pi * (d * d) * l.W * dt;
+        }
+        return;
+    }
+    const double ps = liq.pv(p, Ts, X);
+    const double rhos = ps * liq.W(X) / (kThermoRR * Ts);
+    double Hsc = 0, Hc = 0, Cpc = 0, kappac = 0;
+    for (int i = 0; i < gas.n; ++i) {
+        const double Yc = gas.Yi(i);
+        Hc += Yc * carrierHa(gas.sp[i], p, Tc);
+        Hsc += Yc * carrierHa(gas.sp[i], ps, Ts);
+        Cpc += Yc * double(gas.sp[i].Cp(scalar(ps), scalar(Ts)));
+        kappac += Yc * double(gas.sp[i].kappa(scalar(ps), scalar(Ts)));
+    }
+    for (int k = 0; k < pc.nActive; ++k) {
+        const int lid = pc.liqId[k], gid = pc.carrierId[k];
+        const thermo::LiquidProperties& l = liq.p[lid];
+        const double TBoil = l.pvInvert(p);
+        const double Td = T < 0.999 * TBoil ? T : 0.999 * TBoil;
+        const double pSat = l.pv(Td);
+        const double Xcg = Xc[gid];
+        if (Xcg * p > pSat) continue;  // condensation: not modelled (v1912)
+        const double Dab = l.D(ps, Ts);
+        const double Sc = nu / (Dab + kThermoRootVSmall);
+        const double Shw = 2.0 + 0.6 * std::sqrt(Re) * std::cbrt(Sc);
+        if (pSat > 0.999 * p) {
+            const double deltaT = T - TBoil > 0.5 ? T - TBoil : 0.5;
+            const double hv = l.hl(Td);
+            double alphaS;
+            if (deltaT < 5.0)
+                alphaS = 760.0 * std::pow(deltaT, 0.26);
+            else if (deltaT < 25.0)
+                alphaS = 27.0 * std::pow(deltaT, 2.33);
+            else
+                alphaS = 13800.0 * std::pow(deltaT, 0.39);
+            const double Gf = alphaS * deltaT * pi * (d * d) / hv;
+            const double A = (Hc - Hsc) / hv;
+            const double B = pi * kappac / Cpc * d * Shw;
+            double G = 0;
+            if (A > 0.0) {
+                double Gr = 1e-5;
+                for (int it = 0; it < 50; ++it) {
+                    const double GrDash = Gr;
+                    G = B / (1.0 + Gr) * std::log(1.0 + A * (1.0 + Gr));
+                    Gr = Gf / G;
+                    const double rel = (Gr - GrDash) / GrDash;
+                    if ((rel < 0 ? -rel : rel) < 1e-3) break;
+                }
+            }
+            dMass[lid] += (G + Gf) * dt;
+        } else {
+            const double Xs = X[lid] * pSat / p;
+            const double den = 1.0 - Xs > kThermoSmall ? 1.0 - Xs : kThermoSmall;
+            const double Xr = (Xs - Xcg) / den;
+            if (Xr > 0) dMass[lid] += pi * d * Shw * Dab * rhos * std::log(1.0 + Xr) * dt;
+        }
+    }
+}
+
+// PhaseChangeModel::dh: the enthalpy taken from the parcel per unit mass
+// evaporated.
+VELA_HD inline double phaseChangeDh(const PhaseChangeSettings& pc, const thermo::LiquidProperties& l,
+                                    const thermo::ThermoProperties& gasSpecie, double p, double T) {
+    double TDash = T;
+    if (pc.model == 2 && l.pv(T) >= 0.999 * p) TDash = l.pvInvert(p);
+    if (pc.enthalpyTransfer == 0) return l.hl(TDash);
+    return carrierHa(gasSpecie, p, TDash) - l.h(TDash);
+}
+
+}  // namespace vela::lagrangian
