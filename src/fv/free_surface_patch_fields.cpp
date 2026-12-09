@@ -23,10 +23,10 @@ namespace {
 
 const std::string& patchName(const FvContext& ctx, label patchi) { return ctx.patches()[patchi].name; }
 
-const io::Dictionary& needDict(const FvContext& ctx, label patchi, const std::shared_ptr<const io::Dictionary>& d,
+const io::Dictionary* needDict(const FvContext& ctx, label patchi, const std::shared_ptr<const io::Dictionary>& d,
                                const std::string& type) {
     if (!d) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs its dictionary entries");
-    return *d;
+    return d.get();
 }
 
 std::string word(const io::Dictionary& d, const char* key, const char* deflt) {
@@ -168,7 +168,7 @@ void inflowKernel(label n, const scalar* phi, scalar* w) {
 WaveSurfacePressurePatchField::WaveSurfacePressurePatchField(const FvContext& ctx, label patchi,
                                                              const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, spec, "waveSurfacePressure") {
-    const io::Dictionary& d = needDict(ctx, patchi, spec.dict, "waveSurfacePressure");
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "waveSurfacePressure");
     if (spec.value.empty())
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": waveSurfacePressure needs a value");
     phiName_ = word(d, "phi", "phi");
@@ -271,7 +271,7 @@ FixedNormalInletOutletVelocityPatchField::FixedNormalInletOutletVelocityPatchFie
                                                                                    const PatchFieldSpec<Vec3>& spec)
     : PatchField<Vec3>(ctx, patchi) {
     const std::string t = "fixedNormalInletOutletVelocity";
-    const io::Dictionary& d = needDict(ctx, patchi, spec.dict, t);
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, t);
     if (spec.value.empty()) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs a value");
     phiName_ = word(d, "phi", "phi");
     if (!d.found("fixTangentialInflow"))
