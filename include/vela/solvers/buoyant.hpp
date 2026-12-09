@@ -9,7 +9,9 @@
 // buoyancy flux -rhorAUf ghf snGrad(rho) |Sf| and add rho (U.g) to the
 // energy equation. The building blocks are public so that a region of a
 // multi-region solver can drive them in its own order.
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "vela/solvers/compressible.hpp"
 
@@ -18,8 +20,9 @@ namespace vela::solvers {
 class BuoyantSolver : public CompressibleSolver {
 public:
     // `region`: a fluid region of a multi-region case (chtMultiRegion).
+    // movingMesh, overset: overBuoyantPimpleDyMFoam (a dynamicOversetFvMesh).
     BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                  const std::string& region = "");
+                  const std::string& region = "", bool movingMesh = false, bool overset = false);
     ~BuoyantSolver() override;
 
     // p_rgh is p(); the thermodynamic pressure p = p_rgh + rho g.h is
@@ -57,7 +60,8 @@ public:
 
 class BuoyantPimpleSolver : public BuoyantSolver {
 public:
-    BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "");
+    BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "",
+                        bool movingMesh = false, bool overset = false);
     int run() override;
     void step();
     // Pieces of step() (chtMultiRegionFoam drives them per region): the
@@ -65,6 +69,36 @@ public:
     // correctors, optionally turbulence).
     void beginStep();
     void outerCorrector(bool final, bool turbulence);
+};
+
+// overBuoyantPimpleDyMFoam: buoyantPimpleFoam on overset meshes
+// (dynamicOversetFvMesh with a solid-body motion). Each step the mesh moves,
+// the stencil is recomputed and every field interpolated in its interpolated
+// cells; hole cells are masked out of U, rhoUf and the fluxes; the pressure
+// corrector interpolates rAU, masks the ddtCorr flux by the old face mask
+// and U by the cell mask (src/solvers/over_buoyant.cpp).
+class OverBuoyantPimpleSolver : public BuoyantPimpleSolver {
+public:
+    OverBuoyantPimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OverBuoyantPimpleSolver() override;
+    int run() override;
+
+    // Building blocks (public: nvcc's device lambdas).
+    void stepOverset();
+    // mesh.update() and the masking that follows it.
+    void updateOverset();
+    // rhoEqn.H with the overset rows.
+    void solveContinuityOverset(bool finalIter);
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
+    // localMin(cellMask) on the faces.
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_;
+    bool masksSet_ = false;
+    io::FieldData dpdtData_;
 };
 
 }  // namespace vela::solvers
