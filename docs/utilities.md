@@ -42,7 +42,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela createBoxTurb` | createBoxTurb | done |
-| `vela snappyHexMesh` | snappyHexMesh | castellation with refinement shells and sphere surfaces (no triangulated surfaces, snapping or layers yet) |
+| `vela snappyHexMesh` | snappyHexMesh | castellation and snapping (no feature snapping or layers yet) |
 
 ## setFields
 
@@ -1570,8 +1570,8 @@ identical. A must-fail control refines another level.
 vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]
 ```
 
-Castellated meshes (the first stage of snappyHexMesh). Reads
-`system/snappyHexMeshDict` with `castellatedMesh true`, `snap false` and
+Castellated and snapped meshes (the first two stages of snappyHexMesh).
+Reads `system/snappyHexMeshDict` with `castellatedMesh true` and
 `addLayers false`, and refines the hexahedra of the background mesh as
 OpenFOAM v1912 does:
 
@@ -1610,13 +1610,24 @@ OpenFOAM v1912 does:
   and the final `meshQualityControls` check (the faces in error go to the
   faceSet `wrongFaces`).
 
+With `snap true` the surface patches are then snapped as v1912 does
+without feature snapping: `nSmoothPatch` patch pre-smoothing, the nearest
+surface point within `tolerance` times the local edge length, the
+displacement smoothed into the mesh (`nSolveIter`) and scaled back where
+the faces fail `meshQualityControls` (`nRelaxIter`, `errorReduction`),
+repatching to the nearest surface, and the face and edge merging with
+undo again. The snapped mesh is written as a further time unless
+`-overwrite`.
+
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
 Refused (not approximated): triangulated shells, surface
 zones, features stored as extendedFeatureEdgeMesh, `distance` shells, gap and directional refinement,
-`perpendicularAngle`, `minVolCollapseRatio`, snapping, layers, meshes
+`perpendicularAngle`, `minVolCollapseRatio`, feature snapping
+(`nFeatureSnapIter`), `nSmoothInternal`, `strictRegionSnap`, snapping
+with faceZones or constraint patches other than symmetry, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
@@ -1626,7 +1637,10 @@ refinement and balancing, which is the same in serial. `writeFlags`
 
 The `snappyHexMesh` section of `tests/utilities/openfoam_validation.sh`
 runs the compartmentFire tutorial as its Allrun does (blockMesh, topoSet,
-`snappyHexMesh -overwrite`; 225k points), the windAroundBuildings tutorial
+`snappyHexMesh -overwrite`; 225k points), the cavitatingBullet tutorial
+with snapping (layers off; 429k points), 7 snapping variants (sphere and
+icosphere STL surfaces, two spheres, a box STL, two regions, graded blocks
+that exercise the scale-back), the windAroundBuildings tutorial
 with snapping switched off (a 400k-triangle `buildings.obj.gz`, binary
 eMesh, `nCellsBetweenLevels 3`; 220k points), 9 shell variants on a plain and
 a sheared, graded block (box, sphere, cylinder, `outside` mode, levels up
@@ -1643,7 +1657,7 @@ two regions, a finer region with non-manifold points, curvature refinement
 to level 3, with a box shell for face merging, merge
 undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
 `wrongFaces` and log all identical. A must-fail control changes a
-sphere's radius; a dict with `snap true` must be refused.
+sphere's radius; a dict with `addLayers true` must be refused.
 
 ## createBoxTurb
 

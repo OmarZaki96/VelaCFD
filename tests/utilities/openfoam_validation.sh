@@ -4314,7 +4314,7 @@ if selected snappyHexMesh; then
         if [ $orc -ne 0 ]; then echo "FAIL $name: OpenFOAM failed"; fail=1; return; fi
         if [ $vrc -ne 0 ]; then echo "FAIL $name: vela failed: $(tail -1 "$dir.vela/log.shm")"; fail=1; return; fi
         local inst=constant
-        [ "${1:-}" = -overwrite ] || inst=$(cd "$dir.of" && ls -d [0-9]* | grep -v '^0$' | head -1)
+        [ "${1:-}" = -overwrite ] || inst=$(cd "$dir.of" && ls -d [0-9]* | grep -v '^0$' | sort -g | tail -1)
         local res bad=""
         if ! res=$(python3 "$HERE/compare_block_mesh.py" "$dir.of/$inst/polyMesh" "$dir.vela/$inst/polyMesh" 2>&1); then
             echo "$res" | tail -3; echo "FAIL $name"; fail=1; return; fi
@@ -4338,6 +4338,16 @@ if selected snappyHexMesh; then
             "$S/wab/system/snappyHexMeshDict"
         (cd "$S/wab" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_windAroundBuildings "$S/wab" -overwrite
+    fi
+    # cavitatingBullet: castellation and snapping (symmetry patches, region
+    # renaming, gzipped STL); layer addition switched off.
+    CB=$TUT/multiphase/interPhaseChangeFoam/cavitatingBullet
+    if [ -d "$CB" ] && [ -f "$TUT/resources/geometry/bullet.stl.gz" ]; then
+        cp -r "$CB" "$S/bullet" && chmod -R u+w "$S/bullet"
+        mkdir -p "$S/bullet/constant/triSurface" && cp "$TUT/resources/geometry/bullet.stl.gz" "$S/bullet/constant/triSurface/"
+        sed -i 's/^addLayers .*/addLayers false;/' "$S/bullet/system/snappyHexMeshDict"
+        (cd "$S/bullet" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_cavitatingBullet "$S/bullet" -overwrite
     fi
     CF=$TUT/combustion/fireFoam/LES/compartmentFire
     if [ -d "$CF" ]; then
@@ -4371,7 +4381,7 @@ EOF2
             cat >"$S/$name/system/snappyHexMeshDict" <<EOF2
 FoamFile { version 2.0; format ascii; class dictionary; object snappyHexMeshDict; }
 castellatedMesh true;
-snap false;
+snap ${SNAP:-false};
 addLayers false;
 geometry { $geom }
 castellatedMeshControls
@@ -4391,7 +4401,7 @@ addLayersControls { relativeSizes true; layers {} expansionRatio 1.0; finalLayer
 meshQualityControls
 {
     maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-13;
-    minTetVol 1e-20; minTetQuality -1; minArea -1; minTwist 0.05; minDeterminant 1; minFaceWeight 0.05;
+    minTetVol 1e-20; minTetQuality -1; minArea -1; minTwist 0.05; minDeterminant ${MINDET:-1}; minFaceWeight 0.05;
     minVolRatio 0.01; minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75;
 }
 mergeTolerance 1e-6;
@@ -4484,6 +4494,21 @@ EOF2
         TRI=$GB/gbox.stl EMESH=$GB/gbox.eMesh FEAT='({ file "gbox.eMesh"; level 2; })' SURF='gbox { level (1 1); }' \
             LOC=$OUT shm_variant featureAligned plain 'gbox { type triSurfaceMesh; file "gbox.stl"; }' '' '' -overwrite
         EMESH=$TB/tbox.eMesh FEAT='({ file "tbox.eMesh"; level 2; })' shm_variant featureOnly plain '' '' '' -overwrite
+        # Snapping (no feature snapping): spheres and icosphere/box STLs, a
+        # strict determinant that makes the displacement scale back, a new
+        # time directory.
+        SNAP=true MINDET=0.001 SURF='ball { level (1 1); }' shm_variant snapSphere plain "$BALL" '' '' -overwrite
+        SNAP=true SURF='ball { level (1 1); }' shm_variant snapScaleBack plain "$BALL" '' '' -overwrite
+        SNAP=true MINDET=0.001 SURF='ball { level (1 1); } ball2 { level (2 2); }' shm_variant snapTwoSpheres plain \
+            "$BALL $BALL2" '' '' -overwrite
+        SNAP=true MINDET=0.001 SURF='ball { level (1 1); }' shm_variant snapGraded graded "$BALL" '' ''
+        SNAP=true MINDET=0.001 TRI=$S/ball.stl SURF='ball { level (2 2); }' shm_variant snapStlGraded graded \
+            "$TRIBALL" '' '' -overwrite
+        SNAP=true MINDET=0.001 TRI=$TB/tbox.stl SURF='tbox { level (1 2); }' shm_variant snapStlBox plain "$TBOX" '' '' \
+            -overwrite
+        SNAP=true MINDET=0.001 TRI=$S/ball2r.stl \
+            SURF='ball { level (1 1); regions { top { level (2 2); patchInfo { type patch; } } } }' \
+            shm_variant snapStlRegions plain 'ball { type triSurfaceMesh; file "ball2r.stl"; }' '' '' -overwrite
         # Must-fail control: the same case with a slightly larger sphere for vela.
         rm -rf "$S/ctl.of" "$S/ctl.vela" && cp -r "$S/sphere2" "$S/ctl.of" && cp -r "$S/sphere2" "$S/ctl.vela"
         sed -i 's/radius 0.22/radius 0.23/' "$S/ctl.vela/system/snappyHexMeshDict"
@@ -4492,12 +4517,13 @@ EOF2
         if python3 "$HERE/compare_block_mesh.py" "$S/ctl.of/constant/polyMesh" "$S/ctl.vela/constant/polyMesh" >/dev/null 2>&1; then
             echo "FAIL snappyHexMesh_control: must-fail control passed"; fail=1
         else echo "ok   snappyHexMesh_control (must-fail control failed as it should)"; fi
-        # Not ported yet: snapping is refused, not approximated.
-        rm -rf "$S/snap" && cp -r "$S/box" "$S/snap"
-        sed -i 's/^snap false;/snap true;/' "$S/snap/system/snappyHexMeshDict"
-        if (cd "$S/snap" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
-            echo "FAIL snappyHexMesh_snapRefused: vela ran"; fail=1
-        else echo "ok   snappyHexMesh_snapRefused"; fi
+        # Not ported yet: layer addition is refused, not approximated.
+        rm -rf "$S/layers" && cp -r "$S/box" "$S/layers"
+        sed -i 's/^addLayers false;/addLayers true;/' "$S/layers/system/snappyHexMeshDict"
+        grep -q '^addLayers true;' "$S/layers/system/snappyHexMeshDict" || { echo "FAIL snappyHexMesh_layersRefused: no addLayers line"; fail=1; }
+        if (cd "$S/layers" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
+            echo "FAIL snappyHexMesh_layersRefused: vela ran"; fail=1
+        else echo "ok   snappyHexMesh_layersRefused"; fi
     fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
 fi

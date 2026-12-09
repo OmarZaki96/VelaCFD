@@ -377,6 +377,16 @@ std::string divider() { return "// * * * * * * * * * * * * * * * * * * * * * * *
 
 }  // namespace
 
+// `os << dict` of a sub-dictionary as OpenFOAM's Info prints it (used by
+// snappyHexMesh's "Using mesh parameters" line).
+std::string foamDictionaryBlock(const io::Dictionary& d, int precision) {
+    const int saved = gPrecision;
+    gPrecision = precision;
+    std::string s = dictBlock(d);
+    gPrecision = saved;
+    return s;
+}
+
 std::string openfoamDictionaryText(const io::Dictionary& d) {
     std::string s;
     writeEntries(s, d, 0, true);
