@@ -86,9 +86,10 @@ int ReactingSettings::phaseOffset(int k) const {
 }
 
 ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict, const io::Dictionary& thermoDict,
-                                      const std::string& rel) {
+                                      const std::string& rel, bool spray) {
     ReactingSettings s;
     s.kind = kind;
+    s.spray = spray;
     const io::Dictionary& cp = dict.subDict("constantProperties");
     s.T0 = cp.get<double>("T0");
     s.Cp0 = cp.get<double>("Cp0");
@@ -207,6 +208,31 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         if (s.idLiquid < 0) refuse("phaseChangeModel", rel + ": phase change needs a liquid phase");
     } else if (pcm != "none") {
         refuse("phaseChangeModel", rel + ": phase change model " + pcm + " (none, liquidEvaporation, liquidEvaporationBoil)");
+    }
+    if (spray) {
+        if (kind != CloudKind::reacting)
+            refuse("sprayCloud", rel + ": a spray cloud is a reacting (single phase) cloud");
+        if (s.idLiquid < 0) refuse("compositionModel", rel + ": a spray cloud needs a liquid phase");
+        if (const std::string a = sm.getOrDefault<std::string>("atomizationModel", "none"); a != "none")
+            refuse("atomizationModel", rel + ": atomization model " + a + " is not supported yet (none)");
+        const std::string b = sm.getOrDefault<std::string>("breakupModel", "none");
+        if (b == "ReitzDiwakar") {
+            s.breakup = 1;
+            // solveOscillationEq is ignored (ReitzDiwakar never solves the
+            // TAB equation).
+            const io::Dictionary* c = sm.findDict("ReitzDiwakarCoeffs");
+            if (!c) refuse("breakupModel", rel + ": ReitzDiwakarCoeffs not found");
+            if (!c->getOrDefault<bool>("defaultCoeffs", false)) {
+                s.Cbag = c->get<double>("Cbag");
+                s.Cb = c->get<double>("Cb");
+                s.Cstrip = c->get<double>("Cstrip");
+                s.Cs = c->get<double>("Cs");
+            }
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b != "none") {
+            refuse("breakupModel", rel + ": breakup model " + b + " is not supported yet (none, ReitzDiwakar)");
+        }
     }
     return s;
 }

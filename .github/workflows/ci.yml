@@ -172,6 +172,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/lagrangian/reacting_validation.sh build "$RUNNER_TEMP/reactingParcel"
+      - name: Spray (sprayFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/spray_validation.sh build "$RUNNER_TEMP/spray"
       - name: Multi-region solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

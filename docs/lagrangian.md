@@ -14,7 +14,7 @@ summary and patch statistics are copied back to the host.
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
 | `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
-| | `sprayFoam` | planned (breakup, coupled sources, aachenBomb) |
+| `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
 
 ```bash
 vela -case hopperInitialState              # application icoUncoupledKinematicParcelFoam
@@ -22,6 +22,7 @@ velaIcoUncoupledKinematicParcel -case c -cloud myCloud
 vela -case Goldschmidt                     # application DPMFoam
 vela -case column                          # application MPPICFoam
 vela -case parcelInBox                     # application reactingParcelFoam
+vela -case aachenBomb                      # application sprayFoam
 ```
 
 ## icoUncoupledKinematicParcelFoam cases
@@ -229,7 +230,7 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
 - `compositionModel singleMixtureFraction`, the
   liquids from `thermophysicalProperties` (`liquids`; H2O and C7H16 with
   OpenFOAM's NSRDS coefficients, per-liquid overrides);
-- `heatTransferModel RanzMarshall` (without `BirdCorrection` yet), Euler or
+- `heatTransferModel RanzMarshall` (with or without `BirdCorrection`), Euler or
   analytical integration of `T`;
 - `phaseChangeModel liquidEvaporation` or `liquidEvaporationBoil`, with
   `enthalpyTransfer latentHeat` or `enthalpyDifference`;
@@ -245,9 +246,50 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
   below `minParcelMass` gives its whole mass, momentum and enthalpy to the
   carrier.
 
-Not yet: `cellValueSourceCorrection` with reacting clouds, cloud radiation,
-devolatilisation and surface reactions, surface films, breakup and the
-spray parcels of sprayFoam.
+- `cellValueSourceCorrection on` (coupled clouds): once a parcel's cell
+  has received evaporated mass in this step, the parcel sees the carrier
+  density, velocity, heat capacity and temperature with the sources so far
+  mixed in (OpenFOAM's ReactingParcel correction; the parcels then move one
+  after the other).
+
+Not yet: cloud radiation, devolatilisation and surface reactions, surface
+films.
+
+## sprayFoam cases
+
+sprayFoam solves a compressible reacting carrier (`hePsiThermo` with a
+multi-component mixture) with reactingFoam's pressure equation, as
+OpenFOAM v1912's sprayFoam: the spray evolves first, then `rhoEqn`, the
+PIMPLE correctors (momentum with `rho g` and the cloud's momentum source,
+species, energy with `rho (U & g)`, pressure with the cloud's mass source
+added after the Laplacian, `rho` clipped to `rhoMin`/`rhoMax` and relaxed,
+no pressure limits) and `rho = thermo.rho()`.
+
+The cloud (`sprayCloud`) is a two-way coupled `SprayCloud` of one liquid
+phase (the reacting cloud of reactingParcelFoam, above, with the spray
+parcel state):
+
+- `coneNozzleInjection` (`injectionMethod disc` or `point`, `flowType
+  constantVelocity` or `flowRateAndDischarge`),
+  with a `table` flow rate profile, `RosinRammler` (or `uniform`, `normal`,
+  `fixedValue`) sizes and OpenFOAM's random stream; the liquid density of
+  the injected parcels and the parcel count `nParticle` from the injected
+  mass, as OpenFOAM;
+- each step the parcel's liquid properties (Cp, density, surface tension,
+  viscosity) at its temperature and pressure, the boiling-point limit of
+  the temperature, the diameter rescaled with the density change;
+- `breakupModel none` or `ReitzDiwakar` (bag and stripping breakup;
+  `atomizationModel none`);
+- every spray field (`d0`, `position0`, `sigma`, `mu`, `liquidCore`,
+  `KHindex`, `y`, `yDot`, `tc`, `ms`, `injector`, `tMom`, `user`) written
+  and read on restart, the cloud summary with D10, D32, Dmax and the liquid
+  penetration.
+
+Not yet: `flowType pressureDrivenVelocity`, atomization models (`liquidCore`
+parcels), the KHRT, TAB, ETAB, Pilch-Erdman and Schmehl breakup models, `stochasticCollision`, the other
+injection models of SprayCloud and the CHEMKIN reader (convert the
+tutorial's `chemkin/` files with `chemkinToFoam` and set `chemistryReader
+foamChemistryReader`).
 
 ## Validation
 
@@ -314,6 +356,28 @@ sources and the linear solvers converged to 1e-14 (the evaporating droplet
 now drives a real flow of 1e-6 m/s), matches at 0.5 s to 1e-8 for the
 droplet, 4e-11 for the carrier fields and 1e-7 for the written cloud
 sources; the VelaCFD run made one-way must fail that comparison.
+
+`tests/lagrangian/spray_validation.sh <build-dir>` runs sprayFoam on the
+aachenBomb tutorial (n-heptane injected at 320 K into air at 800 K and
+5 MPa; cone nozzle, evaporation with the Bird correction, ReitzDiwakar
+breakup, `cellValueSourceCorrection on`) on a coarsened 11x11x25 mesh with
+chemistry off and the linear solvers converged to 1e-14. Over 1 ms (about
+19,000 parcels injected) every parcel, matched by `origId`, agrees with
+OpenFOAM to 1e-12, the carrier fields and the cloud sources to 1e-13 and
+the per-step cloud summary to 2e-10; the gate allows 1e-8 and 1e-9. The
+same with breakup, the Bird correction and the source correction off
+(0.5 ms) and a restart from OpenFOAM's 0.5 ms output match as closely,
+and a 0.1% change of the injection temperature must fail the comparison.
+With the tutorial's chemistry on (PaSR, seulex ODE), the first 0.5 ms
+(before ignition) agree to ~1e-9 for the carrier and the parcels; through
+ignition (~0.6 ms) to 2 ms the runs are compared by the maximum and mean
+temperature and the CO2 mass (they agree to ~1e-4; the gate allows 5e-4,
+and PaSR with `Cmix 0.5` instead of 1, which moves them by 1e-3 to 6e-3,
+must fail). Parcel by parcel the runs part at ignition: a parcel that
+reaches the critical temperature is evaporated whole at its next
+sub-step, and whether a step ends with one more sub-step of ~1e-21 s
+(the step fraction ends at 1 - 1e-16 instead of 1, set by round-off of
+the parcel's velocity) decides the step in which it vanishes.
 
 `tests/lagrangian/dpm_validation.sh <build-dir>` runs DPMFoam on the
 Goldschmidt tutorial (24750 glass beads fluidised by air: coupled cloud,

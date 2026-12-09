@@ -29,7 +29,7 @@ public:
     // -cloud <name> (set by the app before construction).
     static std::string& cloudName();
 
-    ReactingParcelSolver(const std::string& caseDir, std::ostream& log);
+    ReactingParcelSolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, false) {}
     ~ReactingParcelSolver() override;
     int run() override;
     void step();
@@ -46,9 +46,14 @@ public:
     // point values of cellPoint interpolation.
     void updateCloudCarrier();
     void evolveCloud();
+    // sprayFoam's time step (SpraySolver).
+    void sprayStep();
 
 protected:
+    // spray: sprayFoam (SpraySolver).
+    ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
+    bool spray_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
@@ -60,6 +65,18 @@ private:
     // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
     Array<scalar> rhoSrc_, Srho_;
     Array<Vec3> UP_;
+};
+
+// sprayFoam (OpenFOAM v1912): transient compressible reacting flow
+// (hePsiThermo, multi-component mixture) with one spray cloud
+// (constant/sprayCloudProperties: basicSprayCloud, a reacting cloud with
+// atomization and breakup models). Per time step: the cloud evolves, then
+// rhoEqn, the PIMPLE outer correctors (momentum with rho*g, species,
+// energy, sprayFoam's pressure correctors, turbulence) and
+// rho = thermo.rho().
+class SpraySolver : public ReactingParcelSolver {
+public:
+    SpraySolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

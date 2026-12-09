@@ -182,8 +182,10 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
   parcelInBox tutorial.
 - Two-way coupled reacting clouds (mass, momentum and enthalpy sources,
   explicit or semi-implicit): done, validated on parcelInBox.
-- Next: `sprayFoam` (spray parcels, breakup, cone nozzle injection;
-  aachenBomb with chemistry).
+- `sprayFoam` (spray parcels, cone nozzle injection, ReitzDiwakar breakup,
+  Bird correction, `cellValueSourceCorrection` for reacting clouds): done,
+  validated on aachenBomb with and without chemistry.
+- Next: more breakup and atomization models (KHRT, TAB, liquid cores).
 
 ## Release cadence
 

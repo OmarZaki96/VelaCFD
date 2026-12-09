@@ -34,7 +34,7 @@
 # 1e-6, its velocity to 1e-3, the carrier to 1e-9, the cloud summary to 1e-6
 # and the written cloud sources (UCoeff, hsTrans, hsCoeff, rhoTrans_<specie>)
 # to 1e-6 of their largest value (UTrans, the drag of the droplet moving with
-# the carrier's velocity noise, to 1e-2).
+# the carrier's velocity noise, to 5e-3).
 #
 # Must-fail controls: the early comparison is repeated with the injection
 # temperature changed by 0.1% (350 -> 350.35 K) in the VelaCFD copy, and the
@@ -181,7 +181,7 @@ PY
 }
 # Cloud source fields (UCoeff, hsTrans, hsCoeff, rhoTrans_<specie>), each to
 # a tolerance relative to its largest value; UTrans (the drag of a droplet
-# moving with the carrier's velocity noise) to 1e-2.
+# moving with the carrier's velocity noise) to 5e-3.
 compareSources() {  # of-time-dir vela-time-dir tol
     python3 - "$1" "$2" "$3" "$CLOUD" <<'PY'
 import glob, os, re, sys
@@ -205,7 +205,7 @@ for n in names:
         sys.exit("%s: %d vs %d values" % (n, len(a), len(b)))
     scale = max([abs(x) for x in a] + [1e-300])
     d = max(abs(x - y) for x, y in zip(a, b)) / scale
-    tol = 1e-2 if n.endswith(":UTrans") else float(sys.argv[3])
+    tol = 5e-3 if n.endswith(":UTrans") else float(sys.argv[3])
     print("source %-28s max difference %.3e of its largest value %.3e (tolerance %g)" % (n, d, scale, tol))
     worst = max(worst, d / tol)
 if not names:

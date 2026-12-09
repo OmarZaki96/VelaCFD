@@ -58,6 +58,26 @@ struct WriteSum {
     }
 };
 
+// SprayParcel state (sprayFoam), kSprayFields scalars per parcel.
+enum SprayField : int {
+    spSigma,
+    spMu,
+    spD0,
+    spLiquidCore,
+    spKHindex,
+    spY,
+    spYDot,
+    spTc,
+    spMs,
+    spInjector,
+    spTMom,
+    spUser,
+    spPos0x,
+    spPos0y,
+    spPos0z,
+    kSprayFields
+};
+
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
@@ -69,6 +89,9 @@ struct HostParcels {
     // the liquid species). Kinematic clouds keep zeros and nY = 0.
     std::vector<scalar> T, Cp, mass0, Y;
     int nY = 0;
+    // Spray parcels: nSpray (kSprayFields or 0) values per parcel.
+    std::vector<scalar> spray;
+    int nSpray = 0;
     std::vector<label> origId, typeId, active;
     // Collision records: kPairRecords / kWallRecords slots per parcel.
     std::vector<label> nPair, pairId, nWall;
@@ -85,6 +108,8 @@ struct ParcelArrays {
     Array<scalar> d, rho, nParticle, age;
     Array<scalar> T, Cp, mass0, Y;  // see HostParcels
     int nY = 0;
+    Array<scalar> spray;  // see HostParcels
+    int nSpray = 0;
     Array<label> origId, typeId, active, keep;
     // Patch interaction of the last move: 0 none, else 1 + 2*group + k with
     // k = 0 escape, 1 stick (interaction model statistics entry `group`);
@@ -114,6 +139,22 @@ struct ParcelArrays {
     void upload(const HostParcels& h);  // keep = 1
 };
 
+// A Function1 of time as the injection models read it: constant, or a
+// table with linear interpolation, clamped at its ends (OpenFOAM's
+// TableBase value and linearInterpolationWeights integration).
+// A double-precision vector (injection geometry on the host).
+struct D3v {
+    double x = 0, y = 0, z = 0;
+};
+
+struct TimeFunction {
+    bool table = false;
+    double c = 0;
+    std::vector<double> x, y;
+    double value(double t) const;
+    double integrate(double t1, double t2) const;
+};
+
 // Momentum-source slots per parcel and move (sub-steps of a coupled
 // parcel's track).
 constexpr int kSourceSlots = 32;
@@ -129,8 +170,10 @@ public:
     // collision model, packing/damping/isotropy corrections after the move).
     // kind: a thermo / reacting cloud (ReactingCloud, ReactingMultiphaseCloud)
     // also reads the carrier's constant/thermophysicalProperties (liquids).
+    // spray: a SprayCloud (sprayFoam's basicSprayCloud; kind reacting).
     KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
-                   const std::string& phase = "", bool mppic = false, CloudKind kind = CloudKind::kinematic);
+                   const std::string& phase = "", bool mppic = false, CloudKind kind = CloudKind::kinematic,
+                   bool spray = false);
     CloudKind kind() const { return reacting_.kind; }
     const ReactingSettings& reactingSettings() const { return reacting_; }
     ReactingSettings& reactingSettings() { return reacting_; }
@@ -230,8 +273,14 @@ private:
     // Thermo properties of the new parcel k of h (setParcelThermoProperties
     // and checkParcelProperties of the thermo / reacting clouds).
     void setParcelThermo(HostParcels& h, std::size_t k) const;
+    struct SprayLiquid {
+        double Cp, rho, sigma, mu;
+    };
+    SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
     void info() const;
+    // SprayCloud::penetration.
+    double penetration(double fraction) const;
 
     std::string name_, phase_;
     ReactingSettings reacting_;
@@ -296,7 +345,7 @@ private:
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
         std::string name;
-        int type = 0;  // 0 manualInjection, 1 patchInjection
+        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -305,9 +354,18 @@ private:
         label parcelsAddedTotal = 0, nInjections = 0;
         double massInjected = 0;
         // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
-        // (the standard deviation, as OpenFOAM uses it), min, max)
+        // (the standard deviation, as OpenFOAM uses it), min, max), 3 RosinRammler (min, max, d, n)
         int sizeDist = 0;
-        double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0;
+        double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0, rrD = 0, rrN = 0;
+        // coneNozzleInjection: injectionMethod point (0) or disc (1), flowType
+        // constantVelocity (0) or flowRateAndDischarge (1), the nozzle, its
+        // direction and two tangents (drawn at construction), the cell of a
+        // point injector.
+        int injectionMethod = 0, flowType = 0;
+        double outerDiameter = 0, innerDiameter = 0, UMag = 0;
+        D3v position, direction, tanVec1, tanVec2;
+        label injectorCell = -1;
+        TimeFunction flowRateProfile, Cd, thetaInner, thetaOuter;
         // manualInjection: positions, their cells and diameters
         std::vector<Vec3> positions;
         std::vector<label> cells;
@@ -320,6 +378,9 @@ private:
         std::vector<Vec3> patchNormal;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    // InjectionModel::findCellAtPosition (-1: not found).
+    label findCellAtPosition(Vec3& p) const;
     double sampleSize(const Injector& in);
     std::vector<Injector> injectors_;
     // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the

@@ -52,6 +52,13 @@ struct ReactingSettings {
     // Source term schemes (rho, Yi, h): explicit or semiImplicit, coefficient.
     bool hSemiImplicit = false;
     double hCoeff = 1, rhoCoeff = 1, YiCoeff = 1;
+    // SprayCloud (sprayFoam): atomizationModel none; breakupModel none (0)
+    // or ReitzDiwakar (1) with its coefficients; y0 and yDot0 of the
+    // breakup model's coefficients.
+    bool spray = false;
+    int breakup = 0;
+    double y0 = 0, yDot0 = 0;
+    double Cbag = 6, Cb = 0.785, Cstrip = 0.5, Cs = 10;
     // Per parcel mass fractions: reacting: the phase's components;
     // multiphase: 3 phase fractions, then the gas, liquid and solid
     // components.
@@ -63,8 +70,9 @@ struct ReactingSettings {
 // Reads the reacting part of the cloud properties `dict` (`rel` names the
 // file in messages); `thermoDict` is the carrier's thermophysicalProperties
 // (its liquids sub-dictionary). Refuses unsupported models.
+// spray: a SprayCloud (atomization and breakup models).
 ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict, const io::Dictionary& thermoDict,
-                                      const std::string& rel);
+                                      const std::string& rel, bool spray = false);
 
 // Maps the composition and the active liquids onto the carrier species.
 void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel);
