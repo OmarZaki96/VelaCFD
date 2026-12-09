@@ -580,6 +580,35 @@ base[bubbleColumnEvaporating]="$evapFields"
 extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
 
+# The bubbleColumnEvaporatingDissolving tutorial as it ships (multi-component
+# const/eConst/perfectFluid liquid; saturated water vapour on the gas side,
+# Henry air dissolution on the liquid side), upwind convection, 20 steps.
+# The dissolved air is compared times the liquid fraction: in the pure gas
+# (alpha.liquid ~ 1e-11) the liquid's mass fractions only follow round-off.
+c="$WORK/bubbleColumnEvaporatingDissolving"
+rm -rf "$c"
+cp -r "$TUT/multiphase/$APP/laminar/bubbleColumnEvaporatingDissolving" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.*
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry writeCompression -set off "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"Yi.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; minIter 1; residualAlpha 1e-8; }' "$c/system/fvSolution"
+sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+cases+=("bubbleColumnEvaporatingDissolving 0.05")
+base[bubbleColumnEvaporatingDissolving]="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid water.gas air.gas water.liquid air.liquid*alpha.liquid"
+extra[bubbleColumnEvaporatingDissolving]="Tf.gasAndLiquid"
+tfile[bubbleColumnEvaporatingDissolving]=constant/thermophysicalProperties.liquid
+
 # Granular phases: the fluidisedBed tutorials (particles in air,
 # GidaspowErgunWenYu drag, Ranz-Marshall heat transfer, implicit phase
 # pressure), 5 steps, with faceMomentum no and yes (as they ship):

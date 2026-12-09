@@ -164,8 +164,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     s.mixture = mixture;
     const bool premixed = s.type == "heheuPsiThermo";
     const bool singleStep = mixture == "singleStepReactingMixture";
-    const bool multi =
-        !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
+    const bool multi = !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
     if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture")
         refuseModel("mixture", mixture + " with heheuPsiThermo", "homogeneousMixture, inhomogeneousMixture");
     if (!premixed && mixture != "pureMixture" && !multi)
@@ -198,9 +197,17 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("thermo", thermo, "hConst, eConst, hRefConst, eRefConst, janaf, hPolynomial");
     if ((multi || solid) && (thermo == "hRefConst" || thermo == "eRefConst"))
         refuseModel("thermo", thermo + " with " + mixture, "single-component fluids");
-    if (multi && (thermo != "janaf" || transport != "sutherland" || eos != "perfectGas"))
+    // v1912's multi-component thermos: sutherland/janaf/perfectGas and the
+    // const transport with hConst or eConst and perfectGas, perfectFluid,
+    // rhoConst or incompressiblePerfectGas.
+    const bool multiGas = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
+    const bool multiConst =
+        transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
+        (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" || eos == "incompressiblePerfectGas");
+    if (multi && !multiGas && (!multiConst || mixture != "multiComponentMixture"))
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
-                    "sutherland/janaf/perfectGas with a multi-component mixture");
+                    "sutherland/janaf/perfectGas, or const/hConst|eConst/perfectGas|perfectFluid|rhoConst|"
+                    "incompressiblePerfectGas with multiComponentMixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
         eos != "rPolynomial" && eos != "icoPolynomial")
         refuseModel("equationOfState", eos,
@@ -214,8 +221,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // energy "ea" not yet).
         if (thermo != "janaf" || eos != "perfectGas")
             refuseModel("thermoType", thermo + "/" + eos + " with heheuPsiThermo", "janaf/perfectGas");
-        if (energy != "absoluteEnthalpy")
-            refuseModel("energy", energy + " with heheuPsiThermo", "absoluteEnthalpy");
+        if (energy != "absoluteEnthalpy") refuseModel("energy", energy + " with heheuPsiThermo", "absoluteEnthalpy");
     } else if (energy != "sensibleEnthalpy" && energy != "sensibleInternalEnergy") {
         refuseModel("energy", energy, "sensibleEnthalpy, sensibleInternalEnergy");
     }
@@ -341,13 +347,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 "chemistryReader", s.dict.found("CHEMKINFile") ? "chemkinReader" : "foamChemistryReader");
             if (reader == "chemkinReader")
                 io::refuse("chemistryReader",
-                           source + ": chemkinReader (CHEMKIN files) is not supported yet; convert them with "
-                                    "chemkinToFoam and set chemistryReader foamChemistryReader");
+                           source +
+                               ": chemkinReader (CHEMKIN files) is not supported yet; convert them with "
+                               "chemkinToFoam and set chemistryReader foamChemistryReader");
             if (reader != "foamChemistryReader") refuseModel("chemistryReader", reader, "foamChemistryReader");
             const auto path = [&](const std::string& key) {
                 std::string f = s.dict.get<std::string>(key);
                 for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.constantDir()},
-                                              std::pair<std::string, std::string>{"<case>", c.dir()}})
+                                               std::pair<std::string, std::string>{"<case>", c.dir()}})
                     if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
                 // $FOAM_CASE (the case, not the region: the multi-region
                 // tutorials write $FOAM_CASE/constant/<region>/reactions).
@@ -571,8 +578,7 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
                     break;
             }
         }
-        heu_ = std::make_unique<fv::volScalarField>(ctx, he_->name() + "u", std::vector<scalar>(nc, scalar(0)),
-                                                    uspecs);
+        heu_ = std::make_unique<fv::volScalarField>(ctx, he_->name() + "u", std::vector<scalar>(nc, scalar(0)), uspecs);
         initUnburnt();
     }
     calculate(true);
@@ -773,8 +779,7 @@ void FluidThermo::initUnburnt() {
             mem::copyBackendToBackend(mp.valueFraction().data(), Tm.valueFraction().data(), mp.size() * sizeof(scalar));
             scalar* rv = mp.refValue().data();
             const scalar* Trv = Tm.refValue().data();
-            parallel_for(
-                mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
+            parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
         }
     }
 }
@@ -813,15 +818,14 @@ void FluidThermo::updateUnburntBoundaries() {
             mp.size(), VELA_LAMBDA(label k) {
                 const label b = b0 + k, f = s0 + k;
                 rg[k] = mv.face(b).Cp(pb[b], Tb[b]) * Trg[k] +
-                        m.deltaCoeffs[f] * (mv.reactantsFace(b).HE(pb[b], Tb[b]) -
-                                            mv.reactantsCell(m.owner[f]).HE(pb[b], Tb[b]));
+                        m.deltaCoeffs[f] *
+                            (mv.reactantsFace(b).HE(pb[b], Tb[b]) - mv.reactantsCell(m.owner[f]).HE(pb[b], Tb[b]));
             });
         if (kind == heMixed) {
             mem::copyBackendToBackend(mp.valueFraction().data(), Tp.valueFraction().data(), mp.size() * sizeof(scalar));
             scalar* rv = mp.refValue().data();
             const scalar* Trv = Tp.refValue().data();
-            parallel_for(
-                mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
+            parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
         }
     }
 }
@@ -859,8 +863,7 @@ fv::volScalarField FluidThermo::muu() const {
 
 void FluidThermo::setUnburntToEnergy() {
     mem::copyBackendToBackend(heu_->internal().data(), he_->internal().data(), ctx_.nCells() * sizeof(scalar));
-    mem::copyBackendToBackend(heu_->boundary().data(), he_->boundary().data(),
-                              ctx_.nBoundaryFaces() * sizeof(scalar));
+    mem::copyBackendToBackend(heu_->boundary().data(), he_->boundary().data(), ctx_.nBoundaryFaces() * sizeof(scalar));
     // == also sets the fixed-value coefficients.
     for (label i = 0; i < heu_->nPatches(); ++i) {
         if (heuKind_[i] != heFixed) continue;

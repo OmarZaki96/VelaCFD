@@ -958,7 +958,9 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   `kappai` again after each energy corrector.
 - **Multi-component phases** (`multiComponentPhaseModel`, two-phase
   systems; `multiComponentMixture` with sutherland/janaf/perfectGas
-  species): the mass fraction equations of the active species are solved
+  species, or const transport with hConst or eConst and perfectGas,
+  perfectFluid, rhoConst or incompressiblePerfectGas, such as a liquid
+  with dissolved gas, mixed with OpenFOAM's mass-weighted `+=`): the mass fraction equations of the active species are solved
   after the phase fractions (convection `div(alphaRhoPhi.<phase>,Yi)`,
   diffusion `interpolate(alpha) interpolate(muEff/Sct)`, the residual-alpha
   stabilisation from `solvers/Yi/residualAlpha`). Before each thermo update
@@ -967,8 +969,9 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
 - **Interface-composition phase change**
   (`type interfaceCompositionPhaseChangeTwoPhaseSystem`): the `saturated`
   interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
-  `constant` vapour pressure, `Yf = W_i/W pSat(Tf)/p`) on the side of a
-  multi-component phase, `spherical` and `Frossling` mass transfer
+  `constant` vapour pressure, `Yf = W_i/W pSat(Tf)/p`) and the `Henry`
+  dissolution (`Yf = k Y_other rho_other/rho`, one `k` per specie, no
+  latent-heat derivative) on the side of a multi-component phase, `spherical` and `Frossling` mass transfer
   coefficients (`massTransfer.<phase>` tables, the `massTransfer` blending)
   and the two-resistance heat transfer of thermal phase change. Species
   cross at `rho K D (Yf - Y)` (D = alphah/rho/Le of the specie), implicitly
@@ -1034,12 +1037,12 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `kEpsilon`, `kOmegaSST`, `mixtureKEpsilon`, `LaheyKEpsilon`,
 `continuousGasKEpsilon`, `phasePressure` and `kineticTheory` and LES `Smagorinsky`,
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
-gas phases and saturated interface-composition phase change. Refused:
+phases (gas or const/eConst liquid) and saturated and Henry
+interface-composition phase change. Refused:
 other phase systems (population balance, phase change with more than two
-phases), multi-component phases in N-phase systems, multi-component
-liquids (const/eConst species, so the `Henry`, `Raoult` and
-`nonRandomTwoLiquid` compositions and the bubbleColumnEvaporatingDissolving
-tutorial), other phase models, IATE in N-phase cases,
+phases), multi-component phases in N-phase systems, the `Raoult` and
+`nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
+only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
 `phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, MRF
 with `faceMomentum yes` (not implemented yet), and everything
 `twoPhaseEulerFoam` cases refuse.
@@ -1081,6 +1084,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | fluidisedBedRASFace | as fluidisedBedRAS with faceMomentum yes, as the tutorial ships | 0.001 | ~9e-8 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
+| bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
 | wallBoilingIATE | the wallBoilingIATE tutorial likewise (IATE steam diameter with all five sources, linear kappai convection), 20 steps (at this fixed step the run itself goes unstable after 0.0024 s in both codes) | 0.002 | ~6e-9 |

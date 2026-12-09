@@ -5,7 +5,8 @@
 // species cross the interface at the rate rho K D (Yf - Y), where K is the
 // mass transfer coefficient of the phase's side (massTransfer.<phase>), D the
 // specie's diffusivity (alphah/rho/Le) and Yf the interface composition
-// (saturated: the vapour pressure at Tf). The
+// (saturated: the vapour pressure at Tf; Henry: k Y_other rho_other/rho, a
+// gas dissolving in a multi-component liquid). The
 // interface temperature Tf takes one Newton step per interface corrector on
 // H1 (T1 - Tf) + H2 (T2 - Tf) = sum rho K D L (Yf - Y), L the latent heat
 // Ha_specie - Ha_other at Tf. The species equations take the transfer
@@ -102,16 +103,25 @@ void TwoPhaseEulerSolver::readInterfaceComposition(const io::Dictionary& pp, con
         m.phase = index(p.first);
         (void)index(p.second);
         const std::string type = p.dict.get<std::string>("type");
-        // Henry, Raoult and nonRandomTwoLiquid act on multi-component
-        // liquids (const/eConst species), which are not implemented yet.
-        if (type != "saturated")
+        // Raoult and nonRandomTwoLiquid hold per-specie models on a liquid's
+        // side, which v1912 only builds for liquid-liquid pairs: refused.
+        if (type != "saturated" && type != "Henry")
             io::refuse("interfaceCompositionModel", src + ": interfaceComposition: model " + type + " for (" + p.first +
-                                                        " in " + p.second + ") is not implemented yet (saturated)");
+                                                        " in " + p.second + ") is not implemented (saturated, Henry)");
+        m.kind = type == "saturated" ? 0 : 1;
         m.names = p.dict.get<std::vector<std::string>>("species");
         m.Le = entryValue(p.dict, "Le");
-        {
-            if (m.names.size() != 1)
-                throw std::runtime_error(src + ": the saturated model is suitable for one species only");
+        if (m.kind == 0 && m.names.size() != 1)
+            throw std::runtime_error(src + ": the saturated model is suitable for one species only");
+        if (m.kind == 1) {
+            // Henry: Yf = k Y_other rho_other/rho, one k per specie.
+            const auto k = p.dict.get<std::vector<double>>("k");
+            if (k.size() != m.names.size())
+                throw std::runtime_error(src + ": Henry: k needs one coefficient per specie");
+            for (double x : k) m.k.push_back(static_cast<scalar>(x));
+        }
+        if (m.kind == 0) {
+            // saturated: the vapour pressure.
             const io::Dictionary& sd = p.dict.subDict("saturationPressure");
             const std::string st = sd.get<std::string>("type");
             if (st == "ArdenBuck") {
@@ -175,6 +185,9 @@ void TwoPhaseEulerSolver::resolveCompositionSpecies() {
             // own).
             if (po.multiComponent && ko < 0)
                 throw std::runtime_error("interfaceComposition: " + po.name + " has no specie " + n);
+            if (m.kind != 0 && ko < 0)
+                throw std::runtime_error("interfaceComposition: the Henry model needs the specie " + n +
+                                         " in the other phase, " + po.name);
             m.species.push_back(k);
             m.otherSpecies.push_back(ko);
             Array<scalar> a, b, e;
@@ -252,16 +265,37 @@ struct CompositionKernel {
     thermo::FluidThermo::MixtureView mv;  // the phase's mixture (W)
     thermo::ThermoProperties sp;          // the specie in the phase
     SatModel sat;
-    scalar Le = 1, W = 0;
+    int kind = 0;  // 0 saturated, 1 Henry
+    scalar Le = 1, W = 0, kH = 0;
     const scalar* p = nullptr;
     const scalar* T = nullptr;
     const scalar* rho = nullptr;
+    const scalar* Yo = nullptr;    // Henry: the specie in the other phase
+    const scalar* rhoo = nullptr;  // Henry: the other phase's density
     VELA_HD scalar D(label c) const { return sp.alphah(p[c], T[c]) / sp.rho(p[c], T[c]) / Le; }
-    // saturated: Wi/W/p pSat(Tf).
-    VELA_HD scalar Yf(label c, scalar Tf) const { return W / mv.cell(c).W / p[c] * sat.pSat(Tf); }
-    VELA_HD scalar YfPrime(label c, scalar Tf) const { return W / mv.cell(c).W / p[c] * sat.pSatPrime(Tf); }
+    // saturated: Wi/W/p pSat(Tf); Henry: k Y_other rho_other/rho.
+    VELA_HD scalar Yf(label c, scalar Tf) const {
+        if (kind == 1) return kH * Yo[c] * rhoo[c] / rho[c];
+        return W / mv.cell(c).W / p[c] * sat.pSat(Tf);
+    }
+    VELA_HD scalar YfPrime(label c, scalar Tf) const {
+        if (kind == 1) return scalar(0);
+        return W / mv.cell(c).W / p[c] * sat.pSatPrime(Tf);
+    }
 };
 
+}  // namespace
+
+namespace {
+// Henry: the specie's mass fraction in the other phase and that
+// phase's density.
+void setOtherSideImpl(CompositionKernel& ck, int kind, scalar kH, const thermo::FluidThermo& other, label ko) {
+    ck.kind = kind;
+    ck.kH = kH;
+    if (kind == 0) return;
+    ck.Yo = other.Y(ko).internal().data();
+    ck.rhoo = other.rhoField()->internal().data();
+}
 }  // namespace
 
 void TwoPhaseEulerSolver::compositionSources() {
@@ -284,6 +318,8 @@ void TwoPhaseEulerSolver::compositionSources() {
             ck.p = th.p().internal().data();
             ck.T = th.T().internal().data();
             ck.rho = th.rhoField()->internal().data();
+            setOtherSideImpl(ck, m.kind, m.kind == 1 ? m.k[j] : scalar(0),
+                             *phases_[static_cast<std::size_t>(1 - m.phase)].thermo, m.otherSpecies[j]);
             const scalar* kk = K.data();
             const scalar* tf = Tf_.data();
             const scalar* y = th.Y(m.species[j]).internal().data();
@@ -386,6 +422,8 @@ void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
                     ck.p = th.p().internal().data();
                     ck.T = th.T().internal().data();
                     ck.rho = th.rhoField()->internal().data();
+                    setOtherSideImpl(ck, m.kind, m.kind == 1 ? m.k[j] : scalar(0),
+                                     *phases_[static_cast<std::size_t>(1 - m.phase)].thermo, m.otherSpecies[j]);
                     // L = Ha_specie(p, Tf) - Ha_other(p_other, Tf): the
                     // other phase's specie, or a pure phase's own thermo.
                     const thermo::ThermoProperties op =

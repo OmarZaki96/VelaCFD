@@ -586,6 +586,9 @@ private:
         std::vector<label> species;       // in the phase's thermo
         std::vector<label> otherSpecies;  // in the other phase's thermo, or -1
         scalar Le = 1;
+        // 0 saturated, 1 Henry (k per specie).
+        int kind = 0;
+        std::vector<scalar> k;
         // saturated: 0 ArdenBuck, 1 Antoine, 2 AntoineExtended, 3 constant.
         int sat = 0;
         scalar A = 0, B = 0, C = 0, D = 0, E = 0, F = 0, pSat = 0;
