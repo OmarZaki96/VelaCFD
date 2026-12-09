@@ -55,6 +55,9 @@ struct Token {
     double scalarValue = 0.0;
     std::shared_ptr<const CompoundList> compound;
     int line = 0;
+    // No whitespace or comment between this token and the previous one
+    // (OpenFOAM reads "s^-2]" as one word; foamDictionary writes it so).
+    bool glued = false;
 
     static Token makePunct(char c, int line = 0) {
         Token t;

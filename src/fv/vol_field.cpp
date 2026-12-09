@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "vela/core/fill.hpp"
+#include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -35,6 +36,7 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
         const PatchFieldSpec<T> spec = i < static_cast<label>(patches.size()) ? patches[i] : PatchFieldSpec<T>{};
         patches_.push_back(makePatchField<T>(ctx, i, spec));
     }
+    jumpOwners_ = jumpCyclicOwners(patches_, true);
     {
         PatchUpdateArgs args;
         args.internal = internal_.data();
@@ -97,11 +99,21 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, Unset, const std::
 template <class T>
 void VolField<T>::setPatchField(label i, std::unique_ptr<PatchField<T>> pf) {
     patches_.at(i) = std::move(pf);
+    jumpOwners_ = jumpCyclicOwners(patches_, false);
+}
+
+template <class T>
+void VolField<T>::fillGhosts() const {
+    T* x = const_cast<T*>(internal_.data());
+    ctx_->fillGhosts(x);
+    if constexpr (std::is_same_v<T, scalar>) {
+        for (label i : jumpOwners_) static_cast<const JumpCyclicPatchField&>(*patches_[i]).applyToGhosts(x);
+    }
 }
 
 template <class T>
 void VolField<T>::evaluateCoupled() {
-    ctx_->fillGhosts(internal_.data());
+    fillGhosts();
     for (auto& p : patches_) {
         if (p->coupled()) p->evaluate(internal_.data(), boundary_.data());
     }
@@ -109,7 +121,7 @@ void VolField<T>::evaluateCoupled() {
 
 template <class T>
 void VolField<T>::evaluateBoundaries() {
-    ctx_->fillGhosts(internal_.data());
+    fillGhosts();
     T* b = boundary_.data();
     forPatchesBatched(MixedOp::evaluate, b, [&](const PatchField<T>& p) { p.evaluate(internal_.data(), b); });
 }
@@ -129,10 +141,17 @@ void VolField<T>::correctBoundaryConditions() {
             }
         }
     }
-    ctx_->fillGhosts(internal_.data());
     PatchUpdateArgs args;
     args.internal = internal_.data();
     args.boundary = boundary_.data();
+    // Jump cyclics update their jump first (OpenFOAM's coupled evaluate
+    // updates the coefficients before reading the neighbour values).
+    if (!jumpOwners_.empty()) {
+        for (auto& p : patches_) {
+            if (dynamic_cast<const JumpCyclicPatchField*>(p.get())) p->update(args);
+        }
+    }
+    fillGhosts();
     // Runs of plain mixed patches are evaluated in one kernel; any other
     // patch first flushes the run, so the order of reads and writes is
     // that of the patch-by-patch loop.
@@ -205,6 +224,7 @@ void VolField<T>::updateCoeffs(const PatchUpdateArgs& argsIn) {
             if (p->evaluatesOnUpdate()) p->clearUpdated();
         }
     }
+    if (!jumpOwners_.empty()) fillGhosts();  // the updated jumps
 }
 
 template <class T>
@@ -272,7 +292,7 @@ void VolField<T>::setInternal(const std::vector<T>& owned) {
 
 template <class T>
 void VolField<T>::updateGhosts() const {
-    ctx_->fillGhosts(const_cast<T*>(internal_.data()));
+    fillGhosts();
 }
 
 template <class T>

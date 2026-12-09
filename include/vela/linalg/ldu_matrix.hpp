@@ -141,8 +141,17 @@ public:
 
     LduMatrixView view() const;
 
+    // Affine coupling (OpenFOAM's jump cyclics): the solver works on
+    // A x = b with the jump folded into b, but OpenFOAM's A x of the solved
+    // field carries the jump term d (and its source does not), so the
+    // residual normalisation adds d to both A x and b. Device array of
+    // nCells, or null; set only around a solve.
+    void setNormShift(const scalar* d) { normShift_ = d; }
+    const scalar* normShift() const { return normShift_; }
+
 private:
     const LduAddressing* addr_ = nullptr;
+    const scalar* normShift_ = nullptr;
     bool asymmetric_ = false;
     Array<scalar> diag_, upper_, lower_;
     mutable Array<scalar> rowValues_;

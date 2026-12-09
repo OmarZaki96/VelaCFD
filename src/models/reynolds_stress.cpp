@@ -356,6 +356,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
 
     // Constructor: boundNormalStress(R), bound(epsilon), k = tr(R)/2.
     boundNormalStress();
+    patchInternalStart(epsilon_, epsWallPatches_);
     bound(epsilon_, epsilonMin_);
     updateK();
 }

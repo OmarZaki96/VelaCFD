@@ -130,9 +130,7 @@ Still to do, roughly in the order they are planned:
 | Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam | planned |
 | Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | rhoReactingBuoyantFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
-| Electromagnetics | magneticFoam, mhdFoam | planned |
-| Discrete methods | mdFoam, mdEquilibrationFoam (dsmcFoam is done) | in progress |
-| Optimisation | adjointOptimisationFoam | planned |
+| Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |
 
 Beyond the solvers themselves, full coverage also means the remaining
 boundary conditions, function objects and fvOptions of each family, and the
@@ -179,6 +177,28 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
   two patch injectors added.
 - Next: the MPPICFoam cyclone (snappyHexMesh mesh), then `sprayFoam` after
   the reacting solvers.
+
+## Meshing
+
+VelaCFD's own meshers, after `snappyHexMesh` (the OpenFOAM mesher users
+expect first). The aim is the strengths of commercial meshers, written from
+scratch:
+
+1. **Polyhedral conversion:** turn a tetrahedral (or mixed) mesh into its
+   polyhedral dual, as OpenFOAM's `polyDualMesh` does. This gives fewer cells
+   and better convergence.
+2. **Poly-hexcore mesher:** hexahedra from an octree in the volume,
+   polyhedra in the transition to the walls, and prism layers on them. This is
+   our own design, in the spirit of Fluent's Mosaic meshing.
+3. **Tetrahedral meshing with prism inflation**, for complex CAD. It will be
+   our own code or a permissively licensed library, never a GPL or AGPL one,
+   so the dual licence is kept.
+4. **Surface wrapping** for dirty or leaky CAD: build a closed, meshable
+   surface first.
+
+Parts of these suit the GPU and will run there: octree refinement and
+point-in-surface tests, projection to the surface, quality checks, and
+smoothing.
 
 ## Release cadence
 

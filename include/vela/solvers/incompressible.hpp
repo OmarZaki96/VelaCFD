@@ -78,6 +78,8 @@ public:
         index_ = index >= 0 ? index : index_ + 1;
     }
     double endTime() const { return control_.endTime; }
+    // Moves the end time (adjointOptimisationFoam's solver controls).
+    void setEndTime(double t) { control_.endTime = t; }
     const io::ControlDict& control() const { return control_; }
 
 private:

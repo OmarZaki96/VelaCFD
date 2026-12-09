@@ -135,6 +135,11 @@ public:
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
+    // kLowReWallFunction patches of k: the wall k from the cell k (log law
+    // above yPlusLam, the low-Re fit below), evaluated when the k equation
+    // is assembled (OpenFOAM's fvMatrix constructor updates the patch
+    // coefficients; the evaluation after the solve keeps them).
+    void kLowReWallFunction(fv::volScalarField& k) const;
     // Compressible models (OpenFOAM's alpha*rho weighting): a *= rho per
     // cell (nothing when incompressible), and divU = div(phi) or, with a
     // mass flux, div(phi/interpolate(rho)).
@@ -146,6 +151,10 @@ public:
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
     void bound(fv::volScalarField& psi, scalar psiMin);
+    // epsilonWallFunction/omegaWallFunction start-up: the face values are
+    // the patch cells' (OpenFOAM's constructors apply zero gradient, so a
+    // "value uniform 0" from createBaffles does not trigger bounding).
+    static void patchInternalStart(fv::volScalarField& psi, const std::vector<label>& patches);
     // Copies the boundary values of patch `patchi` into its fixed value, so
     // that correctBoundaryConditions() keeps them (calculated and
     // wall-function patches).
@@ -180,6 +189,12 @@ public:
     void nutUTabulatedWallFunction(label patchi);
     // nutURoughWallFunction settings of one patch (public: device lambdas
     // capture it).
+    // kLowReWallFunction coefficients of one patch (public: device lambdas
+    // capture it).
+    struct KLowRe {
+        label patch;
+        scalar Ceps2, Ck, Bk, C;
+    };
     struct URough {
         label patch;
         scalar height, constant, factor, tolerance;
@@ -202,6 +217,10 @@ public:
     // pointer, boundary-face numbering). False (nothing written) when the
     // patch has no nut wall function. Call after the nut update.
     bool wallFunctionYPlus(label patchi, scalar* out) const;
+    // Wall-function data (nearWallDist y of the wall faces) and the patches
+    // with nutUSpaldingWallFunction.
+    const WallData& wallData() const { return wall_; }
+    const std::vector<label>& nutUSpaldingPatches() const { return nutUSpaldingPatches_; }
 
 protected:
     io::FieldData nutData_;
@@ -219,13 +238,20 @@ protected:
     std::vector<URough> nutURoughPatches_;
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
+    mutable bool kLowReRead_ = false;
+    mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
     Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
 };
 
 // Wall distance of the cells and boundary faces with the fvSchemes wallDist
-// settings (meshWave, correctWalls); refuses other methods.
-WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false);
+// settings (meshWave, or advectionDiffusion from a meshWave prediction;
+// correctWalls); refuses other methods.
+// previous: after a mesh motion, OpenFOAM's advectionDiffusion method
+// (its meshWave predictor runs only once) iterates on from the last
+// distance field; meshWave recomputes it.
+WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false,
+                              const WallDistance* previous = nullptr);
 
 // epsilonWallFunction (OpenFOAM calculateTurbulenceFields): epsilon and G
 // in the wall cells from the cell k, the wall nut and the wall velocity
@@ -805,6 +831,9 @@ public:
     void correctNut();
     // Wall distance of the cells.
     const Array<scalar>& yCells() const { return y_; }
+    // Wall distance of the boundary faces (OpenFOAM's wallDist y boundary
+    // values; SMALL on the walls with advectionDiffusion).
+    const std::vector<scalar>& yBoundary() const { return yBoundary_; }
 
     struct Coeffs {
         scalar sigmaNut, kappa, Cb1, Cb2, Cw1, Cw2, Cw3, Cv1, Cs;
@@ -818,6 +847,7 @@ protected:
     fv::volScalarField nuTilda_;
     fv::volScalarField kZero_;  // k for nutkWallFunction patches (SA defines no k)
     Array<scalar> y_;
+    std::vector<scalar> yBoundary_;
 };
 
 // Base of the Reynolds-stress RAS models (OpenFOAM ReynoldsStress): the
