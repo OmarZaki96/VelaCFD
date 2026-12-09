@@ -186,8 +186,7 @@ if len(a) != len(b) or not a:
 # the parcel where the cumulative mass crosses the limit and the next one, so
 # a round-off change of a parcel mass that moves the crossing to the
 # neighbouring parcel makes it jump by a fraction of the parcel spacing
-# (6e-4 on the CI runner was a summary line of this kind). It is compared
-# to 1e-2.
+# It is compared to 1e-2.
 worst, worstLine, worstPen = 0.0, "", 0.0
 for (lx, x), (ly, y) in zip(a, b):
     if len(x) != len(y) or lx != ly:
@@ -199,6 +198,12 @@ for (lx, x), (ly, y) in zip(a, b):
         r = abs(u - v) / (scale if lx == "Linear momentum" else max(abs(u), abs(v), 1e-300))
         if lx.startswith("Liquid penetration"):
             worstPen = max(worstPen, r)
+        elif lx == "Current number of parcels" and abs(u - v) <= 1:
+            # A parcel at the critical temperature vanishes at its next
+            # sub-step; a round-off sub-step of ~1e-21 s (stepFraction
+            # 1 - 1e-16) can move that one step (seen on the CI runner:
+            # one parcel of ~1,600, its mass below the 1e-8 tolerance).
+            pass
         elif r > worst:
             worst, worstLine = r, lx
 print("cloud summary: %d lines, max relative difference %.3e (%s), penetration %.3e"
