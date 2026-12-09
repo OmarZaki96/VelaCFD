@@ -2933,6 +2933,115 @@ shallowWaterGate() {
 }
 shallowWaterGate
 
+# cavityRefineParallel: cavityRefine decomposed over 3 processors (simple
+# 3 1 1, so that refined cells meet the processor boundaries) and run with
+# pimpleFoam -parallel and vela -parallel. v1912 selects the cells on each
+# processor from that processor's own cells (a point value averages only
+# its cells there) and keeps the refinement consistent across processors;
+# the children of a cell stay on its processor. Each processor's fields
+# are compared cell by cell (compare_refined.py); the must-fail control
+# changes nu by 0.1%.
+amrParallelGate() {  # name base-case nProcs end [mesh: keep the base case's mesh and zones]
+    local name=$1 n=$3 end=$4 keep=${5:-}
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    local c="$WORK/$name" v="$WORK/${name}_vela" k p t
+    rm -rf "$c" && mkdir -p "$c" && cp -r "$WORK/$2/0" "$WORK/$2/constant" "$WORK/$2/system" "$c/"
+    [ "$keep" = mesh ] || rm -rf "$c/constant/polyMesh"
+    rm -f "$c/constant/MRFProperties"  # MRF next to processor patches is refused
+    rm -rf "$c"/[1-9]* "$c"/0.[0-9]* "$c"/processor*
+    fd -entry endTime -set "$end" "$c/system/controlDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s 1 1); delta 0.001; }\n' \
+        "$n" "$n" > "$c/system/decomposeParDict"
+    (cd "$c" && { [ "$keep" = mesh ] || blockMesh > log.blockMesh 2>&1; } && decomposePar > log.decomposePar 2>&1) ||
+        { echo "$name: blockMesh/decomposePar failed"; fail=1; return; }
+    for k in "$v" "${v}_control"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    fd -entry nu -set 0.01001 "${v}_control/constant/transportProperties"
+    (cd "$c" && $MPIRUN -np "$n" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "$name: pimpleFoam -parallel failed"; tail "$c/log.pimpleFoam"; fail=1; return; }
+    for k in "$v" "${v}_control"; do
+        (cd "$k" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err) ||
+            { echo "$name: vela -parallel failed in $k"; tail "$k/log.vela" "$k/log.vela.err"; fail=1; return; }
+    done
+    echo "== $name (vela -parallel as pimpleFoam -parallel, $n processors)"
+    for ((p = 0; p < n; ++p)); do
+        for t in "$end"; do
+            python3 "$HERE/compare_refined.py" "$v/processor$p" "$t" "$c/processor$p" "$t" 1e-10 U p phi Uf cellLevel ||
+                fail=1
+        done
+        if [ "$keep" = mesh ]; then
+            python3 "$HERE/compare_zones.py" "$v/processor$p" "$c/processor$p" "$end" || fail=1
+        fi
+    done
+    if python3 "$HERE/compare_refined.py" "${v}_control/processor0" "$end" "$c/processor0" "$end" 1e-10 U p > /dev/null 2>&1; then
+        echo "  must-fail control: NOT detected"
+        fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+}
+amrParallelGate cavityRefineParallel cavityRefine 3 0.1
+# With zones: cavityRefine2DMRF's cellZone (without the MRF) and
+# prismRefineZones' faceZones and pointZone, decomposed with their zones;
+# the zone members are compared on each processor.
+amrParallelGate cellZoneRefineParallel cavityRefine2DMRF 3 0.05 mesh
+amrParallelGate prismRefineZonesParallel prismRefineZones 2 0.02 mesh
+
+# cavityRefineParallelRestart / cavityRefineParallelFromVela: the decomposed
+# run restarted at 0.04 from the processor meshes OpenFOAM (Restart) or
+# Vela (FromVela) wrote, as pimpleFoam -parallel restarts it. The
+# processor meshes are assembled into one for the refinement engine, and
+# the first step after the restart unrefines cells refined before it.
+amrParallelRestartGate() {  # name source-case start end nProcs reference-run [zones]
+    local name=$1 src=$2 start=$3 end=$4 n=$5 zones=${7:-}
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    [ -d "$src/processor0/$start" ] || { echo "$name: no $src/processor0/$start"; fail=1; return; }
+    local ref="$WORK/$6" c="$WORK/$name" k p
+    for k in "$c" "${c}_control"; do
+        rm -rf "$k" && mkdir -p "$k" && cp -r "$src/0" "$src/constant" "$src/system" "$k/"
+        for ((p = 0; p < n; ++p)); do
+            mkdir -p "$k/processor$p" && cp -r "$src/processor$p/constant" "$src/processor$p/$start" "$k/processor$p/"
+        done
+        fd -entry startFrom -set latestTime "$k/system/controlDict"
+    done
+    fd -entry nu -set 0.01001 "${c}_control/constant/transportProperties"
+    if ! [ -d "$ref/processor0/$end" ]; then
+        rm -rf "$ref" && cp -r "$c" "$ref"
+        (cd "$ref" && $MPIRUN -np "$n" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+            { echo "$name: pimpleFoam -parallel restart failed"; tail "$ref/log.pimpleFoam"; fail=1; return; }
+    fi
+    for k in "$c" "${c}_control"; do
+        (cd "$k" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err) ||
+            { echo "$name: vela -parallel failed in $k"; tail "$k/log.vela" "$k/log.vela.err"; fail=1; return; }
+    done
+    echo "== $name (vela -parallel restarted at $start as pimpleFoam -parallel, $n processors)"
+    for ((p = 0; p < n; ++p)); do
+        python3 "$HERE/compare_refined.py" "$c/processor$p" "$end" "$ref/processor$p" "$end" 1e-10 U p phi Uf cellLevel ||
+            fail=1
+        [ -z "$zones" ] || python3 "$HERE/compare_zones.py" "$c/processor$p" "$ref/processor$p" "$end" || fail=1
+    done
+    if python3 "$HERE/compare_refined.py" "${c}_control/processor0" "$end" "$ref/processor0" "$end" 1e-10 U p > /dev/null 2>&1; then
+        echo "  must-fail control: NOT detected"
+        fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+}
+if [ -z "${VELA_CASES:-}" ] || [[ cavityRefineParallel =~ $VELA_CASES ]]; then
+    rm -rf "$WORK/cavityRefineParallelRestart_of"
+    amrParallelRestartGate cavityRefineParallelRestart "$WORK/cavityRefineParallel" 0.04 0.1 3 cavityRefineParallelRestart_of
+    amrParallelRestartGate cavityRefineParallelFromVela "$WORK/cavityRefineParallel_vela" 0.04 0.1 3 \
+        cavityRefineParallelRestart_of
+fi
+# prismRefineZonesParallelRestart: the zones of the processor meshes are
+# assembled too; the step after the restart unrefines.
+if [ -z "${VELA_CASES:-}" ] || [[ prismRefineZonesParallel =~ $VELA_CASES ]]; then
+    rm -rf "$WORK/prismRefineZonesParallelRestart_of"
+    amrParallelRestartGate prismRefineZonesParallelRestart "$WORK/prismRefineZonesParallel" 0.01 0.02 2 \
+        prismRefineZonesParallelRestart_of zones
+fi
+
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
     echo "== selected cases passed"; exit 0

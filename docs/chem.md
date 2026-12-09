@@ -28,12 +28,16 @@ takes the same chemistry solvers as reactingFoam (`EulerImplicit`, `ode`
 with `seulex` or `Rosenbrock34`) and the same reaction types.
 
 The v1912 tutorials point `thermophysicalProperties` at CHEMKIN files
-(`CHEMKINFile`, ...), which OpenFOAM reads with its default
-`chemkinReader`. `vela` reads only OpenFOAM's own format: convert the files
-once with OpenFOAM's `chemkinToFoam` and select `foamChemistryReader`:
+(`CHEMKINFile`, `CHEMKINThermoFile`, `CHEMKINTransportFile`, optional
+`newFormat` and `imbalanceTolerance`), which OpenFOAM reads with its
+default `chemkinReader`. `vela` reads them the same way (the files are
+converted in memory as `vela chemkinToFoam` converts them, at full
+precision, so the values are those OpenFOAM's reader holds). They can also
+be converted once, with `vela chemkinToFoam` or OpenFOAM's `chemkinToFoam`,
+and read with `foamChemistryReader`:
 
 ```sh
-chemkinToFoam chemkin/chem.inp chemkin/therm.dat chemkin/transportProperties \
+vela chemkinToFoam chemkin/chem.inp chemkin/therm.dat chemkin/transportProperties \
     constant/reactions constant/thermo
 ```
 
@@ -71,7 +75,7 @@ line each step, and `chemFoam.out` the time history (time, T, p) at the
 
 ## Not yet supported
 
-Refused: the `chemkinReader` (convert as above), TDAC (the `ic8h18_TDAC`
+Refused: TDAC (the `ic8h18_TDAC`
 tutorial), the chemistry solvers and reaction types reactingFoam does not
 take, other thermophysical models, and `-postProcess`.
 

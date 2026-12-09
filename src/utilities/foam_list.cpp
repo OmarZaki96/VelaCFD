@@ -43,6 +43,7 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::utilities {
 
@@ -335,47 +336,7 @@ bool knownPatchFieldType(int cls, const std::string& t, unsigned libs) {
     return false;
 }
 
-// Bob Jenkins' public-domain lookup3 hashlittle, which OpenFOAM hashes
-// strings with (little-endian).
-std::uint32_t rotl(std::uint32_t x, int k) { return (x << k) | (x >> (32 - k)); }
-
-std::uint32_t hashString(const std::string& s, std::uint32_t seed = 0) {
-    std::size_t length = s.size();
-    const auto* k = reinterpret_cast<const unsigned char*>(s.data());
-    std::uint32_t a, b, c;
-    a = b = c = 0xdeadbeefu + static_cast<std::uint32_t>(length) + seed;
-    auto mix = [&] {
-        a -= c, a ^= rotl(c, 4), c += b;
-        b -= a, b ^= rotl(a, 6), a += c;
-        c -= b, c ^= rotl(b, 8), b += a;
-        a -= c, a ^= rotl(c, 16), c += b;
-        b -= a, b ^= rotl(a, 19), a += c;
-        c -= b, c ^= rotl(b, 4), b += a;
-    };
-    auto word = [&](std::size_t o, std::size_t n) {
-        std::uint32_t w = 0;
-        for (std::size_t i = 0; i < n; ++i) w += static_cast<std::uint32_t>(k[o + i]) << (8 * i);
-        return w;
-    };
-    while (length > 12) {
-        a += word(0, 4), b += word(4, 4), c += word(8, 4);
-        mix();
-        length -= 12;
-        k += 12;
-    }
-    if (length == 0) return c;
-    a += word(0, std::min<std::size_t>(length, 4));
-    if (length > 4) b += word(4, std::min<std::size_t>(length - 4, 4));
-    if (length > 8) c += word(8, length - 8);
-    c ^= b, c -= rotl(b, 14);
-    a ^= c, a -= rotl(c, 11);
-    b ^= a, b -= rotl(a, 25);
-    c ^= b, c -= rotl(b, 16);
-    a ^= c, a -= rotl(c, 4);
-    b ^= a, b -= rotl(a, 14);
-    c ^= b, c -= rotl(b, 24);
-    return c;
-}
+std::uint32_t hashString(const std::string& s) { return foamStringHash(s); }
 
 // OpenFOAM's HashTable<labelList> of patch groups (polyBoundaryMesh::
 // groupPatchIDs): 16 buckets, doubled once more than 0.8 full, new keys at
