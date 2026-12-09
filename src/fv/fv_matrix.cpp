@@ -721,6 +721,40 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
                             su ? su->data() : nullptr, d, ds.back().data(), bs.back().data());
             extractComponent(psi_->internal().data(), xs.back().data(), n, d);
         }
+        if constexpr (nc == 3) {
+            if (ctx.ghostsPinned(psi_->internal().data())) {
+                // After a topology change of a decomposed run, OpenFOAM's
+                // segregated vector solve adds the coupled boundary source
+                // from the processor patches' stored (mapped) values and
+                // removes it again with the current values across
+                // (fvMatrix::solveSegregated's explicit coupled part): the
+                // difference remains in the source.
+                Array<T> fresh = psi_->internal().clone();
+                ctx.fillGhosts(fresh.data());
+                psi_->updateGhosts();
+                const T* st = psi_->internal().data();
+                const T* fr = fresh.data();
+                const scalar* up = std::as_const(A_).upper().data();
+                for (std::size_t k = 0; k < dirs.size(); ++k) {
+                    scalar* b = bs[k].data();
+                    const int d = dirs[k];
+                    parallel_for(
+                        n, VELA_LAMBDA(label c) {
+                            scalar s = 0;
+                            for (label j = v.m.cellFaceOffsets[c]; j < v.m.cellFaceOffsets[c + 1]; ++j) {
+                                const label fc = v.m.cellFaces[j];
+                                if (fc < v.m.nInternalFaces - v.m.nGhosts || fc >= v.m.nInternalFaces) continue;
+                                const label nb = v.m.neighbour[fc];
+                                const scalar ds = d == 0   ? st[nb].x - fr[nb].x
+                                                  : d == 1 ? st[nb].y - fr[nb].y
+                                                           : st[nb].z - fr[nb].z;
+                                s -= up[fc] * ds;
+                            }
+                            b[c] += s;
+                        });
+                }
+            }
+        }
         for (std::size_t k = 0; k < dirs.size(); ++k) {
             xsp.push_back(xs[k].span());
             bsp.push_back(bs[k].cspan());
