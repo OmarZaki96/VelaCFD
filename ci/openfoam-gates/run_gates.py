@@ -10,7 +10,8 @@
 
   run_gates.py <shard> --build <build-dir> --work <work-dir> [--jobs N]
       Runs the shard's gates, N at a time (longest estimate first), each with
-      OpenFOAM sourced and its output in <work-dir>/<name>.log. A gate's log
+      its output in <work-dir>/<name>.log. Source OpenFOAM's etc/bashrc
+      first: the gates inherit its environment. A gate's log
       is printed when it finishes; the step fails if any gate failed.
 """
 
@@ -27,7 +28,6 @@ import tomllib
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "ci/openfoam-gates/gates.toml"
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
-OPENFOAM_BASHRC = "/usr/share/openfoam/etc/bashrc"
 
 
 def load():
@@ -81,6 +81,8 @@ def run(gates, shard, build, work, jobs):
     mine = sorted((g for g in gates if g["shard"] == shard), key=lambda g: -g["estimate"])
     if not mine:
         sys.exit(f"no gates in shard {shard}")
+    if not os.environ.get("WM_PROJECT_DIR"):
+        print("note: WM_PROJECT_DIR is not set; source OpenFOAM's etc/bashrc first", flush=True)
     work.mkdir(parents=True, exist_ok=True)
     print(f"== shard {shard}: {len(mine)} gates, {jobs} at a time", flush=True)
     queue = list(mine)
@@ -98,11 +100,7 @@ def run(gates, shard, build, work, jobs):
             for k, v in g.get("env", {}).items():
                 env[k] = os.path.expandvars(str(v))
             log = work / f"{g['name']}.log"
-            # OpenFOAM's bashrc reads "$@" as its own settings, so it is
-            # sourced with no arguments and the gate's are restored after.
-            cmd = ['bash', '-c', f'a=("$@"); set --; source {OPENFOAM_BASHRC} >/dev/null 2>&1 || true; exec "${{a[@]}}"',
-                   'bash',
-                   str(ROOT / g["script"]), str(build), str(work / g["name"])]
+            cmd = ["bash", str(ROOT / g["script"]), str(build), str(work / g["name"])]
             t0 = time.monotonic()
             with open(log, "w") as out:
                 rc = subprocess.call(cmd, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT)
@@ -111,7 +109,8 @@ def run(gates, shard, build, work, jobs):
                 results.append((g, rc, dt))
                 status = "PASS" if rc == 0 else f"FAIL (exit {rc})"
                 print(f"::group::{g['name']}: {status}, {fmt(dt)} - {g['title']}", flush=True)
-                sys.stdout.write(log.read_text(errors="replace"))
+                text = log.read_text(errors="replace")
+                sys.stdout.write(text if text else "(the gate printed nothing)\n")
                 print("::endgroup::", flush=True)
                 if rc != 0:
                     tail = log.read_text(errors="replace").splitlines()[-40:]

@@ -143,7 +143,7 @@ jobs:
           ccache --zero-stats
           cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror" \
                 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
-          cmake --build build --target vela_cli test_io_openfoam_cases -j "$(nproc)"
+          cmake --build build -j "$(nproc)"
           ccache --show-stats
       - name: Save compiler cache (main)
         if: github.event_name == 'push'
@@ -154,8 +154,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gates-build
+          # vela and the per-solver executables (velaSimple, ...) the gates
+          # call, and the OpenFOAM-cases reader test.
           path: |
-            build/vela
+            build/vela*
             build/tests/test_io_openfoam_cases
           retention-days: 3
 
@@ -191,7 +193,8 @@ jobs:
           path: build
       - name: OpenFOAM validation gates
         run: |
-          chmod +x build/vela build/tests/test_io_openfoam_cases
+          chmod +x build/vela* build/tests/test_io_openfoam_cases
+          source /usr/share/openfoam/etc/bashrc || true
           python3 ci/openfoam-gates/run_gates.py "${{ matrix.shard }}" --build build --work "$RUNNER_TEMP/gates" --jobs 3
 
   openfoam-compat:
@@ -227,7 +230,7 @@ jobs:
         with:
           name: gates-build
           path: build
-      - run: chmod +x build/vela
+      - run: chmod +x build/vela*
       - name: Particle collision validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -253,7 +256,7 @@ jobs:
         with:
           name: gates-build
           path: build
-      - run: chmod +x build/vela
+      - run: chmod +x build/vela*
       - name: DPMFoam validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -282,7 +285,7 @@ jobs:
         with:
           name: gates-build
           path: build
-      - run: chmod +x build/vela
+      - run: chmod +x build/vela*
       - name: Adjoint optimisation (adjointOptimisationFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
