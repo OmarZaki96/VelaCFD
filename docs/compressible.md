@@ -291,6 +291,19 @@ correction. As in OpenFOAM, sonicFoam has no pressure limits,
 created by its first use in the first pressure equation, after the first
 energy equation, as in OpenFOAM.
 
+`application sonicDyMFoam;` runs it on a moving mesh, as OpenFOAM v1912's
+sonicDyMFoam: divrhoU is taken on the old mesh, the time step is adjusted
+from the Courant number (`adjustTimeStep` is honoured here, with
+setInitialDeltaT at the start), the mesh moves once per step before the
+continuity equation (the motion solver's non-final settings), with
+`correctPhi` (default on) phi comes from `rhoUf` and is corrected by pcorr
+(whose `fvm::ddt(psi, pcorr)` creates psi's old level, so in the first step
+psi's old level is the initial psi); `phid` is made relative to the motion
+(`phid -= interpolate(psi) meshPhi`), `fvm::ddt(psi, p)` takes the old
+volumes, `rhoUf` is corrected after every pressure corrector, and rho is
+NOT reset to thermo.rho() at the end of the step. rhoUf and meshPhi are
+written.
+
 Refused by name until implemented: time schemes other than Euler, MRF
 zones, fvOptions on the pressure equation. Laminar, RAS and LES models
 work as in rhoPimpleFoam.
@@ -314,6 +327,7 @@ alphat for prism) to 1e-6 of the largest value (in practice 1e-12):
 | shockTube (to t = 0.007, 700 steps) | setFields initial state, the tutorial's limitedLinear schemes |
 | forwardStep (to t = 0.05) | Mach 3 over a step, nOuterCorrectors 2; e, K and div(phiv,p) with linearUpwind |
 | prism (to t = 1e-4, 200 steps) | k-epsilon with wall functions, compressible::alphatWallFunction, `supersonicFreestream` far field, `waveTransmissive` outlet, limitedLinearV |
+| movingCone, -NoCorrectPhi (to t = 2e-6, 71 steps) | sonicDyMFoam: the tutorial's cone moving at 160 m/s (velocityComponentLaplacian, movingWallVelocity, wedge), correctPhi on and off, adjusted time step; also rhoUf, meshPhi and cellMotionUx (~4e-9). The air starts uniform, so the tutorial's vanLeer schemes are linearUpwind (with vanLeer both codes are 2e-2 apart after one step) |
 
 Two tutorial settings are changed where a round-off difference from the
 linear solvers would switch a discrete decision: forwardStep starts from a

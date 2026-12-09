@@ -368,7 +368,7 @@ protected:
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
     Array<scalar> divRhoU_;  // moving mesh with correctPhi
-    bool motionCorrectPhi_ = true;  // false: the solver has no correctPhi (rhoCentralDyMFoam)
+    bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
@@ -444,6 +444,8 @@ public:
 protected:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+    // The transonic pressure equation is not available on moving meshes.
+    void refuseTransonicMotion() const;
 };
 
 // overRhoPimpleDyMFoam: rhoPimpleFoam on moving overset meshes
@@ -478,7 +480,8 @@ private:
 // is fixed (sonicFoam never adjusts it) and rho is not written.
 class SonicSolver : public CompressibleSolver {
 public:
-    SonicSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: sonicDyMFoam (the mesh of a dynamicMeshDict moves).
+    SonicSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     int run() override;
     void step();
     // pEqn.H of sonicFoam (public for nvcc device lambdas).
@@ -489,6 +492,14 @@ private:
     // (OpenFOAM's psi.oldTime(): in the first step that is psi after the
     // first energy equation).
     TimeLevels<scalar> psi0_;
+    bool dynamicMesh_ = false;  // sonicDyMFoam
+};
+
+// sonicDyMFoam: sonicFoam on a moving mesh (correctPhi, rhoUf, the time
+// step adjusted from the Courant number).
+class SonicDyMSolver : public SonicSolver {
+public:
+    SonicDyMSolver(const std::string& caseDir, std::ostream& log) : SonicSolver(caseDir, log, true) {}
 };
 
 // rhoPimpleAdiabaticFoam: transient PIMPLE for weakly compressible, low Mach

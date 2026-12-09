@@ -306,7 +306,7 @@ RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log
     writePhi_ = false;
     dynamicMesh_ = movingMesh;
     // rhoCentralDyMFoam has no correctPhi and no face momentum.
-    motionCorrectPhi_ = false;
+    writeDivRhoU_ = false;
     writeFaceVelocity_ = false;
     dpdt_.reset();  // no dp/dt term (nor its field) in rhoCentralFoam
     const ThermoProperties& tp = thermo_->properties();

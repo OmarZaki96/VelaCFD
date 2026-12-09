@@ -111,6 +111,7 @@ enum class Kind {
     overInter,
     overRhoPimple,
     rhoCentralDyM,
+    sonicDyM,
     overSimple,
     nonNewtonianIco,
     ico,
@@ -270,6 +271,7 @@ const std::vector<Application> applications = {
      "transient weakly compressible flow for low Mach number aeroacoustics, isentropic, PIMPLE"},
     {"thermoFoam", Kind::thermo,
      "energy transport and thermodynamics on a frozen flow field, SIMPLE or PIMPLE (laminar, RAS, LES; radiation)"},
+    {"sonicDyMFoam", Kind::sonicDyM, "sonicFoam on a moving mesh (dynamicMeshDict)"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
     {"sonicLiquidFoam", Kind::sonicLiquid,
      "transient trans-sonic/supersonic compressible liquid, constant compressibility, PIMPLE (laminar)"},
@@ -575,6 +577,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:
                 return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
+            case Kind::sonicDyM:
+                return apps::runSolver<solvers::SonicDyMSolver>(o, label.c_str());
             case Kind::sonicLiquid:
                 return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
             case Kind::rhoPimpleAdiabatic:
