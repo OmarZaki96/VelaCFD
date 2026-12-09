@@ -108,21 +108,23 @@ void scaleKernelOB(label n, const scalar* m, scalar* x) {
 // interpolated (movingBox: K_0, p_0, h_0, U_0 are; rho_0, p_rgh_0 are not).
 std::uint32_t rotl(std::uint32_t x, int k) { return (x << k) | (x >> (32 - k)); }
 
+// Little-endian word of up to 4 bytes of s from `at`.
+std::uint32_t hashWord(const std::string& s, std::size_t at, std::size_t avail) {
+    std::uint32_t v = 0;
+    for (std::size_t k = 0; k < 4 && k < avail; ++k)
+        v |= static_cast<std::uint32_t>(static_cast<unsigned char>(s[at + k])) << (8 * k);
+    return v;
+}
+
 std::uint32_t lookup3Hash(const std::string& s) {
     std::uint32_t w[3];
     std::uint32_t a, b, c;
     a = b = c = 0xdeadbeefu + static_cast<std::uint32_t>(s.size());
     std::size_t i = 0, n = s.size();
-    const auto word = [&](std::size_t at, std::size_t avail) {
-        std::uint32_t v = 0;
-        for (std::size_t k = 0; k < 4 && k < avail; ++k)
-            v |= static_cast<std::uint32_t>(static_cast<unsigned char>(s[at + k])) << (8 * k);
-        return v;
-    };
     while (n > 12) {
-        a += word(i, 4);
-        b += word(i + 4, 4);
-        c += word(i + 8, 4);
+        a += hashWord(s, i, 4);
+        b += hashWord(s, i + 4, 4);
+        c += hashWord(s, i + 8, 4);
         a -= c; a ^= rotl(c, 4); c += b;
         b -= a; b ^= rotl(a, 6); a += c;
         c -= b; c ^= rotl(b, 8); b += a;
@@ -133,7 +135,7 @@ std::uint32_t lookup3Hash(const std::string& s) {
         i += 12;
     }
     if (n == 0) return c;
-    for (int k = 0; k < 3; ++k) w[k] = n > std::size_t(4 * k) ? word(i + 4 * k, n - 4 * k) : 0;
+    for (int k = 0; k < 3; ++k) w[k] = n > std::size_t(4 * k) ? hashWord(s, i + 4 * k, n - 4 * k) : 0;
     a += w[0];
     b += w[1];
     c += w[2];
