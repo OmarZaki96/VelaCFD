@@ -1,0 +1,1 @@
+- `vela snappyHexMesh` (stage 1): castellated meshes refined by box, sphere and cylinder shells, identical to v1912 on the compartmentFire tutorial and 8 shell variants; surfaces, snapping and layers are refused for now.

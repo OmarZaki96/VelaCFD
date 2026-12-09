@@ -64,6 +64,7 @@
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
+#include "vela/utilities/snappy_hex_mesh.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
@@ -330,7 +331,8 @@ void printHelp() {
               << "  patchSummary     the boundary condition types of the fields on each patch\n"
               << "  createZeroDirectory  0/ fields from system/caseProperties and OpenFOAM's templates\n"
               << "  chemkinToFoam    convert CHEMKIN III mechanism/thermo files to OpenFOAM format\n"
-              << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n\n";
+              << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
+              << "  snappyHexMesh    castellate a hex mesh with refinement regions (first stage)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -401,6 +403,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamListTimes(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamListRegions")
         return utilities::runFoamListRegions(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "snappyHexMesh")
+        return utilities::runSnappyHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "PDRblockMesh")
         return utilities::runPDRblockMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "chemkinToFoam")

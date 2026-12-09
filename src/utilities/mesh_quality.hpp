@@ -1,0 +1,52 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Mesh-quality checks of OpenFOAM v1912's snappyHexMesh (motionSmoother::
+// checkMesh with polyMeshGeometry's face checks), the face decomposition
+// base points (polyMeshTetDecomposition) and findCell (FACE_DIAG_TRIS).
+// Each check repeats OpenFOAM's arithmetic so faces on a threshold are
+// counted the same way.
+#pragma once
+
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "vela/io/dictionary.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela::utilities::quality {
+
+// meshQualityControls entries (looked up recursively, as OpenFOAM does).
+struct Controls {
+    double maxNonOrtho = 0, minVol = 0, minTetQuality = 0, maxConcave = 0, minArea = 0;
+    double maxIntSkew = 0, maxBounSkew = 0, minWeight = 0, minVolRatio = 0, minTwist = 0;
+    double minTriangleTwist = 0, minFaceFlatness = -1, minDet = 0;
+};
+Controls readControls(const io::Dictionary& dict);
+
+// Cell faces in OpenFOAM's cells() order: owned faces, then neighbour
+// faces, each ascending.
+std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh);
+
+// The checks with their log lines ("Checking faces in error :" and one line
+// per active check); faces in error are flagged in `wrong` (size nFaces).
+// Returns the number of faces flagged. `insertOrder`, when given, receives the
+// flagged faces in the order the checks first flag them (OpenFOAM's hash-set
+// insertion order).
+label checkMesh(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
+                const Controls& c, const std::vector<label>& checkFaces,
+                const std::vector<std::pair<label, label>>& baffles, std::vector<char>& wrong, std::string& log,
+                std::vector<label>* insertOrder = nullptr);
+
+// polyMeshTetDecomposition::findFaceBasePts with tolerance sqr(SMALL) on a
+// mesh without coupled patches (-1 where no base point gives valid tets).
+std::vector<label> faceBasePoints(const PolyMesh& mesh, const MeshGeometry& geo);
+
+// polyMesh::findCell(p, FACE_DIAG_TRIS): the nearest cell centre if p is
+// inside it, else the first cell holding p; -1 if none.
+label findCell(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
+               const std::vector<label>& basePts, const Vec3& p);
+
+}  // namespace vela::utilities::quality

@@ -41,6 +41,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZeroDirectory` | createZeroDirectory | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
+| `vela snappyHexMesh` | snappyHexMesh | stage 1: castellation with refinement shells (no surfaces, snapping or layers yet) |
 
 ## setFields
 
@@ -1562,3 +1563,36 @@ every output format, the distributedTriSurfaceMesh tutorial's chain
 2 MB (every fourth also into ASCII and binary STL): 154 files, all
 identical. A must-fail control refines another level.
 
+## snappyHexMesh
+
+```bash
+vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]
+```
+
+Stage 1 of the port: castellated meshes refined by shells. Reads
+`system/snappyHexMeshDict` with `castellatedMesh true`, `snap false` and
+`addLayers false`, and refines the hexahedra of the background mesh inside
+or outside the `refinementRegions` shells (`box`, `sphere`, `cylinder`,
+also as `searchableBox`/`searchableSphere`/`searchableCylinder`) as
+OpenFOAM v1912 does: shell refinement with `nCellsBetweenLevels` buffer
+layers (meshRefinement's consistent slow refinement), dangling-cell and
+refinement-interface passes, the faceZone patches of existing faceZones,
+removal of empty patches, and the final `meshQualityControls` check (the
+faces in error go to the faceSet `wrongFaces`). Points, faces, cells,
+zones, `cellLevel`, `pointLevel`, `level0Edge`, `surfaceIndex` and the log
+are OpenFOAM's; the mesh goes to constant (`-overwrite`) or the next time.
+
+Refused (not approximated): refinement surfaces, features, `distance`
+shells, gap and directional refinement, snapping, layers, meshes already
+refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
+`nCellsBetweenLevels` above 2 and the debug flags.
+
+### Validation
+
+The `snappyHexMesh` section of `tests/utilities/openfoam_validation.sh`
+runs the compartmentFire tutorial as its Allrun does (blockMesh, topoSet,
+`snappyHexMesh -overwrite`; 225k points) and 8 shell variants on a plain
+and a sheared, graded block (box, sphere, cylinder, `outside` mode, levels
+up to 3, `nCellsBetweenLevels 2`, two shells, output to a new time): mesh,
+zones, level files, `wrongFaces` and log all identical. A must-fail control
+changes a sphere's radius; a dict with `snap true` must be refused.

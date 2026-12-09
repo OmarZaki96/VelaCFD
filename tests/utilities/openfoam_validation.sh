@@ -4297,5 +4297,123 @@ PY
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${P:?}"
 fi
 
+if selected snappyHexMesh; then
+    # Stage 1 (castellation with refinement shells, no surfaces, snap and
+    # addLayers off): compartmentFire as its Allrun runs it, then shell
+    # variants on a plain and a sheared, graded block.
+    S=$WORK/snappyHexMesh
+    rm -rf "${S:?}" && mkdir -p "$S"
+    shm_norm() { sed -n '/^Create time/,$p' "$1" | grep -v 'FOAM Warning\|    From \|    in file' | sed -E 's/= [0-9.e+-]+ s/= T s/'; }
+    shm_pair() {  # name dir [args...]: run both on copies of dir, compare
+        local name=$1 dir=$2
+        shift 2
+        rm -rf "$dir.of" "$dir.vela" && cp -r "$dir" "$dir.of" && cp -r "$dir" "$dir.vela"
+        local orc=0 vrc=0
+        (cd "$dir.of" && PWD=$dir.of snappyHexMesh "$@" >log.shm 2>&1) || orc=$?
+        (cd "$dir.vela" && "$BUILD/vela" snappyHexMesh "$@" >log.shm 2>&1) || vrc=$?
+        if [ $orc -ne 0 ]; then echo "FAIL $name: OpenFOAM failed"; fail=1; return; fi
+        if [ $vrc -ne 0 ]; then echo "FAIL $name: vela failed: $(tail -1 "$dir.vela/log.shm")"; fail=1; return; fi
+        local inst=constant
+        [ "${1:-}" = -overwrite ] || inst=$(cd "$dir.of" && ls -d [0-9]* | grep -v '^0$' | head -1)
+        local res bad=""
+        if ! res=$(python3 "$HERE/compare_block_mesh.py" "$dir.of/$inst/polyMesh" "$dir.vela/$inst/polyMesh" 2>&1); then
+            echo "$res" | tail -3; echo "FAIL $name"; fail=1; return; fi
+        shm_body() { sed -n '/^FoamFile/,$p' "$1" | grep -v '^ *arch '; }
+        for f in cellLevel pointLevel surfaceIndex level0Edge sets/wrongFaces cellZones faceZones pointZones; do
+            if [ -e "$dir.of/$inst/polyMesh/$f" ] || [ -e "$dir.vela/$inst/polyMesh/$f" ]; then
+                cmp -s <(shm_body "$dir.of/$inst/polyMesh/$f") <(shm_body "$dir.vela/$inst/polyMesh/$f") || bad="$bad $f"
+            fi
+        done
+        diff -q <(shm_norm "$dir.of/log.shm") <(shm_norm "$dir.vela/log.shm") >/dev/null || bad="$bad log"
+        if [ -n "$bad" ]; then echo "FAIL $name: differs:$bad"; fail=1; return; fi
+        echo "ok   $name ($res)"
+        [ -n "${VELA_KEEP:-}" ] || rm -rf "${dir:?}.of" "${dir:?}.vela"
+    }
+    CF=$TUT/combustion/fireFoam/LES/compartmentFire
+    if [ -d "$CF" ]; then
+        cp -r "$CF" "$S/cf" && chmod -R u+w "$S/cf"
+        (cd "$S/cf" && m4 system/blockMeshDict.m4 >system/blockMeshDict && blockMesh >log.blockMesh 2>&1 &&
+            topoSet >log.topoSet 2>&1)
+        shm_pair snappyHexMesh_compartmentFire "$S/cf" -overwrite
+        # Shell variants: a 10x8x6 block (plain and sheared + graded).
+        for v in plain graded; do
+            mkdir -p "$S/$v/system" "$S/$v/constant"
+            cp "$CF/system/"{controlDict,fvSchemes,fvSolution} "$S/$v/system/"
+            top="(0 0 0.6) (1 0 0.6) (1 0.8 0.6) (0 0.8 0.6)"
+            grading="1 1 1"
+            if [ $v = graded ]; then top="(0.1 0 0.6) (1.1 0 0.7) (1.1 0.8 0.7) (0.1 0.8 0.6)"; grading="3 0.5 2"; fi
+            cat >"$S/$v/system/blockMeshDict" <<EOF2
+FoamFile{version 2.0;format ascii;class dictionary;object blockMeshDict;}
+scale 1;
+vertices ( (0 0 0) (1 0 0) (1 0.8 0) (0 0.8 0) $top );
+blocks ( hex (0 1 2 3 4 5 6 7) (10 8 6) simpleGrading ($grading) );
+boundary ( walls { type wall; faces ( (0 4 7 3) (2 6 5 1) (1 5 4 0) (3 7 6 2) ); }
+  top { type patch; faces ((4 5 6 7)); } bottom { type patch; faces ((0 3 2 1)); } );
+EOF2
+            (cd "$S/$v" && blockMesh >log.blockMesh 2>&1)
+        done
+        shm_variant() {  # name base geometry regions extra [args...]
+            local name=$1 base=$2 geom=$3 regions=$4 extra=$5
+            shift 5
+            rm -rf "${S:?}/$name" && cp -r "$S/$base" "$S/$name"
+            cat >"$S/$name/system/snappyHexMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object snappyHexMeshDict; }
+castellatedMesh true;
+snap false;
+addLayers false;
+geometry { $geom }
+castellatedMeshControls
+{
+    maxLocalCells 1000000; maxGlobalCells 2000000; minRefinementCells 0; nCellsBetweenLevels 1;
+    features (); refinementSurfaces {} resolveFeatureAngle 30;
+    refinementRegions { $regions }
+    locationInMesh (0.51 0.41 0.31);
+    allowFreeStandingZoneFaces true;
+    $extra
+}
+snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; }
+addLayersControls { relativeSizes true; layers {} expansionRatio 1.0; finalLayerThickness 0.3; minThickness 0.1;
+    nGrow 0; featureAngle 30; nRelaxIter 3; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10;
+    maxFaceThicknessRatio 0.5; maxThicknessToMedialRatio 0.3; minMedianAxisAngle 90; nBufferCellsNoExtrude 0;
+    nLayerIter 50; }
+meshQualityControls
+{
+    maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-13;
+    minTetVol 1e-20; minTetQuality -1; minArea -1; minTwist 0.05; minDeterminant 1; minFaceWeight 0.05;
+    minVolRatio 0.01; minTriangleTwist -1; nSmoothScale 4; errorReduction 0.75;
+}
+mergeTolerance 1e-6;
+EOF2
+            shm_pair "snappyHexMesh_$name" "$S/$name" "$@"
+        }
+        BOX='bx { type searchableBox; min (0.2 0.2 0.1); max (0.6 0.6 0.5); }'
+        BALL='ball { type searchableSphere; centre (0.5 0.4 0.3); radius 0.22; }'
+        CYL='cyl { type searchableCylinder; point1 (0.2 0.4 0.1); point2 (0.9 0.4 0.5); radius 0.15; }'
+        shm_variant box plain "$BOX" 'bx { mode inside; levels ((1E15 1)); }' '' -overwrite
+        shm_variant boxNewTime plain "$BOX" 'bx { mode inside; levels ((1E15 1)); }' ''
+        shm_variant sphere2 plain "$BALL" 'ball { mode inside; levels ((1E15 2)); }' '' -overwrite
+        shm_variant boxOutside plain "$BOX" 'bx { mode outside; levels ((1E15 1)); }' '' -overwrite
+        shm_variant level3Buffer2 plain "$BOX" 'bx { mode inside; levels ((1E15 3)); }' 'nCellsBetweenLevels 2;' -overwrite
+        shm_variant twoShells plain "$BOX $BALL" 'bx { mode inside; levels ((1E15 1)); } ball { mode inside; levels ((1E15 2)); }' '' -overwrite
+        shm_variant gradedSphere graded "$BALL" 'ball { mode inside; levels ((1E15 2)); }' '' -overwrite
+        shm_variant gradedCylinderOutside graded "$CYL" 'cyl { mode outside; levels ((1E15 2)); }' 'nCellsBetweenLevels 2;' -overwrite
+        # Must-fail control: the same case with a slightly larger sphere for vela.
+        rm -rf "$S/ctl.of" "$S/ctl.vela" && cp -r "$S/sphere2" "$S/ctl.of" && cp -r "$S/sphere2" "$S/ctl.vela"
+        sed -i 's/radius 0.22/radius 0.23/' "$S/ctl.vela/system/snappyHexMeshDict"
+        (cd "$S/ctl.of" && PWD=$S/ctl.of snappyHexMesh -overwrite >log.shm 2>&1)
+        (cd "$S/ctl.vela" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1)
+        if python3 "$HERE/compare_block_mesh.py" "$S/ctl.of/constant/polyMesh" "$S/ctl.vela/constant/polyMesh" >/dev/null 2>&1; then
+            echo "FAIL snappyHexMesh_control: must-fail control passed"; fail=1
+        else echo "ok   snappyHexMesh_control (must-fail control failed as it should)"; fi
+        # Not ported yet: snapping is refused, not approximated.
+        rm -rf "$S/snap" && cp -r "$S/box" "$S/snap"
+        sed -i 's/^snap false;/snap true;/' "$S/snap/system/snappyHexMeshDict"
+        if (cd "$S/snap" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
+            echo "FAIL snappyHexMesh_snapRefused: vela ran"; fail=1
+        else echo "ok   snappyHexMesh_snapRefused"; fi
+    fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

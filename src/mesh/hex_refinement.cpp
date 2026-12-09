@@ -534,6 +534,23 @@ void HexRefinement::rankBoundaryFaces(const std::unordered_map<Key, label, KeyHa
     }
 }
 
+void HexRefinement::adoptFaceStarts(const PolyMesh& m) {
+    if (m.nFaces() != mesh_.nFaces() || m.faceOffsets != mesh_.faceOffsets)
+        throw std::runtime_error("hex refinement: adoptFaceStarts on a different mesh");
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label n = m.faceSize(f);
+        const label* a = m.face(f);
+        const label* b = mesh_.face(f);
+        // Same cyclic sequence (a rotation, same orientation).
+        const label* it = std::find(b, b + n, a[0]);
+        const label k = static_cast<label>(it - b);
+        bool same = k < n;
+        for (label i = 0; same && i < n; ++i) same = a[i] == b[(i + k) % n];
+        if (!same) throw std::runtime_error("hex refinement: adoptFaceStarts on a different face");
+    }
+    mesh_.faceVertices = m.faceVertices;
+}
+
 void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
     const label nInt = mesh_.nInternalFaces();
     for (std::size_t c = 0; c < refine.size(); ++c) {

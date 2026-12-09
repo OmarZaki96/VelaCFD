@@ -96,6 +96,10 @@ public:
     // cell, face and point numbering and its point positions. Throws
     // std::runtime_error if the meshes do not match.
     void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel);
+    // Takes over the vertex order (start point) of each face of `m`, the
+    // current mesh with its faces rotated, so later refinements keep it.
+    // Throws std::runtime_error if `m` has other faces.
+    void adoptFaceStarts(const PolyMesh& m);
 
     // The split tree in OpenFOAM's refinementHistory form: per split entry
     // its parent entry (-1: a level-0 cell) and its 8 children (none for a
