@@ -258,6 +258,9 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_transform_points.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
+  src/utilities/create_zero_directory.cpp
+  src/utilities/chemkin_to_foam.cpp
+  src/utilities/pdr_block_mesh.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
