@@ -39,6 +39,7 @@
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
 #include "vela/solvers/shallow_water.hpp"
+#include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
@@ -99,11 +100,13 @@ enum class Kind {
     adjointOptimisation,
     pimple,
     overPimple,
+    overBuoyantPimple,
     overSimple,
     nonNewtonianIco,
     ico,
     dns,
     shallowWater,
+    potentialFreeSurface,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -164,6 +167,9 @@ const std::vector<Application> applications = {
     {"overSimpleFoam", Kind::overSimple, "steady incompressible SIMPLE on overset meshes (inverseDistance)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
     {"dnsFoam", Kind::dns, "isotropic turbulence in a periodic box, icoFoam PISO with a random force"},
+    {"potentialFreeSurfaceFoam", Kind::potentialFreeSurface,
+     "transient incompressible PIMPLE on p_gh with a wave-height free surface (waveSurfacePressure; laminar, RAS, "
+     "LES)"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -246,6 +252,8 @@ const std::vector<Application> applications = {
      "transient buoyant incompressible (Boussinesq), PIMPLE, with temperature (laminar, RAS, LES)"},
     {"buoyantSimpleFoam", Kind::buoyantSimple, "steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES)"},
     {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
+    {"overBuoyantPimpleDyMFoam", Kind::overBuoyantPimple,
+     "transient buoyant compressible on moving overset meshes (inverseDistance)"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
@@ -464,6 +472,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::DnsSolver>(o, label.c_str());
             case Kind::shallowWater:
                 return apps::runSolver<solvers::ShallowWaterSolver>(o, label.c_str());
+            case Kind::potentialFreeSurface:
+                return apps::runSolver<solvers::PotentialFreeSurfaceSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:
@@ -508,6 +518,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str());
             case Kind::buoyantPimple:
                 return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
+            case Kind::overBuoyantPimple:
+                return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str());
             case Kind::rhoPorousSimple:
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:

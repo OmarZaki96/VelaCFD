@@ -293,6 +293,37 @@ OpenFOAM v1912's thermoFoam:
   (never the `Final` ones), followed by `thermo.correct()` and the radiation
   update; fvOptions act on it as usual.
 
+## overBuoyantPimpleDyMFoam: overset meshes
+
+`application overBuoyantPimpleDyMFoam;` runs buoyantPimpleFoam on overset
+meshes in motion (`src/solvers/over_buoyant.cpp`, a `dynamicOversetFvMesh`
+in `constant/dynamicMeshDict`), with the stencils and overset matrix rows
+of [overPimpleDyMFoam](solvers.md#overpimpledymfoam-overset-meshes). As
+OpenFOAM v1912's solver, on the first outer corrector of each step:
+
+- the mesh moves, the stencil is rebuilt and every field is interpolated
+  in its interpolated cells, `gh` included (it is not recomputed on the
+  moved mesh). Old levels are interpolated only where OpenFOAM's
+  hash-ordered field loop visits the field before its old level: on
+  movingBox `U_0`, `p_0`, `K_0` and `h_0` are, `rho_0` and `p_rgh_0` are
+  not;
+- `rhoUf` keeps its value on faces of the old face mask and takes
+  `interpolate(rho U)` elsewhere and on the boundary, `phi = Sf . rhoUf`
+  is masked by the new face mask, U by the cell mask, and phi is made
+  relative to the mesh motion;
+- `rhoEqn` is solved as a matrix with the overset rows (solver `rho`,
+  `rhoFinal`), because rho carries the overset patch.
+
+The pressure equation follows buoyantPimpleFoam with an interpolated
+`1/A` and `H`, `ddtCorr` from the old flux (not `rhoUf`) weighted by the
+old face mask, no pressure reference cell, `U = cellMask (HbyA + ...)`
+and `phi *= faceMask` at the end; dpdt includes `-div(meshPhi, p)`. On a
+dynamic mesh dpdt is written, and read at a restart, as OpenFOAM does.
+The energy keeps the overset patch type of T. Only laminar flow is
+validated so far: turbulence models, `correctPhi`,
+`moveMeshOuterCorrectors`, radiation, MRF and internal energy are refused
+by name.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
@@ -326,6 +357,13 @@ fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
 circuitBoardCooling runs the whole tutorial (1D baffle and 3D baffle
 region) for 10 iterations and also compares the region's T (~1e-9); its
 control scales the region's heat source by 0.1%.
+
+movingBox runs the overBuoyantPimpleDyMFoam tutorial (a box oscillating
+through a background mesh, laminar air heated from the box) for 10 fixed
+steps of 2 ms with every solver to 1e-12: identical cell types, U, phi,
+rhoUf and dpdt to ~5e-8, T and p to ~1e-10; its control scales the
+Sutherland coefficient by 0.1%. Run with the tutorial's adjustable time
+step for 20 steps the time steps agree to ~1e-9 and U to 3e-7.
 
 `tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
 both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,

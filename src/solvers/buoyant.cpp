@@ -53,8 +53,8 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 }  // namespace
 
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                             const std::string& region)
-    : CompressibleSolver(caseDir, log, algorithm, true, region) {
+                             const std::string& region, bool movingMesh, bool overset)
+    : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
@@ -436,8 +436,9 @@ int BuoyantSimpleSolver::run() {
 
 // ------------------------------------------------------------- PIMPLE
 
-BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region)
-    : BuoyantSolver(caseDir, log, "PIMPLE", region) {}
+BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region,
+                                         bool movingMesh, bool overset)
+    : BuoyantSolver(caseDir, log, "PIMPLE", region, movingMesh, overset) {}
 
 void BuoyantPimpleSolver::beginStep() {
     clearSolverRecords();

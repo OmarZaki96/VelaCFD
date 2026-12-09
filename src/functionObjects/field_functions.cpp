@@ -1008,10 +1008,15 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         }
         nFaces_ = parallel::sum(static_cast<long long>(zoneFaces_.size()));
         area_ = parallel::sum(static_cast<scalar>(area_));
+        // Volume fields: their boundary values on boundary faces of the
+        // zone (not flipped: boundary faces point outwards); OpenFOAM v1912
+        // stops on internal faces.
+        bool internalFace = false;
+        for (label f : zoneFaces_) internalFace = internalFace || f < ctx.nInternalFaces();
         for (const auto& f : fields_) {
-            if (f != host.phi().name()) {
+            if (f != host.phi().name() && internalFace) {
                 throw std::runtime_error(dict.path() + ": faceZone values of " + f +
-                                         " (volume fields have no values on internal faces; OpenFOAM v1912 "
+                                         " on internal faces (volume fields have no values there; OpenFOAM v1912 "
                                          "stops too): use the flux " +
                                          host.phi().name());
             }
@@ -1077,9 +1082,26 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
         return out;
     }
     if (patch_ < 0) {
-        // faceZone: the flux, signed by flipMap.
+        // faceZone: the flux, signed by flipMap; volume fields on boundary
+        // faces (checked at construction), unsigned.
         nComponents = field == host_.phi().name() ? 1 : 0;
-        if (nComponents == 0) return out;
+        if (nComponents == 0) {
+            std::vector<label> bf;
+            for (label f : zoneFaces_) bf.push_back(f - nInt);
+            if (const fv::volScalarField* s = scalarField(field)) {
+                nComponents = 1;
+                const std::vector<scalar> b = s->boundary().toHost();
+                for (label f : bf) out.push_back(static_cast<double>(b[static_cast<std::size_t>(f)]));
+            } else if (const fv::volVectorField* v = vectorField(field)) {
+                nComponents = 3;
+                const std::vector<Vec3> b = v->boundary().toHost();
+                for (label f : bf) {
+                    const Vec3& x = b[static_cast<std::size_t>(f)];
+                    out.insert(out.end(), {x.x, x.y, x.z});
+                }
+            }
+            return out;
+        }
         const std::vector<scalar> phi = host_.phi().values().toHost();
         for (std::size_t k = 0; k < zoneFaces_.size(); ++k) {
             out.push_back(zoneSign_[k] * static_cast<double>(phi[static_cast<std::size_t>(zoneFaces_[k])]));
