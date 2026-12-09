@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
   src/mesh/overset.cpp

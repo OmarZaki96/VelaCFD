@@ -529,6 +529,16 @@ fd -entry solvers/U/tolerance -set 1e-13 "$cs/system/fvSolution"
 cases+=("damBreakWithObstacle_kOmegaSST 0.1")
 refined[damBreakWithObstacle_kOmegaSST]=1
 tolerance[damBreakWithObstacle_kOmegaSST]=1e-8
+# The same without correctPhi: the first alpha solve after each change
+# uses the interface normal flux nHatf as mapped (new internal faces
+# interpolated like phi), and phi as mapped.
+cn="$WORK/damBreakWithObstacle_noCorrectPhi"
+rm -rf "$cn" && cp -r "$c" "$cn"
+fd -entry PIMPLE/correctPhi -set no "$cn/system/fvSolution"
+cases+=("damBreakWithObstacle_noCorrectPhi 0.1")
+refined[damBreakWithObstacle_noCorrectPhi]=1
+tolerance[damBreakWithObstacle_noCorrectPhi]=1e-8
+extraFields[damBreakWithObstacle_noCorrectPhi]="Uf cellLevel"
 extraFields[damBreakWithObstacle_kOmegaSST]="Uf rAU cellLevel k omega nut"
 
 # --- run and compare -----------------------------------------------------------

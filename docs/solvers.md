@@ -520,6 +520,12 @@ refinement, children hold their parent's exact value; a TVD scheme
 limit from the sign of a round-off-sized gradient, in OpenFOAM too, so
 such runs agree with v1912 only to that round-off.
 
+`interFoam` with `correctPhi no` keeps the mapped `phi`, and its first
+alpha solve after a change uses the interface normal flux `nHatf` as
+mapped (new internal faces interpolated like `phi`), as v1912 does; the
+mixture is updated after that solve (gate damBreakWithObstacle_noCorrectPhi
+in `tests/multiphase/openfoam_validation.sh`).
+
 A 2-D mesh (`empty` front and back) is refined in 3-D, as OpenFOAM v1912
 does: a refined cell gets 8 children, so the mesh gains cell layers
 between the `empty` patches, which stay empty.
@@ -533,6 +539,14 @@ next level at its centre), then continues on the written mesh's own
 numbering.
 VelaCFD writes `refinementHistory` and `level0Edge` too, so OpenFOAM can
 restart from a mesh refined by VelaCFD (gate cavityRefine2DFromVela).
+
+`constant/polyMesh` may itself be refined (by `refineHexMesh`, with
+`cellLevel`, `pointLevel` and `refinementHistory` next to it), and its
+refined cells can be merged back to their unrefined parents, as v1912 does.
+VelaCFD rebuilds the unrefined base mesh from the level-0 corners of each
+refinement tree, then refines it again to the given mesh (gates
+cavityRefineFromRefined and cavityRefineFromRefinedRestart, a cavity box
+refined twice).
 
 cellZones are kept through the changes (a refined cell's children stay
 in its zone, a merged cell takes its children's), so MRF zones and zone
@@ -594,9 +608,8 @@ models that use it match v1912 on refined meshes, also in `interFoam`
 `tests/multiphase/openfoam_validation.sh`).
 
 Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
-`correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), interFoam with
-`correctPhi no`, other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a `constant/polyMesh` that is itself refined
-(with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
+`correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a refined `constant/polyMesh`
+with `cyclic` patches, the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 
 ## Turbulence models

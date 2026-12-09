@@ -2173,6 +2173,43 @@ amrRestart() {  # name base middle end [vela]
 amrRestart cavityRefine2DRestart cavityRefine2D 0.02 0.05
 amrRestart cavityRefineRestart cavityRefine 0.04 0.1
 amrRestart cavityRefine2DFromVela cavityRefine2D 0.02 0.05 vela
+# Starting from a constant/polyMesh that is itself refined: refineHexMesh
+# splits a corner box of cavityRefine, then a smaller box again, writing the
+# cellLevel, pointLevel, level0Edge and refinementHistory that
+# dynamicRefineFvMesh reads; the run unrefines those cells back to the
+# blockMesh cells and refines elsewhere. cavityRefineFromRefinedRestart
+# continues it from the middle time.
+cr="$WORK/cavityRefineFromRefined"
+rm -rf "$cr" && cp -r "$c" "$cr"
+cat > "$cr/system/refineMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }
+set box; coordinateSystem global; globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }
+directions (tan1 tan2 normal); useHexTopology yes; geometricCut no; writeMesh no;
+EOF2
+for b in 0.05 0.03; do
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\nactions ( { name box; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 0) (%s %s %s); } } );\n' \
+        "$b" "$b" "$b" > "$cr/system/topoSetDict"
+    if [ "$b" = 0.05 ]; then
+        (cd "$cr" && blockMesh > log.blockMesh 2>&1) || { echo "cavityRefineFromRefined: blockMesh failed"; exit 1; }
+    fi
+    (cd "$cr" && topoSet > "log.topoSet$b" 2>&1 && refineHexMesh box -overwrite > "log.refineHexMesh$b" 2>&1) ||
+        { echo "cavityRefineFromRefined: refineHexMesh failed"; tail "$cr/log.refineHexMesh$b"; exit 1; }
+done
+fd -entry endTime -set 0.04 "$cr/system/controlDict"
+fd -entry writeInterval -set 2 "$cr/system/controlDict"
+cases+=("cavityRefineFromRefined pimpleFoam velaPimple 0.04 U p phi Uf cellLevel")
+tolerance[cavityRefineFromRefined]=1e-10
+refined[cavityRefineFromRefined]=1
+crr="$WORK/cavityRefineFromRefinedRestart"
+rm -rf "$crr" && cp -r "$cr" "$crr"
+fd -entry endTime -set 0.02 "$crr/system/controlDict"
+(cd "$crr" && pimpleFoam > log.start 2>&1) || { echo "cavityRefineFromRefinedRestart: the OpenFOAM start run failed"; tail "$crr/log.start"; exit 1; }
+rm -rf "$crr/0"
+fd -entry endTime -set 0.04 "$crr/system/controlDict"
+fd -entry startFrom -set latestTime "$crr/system/controlDict"
+cases+=("cavityRefineFromRefinedRestart pimpleFoam velaPimple 0.04 U p phi Uf cellLevel")
+tolerance[cavityRefineFromRefinedRestart]=1e-10
+refined[cavityRefineFromRefinedRestart]=1
 # The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
 # cavity's wall functions on every wall. After an unrefinement nut is the
 # mapped one (not the model's function of k and epsilon) until the model
