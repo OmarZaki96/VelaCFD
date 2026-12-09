@@ -735,6 +735,15 @@ wallBoilingCase wallBoiling1D wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.
 # run itself unstable after 0.0024 s (in both codes): 0.002 s.
 wallBoilingCase wallBoilingIATE wallBoilingIATE wall2 1e5 \
     "k.gas k.liquid epsilon.gas epsilon.liquid nut.gas nut.liquid alphat.gas alphat.liquid kappai.gas d.gas" 0.002
+# wallBoiling with kOmegaSST in both phases: the mapped omega inlet samples
+# the wall cells before the omegaWallFunction patches set them, as v1912
+# updates the omega patches in order (without that the fields part at
+# 5e-4 within 20 steps). 20 steps, held to 1e-6: the steam's k still moves
+# by ~6e-8 in the two inlet corner cells from the second step.
+wallBoilingCase wallBoilingKOmegaSST wallBoiling wall2 1e5 \
+    "k.gas k.liquid omega.gas omega.liquid nut.gas nut.liquid alphat.gas alphat.liquid" 0.002
+python3 "$HERE/euler_turbulence_variant.py" kOmegaSST "$WORK/wallBoilingKOmegaSST"
+gate[wallBoilingKOmegaSST]=1e-6
 
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

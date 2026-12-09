@@ -6,6 +6,7 @@
 // are evaluated on cells and boundary faces, as OpenFOAM's volScalarField
 // expressions are, because the boundary values enter the face diffusivities
 // of the k and omega equations. All field work runs in device kernels.
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -269,6 +270,17 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2) {
 
 void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     if (wall_.nWallCells == 0) return;
+    // omega.boundaryFieldRef().updateCoeffs(): patch by patch, the first
+    // omegaWallFunction patch setting the wall cells' omega for all of
+    // them, so a mapped patch before it samples the cells as they were.
+    if (!omegaWallPatches_.empty()) {
+        const label first = *std::min_element(omegaWallPatches_.begin(), omegaWallPatches_.end());
+        fv::PatchUpdateArgs args;
+        args.internal = omega_.internal().data();
+        args.boundary = omega_.boundary().data();
+        for (label p = 0; p < first; ++p)
+            if (omega_.patchField(p).type() == "mapped") omega_.patchField(p).update(args);
+    }
     const FvMeshView m = k_.context().mesh().view();
     const scalar nu0 = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
     const scalar* vf = nuFaces();
