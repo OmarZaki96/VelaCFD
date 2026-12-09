@@ -25,6 +25,7 @@
 #   damBreakSqueezed     the damBreak tank with its right wall moving in
 #                        (displacementLaplacian, correctPhi, 3 sub-cycles),
 #                        to 0.05 s (tolerance 1e-7, see below)
+#   damBreakWithObstacle the adaptive-refinement tutorial (serial), 25 steps
 # The damBreak cases stop before the water hits the right wall: the splash
 # that follows amplifies round-off in OpenFOAM itself (a 1e-14 change of the
 # pressure tolerance moves alpha by 5e-11 at 0.18 s and more after). The
@@ -284,6 +285,32 @@ EOF2
 ) || { echo "damBreakSqueezed set-up failed"; exit 1; }
 cases+=("damBreakSqueezed 0.05 laminar rho")
 tol[damBreakSqueezed]=1e-7
+
+# damBreakWithObstacle: the adaptive-refinement tutorial (3-D, obstacle cut
+# out by topoSet + subsetMesh, dynamicRefineFvMesh on alpha.water every
+# step, up to 2 levels; correctPhi), serially, with a fixed deltaT 0.001 to
+# 0.025 s (the mesh is refined from 4032 to 17080 cells in the first two
+# steps). Later the water hits the obstacle and OpenFOAM's own results jump
+# by 1e-6 when its time steps change by round-off.
+c="$WORK/damBreakWithObstacle"
+tutorialCase damBreakWithObstacle "$c"
+(
+    cd "$c"
+    of topoSet > log.topoSet 2>&1
+    of subsetMesh -overwrite c0 -patch walls > log.subsetMesh 2>&1
+    of setFields > log.setFields 2>&1
+    fd -entry startFrom -set startTime system/controlDict
+    fd -entry adjustTimeStep -set no system/controlDict
+    fd -entry deltaT -set 0.001 system/controlDict
+    fd -entry endTime -set 0.025 system/controlDict
+    fd -entry writeInterval -set 0.025 system/controlDict
+    fd -entry PIMPLE/pRefPoint -remove system/fvSolution
+    fd -entry PIMPLE/pRefValue -remove system/fvSolution
+    fd -entry "$(iso nAlphaCorr)" -remove system/fvSolution
+    rm -f log.*
+) || { echo "damBreakWithObstacle set-up failed"; exit 1; }
+converged "$c"
+cases+=("damBreakWithObstacle 0.025 laminar rho")
 
 # --- run and compare -----------------------------------------------------------
 t=1e-9

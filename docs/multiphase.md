@@ -1517,8 +1517,11 @@ MULES.
   new cell volumes, interpolated within sub-cycles) and divides the face
   volumes by Vsc. The run starts with interFoam's initial CorrectPhi (rAUf =
   1, or the stored rAU with `correctPhi`, written as `rAU`).
+- **Adaptive refinement** (`dynamicRefineFvMesh`): as interFoam's (the
+  solver is rebuilt on each refined mesh with the mapped fields; with
+  `correctPhi` the flux of the mapped Uf is corrected).
 - **Not yet:** `gradAlphaNormal`, `writeIsoFaces` / `writeSurfCells` /
-  `writeBoundedCells`, refining meshes, decomposed runs and coupled
+  `writeBoundedCells`, decomposed runs and coupled
   (cyclic) patches, LTS and ddt schemes other than Euler are refused. The
   advection runs on the host (the interface cells are few and irregular); the
   flow solution stays on the device.
@@ -1533,7 +1536,9 @@ frozen-flow discInConstantFlow tutorial to 4 s; and a sphere carried by a
 uniform flow through a 3-D box whose interior points are moved at random
 (non-planar faces); the sloshingTank2D tutorial (solid-body SDA motion) to
 0.5 s; and damBreakSqueezed, the damBreak tank whose right wall moves in
-(displacementLaplacian, correctPhi, 3 sub-cycles) to 0.05 s. They agree to
+(displacementLaplacian, correctPhi, 3 sub-cycles) to 0.05 s; and the
+damBreakWithObstacle tutorial (adaptive refinement, serial) for 25 steps of
+0.001 s. They agree to
 1e-10 or better, with identical time steps, except damBreakSqueezed (1e-8,
 compared to 1e-7): in its first step the flux through the atmosphere is
 round-off, so the inflow switch of pressureInletOutletVelocity at the top
