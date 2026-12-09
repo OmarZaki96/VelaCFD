@@ -63,7 +63,7 @@ ShallowWaterSolver::ShallowWaterSolver(const std::string& caseDir, std::ostream&
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
-    static io::Dictionary gp;
+    static thread_local io::Dictionary gp;
     gp = io::readDictionary(file, po);
     io::notices().watch(gp, file, {});
     const Vec3 g = readVectorEntry(gp, "g", file);

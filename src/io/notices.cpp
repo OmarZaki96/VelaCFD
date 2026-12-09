@@ -31,7 +31,7 @@ const char* noticeKindName(NoticeKind k) {
 }
 
 Notices& notices() {
-    static Notices n;
+    static thread_local Notices n;
     return n;
 }
 

@@ -40,7 +40,7 @@ inline int rank() { return rankHook() ? rankHook()() : 0; }
 
 // Depth of LocalScope objects alive (see below).
 inline int& localDepth() {
-    static int d = 0;
+    static thread_local int d = 0;
     return d;
 }
 

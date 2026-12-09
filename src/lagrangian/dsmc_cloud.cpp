@@ -110,7 +110,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
     if (!io::fileExists(propsFile_)) throw std::runtime_error(propsFile_ + " not found");
     io::ParseOptions po;
     po.caseDir = case_.dir();
-    static io::Dictionary props;
+    static thread_local io::Dictionary props;
     props = io::readDictionary(propsFile_, po);
     io::notices().watch(props, propsFile_, {});
     typeIdList_ = props.get<std::vector<std::string>>("typeIdList");

@@ -29,7 +29,7 @@ io::Dictionary readConstantDict(const io::Case& c, const std::string& caseDir, c
 }
 
 const io::Dictionary& readPhysicalProperties(const io::Case& c, const std::string& caseDir) {
-    static io::Dictionary d;
+    static thread_local io::Dictionary d;
     d = readConstantDict(c, caseDir, "physicalProperties");
     io::notices().watch(d, c.constantDir() + "/physicalProperties", {});
     return d;
@@ -324,7 +324,7 @@ MagneticSolver::MagneticSolver(const std::string& caseDir, std::ostream& log)
     psi_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, psiData_));
 
     log_ << "Reading transportProperties\n\n";
-    static io::Dictionary tp;
+    static thread_local io::Dictionary tp;
     tp = readConstantDict(case_, caseDir, "transportProperties");
     const std::string tpFile = case_.constantDir() + "/transportProperties";
     io::notices().watch(tp, tpFile, {});

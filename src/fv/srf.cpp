@@ -12,7 +12,7 @@ namespace vela::fv {
 
 namespace {
 std::optional<SrfFrame>& frameStore() {
-    static std::optional<SrfFrame> f;
+    static thread_local std::optional<SrfFrame> f;
     return f;
 }
 }  // namespace
@@ -25,7 +25,7 @@ SrfFrame readSrfFrame(const std::string& caseDir) {
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
-    static io::Dictionary d;  // kept: read once per run
+    static thread_local io::Dictionary d;  // kept: read once per run
     d = io::readDictionary(file, po);
     const std::string model = d.get<std::string>("SRFModel");
     if (model != "rpm") throw std::runtime_error(file + ": SRFModel " + model + " is not supported (rpm)");

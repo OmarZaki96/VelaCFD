@@ -38,7 +38,7 @@ ScalarTransportSolver::ScalarTransportSolver(const std::string& caseDir, std::os
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = caseDir;
-    static io::Dictionary tp;
+    static thread_local io::Dictionary tp;
     tp = io::readDictionary(file, po);
     io::notices().watch(tp, file, {});
     log_ << "Reading diffusivity DT\n\n";
@@ -179,7 +179,7 @@ void zeroUnfixedVelocity(const fv::FvContext& ctx, fv::volVectorField& U) {
 }  // namespace
 
 PotentialSolver::Options& PotentialSolver::options() {
-    static Options o;
+    static thread_local Options o;
     return o;
 }
 

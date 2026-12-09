@@ -258,7 +258,7 @@ void InterSolver::readProperties() {
     po.caseDir = case_.dir();
     const std::string tpFile = case_.dir() + "/constant/transportProperties";
     if (!io::fileExists(tpFile)) throw std::runtime_error(tpFile + " not found");
-    static io::Dictionary tp;  // kept alive for the unread-keyword scan
+    static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(tpFile, po);
     io::notices().watch(tp, tpFile, {});
     transportDict_ = &tp;

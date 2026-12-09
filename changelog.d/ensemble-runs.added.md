@@ -1,0 +1,1 @@
+- `vela ensemble`: runs many cases at once in one process, so that small cases (parameter sweeps) share one GPU. Each case runs on its own host thread and CUDA stream with its own memory pools, graph caches and notices, writes its own log, and gives exactly the bytes of a single run. Gate `tests/ensemble/ensemble_validation.sh`; see docs/ensemble.md.

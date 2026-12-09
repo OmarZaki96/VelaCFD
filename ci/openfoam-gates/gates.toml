@@ -420,3 +420,10 @@ title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) 
 shard = "multiphase-b"
 script = "tests/compressible/overset_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "ensemble"
+title = "Ensemble runs (vela ensemble) bit-identical to single runs"
+shard = "solvers-2"
+script = "tests/ensemble/ensemble_validation.sh"
+estimate = 60

@@ -1663,7 +1663,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     // Surfaces: constant/boundaryRadiationProperties.
     const std::string brp = c.constantDir() + "/boundaryRadiationProperties";
     if (!io::fileExists(brp)) throw std::runtime_error("solarLoad needs " + brp);
-    static std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
+    static thread_local std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
     keep.push_back(std::make_unique<io::Dictionary>(io::readDictionary(brp, c.parseOptions())));
     const io::Dictionary& bdict = *keep.back();
     const auto& patches = ctx.patches();
@@ -2342,7 +2342,7 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
                                           std::ostream& log) {
     const std::string file = c.constantDir() + "/radiationProperties";
     if (!io::fileExists(file)) return nullptr;
-    static std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
+    static thread_local std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
     keep.push_back(std::make_unique<io::Dictionary>(io::readDictionary(file, c.parseOptions())));
     const io::Dictionary& d = *keep.back();
     const bool on = d.getOrDefault<bool>("radiation", true);

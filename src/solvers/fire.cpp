@@ -262,7 +262,7 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
     log_ << "stoichiometric oxygen-fuel ratio :" << num(reaction_.s) << "\n";
 
     // Region models: only inactive ones.
-    static std::vector<std::unique_ptr<io::Dictionary>> keep;
+    static thread_local std::vector<std::unique_ptr<io::Dictionary>> keep;
     if (const io::Dictionary* d = readConstantDict(case_, "reactingCloud1Properties", keep)) {
         const io::Dictionary* sol = d->findDict("solution");
         if (sol && sol->getOrDefault<bool>("active", true))
