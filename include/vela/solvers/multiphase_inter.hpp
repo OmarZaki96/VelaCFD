@@ -38,7 +38,13 @@ public:
     // multiphaseMixture::solve: the phase fractions (sub-cycled), rhoPhi
     // and the mixture viscosity.
     void solveMixture();
-    void solveAlphas(scalar dt);
+    virtual void solveAlphas(scalar dt);
+    // The limited high-order corrections of every phase's flux (the first
+    // part of solveAlphas): flux(phi, alpha_i) plus the pairwise
+    // compression, MULES-limited to [0, 1], then limitSum over the phases.
+    std::vector<fv::surfaceScalarField> limitedCorrections(scalar dt);
+    // alphaPhi_i = corr_i + upwind flux of alpha_i, in place.
+    void addUpwindFlux(label i, fv::surfaceScalarField& corr) const;
     // nHatfv(alpha_i, alpha_j) & Sf (with the contact-angle correction on
     // alpha_i's alphaContactAngle walls if asked), and the curvature -div of
     // the corrected one.
@@ -52,12 +58,23 @@ public:
     void logPhaseFractions(const Array<scalar>& sumAlpha);
     void flushPhaseFractions();
     void initMultiphaseFields();
+    // alpha.<phase> of every phase (with their alphaContactAngle angles),
+    // alpha1, alphas and deltaN.
+    void readPhaseFractions();
 
 protected:
+    // For a derived solver (compressibleMultiphaseInterFoam): only the
+    // common set-up runs; the derived solver reads its phases with
+    // readPhaseFractions(), readSigmas() and readMultiphaseControls().
+    MultiphaseInterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d);
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
 
-private:
+    // sigmas ( (a b) value ... ) of `d`, checked against the phases.
+    void readSigmas(const io::Dictionary& d, const std::string& file);
+    // fvSolution alpha controls: nAlphaSubCycles, cAlpha, each phase's MULES.
+    void readMultiphaseControls();
+
     struct ThetaProps {
         std::string first;  // the pair as written: (first other)
         scalar theta0 = 90, uTheta = 0, thetaA = 0, thetaR = 0;
@@ -73,12 +90,15 @@ private:
         // alphaContactAngle angles per patch, by interface.
         std::vector<std::map<std::pair<std::string, std::string>, ThetaProps>> theta;
     };
-    void readMultiphase();
     scalar sigma(label i, label j) const;
 
     std::vector<Phase> phases_;
     std::map<std::pair<std::string, std::string>, scalar> sigmas_;
     std::unique_ptr<fv::volScalarField> alphas_;
+
+private:
+    void readMultiphase();
+
     Array<scalar> fractionStats_;  // pending logPhaseFractions results (SumsMaxes<2> each)
     label pendingFractions_ = 0;
     Array<scalar> phicMax_;  // device-resident max |phi/|Sf|| (SumsMaxes<0>)

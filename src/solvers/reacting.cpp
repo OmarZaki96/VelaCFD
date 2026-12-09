@@ -14,9 +14,13 @@
 
 namespace vela::solvers {
 
-ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire)
-    : CompressibleSolver(caseDir, log, "PIMPLE", fire, "", fire) {
-    const char* app = fire ? "fireFoam" : rhoThermo ? "rhoReactingFoam" : "reactingFoam";
+ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire,
+                               bool buoyant)
+    : CompressibleSolver(caseDir, log, "PIMPLE", fire || buoyant, "", fire) {
+    const char* app = fire      ? "fireFoam"
+                      : buoyant ? "reactingParcelFoam"
+                      : rhoThermo ? "rhoReactingFoam"
+                                  : "reactingFoam";
     if (!thermo_->multiComponent())
         io::refuse("thermophysicalProperties",
                    std::string(app) + " needs a multi-component mixture (multiComponentMixture or reactingMixture)");
@@ -24,7 +28,8 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
         io::refuse("thermophysicalProperties",
                    std::string(app) + " uses hePsiThermo" + (fire ? std::string() : " (heRhoThermo: rhoReactingFoam)"));
     if (rhoThermo && thermo_->psiThermo())
-        io::refuse("thermophysicalProperties", "rhoReactingFoam uses heRhoThermo (hePsiThermo: reactingFoam)");
+        io::refuse("thermophysicalProperties", std::string(app) + " uses heRhoThermo" +
+                                                   (buoyant ? std::string() : " (hePsiThermo: reactingFoam)"));
     setupSpecies(rhoThermo, fire);
     if (fire) {
         // fireFoam: the combustion model, transport and pressure corrector
@@ -37,8 +42,9 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
     if (d.getOrDefault<bool>("consistent", false))
         io::refuse("PIMPLE", std::string(app) + ": consistent is not supported yet");
     if (lts_) io::refuse("ddtSchemes", std::string(app) + ": local time stepping (localEuler) is not supported yet");
-    // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's.
-    legacyPressure_ = !rhoThermo;
+    // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's
+    // (reactingParcelFoam: correctPressurePRgh).
+    legacyPressure_ = !rhoThermo && !buoyant;
 }
 
 void ReactingSolver::addEnergySource(fv::fvScalarMatrix& E) {
