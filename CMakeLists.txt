@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
   src/mesh/overset.cpp
@@ -107,6 +108,7 @@ set(VELA_CUDA_SOURCES
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
+  src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
   src/fv/coded_source.cpp
@@ -148,6 +150,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
   src/solvers/srf.cpp
+  src/solvers/adjoint_optimisation.cpp
+  src/solvers/adjoint_turbulence.cpp
+  src/solvers/adjoint_parameterisation.cpp
   src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
@@ -230,11 +235,24 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_baffles.cpp
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/transform_points.cpp
+  src/utilities/create_external_coupled_patch_geometry.cpp
+  src/utilities/face_agglomerate.cpp
+  src/utilities/primitive_patch.cpp
+  src/utilities/view_factors_gen.cpp
+  src/utilities/mirror_mesh.cpp
+  src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
+  src/utilities/extrude_to_region_mesh.cpp
   src/utilities/merge_meshes.cpp
+  src/utilities/reconstruct_par_mesh.cpp
   src/utilities/refine_mesh.cpp
   src/utilities/set_alpha_field.cpp
   src/utilities/surface_feature_extract.cpp
+  src/utilities/tri_surface_io.cpp
+  src/utilities/surface_refine_red_green.cpp
+  src/utilities/surface_transform_points.cpp
+  src/utilities/foam_dictionary.cpp
+  src/utilities/foam_list.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

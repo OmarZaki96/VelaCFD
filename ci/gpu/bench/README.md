@@ -48,6 +48,13 @@ and run.
 - Too many ranks make OpenFOAM slower, not faster (run 9 put 128 ranks on a
   12k-cell mesh: 2.6 s per iteration against 0.013 s serial), hence the
   cells-per-rank rule; the log states the rank count per case.
+- Vela runs the cases as written (OpenFOAM-identical GAMG agglomeration and
+  solvers). brae swaps the pressure solver for its own AMG-PCG; Vela's
+  closest opt-ins can be shown as extra rows with `EXTRA_RUNS`, e.g.
+  `pitzDailyLaminar_r20 weights VELA_GAMG_FACE_WEIGHTS=magnitude` (plain
+  face-area agglomeration: 3.7x fewer V-cycles at 4.9M cells) and
+  `pitzDailyPimple_r3 krylov VELA_KRYLOV_ACCELERATION=1` (PCG with a GAMG
+  preconditioner: 62 -> 44 ms/step on an A100). Label them as opt-ins.
 - The transient pitzDaily cases hold deltaT fixed at a tenth of the
   tutorial's, divided by the refinement factor (max Courant number about 2).
   The tutorial's 1e-4 relies on adjustTimeStep; held fixed it diverges in

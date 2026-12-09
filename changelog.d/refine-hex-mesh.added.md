@@ -1,0 +1,1 @@
+- `vela refineHexMesh` refines the hexahedra of a cellSet 2x2x2, identical to OpenFOAM v1912 (mesh, cellLevel, pointLevel, level0Edge, refinementHistory).

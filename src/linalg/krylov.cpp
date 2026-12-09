@@ -194,6 +194,8 @@ void initComponents(const LduMatrix& A, const std::vector<Span<const scalar>>& d
     for (int d = 0; d < nc; ++d) xRef[d] = X.v[d] / (n > 0 ? scalar(n) : scalar(1));
     const scalar r0 = xRef[0], r1 = xRef[1], r2 = xRef[2];
     const LduMatrixView M = A.view();
+    // Jump coupling (scalar solves only): see LduMatrix::setNormShift.
+    const scalar* sh = nc == 1 ? A.normShift() : nullptr;
     const InitSums S = parallel_sum<InitSums>(
         n, VELA_LAMBDA(label c) {
             const scalar xr[maxComponents] = {r0, r1, r2};
@@ -206,8 +208,9 @@ void initComponents(const LduMatrix& A, const std::vector<Span<const scalar>>& d
                 scalar sA = dg;                     // LduMatrix::sumA
                 for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) sA += M.rowCoeff(k);
                 const scalar ref = xr[d] * sA;
-                const scalar a = Ax - ref;
-                const scalar e = C.b[d][c] - ref;
+                const scalar sd = sh ? sh[c] : scalar(0);
+                const scalar a = (Ax + sd) - ref;
+                const scalar e = (C.b[d][c] + sd) - ref;
                 t.nf[d] = (a < 0 ? -a : a) + (e < 0 ? -e : e);
                 const scalar rc = C.b[d][c] - dg * x[c] - off;  // residualSumMag
                 t.res[d] = rc < 0 ? -rc : rc;

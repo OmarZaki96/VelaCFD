@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <ostream>
 #include <random>
 #include <sstream>
@@ -39,6 +40,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/mesh/dynamic_refinement.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/mesh/refined_base_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -342,15 +344,38 @@ void IncompressibleSolver::createRefinement() {
     }
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
     const bool restart = io::fileExists(timeMesh + "/faces");
-    if (io::fileExists(case_.dir() + "/constant/polyMesh/cellLevel"))
-        io::refuse("dynamicMesh",
-                   "dynamicRefineFvMesh starting from a refined constant/polyMesh (with a cellLevel) "
-                   "is not supported yet");
     if (restart && !io::fileExists(timeMesh + "/pointLevel"))
         io::refuse("dynamicMesh", "restarting dynamicRefineFvMesh from " + startTimeName_ +
                                       "/polyMesh without its pointLevel is not supported");
+    // A refined constant/polyMesh (refineHexMesh, or a refined mesh copied
+    // there): OpenFOAM reads its levels and refinementHistory and can undo
+    // that refinement too. The engine starts from the level-0 mesh rebuilt
+    // from them and replays the refinement onto constant/polyMesh.
+    const std::string constMesh = case_.dir() + "/constant/polyMesh";
+    std::optional<PolyMesh> baseMesh;
+    std::vector<label> constPointLevel;
+    if (io::fileExists(constMesh + "/cellLevel")) {
+        if (!io::fileExists(constMesh + "/pointLevel") || !io::fileExists(constMesh + "/refinementHistory"))
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh starting from a refined constant/polyMesh needs its "
+                                      "pointLevel and refinementHistory");
+        for (const Patch& p : polyMesh_->patches)
+            if (p.type.rfind("cyclic", 0) == 0)
+                io::refuse("dynamicMesh", "dynamicRefineFvMesh starting from a refined constant/polyMesh with "
+                                          "coupled patches is not supported yet");
+        try {
+            const PolyMesh constant = restart ? io::readPolyMesh(constMesh) : PolyMesh{};
+            const PolyMesh& refined = restart ? constant : *polyMesh_;
+            constPointLevel = io::readSetLabels(constMesh + "/pointLevel");
+            std::vector<label> splitParent, visibleCells;
+            readRefinementHistory(constMesh + "/refinementHistory", splitParent, visibleCells);
+            baseMesh = refinedBaseMesh(refined, constPointLevel, splitParent, visibleCells);
+        } catch (const std::runtime_error& e) {
+            io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh: refined constant/polyMesh: ") + e.what());
+        }
+    }
     try {
-        r->engine = std::make_unique<DynamicRefinement>(*polyMesh_, c);
+        r->engine = std::make_unique<DynamicRefinement>(baseMesh ? *baseMesh : *polyMesh_, c);
+        if (baseMesh && !restart) r->engine->hex().restore(*polyMesh_, constPointLevel);
     } catch (const std::runtime_error& e) {
         io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh: ") + e.what());
     }

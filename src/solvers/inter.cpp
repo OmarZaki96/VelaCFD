@@ -150,10 +150,11 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
             } else {
                 motionRAU_ = std::make_unique<fv::volScalarField>(*ctx_, "rAU", scalar(1), "calculated");
             }
-        } else if (!meshMoving()) {
-            // The interface normals of the refined mesh come from the
-            // mixture update that follows CorrectPhi.
-            io::refuse("dynamicMesh", "dynamicRefineFvMesh with correctPhi off is not supported yet");
+        } else if (!meshMoving() && io::caseOverlay() && case_.hasField("nHatf", startTimeName_)) {
+            // Without correctPhi the first alpha solve after a refinement
+            // uses the interface normal flux nHatf as mapped (new internal
+            // faces interpolated like phi), not one of the new mesh.
+            nHatf_->values() = makeSurfaceField(*ctx_, case_.readField("nHatf", startTimeName_)).values().clone();
         }
     }
     reportNotices(false);
@@ -377,6 +378,12 @@ const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& n
     if (alpha1_ && name == alpha1_->name()) return alpha1_.get();
     if (alpha2_ && name == alpha2_->name()) return alpha2_.get();
     return nullptr;
+}
+
+void InterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+    if (pd && !pd->getOrDefault<bool>("correctPhi", true))
+        data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
 }
 
 void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {

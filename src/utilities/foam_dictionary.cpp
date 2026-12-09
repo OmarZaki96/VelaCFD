@@ -1,0 +1,569 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// `vela foamDictionary`: OpenFOAM v1912's foamDictionary, matched
+// black-box. The file is read with its FoamFile header kept as the first
+// entry, #include files and $variables expanded and comments dropped; what
+// is printed or written back is that dictionary in OpenFOAM's layout:
+//  - an entry is "<indent><keyword>" padded to column 16 (patterns quoted),
+//    its tokens separated by single spaces ("( 1 0 0 )", "[ 0 1 -1 ... ]"),
+//    then ";"; sub-dictionaries are "keyword", "{", entries indented by 4,
+//    "}"; top-level entries are separated by blank lines;
+//  - numbers: integers as read, others at 6 significant digits (or
+//    -precision); strings quoted with '"' escaped;
+//  - List<T> values: "N{x}" when uniform (N > 1), "N(a b c)" up to 10
+//    numbers or one element, else "\nN\n(\n" one per line ")\n";
+//  - -entry a.b.c (or a/b/c, a:b:c) selects an entry the way OpenFOAM's
+//    scoped search does; -set replaces it in place (a dictionary matched
+//    first by a pattern is emptied, as OpenFOAM does) or appends it, -add
+//    appends a new one, -remove deletes it; the changed file is written
+//    back whole, with VelaCFD's banner in place of OpenFOAM's.
+#include "vela/utilities/foam_dictionary.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+
+#include "vela/io/dictionary.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
+
+namespace vela::utilities {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const char* kTool = "foamDictionary";
+
+int gPrecision = 6;
+
+// A file whose #includeFunc / #includeModel VelaCFD does not expand (it has
+// no OpenFOAM etc templates): only entries outside `functions` are shown.
+std::string gUnexpanded;
+void refuseUnexpanded() {
+    if (!gUnexpanded.empty()) io::refuse(kTool, gUnexpanded + ": #includeFunc / #includeModel are not expanded yet");
+}
+
+// #eval results: OpenFOAM's differ in the last digits (the variables are
+// substituted at a lower precision), so whole-file output is refused.
+bool hasEval(const fs::path& file, int depth) {
+    std::string text;
+    try {
+        text = io::readFileContents(file.string());
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (text.find("#eval") != std::string::npos) return true;
+    if (depth > 8) return false;
+    // Files it includes (relative to it, or $FOAM_CASE = the working directory).
+    std::size_t pos = 0;
+    while ((pos = text.find("#include", pos)) != std::string::npos) {
+        const std::size_t q0 = text.find('"', pos), nl = text.find('\n', pos);
+        pos += 8;
+        if (q0 == std::string::npos || q0 > nl) continue;
+        const std::size_t q1 = text.find('"', q0 + 1);
+        if (q1 == std::string::npos) continue;
+        std::string name = text.substr(q0 + 1, q1 - q0 - 1);
+        const std::string cwd = fs::current_path().string();
+        for (const char* v : {"$FOAM_CASE", "${FOAM_CASE}", "<case>"})
+            if (name.rfind(v, 0) == 0) name = cwd + name.substr(std::string(v).size());
+        if (name.rfind("<system>", 0) == 0) name = cwd + "/system" + name.substr(8);
+        if (name.rfind("<constant>", 0) == 0) name = cwd + "/constant" + name.substr(10);
+        const fs::path inc = fs::path(name).is_absolute() ? fs::path(name) : file.parent_path() / name;
+        if (hasEval(inc, depth + 1)) return true;
+    }
+    return false;
+}
+
+void refuseEval(const std::string& file) {
+    refuseUnexpanded();
+    if (hasEval(file, 0))
+        io::refuse(kTool, file + ": #eval values are not written exactly as OpenFOAM writes them yet");
+}
+
+std::string num(double v) {
+    std::ostringstream os;
+    os << std::setprecision(gPrecision) << v;
+    return os.str();
+}
+
+std::string quoted(const std::string& s) {
+    std::string o = "\"";
+    unsigned backslash = 0;
+    for (char c : s) {
+        if (c == '\\') {
+            ++backslash;
+            continue;
+        } else if (c == '\n' || c == '"') {
+            ++backslash;
+        }
+        while (backslash) {
+            o += '\\';
+            --backslash;
+        }
+        o += c;
+    }
+    o += '"';
+    return o;
+}
+
+// One element of a List<T> compound (components in parentheses).
+std::string element(const io::CompoundList& c, std::size_t i) {
+    const std::size_t nc = static_cast<std::size_t>(c.nComponents);
+    auto comp = [&](std::size_t k) {
+        return c.isLabel ? std::to_string(c.labels[i * nc + k]) : num(c.data[i * nc + k]);
+    };
+    if (nc == 1) return comp(0);
+    std::string o = "(";
+    for (std::size_t k = 0; k < nc; ++k) o += (k ? " " : "") + comp(k);
+    return o + ")";
+}
+
+std::string compound(const io::CompoundList& c) {
+    if (c.elementType == "bool") io::refuse(kTool, "List<bool> values are not supported yet");
+    const std::size_t n = c.size();
+    std::string o = c.typeName + " ";
+    bool uniform = n > 1;
+    const std::size_t nc = static_cast<std::size_t>(c.nComponents);
+    for (std::size_t i = 1; uniform && i < n; ++i)
+        for (std::size_t k = 0; k < nc; ++k)
+            if (c.isLabel ? c.labels[i * nc + k] != c.labels[k] : c.data[i * nc + k] != c.data[k]) uniform = false;
+    if (uniform) return o + std::to_string(n) + "{" + element(c, 0) + "}";
+    if (n <= 10) {
+        o += std::to_string(n) + "(";
+        for (std::size_t i = 0; i < n; ++i) o += (i ? " " : "") + element(c, i);
+        return o + ")";
+    }
+    o += "\n" + std::to_string(n) + "\n(\n";
+    for (std::size_t i = 0; i < n; ++i) o += element(c, i) + "\n";
+    return o + ")\n";
+}
+
+std::string token(const io::Token& t) {
+    using T = io::Token::Type;
+    switch (t.type) {
+        case T::Punctuation:
+            return std::string(1, t.punct);
+        case T::Word:
+            return t.text;
+        case T::String:
+            return quoted(t.text);
+        case T::Variable:
+            return "$" + t.text;
+        case T::Verbatim:
+            return "#{" + t.text + "#}";
+        case T::Label:
+            // Integers beyond a 32-bit label are read as scalars.
+            if (t.labelValue > 2147483647 || t.labelValue < -2147483648LL)
+                return num(static_cast<double>(t.labelValue));
+            return std::to_string(t.labelValue);
+        case T::Scalar:
+            return num(t.scalarValue);
+        case T::Compound:
+            return compound(*t.compound);
+        default:
+            io::refuse(kTool, "a value with the token '" + t.toString() + "'");
+    }
+    return {};
+}
+
+// OpenFOAM's tokens are separated by single spaces. Its words differ from
+// VelaCFD's: '/' always splits them ("J/kg" is J / kg) and a ']' (or '[')
+// directly after a word belongs to it ("[ m s^-1]").
+std::string tokens(const io::TokenList& tl) {
+    std::string o;
+    for (std::size_t i = 0; i < tl.size(); ++i) {
+        const io::Token& t = tl[i];
+        const bool glue = i > 0 && t.glued && (t.isPunct(']') || t.isPunct('[')) && tl[i - 1].isWord();
+        if (i && !glue) o += ' ';
+        if (t.isWord() && t.text.find('/') != std::string::npos) {
+            for (char c : t.text) {
+                if (c == '/')
+                    o += " / ";
+                else
+                    o += c;
+            }
+        } else {
+            o += token(t);
+        }
+    }
+    return o;
+}
+
+std::string keyword(const io::Entry& e) { return e.quoted() ? quoted(e.keyword()) : e.keyword(); }
+
+void writeEntry(std::string& out, const io::Entry& e, int level);
+
+void writeEntries(std::string& out, const io::Dictionary& d, int level, bool extraNewLine) {
+    const std::vector<const io::Entry*> es = d.entries();
+    for (std::size_t i = 0; i < es.size(); ++i) {
+        writeEntry(out, *es[i], level);
+        if (extraNewLine && i + 1 < es.size()) out += "\n";
+    }
+}
+
+void writeEntry(std::string& out, const io::Entry& e, int level) {
+    const std::string pad(static_cast<std::size_t>(4 * level), ' ');
+    const std::string kw = keyword(e);
+    if (e.isDict()) {
+        out += pad + kw + "\n" + pad + "{\n";
+        writeEntries(out, e.dict(), level + 1, false);
+        out += pad + "}\n";
+    } else {
+        out += pad + kw;
+        out.append(static_cast<std::size_t>(std::max<int>(1, 16 - static_cast<int>(kw.size()))), ' ');
+        out += tokens(e.stream()) + ";\n";
+    }
+}
+
+// The dictionary printed as `os << dict` (a sub-dictionary block).
+std::string dictBlock(const io::Dictionary& d) {
+    std::string out = "\n{\n";
+    writeEntries(out, d, 1, false);
+    return out + "}\n";
+}
+
+std::string entryText(const io::Entry& e) {
+    std::string s;
+    writeEntry(s, e, 0);
+    return s;
+}
+
+// OpenFOAM's non-recursive search: literal keys first, then patterns
+// (last pattern first) when `patterns`.
+const io::Entry* find(const io::Dictionary& d, const std::string& key, bool patterns) {
+    return d.findEntry(key, false, patterns);
+}
+
+const io::Entry* searchDotScoped(const io::Dictionary& d, const std::string& key, bool patterns) {
+    std::size_t pos = key.find('.');
+    if (pos == std::string::npos) return find(d, key, patterns);
+    if (pos == 0) {
+        // Leading dots go up: the dictionary has no parent at top level.
+        const io::Dictionary* dp = &d;
+        ++pos;
+        for (std::size_t i = 1; i < key.size() && key[i] == '.'; ++i, ++pos) {
+            if (!dp->parent())
+                throw std::runtime_error("No parent of current dictionary when searching for " + key.substr(1));
+            dp = dp->parent();
+        }
+        return searchDotScoped(*dp, key.substr(pos), patterns);
+    }
+    const io::Entry* e = searchDotScoped(d, key.substr(0, pos), patterns);
+    if (!e) {
+        while (!(e && e->isDict())) {
+            pos = key.find('.', pos + 1);
+            e = find(d, key.substr(0, pos), patterns);
+            if (pos == std::string::npos) return e;
+        }
+    }
+    if (e->isDict()) return searchDotScoped(e->dict(), key.substr(pos), patterns);
+    return e;
+}
+
+const io::Entry* searchScoped(const io::Dictionary& d, const std::string& key, bool patterns) {
+    if (key.find('/') != std::string::npos) {
+        const io::Dictionary* dp = &d;
+        if (key[0] == '/')
+            while (dp->parent()) dp = dp->parent();
+        std::vector<std::string> parts;
+        std::size_t s = 0;
+        while (s <= key.size()) {
+            const std::size_t e = key.find('/', s);
+            const std::string part = key.substr(s, e == std::string::npos ? std::string::npos : e - s);
+            if (!part.empty()) parts.push_back(part);
+            if (e == std::string::npos) break;
+            s = e + 1;
+        }
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            const std::string& p = parts[i];
+            if (p == ".") continue;
+            if (p == "..") {
+                if (!dp->parent())
+                    throw std::runtime_error("No parent of current dictionary when searching for " + key);
+                dp = dp->parent();
+                continue;
+            }
+            // Each '/' component is made a valid word first (quotes and
+            // other invalid characters dropped).
+            std::string w;
+            for (char c : p)
+                if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != ';' && c != '{' &&
+                    c != '}')
+                    w += c;
+            const io::Entry* e = find(*dp, w, patterns);
+            if (!e) return nullptr;
+            if (i + 1 == parts.size()) return e;
+            if (!e->isDict()) return nullptr;
+            dp = &e->dict();
+        }
+        return nullptr;
+    }
+    if (key[0] == ':' || key[0] == '^') {
+        const io::Dictionary* dp = &d;
+        while (dp->parent()) dp = dp->parent();
+        return searchDotScoped(*dp, key.substr(1), patterns);
+    }
+    return searchDotScoped(d, key, patterns);
+}
+
+io::Dictionary& lookupScopedDict(io::Dictionary& d, const std::string& name) {
+    if (name.empty()) return d;
+    const io::Entry* e = searchScoped(d, name, false);
+    if (!e || !e->isDict()) throw std::runtime_error("'" + name + "' not found in dictionary or is not a dictionary");
+    return const_cast<io::Entry*>(e)->dict();
+}
+
+void removeDict(io::Dictionary& d, const io::Dictionary& ref) {
+    for (const io::Entry* r : ref.entries()) {
+        io::Entry* e = d.findEntry(r->keyword(), false, false);
+        bool purge = false;
+        if (e && e->isDict()) {
+            if (r->isDict()) {
+                removeDict(e->dict(), r->dict());
+                purge = e->dict().empty();
+            }
+        } else if (e && !r->isDict()) {
+            purge = entryText(*e) == entryText(*r);
+        }
+        if (purge) d.remove(r->keyword());
+    }
+}
+
+// The file with its FoamFile header as the first entry.
+io::Dictionary readWithHeader(const std::string& file) {
+    io::FileHeader h;
+    io::ParseOptions po;
+    po.caseDir = fs::current_path().string();
+    std::vector<std::string> warnings;
+    po.warnings = &warnings;
+    io::Dictionary body;
+    try {
+        body = io::readDictionary(file, po, &h);
+    } catch (const io::ParseError& e) {
+        // OpenFOAM passes over some variables it cannot find; VelaCFD stops.
+        if (std::string(e.what()).find("undefined variable") != std::string::npos)
+            io::refuse(kTool, std::string(e.what()) + " (OpenFOAM may skip it)");
+        if (std::string(e.what()).find("where a keyword was expected") != std::string::npos)
+            io::refuse(kTool, std::string(e.what()) + " (files that are a bare list are not supported yet)");
+        if (std::string(e.what()).rfind("FoamFile/", 0) == 0)
+            io::refuse(kTool, std::string(e.what()) + " (a FoamFile header entry VelaCFD cannot read)");
+        throw;
+    }
+    for (const std::string& w : warnings)
+        if (w.find("includeFunc") != std::string::npos || w.find("includeModel") != std::string::npos)
+            gUnexpanded = file;
+    io::Dictionary d;
+    if (h.present) d.set("FoamFile", h.dict);
+    d.merge(body, io::Dictionary::MergeMode::Overwrite);
+    return d;
+}
+
+std::string banner() {
+    return "/*--------------------------------*- C++ -*----------------------------------*\\\n"
+           "  VelaCFD (OpenFOAM-compatible case file)\n"
+           "\\*---------------------------------------------------------------------------*/\n";
+}
+
+std::string divider() { return "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n"; }
+
+}  // namespace
+
+int runFoamDictionary(const std::vector<std::string>& argv) {
+    try {
+        std::optional<std::string> entryName, setValue, addValue, diffFile;
+        bool keywords = false, value = false, remove = false, expand = false;
+        std::vector<std::string> files;
+        gPrecision = 6;
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            const bool more = i + 1 < argv.size();
+            if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]\n"
+                             "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision <n>] <dict>\n"
+                             "Print, query and change a dictionary file, as OpenFOAM's foamDictionary does.\n";
+                return 0;
+            } else if (s == "-entry" && more) {
+                entryName = argv[++i];
+            } else if (s == "-set" && more) {
+                setValue = argv[++i];
+            } else if (s == "-add" && more) {
+                addValue = argv[++i];
+            } else if (s == "-diff" && more) {
+                diffFile = argv[++i];
+            } else if (s == "-precision" && more) {
+                const std::string p = argv[++i];
+                std::size_t used = 0;
+                int v = 0;
+                try {
+                    v = std::stoi(p, &used);
+                } catch (const std::exception&) {
+                    used = 0;
+                }
+                if (used != p.size() || v < 0) throw std::runtime_error("-precision: cannot read '" + p + "'");
+                if (v > 0) gPrecision = v;
+            } else if (s == "-keywords") {
+                keywords = true;
+            } else if (s == "-value") {
+                value = true;
+            } else if (s == "-remove") {
+                remove = true;
+            } else if (s == "-expand") {
+                expand = true;
+            } else if (!s.empty() && s[0] == '-') {
+                io::refuse(kTool, s + " is not supported yet");
+            } else {
+                files.push_back(s);
+            }
+        }
+        if (files.size() != 1) throw std::runtime_error("expected one dictionary file (vela foamDictionary -help)");
+        const std::string file = files[0];
+        if (!fs::is_regular_file(file)) throw std::runtime_error("Cannot open file " + file);
+        gUnexpanded.clear();
+        io::Dictionary dict = readWithHeader(file);
+
+        if (expand) {
+            refuseEval(file);
+            std::cout << banner() << "//\n// " << file << "\n//\n";
+            std::string s;
+            writeEntries(s, dict, 0, true);
+            std::cout << s << divider();
+            return 0;
+        }
+        std::optional<io::Dictionary> diffDict;
+        if (diffFile) {
+            if (!fs::is_regular_file(*diffFile)) throw std::runtime_error("Cannot open file " + *diffFile);
+            diffDict = readWithHeader(*diffFile);
+        }
+
+        bool changed = false;
+        if (entryName) {
+            std::string scoped = *entryName;
+            // OpenFOAM reads the name as one word, which stops at a quote.
+            if (scoped.find_first_of("\"'") != std::string::npos)
+                io::refuse(kTool, "-entry names with quotes (OpenFOAM reads only the part before the quote)");
+            if (scoped.find('/') == std::string::npos && scoped.find(':') != std::string::npos) {
+                std::string up;
+                std::size_t s = 0;
+                while (s <= scoped.size()) {
+                    const std::size_t e = scoped.find(':', s);
+                    const std::string part = scoped.substr(s, e == std::string::npos ? std::string::npos : e - s);
+                    if (!part.empty()) up += (up.empty() ? "" : ".") + part;
+                    if (e == std::string::npos) break;
+                    s = e + 1;
+                }
+                scoped = up;
+            }
+            std::string dictPart, key = scoped;
+            {
+                std::size_t i = scoped.rfind('/');
+                if (i == std::string::npos) i = scoped.rfind('.');
+                if (i != std::string::npos) {
+                    dictPart = scoped.substr(0, i);
+                    key = scoped.substr(i + 1);
+                }
+            }
+            if (setValue || addValue || remove) refuseEval(file);
+            if (scoped.rfind("functions", 0) == 0 || scoped.rfind("/functions", 0) == 0 ||
+                scoped.rfind(":functions", 0) == 0)
+                refuseUnexpanded();
+            if (setValue || addValue) {
+                const bool overwrite = setValue.has_value();
+                const std::string text = key + ' ' + (overwrite ? *setValue : *addValue) + ';';
+                if (text.find('$') != std::string::npos || text.find('#') != std::string::npos)
+                    io::refuse(kTool, "values with $variables or #directives are not supported yet");
+                io::Dictionary parsed = io::parseDictionary(text, "<value>");
+                const std::vector<const io::Entry*> pe = parsed.entries();
+                if (pe.size() != 1) throw std::runtime_error("cannot read the value '" + text + "'");
+                io::Dictionary& d = lookupScopedDict(dict, dictPart);
+                const io::Entry& ne = *pe[0];
+                std::unique_ptr<io::Entry> copy =
+                    ne.isDict() ? std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(),
+                                                              std::make_unique<io::Dictionary>(ne.dict()))
+                                : std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(), ne.stream());
+                copy->setQuoted(ne.quoted());
+                if (overwrite) {
+                    // A dictionary matched (patterns too) is emptied so that
+                    // the merge replaces it.
+                    if (io::Entry* m = d.findEntry(ne.keyword(), false, true); m && m->isDict()) m->dict().clear();
+                    d.add(std::move(copy), io::Dictionary::MergeMode::Merge);
+                } else {
+                    if (d.findEntry(ne.keyword(), false, false))
+                        std::cerr << "--> FOAM Warning : Attempt to add entry " << ne.keyword()
+                                  << " which already exists in dictionary\n";
+                    else
+                        d.add(std::move(copy), io::Dictionary::MergeMode::Protect);
+                }
+                changed = true;
+                if (const io::Entry* e = searchScoped(dict, scoped, true)) std::cout << entryText(*e);
+            } else if (remove) {
+                io::Dictionary& d = lookupScopedDict(dict, dictPart);
+                d.remove(key);
+                changed = true;
+            } else {
+                if (diffDict) {
+                    io::Dictionary& d1 = lookupScopedDict(dict, dictPart);
+                    io::Dictionary& d2 = lookupScopedDict(*diffDict, dictPart);
+                    io::Entry* e1 = d1.findEntry(key, false, true);
+                    const io::Entry* e2 = d2.findEntry(key, false, true);
+                    if (e1 && e2) {
+                        if (entryText(*e1) == entryText(*e2))
+                            d1.remove(key);
+                        else if (e1->isDict() && e2->isDict())
+                            removeDict(e1->dict(), e2->dict());
+                    }
+                }
+                const io::Entry* e = searchScoped(dict, scoped, true);
+                if (!e) {
+                    std::cerr << "--> VelaCFD FATAL ERROR (vela foamDictionary):\nCannot find entry " << scoped << "\n";
+                    return 1;
+                }
+                if (keywords) {
+                    if (e->isDict())
+                        for (const io::Entry* k : e->dict().entries()) std::cout << keyword(*k) << "\n";
+                } else if (value) {
+                    if (e->isDict())
+                        std::cout << dictBlock(e->dict());
+                    else
+                        std::cout << tokens(e->stream()) << "\n";
+                } else {
+                    std::cout << entryText(*e);
+                }
+            }
+        } else if (keywords) {
+            for (const io::Entry* e : dict.entries()) std::cout << keyword(*e) << "\n";
+        } else if (diffDict) {
+            refuseEval(file);
+            removeDict(dict, *diffDict);
+            std::string s;
+            writeEntries(s, dict, 0, true);
+            std::cout << s;
+        } else {
+            refuseEval(file);
+            std::string s;
+            writeEntries(s, dict, 0, true);
+            std::cout << s;
+        }
+
+        if (changed) {
+            std::string s = banner() + divider();
+            writeEntries(s, dict, 0, true);
+            s += io::fileFooter();
+            io::writeFileContents(file, s, false);
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela foamDictionary):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+}
+
+}  // namespace vela::utilities

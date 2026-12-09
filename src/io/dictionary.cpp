@@ -81,6 +81,7 @@ Dictionary::Dictionary(const Dictionary& other) : name_(other.name_), source_(ot
         }
         copy->pattern_ = e->pattern_;
         copy->line_ = e->line_;
+        copy->quoted_ = e->quoted_;
         copy->used_ = e->used_;
         adopt(*copy);
         entries_.push_back(std::move(copy));
@@ -212,12 +213,13 @@ Entry* Dictionary::findEntry(std::string_view key, bool recursive, bool patterns
     return const_cast<Entry*>(static_cast<const Dictionary*>(this)->findEntry(key, recursive, patterns));
 }
 
-const Entry* Dictionary::findScoped(std::string_view key) const {
+const Entry* Dictionary::findScoped(std::string_view key, bool patterns) const {
     if (key.empty()) return nullptr;
 
-    // Like OpenFOAM, variables match regex keywords too, so
-    // "(U|k)Final" { $U; } picks up a "(U|k)" entry.
-    if (key.find_first_of(":^!/.") == std::string_view::npos) return findEntry(key, true, true);
+    // Like OpenFOAM, a "$name;" entry matches regex keywords too, so
+    // "(U|k)Final" { $U; } picks up a "(U|k)" entry; variables inside values
+    // match literal keywords only (patterns = false).
+    if (key.find_first_of(":^!/.") == std::string_view::npos) return findEntry(key, true, patterns);
     // Keywords may legitimately contain '.' (e.g. "0.5"): try the whole key.
     if (const Entry* e = findEntry(key, true, false)) return e;
 
@@ -249,7 +251,7 @@ const Entry* Dictionary::findScoped(std::string_view key) const {
     while (!rest.empty()) {
         const std::size_t sep = rest.find_first_of("./");
         const std::string_view head = rest.substr(0, sep);
-        const Entry* e = d->findEntry(head, first, true);
+        const Entry* e = d->findEntry(head, first, patterns);
         first = false;
         if (!e) return nullptr;
         if (sep == std::string_view::npos) return e;
@@ -372,6 +374,7 @@ void Dictionary::merge(const Dictionary& other, MergeMode mode) {
             copy = std::make_unique<Entry>(e->keyword_, false, e->tokens_);
         copy->pattern_ = e->pattern_;
         copy->line_ = e->line_;
+        copy->quoted_ = e->quoted_;
         copy->used_ = e->used_;
         add(std::move(copy), mode);
     }
