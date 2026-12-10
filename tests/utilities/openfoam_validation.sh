@@ -136,6 +136,12 @@
 #                 surfaces for the flange STL, a jittered OBJ grid, a box OBJ
 #                 and a six-solid STL with global, per-region and regex
 #                 autoPatch modifiers; cut refused; control
+#   extrude2DMesh `vela extrude2DMesh` against extrude2DMesh: log and mesh for
+#                 jittered quad/triangle surfaces (MeshedSurface.obj, one
+#                 with a hole and OBJ groups) and 2-D polyMeshes built from
+#                 them, linearDirection/sector/wedge, layers with expansion,
+#                 binary, -overwrite; wedge on its axis and linearNormal
+#                 refused; control
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
 #                 log and every part file for the mixerVessel stirrer
 #                 (tutorial call), baffles, vessel and a cube with a fin
@@ -3689,6 +3695,139 @@ EOF
     echo "ok   surfacePatch: $spa_ok repatchings identical"
     spa refuse cut cut
     spa control control flange
+    rm -rf "${S:?}"
+fi
+
+if selected extrude2DMesh; then
+    S=$WORK/e2d-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base/system"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/base/system/"
+    # Jittered grids of quads and triangles (counter-clockwise), one with a
+    # hole and OBJ groups (more open edges than OpenFOAM's EdgeMap holds
+    # before it grows), and 2-D polyMeshes (2-point faces) built from them.
+    python3 - "$S" <<'EOF'
+import sys, os, random
+S = sys.argv[1]
+def surf(seed, n, out, hole):
+    random.seed(seed)
+    P = [(i + random.uniform(-.25, .25) * (0 < i < n), 1 + j + random.uniform(-.25, .25) * (0 < j < n), 0.0)
+         for j in range(n + 1) for i in range(n + 1)]
+    faces = []
+    for j in range(n):
+        for i in range(n):
+            if hole and n // 3 <= i < 2 * n // 3 and n // 3 <= j < 2 * n // 3:
+                continue
+            a = j * (n + 1) + i
+            b, c, d = a + 1, a + n + 2, a + n + 1
+            r = random.random()
+            faces += [[a, b, c, d]] if r < 0.5 else [[a, b, c], [a, c, d]] if r < 0.75 else [[a, b, d], [b, c, d]]
+    with open(out, 'w') as f:
+        for p in P:
+            f.write('v %.9g %.9g %.9g\n' % p)
+        for k, fc in enumerate(faces):
+            if hole and k % 7 == 0:
+                f.write('g g%d\n' % (k % 3))
+            f.write('f ' + ' '.join(str(v + 1) for v in fc) + '\n')
+    return P, faces
+def poly2d(P, cells, out):
+    emap = {}
+    for c, f in enumerate(cells):
+        for i in range(len(f)):
+            a, b = f[i], f[(i + 1) % len(f)]
+            emap.setdefault((min(a, b), max(a, b)), []).append((c, (a, b)))
+    internal, bnd = [], {'lower': [], 'rest': []}
+    for v in emap.values():
+        if len(v) == 2:
+            (c0, e0), (c1, _) = sorted(v)
+            internal.append((c0, c1, e0))
+        else:
+            c, e = v[0]
+            bnd['lower' if 0.5 * (P[e[0]][1] + P[e[1]][1]) < 1 + 1e-9 else 'rest'].append((c, e))
+    internal.sort()
+    faces = [e for _, _, e in internal]
+    own = [c for c, _, _ in internal]
+    nei = [c for _, c, _ in internal]
+    starts = {}
+    for k in ('lower', 'rest'):
+        starts[k] = len(faces)
+        for c, e in sorted(bnd[k]):
+            faces.append(e)
+            own.append(c)
+    os.makedirs(out)
+    def write(name, cls, body, note=''):
+        with open(out + '/' + name, 'w') as f:
+            f.write('FoamFile { version 2.0; format ascii; class %s; %s location "constant/polyMesh"; object %s; }\n%s'
+                    % (cls, note, name, body))
+    note = 'note "nPoints:%d  nCells:%d  nFaces:%d  nInternalFaces:%d";' % (len(P), len(cells), len(faces), len(internal))
+    write('points', 'vectorField', '%d\n(\n' % len(P) + ''.join('(%.12g %.12g %.12g)\n' % p for p in P) + ')\n')
+    write('faces', 'faceList', '%d\n(\n' % len(faces) + ''.join('2(%d %d)\n' % e for e in faces) + ')\n')
+    write('owner', 'labelList', '%d\n(\n' % len(own) + ''.join('%d\n' % x for x in own) + ')\n', note)
+    write('neighbour', 'labelList', '%d\n(\n' % len(nei) + ''.join('%d\n' % x for x in nei) + ')\n', note)
+    write('boundary', 'polyBoundaryMesh', '2\n(\n lower { type wall; inGroups 1(wall); nFaces %d; startFace %d; }\n'
+          ' rest { type patch; nFaces %d; startFace %d; }\n)\n'
+          % (len(bnd['lower']), starts['lower'], len(bnd['rest']), starts['rest']))
+small = surf(3, 3, S + '/small.obj', False)
+big = surf(5, 30, S + '/big.obj', True)
+poly2d(*small, S + '/small2D')
+poly2d(*big, S + '/big2D')
+EOF
+    e2dict() {  # name model patchType nLayers ratio coeffs
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object extrude2DMeshDict; }\nextrudeModel %s;\npatchInfo {}\npatchType %s;\nnLayers %s;\nexpansionRatio %s;\n%s\n' \
+            "$2" "$3" "$4" "$5" "$6" >"$S/$1.dict"
+    }
+    e2dict lin2 linearDirection empty 2 1.0 'linearDirectionCoeffs { direction (0 0 1); thickness 0.1; }'
+    e2dict lin4 linearDirection empty 4 0.8 'linearDirectionCoeffs { direction (0.1 0.2 2); thickness 0.1; }'
+    e2dict wedge wedge wedge 1 1 'sectorCoeffs { point (0 -1 0); axis (1 0 0); angle 10; }'
+    e2dict sector3 sector patch 3 1.3 'sectorCoeffs { axisPt (0.5 -2 0.1); axis (1 0.05 0); angle 25.5; }'
+    e2dict sector1 sector symmetryPlane 1 1 'sectorCoeffs { point (0 -0.5 0); axis (1 0 0); angle 30; }'
+    e2dict onAxis wedge wedge 1 1 'sectorCoeffs { point (0 1 0); axis (1 0 0); angle 5; }'
+    e2dict normal linearNormal empty 1 1 'linearNormalCoeffs { thickness 0.1; }'
+    e2dict controlVela linearDirection empty 2 1.0 'linearDirectionCoeffs { direction (0 0 1); thickness 0.1000001; }'
+    e2d_ok=0
+    e2d() {  # expect(pass|refuse|control) name input(small.obj|big.obj|small2D|big2D) dict binary(0|1) args...
+        local expect=$1 n=$2 in=$3 dict=$4 bin=$5 rc=0
+        shift 5
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/base" "$S/of_$n"
+        case $in in
+            *.obj) cp "$S/$in" "$S/of_$n/MeshedSurface.obj" ;;
+            *) mkdir -p "$S/of_$n/constant" && cp -r "$S/$in" "$S/of_$n/constant/polyMesh" ;;
+        esac
+        cp "$S/$dict.dict" "$S/of_$n/system/extrude2DMeshDict"
+        [ "$bin" = 1 ] && sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/of_$n/system/controlDict"
+        cp -r "$S/of_$n" "$S/vela_$n"
+        [ "$expect" = control ] && cp "$S/controlVela.dict" "$S/vela_$n/system/extrude2DMeshDict"
+        (cd "$S/vela_$n" && "$BUILD/vela" extrude2DMesh "$@" >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   extrude2DMesh_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL extrude2DMesh_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && extrude2DMesh "$@" >../of_$n.log 2>&1) || { echo "FAIL extrude2DMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL extrude2DMesh_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log" | sed "s|$S/of_$n|CASE|") \
+            <(sed "s|$S/vela_$n|CASE|" "$S/vela_$n.log") >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   extrude2DMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL extrude2DMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then e2d_ok=$((e2d_ok + 1))
+        else echo "$res" | head -5; echo "FAIL extrude2DMesh_$n differs"; fail=1; fi
+    }
+    e2d pass surface small.obj lin2 0 MeshedSurface
+    e2d pass surfaceOverwrite small.obj lin2 0 MeshedSurface -overwrite
+    e2d pass surfaceHole big.obj lin4 0 MeshedSurface
+    e2d pass surfaceSector big.obj sector1 1 MeshedSurface
+    e2d pass wedge small2D wedge 0 polyMesh2D
+    e2d pass wedgeOverwrite small2D wedge 0 polyMesh2D -overwrite
+    e2d pass wedgeHole big2D wedge 0 polyMesh2D
+    e2d pass sector big2D sector3 1 polyMesh2D
+    e2d pass linear big2D lin4 0 polyMesh2D
+    echo "ok   extrude2DMesh: $e2d_ok extrusions identical"
+    e2d refuse onAxis small2D onAxis 0 polyMesh2D
+    e2d refuse linearNormal small.obj normal 0 MeshedSurface
+    e2d control control small.obj lin2 0 MeshedSurface
     rm -rf "${S:?}"
 fi
 

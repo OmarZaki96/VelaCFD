@@ -62,6 +62,7 @@
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/deformed_geom.hpp"
+#include "vela/utilities/extrude_2d_mesh.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/face_agglomerate.hpp"
@@ -393,6 +394,7 @@ void printHelp() {
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
+              << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
               << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
               << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
@@ -610,6 +612,8 @@ int main(int argc, char** argv) {
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
         return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "extrude2DMesh")
+        return utilities::runExtrude2DMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeMesh")
         return utilities::runExtrudeMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "transformPoints")

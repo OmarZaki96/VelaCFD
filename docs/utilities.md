@@ -1580,6 +1580,28 @@ empty lists, surface fields keep only type and value, and other patch
 types are written back as they are (as OpenFOAM's generic patch fields
 do) unless the controlDict loads libraries, which is refused.
 
+## extrude2DMesh
+
+```bash
+vela extrude2DMesh [-case <dir>] [-overwrite] <polyMesh2D|MeshedSurface>
+```
+
+Extrudes a two-dimensional mesh into layers of cells, as OpenFOAM's
+extrude2DMesh does with `system/extrude2DMeshDict` (`extrudeModel`,
+`nLayers`, `expansionRatio`, `patchType` and the model's `<model>Coeffs`).
+The input is either a polyMesh whose faces are all edges (`polyMesh2D`,
+read from `constant/polyMesh`) or the polygon surface `MeshedSurface.obj`
+in the working directory (`MeshedSurface`: polygons become cells, open
+edges the patch `default`). Patches `front` and `back` of `patchType` are
+added. The `linearDirection`, `sector` and `wedge` models are supported.
+The mesh goes to start + deltaT, or to `constant` with `-overwrite`; the
+points, face order (including OpenFOAM's hash order for the open edges of
+a surface) and log match OpenFOAM's. Meshes with edges OpenFOAM's edge
+collapser would merge (shorter than 1e-4 of the smallest bounding-box
+span, for example a wedge touching its axis), zones, existing front/back
+patches and other extrude models are refused. Validated in the
+`extrude2DMesh` section of `tests/utilities/openfoam_validation.sh`.
+
 ## extrudeMesh
 
 ```bash
