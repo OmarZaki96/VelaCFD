@@ -1528,9 +1528,17 @@ MULES.
   computed by the side whose cell sends the flow out and copied (negated)
   to the other side after the isosurface fluxes and after each bounding
   pass, and the bounds and statistics are global, as OpenFOAM v1912's.
-- **Not yet:** `gradAlphaNormal`, `writeIsoFaces` / `writeSurfCells` /
-  `writeBoundedCells`, other coupled patches (cyclicAMI, rotational
-  cyclics), LTS and ddt schemes other than Euler are refused. The
+- **`gradAlphaNormal yes`**: the interface normals come from
+  `grad(alpha.<phase>)` (its gradSchemes entry, patch values corrected as
+  OpenFOAM's gaussGrad), normalised in the cells, interpolated to the
+  points, normalised there and averaged back to each cell with weights
+  1/|x_point - C|; a surface cell's point values are then the signed
+  distances of its points from the plane through its centre, and the
+  isosurface is cut from those. Refused with symmetry, symmetryPlane and
+  wedge patches (OpenFOAM constrains the point normals there).
+- **Not yet:** `writeIsoFaces` / `writeSurfCells` / `writeBoundedCells`,
+  other coupled patches (cyclicAMI, rotational cyclics), LTS and ddt
+  schemes other than Euler are refused. The
   advection runs on the host (the interface cells are few and irregular); the
   flow solution stays on the device.
 
@@ -1547,7 +1555,10 @@ uniform flow through a 3-D box whose interior points are moved at random
 (displacementLaplacian, correctPhi, 3 sub-cycles) to 0.05 s; and the
 damBreakWithObstacle tutorial (adaptive refinement, serial) for 25 steps of
 0.001 s; and the discInConstantFlowCyclicBCs tutorial (cyclic patches,
-frozen flow) to 10 s. They agree to
+frozen flow) to 10 s; with `gradAlphaNormal`, damBreak to 0.1 s, the
+skewed sphere for 3 steps and the cyclic disc started at a corner (it
+crosses both cyclic pairs) to 1 s (compared to 1e-7: a one-ULP change of U
+moves OpenFOAM's own alpha by 8e-9 there). They agree to
 1e-10 or better, with identical time steps, except damBreakSqueezed (1e-8,
 compared to 1e-7): in its first step the flux through the atmosphere is
 round-off, so the inflow switch of pressureInletOutletVelocity at the top
@@ -1560,7 +1571,8 @@ repeated with rho of water (frozen flow: the velocity) raised by 0.1% in the
 VelaCFD copy and must fail, and a determinism gate requires identical bytes
 from two runs (and different bytes after a one-ULP change of rho).
 `tests/parallel/parallel_validation.sh` runs the damBreak tutorial with
-interIsoFoam to 0.1 s on 4 (2 2 1) and 3 (1 3 1) processors against
+interIsoFoam to 0.1 s on 4 (2 2 1) processors and with `gradAlphaNormal`
+on 3 (1 3 1) processors against
 OpenFOAM v1912 `interIsoFoam -parallel` (agreement ~1e-12) and against
 VelaCFD's serial run.
 

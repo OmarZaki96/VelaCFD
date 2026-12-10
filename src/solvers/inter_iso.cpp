@@ -90,7 +90,8 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     createTurbulence();
     setupCorrectPhiAndMotion();
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
-    if (parallel::nRanks() > 1) iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
+    if (parallel::nRanks() > 1)
+        iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -116,9 +117,17 @@ void InterIsoSolver::readAlphaControls() {
     isoControls_.surfCellTol = ad.getOrDefault<scalar>("surfCellTol", scalar(1e-8));
     isoControls_.snapTol = ad.getOrDefault<scalar>("snapTol", 0);
     isoControls_.clip = ad.getOrDefault<bool>("clip", true);
-    if (ad.getOrDefault<bool>("gradAlphaNormal", false))
-        io::refuse("isoAdvectionGradAlphaNormal",
-                   ad.sourceName() + ": gradAlphaNormal (interface normals from grad(alpha)) is not implemented yet");
+    isoControls_.gradAlphaNormal = ad.getOrDefault<bool>("gradAlphaNormal", false);
+    if (isoControls_.gradAlphaNormal) {
+        // OpenFOAM constrains the interpolated point normals on symmetry
+        // and wedge patches (pointConstraints), which is not done here.
+        for (const auto& patch : polyMeshRef().patches) {
+            if (patch.type == "symmetryPlane" || patch.type == "symmetry" || patch.type == "wedge")
+                io::refuse("isoAdvectionGradAlphaNormal", ad.sourceName() + ": gradAlphaNormal with " + patch.type +
+                                                              " patch '" + patch.name +
+                                                              "' (constrained point normals) is not implemented yet");
+        }
+    }
     for (const char* k : {"writeIsoFaces", "writeSurfCells", "writeBoundedCells"}) {
         if (ad.getOrDefault<bool>(k, false))
             io::refuse("isoAdvectionWrite", ad.sourceName() + ": " + k + " is not implemented yet");
@@ -179,6 +188,13 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
             alphaB[b] = full[static_cast<std::size_t>(nCells + i - nIntP)];
         }
     }
+    // gradAlphaNormal: fvc::grad(alpha1) with its scheme (boundary values
+    // corrected as gaussGrad's) for the interface normals.
+    if (isoControls_.gradAlphaNormal) {
+        const auto g = fv::fvc::grad(*alpha1_, schemes_.grad("grad(alpha." + phase1_ + ")"));
+        iso_->setGradAlpha(g.internalToHost(), g.boundaryToHost());
+    }
+
     // U -= fvc::reconstruct(mesh.phi()) on a moving mesh: the cells and
     // the patches that take arithmetic updates (not fixedValue, mixed,
     // directionMixed, slip and the ones derived from them), with the

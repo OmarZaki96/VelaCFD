@@ -46,6 +46,9 @@ public:
         scalar surfCellTol = scalar(1e-8);
         scalar snapTol = 0;
         bool clip = true;
+        // Interface normals from grad(alpha) (normalised and smoothed
+        // through the points) instead of point-interpolated alpha.
+        bool gradAlphaNormal = false;
     };
 
     IsoAdvection(const PolyMesh& mesh, const Controls& controls);
@@ -73,6 +76,16 @@ public:
     // scaled by Vsc0/Vsc after the isosurface fluxes, before the flux
     // limiting, and surfaceIntegrate divides by Vsc.
     void meshMoved();
+
+    // gradAlphaNormal: grad(alpha) of the cells and of the boundary faces
+    // (index f - nInternalFaces; non-coupled patches), set before each
+    // advect(). As OpenFOAM's normaliseAndSmooth: the cell gradients are
+    // normalised (the boundary values are not), interpolated to the points,
+    // normalised there and averaged back to the cells with weights
+    // 1/|x_point - C|; a surface cell's point values are then the distances
+    // (x_point - C) . n of its points from its centre plane. Collective in
+    // decomposed runs.
+    void setGradAlpha(const std::vector<Vec3>& cellGrad, const std::vector<Vec3>& boundaryGrad);
     const std::vector<scalar>& cellVolumes() const { return geo_.cellVolumes; }
 
     // Decomposed runs: the processor patches. As OpenFOAM's
@@ -114,9 +127,10 @@ private:
     std::unique_ptr<functionObjects::CellPointInterpolation> interp_;
     std::unique_ptr<Cutter> cutter_;
     const std::vector<scalar>* vsc_ = nullptr;
+    std::vector<Vec3> cellN_;  // gradAlphaNormal: smoothed cell normals
     std::vector<parallel::ProcessorPatch> procPatches_;
-    std::vector<char> procFace_;           // per boundary face
-    mutable std::vector<char> procMark_;   // per boundary face: send at the next sync
+    std::vector<char> procFace_;          // per boundary face
+    mutable std::vector<char> procMark_;  // per boundary face: send at the next sync
     void markProc(label f) const {
         if (f >= nInternal_ && !procFace_.empty() && procFace_[static_cast<std::size_t>(f - nInternal_)])
             procMark_[static_cast<std::size_t>(f - nInternal_)] = 1;

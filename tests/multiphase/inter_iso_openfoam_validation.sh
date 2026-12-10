@@ -21,8 +21,13 @@
 #   skewedSphere         a 3-D box with its interior points moved at random
 #                        (non-planar faces, skewed cells), a setAlphaField
 #                        sphere in a frozen uniform flow, 4 steps
+#   damBreakGradAlpha    gradAlphaNormal (interface normals from grad(alpha)),
+#                        to 0.1 s
+#   skewedSphereGradAlpha  skewedSphere with gradAlphaNormal, 3 steps
 #   discInConstantFlowCyclicBCs  the frozen-flow tutorial with cyclic
 #                        patches, to 10 s
+#   discCyclicGradAlpha  the same with gradAlphaNormal and the disc at a
+#                        corner, to 1 s (tolerance 1e-7)
 #   sloshingTank2D       the moving-mesh tutorial (solidBody SDA), to 0.5 s
 #   damBreakSqueezed     the damBreak tank with its right wall moving in
 #                        (displacementLaplacian, correctPhi, 3 sub-cycles),
@@ -130,6 +135,7 @@ damBreakCase() {
 }
 iso() { echo "solvers/\"alpha.water.*\"/$1"; }
 
+declare -A tol aliased
 cases=()
 
 c="$WORK/damBreak"
@@ -178,6 +184,13 @@ rm -f "$c/log.prep"
 fd -entry endTime -set 0.1 "$c/system/controlDict"
 cases+=("damBreakRestart 0.1 laminar rho")
 
+# gradAlphaNormal: interface normals from grad(alpha) (normalised, smoothed
+# through the points) instead of the point-interpolated alpha.
+c="$WORK/damBreakGradAlpha"
+damBreakCase "$c" 0.1
+fd -entry "$(iso gradAlphaNormal)" -set yes "$c/system/fvSolution"
+cases+=("damBreakGradAlpha 0.1 laminar rho")
+
 c="$WORK/discInConstantFlow"
 tutorialCase discInConstantFlow "$c"
 (cd "$c" && of setAlphaField > log.setAlphaField 2>&1) || { echo "disc set-up failed"; exit 1; }
@@ -203,6 +216,14 @@ tutorialCase sphereInReversedVortexFlow "$c"
     rm -f log.*
 ) || { echo "skewedSphere set-up failed"; exit 1; }
 cases+=("skewedSphere 0.01 frozen U:(0.6006_0.4004_0.3003)")
+# The same with gradAlphaNormal, 3 steps: a one-ULP change of U moves
+# OpenFOAM's own alpha by 2e-4 at the fourth step.
+cp -r "$c" "$WORK/skewedSphereGradAlpha"
+c="$WORK/skewedSphereGradAlpha"
+fd -entry 'solvers/"alpha.*"/gradAlphaNormal' -set yes "$c/system/fvSolution"
+fd -entry endTime -set 0.0075 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0075 "$c/system/controlDict"
+cases+=("skewedSphereGradAlpha 0.0075 frozen U:(0.6006_0.4004_0.3003)")
 
 # discInConstantFlowCyclicBCs: the tutorial (a disc carried by a uniform
 # frozen flow through a box with two pairs of cyclic patches) to 10 s; the
@@ -225,13 +246,33 @@ tutorialCase discInConstantFlowCyclicBCs "$c"
     rm -f log.*
 ) || { echo "discInConstantFlowCyclicBCs set-up failed"; exit 1; }
 cases+=("discInConstantFlowCyclicBCs 10 frozen U:(-0.2002_0_-0.05005)")
+# With gradAlphaNormal the disc starts at the corner (0.2, 0.2) so that it
+# crosses both cyclic pairs within 1 s: OpenFOAM is round-off sensitive
+# there (a one-ULP change of U moves its own alpha by 8e-9 at 1 s and by
+# 4e-3 at 1.2 s in the tutorial), so the tolerance is 1e-7.
+c="$WORK/discCyclicGradAlpha"
+tutorialCase discInConstantFlowCyclicBCs "$c"
+(
+    cd "$c"
+    fd -entry origin -set "(0.2 0 0.2)" system/setAlphaFieldDict
+    of setAlphaField > log.setAlphaField 2>&1
+    fd -entry endTime -set 1 system/controlDict
+    fd -entry writeInterval -set 1 system/controlDict
+    for k in nAlphaCorr MULESCorr nLimiterIter solver smoother tolerance relTol; do
+        fd -entry "$(iso $k)" -remove system/fvSolution
+    done
+    fd -entry solvers/p_rgh -remove system/fvSolution
+    fd -entry "$(iso gradAlphaNormal)" -set yes system/fvSolution
+    rm -f log.*
+) || { echo "discCyclicGradAlpha set-up failed"; exit 1; }
+cases+=("discCyclicGradAlpha 1 frozen U:(-0.2002_0_-0.05005)")
+tol[discCyclicGradAlpha]=1e-7
 
 # Moving meshes. sloshingTank2D: the tutorial (m4 blockMesh, solidBody SDA
 # roll/heave/sway, 3 alpha sub-cycles, correctPhi off) to 0.5 s. The tilted
 # cells make the Debian v1912 build's fvc::reconstruct defect act (in even
 # cells here; see tests/multiphase/openfoam_validation.sh), so Vela repeats
 # it.
-declare -A tol aliased
 c="$WORK/sloshingTank2D"
 rm -rf "$c"
 cp -r "$TUT/$APP/sloshingTank2D" "$c"
@@ -373,7 +414,7 @@ for entry in "${cases[@]}"; do
         u=${control#U:}
         u=${u//_/ }
         fd -entry internalField -set "uniform $u" "${v}_control/0/U"
-        if [ "$name" = skewedSphere ]; then
+        if [[ $name == skewedSphere* ]]; then
             fd -entry boundaryField/sides/value -set "uniform $u" "${v}_control/0/U"
         fi
     fi

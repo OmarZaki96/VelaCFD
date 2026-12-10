@@ -323,7 +323,11 @@ isoCase() {  # tutorial dst endTime deltaT
 if [ -d "$ISO/damBreak" ]; then
     isoCase damBreak "$WORK/damBreakIso" 0.1 0.001
     cases+=("damBreakIso interIsoFoam 0.1 2_2_1 4 alpha.water U p_rgh p phi")
-    cases+=("damBreakIso interIsoFoam 0.1 1_3_1 3 alpha.water U p_rgh p phi")
+    # gradAlphaNormal: interface normals from grad(alpha), smoothed through
+    # the points (shared points add every processor's cells).
+    isoCase damBreak "$WORK/damBreakIsoGrad" 0.1 0.001
+    fd -entry 'solvers/"alpha.water.*"/gradAlphaNormal' -set yes "$WORK/damBreakIsoGrad/system/fvSolution"
+    cases+=("damBreakIsoGrad interIsoFoam 0.1 1_3_1 3 alpha.water U p_rgh p phi")
 fi
 
 # Moving meshes: mixerVesselAMI2D (solidBody rotation of the rotor zone,

@@ -765,6 +765,16 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
         if (!(tol < alpha[sz(c)] && alpha[sz(c)] < 1 - tol)) continue;
         ++nSurfaceCells;
         checkBounding[sz(c)] = 1;
+        if (controls_.gradAlphaNormal) {
+            // Signed distances from the plane through the cell centre
+            // normal to the smoothed gradient (the other cells' points keep
+            // their last values, as OpenFOAM's ap_).
+            const Vec3 C = geo_.cellCentres[sz(c)], n = cellN_[sz(c)];
+            for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+                const label pt = cellPoints_[sz(k)];
+                cut.ap[sz(pt)] = dot(mesh_.points[sz(pt)] - C, n);
+            }
+        }
         if (cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
         const scalar f0 = cut.isoValue;
         const Vec3 x0 = cut.isoCentre;
@@ -895,6 +905,25 @@ void IsoAdvection::limitFluxes(const std::vector<scalar>& alpha, const std::vect
     }
 }
 
+void IsoAdvection::setGradAlpha(const std::vector<Vec3>& cellGrad, const std::vector<Vec3>& boundaryGrad) {
+    const label nCells = mesh_.nCells;
+    std::vector<Vec3> cellN(sz(nCells));
+    for (label c = 0; c < nCells; ++c) cellN[sz(c)] = cellGrad[sz(c)] / (mag(cellGrad[sz(c)]) + kSmall);
+    std::vector<Vec3> vertexN = interp_->pointValues(cellN, boundaryGrad);
+    for (Vec3& v : vertexN) v = v / (mag(v) + kSmall);
+    for (label c = 0; c < nCells; ++c) {
+        const Vec3 C = geo_.cellCentres[sz(c)];
+        Vec3 sum{0, 0, 0};
+        for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+            const label pt = cellPoints_[sz(k)];
+            const scalar w = scalar(1.0) / mag(mesh_.points[sz(pt)] - C);
+            sum = sum + w * vertexN[sz(pt)];
+        }
+        cellN[sz(c)] = sum / (mag(sum) + kSmall);
+    }
+    cellN_ = std::move(cellN);
+}
+
 IsoAdvection::Stats IsoAdvection::advect(std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
                                          const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
                                          const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
@@ -924,7 +953,13 @@ IsoAdvection::Stats IsoAdvection::advect(std::vector<scalar>& alpha, const std::
     }
 
     // The isosurface fluxes of the interface cells.
-    cutter_->ap = interp_->pointValues(alpha, alphaB);
+    if (controls_.gradAlphaNormal) {
+        if (cellN_.size() != sz(nCells))
+            throw std::logic_error("IsoAdvection: gradAlphaNormal needs setGradAlpha() before advect()");
+        cutter_->ap.resize(mesh_.points.size(), scalar(0));
+    } else {
+        cutter_->ap = interp_->pointValues(alpha, alphaB);
+    }
     std::vector<char> checkBounding(sz(nCells), 0);
     stats.nSurfaceCells = timeIntegratedFlux(alpha, U, UB, phi, dt, dVf, checkBounding);
     if (Vsc0 && Vsc) {
