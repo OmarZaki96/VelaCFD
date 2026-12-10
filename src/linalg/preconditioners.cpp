@@ -33,6 +33,8 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
     const label* color = col.color.data();
     const label* cells = col.cells.data();
     scalar* rDinv = rDinv_.data();
+    if (rDinvPos_.size() != n) rDinvPos_ = Array<scalar>(n);
+    scalar* rDinvPos = rDinvPos_.data();
 
     // rD[c] = a_cc - sum_{j earlier colour} a_cj a_jc / rD[j]
     for (label k = 0; k < col.nColors; ++k) {
@@ -52,37 +54,58 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
                     }
                 }
                 rDinv[c] = scalar(1) / d;
+                rDinvPos[start + i] = rDinv[c];
             });
     }
+    // The coefficients of the split slices, as rowCoeff gives them.
+    A.cacheRowValues();
+    if (diluValues_.size() != col.nDilu) {
+        diluValues_ = Array<scalar>(col.nDilu);
+        fill(diluValues_.span(), 0);  // padding, never read
+    }
+    scalar* dv = diluValues_.data();
+    const scalar* rv = A.view().rowValues;
+    const label* src = col.diluSrc.data();
+    parallel_for(
+        col.nDilu, VELA_LAMBDA(label q) {
+            if (src[q] >= 0) dv[q] = rv[src[q]];
+        });
 }
 
 std::vector<const void*> MulticolorDILUPreconditioner::graphKey() const {
     const LduMatrixView M = A_->view();
-    return {this, rDinv_.data(), &A_->addressing(), M.diag, M.upper, M.lower, M.rowValues};
+    return {this,   rDinv_.data(), &A_->addressing(), M.diag, M.upper, M.lower, M.rowValues, rDinvPos_.data(),
+            diluValues_.data()};
 }
 
 void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
+    // Rows of one colour in sliced ELLPACK order (Coloring::diluStart): the
+    // same entries in the same order as a row loop over the earlier (later)
+    // colours' columns, so the arithmetic is unchanged.
     const Coloring& col = A_->addressing().coloring();
-    const LduMatrixView M = A_->view();
-    const label* color = col.color.data();
     const label* cells = col.cells.data();
-    const scalar* rDinv = rDinv_.data();
+    const label* ds = col.diluStart.data();
+    const label* dl = col.diluLower.data();
+    const label* du = col.diluUpper.data();
+    const label* dc = col.diluCols.data();
+    const scalar* dv = diluValues_.data();
+    const scalar* rDinv = rDinvPos_.data();
     scalar* pw = w.data();
     const scalar* pr = r.data();
+    constexpr label S = Coloring::ellSlice;
 
     // Forward: (D* + L) y = r
     for (label k = 0; k < col.nColors; ++k) {
         const label start = col.hostOffsets[k];
         parallel_for(
             col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-                const label c = cells[start + i];
+                const label p = start + i;
+                const label c = cells[p];
                 scalar s = pr[c];
-                for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
-                    if (M.addr.isInterfaceEntry(M.addr.rowEntries[q])) continue;
-                    const label j = M.addr.rowCols[q];
-                    if (color[j] < k) s -= M.rowCoeff(q) * pw[j];
-                }
-                pw[c] = rDinv[c] * s;
+                label q = ds[p];
+                const label nl = dl[p];
+                for (label e = 0; e < nl; ++e, q += S) s -= dv[q] * pw[dc[q]];
+                pw[c] = rDinv[p] * s;
             });
     }
     // Backward: (I + D*^{-1} U) w = y
@@ -90,14 +113,13 @@ void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scala
         const label start = col.hostOffsets[k];
         parallel_for(
             col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-                const label c = cells[start + i];
+                const label p = start + i;
+                const label c = cells[p];
                 scalar s = 0;
-                for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
-                    if (M.addr.isInterfaceEntry(M.addr.rowEntries[q])) continue;
-                    const label j = M.addr.rowCols[q];
-                    if (color[j] > k) s += M.rowCoeff(q) * pw[j];
-                }
-                pw[c] -= rDinv[c] * s;
+                label q = ds[p] + dl[p] * S;
+                const label nu = du[p];
+                for (label e = 0; e < nu; ++e, q += S) s += dv[q] * pw[dc[q]];
+                pw[c] -= rDinv[p] * s;
             });
     }
 }

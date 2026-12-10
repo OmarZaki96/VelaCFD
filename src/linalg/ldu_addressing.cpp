@@ -278,6 +278,49 @@ const Coloring& LduAddressing::coloring() const {
         }
         col->position.assign(position);
         col->ellPosCols.assign(ellCols);
+        // DILU split of the same slices (interface entries left out).
+        {
+            std::vector<label> dStart(nCells_), dLower(nCells_, 0), dUpper(nCells_, 0);
+            label nDilu = 0;
+            for (label k = 0; k < nColors; ++k) {
+                for (label p0 = col->hostOffsets[k]; p0 < col->hostOffsets[k + 1]; p0 += S) {
+                    const label p1 = std::min(p0 + S, col->hostOffsets[k + 1]);
+                    label width = 0;
+                    for (label p = p0; p < p1; ++p) {
+                        const label c = cells[p];
+                        for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
+                            if (hRowEntries_[q] >= nFaces_) continue;  // interface entry
+                            if (color[hRowCols_[q]] < k) ++dLower[p];
+                            else if (color[hRowCols_[q]] > k) ++dUpper[p];
+                        }
+                        dStart[p] = nDilu + (p - p0);
+                        width = std::max(width, dLower[p] + dUpper[p]);
+                    }
+                    nDilu += width * S;
+                }
+            }
+            std::vector<label> dCols(nDilu, 0), dSrc(nDilu, -1);
+            for (label p = 0; p < nCells_; ++p) {
+                const label c = cells[p], k = color[c];
+                label lo = 0, up = dLower[p];
+                for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
+                    if (hRowEntries_[q] >= nFaces_) continue;
+                    const label j = hRowCols_[q];
+                    label e;
+                    if (color[j] < k) e = lo++;
+                    else if (color[j] > k) e = up++;
+                    else continue;
+                    dCols[dStart[p] + e * S] = j;
+                    dSrc[dStart[p] + e * S] = q;
+                }
+            }
+            col->nDilu = nDilu;
+            col->diluStart.assign(dStart);
+            col->diluLower.assign(dLower);
+            col->diluUpper.assign(dUpper);
+            col->diluCols.assign(dCols);
+            col->diluSrc.assign(dSrc);
+        }
         coloring_ = std::move(col);
     }
     return *coloring_;

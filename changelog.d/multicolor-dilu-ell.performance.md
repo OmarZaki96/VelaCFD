@@ -1,0 +1,1 @@
+- The multicolour DIC/DILU preconditioner reads each colour's rows from a sliced ELLPACK copy split into earlier- and later-colour entries, so the forward and backward sweeps make coalesced loads and skip the colour test. Results are bit-identical.

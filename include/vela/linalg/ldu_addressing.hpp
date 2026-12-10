@@ -140,6 +140,16 @@ struct Coloring {
     // each cell, and ellCols as positions (halo columns, >= nCells, kept).
     Array<label> position;    // [nCells]
     Array<label> ellPosCols;  // [nEll]
+    // The same slices split for the multicolour DILU preconditioner: the
+    // non-interface entries of position p whose column has an earlier colour
+    // (diluLower[p] of them), then those with a later colour (diluUpper[p]),
+    // each group in row order; entry e is element diluStart[p] + e * ellSlice.
+    label nDilu = 0;
+    Array<label> diluStart;  // [nCells] by position
+    Array<label> diluLower;  // [nCells] by position
+    Array<label> diluUpper;  // [nCells] by position
+    Array<label> diluCols;   // [nDilu], cells
+    Array<label> diluSrc;    // [nDilu], row entry (-1 for padding)
 };
 
 // Order for natural-order (OpenFOAM) incomplete-Cholesky sweeps restricted
