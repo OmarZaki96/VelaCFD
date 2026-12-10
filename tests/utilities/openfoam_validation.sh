@@ -2715,6 +2715,72 @@ PY
     wedge_case wedgeOffset '(0 0 0.0005)' 5 'nLayers 3; expansionRatio 1.3; wedgeCoeffs { angle 7; }'
     wedge_case wedgeFlip '(-0.001 0.01 0)' 2 '' flip
     rm -rf "${S:?}"/ex_* "${S:?}"/wedge*
+    # constructFrom surface: an open, bumpy plate of shuffled triangles and
+    # quads (OBJ, STL, and VTK with data arrays, "-0" labels, triangle
+    # strips); the tutorials' cylinder band comes in the replay below.
+    mkdir -p "$S/surf"
+    python3 - "$S/surf" <<'PY'
+import math, random, sys
+d = sys.argv[1]; random.seed(3)
+nx, ny = 7, 5
+P = [(i * 0.1 + 0.013 * j, j * 0.12, 0.05 * math.sin(i * 0.7) * math.cos(j * 0.5)) for j in range(ny) for i in range(nx)]
+F = []
+for j in range(ny - 1):
+    for i in range(nx - 1):
+        a = j * nx + i; b, c, e = a + 1, a + nx + 1, a + nx
+        F += [[a, b, c, e]] if (i + j) % 3 == 0 else [[a, b, c], [a, c, e]]
+random.shuffle(F)
+F = [f[k:] + f[:k] for f in F for k in [random.randrange(len(f))]]
+with open(d + '/plate.obj', 'w') as o:
+    o.writelines('v %.9g %.9g %.9g\n' % p for p in P)
+    o.write('g plate\n'); o.writelines('f ' + ' '.join(str(v + 1) for v in f) + '\n' for f in F)
+with open(d + '/plate.vtk', 'w') as o:
+    o.write('# vtk DataFile Version 2.0\nplate\nASCII\nDATASET POLYDATA\nPOINTS %d double\n' % len(P))
+    o.writelines('%.12g %.12g %.12g\n' % p for p in P)
+    o.write('POLYGONS %d %d\n' % (len(F), sum(len(f) + 1 for f in F)))
+    o.writelines('%d %s\n' % (len(f), ' '.join(map(str, f))) for f in F)
+    o.write('CELL_DATA %d\nFIELD attributes 1\nfoo 2 %d float\n' % (len(F), len(F)) + '1.5 2\n' * len(F))
+    o.write('POINT_DATA %d\nSCALARS bar float\nLOOKUP_TABLE default\n' % len(P) + '0.25\n' * len(P))
+    o.write('NORMALS n float\n' + '0 0 1\n' * len(P))
+with open(d + '/plate.stl', 'w') as o:
+    o.write('solid plate\n')
+    for f in F:
+        for k in range(1, len(f) - 1):
+            o.write(' facet normal 0 0 1\n  outer loop\n')
+            o.writelines('   vertex %.7g %.7g %.7g\n' % P[v] for v in (f[0], f[k], f[k + 1]))
+            o.write('  endloop\n endfacet\n')
+    o.write('endsolid plate\n')
+with open(d + '/strip.vtk', 'w') as o:
+    o.write('# vtk DataFile Version 2.0\nstrip\nASCII\nDATASET POLYDATA\nPOINTS 7 float\n')
+    o.write('0 0 0\n1 0 0.1\n0 1 0\n1 1 0.2\n0 2 0.05\n1 2 0\n0.5 3 -0.1\n')
+    o.write('TRIANGLE_STRIPS 1 8\n7 0 1 2 3 4 5 6\n')
+PY
+    sf_case() {  # name surface-file dictionary-entries...
+        local name=$1 surf=$2
+        shift 2
+        mkdir -p "$S/$name/system" "$S/$name/constant/triSurface"
+        cp "$S/src/system/controlDict" "$S/src/system/fvSchemes" "$S/src/system/fvSolution" "$S/$name/system/"
+        cp "$S/surf/$surf" "$S/$name/constant/triSurface/"
+        { printf 'FoamFile { version 2.0; format ascii; class dictionary; object extrudeMeshDict; }\n'
+          printf 'constructFrom surface;\nsurface "constant/triSurface/%s";\nflipNormals false;\nmergeFaces false;\n' "$surf"
+          printf '%s\n' "$@"; } >"$S/$name/system/extrudeMeshDict"
+    }
+    sln='extrudeModel linearNormal; linearNormalCoeffs { thickness 0.05; }'
+    sf_case sf_obj plate.obj "$sln" 'nLayers 3; expansionRatio 1.2;'
+    sf_case sf_stl plate.stl "$sln" 'nLayers 2; mergeTol 0;'
+    sf_case sf_vtk plate.vtk "$sln" 'nLayers 3; expansionRatio 0.9;'
+    sf_case sf_strip strip.vtk "$sln" 'nLayers 2;'
+    sf_case sf_flip plate.vtk "$sln" 'nLayers 2; flipNormals true;'
+    sf_case sf_first plate.obj 'extrudeModel linearNormal; linearNormalCoeffs { thickness 0.05; firstCellThickness 0.004; }' \
+        'nLayers 4; expansionRatio 1.3;'
+    sf_case sf_direction plate.vtk 'extrudeModel linearDirection; linearDirectionCoeffs { direction (0.1 0.2 -3); thickness 0.07; }' \
+        'nLayers 3; expansionRatio 1.1;'
+    sf_case sf_binary plate.vtk "$sln" 'nLayers 2;'
+    sed -i 's/^writePrecision .*/writePrecision 12;/; s/^writeFormat .*/writeFormat binary;/' "$S/sf_binary/system/controlDict"
+    for c in "$S"/sf_*; do ex_pair "extrudeMesh_$(basename "$c")" "$c" . pass; done
+    EX_EDIT='s/thickness 0.05;/thickness 0.0501;/' ex_pair extrudeMesh_surfaceControl "$S/sf_vtk" . fail
+    rm -rf "${S:?}"/sf_* "${S:?}/surf"
+
 
     # The tutorials' own extrudeMesh calls.
     replay_calls extrudeMesh ex_pair "$S"

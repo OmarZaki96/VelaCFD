@@ -34,6 +34,12 @@ std::string extOf(std::string name);
 std::string stemOf(const std::string& path);
 MeshedSurface readMeshedObj(const std::string& text, const std::string& file, const char* tool);
 MeshedSurface readMeshedStl(const std::string& raw, const std::string& file, const char* tool);
+// Legacy VTK polydata as v1912's VTKsurfaceFormat reads it
+// (vtkUnstructuredReader): ASCII only; POINTS (float or double, read as
+// strtold numbers), POLYGONS, TRIANGLE_STRIPS (split as OpenFOAM does),
+// LINES (ignored); POINT_DATA/CELL_DATA arrays are skipped. All faces go to
+// one zone "zone0" (region fields are not read: refused).
+MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, const char* tool);
 // precision: IOstream::defaultPrecision (Time sets it to writePrecision).
 void writeMeshedObj(const std::string& path, const MeshedSurface& s, int precision = 6);
 // STLsurfaceFormat::writeAscii: "solid <zone>" per zone (empty ones too),

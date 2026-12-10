@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -142,6 +143,186 @@ MeshedSurface readMeshedObj(const std::string& text, const std::string& file, co
             if (static_cast<std::size_t>(v) >= s.points.size())
                 io::refuse(tool, file + ": face vertex " + std::to_string(v + 1) + " out of range");
     sortByZone(s);
+    return s;
+}
+
+namespace {
+
+// A whitespace-separated reader of a legacy VTK file, with the line-wise
+// reads vtkUnstructuredReader also makes.
+struct VtkCursor {
+    const std::string& t;
+    std::size_t pos = 0;
+    std::string file;
+    const char* tool;
+    void skipSpace() {
+        while (pos < t.size() && std::isspace(static_cast<unsigned char>(t[pos]))) ++pos;
+    }
+    bool atEnd() {
+        skipSpace();
+        return pos >= t.size();
+    }
+    std::string token() {
+        skipSpace();
+        const std::size_t b = pos;
+        while (pos < t.size() && !std::isspace(static_cast<unsigned char>(t[pos]))) ++pos;
+        return t.substr(b, pos - b);
+    }
+    std::string line() {
+        const std::size_t b = pos;
+        while (pos < t.size() && t[pos] != '\n') ++pos;
+        std::string l = t.substr(b, pos - b);
+        if (pos < t.size()) ++pos;
+        return l;
+    }
+    double number() {
+        const std::string w = token();
+        char* end = nullptr;
+        // A token without '.', 'e' or 'E' is a label in OpenFOAM's stream
+        // ("-0" reads as +0).
+        if (w.find_first_of(".eE") == std::string::npos) {
+            const long l = std::strtol(w.c_str(), &end, 10);
+            if (!w.empty() && *end == '\0') return static_cast<double>(l);
+        }
+        const long double v = std::strtold(w.c_str(), &end);
+        if (w.empty() || *end != '\0') io::refuse(tool, file + ": cannot read the number " + w);
+        return static_cast<double>(v);
+    }
+    long integer() {
+        const std::string w = token();
+        char* end = nullptr;
+        const long v = std::strtol(w.c_str(), &end, 10);
+        if (w.empty() || *end != '\0') io::refuse(tool, file + ": cannot read the integer " + w);
+        return v;
+    }
+    std::vector<long> integers(long n) {
+        if (n < 0) io::refuse(tool, file + ": negative count");
+        std::vector<long> v(static_cast<std::size_t>(n));
+        for (long& x : v) x = integer();
+        return v;
+    }
+    void skipNumbers(long n, const std::string& type) {
+        static const std::set<std::string> numeric = {"int",   "unsigned_int", "long",     "unsigned_long",
+                                                      "float", "double",       "vtkIdType"};
+        if (!numeric.count(type)) io::refuse(tool, file + ": VTK data of type " + type);
+        for (long i = 0; i < n; ++i) number();
+    }
+};
+
+bool isWordStart(const std::string& w) {
+    return !w.empty() && !std::isdigit(static_cast<unsigned char>(w[0])) && w[0] != '-' && w[0] != '+' && w[0] != '.';
+}
+
+}  // namespace
+
+MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, const char* tool) {
+    VtkCursor c{text, 0, file, tool};
+    c.line();  // header
+    c.line();  // title
+    std::string dataType = c.line();
+    while (!dataType.empty() && std::isspace(static_cast<unsigned char>(dataType.back()))) dataType.pop_back();
+    if (dataType != "ASCII") io::refuse(tool, file + ": VTK data type " + dataType + " (only ASCII is read)");
+    MeshedSurface s;
+    long nLines = 0, wanted = -1;
+    while (!c.atEnd()) {
+        const std::size_t mark = c.pos;
+        const std::string tag = c.token();
+        if (!isWordStart(tag)) {
+            // vtkUnstructuredReader stops at the first token that is not a word.
+            c.pos = mark;
+            break;
+        }
+        if (tag == "DATASET") {
+            const std::string g = c.token();
+            if (g != "POLYDATA") io::refuse(tool, file + ": VTK DATASET " + g);
+            wanted = -1;
+        } else if (tag == "POINTS") {
+            const long n = c.integer();
+            const std::string ty = c.token();
+            if (ty != "float" && ty != "double")
+                throw std::runtime_error(file + ": Expected 'float' entry but found " + ty);
+            s.points.resize(static_cast<std::size_t>(n));
+            for (auto& p : s.points)
+                for (double& x : p) x = c.number();
+        } else if (tag == "POLYGONS" || tag == "TRIANGLE_STRIPS") {
+            const long nf = c.integer();
+            const std::vector<long> v = c.integers(c.integer());
+            std::size_t e = 0;
+            auto at = [&](std::size_t i) -> int {
+                if (i >= v.size()) io::refuse(tool, file + ": truncated " + tag);
+                return static_cast<int>(v[i]);
+            };
+            for (long i = 0; i < nf; ++i) {
+                const int nv = at(e++);
+                if (tag == "POLYGONS") {
+                    std::vector<int> f;
+                    for (int k = 0; k < nv; ++k) f.push_back(at(e++));
+                    s.faces.push_back(std::move(f));
+                } else {
+                    // First triangle as listed, then (prev, prev-prev, next).
+                    std::vector<int> f{at(e), at(e + 1), at(e + 2)};
+                    e += 3;
+                    s.faces.push_back(f);
+                    for (int k = 1; k < nv - 2; ++k) {
+                        s.faces.push_back({at(e - 1), at(e - 2), at(e)});
+                        ++e;
+                    }
+                }
+            }
+        } else if (tag == "LINES") {
+            const long n = c.integer();
+            c.integers(c.integer());
+            nLines += n;
+        } else if (tag == "POINT_DATA" || tag == "CELL_DATA") {
+            wanted =
+                tag == "POINT_DATA" ? static_cast<long>(s.points.size()) : static_cast<long>(s.faces.size()) + nLines;
+            const long n = c.integer();
+            if (n != wanted)
+                throw std::runtime_error(file + ": Reading " + tag + " : expected " + std::to_string(wanted) +
+                                         " but read " + std::to_string(n));
+        } else if (tag == "FIELD") {
+            c.token();
+            const long nArrays = c.integer();
+            for (long i = 0; i < nArrays; ++i) {
+                const std::string name = c.token();
+                const long nComp = c.integer(), nTuples = c.integer();
+                const std::string ty = c.token();
+                if (name == "region" || name == "STLSolidLabeling")
+                    io::refuse(tool, file + ": VTK region field " + name);
+                if (wanted != -1 && nTuples != wanted)
+                    throw std::runtime_error(file + ": Expected " + std::to_string(wanted) + " tuples but only have " +
+                                             std::to_string(nTuples));
+                c.skipNumbers(nTuples * nComp, ty);
+            }
+        } else if (tag == "SCALARS" || tag == "VECTORS" || tag == "NORMALS") {
+            std::istringstream ls(c.line());
+            std::string name, ty, extra;
+            ls >> name >> ty;
+            if (tag == "SCALARS") {
+                if (ls >> extra && extra != "1") io::refuse(tool, file + ": VTK SCALARS with " + extra + " components");
+                if (name == "region" || name == "STLSolidLabeling")
+                    io::refuse(tool, file + ": VTK region field " + name);
+                if (c.token() != "LOOKUP_TABLE") io::refuse(tool, file + ": SCALARS without LOOKUP_TABLE");
+                c.token();
+            }
+            c.skipNumbers(tag == "SCALARS" ? wanted : 3 * wanted, ty);
+        } else if (tag == "TEXTURE_COORDINATES") {
+            std::istringstream ls(c.line());
+            std::string name;
+            long dim = 0;
+            ls >> name >> dim;
+            for (long i = 0; i < dim * static_cast<long>(s.points.size()); ++i) c.number();
+        } else {
+            io::refuse(tool, file + ": VTK tag " + tag);
+        }
+    }
+    if (!c.atEnd()) io::refuse(tool, file + ": unread VTK content after the last tag");
+    for (const auto& f : s.faces)
+        for (int v : f)
+            if (v < 0 || static_cast<std::size_t>(v) >= s.points.size())
+                io::refuse(tool, file + ": face vertex " + std::to_string(v) + " out of range");
+    s.zone.assign(s.faces.size(), 0);
+    s.zoneNames = {"zone0"};
     return s;
 }
 
