@@ -1,0 +1,1 @@
+- `vela lumpedPointZones`, `vela lumpedPointForces` and `vela lumpedPointMovement` (including `-slave`, the external program of a running lumpedPointDisplacement case): OpenFOAM v1912's lumpedPoint tools, with VTP files and printed forces identical to v1912's on the building tutorial.

@@ -292,7 +292,8 @@ that way. Each patch point then moves with the lumped points interpolated
 linearly along the axis (rotated by the interpolated rotation about the
 interpolated point; beyond the end locations, the end point's motion).
 `lumpedPointMovement -slave` (OpenFOAM's utility, which replays a
-response table) can drive VelaCFD unchanged; `interpolationScheme` must be
+response table, or `vela lumpedPointMovement -slave`; see
+[utilities.md](utilities.md)) can drive VelaCFD unchanged; `interpolationScheme` must be
 `linear`, and decomposed runs are refused for now. A relative `commsDir`
 is relative to the working directory, as in OpenFOAM, so run VelaCFD from
 the case directory or use `<case>/comms`.

@@ -14,6 +14,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
 | `vela checkMesh` | checkMesh | done (default checks) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
+| `vela lumpedPointZones`, `vela lumpedPointForces`, `vela lumpedPointMovement` | lumpedPointZones, lumpedPointForces, lumpedPointMovement | done (serial) |
 | `vela topoSet` | topoSet | done |
 | `vela createPatch` | createPatch | done |
 | `vela blockMesh` | blockMesh | done (no face projection, mergePatchPairs) |
@@ -2615,3 +2616,51 @@ synthetic grids (`tests/utilities/make_kiva_grid.py`) with every bc kind,
 KIVA-3 files, `-zHeadMin`, a 2-D wedge and the cellZoning file. A must-fail
 control gives VelaCFD alone `-zHeadMin`; unpaired wedge faces must be
 refused.
+
+## lumpedPointZones, lumpedPointForces and lumpedPointMovement
+
+```bash
+vela lumpedPointZones [-case <dir>]
+vela lumpedPointForces [-case <dir>] [-vtk] [-time <ranges>] [-latestTime] [-noZero]
+vela lumpedPointMovement [-case <dir>] [-max N] [-span N] [-scale factor] [-slave] [-removeLock] <responseFile>
+```
+
+OpenFOAM v1912's tools for cases with `lumpedPointDisplacement` patches
+(`system/lumpedPointMovement`; the patches are those of that type in
+`0/pointDisplacement`). Their files match v1912 byte for byte (inline
+ASCII VTK PolyData, Float32 points at `writePrecision` digits):
+
+- `lumpedPointZones` writes `lumpedPointZones.vtp`, the patch faces of each
+  pressure zone at their initial positions with a `zoneId` cell field, and
+  `initialState.vtp`, the initial lumped points.
+- `lumpedPointForces` prints the pressure force and moment on each zone at
+  every time (all times by default, 0 included; the mesh points of a time
+  where it has `polyMesh/points`, else the previous ones; `p` scaled by
+  `rhoRef` unless it is in Pa). `-vtk` also writes `forces_<index>.vtp`,
+  `<index>` from `<time>/uniform/time`.
+- `lumpedPointMovement <responseFile>` takes every `-span`-th state of a
+  response table (`response ( { time t; points ..; angles ..; } .. )`),
+  relaxed against the initial state by `-scale`, and writes
+  `state_<n>.vtp` (the points, with a marker square normal to the axis
+  rotated by each point's rotation) and `geom_<n>.vtp` (the displaced
+  patches; `geom_init.vtp` the initial ones); `-max N` stops after N + 1
+  states, as v1912 does. With `-slave` it is the external program of a
+  running case instead: it waits until the solver has removed
+  `<commsDir>/OpenFOAM.lock`, writes the next state to the input file (in
+  `inputFormat`, with its `time` in the dictionary format), creates the
+  lock file again, and stops when the lock file says `done` or the table
+  ends (`-removeLock`: removing the lock file; else it writes
+  `status=done` into it).
+
+Decomposed cases and `-region` are refused.
+
+### Validation
+
+`tests/solvers/lumped_point_validation.sh` drives VelaCFD's run of the
+building case with `vela lumpedPointMovement -slave` (OpenFOAM's run with
+its own) and requires the last state both slaves wrote to be identical,
+then runs the three tools of both codes on OpenFOAM's results:
+`lumpedPointZones`, `lumpedPointForces -vtk` (time 0 and a moved mesh) and
+`lumpedPointMovement -span 25 -max 3` must give the same VTP files and
+printed forces. Must-fail controls: `division` 0.8 and `-scale 0.999` in
+VelaCFD's tools.

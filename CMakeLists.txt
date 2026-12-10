@@ -316,6 +316,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/block_mesh.cpp
   src/utilities/check_mesh.cpp
   src/utilities/foam_to_vtk.cpp
+  src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp

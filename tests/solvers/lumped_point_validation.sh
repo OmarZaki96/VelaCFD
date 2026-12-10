@@ -7,16 +7,23 @@
 # external structural program through files) on a block mesh with the tower
 # cut out (the tutorial meshes the tower with snappyHexMesh), run with
 # pimpleFoam (laminar, the tutorial's U, p, pointDisplacement and
-# lumpedPointMovement settings) by OpenFOAM and by VelaCFD. Both runs are driven by the same
-# external program, OpenFOAM's own `lumpedPointMovement -slave`, which
+# lumpedPointMovement settings) by OpenFOAM and by VelaCFD. Each run is
+# driven by its code's external program, `lumpedPointMovement -slave`, which
 # answers each exchange with the next state of the tutorial's response
-# table (every 10th entry, motion scaled by 0.1). Compared: the fields, the
-# moved points and the forces and moments written to the external program
-# at every exchange (comms/movement.log, comms/forces.out).
+# table (every 10th entry, motion scaled by 0.1): OpenFOAM's for OpenFOAM,
+# `vela lumpedPointMovement -slave` for VelaCFD (its control runs use
+# OpenFOAM's). Compared: the fields, the moved points, the forces and
+# moments written to the external program at every exchange
+# (comms/movement.log, comms/forces.out) and the last state the slaves wrote
+# (comms/positions.in).
+#
+# The lumpedPoint utilities on OpenFOAM's results: lumpedPointZones,
+# lumpedPointForces -vtk and lumpedPointMovement -span 25 -max 3 (VTP files
+# and the forces printed).
 #
 # Must-fail controls: the VelaCFD run repeated with rhoRef x 1.001 (the
 # forces change, the motion does not) and with relax 0.999 (the motion
-# changes), each of which must fail the comparison.
+# changes); the utilities with division 0.5 -> 0.8 and -scale 0.999.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/lumped_point_validation.sh <build-dir> [work-dir]
 
@@ -142,10 +149,12 @@ rm -f "$c/0/k" "$c/0/epsilon" "$c/0/omega" "$c/0/nut"
 # --- runs ----------------------------------------------------------------------
 # runWithSlave <case> <command...>: starts OpenFOAM's slave responder, waits
 # for its lock file, runs the solver, then tells the slave to stop.
+# SLAVE: the slave command (default OpenFOAM's lumpedPointMovement).
 runWithSlave() {
     local d=$1; shift
     rm -rf "$d/comms"
-    (cd "$d" && exec lumpedPointMovement -span 10 -scale 0.1 -removeLock -slave response.txt > log.slave 2>&1) &
+    # shellcheck disable=SC2086
+    (cd "$d" && exec ${SLAVE:-lumpedPointMovement} -span 10 -scale 0.1 -removeLock -slave response.txt > log.slave 2>&1) &
     local slave=$! n=0
     while [ ! -f "$d/comms/OpenFOAM.lock" ]; do
         sleep 0.2; n=$((n + 1))
@@ -165,7 +174,8 @@ for d in "$v" "${v}_rho" "${v}_relax"; do cp -r "$c" "$d"; done
 fd -entry forces/rhoRef -set 1.001 "${v}_rho/system/lumpedPointMovement"
 fd -entry relax -set 0.999 "${v}_relax/system/lumpedPointMovement"
 runWithSlave "$c" pimpleFoam > "$c/log.pimpleFoam" 2>&1 || { echo "pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
-runWithSlave "$v" "$BUILD/vela" -strict -case . > "$v/log.vela" 2>&1 || { echo "vela failed"; tail "$v/log.vela"; exit 1; }
+SLAVE="$BUILD/vela lumpedPointMovement" runWithSlave "$v" "$BUILD/vela" -strict -case . > "$v/log.vela" 2>&1 ||
+    { echo "vela failed"; tail "$v/log.vela"; tail "$v/log.slave"; exit 1; }
 echo "== lumpedPointBuilding (vela as pimpleFoam, t = $t)"
 compareRun() {  # vela-case
     python3 "$HERE/compare_fields.py" "$1/$t" "$c/$t" 1e-8 U p phi pointDisplacement cellDisplacement &&
@@ -174,6 +184,11 @@ compareRun() {  # vela-case
         python3 "$HERE/compare_lumped.py" points "$1/$t/polyMesh/points" "$c/$t/polyMesh/points" 1e-10
 }
 compareRun "$v" || fail=1
+if cmp -s "$v/comms/positions.in" "$c/comms/positions.in"; then
+    echo "  slave input (comms/positions.in): identical"
+else
+    echo "  slave input (comms/positions.in): DIFFERS"; diff "$v/comms/positions.in" "$c/comms/positions.in" | head; fail=1
+fi
 for ctl in rho relax; do
     runWithSlave "${v}_$ctl" "$BUILD/vela" -strict -case . > "${v}_$ctl/log.vela" 2>&1 ||
         { echo "control $ctl: vela failed"; tail "${v}_$ctl/log.vela"; fail=1; continue; }
@@ -183,5 +198,62 @@ for ctl in rho relax; do
         echo "  must-fail control ($ctl): detected (as required)"
     fi
 done
+# --- the utilities on OpenFOAM's results -----------------------------------------
+echo "== lumpedPoint utilities (lumpedPointZones, lumpedPointForces -vtk, lumpedPointMovement)"
+utilOut="lumpedPointZones.vtp initialState.vtp forces_000000.vtp forces_000010.vtp geom_init.vtp
+         state_000000.vtp state_000003.vtp geom_000000.vtp geom_000003.vtp"
+# runUtils <case> <command prefix>
+runUtils() {
+    local d=$1; shift
+    rm -f "$d"/*.vtp
+    (cd "$d" && "$@" lumpedPointZones > log.zones 2>&1 && "$@" lumpedPointForces -vtk > log.forces 2>&1 &&
+        "$@" lumpedPointMovement -span 25 -scale "${SCALE:-1}" -max 3 response.txt > log.movement 2>&1)
+}
+compareUtils() {  # <vela-case>
+    local ok=0 f
+    for f in $utilOut; do
+        [ -f "$1/$f" ] || { echo "  $f: missing"; ok=1; continue; }
+        python3 - "$1/$f" "$c/$f" <<'EOF3' || ok=1
+import re, sys
+a, b = (open(p).read() for p in sys.argv[1:3])
+ta, tb = re.split(r"(\s+)", a), re.split(r"(\s+)", b)
+def num(t):
+    try: return float(t)
+    except ValueError: return None
+bad = len(ta) != len(tb)
+for x, y in zip(ta, tb):
+    if x == y: continue
+    u, v = num(x), num(y)
+    if u is None or v is None or abs(u - v) > 1e-6 * max(abs(u), abs(v), 1e-30): bad = True; break
+print("  %s: %s" % (sys.argv[1].split("/")[-1], "DIFFERS" if bad else "agrees"))
+sys.exit(1 if bad else 0)
+EOF3
+    done
+    # The forces printed for each time.
+    if diff <(sed -n '/^Time = /,$p' "$1/log.forces" | grep -v '^Reading') \
+            <(sed -n '/^Time = /,$p' "$c/log.forces" | grep -v '^Reading') > "$1/forces.diff"; then
+        echo "  forces per zone (log): identical"
+    else
+        echo "  forces per zone (log): DIFFER"; head "$1/forces.diff"; ok=1
+    fi
+    return $ok
+}
+u=${c}_utils
+rm -rf "$u" "${u}_div" "${u}_scale"
+for d in "$u" "${u}_div" "${u}_scale"; do cp -r "$c" "$d"; done
+runUtils "$c" env || { echo "OpenFOAM's utilities failed"; tail "$c"/log.zones "$c"/log.forces "$c"/log.movement; exit 1; }
+runUtils "$u" "$BUILD/vela" || { echo "vela utilities failed"; tail "$u"/log.zones "$u"/log.forces "$u"/log.movement; exit 1; }
+compareUtils "$u" || fail=1
+fd -entry division -set 0.8 "${u}_div/system/lumpedPointMovement"
+runUtils "${u}_div" "$BUILD/vela" || true
+SCALE=0.999 runUtils "${u}_scale" "$BUILD/vela" || true
+for ctl in div scale; do
+    if compareUtils "${u}_$ctl" > "${u}_$ctl/compare.txt" 2>&1; then
+        echo "  must-fail control ($ctl): PASSED the comparison"; cat "${u}_$ctl/compare.txt"; fail=1
+    else
+        echo "  must-fail control ($ctl): detected (as required)"
+    fi
+done
+
 [ $fail = 0 ] && echo "lumpedPointDisplacement gate: PASS" || echo "lumpedPointDisplacement gate: FAIL"
 exit $fail
