@@ -151,7 +151,15 @@ public:
     double deltaT() const override { return s_.time_->deltaT(); }
     double deltaT0() const override { return s_.time_->deltaT0(); }
     long long timeIndex() const override { return s_.time_->timeIndex(); }
-    void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
+    // An incompressible model (no density field) takes the kinematic
+    // sources even where the momentum sources are density-weighted
+    // (interFoam: fvOptions(k) of the mixture's incompressible model).
+    void addSources(fv::fvScalarMatrix& eqn) override {
+        if (s_.densityField())
+            s_.fvOptions_->addSup(eqn);
+        else
+            s_.fvOptions_->addSupKinematic(eqn);
+    }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
     const fv::volScalarField* rho() const override { return s_.densityField(); }
@@ -340,6 +348,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    ctx_->registry().setPolyMesh(polyMesh_);
+    ctx_->registry().setStartTime(case_.dataDir(), t0.name);
     ctx_->setFaceZones(&case_.meshExtras().faceZones);
     if (!procPatches.empty()) {
         ctx_->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
@@ -1510,6 +1520,10 @@ void IncompressibleSolver::writeFields() {
     writeRefinedMesh();
     fvOptions_->write(case_.dir() + "/" + time_->timeName());
     writeExtraFiles(case_.dir() + "/" + time_->timeName());
+    {
+        const std::string tn = time_->timeName();
+        ctx_->registry().writeObjects(case_.dir() + "/" + tn, tn, case_.control().writePrecision);
+    }
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();
