@@ -195,9 +195,8 @@ struct Loop {
 
 // One refinement pass in direction d. Returns new -> old cell (within the
 // pass) and fills `added` with the added cells.
-void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>& visit, D3 d, bool geometric,
-                std::vector<label>& addedCells) {
-    d = d / mag(d);
+void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>& visit, const std::vector<D3>& dirOf,
+                bool geometric, std::vector<label>& addedCells) {
     const label nC = m.nCells;
     const label nF = static_cast<label>(m.faces.size());
     const label nP0 = static_cast<label>(m.points.size());
@@ -218,6 +217,15 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
     std::map<Edge, double> weight;
     std::map<label, std::vector<std::pair<Edge, double>>> cellWeights;
     for (label c : set) {
+        // refineCell: the cell's direction (one for all, or per cell),
+        // divided by its magnitude.
+        D3 d = dirOf.size() == 1 ? dirOf[0] : dirOf[static_cast<std::size_t>(c)];
+        {
+            const double md = mag(d);
+            if (md < 1e-15)
+                throw std::runtime_error("refineMesh: cell " + std::to_string(c) + ": zero refinement direction");
+            d = D3{d.x / md, d.y / md, d.z / md};
+        }
         const auto& cf = cellFaces[static_cast<std::size_t>(c)];
         // Edges of the cell and their faces (in cell face order).
         std::map<Edge, std::vector<label>> edgeFaces;
@@ -693,6 +701,10 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         const D3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
         std::vector<label> cells;
         std::vector<D3> dirs;  // in the order OpenFOAM applies them
+        // coordinateSystem fieldBased: per-cell directions (vectorIOFields
+        // in the time directory, in the order listed).
+        std::vector<std::vector<D3>> fieldDirs;
+        std::vector<std::string> fieldNames;
         bool geometric = false;
         bool hexPath = false;  // OpenFOAM's hexRef8 refinement
         fs::path dp = dictPath.empty() ? root / "system" / regionPath / "refineMeshDict" : fs::path(dictPath);
@@ -747,10 +759,18 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             if (d.getOrDefault<bool>("writeMesh", false)) io::refuse(kTool, "writeMesh true");
             hexPath = useHex && words.size() == 3;
             const std::string cs = hexPath ? std::string("global") : d.get<std::string>("coordinateSystem");
-            if (cs != "global") io::refuse(kTool, "coordinateSystem " + cs);
-            const io::Dictionary* gc = d.findDict("globalCoeffs");
+            if (cs == "fieldBased") {
+                if (words.empty()) io::refuse(kTool, "coordinateSystem fieldBased without directions");
+                if (!region.empty()) io::refuse(kTool, "coordinateSystem fieldBased with -region");
+                fieldNames = words;
+                geometric = d.get<bool>("geometricCut");
+            } else if (cs != "global") {
+                io::refuse(kTool, "coordinateSystem " + cs);
+            }
+            const io::Dictionary* gc = cs == "fieldBased" ? nullptr : d.findDict("globalCoeffs");
             if (hexPath) gc = nullptr;
-            if (!gc && !hexPath) throw std::runtime_error(dp.string() + ": globalCoeffs not found");
+            if (!gc && !hexPath && cs != "fieldBased")
+                throw std::runtime_error(dp.string() + ": globalCoeffs not found");
             D3 t1{1, 0, 0}, t2{0, 1, 0};
             if (gc) {
                 const auto t1a = gc->get<std::array<double, 3>>("tan1");
@@ -760,7 +780,7 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             }
             const D3 nrm = cross(t1, t2);
             bool hasT1 = false, hasT2 = false, hasN = false;
-            for (const std::string& w : hexPath ? std::vector<std::string>{} : words) {
+            for (const std::string& w : hexPath || cs == "fieldBased" ? std::vector<std::string>{} : words) {
                 bool* flag = w == "tan1" ? &hasT1 : (w == "tan2" ? &hasT2 : (w == "normal" ? &hasN : nullptr));
                 if (!flag) throw std::runtime_error(w + " is not in enumeration: 3(tan1 tan2 normal)");
                 if (*flag) io::refuse(kTool, "direction " + w + " listed twice");
@@ -780,6 +800,21 @@ int runRefineMesh(const std::vector<std::string>& argv) {
                 if (c < 0 || c >= mesh.nCells)
                     throw std::runtime_error("cellSet " + setName + ": cell " + std::to_string(c) + " out of range");
             std::cout << "Read " << cells.size() << " cells from cellSet \"" << setPath.string() << "\"\n\n";
+            // (Read only when there are cells to refine.)
+            if (!cells.empty())
+                for (const std::string& wn : fieldNames) {
+                    const fs::path fp = root / startName / wn;
+                    std::string resolved;
+                    io::Lexer lx(io::readFileContents(fp.string(), &resolved), resolved);
+                    io::FileHeader h;
+                    if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
+                    const std::vector<double> xyz = lx.readScalarList(3);
+                    std::vector<D3> v;
+                    for (std::size_t i = 0; i + 2 < xyz.size(); i += 3) v.push_back({xyz[i], xyz[i + 1], xyz[i + 2]});
+                    if (static_cast<label>(v.size()) != mesh.nCells)
+                        io::refuse(kTool, fp.string() + ": a direction field not sized to the cells");
+                    fieldDirs.push_back(std::move(v));
+                }
         }
 
         PolyMesh out;
@@ -837,11 +872,18 @@ int runRefineMesh(const std::vector<std::string>& argv) {
                 for (label c : cells) h.insert(c);
                 visit = h.order();
             }
-            for (const D3& d : dirs) {
+            for (std::size_t di = 0; di < (fieldDirs.empty() ? dirs.size() : fieldDirs.size()); ++di) {
                 std::vector<label> added;
-                refinePass(w, cells, visit, d, geometric, added);
+                refinePass(w, cells, visit, fieldDirs.empty() ? std::vector<D3>{dirs[di]} : fieldDirs[di], geometric,
+                           added);
                 std::map<label, label> childOf;
                 for (std::size_t i = 0; i < cells.size(); ++i) childOf[cells[i]] = added[i];
+                // Added cells take their parent's directions (all fields).
+                for (auto& fd : fieldDirs) {
+                    fd.resize(static_cast<std::size_t>(w.nCells));
+                    for (const auto& [par, ch] : childOf)
+                        fd[static_cast<std::size_t>(ch)] = fd[static_cast<std::size_t>(par)];
+                }
                 std::vector<label> next;
                 for (label c : listed) {
                     next.push_back(c);

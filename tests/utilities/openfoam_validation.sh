@@ -3194,6 +3194,39 @@ PY
     cp -r "$S/r2" "$S/nodict" && rm "$S/nodict/system/refineMeshDict"
     refine_pair refineMesh_noDict "$S/nodict" . pass -overwrite
     RF_VELA_DIR=$S/r3 refine_pair refineMesh_control "$S/r1" . fail -overwrite
+    # coordinateSystem fieldBased: per-cell direction fields (0/<name>,
+    # vectorField), applied in the order listed; added cells take their
+    # parent's directions. Jittered directions keep neighbouring cuts
+    # consistent (OpenFOAM defers conflicting cells to later iterations).
+    rf_fields() {  # case seed name:x,y,z:jitter...
+        python3 - "$@" <<'PY'
+import random, re, sys
+case, seed = sys.argv[1], int(sys.argv[2])
+random.seed(seed)
+d = case + '/constant/polyMesh/'
+def body(p):
+    s = open(p).read(); s = s[s.index('}', s.index('FoamFile')) + 1:]
+    return s[s.index('(') + 1:s.rindex(')')]
+nc = max(map(int, (body(d + 'owner') + ' ' + body(d + 'neighbour')).split())) + 1
+names = []
+for spec in sys.argv[3:]:
+    name, v, jit = spec.split(':'); v = list(map(float, v.split(','))); jit = float(jit); names.append(name)
+    with open(case + '/0/' + name, 'w') as o:
+        o.write('FoamFile { version 2.0; format ascii; class vectorField; object %s; }\n%d\n(\n' % (name, nc))
+        for _ in range(nc):
+            o.write('(%.9g %.9g %.9g)\n' % tuple(x + random.uniform(-jit, jit) for x in v))
+        o.write(')\n')
+s = open(case + '/system/refineMeshDict').read()
+s = s.replace('coordinateSystem global;', 'coordinateSystem fieldBased;')
+s = re.sub(r'directions \([^)]*\)', 'directions (%s)' % ' '.join(names), s)
+open(case + '/system/refineMeshDict', 'w').write(s)
+PY
+    }
+    cp -r "$S/r5" "$S/fb1" && rf_fields "$S/fb1" 51 'zDir:0,0,1:0.05' 'xDir:1,0,0:0.05' 'yDir:0,1,0:0.05'
+    refine_pair refineMesh_fieldBasedTopo "$S/fb1" . pass -overwrite
+    cp -r "$S/r7" "$S/fb2" && rf_fields "$S/fb2" 52 'b:0,1,0:0' 'a:1,0,0:0'
+    refine_pair refineMesh_fieldBasedGeometric "$S/fb2" . pass -overwrite
+    RF_VELA_DIR=$S/fb2 refine_pair refineMesh_fieldBasedControl "$S/r7" . fail -overwrite
     # hexRef8 (three directions with useHexTopology, whatever geometricCut
     # and the words say; no dictionary or -all on 3-D), zones included, then
     # again on the refined mesh (hanging points, all taken as level 0) with
