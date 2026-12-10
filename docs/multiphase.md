@@ -886,6 +886,11 @@ thermophysical model, one dispersed in the other
     (`Ctd`), `Burns` (`sigma`, `residualAlpha`) and `Gosman` (`sigma`), from
     the continuous phase's `k` (and `nut`; Burns and Gosman also the pair's
     drag), so they need a RAS or LES model in that phase.
+- **Sensible-enthalpy phases** (`energy sensibleEnthalpy`): `-alpha dpdt` in
+  place of the pressure work. As in v1912 the two phases share one `dpdt`
+  field, `fvc::ddt(p)` at the end of each pressure corrector when either
+  thermo has `dpdt`, so a phase with `dpdt no` still gets the term; in the
+  first time step p's old time is created there from the corrected p.
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
   when the momentum equations are constructed (before the drag) and
@@ -893,7 +898,7 @@ thermophysical model, one dispersed in the other
 
 Refused: other phase turbulence models (other LES models),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
-and diameter models, `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
+and diameter models, `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources,
 ddt schemes other than Euler, and coupled patches other than `cyclic`
 (cyclicAMI and the like). Plain `cyclic` patches and decomposed runs
 (`mpirun -np N vela -parallel`, processor and processorCyclic patches) work
@@ -925,6 +930,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 |---|---|---|---|
 | bubbleColumn | tutorial (3 outer correctors, 2 alpha sub-cycles) | 0.1 | L2 ~6e-6 |
 | bubbleColumnLinear | as bubbleColumn, linear convection of e, K and the pressure work | 0.1 | ~8e-9 |
+| bubbleColumnEnthalpy | as bubbleColumnLinear with hConst sensible-enthalpy air (dpdt) and water (dpdt no) | 0.1 | ~1e-11 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
 | bubbleColumnInjection | as bubbleColumnLinear, the injection tutorial's air mass, momentum and energy point sources from t = 0.02 | 0.1 | L2 ~4e-6 |

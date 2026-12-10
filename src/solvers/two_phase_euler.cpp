@@ -1027,12 +1027,6 @@ void TwoPhaseEulerSolver::initFields() {
             io::refuse("thermophysicalProperties", s.file + ": type " + s.type +
                                                        " is not implemented for twoPhaseEulerFoam phases "
                                                        "(heRhoThermo)");
-        if (s.props.energy != thermo::ThermoProperties::sensibleInternalEnergy &&
-            !(reacting_ && s.props.energy == thermo::ThermoProperties::sensibleEnthalpy))
-            io::refuse("twoPhaseEulerFoamEnthalpy",
-                       s.file +
-                           ": energy sensibleEnthalpy in twoPhaseEulerFoam cases is not implemented yet "
-                           "(sensibleInternalEnergy is)");
         if (reacting_) ph.pressureWorkAlphaLimit = s.dict.getOrDefault<scalar>("pressureWorkAlphaLimit", scalar(0));
         io::FieldData td = case_.readField("T." + ph.name, startTimeName_);
         // A pureMixture ignores a species list, its inert specie and the
@@ -4867,9 +4861,12 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const scalar* b1 = pw.alpha->internal().data();
             const scalar* b10 = pw.alpha0.data();
             const scalar pwL = reacting_ ? ph.pressureWorkAlphaLimit : scalar(0);
-            // Enthalpy (reactingEulerFoam): - alpha dpdt when the thermo has
-            // dpdt (filtered in the same way).
-            const scalar* dpdt = enthalpy && th.dpdt() ? dpdt_.data() : nullptr;
+            // Enthalpy: - alpha dpdt. reactingEulerFoam: when the phase's
+            // thermo has dpdt (filtered in the same way); twoPhaseEulerFoam
+            // shares one dpdt field, computed when either thermo has dpdt.
+            bool anyDpdt = false;
+            for (const Phase& q : phases_) anyDpdt = anyDpdt || q.thermo->dpdt();
+            const scalar* dpdt = enthalpy && (reacting_ ? th.dpdt() : anyDpdt) ? dpdt_.data() : nullptr;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
@@ -5790,7 +5787,12 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
     if (hasPRghOld_) pRghOld_ = p_->internal().clone();
     bool dpdt = false;
     for (const Phase& ph : phases_) dpdt = dpdt || ph.thermo->dpdt();
-    if (dpdt) {
+    // twoPhaseEulerFoam: nothing asks for p's old time before the first
+    // fvc::ddt(p) at the end of the first pressure corrector, which creates
+    // it from the current p (dpdt is zero there and relative to that p for
+    // the rest of the first step); from the second step on it is the step's
+    // starting p.
+    if (dpdt && (reacting_ || hasPOld_)) {
         pOld_ = pStatic_->internal().clone();
         hasPOld_ = true;
     }
@@ -5902,6 +5904,8 @@ void TwoPhaseEulerSolver::step() {
         solveEnergy(final);
         correctPressure(Kd, final);
         for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
+        // pEqn.H ends with dpdt = fvc::ddt(p) when either thermo has dpdt.
+        updateDpdt();
         for (int i = 0; i < 2; ++i) substantiveDerivative(i);
         // fluid.correctTurbulence() on the final outer corrector
         // (turbOnFinalIterOnly).

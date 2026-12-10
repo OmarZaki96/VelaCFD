@@ -12,6 +12,7 @@
 #                           sub-cycles)
 #   bubbleColumnLinear      as bubbleColumn with linear convection of e, K
 #                           and the pressure work
+#   bubbleColumnEnthalpy    as bubbleColumnLinear with h phases (dpdt)
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1 (the
 #                           relative-velocity Courant number included): the
 #                           deltaT sequence must be identical
@@ -128,6 +129,24 @@ c="$WORK/bubbleColumnLinear"
 columnCase "$c" 0.1
 linearEnergy "$c"
 cases+=("bubbleColumnLinear 0.1")
+
+# Enthalpy (energy sensibleEnthalpy, - alpha dpdt in place of the pressure
+# work): bubbleColumnEnthalpy, both phases h. v1912 keeps one dpdt field,
+# computed at the end of pEqn when either thermo has dpdt, and both phases'
+# h equations use it: the water's dpdt no does not remove its term.
+c="$WORK/bubbleColumnEnthalpy"
+columnCase "$c" 0.1
+linearEnergy "$c"
+for ph in air water; do
+    sed -i 's/sensibleInternalEnergy;/sensibleEnthalpy;/' "$c/constant/thermophysicalProperties.$ph"
+done
+# v1912 has no eConst enthalpy liquid: the water becomes hConst (Cp = Cv).
+sed -i -e 's/eConst;/hConst;/' -e 's/Cv  /Cp  /' "$(water "$c")"
+grep -q "Cp  *4195;" "$(water "$c")" || { echo "$c: water Cp not set"; exit 1; }
+fd -entry dpdt -add no "$(water "$c")"
+sed -i 's/"e\.\*"/"(h|e).*"/' "$c/system/fvSolution"
+grep -q '"(h|e).\*"' "$c/system/fvSolution" || { echo "$c: energy solver entry not renamed"; exit 1; }
+cases+=("bubbleColumnEnthalpy 0.1")
 
 c="$WORK/bubbleColumnAdjustable"
 columnCase "$c" 0.1
