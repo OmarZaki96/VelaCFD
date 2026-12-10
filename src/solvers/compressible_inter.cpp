@@ -118,6 +118,26 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         createTurbulence();
     }
     createAlphat();
+    if (case_.control().application == "compressibleInterFilmFoam") {
+        // createSurfaceFilmModel.H: SLGThermo of the first phase's thermo.
+        SurfaceFilm::Primary pf;
+        pf.U = U_.get();
+        pf.p = pStatic_.get();
+        pf.rho = rho_.get();
+        pf.T = T_.get();
+        pf.thermoFile = case_.constantDir() + "/thermophysicalProperties." + phase1_;
+        pf.alpha1 = alpha1_.get();
+        pf.rho1 = thermo1_->rhoField();
+        pf.he1 = &thermo1_->he();
+        film_ = SurfaceFilm::New(case_, *ctx_, g_, pf, startTimeName_, log_);
+        // SLGThermo reads the phase's liquids (the film liquid's source).
+        if (film_)
+            if (const io::Entry* e = thermo1_->settings().dict.findEntry("liquids"))
+                if (e->isDict())
+                    for (const io::Entry* x : e->dict().entries()) x->markUsed();
+        if (film_ && !film_->transfersMass() && film_->phaseChange())
+            io::refuse("compressibleInterFilmFoam", "surface film phase change is not supported");
+    }
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -260,6 +280,7 @@ void CompressibleInterSolver::extraWriteData(std::vector<io::FieldData>& data) c
     data.push_back(thermo2_->TwriteData());
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
     phaseTransportWriteData(data);
+    if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
 }
 
 // ============================================================== mixture
@@ -460,12 +481,31 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
         const scalar* a2 = alpha2_->internal().data();
         const scalar* c1 = cv1.data();
         const scalar* c2 = cv2.data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar ddtK = rDt * (r[c] * k[c] - r0[c] * k0[c]);
-                const scalar x = ((du[c] - ce[c] / r[c] * p[c]) + (ddtK + dk[c])) - ce[c] * k[c];
-                S[c] -= v.m.V[c] * (x * (a1[c] / c1[c] + a2[c] / c2[c]));
-            });
+        if (!film_) {
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar ddtK = rDt * (r[c] * k[c] - r0[c] * k0[c]);
+                    const scalar x = ((du[c] - ce[c] / r[c] * p[c]) + (ddtK + dk[c])) - ce[c] * k[c];
+                    S[c] -= v.m.V[c] * (x * (a1[c] / c1[c] + a2[c] / c2[c]));
+                });
+        } else {
+            // compressibleInterFilmFoam's TEqn: no contErr/rho p term, and
+            // == pos(Srho) (Sh/Cp1 + Tref Srho), Tref = 298.15.
+            Array<scalar> cp1, cp1b;
+            thermo1_->Cp(cp1, cp1b);
+            const scalar* cp = cp1.data();
+            const scalar* sr = filmSrho_.data();
+            const scalar* sh = filmSh_.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar ddtK = rDt * (r[c] * k[c] - r0[c] * k0[c]);
+                    const scalar x = ((du[c] + ddtK) + dk[c]) - ce[c] * k[c];
+                    S[c] -= v.m.V[c] * (x * (a1[c] / c1[c] + a2[c] / c2[c]));
+                    const scalar pos = sr[c] >= 0 ? scalar(1) : scalar(0);
+                    S[c] += v.m.V[c] * (pos * (sh[c] / cp[c] + scalar(298.15) * sr[c]));
+                });
+            (void)p;
+        }
     }
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", T.name(), finalIter);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
@@ -552,6 +592,11 @@ void CompressibleInterSolver::phaseCompressibility(int phase, Array<scalar>& dia
             D[c] = d0 * fct * pos;
             S[c] = (s1 * fct - V * e) * pos;
         });
+    // compressibleInterFilmFoam: p_rghEqnComp1 - Srho/rho1.
+    if (film_ && phase == 1) {
+        const scalar* sr = filmSrho_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (sr[c] / r[c]); });
+    }
 }
 
 void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
@@ -748,6 +793,17 @@ void CompressibleInterSolver::step() {
     thermo1_->storeOldTimes();
     thermo2_->storeOldTimes();
     if (!phaseTransport_.empty()) phaseTransportStepStart();
+    if (film_) {
+        // surfaceFilm.evolve() before the PIMPLE loop; Srho and Sh of this
+        // step.
+        film_->evolve(time_->deltaT(), time_->writeTime());
+        const label nc = ctx_->nCells();
+        std::vector<double> sr(static_cast<std::size_t>(nc), 0.0), sh(static_cast<std::size_t>(nc), 0.0);
+        film_->addPrimarySources(time_->deltaT(), sr, sh);
+        filmSrho_.assign(std::vector<scalar>(sr.begin(), sr.end()));
+        filmSh_.assign(std::vector<scalar>(sh.begin(), sh.end()));
+        profileMark("surface film");
+    }
 
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
@@ -773,6 +829,12 @@ void CompressibleInterSolver::step() {
         // alpha2).
         if (first && outer == 1) rho0_ = rho_->internal().clone();
         continuityError();
+        if (film_) {
+            // contErr -= posPart(Srho).
+            scalar* ce = contErr_.data();
+            const scalar* sr = filmSrho_.data();
+            parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { ce[c] -= sr[c] > 0 ? sr[c] : scalar(0); });
+        }
         // alphaPhi2 = phi - alphaPhi1 (with this phi).
         {
             const label nf = ctx_->nFaces();

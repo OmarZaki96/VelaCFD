@@ -366,6 +366,13 @@ script = "tests/film/film_validation.sh"
 estimate = 450
 
 [[gate]]
+name = "interFilm"
+title = "compressibleInterFilmFoam (film and VOF transfer) against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/inter_film_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"

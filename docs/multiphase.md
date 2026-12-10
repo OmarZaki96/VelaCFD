@@ -322,6 +322,44 @@ binary output and requires identical bytes, and a one-ULP change of the water
 liquid equations of state and a small depth charge (bounded alpha, mass to
 5e-4, the same determinism checks).
 
+### compressibleInterFilmFoam
+
+`application compressibleInterFilmFoam;` runs the same solver with a surface
+film region (`constant/surfaceFilmProperties`, see
+[lagrangian.md](lagrangian.md) for the film itself), as OpenFOAM v1912's
+`compressibleInterFilmFoam`:
+
+- The film evolves once per time step before the PIMPLE loop, sampling
+  the mixture `U`, `p`, `rho` and `T` next to the wall. It must be a
+  `thermoSingleLayer` film whose liquid (`filmThermoModel liquid`) is
+  listed under `liquids` in `constant/thermophysicalProperties.<phase1>`
+  (OpenFOAM's SLGThermo of the first phase).
+- Transfer model `VoFPatchTransfer` (`deltaFactorToVoF`,
+  `deltaFactorToFilm`, `alphaToVoF`, `alphaToFilm`, `transferRateCoeff`):
+  film mass goes to the VOF liquid where the film is thicker than
+  `2 deltaFactorToVoF/deltaCoeffs` of the wall cell or the wall cell is
+  more than `alphaToVoF` liquid, and liquid comes back into a thin film
+  (`delta < 2 deltaFactorToFilm/deltaCoeffs`) under a little liquid
+  (`0 < alpha < alphaToFilm`), `transferRateCoeff` of the mass per step,
+  with the film's `hs` or the liquid's energy. As in v1912 both branches
+  can fire in one cell, and the masses logged and kept in the
+  OutputProperties (`transferredMass`, `patchTransferredMasses`) take the
+  last one.
+- The gas side: the film's mass source `Srho` (per cell next to the wall)
+  is taken off the continuity error where positive, enters the first
+  phase's pressure equation as `- Srho/rho1`, and the temperature equation
+  as `pos(Srho) (Sh/Cp1 + 298.15 Srho)`; that equation has no
+  `contErr/rho p` term (v1912's film variant). The liquid's own volume
+  fraction gets no source (v1912 has none either).
+- Not supported: film phase change (the gas phase has no vapour specie),
+  `VoFPatchTransfer patches`, the `VoFSolidificationMeltingSource` option,
+  `transonic` PIMPLE.
+
+Validated by `tests/film/inter_film_validation.sh` (gate `interFilm`): a
+2-D box with a water column, a pool and a film on one wall, transfer in
+both directions, 20 steps and a restart; fields, film fields and the
+transferred masses agree with v1912 to about 1e-10.
+
 ## interPhaseChangeFoam cases
 
 A case whose `system/controlDict` names `application interPhaseChangeFoam;`
