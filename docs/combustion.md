@@ -1,6 +1,6 @@
-# Multi-species flow: reactingFoam, rhoReactingFoam
+# Multi-species flow: reactingFoam, rhoReactingFoam, rhoReactingBuoyantFoam
 
-`vela` runs `reactingFoam` and `rhoReactingFoam` cases: transient
+`vela` runs `reactingFoam`, `rhoReactingFoam` and `rhoReactingBuoyantFoam` cases: transient
 compressible flow of a gas mixture with one transport equation per specie
 and finite-rate chemistry, following OpenFOAM v1912's solvers step by step.
 
@@ -13,6 +13,18 @@ stored by the thermo and corrected after each pressure solution, within
 `rhoMin` and `rhoMax`) and rhoPimpleFoam's pressure corrector
 (`psi*correction(fvm::ddt(p))`, `interpolate(rho)*flux(HbyA)`); the
 chemistry uses the thermo's density.
+
+`rhoReactingBuoyantFoam` is rhoReactingFoam with gravity
+(`constant/g`, optional `constant/hRef`) in the p_rgh form of
+buoyantPimpleFoam: `p_rgh` is solved (`p = p_rgh + rho gh`, `p_rgh` reset
+to `p - rho gh` at start), the momentum predictor and the flux carry
+`-ghf snGrad(rho)`, and the pressure corrector is
+`ddt(rho) + psi*correction(ddt(p_rgh)) + div(phiHbyA) - laplacian(rhorAUf,
+p_rgh)` without a pressure reference, pressure limits or `rhoMin`/`rhoMax`
+(as in v1912). The energy equation is reactingFoam's (no `rho U.g` term).
+v1912 marks `p` rather than `p_rgh` as flux-required, so OpenFOAM itself
+needs `fluxRequired { p_rgh; }` in `system/fvSchemes`; VelaCFD accepts the
+case either way. Local time stepping is refused.
 
 ## Thermophysical models
 

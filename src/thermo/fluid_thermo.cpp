@@ -170,8 +170,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     s.mixture = mixture;
     const bool premixed = s.type == "heheuPsiThermo";
     const bool singleStep = mixture == "singleStepReactingMixture";
-    const bool multi =
-        !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
+    const bool multi = !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
     if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture")
         refuseModel("mixture", mixture + " with heheuPsiThermo", "homogeneousMixture, inhomogeneousMixture");
     if (!premixed && mixture != "pureMixture" && !multi)
@@ -204,7 +203,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("thermo", thermo, "hConst, eConst, hRefConst, eRefConst, janaf, hPolynomial");
     if ((multi || solid) && (thermo == "hRefConst" || thermo == "eRefConst"))
         refuseModel("thermo", thermo + " with " + mixture, "single-component fluids");
+    // v1912's multi-component thermos: sutherland/janaf/perfectGas, the
+    // const transport with hConst or eConst and perfectGas, perfectFluid,
+    // rhoConst or incompressiblePerfectGas, and (not single-step)
+    // polynomial/hPolynomial/icoPolynomial.
     const bool gasForm = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
+    const bool constForm =
+        transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
+        (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" || eos == "incompressiblePerfectGas");
     const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
     // icoReactingMultiphaseInterFoam's phases: incompressible species with
     // constant or polynomial properties.
@@ -213,10 +219,12 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                          (thermo == "hConst" || thermo == "hPolynomial") &&
                          (eos == "rhoConst" || eos == "incompressiblePerfectGas" || eos == "icoPolynomial" ||
                           eos == "Boussinesq");
-    if (multi && !gasForm && !(polyForm && !singleStep) && !icoForm)
+    if (multi && !gasForm && !(constForm && mixture == "multiComponentMixture") && !(polyForm && !singleStep) &&
+        !icoForm)
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
-                    "sutherland/janaf/perfectGas or polynomial/hPolynomial/icoPolynomial with a multi-component "
-                    "mixture");
+                    "sutherland/janaf/perfectGas, const/hConst|eConst/perfectGas|perfectFluid|rhoConst|"
+                    "incompressiblePerfectGas with multiComponentMixture, or polynomial/hPolynomial/icoPolynomial "
+                    "with a multi-component mixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
         eos != "rPolynomial" && eos != "icoPolynomial" && eos != "Boussinesq")
         refuseModel("equationOfState", eos,
@@ -231,8 +239,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // energy "ea" not yet).
         if (thermo != "janaf" || eos != "perfectGas")
             refuseModel("thermoType", thermo + "/" + eos + " with heheuPsiThermo", "janaf/perfectGas");
-        if (energy != "absoluteEnthalpy")
-            refuseModel("energy", energy + " with heheuPsiThermo", "absoluteEnthalpy");
+        if (energy != "absoluteEnthalpy") refuseModel("energy", energy + " with heheuPsiThermo", "absoluteEnthalpy");
     } else if (energy != "sensibleEnthalpy" && energy != "sensibleInternalEnergy") {
         refuseModel("energy", energy, "sensibleEnthalpy, sensibleInternalEnergy");
     }
@@ -367,7 +374,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             const auto path = [&](const std::string& key) {
                 std::string f = s.dict.get<std::string>(key);
                 for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.constantDir()},
-                                              std::pair<std::string, std::string>{"<case>", c.dir()}})
+                                               std::pair<std::string, std::string>{"<case>", c.dir()}})
                     if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
                 // $FOAM_CASE (the case, not the region: the multi-region
                 // tutorials write $FOAM_CASE/constant/<region>/reactions).
@@ -616,9 +623,30 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
         initUnburnt();
     }
     calculate(true);
+    ctx_.registry().setThermoPatchCp(this, [this](label patchi, const std::string& what) { return patchProperty(patchi, what); });
 }
 
-FluidThermo::~FluidThermo() = default;
+FluidThermo::~FluidThermo() { ctx_.registry().clearThermoPatchCp(this); }
+
+std::vector<double> FluidThermo::patchProperty(label patchi, const std::string& what) const {
+    if (what != "Cp" && what != "gamma") throw std::logic_error("thermo patch property " + what);
+    const bool gamma = what == "gamma";
+    const fv::PatchField<scalar>& pf = T_->patchField(patchi);
+    const label n = pf.size(), b0 = pf.boundaryStart();
+    if (n == 0) return {};
+    const MixtureView mv = mixtureView();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    Array<scalar> cp(static_cast<std::size_t>(n));
+    scalar* c = cp.data();
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label b = b0 + k;
+            c[k] = gamma ? mv.face(b).gamma(pb[b], Tb[b]) : mv.face(b).Cp(pb[b], Tb[b]);
+        });
+    const std::vector<scalar> h = cp.toHost();
+    return std::vector<double>(h.begin(), h.end());
+}
 
 FluidThermo::MixtureView FluidThermo::mixtureView() const {
     MixtureView v;
