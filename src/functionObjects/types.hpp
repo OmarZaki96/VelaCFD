@@ -54,6 +54,9 @@ private:
     bool coeffs_;
     std::vector<label> patches_;
     std::string pName_, UName_;
+    // directForceDensity: the force per area is the field fDName_.
+    bool direct_ = false;
+    std::string fDName_ = "fD";
     scalar rhoInf_ = 1, pRef_ = 0;
     std::string rhoName_ = "rho";
     // Compressible: p in Pa, viscous stress from mu + rho nut.
@@ -1692,6 +1695,19 @@ private:
     std::unique_ptr<fv::volScalarField> rho_, mu_;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
+};
+
+// dsmcFields: at write times, UMean, translationalT, internalT, overallT
+// and p from the fieldAverage means of a dsmcFoam run (rhoNMean, rhoMMean,
+// momentumMean, linearKEMean, internalEMean, iDofMean, fDMean); p on walls
+// is the normal component of fDMean. Nothing is written while rhoNMean has
+// a value <= VSMALL anywhere (cells or boundary faces).
+class DsmcFields : public FunctionObject {
+public:
+    DsmcFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "dsmcFields"; }
+    void execute() override {}
+    void write() override;
 };
 
 }  // namespace vela::functionObjects

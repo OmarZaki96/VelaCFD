@@ -479,6 +479,7 @@ std::vector<std::string> availableTypes() {
                                   "ddt",
                                   "ddt2",
                                   "derivedFields",
+                                  "dsmcFields",
                                   "div",
                                   "energySpectrum",
                                   "energyTransport",
@@ -595,6 +596,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
     if (type == "cloudInfo") return std::make_unique<CloudInfo>(host, name, dict);
+    if (type == "dsmcFields") return std::make_unique<DsmcFields>(host, name, dict);
     if (type == "dataCloud") return std::make_unique<DataCloud>(host, name, dict);
     if (type == "vtkCloud") return std::make_unique<VtkCloud>(host, name, dict);
     if (type == "particleDistribution") return std::make_unique<ParticleDistribution>(host, name, dict);

@@ -35,6 +35,9 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vtk_xml.hpp"
 
@@ -773,6 +776,150 @@ void IcoUncoupledKinematicCloud::execute() {
 std::vector<io::FieldData> IcoUncoupledKinematicCloud::writeData() const {
     cloud_->write(host_.caseRef().dataDir() + "/" + host_.timeName(), host_.caseRef().control().writePrecision);
     return {};
+}
+
+// ============================================================== dsmcFields
+
+DsmcFields::DsmcFields(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {}
+
+void DsmcFields::write() {
+    auto scalarMean = [&](const std::string& n) -> const fv::volScalarField& {
+        const fv::volScalarField* f = scalarField(n);
+        if (!f) throw std::runtime_error("function object " + name_ + ": field " + n + " not found");
+        return *f;
+    };
+    auto vectorMean = [&](const std::string& n) -> const fv::volVectorField& {
+        const fv::volVectorField* f = vectorField(n);
+        if (!f) throw std::runtime_error("function object " + name_ + ": field " + n + " not found");
+        return *f;
+    };
+    const fv::volScalarField& rhoNF = scalarMean("rhoNMean");
+    const fv::volScalarField& rhoMF = scalarMean("rhoMMean");
+    const fv::volVectorField& momF = vectorMean("momentumMean");
+    const fv::volScalarField& linF = scalarMean("linearKEMean");
+    const fv::volScalarField& intF = scalarMean("internalEMean");
+    const fv::volScalarField& iDofF = scalarMean("iDofMean");
+    const fv::volVectorField& fDF = vectorMean("fDMean");
+
+    const fv::FvContext& ctx = host_.context();
+    const auto& patches = ctx.patches();
+    const label nInt = ctx.nInternalFaces();
+    const std::size_t nCells = static_cast<std::size_t>(ctx.nCells());
+    // Cells then boundary faces; empty patches hold no values in OpenFOAM.
+    std::vector<char> used;
+    {
+        std::vector<char> u(nCells + static_cast<std::size_t>(ctx.nBoundaryFaces()), 1);
+        for (const Patch& pt : patches) {
+            if (pt.type != "empty") continue;
+            for (label k = 0; k < pt.size; ++k) u[nCells + static_cast<std::size_t>(pt.start - nInt + k)] = 0;
+        }
+        used = std::move(u);
+    }
+    auto all = [&](const auto& f) {
+        auto v = f.internalToHost();
+        v.resize(nCells);
+        const auto b = f.boundaryToHost();
+        v.insert(v.end(), b.begin(), b.end());
+        return v;
+    };
+    const std::vector<scalar> rhoN = all(rhoNF), rhoM = all(rhoMF), lin = all(linF), intE = all(intF),
+                              iDof = all(iDofF);
+    const std::vector<Vec3> mom = all(momF), fD = all(fDF);
+    const std::size_t n = rhoN.size();
+
+    std::ostream& log = host_.log();
+    double minRhoN = 1e300;
+    for (std::size_t i = 0; i < n; ++i)
+        if (used[i]) minRhoN = std::min(minRhoN, std::abs(static_cast<double>(rhoN[i])));
+    if (!(minRhoN > 1e-300)) {
+        if (log_) {
+            // OpenFOAM prints the dimensioned min(mag(rhoNMean)).
+            std::string dims;
+            for (double e : dimensionsOf("rhoN").exponents) dims += (dims.empty() ? "" : " ") + host_.num(e);
+            log << "Small value (min(mag(rhoNMean)) [" << dims << "] " << host_.num(minRhoN)
+                << ") found in rhoNMean field. "
+                << "Not calculating dsmcFields to avoid division by zero.\n";
+        }
+        return;
+    }
+
+    // OpenFOAM's expressions, operation by operation.
+    const double k = thermo::kBoltzmann;
+    std::vector<Vec3> U(n);
+    std::vector<scalar> transT(n), intT(n), overallT(n), p(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!used[i]) continue;
+        const double rm = rhoM[i];
+        const Vec3 u{static_cast<scalar>(mom[i].x / rm), static_cast<scalar>(mom[i].y / rm),
+                     static_cast<scalar>(mom[i].z / rm)};
+        U[i] = u;
+        const double uu = double(u.x) * u.x + double(u.y) * u.y + double(u.z) * u.z;
+        const double ke = double(lin[i]) - (0.5 * rm) * uu;
+        transT[i] = static_cast<scalar>(2.0 / ((3.0 * k) * rhoN[i]) * ke);
+        intT[i] = static_cast<scalar>((2.0 / k) * (double(intE[i]) / iDof[i]));
+        overallT[i] = static_cast<scalar>(2.0 / (k * (3.0 * rhoN[i] + iDof[i])) * (ke + intE[i]));
+        p[i] = static_cast<scalar>((k * rhoN[i]) * transT[i]);
+    }
+    // p on walls: fDMean & (Sf/|Sf|).
+    const PolyMesh& mesh = host_.polyMesh();
+    const MeshGeometry geo = computeGeometry(mesh);
+    for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+        if (!isWallPatchType(patches[pi].type)) continue;
+        const Patch& pp = mesh.patches[pi];
+        for (label f = 0; f < pp.size; ++f) {
+            const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(pp.start + f)];
+            const double m = mag(Sf);
+            const double nx = Sf.x / m, ny = Sf.y / m, nz = Sf.z / m;
+            const std::size_t i = nCells + static_cast<std::size_t>(patches[pi].start - nInt + f);
+            p[i] = static_cast<scalar>(fD[i].x * nx + fD[i].y * ny + fD[i].z * nz);
+        }
+    }
+
+    auto range = [&](const auto& g) {
+        double mx = -1e300, mn = 1e300;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!used[i]) continue;
+            mx = std::max(mx, double(g(i)));
+            mn = std::min(mn, double(g(i)));
+        }
+        return host_.num(mx) + " " + host_.num(mn);
+    };
+    if (log_) {
+        log << "Calculating dsmcFields.\n"
+            << "    Calculating UMean field.\n"
+            << "    Calculating translationalT field.\n"
+            << "    Calculating internalT field.\n"
+            << "    Calculating overallT field.\n"
+            << "    Calculating pressure field.\n"
+            << "    mag(UMean) max/min : " << range([&](std::size_t i) { return mag(U[i]); }) << "\n"
+            << "    translationalT max/min : " << range([&](std::size_t i) { return transT[i]; }) << "\n"
+            << "    internalT max/min : " << range([&](std::size_t i) { return intT[i]; }) << "\n"
+            << "    overallT max/min : " << range([&](std::size_t i) { return overallT[i]; }) << "\n"
+            << "    p max/min : " << range([&](std::size_t i) { return p[i]; }) << "\n";
+    }
+
+    const io::DimensionSet dN = dimensionsOf("rhoN"), dM = dimensionsOf("rhoM"), dMom = dimensionsOf("momentum"),
+                           dKE = dimensionsOf("linearKE"), dE = dimensionsOf("internalE"),
+                           dI = dimensionsOf("iDof");
+    auto ratio = [](const io::DimensionSet& a, const io::DimensionSet& b) {
+        io::DimensionSet r = a;
+        for (std::size_t j = 0; j < r.exponents.size(); ++j) r.exponents[j] -= b.exponents[j];
+        return r;
+    };
+    auto emit = [&](const std::string& name, const auto& values, const io::DimensionSet& dims) {
+        using T = typename std::decay_t<decltype(values)>::value_type;
+        fv::VolField<T> f(ctx, name, T{}, "calculated");
+        f.setInternal(std::vector<T>(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(nCells)));
+        f.boundary().assign(std::vector<T>(values.begin() + static_cast<std::ptrdiff_t>(nCells), values.end()));
+        writeField(solvers::toFieldData(f, dims));
+    };
+    emit("UMean", U, ratio(dMom, dM));
+    emit("translationalT", transT, ratio(dKE, dN));
+    emit("internalT", intT, ratio(dE, dI));
+    emit("overallT", overallT, ratio(dKE, dN));
+    emit("p", p, dKE);
+    if (log_) log << "dsmcFields written.\n\n";
 }
 
 }  // namespace vela::functionObjects

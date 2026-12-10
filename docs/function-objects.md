@@ -31,7 +31,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 
 | Type | Output | Notes |
 |---|---|---|
-| `forces` | `force.dat`, `moment.dat` | pressure, viscous and total force and moment (about `CofR`) |
+| `forces` | `force.dat`, `moment.dat` | pressure, viscous and total force and moment (about `CofR`); `directForceDensity` integrates a force-per-area field ([details](#forces-and-forcecoeffs)) |
 | `forceCoeffs` | `coefficient.dat` | Cd, Cs, Cl, CmRoll, CmPitch, CmYaw and the front/rear split |
 | `scalarTransport` | the scalar field (default `s`) | passive scalar carried by `phi` |
 | `solverInfo` | `solverInfo.dat` | solver, initial and final residual, iterations, convergence per field |
@@ -71,6 +71,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `extractEulerianParticles` | `lagrangian/eulerianParticleCloud` | [details](#extracteulerianparticles) |
 | `cloudInfo`, `dataCloud`, `vtkCloud`, `particleDistribution` | `<cloud>.dat`, `<cloud>_<index>.dat`, `<cloud>_<index>.vtp`, `<field>_<field>.xy` | particle solvers; [details](#lagrangian-clouds) |
 | `icoUncoupledKinematicCloud` | `lagrangian/<cloud>` | tracks a kinematic cloud in an incompressible solver; [details](#lagrangian-clouds) |
+| `dsmcFields` | `UMean`, `translationalT`, `internalT`, `overallT`, `p` | dsmcFoam; [details](#dsmcfields) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -97,8 +98,8 @@ reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
 `libs` is accepted, `region` must be the default region, and options that
-would change the computed numbers (`porosity`, `directForceDensity`, force
-bins, scalarTransport `fvOptions`) stop the run with a named `unsupported
+would change the computed numbers (`porosity`, force bins, scalarTransport
+`fvOptions`) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.
 
 ## forces and forceCoeffs
@@ -120,8 +121,17 @@ the coefficients are the force components over 0.5 rhoInf magUInf^2 Aref
 (moments also over `lRef`), and Cd(f) = Cd/2 + CmRoll, Cs(f) = Cs/2 +
 CmYaw, Cl(f) = Cl/2 + CmPitch (r with a minus sign). Both write their
 tables every time they execute, whatever the write control (OpenFOAM v1912
-behaviour). Not supported: `porosity`, `directForceDensity`, force bins
-(`binData` with `nBin` > 1); they stop the run with an error. `writeFields
+behaviour). Not supported: `porosity`, force bins (`binData` with `nBin` >
+1) and `directForceDensity` in `forceCoeffs`; they stop the run with an
+error.
+
+`directForceDensity yes` (forces): the force per area is the vector field
+`fD` (keyword `fD`, default `fD`), as written by dsmcFoam: normal force
+Sf/|Sf| (Sf & fD) (reported as pressure), tangential |Sf| fD - normal
+(reported as viscous). `p`, `U`, `rho`, `rhoInf` and `pRef` are then not
+used. As in v1912, the `fDName` keyword of the dsmcFoam tutorials is not
+read either: those tutorials integrate the instantaneous `fD`, not
+`fDMean`. `writeFields
 yes` is reported as ignored.
 
 In the compressible solvers (rhoSimpleFoam, rhoPimpleFoam) the pressure is
@@ -984,6 +994,30 @@ icoUncoupledKinematicCloud in pimpleFoam on a lid-driven cavity (parcels
 ~1e-14); `tests/lagrangian/reacting_validation.sh` runs the first three on
 the parcelInBox droplet. The files and the functionObjectProperties
 entries are identical to v1912's.
+
+## dsmcFields
+
+For dsmcFoam. At write times it reads the fieldAverage means `rhoNMean`,
+`rhoMMean`, `momentumMean`, `linearKEMean`, `internalEMean`, `iDofMean`
+and `fDMean` (so fieldAverage of those fields must come before it) and
+writes, with k the Boltzmann constant:
+
+- `UMean` = momentumMean / rhoMMean;
+- `translationalT` = 2/(3 k rhoNMean) (linearKEMean - 0.5 rhoMMean |UMean|^2);
+- `internalT` = (2/k) internalEMean/iDofMean;
+- `overallT` = 2/(k (3 rhoNMean + iDofMean)) (linearKEMean - 0.5 rhoMMean
+  |UMean|^2 + internalEMean);
+- `p` = k rhoNMean translationalT, and on wall patches the normal
+  component of `fDMean`.
+
+Boundary values follow from the boundary values of the means. As in v1912,
+nothing is written while `rhoNMean` is <= 1e-300 in some cell or boundary
+face (a cell no molecule has visited yet). dsmcFoam's cloud fields (`rhoN`,
+`momentum`, `fD`, ...) are fields of the run for every function object.
+`tests/lagrangian/dsmc_validation.sh` runs the dsmcFoam tutorials with
+their function objects (fieldAverage, dsmcFields and, on wedge15Ma5,
+forces with directForceDensity): fields identical to v1912's, force tables
+within 5e-16.
 
 ## Running function objects on existing results (-postProcess)
 
