@@ -82,6 +82,14 @@
 #                 an empty zone and an empty patch), -scale, with and
 #                 without -case; time options and time-directory meshes
 #                 refused
+#   foamToStarMesh  byte-compares meshExport*.vrt/.cel/.bnd with OpenFOAM's
+#                 for the star4ToFoam, nacaAirfoil, fireToFoam and gmsh test
+#                 meshes (cell tables, polyhedra, cellZones only, v1912's
+#                 pyramid matcher quirk) and an edited STAR mesh
+#                 (boundaryRegion types, Default_Boundary_Region in the
+#                 middle, solid cells), -noBnd, -scale, with and without
+#                 -case; a cellTable without cellTableId and time options
+#                 refused
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -575,6 +583,74 @@ PY2
     cp -r "$E/c" "$E/timeMesh" && mkdir -p "$E/timeMesh/1" && cp -r "$E/c/constant/polyMesh" "$E/timeMesh/1/"
     CONV_BASE=$E/timeMesh refused foamToFireMesh_timeMesh foamToFireMesh
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${E:?}"
+fi
+
+if selected foamToStarMesh; then
+    X=$WORK/starExport
+    rm -rf "${X:?}" && mkdir -p "$X"
+    mkc() { rm -rf "${X:?}/$1" && cp -r "$BASE" "$X/$1" && (cd "$X/$1" && "${@:2}" >log 2>&1); }
+    python3 "$HERE/make_star_mesh.py" "$X/box"
+    python3 "$HERE/make_fire_mesh.py" "$X/m.fpma"
+    python3 "$HERE/make_gmsh_mesh.py" "$X/gm.msh" 2 >/dev/null
+    mkc star star4ToFoam -ascii "$X/box"
+    mkc fire fireToFoam -ascii "$X/m.fpma"
+    mkc zones fireToFoam -ascii "$X/m.fpma" && rm "$X/zones/constant/cellTable" "$X/zones/constant/polyMesh/cellTableId"
+    mkc gmsh gmshToFoam "$X/gm.msh"
+    mkc edited star4ToFoam -ascii -solids "$X/box"
+    sed -i 's/^    Default_Boundary_Region$/    rest/; s/^    outl_2$/    Default_Boundary_Region/' "$X/edited/constant/polyMesh/boundary"
+    cat >"$X/edited/constant/boundaryRegion" <<'EOF2'
+FoamFile { version 2.0; format ascii; class IOMap<dictionary>; object boundaryRegion; }
+3
+(
+1 { Label inle_1; BoundaryType inlet; }
+5 { Label wall_3; BoundaryType wall; }
+2 { Label rest; }
+)
+EOF2
+    NACA=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/resources/geometry/nacaAirfoil/nacaAirfoil.vrt.gz" ]; then NACA=$d/resources/geometry/nacaAirfoil; break; fi
+    done
+    if [ -n "$NACA" ]; then
+        for e in vrt cel bnd; do gunzip -c "$NACA/nacaAirfoil.$e.gz" >"$X/nacaAirfoil.$e"; done
+        mkc naca star4ToFoam "$X/nacaAirfoil"
+    fi
+    sx() {  # name expect case-dir mode(case|cwd) args...
+        local name=$1 expect=$2 cdir=$3 mode=$4
+        shift 4
+        rm -rf "$X/$name.of" "$X/$name.vela"
+        if [ "$mode" = cwd ]; then
+            cp -r "$cdir" "$X/$name.of" && cp -r "$cdir" "$X/$name.vela"
+            (cd "$X/$name.of" && foamToStarMesh "$@" >log 2>&1) || { echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+            (cd "$X/$name.vela" && "$BUILD/vela" foamToStarMesh "$@" ${VELA_EXTRA:-} >log 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+        else
+            mkdir -p "$X/$name.of" "$X/$name.vela"
+            (cd "$X/$name.of" && foamToStarMesh -case "$cdir" "$@" >log 2>&1) || { echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+            (cd "$X/$name.vela" && "$BUILD/vela" foamToStarMesh -case "$cdir" "$@" ${VELA_EXTRA:-} >log 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+        fi
+        local a b ok=1 f
+        a=$(cd "$X/$name.of" && ls meshExport*.??? 2>/dev/null | tr '\n' ' ')
+        b=$(cd "$X/$name.vela" && ls meshExport*.??? 2>/dev/null | tr '\n' ' ')
+        [ -n "$a" ] && [ "$a" = "$b" ] || ok=0
+        for f in $a; do cmp -s "$X/$name.of/$f" "$X/$name.vela/$f" || ok=0; done
+        if [ "$expect" = pass ]; then
+            if [ $ok = 1 ]; then echo "ok   $name"; else echo "FAIL $name ($a vs $b)"; fail=1; fi
+        else
+            if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+        fi
+    }
+    sx foamToStarMesh_star pass "$X/star" case
+    sx foamToStarMesh_fire pass "$X/fire" case
+    sx foamToStarMesh_cellZones pass "$X/zones" case
+    sx foamToStarMesh_gmsh pass "$X/gmsh" case
+    sx foamToStarMesh_edited pass "$X/edited" cwd
+    sx foamToStarMesh_noBnd pass "$X/gmsh" case -noBnd -scale 1
+    if [ -n "$NACA" ]; then sx foamToStarMesh_nacaAirfoil pass "$X/naca" case; else echo "FAIL foamToStarMesh: nacaAirfoil geometry not found"; fail=1; fi
+    VELA_EXTRA="-scale 1001" sx foamToStarMesh_control fail "$X/gmsh" case
+    CONV_BASE=$X/star refused foamToStarMesh_latestTime foamToStarMesh -latestTime
+    cp -r "$X/fire" "$X/noIds" && rm "$X/noIds/constant/polyMesh/cellTableId"
+    CONV_BASE=$X/noIds refused foamToStarMesh_cellTableWithoutIds foamToStarMesh
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${X:?}"
 fi
 
 if selected ansysToFoam; then

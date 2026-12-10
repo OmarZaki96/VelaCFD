@@ -269,6 +269,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/star4_to_foam.cpp
   src/utilities/vtk_unstructured_to_foam.cpp
   src/utilities/foam_to_fire_mesh.cpp
+  src/utilities/foam_to_star_mesh.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp

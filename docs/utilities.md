@@ -57,6 +57,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela vtkUnstructuredToFoam` | vtkUnstructuredToFoam | done |
 | `vela fireToFoam` | fireToFoam | done |
 | `vela foamToFireMesh` | foamToFireMesh | done |
+| `vela foamToStarMesh` | foamToStarMesh | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1989,6 +1990,44 @@ with OpenFOAM's for the fireToFoam test mesh and an edited copy (clashing
 zone name, empty zone, empty patch), ASCII and binary, with and without
 `-case` and with `-scale`; a must-fail control scales VelaCFD's copy, and
 `-latestTime` and a mesh in a time directory must be refused.
+
+## foamToStarMesh
+
+```bash
+vela foamToStarMesh [-case <dir>] [-noBnd] [-scale <f>]
+```
+
+Writes the case's mesh as PROSTAR v4 files, byte for byte as OpenFOAM
+v1912's foamToStarMesh: `meshExport.vrt`, `.cel` and `.bnd` (not with
+`-noBnd`) in the current directory (`meshExport-<case name>` with
+`-case`).
+
+- Points are multiplied by `-scale` (default 1000, metres to millimetres)
+  and written with 10 significant digits and a decimal point.
+- Hexahedra, tetrahedra, prisms and pyramids are numbered as v1912's shape
+  matchers number them, including the pyramid matcher's slip that can make
+  a base point the apex; every other cell is a polyhedron (face index
+  table, then its faces pointing outwards).
+- Cell table ids come from `constant/polyMesh/cellTableId` (with
+  `constant/cellTable` for solid materials) or else from the cellZones
+  (zone i is i+1, unzoned cells the next free id).
+- Boundary faces carry the STAR face number, a region number per patch
+  (`Default_Boundary_Region` skipped) and the `BoundaryType` from
+  `constant/boundaryRegion` (else `patch`).
+
+Refused: time selection options and meshes in time directories,
+overlapping cell zones, a cellZone named `cells`, `constant/cellTable`
+without a matching `cellTableId`, cells v1912's matcher aborts on, and
+duplicate labels in `constant/boundaryRegion`.
+
+The `foamToStarMesh` section of
+`tests/utilities/mesh_conversion_validation.sh` byte-compares the three
+files with OpenFOAM's for meshes from star4ToFoam (synthetic and
+nacaAirfoil), fireToFoam (with and without cell tables) and gmshToFoam
+(mixed shapes), and an edited STAR mesh (boundaryRegion types,
+`Default_Boundary_Region` in the middle, solid cells), also with `-noBnd`
+and `-scale` and without `-case`; a must-fail control changes the scale,
+and `-latestTime` and a cellTable without cellTableId must be refused.
 
 ## gambitToFoam
 
