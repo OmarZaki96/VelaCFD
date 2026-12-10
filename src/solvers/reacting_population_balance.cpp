@@ -747,9 +747,30 @@ void TwoPhaseEulerSolver::popBalSources() {
                     const scalar* dr0 =
                         dRhoV[static_cast<std::size_t>(pb.groups[static_cast<std::size_t>(i)].vg)].data();
                     parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] - dr0[c] * xi / rhoP[c]; });
-                } else {
+                } else if (m.type == 1) {
                     // constant: (fvOptions(alpha, rho) & rho)/(N rho)
                     parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] + ms[c] / (nd[c] * rhoP[c]); });
+                } else {
+                    // phaseChange: per listed pair with the group's phase,
+                    // (+-iDmdt)/(rho W) (times x_i/d_i unless number
+                    // weighted); + when the phase is the pair's phase1.
+                    for (std::size_t k = 0; k < m.pairs.size(); ++k) {
+                        const int q = popBalPcPair(m.pairs[k]);
+                        if (q < 0) continue;
+                        const PcPair& pr = pcPairs_[static_cast<std::size_t>(q)];
+                        if (pr.a != pI && pr.b != pI) continue;
+                        const scalar sgn = pr.a == pI ? scalar(1) : scalar(-1);
+                        const scalar* iD = pr.iDmdt.data();
+                        const scalar* W = m.W[k].data();
+                        const bool nw = m.flag1;
+                        const scalar xd = xi / di;
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                scalar t = (sgn * iD[c]) / (rhoP[c] * W[c]);
+                                if (!nw) t = t * xd;
+                                r[c] = r[c] + t;
+                            });
+                    }
                 }
             }
             // drift(i)
@@ -832,6 +853,38 @@ void TwoPhaseEulerSolver::popBalSources() {
             // constant: gamma(i, formFactor d^3) (fvOptions(alpha, rho) & rho)/rho/x_i
             parallel_for(nc, VELA_LAMBDA(label c) { r[c] = 0; });
             for (const auto& m : pb.nucleation) {
+                if (m.type == 1) {
+                    // wallBoiling: on each face of the continuous phase's
+                    // boiling walls with dmdt > SMALL, the face cell gains
+                    // gamma(i, formFactor dDep^3) dmdt/rho/x_i (faces in
+                    // order: one thread).
+                    const scalar xl = i == 0 ? xi : x(i - 1);
+                    const scalar xu = i == N - 1 ? xi : x(i + 1);
+                    const scalar ff = pb.formFactor;
+                    const label* own = ctx_->view().m.owner;
+                    for (const auto& wp : phases_[static_cast<std::size_t>(pb.cont)].pcWalls) {
+                        const PhaseChangeWall& w = *wp;
+                        if (!w.boiling || !w.liquid) continue;
+                        const label n = static_cast<label>(w.dmdt.size());
+                        if (n == 0) continue;
+                        const label f0 = ctx_->patches()[w.patch].start;
+                        const scalar* md = w.dmdt.data();
+                        const scalar* dd = w.dDep.data();
+                        parallel_for(
+                            1, VELA_LAMBDA(label) {
+                                for (label k = 0; k < n; ++k) {
+                                    if (!(md[k] > scalar(1e-15))) continue;
+                                    const scalar vv = ff * (dd[k] * (dd[k] * dd[k]));
+                                    scalar G = 0;
+                                    if (vv >= xl && vv <= xu)
+                                        G = vv <= xi ? (vv - xl) / (xi - xl) : (xu - vv) / (xu - xi);
+                                    const label c = own[f0 + k];
+                                    r[c] = r[c] + G * md[k] / rhoP[c] / xi;
+                                }
+                            });
+                    }
+                    continue;
+                }
                 const scalar dd = m.c[0];
                 const scalar G = popBalGamma(i, pb.formFactor * (dd * (dd * dd)));
                 parallel_for(nc, VELA_LAMBDA(label c) { r[c] = r[c] + G * ms[c] / rhoP[c] / xi; });
@@ -901,6 +954,27 @@ void TwoPhaseEulerSolver::solvePopulationBalance(bool finalIter) {
                     const scalar nu = mu[c] / rc[c];
                     o[c] = std::sqrt(std::sqrt(nu * (nu * nu) / ep[c]));
                 });
+        }
+        // phaseChange drift: W_k = sum over the pair's velocity groups'
+        // size groups of f max(alpha, SMALL)/(x or d).
+        for (auto& m : pb.drift) {
+            if (m.type != 2) continue;
+            m.W.resize(m.pairs.size());
+            for (std::size_t k = 0; k < m.pairs.size(); ++k) {
+                zeroedArrayS(m.W[k], nc);
+                const int q = popBalPcPair(m.pairs[k]);
+                if (q < 0) continue;
+                const PcPair& pr = pcPairs_[static_cast<std::size_t>(q)];
+                scalar* o = m.W[k].data();
+                for (const PopulationBalance::Group& g : pb.groups) {
+                    const int ph = pb.vgs[static_cast<std::size_t>(g.vg)].phase;
+                    if (ph != pr.a && ph != pr.b) continue;
+                    const scalar* al = phases_[static_cast<std::size_t>(ph)].alpha->internal().data();
+                    const scalar* fg = g.f->internal().data();
+                    const scalar den = m.flag1 ? g.x : g.d;
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + fg[c] * maxS(al[c], scalar(1e-15)) / den; });
+                }
+            }
         }
         if (cdrift) {
             zeroedArrayS(pb.numberDensity, nc);
@@ -1137,6 +1211,21 @@ scalar TwoPhaseEulerSolver::popBalSigma(int i) const {
     throw std::runtime_error("population balance: no surface tension model for " +
                              phases_[static_cast<std::size_t>(i)].name + " and " +
                              phases_[static_cast<std::size_t>(popBal_.cont)].name);
+}
+
+}  // namespace vela::solvers
+
+namespace vela::solvers {
+
+int TwoPhaseEulerSolver::popBalPcPair(const std::pair<std::string, std::string>& names) const {
+    // The phase-change pair of two phases (either order), -1 if none.
+    for (std::size_t q = 0; q < pcPairs_.size(); ++q) {
+        const std::string& a = phases_[static_cast<std::size_t>(pcPairs_[q].a)].name;
+        const std::string& b = phases_[static_cast<std::size_t>(pcPairs_[q].b)].name;
+        if ((a == names.first && b == names.second) || (a == names.second && b == names.first))
+            return static_cast<int>(q);
+    }
+    return -1;
 }
 
 }  // namespace vela::solvers

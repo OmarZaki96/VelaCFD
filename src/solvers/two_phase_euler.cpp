@@ -159,7 +159,9 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
         if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem" &&
             t != "interfaceCompositionPhaseChangeTwoPhaseSystem" && t != "thermalPhaseChangeMultiphaseSystem" &&
             t != "populationBalanceTwoPhaseSystem" && t != "populationBalanceMultiphaseSystem" &&
-            t != "interfaceCompositionPhaseChangeMultiphaseSystem")
+            t != "interfaceCompositionPhaseChangeMultiphaseSystem" &&
+            t != "thermalPhaseChangePopulationBalanceTwoPhaseSystem" &&
+            t != "thermalPhaseChangePopulationBalanceMultiphaseSystem")
             io::refuse("reactingTwoPhaseSystem", file + ": phase system " + t +
                                                      " is not implemented yet (basicTwoPhaseSystem, "
                                                      "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem, "
@@ -167,22 +169,29 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
                                                      "thermalPhaseChangeMultiphaseSystem, "
                                                      "populationBalanceTwoPhaseSystem, "
                                                      "populationBalanceMultiphaseSystem, "
-                                                     "interfaceCompositionPhaseChangeMultiphaseSystem)");
+                                                     "interfaceCompositionPhaseChangeMultiphaseSystem, "
+                                                     "thermalPhaseChangePopulationBalanceTwoPhaseSystem, "
+                                                     "thermalPhaseChangePopulationBalanceMultiphaseSystem)");
         reacting_ = true;
         // populationBalanceTwoPhaseSystem: the one-resistance heat transfer,
         // phase transfer (refused below unless none) and the population
         // balances (velocityGroup diameters).
-        popBal_.on = t == "populationBalanceTwoPhaseSystem" || t == "populationBalanceMultiphaseSystem";
+        // thermalPhaseChangePopulationBalance*System: both (ThermalPhaseChange
+        // on top of PopulationBalance).
+        const bool tpcPb = t == "thermalPhaseChangePopulationBalanceTwoPhaseSystem" ||
+                           t == "thermalPhaseChangePopulationBalanceMultiphaseSystem";
+        popBal_.on = t == "populationBalanceTwoPhaseSystem" || t == "populationBalanceMultiphaseSystem" || tpcPb;
         // Both phase-change systems have the two-resistance heat transfer
         // and the interface temperature (thermalPhaseChange_); the interface
         // composition one takes its mass transfer from the species.
         interfaceComposition_ = t == "interfaceCompositionPhaseChangeTwoPhaseSystem" ||
                                 t == "interfaceCompositionPhaseChangeMultiphaseSystem";
         thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem" || interfaceComposition_ ||
-                              t == "thermalPhaseChangeMultiphaseSystem";
+                              t == "thermalPhaseChangeMultiphaseSystem" || tpcPb;
         multiphaseSystem_ = t == "basicMultiphaseSystem" || t == "thermalPhaseChangeMultiphaseSystem" ||
                             t == "populationBalanceMultiphaseSystem" ||
-                            t == "interfaceCompositionPhaseChangeMultiphaseSystem";
+                            t == "interfaceCompositionPhaseChangeMultiphaseSystem" ||
+                            t == "thermalPhaseChangePopulationBalanceMultiphaseSystem";
         if (multiphaseSystem_) {
             if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
                 partialElimination_ = d->getOrDefault<bool>("partialElimination", false);
@@ -233,6 +242,10 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
     for (const PopulationBalance::VelocityGroup& vg : pb.vgs)
         if (pb.cont == vg.phase)
             throw std::runtime_error(src + ": the continuous phase of " + pb.name + " is a velocity group's phase");
+    if (thermalPhaseChange_ && pb.vgs.size() > 1)
+        io::refuse("populationBalance", src +
+                                            ": thermal phase change with a population balance of several "
+                                            "velocity groups is not implemented yet");
     // pDmdt of every unordered phase pair, in v1912's stored orientation;
     // pairs of two velocity groups that no table names follow in velocity
     // group order.
@@ -350,19 +363,52 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
     }
     for (const NamedDict& m : namedDictList(d, "driftModels")) {
         Model md;
-        if (m.name == "densityChange")
+        if (m.name == "densityChange") {
             md.type = 0;
-        else if (m.name == "constant")
+        } else if (m.name == "constant") {
             md.type = 1;
-        else
-            io::refuse("driftModel", src + ": drift model " + m.name + " is not implemented (densityChange, constant)");
+        } else if (m.name == "phaseChange") {
+            // The thermal phase change's interfacial mass transfer of the
+            // listed pairs, spread over the size groups.
+            md.type = 2;
+            if (!thermalPhaseChange_)
+                throw std::runtime_error(src +
+                                         ": the phaseChange drift model needs a thermal phase change system "
+                                         "(its pairs' iDmdt)");
+            // phasePairKeys: (phase1 and phase2) (an ordered (a in b) pair
+            // has no iDmdt field).
+            for (const auto& pr : m.dict.get<std::vector<std::vector<std::string>>>("pairs")) {
+                if (pr.size() != 3 || (pr[1] != "and" && pr[1] != "in"))
+                    throw std::runtime_error(src + ": phaseChange pairs must read (phase1 and phase2)");
+                if (pr[1] == "in")
+                    throw std::runtime_error(src + ": phaseChange pair (" + pr[0] + " in " + pr[2] +
+                                             ") is ordered: the interfacial mass transfer belongs to (" + pr[0] +
+                                             " and " + pr[2] + ")");
+                md.pairs.emplace_back(pr[0], pr[2]);
+            }
+            md.flag1 = m.dict.getOrDefault<bool>("numberWeighted", false);
+        } else {
+            io::refuse("driftModel",
+                       src + ": drift model " + m.name + " is not implemented (densityChange, constant, phaseChange)");
+        }
         pb.drift.push_back(std::move(md));
     }
     for (const NamedDict& m : namedDictList(d, "nucleationModels")) {
-        if (m.name != "constant")
-            io::refuse("nucleationModel", src + ": nucleation model " + m.name + " is not implemented (constant)");
         Model md;
-        md.c = {entryValue(m.dict, "departureDiameter"), 0, 0};
+        if (m.name == "constant") {
+            md.c = {entryValue(m.dict, "departureDiameter"), 0, 0};
+        } else if (m.name == "wallBoiling") {
+            // The departure diameters and evaporation rates of the
+            // continuous phase's alphatWallBoilingWallFunction walls.
+            md.type = 1;
+            if (!thermalPhaseChange_)
+                throw std::runtime_error(src +
+                                         ": the wallBoiling nucleation model needs a thermal phase change "
+                                         "system with wall boiling");
+        } else {
+            io::refuse("nucleationModel",
+                       src + ": nucleation model " + m.name + " is not implemented (constant, wallBoiling)");
+        }
         const std::string vg = m.dict.get<std::string>("velocityGroup");
         bool isVg = false;
         for (const PopulationBalance::VelocityGroup& v : pb.vgs)

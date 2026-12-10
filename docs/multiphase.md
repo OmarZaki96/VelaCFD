@@ -1138,8 +1138,18 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   equations (`dmdt21 U2 - Sp(dmdt21, U1)`, `dmdt21 he2 - Sp(dmdt21, he1) +
   dmdt21 (K2 - K1)`), and the mixture fields `alpha.<balance>`,
   `d.<balance>` and `U.<balance>` are written. faceMomentum with several
-  velocity groups, the `phaseChange` drift and `wallBoiling` nucleation
-  (thermal phase change with a population balance) are refused.
+  velocity groups is refused.
+- **Thermal phase change with a population balance**
+  (`type thermalPhaseChangePopulationBalanceTwoPhaseSystem` or
+  `...MultiphaseSystem`, one velocity group): the thermal phase change as
+  above, with the `phaseChange` drift (the listed `(a and b)` pairs'
+  interfacial `iDmdt`, `+iDmdt/(rho W)` for the pair's phase1 and `-` for
+  phase2, `W = sum f max(alpha, SMALL)/d` (or `/x` with `numberWeighted`),
+  times `x_i/d_i` unless number weighted) and the `wallBoiling`
+  nucleation (each face of the continuous phase's
+  `alphatWallBoilingWallFunction` walls with `dmdt > SMALL` adds
+  `gamma(i, formFactor dDep^3) dmdt/rho/x_i` to its cell). Several
+  velocity groups with phase change are refused.
 - **Interface-composition phase change**
   (`type interfaceCompositionPhaseChangeTwoPhaseSystem`, or
   `interfaceCompositionPhaseChangeMultiphaseSystem` with any number of
@@ -1279,6 +1289,8 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
+| wallBoiling1DPolydisperse | wallBoiling1D with the steam a velocityGroup of 10 size groups (phaseChange drift, wallBoiling nucleation; `tests/multiphase/wallboiling_polydisperse.py`) | 0.005 | ~5e-13 |
+| wallBoiling1DPolydisperseNW | the same with the drift number weighted | 0.005 | ~5e-13 |
 | wallBoilingIATE | the wallBoilingIATE tutorial likewise (IATE steam diameter with all five sources, linear kappai convection), 20 steps (at this fixed step the run itself goes unstable after 0.0024 s in both codes) | 0.002 | ~6e-9 |
 | wallBoilingKOmegaSST | wallBoiling with kOmegaSST in both phases (mapped omega inlet), 20 steps; the steam's k moves by ~6e-8 in the two inlet corner cells | 0.002 | ~6e-7 (gate 1e-6) |
 
@@ -1420,6 +1432,7 @@ tutorials, linear solvers at 1e-13:
 | bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace, column3PhaseAttouFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 | wallBoiling1D_2phase | the tutorial with both walls heated from t = 0 (q = 5e5), vapour seeded at 0.01, every phase at the saturation temperature, linear convection, 40 steps of 1e-4 s | ~5e-9 |
+| wallBoiling1D_2phasePolydisperse | the same with a population balance of the steam (phaseChange drift, wallBoiling nucleation); the interface temperature's last-bit round-off grows with the boiling start | ~1e-7 (gate 3e-7) |
 | wallBoiling1D_3phase | the same with two vapour phases, each wall boiling into its own one (two phase-change pairs) | ~7e-10 |
 
 The sub-cycled cases are gated at 5e-7 (1e-4 in L2 for the tutorial,

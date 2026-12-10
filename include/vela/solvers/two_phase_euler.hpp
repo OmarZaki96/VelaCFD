@@ -652,14 +652,17 @@ private:
         //     uniformBinary, 1 LaakkonenAlopaeusAittamaaDsd (nik[k][i])
         //   binary breakup: 0 LuoSvendsen (C4, beta, minEddyRatio), 1
         //     LehrMilliesMewes, 2 powerLawUniformBinary (power)
-        //   drift: 0 densityChange, 1 constantDrift
-        //   nucleation: constant (departure diameter)
+        //   drift: 0 densityChange, 1 constantDrift, 2 phaseChange (pairs;
+        //     flag1 numberWeighted; W per pair)
+        //   nucleation: 0 constant (departure diameter), 1 wallBoiling
         struct Model {
             int type = 0;
             std::array<scalar, 3> c{};
             bool flag1 = false, flag2 = false;
             int dsd = 0;
             std::vector<std::vector<scalar>> nik;
+            std::vector<std::pair<std::string, std::string>> pairs;
+            std::vector<Array<scalar>> W;
         };
         std::vector<Model> coalescence, breakup, binaryBreakup, drift, nucleation;
         std::vector<std::vector<scalar>> delta;  // binary breakup: delta[i][j]
@@ -671,6 +674,8 @@ private:
         std::vector<Array<scalar>> Su, SuSp;
     };
     void initPopulationBalanceGlobals();
+    // phaseChange drift: the phase-change pair of two named phases.
+    int popBalPcPair(const std::pair<std::string, std::string>& names) const;
     // The pair of the velocity-group phase i with the continuous phase:
     // virtual mass present, its Cvm (constantCoefficient) and Lamb flag, and
     // the surface tension.

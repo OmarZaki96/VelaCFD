@@ -63,6 +63,9 @@
 #                           the RAS wallBoiling tutorials with the heat flux
 #                           of their second stage from time 0 (wall boiling,
 #                           see below), 50 steps
+#   wallBoiling1DPolydisperse(NW)
+#                           wallBoiling1D with a population balance of the
+#                           steam (phaseChange drift, wallBoiling nucleation)
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -1080,6 +1083,17 @@ wallBoilingCase wallBoiling wallBoiling wall2 1e5 \
 # The 1D tutorial: both walls heated (q 5e5, its second stage), laminar
 # steam and kEpsilon water, no turbulent dispersion.
 wallBoilingCase wallBoiling1D wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.liquid nut.liquid alphat.liquid"
+# Polydisperse wall boiling (thermalPhaseChangePopulationBalanceTwoPhaseSystem):
+# wallBoiling1D with the steam as a velocityGroup of ten size groups that
+# grow and shrink with the interfacial phase change (phaseChange drift) and
+# are born at the departure diameters of the boiling walls (wallBoiling
+# nucleation); tests/multiphase/wallboiling_polydisperse.py. The ...NW
+# variant weights the drift by number.
+wbpFields="k.liquid epsilon.liquid nut.liquid alphat.liquid d.gas $(for i in $(seq 0 9); do printf 'f%d.gas.bubbles ' "$i"; done)"
+wallBoilingCase wallBoiling1DPolydisperse wallBoiling1D "wall1 wall2" 5e5 "$wbpFields"
+python3 "$HERE/wallboiling_polydisperse.py" "$WORK/wallBoiling1DPolydisperse"
+wallBoilingCase wallBoiling1DPolydisperseNW wallBoiling1D "wall1 wall2" 5e5 "$wbpFields"
+python3 "$HERE/wallboiling_polydisperse.py" "$WORK/wallBoiling1DPolydisperseNW" numberWeighted
 # wallBoiling with the steam's diameter from IATE: wake entrainment and
 # random coalescence, turbulent break-up, the interfacial phase change and
 # the wall boiling departure diameters as kappai sources. At this fixed

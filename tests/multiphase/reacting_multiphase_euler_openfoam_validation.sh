@@ -670,6 +670,20 @@ nphaseBoilingCase wallBoiling1D_2phase wallBoiling1D_2phase gas \
     "alpha.gas alpha.liquid p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid
     k.liquid epsilon.liquid nut.liquid alphat.liquid
     iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
+# ... with a population balance of the steam
+# (thermalPhaseChangePopulationBalanceMultiphaseSystem: phaseChange drift,
+# wallBoiling nucleation; tests/multiphase/wallboiling_polydisperse.py).
+nphaseBoilingCase wallBoiling1D_2phasePolydisperse wallBoiling1D_2phase gas \
+    "alpha.gas alpha.liquid p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid
+    k.liquid epsilon.liquid nut.liquid alphat.liquid
+    iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid
+    d.gas $(for i in $(seq 0 9); do printf 'f%d.gas.bubbles ' "$i"; done)"
+python3 "$HERE/wallboiling_polydisperse.py" "$WORK/wallBoiling1D_2phasePolydisperse"
+# The interface temperature sits on the saturation temperature to the last
+# bit, so its round-off moves iDmdt by 1e-11 relative in the first step; the
+# boiling start amplifies that to ~1e-7 by the third step (then it holds):
+# 3e-7.
+gate[wallBoiling1D_2phasePolydisperse]=3e-7
 nphaseBoilingCase wallBoiling1D_3phase wallBoiling1D_3phase "gas gas2" \
     "alpha.gas alpha.gas2 alpha.liquid p_rgh p U.gas U.gas2 U.liquid T.gas T.gas2 T.liquid
     phi.gas phi.gas2 phi.liquid k.liquid epsilon.liquid nut.liquid alphat.liquid
