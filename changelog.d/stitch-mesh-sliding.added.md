@@ -1,0 +1,1 @@
+- `vela stitchMesh` now couples non-matching patches like OpenFOAM v1912's slidingInterface (`-integral`, the command-line default, `-partial`, `match integral|partial` in stitchMeshDict, `-toleranceDict`), including the simple-cube1 tutorial; its `meshPhi` now holds OpenFOAM's swept volumes and `uniform/time` is written at write times.

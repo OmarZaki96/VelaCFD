@@ -704,17 +704,40 @@ control drops the patch groups on one side.
 
 ## stitchMesh
 
-`vela stitchMesh [-case <dir>] [-overwrite] -perfect <master> <slave>`, or
-without patch names with `system/stitchMeshDict` (`-dict` for another file)
-entries `{ match perfect; master <m>; slave <s>; }`, joins perfectly aligned
-patch pairs into internal faces like OpenFOAM v1912's stitchMesh with
-perfectInterface. Slave points and face centres must match master ones
-within 1e-3 of the shortest master edge. The joined faces go into the face
-zone `<master><slave>CutFaceZone`, the two patches stay with no faces, and
-the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
-`meshPhi` are written at the next time (over the original with
-`-overwrite`) with at least 10 digits. Sliding-interface matches
-(`integral`, the command-line default, and `partial`) are refused.
+```bash
+vela stitchMesh [-case <dir>] [-overwrite] [-intermediate] [-toleranceDict <file>]
+                [-perfect | -integral | -partial] <master> <slave>
+vela stitchMesh [-case <dir>] [-overwrite] [-dict <file>] [-toleranceDict <file>]
+```
+
+Couples patch pairs into internal faces like OpenFOAM v1912's stitchMesh.
+Without patch names the actions come from `system/stitchMeshDict` (`-dict`
+for another file): entries `{ match perfect|integral|partial; master <m>;
+slave <s>; }`, partial when `match` is left out; on the command line the
+default is integral.
+
+- `perfect` (perfectInterface): slave points and face centres must match
+  master ones within 1e-3 of the shortest master edge. The joined faces go
+  into the face zone `<master><slave>CutFaceZone`.
+- `integral` and `partial` (slidingInterface in couple mode): the slave
+  points are projected onto the master patch, the faces of both patches are
+  cut against each other, and the cut faces become internal faces in
+  `<master><slave>CutFaceZone` (partial: parts that overlap nothing stay in
+  their patch). The new points go into the point zone
+  `<master><slave>CutPointZone`; the face zones `<master><slave>MasterZone`
+  and `<master><slave>SlaveZone` are added too. `-toleranceDict` reads the
+  sliding tolerances (pointMergeTol, edgeMergeTol, nFacesPerSlaveEdge,
+  edgeFaceEscapeLimit, integralAdjTol, edgeMasterCatchFraction,
+  edgeCoPlanarTol, edgeEndCutoffTol) from `constant/<file>`.
+
+The mesh, its zones, `meshModifiers` (the last action), the volume fields
+(the emptied patches with empty values) and `meshPhi` (the swept volumes of
+the point motion OpenFOAM does after each change) are written at the next
+time (over the original with `-overwrite`) with at least 10 digits, plus
+`uniform/time` when that time is a write time. Refused: volume fields when a
+sliding match leaves faces in the master or slave patch, input point zones,
+faces of the two patches already in a face zone, and `-intermediate` with
+more than one action.
 
 ## setSet
 

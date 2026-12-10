@@ -1,11 +1,13 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// `vela stitchMesh`: OpenFOAM v1912's stitchMesh for perfectly aligned
+// `vela stitchMesh`: OpenFOAM v1912's stitchMesh: perfectly aligned
 // patches (perfectInterface; `-perfect`, or `match perfect;` entries of
-// system/stitchMeshDict). The sliding-interface matches (integral, the
-// command-line default, and partial) are refused.
-//  - each action adds the face zone <master><slave>CutFaceZone (master
+// system/stitchMeshDict) and sliding-interface matches (integral, the
+// command-line default, and partial; sliding_interface.cpp does the
+// coupling). Volume fields are refused when a sliding match leaves faces
+// in the master or slave patch.
+//  - each perfect action adds the face zone <master><slave>CutFaceZone (master
 //    faces, no flips), matches every slave point to a master point and
 //    every master face centre to a slave face centre (matchPoints, within
 //    1e-3 of the shortest master patch edge), removes the slave faces and
@@ -14,8 +16,8 @@
 //    zone flip). Faces keep their other zones; the emptied patches stay.
 //  - the mesh, its zones, polyMesh/meshModifiers (the last action's
 //    perfectInterface), the volume fields of the start time (the two
-//    patches now empty) and meshPhi (zero: movePoints after the change)
-//    are written at start + deltaT (or over the original with -overwrite),
+//    patches now empty) and meshPhi (movePoints after each change: swept
+//    volumes from the inflated points) are written at start + deltaT (or over the original with -overwrite),
 //    ASCII values at max(10, writePrecision) digits.
 
 #include "vela/utilities/stitch_mesh.hpp"
@@ -27,10 +29,12 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include "field_files.hpp"
 #include "primitive_patch.hpp"
+#include "sliding_interface.hpp"
 #include "topo_change.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -94,10 +98,36 @@ std::vector<label> matchPoints(const std::vector<PPoint>& from, const std::vecto
 
 PPoint faceCentre(const std::vector<label>& f, const std::vector<PPoint>& p) { return faceCentreOf(f, p); }
 
+// triangle::sweptVol and face::sweptVol (centre-point fan), op for op.
+double triSweptVol(const PPoint& a, const PPoint& b, const PPoint& c, const PPoint& ta, const PPoint& tb,
+                   const PPoint& tc) {
+    auto sub = [](const PPoint& x, const PPoint& y) { return PPoint{x[0] - y[0], x[1] - y[1], x[2] - y[2]}; };
+    auto cross = [](const PPoint& x, const PPoint& y) {
+        return PPoint{x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
+    };
+    auto dot = [](const PPoint& x, const PPoint& y) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; };
+    return (1.0 / 12.0) *
+           (dot(sub(ta, a), cross(sub(b, a), sub(c, a))) + dot(sub(tb, b), cross(sub(c, b), sub(ta, b))) +
+            dot(sub(c, tc), cross(sub(tb, tc), sub(ta, tc))) + dot(sub(ta, a), cross(sub(b, a), sub(c, a))) +
+            dot(sub(b, tb), cross(sub(ta, tb), sub(tc, tb))) + dot(sub(c, tc), cross(sub(b, tc), sub(ta, tc))));
+}
+
+double faceSweptVol(const std::vector<label>& f, const std::vector<PPoint>& o, const std::vector<PPoint>& n) {
+    const PPoint co = faceCentreOf(f, o), cn = faceCentreOf(f, n);
+    double sv = 0;
+    const std::size_t np = f.size();
+    auto P = [&](const std::vector<PPoint>& x, std::size_t i) -> const PPoint& {
+        return x[static_cast<std::size_t>(f[i])];
+    };
+    for (std::size_t i = 0; i + 1 < np; ++i) sv += triSweptVol(co, P(o, i), P(o, i + 1), cn, P(n, i), P(n, i + 1));
+    sv += triSweptVol(co, P(o, np - 1), P(o, 0), cn, P(n, np - 1), P(n, 0));
+    return sv;
+}
+
 }  // namespace
 
 int runStitchMesh(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", dictPath;
+    std::string caseDir = ".", dictPath, tolDict;
     bool overwrite = false, intermediate = false, integral = false, partial = false, perfect = false;
     std::vector<std::string> args;
     try {
@@ -107,6 +137,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictPath = argv[++i];
+            } else if (s == "-toleranceDict" && i + 1 < argv.size()) {
+                tolDict = argv[++i];
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-intermediate") {
@@ -119,9 +151,10 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                 perfect = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela stitchMesh [-case <dir>] [-overwrite] [-intermediate] [-dict <file>]\n"
-                             "                       [-perfect] [<masterPatch> <slavePatch>]\n"
-                             "Merge perfectly aligned patch pairs into internal faces, as OpenFOAM's\n"
-                             "stitchMesh -perfect (or stitchMeshDict entries with match perfect) does.\n";
+                             "                       [-toleranceDict <file>] [-perfect | -integral | -partial]\n"
+                             "                       [<masterPatch> <slavePatch>]\n"
+                             "Couple patch pairs into internal faces, as OpenFOAM's stitchMesh does\n"
+                             "(perfectInterface or slidingInterface, integral or partial).\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, "option " + s);
@@ -160,6 +193,7 @@ int runStitchMesh(const std::vector<std::string>& argv) {
         for (const Patch& p : mesh.patches)
             if (isCoupledPatchType(p.type)) io::refuse(kTool, p.type + " patch " + p.name);
         if (!extras.pointZones.empty()) io::refuse(kTool, "point zones");
+        // The written point zones file (empty unless a sliding interface adds one).
 
         auto findPatch = [&](const std::string& n) -> label {
             for (std::size_t p = 0; p < mesh.patches.size(); ++p)
@@ -231,9 +265,25 @@ int runStitchMesh(const std::vector<std::string>& argv) {
             std::cout << "\nStopping\n\n";
             return 1;
         }
-        for (const Action& a : actions)
-            if (a.match != "perfect")
-                io::refuse(kTool, a.match + " matching (slidingInterface) of " + a.master + " / " + a.slave);
+        // Sliding interface tolerances (-toleranceDict, read from constant/).
+        SlidingTolerances slideTol;
+        if (!tolDict.empty()) {
+            const io::Dictionary td = io::readDictionary((root / "constant" / tolDict).string());
+            auto rd = [&](const char* k, double& v) {
+                if (td.found(k)) v = td.get<double>(k);
+            };
+            auto rl = [&](const char* k, label& v) {
+                if (td.found(k)) v = td.get<label>(k);
+            };
+            rd("pointMergeTol", slideTol.pointMergeTol);
+            rd("edgeMergeTol", slideTol.edgeMergeTol);
+            rl("nFacesPerSlaveEdge", slideTol.nFacesPerSlaveEdge);
+            rl("edgeFaceEscapeLimit", slideTol.edgeFaceEscapeLimit);
+            rd("integralAdjTol", slideTol.integralAdjTol);
+            rd("edgeMasterCatchFraction", slideTol.edgeMasterCatchFraction);
+            rd("edgeCoPlanarTol", slideTol.edgeCoPlanarTol);
+            rd("edgeEndCutoffTol", slideTol.edgeEndCutoffTol);
+        }
 
         // Volume fields of the start time.
         const fs::path tdir = root / start.name;
@@ -286,135 +336,312 @@ int runStitchMesh(const std::vector<std::string>& argv) {
 
         std::string modifierText;
         std::size_t actioni = 0;
-        for (const Action& a : actions) {
-            const std::string cutZone = a.master + a.slave + "CutFaceZone";
-            std::cout << "\n========================================\n"
-                      << "Coupling PERFECTLY aligned patches " << a.master << " / " << a.slave << "\n\n"
-                      << "Resulting (internal) faces in faceZone " << cutZone << "\n\n"
-                      << "The patch vertices and face centres must align within a tolerance relative to the "
-                         "minimum edge length on the patch\n\n";
+        // fvMesh::movePoints after every action: meshPhi = swept volumes of the
+        // faces from polyMesh's old motion points to the final points. Those
+        // are stored once per time index (the inflated points: an added point
+        // at its polyAddPoint master point), or, on the first motion of the
+        // start time index, the moved points themselves; later topology
+        // changes map them along (added points from their master point).
+        bool haveOldPoints = false;
+        std::size_t motionTimeIndex = 0, timeIndex = 0;
+        std::vector<PPoint> oldMotion;
+        std::vector<double> sweptVols;
+        // pointMap: per new point its old point (added: the master point);
+        // inflated: the new points before the move.
+        auto movePoints = [&](const std::vector<label>& pointMap, const std::vector<PPoint>& inflated) {
+            if (haveOldPoints) {
+                std::vector<PPoint> m(pts.size());
+                for (std::size_t i = 0; i < pts.size(); ++i) m[i] = oldMotion[static_cast<std::size_t>(pointMap[i])];
+                oldMotion = std::move(m);
+            }
+            if (motionTimeIndex != timeIndex) {
+                oldMotion = inflated;
+                motionTimeIndex = timeIndex;
+                haveOldPoints = true;
+            } else if (!haveOldPoints) {
+                oldMotion = pts;
+                haveOldPoints = true;
+            }
+            sweptVols.assign(static_cast<std::size_t>(mesh.nFaces()), 0.0);
+            for (label f = 0; f < mesh.nFaces(); ++f)
+                sweptVols[static_cast<std::size_t>(f)] =
+                    faceSweptVol(std::vector<label>(mesh.face(f), mesh.face(f) + mesh.faceSize(f)), oldMotion, pts);
+        };
+        // Point zones follow polyTopoChange: surviving points, new labels, sorted.
+        auto remapPointZones = [&](const std::vector<label>& pointMap, std::size_t nOld) {
+            std::vector<label> oldToNew(nOld, -1);
+            for (std::size_t n = 0; n < pointMap.size(); ++n)
+                oldToNew[static_cast<std::size_t>(pointMap[n])] = static_cast<label>(n);
+            for (io::Zone& z : extras.pointZones) {
+                std::vector<label> nl;
+                for (label p : z.labels)
+                    if (oldToNew[static_cast<std::size_t>(p)] >= 0) nl.push_back(oldToNew[static_cast<std::size_t>(p)]);
+                std::stable_sort(nl.begin(), nl.end());
+                z.labels = std::move(nl);
+            }
+        };
+        auto slideAction = [&](const Action& a, const std::string& cutZone) {
+            const bool integ = a.match == "integral";
+            std::cout << "\n========================================\n";
+            if (integ)
+                std::cout << "Coupling INTEGRALLY matching of patches " << a.master << " / " << a.slave << "\n\n"
+                          << "Resulting (internal) faces in faceZone " << cutZone << "\n\n"
+                          << "The overall area covered by both patches should be identical!\n"
+                          << "If this is not the case use partial\n\n";
+            else
+                std::cout << "Coupling PARTIALLY overlapping patches " << a.master << " / " << a.slave << "\n"
+                          << "Resulting internal faces in faceZone " << cutZone << "\n"
+                          << "Uncovered faces remain in their patch\n\n";
+            const std::string merge = a.master + a.slave;
             const label mp = findPatch(a.master), sp = findPatch(a.slave);
             const Patch P = mesh.patches[static_cast<std::size_t>(mp)];
             const Patch S = mesh.patches[static_cast<std::size_t>(sp)];
-            // Zones as polyTopoChange sees the other faces (the master faces,
-            // also in the new cut zone, are re-zoned below).
             std::vector<label> zoneOf;
             std::vector<bool> zflip;
             zoneArrays(zoneOf, zflip);
-            // The cut zone: master faces, no flips.
-            label zi = -1;
-            for (std::size_t z = 0; z < extras.faceZones.size(); ++z)
-                if (extras.faceZones[z].name == cutZone) zi = static_cast<label>(z);
-            if (zi < 0) {
-                zi = static_cast<label>(extras.faceZones.size());
-                extras.faceZones.push_back({cutZone, "faceZone", {}, {}});
-                std::cout << "faceZone " << cutZone << " (new at index " << zi << ")\n";
-            } else {
-                std::cout << "faceZone " << cutZone << " (existing at index " << zi << ")\n";
-                io::refuse(kTool, "an existing face zone " + cutZone);
-            }
-            std::vector<bool> mfFlips(static_cast<std::size_t>(P.size), false);
-            auto faceVec = [&](label f) { return std::vector<label>(mesh.face(f), mesh.face(f) + mesh.faceSize(f)); };
-            std::vector<std::vector<label> > f0, f1;
-            for (label i = 0; i < P.size; ++i) f0.push_back(faceVec(P.start + i));
-            for (label i = 0; i < S.size; ++i) f1.push_back(faceVec(S.start + i));
-            const PrimitivePatch pp0(f0), pp1(f1);
-            double minLen = 1e15;
-            for (const auto& e : pp0.edges)
-                minLen = std::min(
-                    minLen,
-                    std::sqrt(dist2(pts[static_cast<std::size_t>(pp0.meshPoints[static_cast<std::size_t>(e[0])])],
-                                    pts[static_cast<std::size_t>(pp0.meshPoints[static_cast<std::size_t>(e[1])])])));
-            const double typDim = 1e-3 * minLen;
-            std::vector<PPoint> lp0, lp1;
-            for (label p : pp0.meshPoints) lp0.push_back(pts[static_cast<std::size_t>(p)]);
-            for (label p : pp1.meshPoints) lp1.push_back(pts[static_cast<std::size_t>(p)]);
-            const std::vector<label> from1To0 = matchPoints(lp1, lp0, typDim, "Points");
-            std::vector<label> renumber(pts.size());
-            for (std::size_t i = 0; i < pts.size(); ++i) renumber[i] = static_cast<label>(i);
-            for (std::size_t i = 0; i < lp1.size(); ++i)
-                renumber[static_cast<std::size_t>(pp1.meshPoints[i])] =
-                    pp0.meshPoints[static_cast<std::size_t>(from1To0[i])];
-            std::vector<PPoint> c0, c1;
-            for (const auto& f : f0) c0.push_back(faceCentre(f, pts));
-            for (const auto& f : f1) c1.push_back(faceCentre(f, pts));
-            const std::vector<label> from0To1 = matchPoints(c0, c1, typDim, "Face centres");
-
-            std::vector<TopoFace> tf(static_cast<std::size_t>(mesh.nFaces()));
-            std::vector<label> patchOf(static_cast<std::size_t>(mesh.nFaces()), -1);
-            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-                for (label i = 0; i < mesh.patches[p].size; ++i)
-                    patchOf[static_cast<std::size_t>(mesh.patches[p].start + i)] = static_cast<label>(p);
-            for (label f = 0; f < mesh.nFaces(); ++f) {
-                TopoFace& t = tf[static_cast<std::size_t>(f)];
-                t.v = faceVec(f);
-                t.own = mesh.owner[static_cast<std::size_t>(f)];
-                t.nei = f < mesh.nInternalFaces() ? mesh.neighbour[static_cast<std::size_t>(f)] : -1;
-                t.patch = patchOf[static_cast<std::size_t>(f)];
-                t.master = f;
-            }
-            std::vector<char> pointRemoved(pts.size(), 0);
-            for (label p : pp1.meshPoints)
-                if (renumber[static_cast<std::size_t>(p)] != p) pointRemoved[static_cast<std::size_t>(p)] = 1;
-            // Faces on moved slave points (not the slave faces).
-            for (label f = 0; f < mesh.nFaces(); ++f) {
-                if (f >= S.start && f < S.start + S.size) continue;
-                bool onSlave = false;
-                for (label v : tf[static_cast<std::size_t>(f)].v)
-                    if (pointRemoved[static_cast<std::size_t>(v)]) onSlave = true;
-                if (!onSlave) continue;
-                if (f >= P.start && f < P.start + P.size)
-                    io::refuse(kTool, "master face " + std::to_string(f) +
-                                          " uses points of both the master and the slave patch");
-                for (label& v : tf[static_cast<std::size_t>(f)].v) v = renumber[static_cast<std::size_t>(v)];
-            }
-            for (label i = 0; i < S.size; ++i) {
-                tf[static_cast<std::size_t>(S.start + i)].removed = true;
-                zoneOf[static_cast<std::size_t>(S.start + i)] = -1;
-            }
-            for (label i = 0; i < P.size; ++i) {
-                const label f = P.start + i;
-                TopoFace& t = tf[static_cast<std::size_t>(f)];
-                for (label& v : t.v) v = renumber[static_cast<std::size_t>(v)];
-                const label own = mesh.owner[static_cast<std::size_t>(f)];
-                const label nbr = mesh.owner[static_cast<std::size_t>(S.start + from0To1[static_cast<std::size_t>(i)])];
-                const bool mfFlip = mfFlips[static_cast<std::size_t>(i)];
-                t.patch = -1;
-                zoneOf[static_cast<std::size_t>(f)] = zi;
-                if (own < nbr) {
-                    t.own = own;
-                    t.nei = nbr;
-                    zflip[static_cast<std::size_t>(f)] = mfFlip;
-                } else {
-                    std::reverse(t.v.begin() + 1, t.v.end());
-                    t.own = nbr;
-                    t.nei = own;
-                    zflip[static_cast<std::size_t>(f)] = !mfFlip;
-                }
-            }
+            for (label i = 0; i < P.size; ++i)
+                if (zoneOf[static_cast<std::size_t>(P.start + i)] >= 0)
+                    io::refuse(kTool, "master faces in a face zone");
+            for (label i = 0; i < S.size; ++i)
+                if (zoneOf[static_cast<std::size_t>(S.start + i)] >= 0) io::refuse(kTool, "slave faces in a face zone");
+            auto newZone = [&](auto& zones, const std::string& name, const char* type, const char* what) {
+                for (std::size_t z = 0; z < zones.size(); ++z)
+                    if (zones[z].name == name) io::refuse(kTool, std::string("an existing ") + what + " " + name);
+                const label zi = static_cast<label>(zones.size());
+                zones.push_back({name, type, {}, {}});
+                std::cout << what << " " << name << " (new at index " << zi << ")\n";
+                return zi;
+            };
+            const label cpz = newZone(extras.pointZones, merge + "CutPointZone", "pointZone", "pointZone");
+            const label mz = newZone(extras.faceZones, merge + "MasterZone", "faceZone", "faceZone");
+            const label sz = newZone(extras.faceZones, merge + "SlaveZone", "faceZone", "faceZone");
+            const label cz = newZone(extras.faceZones, cutZone, "faceZone", "faceZone");
+            for (label i = 0; i < P.size; ++i) zoneOf[static_cast<std::size_t>(P.start + i)] = mz;
+            for (label i = 0; i < S.size; ++i) zoneOf[static_cast<std::size_t>(S.start + i)] = sz;
+            std::cout << "Sliding interface parameters:\n"
+                      << "pointMergeTol            : " << slideTol.pointMergeTol << "\n"
+                      << "edgeMergeTol             : " << slideTol.edgeMergeTol << "\n"
+                      << "nFacesPerSlaveEdge       : " << slideTol.nFacesPerSlaveEdge << "\n"
+                      << "edgeFaceEscapeLimit      : " << slideTol.edgeFaceEscapeLimit << "\n"
+                      << "integralAdjTol           : " << slideTol.integralAdjTol << "\n"
+                      << "edgeMasterCatchFraction  : " << slideTol.edgeMasterCatchFraction << "\n"
+                      << "edgeCoPlanarTol          : " << slideTol.edgeCoPlanarTol << "\n"
+                      << "edgeEndCutoffTol         : " << slideTol.edgeEndCutoffTol << "\n";
+            SlidingCouple c;
+            c.mesh = &mesh;
+            c.points = &pts;
+            for (label i = 0; i < P.size; ++i) c.masterFaces.push_back(P.start + i);
+            for (label i = 0; i < S.size; ++i) c.slaveFaces.push_back(S.start + i);
+            c.masterPatch = mp;
+            c.slavePatch = sp;
+            c.masterZone = mz;
+            c.slaveZone = sz;
+            c.cutFaceZone = cz;
+            c.integral = integ;
+            c.binary = wo.binary;
+            c.tol = slideTol;
+            c.name = "couple" + std::to_string(actioni);
+            c.masterZoneName = merge + "MasterZone";
+            c.slaveZoneName = merge + "SlaveZone";
+            c.cutPointZoneName = merge + "CutPointZone";
+            c.cutFaceZoneName = cutZone;
+            c.masterPatchName = a.master;
+            c.slavePatchName = a.slave;
+            c.faceZone = zoneOf;
+            c.faceZoneFlip = zflip;
+            coupleSlidingInterface(c, kTool);
             PolyMesh base;
             base.nCells = mesh.nCells;
             for (const PPoint& p : pts) base.points.push_back(Vec3{p[0], p[1], p[2]});
+            for (const PPoint& p : c.addedPoints) base.points.push_back(Vec3{p[0], p[1], p[2]});
             base.patches = mesh.patches;
+            const std::size_t nOldPoints = pts.size();
             TopoResult r =
-                changeMesh(base, tf, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0), pointRemoved);
-            for (auto& zn : extras.faceZones) {
-                const std::size_t z = static_cast<std::size_t>(&zn - extras.faceZones.data());
+                changeMesh(base, c.faces, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0), c.pointRemoved);
+            for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
+                std::vector<std::pair<label, bool> > m;
+                for (std::size_t f = 0; f < c.faces.size(); ++f)
+                    if (c.faceZone[f] == static_cast<label>(z) && r.reverseFaceMap[f] >= 0)
+                        m.emplace_back(r.reverseFaceMap[f], c.faceZoneFlip[f]);
+                std::sort(m.begin(), m.end());
+                io::Zone& zn = extras.faceZones[z];
                 zn.labels.clear();
                 zn.flipMap.clear();
-                for (label nf = 0; nf < r.mesh.nFaces(); ++nf) {
-                    const auto of = static_cast<std::size_t>(r.faceMap[static_cast<std::size_t>(nf)]);
-                    if (zoneOf[of] == static_cast<label>(z)) {
-                        zn.labels.push_back(nf);
-                        zn.flipMap.push_back(zflip[of]);
-                    }
+                for (const auto& [f, fl] : m) {
+                    zn.labels.push_back(f);
+                    zn.flipMap.push_back(fl);
                 }
             }
+            for (std::size_t i = 0; i < c.addedPoints.size(); ++i)
+                extras.pointZones[static_cast<std::size_t>(cpz)].labels.push_back(static_cast<label>(nOldPoints + i));
+            remapPointZones(r.pointMap, base.points.size());
+            const std::vector<PPoint> oldPts = pts;
             std::vector<PPoint> npts;
-            for (std::size_t i = 0; i < pts.size(); ++i)
-                if (!pointRemoved[i]) npts.push_back(pts[i]);
+            for (label op : r.pointMap) {
+                const auto o = static_cast<std::size_t>(op);
+                npts.push_back(o < nOldPoints ? pts[o] : c.addedPoints[o - nOldPoints]);
+            }
             pts = std::move(npts);
             mesh = std::move(r.mesh);
+            std::vector<PPoint> inflated(pts.size());
+            std::vector<label> pmap(pts.size());
+            for (std::size_t i = 0; i < r.pointMap.size(); ++i) {
+                auto o = static_cast<std::size_t>(r.pointMap[i]);
+                if (o >= nOldPoints) o = static_cast<std::size_t>(c.addedMasterPoints[o - nOldPoints]);
+                pmap[i] = static_cast<label>(o);
+                inflated[i] = oldPts[o];
+            }
+            movePoints(pmap, inflated);
+            modifierText = c.modifierDict;
+        };
+        for (const Action& a : actions) {
+            const std::string cutZone = a.master + a.slave + "CutFaceZone";
+            if (!overwrite && (intermediate || actioni + 1 == actions.size())) ++timeIndex;
+            if (a.match != "perfect") {
+                slideAction(a, cutZone);
+            } else {
+                std::cout << "\n========================================\n"
+                          << "Coupling PERFECTLY aligned patches " << a.master << " / " << a.slave << "\n\n"
+                          << "Resulting (internal) faces in faceZone " << cutZone << "\n\n"
+                          << "The patch vertices and face centres must align within a tolerance relative to the "
+                             "minimum edge length on the patch\n\n";
+                const label mp = findPatch(a.master), sp = findPatch(a.slave);
+                const Patch P = mesh.patches[static_cast<std::size_t>(mp)];
+                const Patch S = mesh.patches[static_cast<std::size_t>(sp)];
+                // Zones as polyTopoChange sees the other faces (the master faces,
+                // also in the new cut zone, are re-zoned below).
+                std::vector<label> zoneOf;
+                std::vector<bool> zflip;
+                zoneArrays(zoneOf, zflip);
+                // The cut zone: master faces, no flips.
+                label zi = -1;
+                for (std::size_t z = 0; z < extras.faceZones.size(); ++z)
+                    if (extras.faceZones[z].name == cutZone) zi = static_cast<label>(z);
+                if (zi < 0) {
+                    zi = static_cast<label>(extras.faceZones.size());
+                    extras.faceZones.push_back({cutZone, "faceZone", {}, {}});
+                    std::cout << "faceZone " << cutZone << " (new at index " << zi << ")\n";
+                } else {
+                    std::cout << "faceZone " << cutZone << " (existing at index " << zi << ")\n";
+                    io::refuse(kTool, "an existing face zone " + cutZone);
+                }
+                std::vector<bool> mfFlips(static_cast<std::size_t>(P.size), false);
+                auto faceVec = [&](label f) {
+                    return std::vector<label>(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+                };
+                std::vector<std::vector<label> > f0, f1;
+                for (label i = 0; i < P.size; ++i) f0.push_back(faceVec(P.start + i));
+                for (label i = 0; i < S.size; ++i) f1.push_back(faceVec(S.start + i));
+                const PrimitivePatch pp0(f0), pp1(f1);
+                double minLen = 1e15;
+                for (const auto& e : pp0.edges)
+                    minLen = std::min(
+                        minLen, std::sqrt(dist2(
+                                    pts[static_cast<std::size_t>(pp0.meshPoints[static_cast<std::size_t>(e[0])])],
+                                    pts[static_cast<std::size_t>(pp0.meshPoints[static_cast<std::size_t>(e[1])])])));
+                const double typDim = 1e-3 * minLen;
+                std::vector<PPoint> lp0, lp1;
+                for (label p : pp0.meshPoints) lp0.push_back(pts[static_cast<std::size_t>(p)]);
+                for (label p : pp1.meshPoints) lp1.push_back(pts[static_cast<std::size_t>(p)]);
+                const std::vector<label> from1To0 = matchPoints(lp1, lp0, typDim, "Points");
+                std::vector<label> renumber(pts.size());
+                for (std::size_t i = 0; i < pts.size(); ++i) renumber[i] = static_cast<label>(i);
+                for (std::size_t i = 0; i < lp1.size(); ++i)
+                    renumber[static_cast<std::size_t>(pp1.meshPoints[i])] =
+                        pp0.meshPoints[static_cast<std::size_t>(from1To0[i])];
+                std::vector<PPoint> c0, c1;
+                for (const auto& f : f0) c0.push_back(faceCentre(f, pts));
+                for (const auto& f : f1) c1.push_back(faceCentre(f, pts));
+                const std::vector<label> from0To1 = matchPoints(c0, c1, typDim, "Face centres");
+
+                std::vector<TopoFace> tf(static_cast<std::size_t>(mesh.nFaces()));
+                std::vector<label> patchOf(static_cast<std::size_t>(mesh.nFaces()), -1);
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                    for (label i = 0; i < mesh.patches[p].size; ++i)
+                        patchOf[static_cast<std::size_t>(mesh.patches[p].start + i)] = static_cast<label>(p);
+                for (label f = 0; f < mesh.nFaces(); ++f) {
+                    TopoFace& t = tf[static_cast<std::size_t>(f)];
+                    t.v = faceVec(f);
+                    t.own = mesh.owner[static_cast<std::size_t>(f)];
+                    t.nei = f < mesh.nInternalFaces() ? mesh.neighbour[static_cast<std::size_t>(f)] : -1;
+                    t.patch = patchOf[static_cast<std::size_t>(f)];
+                    t.master = f;
+                }
+                std::vector<char> pointRemoved(pts.size(), 0);
+                for (label p : pp1.meshPoints)
+                    if (renumber[static_cast<std::size_t>(p)] != p) pointRemoved[static_cast<std::size_t>(p)] = 1;
+                // Faces on moved slave points (not the slave faces).
+                for (label f = 0; f < mesh.nFaces(); ++f) {
+                    if (f >= S.start && f < S.start + S.size) continue;
+                    bool onSlave = false;
+                    for (label v : tf[static_cast<std::size_t>(f)].v)
+                        if (pointRemoved[static_cast<std::size_t>(v)]) onSlave = true;
+                    if (!onSlave) continue;
+                    if (f >= P.start && f < P.start + P.size)
+                        io::refuse(kTool, "master face " + std::to_string(f) +
+                                              " uses points of both the master and the slave patch");
+                    for (label& v : tf[static_cast<std::size_t>(f)].v) v = renumber[static_cast<std::size_t>(v)];
+                }
+                for (label i = 0; i < S.size; ++i) {
+                    tf[static_cast<std::size_t>(S.start + i)].removed = true;
+                    zoneOf[static_cast<std::size_t>(S.start + i)] = -1;
+                }
+                for (label i = 0; i < P.size; ++i) {
+                    const label f = P.start + i;
+                    TopoFace& t = tf[static_cast<std::size_t>(f)];
+                    for (label& v : t.v) v = renumber[static_cast<std::size_t>(v)];
+                    const label own = mesh.owner[static_cast<std::size_t>(f)];
+                    const label nbr =
+                        mesh.owner[static_cast<std::size_t>(S.start + from0To1[static_cast<std::size_t>(i)])];
+                    const bool mfFlip = mfFlips[static_cast<std::size_t>(i)];
+                    t.patch = -1;
+                    zoneOf[static_cast<std::size_t>(f)] = zi;
+                    if (own < nbr) {
+                        t.own = own;
+                        t.nei = nbr;
+                        zflip[static_cast<std::size_t>(f)] = mfFlip;
+                    } else {
+                        std::reverse(t.v.begin() + 1, t.v.end());
+                        t.own = nbr;
+                        t.nei = own;
+                        zflip[static_cast<std::size_t>(f)] = !mfFlip;
+                    }
+                }
+                PolyMesh base;
+                base.nCells = mesh.nCells;
+                for (const PPoint& p : pts) base.points.push_back(Vec3{p[0], p[1], p[2]});
+                base.patches = mesh.patches;
+                TopoResult r =
+                    changeMesh(base, tf, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0), pointRemoved);
+                for (auto& zn : extras.faceZones) {
+                    const std::size_t z = static_cast<std::size_t>(&zn - extras.faceZones.data());
+                    zn.labels.clear();
+                    zn.flipMap.clear();
+                    for (label nf = 0; nf < r.mesh.nFaces(); ++nf) {
+                        const auto of = static_cast<std::size_t>(r.faceMap[static_cast<std::size_t>(nf)]);
+                        if (zoneOf[of] == static_cast<label>(z)) {
+                            zn.labels.push_back(nf);
+                            zn.flipMap.push_back(zflip[of]);
+                        }
+                    }
+                }
+                remapPointZones(r.pointMap, pts.size());
+                std::vector<PPoint> npts;
+                for (std::size_t i = 0; i < pts.size(); ++i)
+                    if (!pointRemoved[i]) npts.push_back(pts[i]);
+                pts = std::move(npts);
+                mesh = std::move(r.mesh);
+                movePoints(r.pointMap, pts);
+                modifierText = "couple" + std::to_string(actioni) + "\n{\n    type            perfectInterface;\n" +
+                               "    active          true;\n    faceZoneName    " + cutZone + ";\n" +
+                               "    masterPatchName " + a.master + ";\n    slavePatchName  " + a.slave + ";\n}\n";
+            }
+            const label mp = findPatch(a.master), sp = findPatch(a.slave);
+            if (!fields.empty())
+                for (label p : {mp, sp})
+                    if (mesh.patches[static_cast<std::size_t>(p)].size != 0)
+                        io::refuse(kTool,
+                                   "fields with faces left in patch " + mesh.patches[static_cast<std::size_t>(p)].name);
             // The emptied patches: their per-face field entries go.
             for (auto& [name, f] : fields)
                 for (label p : {mp, sp}) {
@@ -432,9 +659,6 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                         if (wo.binary) pd.valueInPlace = true;
                     }
                 }
-            modifierText = "couple" + std::to_string(actioni) + "\n{\n    type            perfectInterface;\n" +
-                           "    active          true;\n    faceZoneName    " + cutZone + ";\n" +
-                           "    masterPatchName " + a.master + ";\n    slavePatchName  " + a.slave + ";\n}\n";
             ++actioni;
             if (intermediate && actioni != actions.size()) io::refuse(kTool, "-intermediate with more than one action");
         }
@@ -449,7 +673,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
         io::writePolyMesh(mesh, outDir.string(), wo, &extras, location);
         if (extras.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
-        io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
+        if (extras.pointZones.empty())
+            io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
         {
             std::string s = io::fileHeader("polyTopoChanger", location, "meshModifiers", wo);
             s += "1\n(\n" + modifierText + ")\n\n" + io::fileFooter();
@@ -458,22 +683,84 @@ int runStitchMesh(const std::vector<std::string>& argv) {
         const fs::path fdir = root / timeName;
         fs::create_directories(fdir);
         for (const auto& [name, fld] : fields) io::writeField((fdir / name).string(), fld, timeName, wo);
-        // meshPhi: zero mesh flux.
+        // meshPhi: swept volumes / deltaT of the last motion.
         {
+            const double rDeltaT = 1.0 / control.deltaT;
+            auto valueText = [&](label start, label n) {
+                std::vector<double> v;
+                for (label i = 0; i < n; ++i) v.push_back(sweptVols[static_cast<std::size_t>(start + i)] * rDeltaT);
+                bool same = n > 0;
+                for (double x : v) same = same && x == v[0];
+                if (same) {
+                    std::ostringstream os;
+                    os.precision(wo.precision);
+                    os << "uniform " << v[0] << ";\n";
+                    return os.str();
+                }
+                if (n == 0) return std::string(wo.binary ? "nonuniform 0;\n" : "nonuniform 0();\n");
+                std::string r = "nonuniform List<scalar> \n";
+                io::appendScalarList(r, v.data(), v.size(), 1, wo);
+                if (wo.binary) {
+                    while (!r.empty() && r.back() == '\n') r.pop_back();
+                } else if (r.back() != '\n') {
+                    r += '\n';
+                }
+                return r + ";\n";
+            };
             std::string s = foamFileHeader("surfaceScalarField", timeName, "meshPhi", wo);
-            s += "dimensions      [0 3 -1 0 0 0 0];\n\n\ninternalField   uniform 0;\n\nboundaryField\n{\n";
+            s += "dimensions      [0 3 -1 0 0 0 0];\n\n\ninternalField   ";
+            const std::string internal = valueText(0, mesh.nInternalFaces());
+            s += internal;
+            s += "\nboundaryField\n{\n";
             for (const Patch& p : mesh.patches) {
                 const bool empty = p.type == "empty";
                 s += "    " + p.name + "\n    {\n        type            " + (empty ? "empty" : "calculated") +
                      ";\n        value           ";
-                if (p.size > 0 && !empty)
-                    s += "uniform 0;\n";
-                else
+                if (empty)
                     s += wo.binary ? "nonuniform 0;\n" : "nonuniform 0();\n";
+                else
+                    s += valueText(p.start, p.size);
                 s += "    }\n";
             }
             s += "}\n\n\n" + io::fileFooter();
             io::writeFileContents((fdir / "meshPhi").string(), s, false);
+        }
+        // runTime.write(): <time>/uniform/time when the advanced time is a
+        // write time.
+        if (!overwrite) {
+            long long startIndex = 0;
+            const fs::path ut = root / start.name / "uniform" / "time";
+            if (fs::exists(ut)) {
+                const io::Dictionary td = io::readDictionary(ut.string());
+                if (td.found("index")) startIndex = td.get<label>("index");
+            }
+            const long long index = startIndex + 1;
+            bool writeTime = control.stopAt == "writeNow";
+            if (control.writeControl == "timeStep") {
+                writeTime = writeTime || index % static_cast<long long>(control.writeInterval) == 0;
+            } else if (control.writeControl == "runTime" || control.writeControl == "adjustableRunTime") {
+                const double value = start.value + control.deltaT;
+                writeTime = writeTime || static_cast<label>(((value - start.value) + 0.5 * control.deltaT) /
+                                                            control.writeInterval) > 0;
+            } else {
+                io::refuse(kTool, "writeControl " + control.writeControl);
+            }
+            if (writeTime) {
+                io::WriteOptions ascii = wo;
+                ascii.binary = false;
+                ascii.compress = false;
+                std::ostringstream v, dt;
+                v.precision(15);
+                v << start.value + control.deltaT;
+                dt.precision(wo.precision);
+                dt << control.deltaT;
+                std::string t = io::fileHeader("dictionary", timeName + "/uniform", "time", ascii);
+                t += "value           " + v.str() + ";\n\nname            \"" + timeName + "\";\n\nindex           " +
+                     std::to_string(index) + ";\n\ndeltaT          " + dt.str() + ";\n\ndeltaT0         " + dt.str() +
+                     ";\n\n\n" + io::fileFooter();
+                fs::create_directories(fdir / "uniform");
+                io::writeFileContents((fdir / "uniform" / "time").string(), t, false);
+            }
         }
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {

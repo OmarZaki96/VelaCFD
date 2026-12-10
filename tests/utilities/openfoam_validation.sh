@@ -201,8 +201,10 @@
 #            flat and jittered OBJ/STL strips, three surfaces and a surface
 #            with a slit (up to the 100-iteration cap); refusals; missing
 #            surface stops both; control.
-#   stitchMesh  `vela stitchMesh -perfect` / stitchMeshDict perfect matches vs
-#            v1912 on createBaffles pairs (fields, binary, refusals, control).
+#   stitchMesh  `vela stitchMesh` (perfect, integral and partial matches) vs
+#            v1912 on createBaffles pairs and on slidingInterface block pairs
+#            (graded, offset, rotated, curved, tolerances, simple-cube1
+#            tutorial dict; fields, binary, refusals, control).
 #   removeFaces  `vela removeFaces <faceSet>` vs v1912 removeFaces (cavity and
 #            graded box sets, mapped fields, binary, both-stop cases, control).
 #   attachMesh  `vela attachMesh` vs v1912 attachMesh on splitMesh outputs
@@ -5387,9 +5389,120 @@ EOF
     stc boxDictOverwrite boxPairs boxPairs pass -overwrite
     stc boxOnePair boxPairs boxPairs pass -perfect m1 s1
     stc noSuchPatch cavPair cavPair fail -perfect left nowhere
-    stc partial cavPair cavPair refuse -partial left right
-    stc integral cavPair cavPair refuse left right
     stc control boxPairs boxPairsChanged pass
+
+    # slidingInterface: two blocks side by side with non-matching faces on
+    # x = 1 (left = block A's face, right = block B's), B optionally shifted
+    # (partial overlap), graded, or rotated; a curved (arc) interface.
+    slbox() {  # name ny1 nz1 ny2 nz2 yb0 yb1 zb0 zb1 gradingY
+        mkdir -p "$S/$1/system" "$S/$1/constant"
+        cp "$S/cav/system/controlDict" "$S/cav/system/fvSchemes" "$S/cav/system/fvSolution" "$S/$1/system/"
+        cat >"$S/$1/system/blockMeshDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.2) (1 0 0.2) (1 1 0.2) (0 1 0.2)
+ (1 $6 $8) (2 $6 $8) (2 $7 $8) (1 $7 $8) (1 $6 $9) (2 $6 $9) (2 $7 $9) (1 $7 $9));
+blocks (hex (0 1 2 3 4 5 6 7) (3 $2 $3) simpleGrading (1 1 1)
+        hex (8 9 10 11 12 13 14 15) (4 $4 $5) simpleGrading (1 ${10} 1));
+boundary (
+ walls { type wall; faces ((0 4 7 3) (9 10 14 13) (0 1 5 4) (3 7 6 2) (8 9 13 12) (11 15 14 10)
+                          (0 3 2 1) (4 5 6 7) (8 11 10 9) (12 13 14 15)); }
+ left { type patch; faces ((1 2 6 5)); }
+ right { type patch; faces ((8 12 15 11)); }
+);
+EOF
+        (cd "$S/$1" && blockMesh >/dev/null 2>&1)
+    }
+    slbox slInt 3 2 5 3 0 1 0 0.2 1
+    slbox slGrad 4 3 5 2 0 1 0 0.2 3
+    slbox slPart 3 2 5 3 0.3 1.4 0 0.2 1
+    slbox slPart2 3 2 4 2 -0.2 0.6 0.05 0.15 1
+    # Fields on the integral case (both patches end empty).
+    python3 - "$S/slInt" <<'EOF'
+import math, re, sys
+d = sys.argv[1]
+nc = int(re.search(r'nCells:\s*(\d+)', open(d + '/constant/polyMesh/owner').read()).group(1))
+nw = int(re.search(r'walls\s*\{[^}]*nFaces\s+(\d+)', open(d + '/constant/polyMesh/boundary').read()).group(1))
+h = lambda c, n: 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' % (c, n)
+import os
+os.makedirs(d + '/0', exist_ok=True)
+open(d + '/0/T', 'w').write(h('volScalarField', 'T') + 'dimensions [0 0 0 1 0 0 0];\n'
+    'internalField nonuniform List<scalar> %d(%s);\nboundaryField\n{\n'
+    ' walls { type fixedValue; value nonuniform List<scalar> %d(%s); }\n left { type zeroGradient; }\n'
+    ' right { type fixedValue; value uniform 300; }\n}\n' % (
+        nc, ' '.join('%.6g' % (300 + math.sin(i)) for i in range(nc)),
+        nw, ' '.join('%.6g' % (310 + math.cos(i)) for i in range(nw))))
+open(d + '/0/U', 'w').write(h('volVectorField', 'U') + 'dimensions [0 1 -1 0 0 0 0];\n'
+    'internalField uniform (1 0 0);\nboundaryField\n{\n walls { type noSlip; }\n'
+    ' left { type calculated; value uniform (1 0 0); }\n right { type zeroGradient; }\n}\n')
+EOF
+    cp -r "$S/slInt" "$S/slIntBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/slIntBinary/system/controlDict"
+    cp -r "$S/slPart" "$S/slPartFields" && cp -r "$S/slInt/0" "$S/slPartFields/"
+    cp -r "$S/slPart" "$S/slPartRot" && (cd "$S/slPartRot" && transformPoints -rollPitchYaw '(17 33 -41)' >/dev/null 2>&1)
+    # Curved: two annulus sectors meeting on r = 1.5 (7 vs 5 cells round, 2 vs 3 high).
+    mkdir -p "$S/slArc/system" "$S/slArc/constant"
+    cp "$S/cav/system/controlDict" "$S/cav/system/fvSchemes" "$S/cav/system/fvSolution" "$S/slArc/system/"
+    python3 - "$S/slArc" <<'EOF'
+import math, sys
+d = sys.argv[1]
+P = lambda r, t, z: '(%.12g %.12g %g)' % (r * math.cos(t), r * math.sin(t), z)
+t0, t1 = 0.1, 1.3
+tm = (t0 + t1) / 2
+v = []
+for ra, rb in ((1, 1.5), (1.5, 2)):
+    for z in (0, 0.4):
+        v += [P(ra, t0, z), P(rb, t0, z), P(rb, t1, z), P(ra, t1, z)]
+e = ['arc %d %d %s' % (a, b, P(r, tm, z)) for a, b, r, z in
+     ((0, 3, 1, 0), (1, 2, 1.5, 0), (4, 7, 1, 0.4), (5, 6, 1.5, 0.4),
+      (8, 11, 1.5, 0), (9, 10, 2, 0), (12, 15, 1.5, 0.4), (13, 14, 2, 0.4))]
+open(d + '/system/blockMeshDict', 'w').write(
+    'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }\n'
+    'vertices (%s);\nblocks (hex (0 1 2 3 4 5 6 7) (3 7 2) simpleGrading (1 1 1)\n'
+    ' hex (8 9 10 11 12 13 14 15) (3 5 3) simpleGrading (1 1.5 1));\nedges (%s);\nboundary (\n'
+    ' walls { type wall; faces ((0 4 7 3) (9 10 14 13) (0 1 5 4) (3 7 6 2) (8 9 13 12) (11 15 14 10)'
+    ' (0 3 2 1) (4 5 6 7) (8 11 10 9) (12 13 14 15)); }\n'
+    ' inner { type patch; faces ((1 2 6 5)); }\n outer { type patch; faces ((8 12 15 11)); }\n);\n'
+    % ('\n'.join(v), '\n'.join(e)))
+EOF
+    (cd "$S/slArc" && blockMesh >/dev/null 2>&1)
+    cat >"$S/slArc/constant/slideTol" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object slideTol; }
+pointMergeTol 0.1;
+edgeCoPlanarTol 0.5;
+nFacesPerSlaveEdge 7;
+EOF
+    # The tutorial mesh/stitchMesh/simple-cube1 (three partial actions from
+    # stitchMeshDict), meshed as its Allmesh does.
+    cp -r "$TUT/mesh/stitchMesh/simple-cube1" "$S/cube"
+    (cd "$S/cube" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 &&
+        subsetMesh final -patch outer -resultTime 0 >/dev/null 2>&1 &&
+        rm -f constant/polyMesh/cellZones constant/polyMesh/faceZones constant/polyMesh/pointZones &&
+        topoSet -dict system/topoSetDict.patches >/dev/null 2>&1 && createPatch -overwrite >/dev/null 2>&1)
+    rm -rf "$S/cube/constant/polyMesh/sets" "$S/cube/0/polyMesh/sets"
+    # Control: one interior point of block B moved in VelaCFD's copy.
+    cp -r "$S/slPart" "$S/slPartChanged"
+    python3 - "$S/slPartChanged/constant/polyMesh/points" <<'EOF'
+import sys
+p = sys.argv[1]
+t = open(p).read().split('\n')
+i = next(k for k, l in enumerate(t) if l.startswith('(') and l.count(' ') == 2 and k > 25)
+x = t[i][1:-1].split()
+t[i] = '(%s %s %s)' % (float(x[0]) + 1e-3, x[1], x[2])
+open(p, 'w').write('\n'.join(t))
+EOF
+    stc slideIntegral slInt slInt pass -integral left right
+    stc slideIntegralOverwrite slInt slInt pass -overwrite -integral right left
+    stc slideIntegralBinary slIntBinary slIntBinary pass left right
+    stc slideGraded slGrad slGrad pass -overwrite -integral left right
+    stc slidePartial slPart slPart pass -partial left right
+    stc slidePartialOffset slPart2 slPart2 pass -overwrite -partial right left
+    stc slidePartialRotated slPartRot slPartRot pass -partial left right
+    stc slideArc slArc slArc pass -overwrite -integral outer inner
+    stc slideArcTolerances slArc slArc pass -toleranceDict slideTol -partial inner outer
+    stc slideCubeDict cube cube pass -overwrite
+    stc slideCubeDictTime cube cube pass
+    stc slidePartialFields slPartFields slPartFields refuse -partial left right
+    stc slideControl slPart slPartChanged pass -partial left right
     rm -rf "${S:?}"
 fi
 
