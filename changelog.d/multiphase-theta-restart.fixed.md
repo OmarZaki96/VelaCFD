@@ -1,1 +1,0 @@
-- multiphaseInterFoam (and compressibleMultiphaseInterFoam) restarts read `alphaContactAngle` `thetaProperties` in the sized-list form OpenFOAM writes (`6 ( ... )`).

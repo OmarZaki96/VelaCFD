@@ -1,1 +1,0 @@
-- zeroGradient patches: the boundary gradient uses a zero normal gradient even when the stored face values are stale (e.g. on the zeroGradient side patches of an overset zone after the mesh update interpolates its cells again), as OpenFOAM does. overInterDyMFoam on the floatingBodyWithSpring tutorial now matches OpenFOAM v1912.
