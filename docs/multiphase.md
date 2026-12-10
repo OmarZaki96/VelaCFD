@@ -899,6 +899,16 @@ thermophysical model, one dispersed in the other
   field, `fvc::ddt(p)` at the end of each pressure corrector when either
   thermo has `dpdt`, so a phase with `dpdt no` still gets the term; in the
   first time step p's old time is created there from the corrected p.
+- **`transonic yes`** (all Euler pressure correctors with a PIMPLE
+  `transonic` switch: twoPhaseEulerFoam and the reacting 2-phase and N-phase
+  solvers, pU and faceMomentum): each compressible phase's part becomes
+  `e + correction((alpha/rho)(psi ddt(p_rgh) + div(phid, p_rgh) -
+  Sp(div(phid), p_rgh)))` with `phid.<phase> = interpolate(psi) phi_i`,
+  relaxed with p_rgh's equation factor; the pressure matrix is asymmetric
+  (use PBiCGStab or GAMG), the `div(phid.<phase>,p_rgh)` scheme must not be
+  a corrected one (linearUpwind, LUST: OpenFOAM refuses to scale those
+  matrices too), and coupled patches are refused with it for now.
+  multiphaseEulerFoam has no transonic form in v1912.
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
   when the momentum equations are constructed (before the drag) and
@@ -906,7 +916,7 @@ thermophysical model, one dispersed in the other
 
 Refused: other phase turbulence models (other LES models),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
-and diameter models, `transonic`, fvOptions other than the semi-implicit sources,
+and diameter models, fvOptions other than the semi-implicit sources,
 ddt schemes other than Euler, and coupled patches other than `cyclic`
 (cyclicAMI and the like). Plain `cyclic` patches and decomposed runs
 (`mpirun -np N vela -parallel`, processor and processorCyclic patches) work
@@ -940,6 +950,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLinear | as bubbleColumn, linear convection of e, K and the pressure work | 0.1 | ~8e-9 |
 | bubbleColumnFace, TomiyamaFace, BurnsFace, MRFFace | faceMomentum yes on bubbleColumnLinear (0.025 s), Tomiyama lift/wall lubrication (0.02), Burns dispersion with kEpsilon (0.01), MRF (0.01) | | ~1e-9..1e-8 |
 | fluidisedBedFace, fluidisedBedKineticTheoryFace | faceMomentum yes on the fluidised beds | 0.002, 0.001 | ~1e-7, ~2e-8 |
+| bubbleColumnTransonic(Face) | as bubbleColumnLinear (Face: 0.025 s) with transonic yes, div(phid.*,p_rgh) upwind, PBiCGStab p_rgh | 0.1, 0.025 | ~1e-8 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hConst sensible-enthalpy air (dpdt) and water (dpdt no) | 0.1 | ~1e-11 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
@@ -1319,6 +1330,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnMRFFace | the same with faceMomentum yes | 0.006 | L2 ~1e-10 |
 | steamInjection | thermal phase change: the steamInjection tutorial without its injection source, faceMomentum no, upwind convection, a seeded steam cloud and temperatures around Tsat, 30 steps | 0.03 | ~4e-10 |
 | steamInjectionFace | as steamInjection with faceMomentum yes, as the tutorial ships | 0.03 | ~3e-9 |
+| steamInjectionTransonic(Face) | as steamInjection(Face) with transonic yes (div(phid.*,p_rgh) upwind, PBiCGStab p_rgh) | 0.03 | <1e-7 |
 | steamInjectionSource | as steamInjection with the tutorial's fvOptions injection (steam mass, energy and the commented-out momentum source) from t = 0 | 0.03 | ~3e-10 |
 | steamInjectionSourceFace | as steamInjectionSource with faceMomentum yes | 0.03 | ~3e-9 |
 | bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace, bubbleColumnDispersionSwappedFace | those cases with faceMomentum yes | 0.02 | ~2e-9 |
@@ -1488,6 +1500,7 @@ tutorials, linear solvers at 1e-13:
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
 | column3PhaseStationary(PE) | column3Phase with the oil stationary (pureStationaryIsothermalPhaseModel), and with partialElimination | ~3e-8 |
 | column3PhaseStationary(PE)Face | the same with faceMomentum (air-water virtual mass only), 10 steps of 1e-3 s | ~5e-11 |
+| column3PhaseTransonic(Face) | column3Phase with transonic yes (div(phid.*,p_rgh) upwind, PBiCGStab p_rgh), 0.02 s; Face: faceMomentum, ten steps of 1e-3 s | ~6e-8 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseAttou | column3Phase with AttouFerschneider drag on four ordered pairs (all three pair forms), 0.02 s | ~7e-9 |
 | bubbleColumnDragA, B, D, F | the two-phase column with the interfacial_variant.py variants, 0.02 s (F 0.01 s: OpenFOAM's own velocities move 2e-6 with a tighter p_rgh tolerance by 0.02 s) | ~1e-8 |

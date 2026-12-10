@@ -494,7 +494,17 @@ public:
     void refuseFaceMomentum() const;
     // max(surfaceSum|phi|, surfaceSum|phi_i|) Courant number.
     void courantMultiphase(scalar& mean, scalar& co) const;
-    void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
+    void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source, bool finalIter) const;
+    // PIMPLE transonic yes: the compressibility parts are whole matrices
+    // (transonicComp_), see phaseCompressibility.
+    bool transonic_ = false;
+    mutable std::vector<std::unique_ptr<fv::fvScalarMatrix>> transonicComp_;
+    void transonicCompressibility(int i, Array<scalar>& diag, Array<scalar>& source, bool finalIter) const;
+    std::unique_ptr<fv::fvScalarMatrix> transonicPressureMatrix(const fv::fvScalarMatrix& incomp,
+                                                                const std::vector<const Array<scalar>*>& sources,
+                                                                bool incompFirst) const;
+    // (pEqnComp_i & p_rgh) of the parts from phaseCompressibility.
+    Array<scalar> compressibilityApply(int i, const Array<scalar>& diag, const Array<scalar>& source) const;
     void updateKineticEnergy(int i);
     // DDtU.H.
     void lazyFirstKinematics();

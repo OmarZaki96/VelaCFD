@@ -35,6 +35,7 @@
 #                           tension, a trace of air in the liquid; 0.02 s
 #   column3PhasePartialElimination
 #                           column3Phase with partialElimination yes
+#   column3PhaseTransonic(Face)  column3Phase (pU and pUf) with transonic yes
 #   column3PhaseStationary(PE)  column3Phase with a stationary oil bed
 #                     (pureStationaryIsothermalPhaseModel), and with
 #                     partialElimination; (PE)Face: with faceMomentum
@@ -392,6 +393,33 @@ fd -entry PIMPLE/partialElimination -set yes "$c/system/fvSolution"
 cases+=("column3PhasePartialElimination 0.02")
 gate[column3PhasePartialElimination]=3e-7
 fieldsOf[column3PhasePartialElimination]=$threeFields
+
+# PIMPLE transonic yes (pU and pUf): each compressible phase's part gains
+# (alpha/rho)(div(phid, p_rgh) - Sp(div(phid), p_rgh)) inside correction(),
+# relaxed as p_rgh; the pressure matrix is asymmetric.
+for n in column3PhaseTransonic column3PhaseTransonicFace; do
+    c="$WORK/$n"
+    rm -rf "$c"
+    cp -r "$WORK/column3Phase" "$c"
+    fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+    for f in p_rgh p_rghFinal; do
+        fd -entry "solvers/$f" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+            "$c/system/fvSolution"
+    done
+    for ph in air water oil; do
+        fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c/system/fvSchemes"
+    done
+    fieldsOf[$n]=$threeFields
+    gate[$n]=3e-7
+done
+cases+=("column3PhaseTransonic 0.02")
+c="$WORK/column3PhaseTransonicFace"
+fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+cases+=("column3PhaseTransonicFace 0.01")
 
 # v1912 cannot build a stationary phase next to moving ones:
 # phaseSystem::calcPhi adds the stationary phase's zero flux (an unoriented

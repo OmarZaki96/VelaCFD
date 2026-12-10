@@ -13,6 +13,7 @@
 #   bubbleColumnLinear      as bubbleColumn with linear convection of e, K
 #                           and the pressure work
 #   bubbleColumnEnthalpy    as bubbleColumnLinear with h phases (dpdt)
+#   bubbleColumnTransonic   as bubbleColumnLinear with PIMPLE transonic yes
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1 (the
 #                           relative-velocity Courant number included): the
 #                           deltaT sequence must be identical
@@ -147,6 +148,23 @@ fd -entry dpdt -add no "$(water "$c")"
 sed -i 's/"e\.\*"/"(h|e).*"/' "$c/system/fvSolution"
 grep -q '"(h|e).\*"' "$c/system/fvSolution" || { echo "$c: energy solver entry not renamed"; exit 1; }
 cases+=("bubbleColumnEnthalpy 0.1")
+
+# PIMPLE transonic yes: the compressibility parts gain
+# (alpha/rho)(div(phid, p_rgh) - Sp(div(phid), p_rgh)), phid =
+# interpolate(psi) phi_i, inside correction() and relaxed as p_rgh.
+c="$WORK/bubbleColumnTransonic"
+columnCase "$c" 0.1
+linearEnergy "$c"
+fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+# (The pressure matrix is asymmetric.)
+for f in p_rgh p_rghFinal; do
+    fd -entry "solvers/$f" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+        "$c/system/fvSolution"
+done
+for ph in air water; do
+    fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c/system/fvSchemes"
+done
+cases+=("bubbleColumnTransonic 0.1")
 
 c="$WORK/bubbleColumnAdjustable"
 columnCase "$c" 0.1
@@ -581,7 +599,8 @@ extraFields[bubbleColumnIATE]="kappai.air d.air"
 # turbulent dispersion with kEpsilon (seeded fractions: the face fluxes at
 # the outlet take alpha's old boundary values), MRF and the fluidised beds
 # (phase pressure, kinetic theory, implicitPhasePressure).
-for entry in bubbleColumnLinear:0.025 bubbleColumnTomiyama:0.02 bubbleColumnBurns:0.01 bubbleColumnMRF:0.01 \
+for entry in bubbleColumnLinear:0.025 bubbleColumnTransonic:0.025 bubbleColumnTomiyama:0.02 bubbleColumnBurns:0.01 \
+    bubbleColumnMRF:0.01 \
     fluidisedBed:0.002 fluidisedBedKineticTheory:0.001; do
     base=${entry%%:*}
     n=${base/Linear/}Face

@@ -685,8 +685,8 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             parallel_for(pp->size(), VELA_LAMBDA(label k) { pb[k] = rv[k]; });
         }
         Array<scalar> d1, s1, d2, s2;
-        phaseCompressibility(0, d1, s1);
-        phaseCompressibility(1, d2, s2);
+        phaseCompressibility(0, d1, s1, finalIter);
+        phaseCompressibility(1, d2, s2, finalIter);
         addOptionMassToPressure(0, s1);
         addOptionMassToPressure(1, s2);
         for (int i = 0; i < 2; ++i) {
@@ -705,7 +705,11 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             const bool finalNonOrth = nonOrth == nNonOrth;
             fv::fvScalarMatrix M = fv::fvm::laplacian(rAUfm, p, lapS, gradP);
             M.negate();
-            {
+            std::unique_ptr<fv::fvScalarMatrix> Mt;
+            if (transonic_) {
+                M.addSource(divPhiHbyA.internal(), -1);
+                Mt = transonicPressureMatrix(M, {&s1, &s2}, false);
+            } else {
                 scalar* D = M.ldu().diag().data();
                 scalar* S = M.source().data();
                 const scalar* dv = divPhiHbyA.internal().data();
@@ -722,7 +726,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             }
             const bool finalInner = finalIter && finalCorr && finalNonOrth;
             profileMark("pressure assembly");
-            logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+            logSolve((Mt ? *Mt : M).solve(linearSolver(finalInner ? pName + "Final" : pName)));
             profileMark("pressure solve");
             if (!finalNonOrth) continue;
 
@@ -786,17 +790,11 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
                 scalar* g = dgdt_.data();
                 const scalar* a1 = p1.alpha->internal().data();
                 const scalar* a2 = p2.alpha->internal().data();
-                const scalar* pr = p.internal().data();
-                const scalar* dd1 = d1.data();
-                const scalar* ss1 = s1.data();
-                const scalar* dd2 = d2.data();
-                const scalar* ss2 = s2.data();
-                parallel_for(
-                    nc, VELA_LAMBDA(label c) {
-                        const scalar m1 = (-dd1[c] * pr[c] + ss1[c]) / (-v.m.V[c]);
-                        const scalar m2 = (-dd2[c] * pr[c] + ss2[c]) / (-v.m.V[c]);
-                        g[c] = a1[c] * m2 - a2[c] * m1;
-                    });
+                const Array<scalar> c1 = compressibilityApply(0, d1, s1);
+                const Array<scalar> c2 = compressibilityApply(1, d2, s2);
+                const scalar* m1 = c1.data();
+                const scalar* m2 = c2.data();
+                parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * m2[c] - a2[c] * m1[c]; });
             }
         }
 

@@ -552,7 +552,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         }
         std::vector<Array<scalar>> dc(nps), sc(nps);
         for (int i = 0; i < np; ++i) {
-            phaseCompressibility(i, dc[I(i)], sc[I(i)]);
+            phaseCompressibility(i, dc[I(i)], sc[I(i)], finalIter);
             addOptionMassToPressure(i, sc[I(i)]);
             // pEqnComp_i -= dmdt_i/rho_i (the phase-change pairs).
             // (PhaseTransferPhaseSystem, PopulationBalancePhaseSystem: the
@@ -577,7 +577,13 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             M.negate();
             // (The compressibility parts only change the diagonal and the
             // source, so M's face fluxes stay those of pEqnIncomp.)
-            {
+            std::unique_ptr<fv::fvScalarMatrix> Mt;
+            if (transonic_) {
+                M.addSource(divPhiHbyA.internal(), -1);
+                std::vector<const Array<scalar>*> srcs;
+                for (int i = 0; i < np; ++i) srcs.push_back(&sc[I(i)]);
+                Mt = transonicPressureMatrix(M, srcs, true);
+            } else {
                 scalar* D = M.ldu().diag().data();
                 scalar* S = M.source().data();
                 const scalar* dv = divPhiHbyA.internal().data();
@@ -594,7 +600,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             }
             const bool finalInner = finalIter && finalCorr && finalNonOrth;
             profileMark("pressure assembly");
-            logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+            logSolve((Mt ? *Mt : M).solve(linearSolver(finalInner ? pName + "Final" : pName)));
             profileMark("pressure solve");
             if (!finalNonOrth) continue;
 
@@ -634,10 +640,9 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                 ph.divU = Array<scalar>(nc);
                 {
                     scalar* g = ph.divU.data();
-                    const scalar* pr = p.internal().data();
-                    const scalar* d = dc[I(i)].data();
-                    const scalar* s = sc[I(i)].data();
-                    parallel_for(nc, VELA_LAMBDA(label c) { g[c] = -((-d[c] * pr[c] + s[c]) / (-v.m.V[c])); });
+                    const Array<scalar> ci = compressibilityApply(i, dc[I(i)], sc[I(i)]);
+                    const scalar* m = ci.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { g[c] = -m[c]; });
                 }
             }
             if (partialElimination_ && face) partialEliminationFaces(rAUfi);

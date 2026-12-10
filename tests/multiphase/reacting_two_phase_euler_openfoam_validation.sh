@@ -39,6 +39,7 @@
 #   steamInjectionFace      the same with faceMomentum yes (face momentum
 #                           equations, face drag and virtual mass), as the
 #                           tutorial runs
+#   steamInjectionTransonic(Face)  the same (pU and pUf) with PIMPLE transonic yes
 #   injection               the laminar injection tutorial with its
 #                           fvOptions sources from time 0 (see below)
 #   steamInjectionSource, steamInjectionSourceFace
@@ -595,6 +596,28 @@ cases+=("steamInjectionFace 0.03")
 base[steamInjectionFace]=${base[steamInjection]}
 extra[steamInjectionFace]=${extra[steamInjection]}
 ctrl[steamInjectionFace]=${ctrl[steamInjection]}
+
+# PIMPLE transonic yes (both phases compressible): the compressibility parts
+# gain (alpha/rho)(div(phid, p_rgh) - Sp(div(phid), p_rgh)) inside
+# correction(), relaxed as p_rgh; the pressure matrix is asymmetric.
+for n in steamInjectionTransonic steamInjectionTransonicFace; do
+    c2="$WORK/$n"
+    rm -rf "$c2"
+    cp -r "$c" "$c2"
+    fd -entry PIMPLE/transonic -add yes "$c2/system/fvSolution"
+    [ "$n" = steamInjectionTransonicFace ] && fd -entry PIMPLE/faceMomentum -set yes "$c2/system/fvSolution"
+    for f in p_rgh p_rghFinal; do
+        fd -entry "solvers/$f" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+            "$c2/system/fvSolution"
+    done
+    for ph in steam water; do
+        fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c2/system/fvSchemes"
+    done
+    cases+=("$n 0.03")
+    base[$n]=${base[steamInjection]}
+    extra[$n]=${extra[steamInjection]}
+    ctrl[$n]=${ctrl[steamInjection]}
+done
 
 # The tutorial's injection (fvOptions: semi-implicit mass, energy and the
 # commented-out momentum source of the steam), started at 0 instead of 1 s,

@@ -110,9 +110,10 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                                                          "(scalarSemiImplicitSource, vectorSemiImplicitSource)");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         faceMomentum_ = d->getOrDefault<bool>("faceMomentum", false);
-        if (d->getOrDefault<bool>("transonic", false))
+        transonic_ = d->getOrDefault<bool>("transonic", false);
+        if (transonic_ && ctx_->nGhosts() > 0)
             io::refuse("twoPhaseEulerFoamTransonic",
-                       "PIMPLE transonic yes in twoPhaseEulerFoam cases is not "
+                       "PIMPLE transonic yes with coupled (cyclic, processor) patches is not "
                        "implemented yet");
         (void)d->getOrDefault<label>("nCorrectors", 1);
     }
@@ -5035,9 +5036,14 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
 
 // ============================================================== pressure
 
-void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const {
+void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source,
+                                               bool finalIter) const {
     // (contErr - (ddt(alpha) + div(alphaPhi)) rho)/rho
     //   + (alpha psi/rho) correction(fvm::ddt(p_rgh))
+    if (transonic_) {
+        transonicCompressibility(i, diag, source, finalIter);
+        return;
+    }
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells();
@@ -5068,6 +5074,159 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
             D[c] = d0 * fct;
             S[c] = s1 * fct - V * e;
         });
+}
+
+void TwoPhaseEulerSolver::transonicCompressibility(int i, Array<scalar>& diag, Array<scalar>& source,
+                                                   bool finalIter) const {
+    // PIMPLE transonic yes:
+    //   e + correction((alpha/rho)(psi ddt(p_rgh) + div(phid, p_rgh)
+    //                              - Sp(div(phid), p_rgh))), relaxed,
+    // with e = (contErr - (ddt(alpha) + div(alphaPhi)) rho)/rho and
+    // phid = interpolate(psi) phi_i. The matrix part goes to
+    // transonicComp_[i]; diag is zero and source holds -V e (the sources
+    // added later by the callers go there too).
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells();
+    const label ni = ctx.nInternalFaces();
+    const label nb = ctx.nBoundaryFaces();
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    fv::volScalarField& p = *p_;
+    const fv::volScalarField& psi = ph.thermo->psi();
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+
+    const fv::surfaceScalarField psif = fv::fvc::interpolate(psi);
+    fv::surfaceScalarField phid(ctx, "phid." + ph.name, scalar(0));
+    {
+        const scalar* a = psif.values().data();
+        const scalar* b = ph.phi->values().data();
+        scalar* o = phid.values().data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = a[f] * b[f]; });
+    }
+    const fv::DivScheme dS = schemes_.div("div(phid." + ph.name + "," + p.name() + ")");
+    const fv::GradScheme gS = schemes_.grad(dS.interp.gradName.empty() ? "grad(" + p.name() + ")" : dS.interp.gradName);
+    const auto divPhid = fv::fvc::div(phid);
+
+    if (transonicComp_.size() < phases_.size()) transonicComp_.resize(phases_.size());
+    auto M = std::make_unique<fv::fvScalarMatrix>(p);
+    {
+        // psi*fvm::ddt(p_rgh)
+        scalar* D = M->ldu().diag().data();
+        scalar* S = M->source().data();
+        const scalar* ps = psi.internal().data();
+        const scalar* p0 = pRghOld_.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar V = v.m.V[c];
+                D[c] = (rDt * V) * ps[c];
+                S[c] = (rDt * p0[c] * V) * ps[c];
+            });
+    }
+    *M += fv::fvm::div(phid, p, dS, gS);
+    if (M->hasFaceFluxCorrection())
+        throw std::runtime_error("div(phid." + ph.name + "," + p.name() +
+                                 "): a corrected scheme cannot be scaled (OpenFOAM refuses it too)");
+    *M -= fv::fvm::Sp(divPhid.internal(), p);
+    // (alpha/rho)*M: each row scaled (OpenFOAM fvMatrix::operator*=).
+    {
+        Array<scalar> f(nc);
+        scalar* fp = f.data();
+        const scalar* a = ph.alpha->internal().data();
+        const scalar* r = ph.thermo->rhoField()->internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { fp[c] = a[c] / r[c]; });
+        scalar* D = M->ldu().diag().data();
+        scalar* S = M->source().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                D[c] *= fp[c];
+                S[c] *= fp[c];
+            });
+        scalar* U = M->ldu().upper().data();
+        scalar* L = M->ldu().lower().data();
+        parallel_for(
+            ni, VELA_LAMBDA(label k) {
+                U[k] *= fp[v.m.owner[k]];
+                L[k] *= fp[v.m.neighbour[k]];
+            });
+        scalar* ic = M->internalCoeffs().data();
+        scalar* bc = M->boundaryCoeffs().data();
+        if (nb > 0)
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    const scalar s = fp[v.m.owner[ni + b]];
+                    ic[b] *= s;
+                    bc[b] *= s;
+                });
+    }
+    // correction(M) = M - (M & p_rgh)
+    {
+        const Array<scalar> Mp = M->applyToPsi();
+        M->addSource(Mp, 1);
+    }
+    diag = Array<scalar>(nc);
+    source = Array<scalar>(nc);
+    {
+        const auto divAP = fv::fvc::div(*ph.alphaPhi);
+        scalar* D = diag.data();
+        scalar* S = source.data();
+        const scalar* a = ph.alpha->internal().data();
+        const scalar* a0 = ph.alpha0.data();
+        const scalar* r = ph.thermo->rhoField()->internal().data();
+        const scalar* ce = (ph.contErrFlow.empty() ? ph.contErr : ph.contErrFlow).data();
+        const scalar* dap = divAP.internal().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar e = (ce[c] - (rDt * (a[c] - a0[c]) + dap[c]) * r[c]) / r[c];
+                D[c] = 0;
+                S[c] = -(v.m.V[c] * e);
+            });
+    }
+    const double rf = fv::relaxFactor(case_.fvSolution(), "equations", p.name(), finalIter);
+    if (rf > 0) M->relax(static_cast<scalar>(rf));
+    transonicComp_[static_cast<std::size_t>(i)] = std::move(M);
+}
+
+std::unique_ptr<fv::fvScalarMatrix> TwoPhaseEulerSolver::transonicPressureMatrix(
+    const fv::fvScalarMatrix& incomp, const std::vector<const Array<scalar>*>& sources, bool incompFirst) const {
+    // pEqnComp_1 + pEqnComp_2 + pEqnIncomp (two phases) or pEqnIncomp +
+    // sum pEqnComp_i (N phases); each part's extra sources (-V e, fvOptions
+    // mass, mass transfer) are added to its own matrix first.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    auto S = std::make_unique<fv::fvScalarMatrix>(*p_);
+    if (incompFirst) *S += incomp;
+    for (std::size_t k = 0; k < sources.size(); ++k) {
+        const fv::fvScalarMatrix& T = *transonicComp_[k];
+        fv::fvScalarMatrix Ti(*p_);
+        Ti += T;
+        scalar* s = Ti.source().data();
+        const scalar* e = sources[k]->data();
+        parallel_for(nc, VELA_LAMBDA(label c) { s[c] += e[c]; });
+        *S += Ti;
+    }
+    if (!incompFirst) *S += incomp;
+    return S;
+}
+
+Array<scalar> TwoPhaseEulerSolver::compressibilityApply(int i, const Array<scalar>& diag,
+                                                        const Array<scalar>& source) const {
+    // (pEqnComp_i & p_rgh)
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells();
+    Array<scalar> out(nc);
+    scalar* o = out.data();
+    const scalar* d = diag.data();
+    const scalar* s = source.data();
+    const scalar* pr = p_->internal().data();
+    if (transonic_) {
+        const Array<scalar> m = transonicComp_[static_cast<std::size_t>(i)]->applyToPsi();
+        const scalar* mp = m.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = mp[c] - s[c] / v.m.V[c]; });
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (-d[c] * pr[c] + s[c]) / (-v.m.V[c]); });
+    }
+    return out;
 }
 
 void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool finalIter) {
@@ -5555,8 +5714,8 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             parallel_for(pp->size(), VELA_LAMBDA(label k) { pb[k] = rv[k]; });
         }
         Array<scalar> d1, s1, d2, s2;
-        phaseCompressibility(0, d1, s1);
-        phaseCompressibility(1, d2, s2);
+        phaseCompressibility(0, d1, s1, finalIter);
+        phaseCompressibility(1, d2, s2, finalIter);
         addOptionMassToPressure(0, s1);
         addOptionMassToPressure(1, s2);
         // pEqnComp_i -= dmdt_i/rho_i
@@ -5577,7 +5736,11 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             const bool finalNonOrth = nonOrth == nNonOrth;
             fv::fvScalarMatrix M = fv::fvm::laplacian(rAUf, p, lapS, gradP);
             M.negate();
-            {
+            std::unique_ptr<fv::fvScalarMatrix> Mt;
+            if (transonic_) {
+                M.addSource(divPhiHbyA.internal(), -1);
+                Mt = transonicPressureMatrix(M, {&s1, &s2}, false);
+            } else {
                 scalar* D = M.ldu().diag().data();
                 scalar* S = M.source().data();
                 const scalar* dv = divPhiHbyA.internal().data();
@@ -5594,7 +5757,7 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             }
             const bool finalInner = finalIter && finalCorr && finalNonOrth;
             profileMark("pressure assembly");
-            logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+            logSolve((Mt ? *Mt : M).solve(linearSolver(finalInner ? pName + "Final" : pName)));
             profileMark("pressure solve");
             if (!finalNonOrth) continue;
 
@@ -5646,17 +5809,11 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                 scalar* g = dgdt_.data();
                 const scalar* a1 = p1.alpha->internal().data();
                 const scalar* a2 = p2.alpha->internal().data();
-                const scalar* pr = p.internal().data();
-                const scalar* dd1 = d1.data();
-                const scalar* ss1 = s1.data();
-                const scalar* dd2 = d2.data();
-                const scalar* ss2 = s2.data();
-                parallel_for(
-                    nc, VELA_LAMBDA(label c) {
-                        const scalar m1 = (-dd1[c] * pr[c] + ss1[c]) / (-v.m.V[c]);
-                        const scalar m2 = (-dd2[c] * pr[c] + ss2[c]) / (-v.m.V[c]);
-                        g[c] = a1[c] * m2 - a2[c] * m1;
-                    });
+                const Array<scalar> c1 = compressibilityApply(0, d1, s1);
+                const Array<scalar> c2 = compressibilityApply(1, d2, s2);
+                const scalar* m1 = c1.data();
+                const scalar* m2 = c2.data();
+                parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * m2[c] - a2[c] * m1[c]; });
             }
             // Partial-elimination phase-velocity corrector:
             // Us_i = HbyA_i + reconstruct(alpharAUf_i mSfGradp - phig_i).
