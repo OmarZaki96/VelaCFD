@@ -97,17 +97,44 @@ struct Cells {
     std::vector<std::vector<label>> cellPoints[4];
     std::vector<label> polyCells;
     std::vector<std::vector<std::vector<label>>> polyFaces;
+    // With a subset (foamToEnsightParts' ensightPartCells): the cells in the
+    // subset order, point numbers local (used points in ascending order).
+    std::vector<label> points;  // local -> mesh point (subset only)
+    std::vector<Vec3> coords;   // subset only
 
-    explicit Cells(const PolyMesh& mesh) {
+    explicit Cells(const PolyMesh& mesh, const std::vector<label>* subset = nullptr) {
         const std::vector<std::vector<label>> cellFaces = shapes::cellFaces(mesh);
+        std::vector<label> map;
+        if (subset) {
+            map.assign(mesh.points.size(), -1);
+            for (label c : *subset)
+                for (label f : cellFaces[static_cast<std::size_t>(c)])
+                    for (label i = 0; i < mesh.faceSize(f); ++i) map[static_cast<std::size_t>(mesh.face(f)[i])] = 0;
+            for (std::size_t q = 0; q < map.size(); ++q)
+                if (map[q] == 0) {
+                    map[q] = static_cast<label>(points.size());
+                    points.push_back(static_cast<label>(q));
+                    coords.push_back(mesh.points[q]);
+                }
+        }
+        const auto local = [&](std::vector<label> v) {
+            if (subset)
+                for (label& x : v) x = map[static_cast<std::size_t>(x)];
+            return v;
+        };
+        std::vector<label> all;
+        if (!subset) {
+            all.resize(static_cast<std::size_t>(mesh.nCells));
+            for (label c = 0; c < mesh.nCells; ++c) all[static_cast<std::size_t>(c)] = c;
+        }
         std::vector<label> pts;
-        for (label c = 0; c < mesh.nCells; ++c) {
+        for (label c : subset ? *subset : all) {
             const std::vector<label>& cf = cellFaces[static_cast<std::size_t>(c)];
             const shapes::Kind k = shapes::shape(mesh, c, cf, pts);
             if (k == shapes::Kind::poly || std::find(pts.begin(), pts.end(), label(-1)) != pts.end()) {
                 polyCells.push_back(c);
                 std::vector<std::vector<label>> faces;
-                for (label f : cf) faces.push_back(shapes::orientedFace(mesh, f, c, false));
+                for (label f : cf) faces.push_back(local(shapes::orientedFace(mesh, f, c, false)));
                 polyFaces.push_back(std::move(faces));
                 continue;
             }
@@ -120,7 +147,7 @@ struct Cells {
                 std::swap(pts[4], pts[5]);
             }
             cells[b].push_back(c);
-            cellPoints[b].push_back(pts);
+            cellPoints[b].push_back(local(pts));
         }
     }
 };
@@ -136,9 +163,20 @@ struct PatchPart {
     std::vector<std::vector<label>> facePoints[3];
 
     PatchPart() = default;
-    PatchPart(const PolyMesh& mesh, label pi) : name(mesh.patches[static_cast<std::size_t>(pi)].name), patchIndex(pi) {
+    // sortedPoints: local points in ascending mesh order (foamToEnsightParts'
+    // ensightPartFaces) instead of first appearance.
+    PatchPart(const PolyMesh& mesh, label pi, bool sortedPoints = false)
+        : name(mesh.patches[static_cast<std::size_t>(pi)].name), patchIndex(pi) {
         const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
         std::map<label, label> local;
+        if (sortedPoints) {
+            for (label k = 0; k < p.size; ++k)
+                for (label i = 0; i < mesh.faceSize(p.start + k); ++i) local.emplace(mesh.face(p.start + k)[i], 0);
+            for (auto& [g, l] : local) {
+                l = static_cast<label>(points.size());
+                points.push_back(g);
+            }
+        }
         for (label k = 0; k < p.size; ++k) {
             const label f = p.start + k;
             std::vector<label> v;

@@ -346,6 +346,7 @@ void printHelp() {
               << "  deformedGeom      move the mesh points by a factor times the velocity\n"
               << "  orientFaceZone    orient a faceZone so that a point lies outside it\n"
               << "  foamToEnsight     convert a case to EnSight Gold format\n"
+              << "  foamToEnsightParts  EnSight Gold with a part per cellZone and patch\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -457,6 +458,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceInertia(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamFormatConvert")
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToEnsightParts")
+        return utilities::runFoamToEnsightParts(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToEnsight")
         return utilities::runFoamToEnsight(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "orientFaceZone")

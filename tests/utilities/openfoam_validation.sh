@@ -227,6 +227,9 @@
 #                 -no-internal, -no-boundary, -latestTime, -noZero, -width,
 #                 -name), a refined cavity with polyhedra and symmTensor and
 #                 tensor fields, and multiRegionHeater regions; control
+#                 foamToEnsightParts on the same cases (cellZones as parts,
+#                 -index, -no-mesh, a time without uniform/time in a reused
+#                 output directory); control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4394,6 +4397,51 @@ PY
     fe regionHeater regions regions EnSight -region heater
     fe regionWater regions regions EnSight -region bottomWater -ascii
     fe control cavity cavityChanged EnSight
+    # foamToEnsightParts: cellZones (overlapping boxes, one empty), a time
+    # without uniform/time and an existing output directory.
+    cp -r "$S/poly" "$S/zones"
+    cat >"$S/zones/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name z2; type cellZoneSet; action new; source boxToCell; sourceInfo { box (0.05 0.05 -1) (0.1 0.1 1); } }
+    { name z1; type cellZoneSet; action new; source boxToCell; sourceInfo { box (0.02 0.02 -1) (0.07 0.07 1); } }
+    { name z3; type cellZoneSet; action new; source boxToCell; sourceInfo { box (5 5 5) (6 6 6); } }
+);
+DICT
+    (cd "$S/zones" && topoSet >/dev/null 2>&1)
+    cp -r "$S/cavity" "$S/reuse" && rm -rf "$S/reuse/0.2/uniform" && mkdir -p "$S/reuse/Ensight/data/old"
+    fp() {  # name case vela-case output-dir args...
+        local n=$1 c=$2 vc=$3 o=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && foamToEnsightParts "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamToEnsightParts_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" foamToEnsightParts "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamToEnsightParts_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1
+        norm() { sed -E 's/^(Initial memory|Startup in|Wrote in|End:).*/\1/; s#'"$S"'/(of|vela)/#CASE/#'; }
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log" | norm) <(norm <"$S/vela/$n.log") >/dev/null || ok=0
+        diff -r "$S/of/$n/$o" "$S/vela/$n/$o" >/dev/null 2>&1 || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   foamToEnsightParts_$n (must-fail control failed as it should)"
+            else echo "FAIL foamToEnsightParts_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   foamToEnsightParts_$n"
+        else echo "FAIL foamToEnsightParts_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    fp cavity cavity cavity Ensight
+    fp cavityAscii cavity cavity Ensight -ascii
+    fp compressed compressed compressed Ensight
+    fp pitzDaily pitzDaily pitzDaily Ensight
+    fp index pitzDaily pitzDaily foo -index 5 -no-mesh -fields '("n.*")' -width 3 -name foo
+    fp poly poly poly Ensight -ascii
+    fp zones zones zones Ensight
+    fp zonesAscii zones zones Ensight -ascii -time '0'
+    fp regionHeater regions regions Ensight -region heater
+    fp reuse reuse reuse Ensight -no-lagrangian
+    fp control cavity cavityChanged Ensight
     rm -rf "${S:?}"
 fi
 

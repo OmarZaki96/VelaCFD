@@ -1113,6 +1113,25 @@ meshes, clouds, sphericalTensor fields, coupled patches and transformed
 values of non-scalar fields on constraint patches are refused. Validated in
 the `foamToEnsight` section of `tests/utilities/openfoam_validation.sh`.
 
+## foamToEnsightParts
+
+```bash
+vela foamToEnsightParts [-case <dir>] [-region <name>] [-ascii] [-fields '(names)']
+                        [-no-mesh] [-no-lagrangian] [-index <start>] [-name <dir>]
+                        [-width <n>] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Writes an EnSight Gold case to `<case>/Ensight` as OpenFOAM's
+foamToEnsightParts does: one part per non-empty cellZone, then the
+remaining cells (`__internal__`), or `internalMesh` without zones, then one
+part per non-empty patch (empty patches included, without values), with
+point numbers local to each part, and a `partsInfo` summary. Data
+directories are numbered by the `index` of `<time>/uniform/time` (times
+without it are skipped, as in OpenFOAM) or from `-index`; an existing output
+directory is reused, not removed. The log and every output byte match
+OpenFOAM's; the refusals are those of foamToEnsight. Validated in the
+`foamToEnsight` section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash
