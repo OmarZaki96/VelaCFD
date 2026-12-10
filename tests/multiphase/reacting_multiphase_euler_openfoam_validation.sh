@@ -33,6 +33,8 @@
 #                           fifth of the liquid): all six ordered drag,
 #                           virtual mass and heat transfer pairs, surface
 #                           tension, a trace of air in the liquid; 0.02 s
+#   column3PhaseDeposition  column3Phase with deposition of the oil onto
+#                           the water (phaseTransfer)
 #   column3PhaseLift        column3Phase with lift and wall lubrication on
 #                           every pair
 #   column3PhaseAttou       column3Phase with the AttouFerschneider drag
@@ -374,6 +376,24 @@ cases+=("column3Phase 0.02")
 # relative at 0.02 s; the density control is ~1e-3.
 gate[column3Phase]=3e-7
 fieldsOf[column3Phase]=$threeFields
+
+# column3Phase with deposition of the oil onto the water (phaseTransfer;
+# PhaseTransferPhaseSystem). The table names the pair (oil and water) while
+# the stored pair (from surfaceTension) is (water and oil): v1912's
+# rDmdt(key) then flips the sign the momentum and energy equations see.
+c="$WORK/column3PhaseDeposition"
+columnCase "$c" 0.02 0.01 3
+linearEnergy "$c"
+setEmptyTable "$c/constant/phaseProperties" phaseTransfer "    (oil and water)
+    {
+        type deposition;
+        droplet oil;
+        surface water;
+        efficiency 1;
+    }"
+cases+=("column3PhaseDeposition 0.02")
+gate[column3PhaseDeposition]=3e-7
+fieldsOf[column3PhaseDeposition]=$threeFields
 
 # column3Phase with lift and wall lubrication on every pair: Tomiyama,
 # constantCoefficient and cosine-damped LegendreMagnaudet lift; Antal,

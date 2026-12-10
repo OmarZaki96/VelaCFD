@@ -461,11 +461,10 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             phaseCompressibility(i, dc[I(i)], sc[I(i)]);
             addOptionMassToPressure(i, sc[I(i)]);
             // pEqnComp_i -= dmdt_i/rho_i (the phase-change pairs).
+            // (PhaseTransferPhaseSystem, PopulationBalancePhaseSystem: the
+            // pDmdt of the velocity group pairs.)
             Array<scalar> md;
-            if (thermalPhaseChange_) phaseChangeDmdt(i, md);
-            // (PopulationBalancePhaseSystem: the pDmdt of the velocity
-            // group pairs.)
-            if (thermalPhaseChange_ || popBalPhaseDmdt(i, md)) {
+            if (phaseMassTransferDmdt(i, md)) {
                 scalar* S = sc[I(i)].data();
                 const scalar* m = md.data();
                 const scalar* r = phases_[I(i)].thermo->rhoField()->internal().data();

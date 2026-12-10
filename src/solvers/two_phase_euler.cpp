@@ -210,6 +210,7 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
         readMultiphaseModels(pp);
     else
         readInterfacialModels(pp);
+    if (reacting_) readPhaseTransfer(pp, file);
     if (popBal_.on) readPopulationBalance(pp);
 }
 
@@ -630,6 +631,17 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         blending_[static_cast<std::size_t>(3 + m)] = readBlending(*d);
         forceBlending[static_cast<std::size_t>(m)] = true;
     }
+    // Phase transfer (blending_[7]): its own method or the default, when the
+    // table has models.
+    if (reacting_ && pp.findEntry("phaseTransfer")) {
+        bool any = false;
+        for (const PairEntry& p : pairTable(pp, "phaseTransfer", false))
+            any = any || p.dict.get<std::string>("type") != "none";
+        const io::Dictionary* d = bd->findDict("phaseTransfer");
+        if (!d) d = def;
+        if (any && !d) throw std::runtime_error(src + ": blending: no phaseTransfer or default method");
+        if (any) blending_[7] = readBlending(*d);
+    }
 
     // Surface tension (IATE, Eotvos numbers) and the aspect ratio (Tomiyama
     // lift).
@@ -643,14 +655,6 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
                                src + ": surface tension model " + type + " is not implemented (constant)");
                 sigma_ = entryValue(p.dict, "sigma");
             }
-        // Not implemented yet in this mode: phase transfer.
-        for (const char* key : {"phaseTransfer"}) {
-            if (!pp.findEntry(key)) continue;
-            for (const PairEntry& p : pairTable(pp, key, false))
-                if (p.dict.get<std::string>("type") != "none")
-                    io::refuse(std::string("reacting") + key,
-                               src + ": " + key + " models in reactingTwoPhaseEulerFoam cases are not implemented yet");
-        }
     } else {
         for (const PairEntry& p : pairTable(pp, "sigma", true)) sigma_ = static_cast<scalar>(p.value);
     }
@@ -4369,15 +4373,9 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             // exact negation.
             scalar* D = B.ldu().diag().data();
             const scalar* k = Kd.data();
-            // The mass-transfer pairs: thermal phase change, or the
-            // population balance's pDmdt (velocity group pairs).
-            std::vector<std::pair<std::pair<int, int>, const scalar*>> mtPairs;
-            if (thermalPhaseChange_)
-                for (const PcPair& pr : pcPairs_)
-                    mtPairs.push_back({{pr.a, pr.b}, pr.wall ? pr.dmdt.data() : pr.iDmdt.data()});
-            if (popBal_.on && popBal_.vgs.size() > 1)
-                for (const PopulationBalance::MassPair& m : popBal_.pDmdt)
-                    if (!m.m.empty()) mtPairs.push_back({{m.a, m.b}, m.m.data()});
+            // The mass-transfer pairs: phase transfer, thermal phase change,
+            // or the population balance's pDmdt (velocity group pairs).
+            const std::vector<std::pair<std::pair<int, int>, const scalar*>> mtPairs = massTransferPairs();
             if (!mtPairs.empty()) {
                 // + the mass transfer, pair by pair: phase 1 of a pair +=
                 // dmdt21 U2 - fvm::Sp(dmdt21, U1), phase 2 -= dmdt12 U1 -
@@ -4494,29 +4492,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         //   eqn2 -= dmdt12 he1 - fvm::Sp(dmdt12, he2) + dmdt12 (K1 - K2)
         // (dmdt21 = posPart(dmdt), dmdt12 = negPart(dmdt)), each a matrix
         // of its own added to the phase's.
-        if (popBal_.on && popBal_.vgs.size() > 1)
-            for (const PopulationBalance::MassPair& m : popBal_.pDmdt) {
-                if (m.m.empty()) continue;
-                const scalar* md = m.m.data();
-                const scalar* he1 = phases_[static_cast<std::size_t>(m.a)].thermo->he().internal().data();
-                const scalar* he2 = phases_[static_cast<std::size_t>(m.b)].thermo->he().internal().data();
-                const scalar* K1 = phases_[static_cast<std::size_t>(m.a)].K->internal().data();
-                const scalar* K2 = phases_[static_cast<std::size_t>(m.b)].K->internal().data();
-                scalar* d1 = tD[static_cast<std::size_t>(m.a)].data();
-                scalar* s1 = tS[static_cast<std::size_t>(m.a)].data();
-                scalar* d2 = tD[static_cast<std::size_t>(m.b)].data();
-                scalar* s2 = tS[static_cast<std::size_t>(m.b)].data();
-                parallel_for(
-                    nc, VELA_LAMBDA(label c) {
-                        const scalar V = v.m.V[c];
-                        const scalar d21 = maxS(md[c], scalar(0));
-                        const scalar d12 = minS(md[c], scalar(0));
-                        d1[c] = d1[c] + -(V * d21);
-                        s1[c] = s1[c] + (-(V * (d21 * he2[c])) - V * (d21 * (K2[c] - K1[c])));
-                        d2[c] = d2[c] - -(V * d12);
-                        s2[c] = s2[c] - (-(V * (d12 * he1[c])) - V * (d12 * (K1[c] - K2[c])));
-                    });
-            }
+        addMassTransferEnergy(tD, tS);
     } else if (thermalPhaseChange_) {
         // correctEnergyTransport: the interface temperature and the
         // interfacial mass transfer at the start of each energy corrector.
@@ -4530,6 +4506,17 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         }
     } else {
         heatTransferCoefficient(Kh);
+        // basicTwoPhaseSystem with phase transfer: its mass transfer terms
+        // (added to the heat transfer below).
+        if (!deposition_.empty()) {
+            tD.resize(2);
+            tS.resize(2);
+            for (int i = 0; i < 2; ++i) {
+                zeroedArrayS(tD[static_cast<std::size_t>(i)], nc);
+                zeroedArrayS(tS[static_cast<std::size_t>(i)], nc);
+            }
+            addMassTransferEnergy(tD, tS);
+        }
     }
     const Vec3 g = g_;
     std::vector<std::unique_ptr<fv::fvScalarMatrix>> Eq(static_cast<std::size_t>(np));
@@ -4662,6 +4649,19 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                         const scalar V = v.m.V[c];
                         D[c] -= mD[c];
                         S[c] -= mS[c] - V * (a[c] * r[c] * dot(u[c], g));
+                    });
+            } else if (!tD.empty()) {
+                // + the phase transfer's mass transfer terms.
+                const scalar* mD = tD[static_cast<std::size_t>(i)].data();
+                const scalar* mS = tS[static_cast<std::size_t>(i)].data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = v.m.V[c];
+                        const scalar f1 = kh[c] * ((To[c] - Ti[c]) + h[c] / cv[c]);
+                        const scalar dX = -(V * (kh[c] / cv[c])) + mD[c];
+                        const scalar sX = (-(V * f1) + mS[c]) - V * (a[c] * r[c] * dot(u[c], g));
+                        D[c] -= dX;
+                        S[c] -= sX;
                     });
             } else {
                 parallel_for(
@@ -5259,16 +5259,14 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
         phaseCompressibility(1, d2, s2);
         addOptionMassToPressure(0, s1);
         addOptionMassToPressure(1, s2);
-        if (thermalPhaseChange_) {
-            // pEqnComp_i -= dmdt_i/rho_i
-            for (int i = 0; i < 2; ++i) {
-                Array<scalar> md;
-                phaseChangeDmdt(i, md);
-                scalar* S = (i == 0 ? s1 : s2).data();
-                const scalar* m = md.data();
-                const scalar* r = phases_[static_cast<std::size_t>(i)].thermo->rhoField()->internal().data();
-                parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (m[c] / r[c]); });
-            }
+        // pEqnComp_i -= dmdt_i/rho_i
+        for (int i = 0; i < 2; ++i) {
+            Array<scalar> md;
+            if (!phaseMassTransferDmdt(i, md)) continue;
+            scalar* S = (i == 0 ? s1 : s2).data();
+            const scalar* m = md.data();
+            const scalar* r = phases_[static_cast<std::size_t>(i)].thermo->rhoField()->internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (m[c] / r[c]); });
         }
         // p_rgh_0
         const Array<scalar> pRgh0 = p.internal().clone();
@@ -5532,6 +5530,7 @@ void TwoPhaseEulerSolver::step() {
                 if (phases_[static_cast<std::size_t>(i)].iate) correctIATEReacting(i, final);
             correctDiameters();
             for (int i = 0; i < 2; ++i) continuityErrors(i);
+            correctPhaseTransfer();
             solveSpecies(final);
             if (faceMomentum_) {
                 stepFaceMomentum(final, *d);
@@ -5571,6 +5570,7 @@ void TwoPhaseEulerSolver::step() {
                 for (int i = 0; i < 2; ++i)
                     if (phases_[static_cast<std::size_t>(i)].iate) correctIATEReacting(i, final);
                 for (int i = 0; i < 2; ++i) continuityErrors(i);
+                correctPhaseTransfer();
             }
             correctPressure(Kd, final);
             for (int i = 0; i < 2; ++i) substantiveDerivative(i, false);

@@ -387,6 +387,8 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
     if (!mrf_->empty())
         for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
     for (int i = 0; i < np; ++i) continuityErrors(i);
+    // PhaseTransferPhaseSystem::correct(): the phase transfer rates.
+    correctPhaseTransfer();
     // YEqns.H: the multi-component phases' species.
     solveSpecies(final);
     log_ << "Constructing face momentum equations\n";
@@ -468,6 +470,7 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
     for (label e = 0; e < nE; ++e) {
         solveEnergy(final);
         for (int i = 0; i < np; ++i) continuityErrors(i);
+        correctPhaseTransfer();
     }
     const std::vector<PhaseTransfer> none;
     correctPressureMultiphaseN(none, final);

@@ -23,6 +23,8 @@
 #                           0.05 s
 #   bubbleColumnCyclic, bubbleColumnCyclicFace, bubbleColumnCyclicKEpsilon
 #                           cyclic side walls (see below)
+#   bubbleColumnDeposition, bubbleColumnDepositionFace
+#                           deposition phase transfer (see below)
 #   bubbleColumnMRF         as bubbleColumnLinear with an MRF rotor zone,
 #                           six steps of 1e-3 s (L2 1e-6, see below);
 #                           bubbleColumnMRFFace with faceMomentum yes;
@@ -356,6 +358,41 @@ cyclicColumn "$c"
 fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
 fd -entry deltaT -set 0.001 "$c/system/controlDict"
 cases+=("bubbleColumnCyclicFace 0.01")
+
+# Deposition of the air onto the water (phaseTransfer, with a linear
+# blending of its own): the table names the pair (water and air) while
+# the stored pair is (air and water), so v1912's rDmdt(key) flips the sign
+# the momentum and energy equations see. bubbleColumnDepositionFace: the
+# same with faceMomentum yes, ten steps of 1e-3 s.
+depositionTable() {
+    setTable "$(pp "$1")" phaseTransfer '    (water and air) { type deposition; droplet air; surface water; efficiency 1e-2; }'
+    # Its own blending, with weight in the dilute cells too (the column has
+    # no cells between 0.3 and 0.7).
+    python3 - "$(pp "$1")" <<'EOP'
+import sys
+f = sys.argv[1]
+s = open(f).read()
+b = ("    phaseTransfer\n    {\n        type linear;\n"
+     "        minFullyContinuousAlpha.air 1;\n        minPartlyContinuousAlpha.air 0.99;\n"
+     "        minFullyContinuousAlpha.water 1;\n        minPartlyContinuousAlpha.water 0.99;\n    }\n")
+t = s.replace("blending\n{\n", "blending\n{\n" + b, 1)
+assert t != s
+open(f, "w").write(t)
+EOP
+}
+c="$WORK/bubbleColumnDeposition"
+columnCase "$c" 0.05 0.025
+linearEnergy "$c"
+depositionTable "$c"
+cases+=("bubbleColumnDeposition 0.05")
+
+c="$WORK/bubbleColumnDepositionFace"
+columnCase "$c" 0.01 0.005
+linearEnergy "$c"
+depositionTable "$c"
+fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+cases+=("bubbleColumnDepositionFace 0.01")
 
 c="$WORK/bubbleColumnCyclicKEpsilon"
 rm -rf "$c" && cp -r "$WORK/bubbleColumnKEpsilon" "$c"

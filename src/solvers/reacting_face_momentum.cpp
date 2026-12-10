@@ -279,6 +279,7 @@ void TwoPhaseEulerSolver::stepFaceMomentum(bool final, const io::Dictionary& pim
         for (int i = 0; i < 2; ++i)
             if (phases_[static_cast<std::size_t>(i)].iate) correctIATEReacting(i, final);
         for (int i = 0; i < 2; ++i) continuityErrors(i);
+        correctPhaseTransfer();
     }
     correctPressureFace(final);
     // fluid.correctKinematics(): DUDt, DUDtf (once they exist), K, dpdt.
@@ -661,15 +662,13 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
         phaseCompressibility(1, d2, s2);
         addOptionMassToPressure(0, s1);
         addOptionMassToPressure(1, s2);
-        if (thermalPhaseChange_) {
-            for (int i = 0; i < 2; ++i) {
-                Array<scalar> md;
-                phaseChangeDmdt(i, md);
-                scalar* S = (i == 0 ? s1 : s2).data();
-                const scalar* m = md.data();
-                const scalar* r = phases_[I(i)].thermo->rhoField()->internal().data();
-                parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (m[c] / r[c]); });
-            }
+        for (int i = 0; i < 2; ++i) {
+            Array<scalar> md;
+            if (!phaseMassTransferDmdt(i, md)) continue;
+            scalar* S = (i == 0 ? s1 : s2).data();
+            const scalar* m = md.data();
+            const scalar* r = phases_[I(i)].thermo->rhoField()->internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (m[c] / r[c]); });
         }
         const Array<scalar> pRgh0 = p.internal().clone();
         const Array<scalar> pRgh0B = p.boundary().clone();

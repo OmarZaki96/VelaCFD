@@ -421,6 +421,19 @@ public:
     // The population balance's mass transfer into phase i (sum of its pairs'
     // pDmdt, + for the pair's first phase); false when it has none.
     bool popBalPhaseDmdt(int i, Array<scalar>& dmdt) const;
+    // PhaseTransferPhaseSystem (phaseTransfer deposition models): read the
+    // table, recompute rDmdt (fluid.correct()), and the mass transfer of
+    // every source into phase i (dmdts(): phase transfer, then the
+    // population balance, then thermal phase change); false when none.
+    void readPhaseTransfer(const io::Dictionary& pp, const std::string& src);
+    void correctPhaseTransfer();
+    bool phaseMassTransferDmdt(int i, Array<scalar>& dmdt) const;
+    // The interfacial mass-transfer pairs (phase 1, phase 2, dmdt into phase
+    // 1) that the momentum and one-resistance energy equations see.
+    std::vector<std::pair<std::pair<int, int>, const scalar*>> massTransferPairs() const;
+    // OneResistanceHeatTransferPhaseSystem's mass transfer terms of every
+    // pair of massTransferPairs() into the per-phase diagonal/source.
+    void addMassTransferEnergy(std::vector<Array<scalar>>& tD, std::vector<Array<scalar>>& tS) const;
     // contErrs.H.
     void continuityErrors(int i);
     // (fvOptions(alpha, rho) & rho) of phase i, the option mass source per
@@ -575,7 +588,7 @@ private:
     std::vector<MPair> mpairs_;
     // 0 drag, 1 virtual mass, 2 heat transfer, 3 lift, 4 wall lubrication,
     // 5 turbulent dispersion, 6 mass transfer.
-    MBlending mblending_[7];
+    MBlending mblending_[8];
     scalar deltaN_ = 0;
     bool reacting_ = false;
     // populationBalanceTwoPhaseSystem: one population balance with one
@@ -690,7 +703,7 @@ private:
     };
     // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer, 3 lift,
     // 4 wall lubrication, 5 turbulent dispersion, 6 mass transfer.
-    std::array<Blending, 7> blending_;
+    std::array<Blending, 8> blending_;
     std::array<DragModel, 2> drag_;
     bool segregated_ = false;
     scalar segM_ = 0, segN_ = 0;
@@ -757,6 +770,17 @@ private:
         bool wall = false;
     };
     std::vector<PcPair> pcPairs_ = std::vector<PcPair>(1);
+    // phaseTransfer deposition pairs: a = phase 1 of the stored pair;
+    // rDmdt is the model's mass transfer into a, pairDmdt the same with the
+    // sign v1912's rDmdt(key) gives it (-1 when the table names the pair in
+    // the other order).
+    struct DepositionPair {
+        // blend1: phase 1 of the blended model (the table's key order).
+        int a = 0, b = 1, droplet = 0, surface = 1, blend1 = 0;
+        scalar efficiency = 0, keySign = 1;
+        Array<scalar> rDmdt, pairDmdt;
+    };
+    std::vector<DepositionPair> deposition_;
     std::size_t pcCur_ = 0;
     PcPair& pcp() { return pcPairs_[pcCur_]; }
     const PcPair& pcp() const { return pcPairs_[pcCur_]; }

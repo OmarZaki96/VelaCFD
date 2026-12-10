@@ -1090,6 +1090,18 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   composition the energy is reset to `he(p, T)` and the thermo corrected
   with the temperature kept (v1912's IsothermalPhaseModel), so T stays at
   its start values while the other phases exchange heat with the phase.
+- **Phase transfer** (`phaseTransfer`, the `deposition` model): droplets
+  deposit onto a surface phase at
+  `1.5 efficiency rho_d alpha_d alpha_s/d_s |U_d - U_s|`, blended like
+  the other pair models (the "and" model's weight `1 - f1 - f2`, its own
+  `phaseTransfer` blending or the default) and recomputed after every
+  phase correction. The rate enters the pressure equation and, with the
+  momentum and energy the mass carries, the phases' momentum and energy
+  equations, in pU and faceMomentum, two-phase and multiphase basic and
+  population-balance systems. As in v1912, the sign the momentum and
+  energy equations see flips when the table names the pair in the other
+  order than the stored pair. Refused with phase change systems and
+  multi-component phases.
 - **Reacting phases** (`reactingPhaseModel`): a
   multi-component phase with finite-rate chemistry from
   `chemistryProperties.<phase>` (the reactingFoam reactions, EulerImplicit
@@ -1210,7 +1222,7 @@ interface-composition phase change. Refused:
 other phase systems, the `Raoult` and
 `nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
 only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
-`phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, and everything
+`phaseTransfer` models other than `deposition`, the generic `alphatPhaseChangeWallFunction`, and everything
 `twoPhaseEulerFoam` cases refuse.
 
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`

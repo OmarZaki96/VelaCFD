@@ -81,9 +81,12 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             if (p.dict.get<std::string>("type") != "none") return true;
         return false;
     };
-    const char* modelNames[6] = {"drag", "virtualMass",     "heatTransfer",
-                                 "lift", "wallLubrication", "turbulentDispersion"};
-    for (int m = 0; m < 6; ++m) {
+    // (mblending_[6] is the interface composition's massTransfer.)
+    const char* modelNames[8] = {"drag",  "virtualMass",     "heatTransfer",
+                                 "lift",  "wallLubrication", "turbulentDispersion",
+                                 nullptr, "phaseTransfer"};
+    for (int m = 0; m < 8; ++m) {
+        if (!modelNames[m]) continue;
         const io::Dictionary* d = bd->findDict(modelNames[m]);
         if (!d) d = def;
         if (m >= 3 && !hasModels(modelNames[m])) continue;
@@ -322,13 +325,6 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             }
         }
     }
-    for (const char* key : {"phaseTransfer"}) {
-        if (!pp.findEntry(key)) continue;
-        for (const PairEntry& p : pairTable(pp, key, false))
-            if (p.dict.get<std::string>("type") != "none")
-                io::refuse(std::string("reacting") + key,
-                           src + ": " + key + " models in reactingMultiphaseEulerFoam cases are not implemented yet");
-    }
     if (thermalPhaseChange_) {
         readThermalPhaseChange(pp, src);
         // interfaceComposition is not read by thermal phase change systems.
@@ -561,6 +557,8 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     if (!mrf_->empty())
         for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
     for (int i = 0; i < np; ++i) continuityErrors(i);
+    // PhaseTransferPhaseSystem::correct(): the phase transfer rates.
+    correctPhaseTransfer();
     // YEqns.H: the multi-component phases' species.
     solveSpecies(final);
     log_ << "Constructing momentum equations\n";
@@ -578,6 +576,7 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     for (label e = 0; e < nE; ++e) {
         solveEnergy(final);
         for (int i = 0; i < np; ++i) continuityErrors(i);
+        correctPhaseTransfer();
     }
     correctPressureMultiphaseN(pt, final);
     // DUDt (no MRF term in reactingEulerFoam) and K.

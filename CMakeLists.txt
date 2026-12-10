@@ -187,6 +187,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_wall_boiling.cpp
   src/solvers/reacting_iate.cpp
   src/solvers/reacting_population_balance.cpp
+  src/solvers/reacting_phase_transfer.cpp
   src/solvers/reacting_species.cpp
   src/solvers/reacting_interface_composition.cpp
   src/solvers/reacting_face_momentum.cpp
