@@ -192,6 +192,7 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityE | rhoPimpleFoam | eConst, e, 3 outer correctors, SIMPLEC |
 | sineWave | rhoPimpleFoam | backward, Sutherland, rhoMax, sine inlet pressure |
 | sineWaveTransonic | rhoPimpleFoam | heRhoThermo, transonic pressure equation |
+| TJunctionMachNumber (to t = 0.05) | rhoPimpleFoam | the RAS TJunction (kEpsilon, uniformTotalPressure inlet, adjustable step) with `outletMachNumberPressure` outlets: one choked (M 0.05, relax 0.1), one from pBack/A1/c1; linearUpwind U, upwind k/epsilon/h |
 | sineWaveDamping (to t = 0.01) | rhoPimpleFoam | the full tutorial: `waveTransmissive` outlet (backward, lInf), `acousticDampingSource` towards the `fieldAverage` mean UMean (also compared) |
 | squareBend (coarse, laminar) | rhoSimpleFoam | heRhoThermo, Sutherland, e, transonic, SIMPLEC |
 | squareBendH | rhoSimpleFoam | hePsiThermo, h, SIMPLE, p and rho relaxation |
