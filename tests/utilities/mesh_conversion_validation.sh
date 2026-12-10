@@ -146,6 +146,11 @@
 #                 two times, -time, -noZero, -dry-run, -backup, and the
 #                 TJunctionAverage tutorial plus 25-face lists: every file
 #                 after its header and the whole log
+#   writeMeshObj  a graded 3-D box, a 2-D box with an empty patch, the box
+#                 with its internal points numbered first and its
+#                 polyDualMesh, every option, cell and face sets of several
+#                 sizes, -constant/-noZero/-latestTime and a case without
+#                 time directories: every .obj file byte for byte and the log
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -158,8 +163,9 @@
 # SpaldingsLaw with kappa 0.4101 in VelaCFD's wallFunctionDict, and
 # foamUpgradeCyclics with -noZero in VelaCFD only, and setExprFields with
 # a variable 7.0001 instead of 7 in VelaCFD's dictionary, and
-# setExprBoundaryFields with pos().y()*2.0001 in VelaCFD's dictionary
-# must FAIL. Field
+# setExprBoundaryFields with pos().y()*2.0001 in VelaCFD's dictionary,
+# and writeMeshObj with one point moved by 1e-9 in VelaCFD's mesh must
+# FAIL. Field
 # references, a logical field value and pow() of a dimensioned base must
 # fail in both. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
@@ -174,7 +180,8 @@
 # -region, and setExprBoundaryFields with rand(), a point field, pos() on
 # an empty patch, operators grouped by type ("s + v & p"), -backup over an
 # existing .backup entry, a regex-only patch entry, writeFormat binary or
-# -region must stop VelaCFD with an error. setExprBoundaryFields field
+# -region, and writeMeshObj with -region or a mesh in a time directory
+# must stop VelaCFD with an error. setExprBoundaryFields field
 # references and unknown patches must fail in both. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
@@ -1710,6 +1717,138 @@ EOF
     CONV_BASE=$E/binary refused setExprBoundaryFields_binary setExprBoundaryFields
     CONV_BASE=$E/box refused setExprBoundaryFields_region setExprBoundaryFields -region other
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/sebf"
+fi
+
+# Runs OpenFOAM's and VelaCFD's writeMeshObj (with the given options) on
+# copies of <dir> and byte-compares every .obj file and the log from
+# "Create time" on (case paths replaced). VELA_SED edits VelaCFD's points.
+wmo_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3 ok=1
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if [ -n "${VELA_SED:-}" ]; then sed -i "$VELA_SED" "$WORK/$name.vela/constant/polyMesh/points"; fi
+    (cd "$WORK/$name.of" && writeMeshObj "$@" >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" writeMeshObj "$@" >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    python3 - "$WORK/$name.of" "$WORK/$name.vela" >"$WORK/$name.of/compare.log" <<'PY' || ok=0
+import glob, os, sys
+a, b = sys.argv[1:]
+fa = sorted(os.path.basename(f) for f in glob.glob(os.path.join(a, "*.obj")))
+fb = sorted(os.path.basename(f) for f in glob.glob(os.path.join(b, "*.obj")))
+bad = [f"only in OpenFOAM: {f}" for f in fa if f not in fb] + [f"only in VelaCFD: {f}" for f in fb if f not in fa]
+bad += [f"differs: {f}" for f in fa if f in fb and open(os.path.join(a, f), "rb").read() != open(os.path.join(b, f), "rb").read()]
+def log(root):
+    s = open(os.path.join(root, "log.conv"), errors="replace").read()
+    i = s.find("Create time")
+    return s[i:].replace(os.path.abspath(root), "CASE") if i >= 0 else s
+if log(a) != log(b):
+    bad.append("log differs")
+if not fa:
+    bad.append("no files written")
+print("\n".join(bad) if bad else "same")
+sys.exit(1 if bad else 0)
+PY
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else head -5 "$WORK/$name.of/compare.log"; echo "FAIL $name: files or log differ"; fail=1; fi
+    fi
+}
+
+if selected writeMeshObj; then
+    W=$WORK/wmo
+    rm -rf "${WORK:?}/wmo" && mkdir -p "$W/box/system" "$W/box/0"
+    cp "$BASE/system/controlDict" "$W/box/system/" && sed -i 's/^writePrecision .*/writePrecision  15;/' "$W/box/system/controlDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes {} gradSchemes {} divSchemes {} laplacianSchemes {} interpolationSchemes {} snGradSchemes {}\n' >"$W/box/system/fvSchemes"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$W/box/system/fvSolution"
+    cp -r "$W/box" "$W/flat"
+    # A graded 3-D box (internal points) and a 2-D box (every point on
+    # the boundary, an empty patch).
+    cat >"$W/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.5) (1 0 0.5) (1 1 0.5) (0 1 0.5));
+blocks (hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (2 1 0.5));
+boundary
+(
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    walls { type wall; faces ((0 1 5 4) (3 7 6 2)); }
+    sym { type symmetry; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    sed -e 's/(6 5 4) simpleGrading (2 1 0.5)/(3 2 1) simpleGrading (2 1 1)/' -e 's/sym { type symmetry;/sym { type empty;/' \
+        "$W/box/system/blockMeshDict" >"$W/flat/system/blockMeshDict"
+    (cd "$W/box" && blockMesh >log.blockMesh 2>&1) && (cd "$W/flat" && blockMesh >log.blockMesh 2>&1) ||
+        { echo "FAIL writeMeshObj: blockMesh"; fail=1; }
+    # Cell and face sets of several sizes (labels in random order) and a
+    # copy with the internal points numbered first (grouped edge order).
+    python3 - "$W/box/constant/polyMesh" <<'PY'
+import os, random, re, sys
+d = sys.argv[1]
+os.makedirs(f"{d}/sets", exist_ok=True)
+for n, mx, cls in ((5, 120, "cellSet"), (64, 120, "cellSet"), (100, 120, "cellSet"), (5, 434, "faceSet"), (70, 434, "faceSet"), (200, 434, "faceSet")):
+    random.seed(n * 7 + mx)
+    name = ("c" if cls == "cellSet" else "f") + str(n)
+    with open(f"{d}/sets/{name}", "w") as o:
+        o.write('FoamFile { version 2.0; format ascii; class %s; location "constant/polyMesh/sets"; object %s; }\n' % (cls, name))
+        o.write("%d\n(\n%s\n)\n" % (n, "\n".join(map(str, random.sample(range(mx), n)))))
+PY
+    cp -r "$W/box" "$W/ordered"
+    python3 - "$W/ordered/constant/polyMesh" <<'PY'
+import random, re, sys
+d = sys.argv[1]
+random.seed(3)
+def split(name):
+    s = open(f"{d}/{name}").read()
+    h = s.index("}", s.index("FoamFile")) + 1
+    return s[:h], s[h:]
+ph, pb = split("points")
+fh, fb = split("faces")
+pts = re.findall(r"\(([-0-9.e+ ]+)\)", pb)
+faces = [list(map(int, b.split())) for _, b in re.findall(r"(\d+)\(([0-9 ]+)\)", fb)]
+nif = int(re.search(r"nInternalFaces:\s*(\d+)", open(f"{d}/owner").read()).group(1))
+bnd = set(p for f in faces[nif:] for p in f)
+internal = [p for p in range(len(pts)) if p not in bnd]
+boundary = [p for p in range(len(pts)) if p in bnd]
+random.shuffle(internal)
+random.shuffle(boundary)
+order = internal + boundary
+new = {o: i for i, o in enumerate(order)}
+open(f"{d}/points", "w").write(ph + "\n\n%d\n(\n" % len(pts) + "".join("(%s)\n" % pts[p] for p in order) + ")\n")
+open(f"{d}/faces", "w").write(fh + "\n\n%d\n(\n" % len(faces) + "".join("%d(%s)\n" % (len(f), " ".join(str(new[p]) for p in f)) for f in faces) + ")\n")
+PY
+    cp -r "$W/box" "$W/dual" && (cd "$W/dual" && polyDualMesh 60 -overwrite >log.polyDualMesh 2>&1 && rm -f ./*.obj) ||
+        { echo "FAIL writeMeshObj: polyDualMesh"; fail=1; }
+    cp -r "$W/flat/0" "$W/flat/0.5"
+    wmo_pair writeMeshObj_box "$W/box" pass
+    wmo_pair writeMeshObj_boxOptions "$W/box" pass -patchFaces -patchEdges -cell 17 -face 300 -point 40
+    wmo_pair writeMeshObj_cellSets "$W/box" pass -cellSet c64 -faceSet f5
+    wmo_pair writeMeshObj_sets "$W/box" pass -cellSet c5 -faceSet f70
+    wmo_pair writeMeshObj_largeSets "$W/box" pass -cellSet c100 -faceSet f200
+    wmo_pair writeMeshObj_flat "$W/flat" pass
+    wmo_pair writeMeshObj_flatOptions "$W/flat" pass -patchFaces -patchEdges -point 5 -face 7
+    wmo_pair writeMeshObj_constantNoZero "$W/flat" pass -constant -noZero
+    wmo_pair writeMeshObj_latestTime "$W/flat" pass -latestTime
+    wmo_pair writeMeshObj_internalPointsFirst "$W/ordered" pass
+    wmo_pair writeMeshObj_internalPointsFirstOptions "$W/ordered" pass -point 3 -cellSet c64 -patchEdges -patchFaces
+    wmo_pair writeMeshObj_polyhedra "$W/dual" pass
+    wmo_pair writeMeshObj_polyhedraOptions "$W/dual" pass -cell 10 -point 7 -patchEdges -patchFaces
+    mkdir -p "$W/meshOnly" && cp -r "$W/box/system" "$W/box/constant" "$W/meshOnly/"
+    wmo_pair writeMeshObj_noTimes "$W/meshOnly" pass
+    VELA_SED='0,/^(1 0 0)$/s//(1.000000001 0 0)/' wmo_pair writeMeshObj_control "$W/box" fail
+    rm -rf "${WORK:?}/wmo/d1" "${WORK:?}/wmo/d2" && cp -r "$W/box" "$W/d1" && cp -r "$W/box" "$W/d2"
+    (cd "$W/d1" && "$BUILD/vela" writeMeshObj -patchFaces -patchEdges -cellSet c64 >/dev/null 2>&1) &&
+        (cd "$W/d2" && "$BUILD/vela" writeMeshObj -patchFaces -patchEdges -cellSet c64 >/dev/null 2>&1) &&
+        diff -r "$W/d1" "$W/d2" >/dev/null &&
+        echo "ok   writeMeshObj_determinism" || { echo "FAIL writeMeshObj_determinism"; fail=1; }
+    CONV_BASE=$W/box refused writeMeshObj_region writeMeshObj -region other
+    cp -r "$W/flat" "$W/moving" && cp -r "$W/moving/constant/polyMesh" "$W/moving/0.5/"
+    CONV_BASE=$W/moving refused writeMeshObj_movingMesh writeMeshObj
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/wmo"
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi

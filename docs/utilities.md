@@ -64,6 +64,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela fireToFoam` | fireToFoam | done |
 | `vela foamToFireMesh` | foamToFireMesh | done |
 | `vela foamToStarMesh` | foamToStarMesh | done |
+| `vela writeMeshObj` | writeMeshObj | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1996,6 +1997,40 @@ with OpenFOAM's for the fireToFoam test mesh and an edited copy (clashing
 zone name, empty zone, empty patch), ASCII and binary, with and without
 `-case` and with `-scale`; a must-fail control scales VelaCFD's copy, and
 `-latestTime` and a mesh in a time directory must be refused.
+
+## writeMeshObj
+
+```bash
+vela writeMeshObj [-case <dir>] [-patchFaces] [-patchEdges] [-cell <id>] [-face <id>] [-point <id>]
+                  [-cellSet <name>] [-faceSet <name>] [-time <ranges>] [-latestTime] [-noZero] [-constant]
+```
+
+Writes the mesh as Wavefront OBJ files in the case directory for
+debugging, numbered as OpenFOAM v1912 numbers points, edges, faces and
+cells, byte for byte as its writeMeshObj. Without options:
+`meshPoints_<time>.obj` (the points, then every edge as `l a b`),
+`meshFaceCentres_<time>.obj`, `meshCellCentres_<time>.obj` and
+`patch_<patch>_<time>.obj` (each patch's face centres). `-patchFaces` and
+`-patchEdges` write each patch's faces and open edges on its own points,
+`-cell`, `-face` and `-faceSet` write those faces, `-point` the edges of the
+cells around the point and `-cellSet` the edges of the set's cells. Edges
+follow OpenFOAM's numbering (sorted by points, grouped when the internal
+points come first) and sets are visited in the order of the hash set
+OpenFOAM reads them into. Numbers are written at `writePrecision`. Only the
+first selected time is written; with no time directory, `constant` is used.
+
+Refused: `-region` and meshes in time directories (moving meshes).
+
+### Validation
+
+The `writeMeshObj` section of `tests/utilities/mesh_conversion_validation.sh`
+runs OpenFOAM's writeMeshObj and `vela writeMeshObj` on a graded 3-D box, a
+2-D box with an empty patch, the 3-D box with its internal points numbered
+first and its polyDualMesh, with every option, cell and face sets of 5 to
+200 entries in random order, `-constant -noZero`, `-latestTime` and a case
+without time directories. Every `.obj` file must be identical and so must
+the log. A must-fail control moves one point by 1e-9 in VelaCFD's copy;
+two VelaCFD runs must write identical bytes, and the refusals are checked.
 
 ## foamToStarMesh
 
