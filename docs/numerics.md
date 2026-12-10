@@ -312,7 +312,11 @@ These change iteration counts slightly but not the converged solution:
    `DICGaussSeidel`: 3151 V-cycles become 783 PCG iterations with one
    V-cycle each). The answer meets the same tolerances but does not follow
    OpenFOAM's iteration path, so it is off by default and reported as a
-   notice. It uses `nVcycles 1` unless `nVcycles` is set. With an explicit
+   notice. It uses `nVcycles 1` unless `nVcycles` is set, and one
+   smoothing sweep before and after the coarse correction on every level
+   unless `nFinestSweeps`, `nPostSweeps` or `maxPostSweeps` is set
+   (pitzDaily r3 transient on an A100: 1.34x the PCG iterations, 1.61x
+   faster per step, 44.3 to 27.5 ms). With an explicit
    `preconditioner GAMG` the GAMG settings may sit in the
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.
