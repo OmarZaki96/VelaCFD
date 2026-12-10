@@ -302,6 +302,12 @@ void VolField<T>::updateGhosts() const {
 
 template <class T>
 void VolField<T>::storeOldTime() {
+    if (hasRestartOld_) {  // the restart's old level becomes the old-old one
+        old_ = std::move(restartOld_);
+        oldB_ = std::move(restartOldB_);
+        hasRestartOld_ = false;
+        nOld_ = 1;
+    }
     if (nOld_ >= 1) {
         oldOld_ = std::move(old_);
         oldOldB_ = std::move(oldB_);

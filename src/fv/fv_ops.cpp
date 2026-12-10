@@ -1409,12 +1409,15 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
             });
         return M;
     }
-    if (s.kind == DdtScheme::Kind::backward && psi.nOldTimes() >= 2) {
+    // backwardDdtScheme: Euler weights on the first time step only (time
+    // index 1). The first step after a restart is backward, with the old-old
+    // level a copy of the old one unless the restart's <field>_0 was read.
+    if (s.kind == DdtScheme::Kind::backward && (psi.nOldTimes() >= 2 || psi.context().registry().timeIndex() >= 2)) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));
         const scalar c0 = c + c00;
-        const T* oo = psi.oldOldTime().data();
+        const T* oo = psi.nOldTimes() >= 2 ? psi.oldOldTime().data() : o;
         parallel_for(
             v.m.nCells, VELA_LAMBDA(label i) {
                 const scalar Vr = rDt * v.m.V[i];

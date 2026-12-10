@@ -109,6 +109,20 @@ use `faceList` and binary meshes `faceCompactList`, like OpenFOAM (ParaView's
 reader only accepts `faceCompactList` in binary). Each time directory also
 gets `uniform/time` so OpenFOAM and VelaCFD can restart from it.
 
+Restarts with a `backward` time scheme follow OpenFOAM v1912. A field that
+has a `<name>_0` file in the start time (and `phi_0` for the flux) starts
+with that old level, and the first step uses backward weights with the
+`deltaT0` from `uniform/time`. Without the `_0` files the old-old level is a
+copy of the old one, which is still a backward step and not plain Euler, as
+in v1912 (its backward scheme only falls back to Euler on a run's first time
+step). The solvers write the same `_0` files v1912 writes (U, phi, the
+turbulence fields with backward ddt, and p, rho and p_rgh in the compressible
+and buoyant solvers), so either code can restart from the other's output.
+`tests/solvers/restart_validation.sh` checks this on pimpleFoam (laminar and
+kEpsilon), rhoPimpleFoam, buoyantPimpleFoam and buoyantBoussinesqPimpleFoam.
+The VOF and Euler-Euler solvers accept only Euler and Crank-Nicolson ddt, so
+they have no `_0` files to read.
+
 ## Compatibility testing
 
 Unit tests (`tests/io/`) cover the parser, mesh and field round trips, and a

@@ -526,6 +526,12 @@ public:
     // Thermodynamic density: psi*p (hePsiThermo) or the stored rho
     // (heRhoThermo), cells and boundary faces, written into `rho`.
     void rho(fv::volScalarField& rho) const;
+    // The density at pressures pCells/pBoundary and the current T (cells
+    // and boundary faces): heRhoThermo's rho(p, T), hePsiThermo's psi*p.
+    // A restart's old density (OpenFOAM computes the thermo's old levels
+    // from p_0 when it is read).
+    void rhoAt(const Array<scalar>& pCells, const Array<scalar>& pBoundary, Array<scalar>& rhoCells,
+               Array<scalar>& rhoBoundary) const;
     // heRhoThermo: rho += deltaRho, clipped to [rhoMin, rhoMax] (cells and
     // boundary faces). Nothing for hePsiThermo (OpenFOAM correctRho).
     void correctRho(const Array<scalar>& deltaRhoCells, const Array<scalar>& deltaRhoBoundary, scalar rhoMin,

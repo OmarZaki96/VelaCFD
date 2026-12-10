@@ -553,7 +553,9 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term) const {
     }
     if (s.kind == fv::DdtScheme::Kind::backward) {
         k.backward = true;
-        // backwardDdtScheme::deltaT0_(vf): GREAT on the first time step.
+        // backwardDdtScheme::deltaT0_(vf): GREAT on the first time step
+        // (time index 1). After a restart the step is backward: the old-old
+        // level is the restart's <field>_0, or a copy of the old one.
         const scalar dt0 = time_->timeIndex() < 2 ? kGreat : static_cast<scalar>(time_->deltaT0());
         k.c = 1 + dt / (dt + dt0);
         k.c00 = dt * dt / (dt0 * (dt + dt0));
@@ -674,6 +676,114 @@ void CompressibleSolver::restoreOldTimeLevels(const std::vector<std::string>& na
     }
 }
 
+namespace {
+// A restart's <field>_0 file as the old levels of `levels`.
+template <class T>
+bool seedLevels(const fv::FvContext& ctx, const io::Case& c, const std::string& t, TimeLevels<T>& levels,
+                const fv::VolField<T>& field) {
+    const std::string n = field.name() + "_0";
+    if (!c.hasField(n, t)) return false;
+    const fv::VolField<T> f0 = makeOldTimeField<T>(ctx, c.readField(n, t));
+    levels.seed(f0.internal(), f0.boundary());
+    ctx.registry().setRestartOldBoundary(field.name(), std::make_shared<const Array<T>>(f0.boundary().clone()));
+    return true;
+}
+
+Array<scalar> halfMagSqr(const Array<Vec3>& u) {
+    const label n = static_cast<label>(u.size());
+    Array<scalar> k(n);
+    const Vec3* pu = u.data();
+    scalar* pk = k.data();
+    parallel_for(n, VELA_LAMBDA(label i) { pk[i] = scalar(0.5) * magSqr(pu[i]); });
+    return k;
+}
+
+// out = f*(a - b) on the first n entries.
+void scaledDifference(scalar f, const Array<scalar>& a, const Array<scalar>& b, label n, Array<scalar>& out) {
+    const scalar* pa = a.data();
+    const scalar* pb = b.data();
+    scalar* po = out.data();
+    parallel_for(n, VELA_LAMBDA(label i) { po[i] = f * (pa[i] - pb[i]); });
+}
+
+template <class T>
+io::FieldData oldLevelData(const fv::FvContext& ctx, const TimeLevels<T>& levels, const std::string& name,
+                           const io::FieldData& written) {
+    fv::VolField<T> f(ctx, name, T{}, "calculated");
+    f.setOldTime(levels.c0, levels.b0);
+    return toOldTimeFieldData(f, written);
+}
+}  // namespace
+
+void CompressibleSolver::readExtraRestartOldTimes() {
+    const std::string& t = startTimeName_;
+    const bool hasU0 = seedLevels(*ctx_, case_, t, U0_, *U_);
+    if (hasU0 && K_) {
+        // createK.H: K's old levels are 0.5*magSqr of U's (both U_0 here).
+        K0_.seed(halfMagSqr(U0_.c0), halfMagSqr(U0_.b0));
+    }
+    const bool hasP0 = seedLevels(*ctx_, case_, t, p0_, *p_);
+    const bool hasRho0 = seedLevels(*ctx_, case_, t, rho0_, *rho_);
+    const bool hasPt0 = buoyant_ && pt_ ? seedLevels(*ctx_, case_, t, pt0_, *pt_) : hasP0;
+    // heRhoThermo computes its old levels from p_0 when p_0 is read (T's
+    // old level is T: exact for enthalpies that do not depend on p), and a
+    // density not read from a file is a copy of the thermo's, old levels
+    // included.
+    if (!hasRho0 && !rhoFromFile_ && hasPt0 && thermo_->rhoField()) {
+        const TimeLevels<scalar>& l = ptLevels();
+        Array<scalar> rc, rb;
+        thermo_->rhoAt(l.c0, l.b0, rc, rb);
+        rho0_.seed(rc, rb);
+    }
+    // createDpdt.H: dpdt = fvc::ddt(p) at creation, a backward derivative on
+    // a restart (time index >= 2) whose old-old level is a copy of p_0, so
+    // rDt*c*(p - p_0) with Time's deltaT0 from uniform/time. (A fluid
+    // region of a multi-region case has no createDpdt.H.)
+    if (transient_ && dpdt_ && thermo_->dpdt() && !meshDynamic() && hasPt0 && setup_.region.empty() &&
+        time_->timeIndex() >= 2 && ddtCoeffs("ddt(p)").backward) {
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const scalar dt0 = static_cast<scalar>(restartDeltaT0_ > 0 ? restartDeltaT0_ : time_->deltaT());
+        const scalar f = (1 + dt / (dt + dt0)) / dt;
+        const TimeLevels<scalar>& l = ptLevels();
+        scaledDifference(f, pt_->internal(), l.c0, ctx_->nCells(), dpdt_->internal());
+        scaledDifference(f, pt_->boundary(), l.b0, ctx_->nBoundaryFaces(), dpdt_->boundary());
+    }
+    if (case_.hasField(phi_->name() + "_0", t)) {
+        phi0_ = makeSurfaceField(*ctx_, case_.readField(phi_->name() + "_0", t)).values().clone();
+        phi00_ = phi0_.clone();
+        hasPhi0_ = hasPhi00_ = true;
+    }
+}
+
+void CompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::appendOldTimeData(data);
+    const std::size_t n = data.size();
+    const auto has = [&](const std::string& name) {
+        for (const io::FieldData& d : data)
+            if (d.name == name) return true;
+        return false;
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::string name = data[i].name;
+        if (has(name + "_0")) continue;
+        if (name == U_->name()) {
+            if (U0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, U0_, name, data[i]));
+        } else if (name == p_->name()) {
+            if (p0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, p0_, name, data[i]));
+        } else if (name == rho_->name()) {
+            if (rho0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, rho0_, name, data[i]));
+        } else if (buoyant_ && pt_ && name == pt_->name()) {
+            if (pt0_.has00 && ddtBackward(name)) data.push_back(oldLevelData(*ctx_, pt0_, name, data[i]));
+        } else if (name == phi_->name() && hasPhi00_ && ddtBackward(U_->name())) {
+            fv::surfaceScalarField phi0(*ctx_, name + "_0");
+            phi0.values() = phi0_.clone();
+            io::FieldData d = toFieldData(phi0, data[i].dimensions);
+            d.name = name + "_0";
+            data.push_back(std::move(d));
+        }
+    }
+}
+
 void CompressibleSolver::reloadExtraFields(const std::string& t) {
     // T of time t, then he, psi, mu, alpha from it (as at the start of a
     // run); rho read if stored, else from the thermo; K from U.
@@ -745,7 +855,9 @@ void CompressibleSolver::storeOldTimesRho() {
     U0_.advance(U_->internal(), U_->boundary());
     if (meshDynamic()) UfOld_ = Uf_.clone();
     if (hasPhi0_) {
-        if (hasPhi00_) phi00_ = std::move(phi0_);
+        if (hasPhi00_) {
+            phi00_ = std::move(phi0_);
+        }
         phi0_ = phi_->values().clone();
     }
     turbulence_->storeOldTimes();
@@ -2370,6 +2482,7 @@ void CompressibleSolver::writeFieldsRho() {
         data.push_back(toFieldData(*f, dimensions(1, -2, -2)));
     for (auto& f : fvOptions_->writeData()) data.push_back(std::move(f));
     appendMeshMotionData(data);
+    appendOldTimeData(data);
     if (functionObjects_) {
         for (auto& f : functionObjects_->writeData()) data.push_back(std::move(f));
     }

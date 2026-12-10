@@ -68,6 +68,8 @@ public:
     double deltaT() const { return dt_; }
     double deltaT0() const { return dt0_; }
     long long timeIndex() const { return index_; }
+    // The time index of the start time (<start>/uniform/time, 0 without).
+    long long startTimeIndex() const { return startIndex_; }
     const std::string& timeName() const { return name_; }
     double userTimeScale() const { return userScale_; }
     // True while time + 0.5*deltaT < endTime (stopAt endTime).
@@ -289,6 +291,18 @@ public:
     void continuityErrors();
 
     void storeOldTimes();
+    // OpenFOAM's readOldTimeIfPresent on a restart: every registered field
+    // with a <name>_0 file at the start time takes it as its old level (and
+    // phi phi_0), so the first backward step after a restart is the same
+    // second-order step OpenFOAM takes. Called once, before the time loop.
+    void readRestartOldTimes();
+    // For solvers that keep old levels outside the registered fields.
+    virtual void readExtraRestartOldTimes() {}
+    // True if a ddt term of `field` uses the backward scheme (OpenFOAM then
+    // keeps two old levels and writes <field>_0).
+    bool ddtBackward(const std::string& field) const;
+    // The <name>_0 files of the written fields that keep two old levels.
+    virtual void appendOldTimeData(std::vector<io::FieldData>& data) const;
     // Crank-Nicolson history of the pressure equation's flux correction
     // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
@@ -622,6 +636,10 @@ protected:
     // Coupled faces are FvMesh faces from nPolyInternalFaces on, in ghost order.
     const scalar* ddtCorrGhostMask();
     label nOldPhi_ = 0;
+    bool restartOldTimesRead_ = false;
+    // deltaT0 of <start>/uniform/time (0 without): OpenFOAM's Time holds it
+    // until the first time increment, so ddt terms evaluated at setup use it.
+    double restartDeltaT0_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
     label pRefCell_ = -1;

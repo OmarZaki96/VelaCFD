@@ -34,6 +34,15 @@ template <class T>
 struct TimeLevels {
     Array<T> c0, b0, c00, b00;  // cells and boundary faces
     bool has0 = false, has00 = false;
+    // Restart (OpenFOAM's <field>_0 file): the old level, and the old-old
+    // level as a copy of it, as OpenFOAM creates them on reading.
+    void seed(const Array<T>& c, const Array<T>& b) {
+        c0 = c.clone();
+        b0 = b.clone();
+        c00 = c.clone();
+        b00 = b.clone();
+        has0 = has00 = true;
+    }
     // First use of the old level: copy the current values.
     void ensure0(const Array<T>& c, const Array<T>& b) {
         if (has0) return;
@@ -316,6 +325,8 @@ protected:
     // Adaptive refinement: the fields the rebuilt solver takes over.
     void oldTimeLevelNames(std::vector<std::string>& names) const override;
     void restoreOldTimeLevels(const std::vector<std::string>& names) override;
+    void readExtraRestartOldTimes() override;
+    void appendOldTimeData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const io::Dictionary& algorithmDict() const;
     // residualControl check of steady runs on the last iteration's residuals.

@@ -100,6 +100,21 @@ public:
     const Array<T>& oldTime() const { return old_; }
     Array<T>& oldTimeRef() { return old_; }
     const Array<T>& oldOldTime() const { return oldOld_; }
+    // Sets the old-time level (a field built to write an old level).
+    void setOldTime(const Array<T>& internal, const Array<T>& boundary) {
+        old_ = internal.clone();
+        oldB_ = boundary.clone();
+        nOld_ = 1;
+    }
+    // The old-time level read from a restart (OpenFOAM's <name>_0 file):
+    // the first storeOldTime() makes it the old-old level, so a backward
+    // step right after the restart is second order as in OpenFOAM. A field
+    // whose solver never stores old levels ignores it.
+    void setRestartOldTime(const Array<T>& internal, const Array<T>& boundary) {
+        restartOld_ = internal.clone();
+        restartOldB_ = boundary.clone();
+        hasRestartOld_ = true;
+    }
     // Boundary values at the old-time levels (stored with the internal ones).
     const Array<T>& oldTimeBoundary() const { return oldB_; }
     const Array<T>& oldOldTimeBoundary() const { return oldOldB_; }
@@ -141,6 +156,8 @@ private:
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
+    Array<T> restartOld_, restartOldB_;
+    bool hasRestartOld_ = false;
     long long timeIndex_ = 0;
     CrankNicolson cn_;
 };
