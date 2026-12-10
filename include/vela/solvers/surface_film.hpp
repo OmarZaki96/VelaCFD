@@ -21,11 +21,21 @@
 // contactAngle and distributionContactAngle, and no injection or transfer
 // models. The film samples the primary U, p and rho next to the wall and
 // returns nothing to it (without parcels hitting it, a kinematic film has
-// no sources). Behaviour derived by experiment against OpenFOAM v1912.
+// no sources).
+//
+// thermoSingleLayer adds the film energy
+//   ddt(delta rho, hs) + div(phi, hs) = q
+// with hs = Cp (T - 298.15) and q the heat exchanged with the primary gas
+// (upper surface) and the wall (lower surface) through constant heat
+// transfer coefficients, and liquid properties (filmThermoModel liquid,
+// filmViscosityModel liquid: the thermophysicalProperties liquid) at the
+// film temperature of the previous step. Behaviour derived by experiment
+// against OpenFOAM v1912.
 
 #include <memory>
 #include <ostream>
 #include <string>
+#include <vector>
 
 #include "vela/core/tensor.hpp"
 #include "vela/fv/vol_field.hpp"
@@ -40,6 +50,7 @@ public:
         const fv::volVectorField* U = nullptr;
         const fv::volScalarField* p = nullptr;
         const fv::volScalarField* rho = nullptr;
+        const fv::volScalarField* T = nullptr;  // thermoSingleLayer
     };
 
     // The film of constant/surfaceFilmProperties, or null when the file is
@@ -59,6 +70,15 @@ public:
     // Writes the film fields into <time>/<region>/ and the region's output
     // properties.
     void write(double time, long long timeIndex, double deltaT);
+
+    // The cloud's side (ThermoSurfaceFilm): the primary patch (FvMesh
+    // numbering) the film covers, the sources a parcel brings to the film
+    // at a face of it (kinematicSingleLayer::addSources: mass, tangential
+    // momentum, impingement pressure, energy; taken at the film's next
+    // step), and the film thickness on the patch faces (patch order).
+    label primaryPatch() const;
+    void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
+    std::vector<scalar> primaryPatchDelta() const;
 
     struct Impl;
 
