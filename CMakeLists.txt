@@ -270,6 +270,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/auto_patch.cpp
   src/utilities/obj_to_vtk.cpp
   src/utilities/surface_mesh_convert.cpp
+  src/utilities/surface_feature_convert.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp

@@ -140,6 +140,9 @@
 #   surfaceMeshConvert  `vela surfaceMeshConvert` against OpenFOAM: output
 #                 and log for polygon OBJs (-tri, concave), STL/OBJ in and
 #                 out, -scaleIn/-scaleOut, the motorBike surface; control
+#   surfaceFeatureConvert  `vela surfaceFeatureConvert` against OpenFOAM:
+#                 log and edge files (.eMesh, .obj, .vtk) from OBJ edges and
+#                 the iglooWithFridges eMesh, -scale; control
 #   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
 #                 hanging vertices (make_hanging_points.py) on cavity blocks
 #                 and pitzDaily (sparse, dense, binary), zones, -region, a
@@ -3465,6 +3468,59 @@ if selected surfaceMeshConvert; then
     if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/ca.obj") <(grep -v '^# Wavefront\|^o ' "$S/cb.obj"); then
         echo "ok   surfaceMeshConvert_control (must-fail control failed as it should)"
     else echo "FAIL surfaceMeshConvert_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+if selected surfaceFeatureConvert; then
+    S=$WORK/sfc-cases
+    rm -rf "${S:?}" && mkdir -p "$S/of" "$S/vela"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity/system" "$S/"   # OpenFOAM's needs a controlDict
+    F=$TUT/mesh/snappyHexMesh/iglooWithFridges/constant/triSurface/fridgeA.eMesh
+    # OBJ edges: an unused point, an "f" with two vertices (an edge) and
+    # one with three (ignored), a continued line, comments, "vt".
+    printf 'v 0 0 0\nv 1 0 0\nv 1 1 0\nv 5 5 5\nv 0 1 0.5\nl 1 2 3\nf 3 5\nf 1 2 3\n' >"$S/small.obj"
+    python3 - "$S/big.obj" <<'PY'
+import random, sys
+random.seed(2)
+with open(sys.argv[1], "w") as f:
+    for i in range(40):
+        f.write("v %r %r %r\n" % (random.uniform(-3, 3), random.uniform(-1, 1), random.random()))
+    f.write("# c\n\nl 1 2 3 4 \\\n 5 6\n")
+    for i in range(15):
+        f.write("l %d %d\n" % (random.randint(1, 30), random.randint(1, 30)))
+    f.write("f 7/1 9/2\nf 1 2 3\nvt 0 1\n")
+PY
+    # The written files without their dates, "o" lines and header banner;
+    # the location is the output directory (of/vela).
+    sfc_norm() { sed -n '/^FoamFile/,$p;/^# vtk/,$p;/^# Wavefront/,$p' "$1" | grep -v 'note  \|written 20\|^o ' | sed 's#"of"#"X"#; s#"vela"#"X"#'; }
+    sfc() {  # name output input [args...]
+        local n=$1 out=$2 in=$3
+        shift 3
+        [ -f "$in" ] || [ -f "$S/$in" ] || return 0
+        (cd "$S" && surfaceFeatureConvert "$in" "of/$out" "$@" >"of/$n.log" 2>&1) ||
+            { echo "FAIL surfaceFeatureConvert_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S" && "$BUILD/vela" surfaceFeatureConvert "$in" "vela/$out" "$@" >"vela/$n.log" 2>&1) ||
+            { echo "FAIL surfaceFeatureConvert_$n: vela failed"; fail=1; return; }
+        if cmp -s <(sfc_norm "$S/of/$out") <(sfc_norm "$S/vela/$out") &&
+            diff <(sed -n '/^\/\/ \*/,$p' "$S/of/$n.log" | tail -n +2 | sed 's#"of/#"X/#; s#"vela/#"X/#') \
+                <(sed 's#"of/#"X/#; s#"vela/#"X/#' "$S/vela/$n.log") >/dev/null
+        then echo "ok   surfaceFeatureConvert_$n"
+        else echo "FAIL surfaceFeatureConvert_$n differs"; fail=1; fi
+    }
+    sfc smallEMesh a.eMesh small.obj -scale 2
+    sfc smallObj a.obj small.obj -scale 1
+    sfc smallVtk a.vtk small.obj -scale 0.5
+    sfc bigEMesh b.eMesh big.obj
+    sfc bigVtk b.vtk big.obj
+    sfc bigObj b.obj big.obj -scale 3
+    sfc fridge f.eMesh "$F"
+    sfc fridgeObj f.obj "$F" -scale 10
+    sfc reread e.eMesh of/b.eMesh
+    sfc rereadObj e.obj of/a.eMesh -scale -1
+    # Must-fail control: VelaCFD scales by 2.5 instead of 2.
+    (cd "$S" && "$BUILD/vela" surfaceFeatureConvert small.obj vela/ctl.eMesh -scale 2.5 >/dev/null 2>&1)
+    if ! cmp -s <(sfc_norm "$S/of/a.eMesh") <(sfc_norm "$S/vela/ctl.eMesh" | sed 's/ctl.eMesh/a.eMesh/'); then
+        echo "ok   surfaceFeatureConvert_control (must-fail control failed as it should)"
+    else echo "FAIL surfaceFeatureConvert_control: must-fail control passed"; fail=1; fi
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

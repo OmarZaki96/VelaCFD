@@ -835,6 +835,19 @@ face::triangles does. OBJ or STL in, OBJ or ASCII STL out. `-clean` and the
 coordinate-system options are refused. Validated in the `surfaceMeshConvert`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## surfaceFeatureConvert
+
+```bash
+vela surfaceFeatureConvert [-scale <factor>] <input> <output>
+```
+
+Converts feature-edge files as OpenFOAM's surfaceFeatureConvert does: reads
+ASCII `.eMesh` or OBJ edges (`l` chains and two-vertex `f` records; unused
+points dropped), writes `.eMesh`, `.obj` or legacy `.vtk`, scaling the points
+by `-scale` when it is positive, with OpenFOAM's statistics before and after.
+Validated in the `surfaceFeatureConvert` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSubset
 
 ```bash
