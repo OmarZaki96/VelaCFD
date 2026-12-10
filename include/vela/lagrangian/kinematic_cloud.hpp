@@ -386,6 +386,9 @@ public:
     // uniform/lagrangian/<name>/), if it has one.
     void readRestart(const std::string& timeDir);
     void readRestartUniform(const std::string& timeDir);
+    bool exactSources() const;
+    bool breakupDraws() const;
+    bool sequentialMove(bool correct) const;
     // Writes lagrangian/<name>/ in time directory `dir`.
     void write(const std::string& dir, int precision) const;
     label size() const { return parcels_.size(); }

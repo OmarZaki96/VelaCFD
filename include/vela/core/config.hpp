@@ -20,10 +20,13 @@
 #define VELA_HD __host__ __device__
 #define VELA_DEVICE __device__
 #define VELA_LAMBDA [=] __device__
+// A kernel that may also run on the host (mem::HostScope).
+#define VELA_HD_LAMBDA [=] __host__ __device__
 #else
 #define VELA_HD
 #define VELA_DEVICE
 #define VELA_LAMBDA [=]
+#define VELA_HD_LAMBDA [=]
 #endif
 
 namespace vela {

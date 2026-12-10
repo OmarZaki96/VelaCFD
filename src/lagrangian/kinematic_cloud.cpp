@@ -2816,13 +2816,46 @@ void KinematicCloud::readProperties() {
     if (mppicCloud_) mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_, rnd_);
 }
 
+bool KinematicCloud::exactSources() const {
+    // Cloud radiation and the coal models accumulate their sources in
+    // order (exact sums).
+    const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
+    return coupled_ && thermoCloud &&
+           (reacting_.radiation || reacting_.kind == CloudKind::thermo || reacting_.kind == CloudKind::heterogeneous ||
+            (reacting_.kind == CloudKind::reactingMultiphase &&
+             (reacting_.coal.devol != 0 || reacting_.coal.surface != 0)));
+}
+
+bool KinematicCloud::breakupDraws() const {
+    return reacting_.kind != CloudKind::kinematic && reacting_.spray &&
+           (reacting_.breakup == 2 || reacting_.breakup == 6 || reacting_.atomization == 2);
+}
+
+bool KinematicCloud::sequentialMove(bool correct) const {
+    // One thread moves the parcels in order (OpenFOAM's), adding their
+    // sources to the cells as it goes, when the carrier a parcel sees
+    // includes the sources of the parcels before it
+    // (cellValueSourceCorrection), when the parcels draw random numbers
+    // (stochasticDispersionRAS, breakup), for steady clouds (whose parcels
+    // cross too many cells for the per-parcel source slots) and when the
+    // sources are summed in order (radiation, coal).
+    if (correct) return false;
+    const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
+    const bool kids = thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6);
+    return (coupled_ && cellValueSourceCorrection_) || dispersion_ || breakupDraws() || kids ||
+           (coupled_ && !transient_) || exactSources();
+}
+
 void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, bool correct,
                           const Array<scalar>* trackTimes) {
+    // A sequential move runs on the host (mem::HostScope; CUDA builds): one
+    // CPU core moves the parcels in order far faster than one GPU thread.
+    mem::HostScope onHost(sequentialMove(correct) && P.size() > 0);
     const int kPostHits = postSlots_, kTrackHits = trackSlots_, kWallHits = wallSlots_,
               kCollectHits = collectSlots_;
     const label n = P.size();
     if (n == 0) return;
-    const TrackMeshView m = mesh_.view();
+    const TrackMeshView m = onHost.active() ? mesh_.hostView() : mesh_.view();
     TrackState* st = P.state.data();
     Vec3* U = P.U.data();
     scalar* dP = P.d.data();
@@ -3098,25 +3131,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const int gd0 = mesh_.geometricD()[0], gd1 = mesh_.geometricD()[1], gd2 = mesh_.geometricD()[2];
     const Vec3 mid = mesh_.boundsMidpoint();
     label* failed = failed_.data();
-    parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+    parallel_for(1, VELA_HD_LAMBDA(label) { failed[0] = 0; });
     const scalar* tts = trackTimes ? trackTimes->data() : nullptr;
-    // One thread moves the parcels in order (OpenFOAM's), adding their
-    // sources to the cells as it goes (live), when the carrier a parcel
-    // sees includes the sources of the parcels before it
-    // (cellValueSourceCorrection), when the parcels draw random numbers
-    // (stochasticDispersionRAS), and for steady clouds (whose parcels cross
-    // too many cells for the per-parcel source slots).
+    // Sequential moves (sequentialMove: one thread, the parcels in order)
+    // add their sources to the cells as they go (live).
     const bool cvsc = coupled && cellValueSourceCorrection_ && !correct;
     const bool disp = dispersion_ && !correct;
-    // Cloud radiation and the coal models accumulate their sources in
-    // order (exact sums): sequential too.
-    const bool exactSrc = coupled && thermoCloud &&
-                          (reacting_.radiation || reacting_.kind == CloudKind::thermo ||
-                           reacting_.kind == CloudKind::heterogeneous ||
-                           (reacting_.kind == CloudKind::reactingMultiphase &&
-                            (reacting_.coal.devol != 0 || reacting_.coal.surface != 0)));
-    const bool brkRnd =
-        thermoCloud && reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 6 || reacting_.atomization == 2) && !correct;
+    const bool brkRnd = breakupDraws() && !correct;
     const bool atomPos = thermoCloud && reacting_.spray && reacting_.atomization != 0;
     // Breakup that adds child parcels (ReitzKHRT): one thread, the children
     // recorded in creation order and moved after the parents.
@@ -3151,7 +3172,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     scalar* cY = kids ? childY_.data() : nullptr;
     scalar* cSp = kids ? childSp_.data() : nullptr;
     const scalar childY0 = static_cast<scalar>(reacting_.y0), childYDot0 = static_cast<scalar>(reacting_.yDot0);
-    const bool seq = cvsc || disp || brkRnd || kids || (coupled && !transient_ && !correct) || (exactSrc && !correct);
+    const bool seq = sequentialMove(correct);
     const bool live = seq && coupled;
     const scalar* Vc = cvsc ? cellV_.data() : nullptr;
     Vec3* utS = live ? UTrans_.data() : nullptr;
@@ -3201,7 +3222,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     label* phAny = postRec ? postAny_.data() : nullptr;
     const label* ccAll = postRec && P.canCombust.size() == n ? P.canCombust.data() : nullptr;
     const scalar* phAge = P.age.data();
-    if (phAny) parallel_for(1, VELA_LAMBDA(label) { phAny[0] = 0; });
+    if (phAny) parallel_for(1, VELA_HD_LAMBDA(label) { phAny[0] = 0; });
     // particleTracks: the parcels' running face counts (by origId) and the
     // samples of this move.
     const bool trRec = tracksFn_ && !correct && (transient_ || steadyWrite_);
@@ -3281,7 +3302,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const label trInt = trRec ? tracksFn_->interval : 1, trMax = trRec ? tracksFn_->maxSamples : 0;
     const label* ccAll2 = trRec && P.canCombust.size() == n ? P.canCombust.data() : nullptr;
     parallel_for(
-        seq ? 1 : n, VELA_LAMBDA(label j) {
+        seq ? 1 : n, VELA_HD_LAMBDA(label j) {
             for (label i = seq ? 0 : j; i < (seq ? n : j + 1); ++i) {
                 const scalar tTime = tts ? tts[i] : trackTime;
                 if (phN) phN[i] = 0;

@@ -61,6 +61,9 @@ namespace vela {
 
 #if defined(VELA_ENABLE_CUDA)
 namespace detail {
+// A device-only kernel (VELA_LAMBDA) launched inside a mem::HostScope: a
+// logic error (its captured pointers are host copies). Throws.
+[[noreturn]] void hostScopeDeviceKernel();
 template <class F>
 __global__ void parallelForKernel(label n, F f) {
     const label stride = static_cast<label>(blockDim.x * gridDim.x);
@@ -405,6 +408,19 @@ bool deferredForUpdate(void* exec, void* node, const void* p, label n) {
 template <class F>
 VELA_LAUNCH_INLINE void parallel_for(label n, F f) {
     if (n <= 0) return;
+    if (mem::hostMode()) {
+        // mem::HostScope: the kernel runs here, in order, on the host copies.
+#if defined(VELA_ENABLE_CUDA)
+        if constexpr (__nv_is_extended_host_device_lambda_closure_type(F)) {
+            for (label i = 0; i < n; ++i) f(i);
+        } else {
+            detail::hostScopeDeviceKernel();
+        }
+#else
+        for (label i = 0; i < n; ++i) f(i);
+#endif
+        return;
+    }
     if constexpr (detail::deferrable<F>) {
         if (detail::deferring()) {
             detail::deferLaunch(&detail::deferredFor<F>, f, n, &detail::deferredForUpdate<F>);
@@ -421,6 +437,9 @@ VELA_LAUNCH_INLINE void parallel_for(label n, F f) {
 // scalar would be on the CUDA backend.
 template <class T, class F>
 VELA_LAUNCH_INLINE T parallel_sum(label n, F f) {
+#if defined(VELA_ENABLE_CUDA)
+    if (mem::hostMode()) detail::hostScopeDeviceKernel();
+#endif
     if (n <= 0) return T{};
     detail::flushDeferredLaunches();  // the host waits for the result: queued launches go first
     ++execCounters().hostReductions;
@@ -457,6 +476,9 @@ VELA_LAUNCH_INLINE T parallel_sum(label n, F f) {
 // Max of f(i) for i in [0, n); returns `init` for empty ranges.
 template <class T, class F>
 VELA_LAUNCH_INLINE T parallel_max(label n, F f, T init) {
+#if defined(VELA_ENABLE_CUDA)
+    if (mem::hostMode()) detail::hostScopeDeviceKernel();
+#endif
     if (n <= 0) return init;
     detail::flushDeferredLaunches();
     ++execCounters().hostReductions;
@@ -541,6 +563,9 @@ void deferredSumTo(const void* p, label n) {
 
 template <class T, class F>
 VELA_LAUNCH_INLINE void parallel_sum_to(label n, F f, T* out) {
+#if defined(VELA_ENABLE_CUDA)
+    if (mem::hostMode()) detail::hostScopeDeviceKernel();
+#endif
     using Args = detail::SumToArgs<T, F>;
     if constexpr (detail::deferrable<Args>) {
         if (detail::deferring()) {
@@ -752,6 +777,9 @@ void single_block_shared(std::size_t bytes, F f) {
 
 template <class F>
 VELA_LAUNCH_INLINE void single_block(F f) {
+#if defined(VELA_ENABLE_CUDA)
+    if (mem::hostMode()) detail::hostScopeDeviceKernel();
+#endif
     if constexpr (detail::deferrable<F>) {
         if (detail::deferring()) {
             detail::deferLaunch(&detail::deferredSingleBlock<F>, f, 1);
@@ -794,6 +822,9 @@ void deferredBlocks(const void* p, label n) {
 
 template <class F>
 VELA_LAUNCH_INLINE void parallel_blocks(label nBlocks, F f) {
+#if defined(VELA_ENABLE_CUDA)
+    if (mem::hostMode()) detail::hostScopeDeviceKernel();
+#endif
     if (nBlocks <= 0) return;
     if constexpr (detail::deferrable<F>) {
         if (detail::deferring()) {
