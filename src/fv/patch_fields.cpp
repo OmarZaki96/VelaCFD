@@ -657,6 +657,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "uniformTotalPressure",
             "prghTotalHydrostaticPressure (fireFoam)",
             "totalTemperature",
+            "copiedFixedValue (scalars)",
+            "fixedMultiPhaseHeatFlux (reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam)",
             "partialSlip (vectors)",
             "maxwellSlipU",
             "smoluchowskiJumpT",
@@ -672,6 +674,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedMean",
             "scaledFixedValue",
             "mapped",
+            "mappedVelocityFlux",
+            "pressurePIDControlInletVelocity",
             "codedFixedValue",
             "codedMixed",
             "freestream",
@@ -793,6 +797,20 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<CodedPatchField<T>>(ctx, patchi, spec, t == "codedMixed");
         }
     }
+    if (t == "pressurePIDControlInletVelocity") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<PressurePIDControlInletVelocityPatchField>(ctx, patchi, spec);
+        }
+    }
+    if (t == "mappedVelocityFlux") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, true);
+        }
+    }
     if (t == "mapped") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -849,7 +867,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "nutURoughWallFunction" || t == "nutTabulatedWallFunction" || t == "epsilonWallFunction" ||
         t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
         t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction" ||
-        t == "alphatJayatillekeWallFunction") {
+        t == "alphatJayatillekeWallFunction" || t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
+        t == "compressible::alphatWallBoilingWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
@@ -954,6 +973,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "waveSurfacePressure") return std::make_unique<WaveSurfacePressurePatchField>(ctx, patchi, spec);
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
+        if (t == "copiedFixedValue") return std::make_unique<CopiedFixedValuePatchField>(ctx, patchi, spec);
+        if (t == "fixedMultiPhaseHeatFlux")
+            return std::make_unique<FixedMultiPhaseHeatFluxPatchField>(ctx, patchi, spec);
         if (t == "smoluchowskiJumpT") return std::make_unique<SmoluchowskiJumpTPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
@@ -975,6 +997,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
             t == "prghPressure" || t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" ||
             t == "totalTemperature" || t == "waveSurfacePressure" || t == "smoluchowskiJumpT" ||
+            t == "copiedFixedValue" || t == "fixedMultiPhaseHeatFlux" ||
             t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||

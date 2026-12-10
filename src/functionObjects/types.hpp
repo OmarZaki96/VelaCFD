@@ -978,6 +978,23 @@ private:
     DatFile* file_ = nullptr;
 };
 
+// sixDoFRigidBodyState (OpenFOAM's sixDoFRigidBodyState library): at each
+// write, the sixDoFRigidBodyMotion body's centre of rotation, centre of
+// mass, orientation as XYZ Euler angles, velocity and angular velocity
+// (angleFormat radians or degrees).
+class SixDoFRigidBodyState : public FunctionObject {
+public:
+    SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sixDoFRigidBodyState"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    void header();
+    bool degrees_ = false;
+    DatFile* file_ = nullptr;
+};
+
 // mapFields: fields mapped onto the mesh of another region of the case
 // (constant/<mapRegion>/polyMesh) by cell overlap volumes (optionally with
 // each source value extrapolated by its gradient to the overlap centroid),

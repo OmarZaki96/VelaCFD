@@ -48,10 +48,37 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
         hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
     }
+    // OpenFOAM measures the distance with a wave through the mesh edges from
+    // the patch points: points of mesh regions that do not touch the patches
+    // (the other zones of an overset mesh) are never reached and stay put.
+    // Decomposed runs keep every point (a region may reach the body through
+    // another processor).
+    std::vector<char> reached(points0.size(), 1);
+    if (parallel::nRanks() == 1) {
+        std::vector<label> root(points0.size());
+        for (std::size_t i = 0; i < root.size(); ++i) root[i] = static_cast<label>(i);
+        auto find = [&](label a) {
+            while (root[a] != a) a = root[a] = root[root[a]];
+            return a;
+        };
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            const label* fv = mesh.face(f);
+            const label r0 = find(fv[0]);
+            for (label k = 1; k < mesh.faceSize(f); ++k) {
+                const label r = find(fv[k]);
+                if (r != r0) root[r] = r0;
+            }
+        }
+        std::vector<char> bodyRoot(points0.size(), 0);
+        for (std::size_t i = 0; i < points0.size(); ++i)
+            if (onBody[i]) bodyRoot[find(static_cast<label>(i))] = 1;
+        for (std::size_t i = 0; i < points0.size(); ++i) reached[i] = bodyRoot[find(static_cast<label>(i))];
+    }
     scale.assign(points0.size(), 0.0);
     const double di = innerDistance, dO = outerDistance;
     const double pi = 3.14159265358979323846;
     for (std::size_t i = 0; i < points0.size(); ++i) {
+        if (!reached[i]) continue;
         const Vec3& p = points0[i];
         // Lower bound of the distance from the bounding box: skip far points.
         const double bx = std::max({double(lo.x - p.x), 0.0, double(p.x - hi.x)});

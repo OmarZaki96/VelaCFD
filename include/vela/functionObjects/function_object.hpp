@@ -41,6 +41,10 @@ namespace vela::lagrangian {
 class KinematicCloud;
 }  // namespace vela::lagrangian
 
+namespace vela::solvers {
+class BodyMotion;
+}
+
 namespace vela::functionObjects {
 
 // Everything a function object reads from the solver that runs it.
@@ -112,6 +116,9 @@ public:
     // scheme and old density levels).
     virtual const fv::volScalarField* rho() const { return nullptr; }
     virtual const fv::volScalarField* mu() const { return nullptr; }
+    // The flow-driven rigid-body motion of a moving-mesh run (sixDoF or
+    // rigidBody), or null (none, or not created yet).
+    virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
