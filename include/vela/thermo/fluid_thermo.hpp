@@ -271,7 +271,8 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
     if ((Ym < 0 ? -Ym : Ym) > small) {
         const scalar a = Y1 / Ym, b = Ys / Ym;
         // The equations of state: perfectFluid (R, rho0), rhoConst (rho),
-        // incompressiblePerfectGas (pRef); perfectGas has nothing to mix.
+        // incompressiblePerfectGas (pRef); icoPolynomial and Boussinesq
+        // below; perfectGas has nothing to mix.
         if (m.eos == ThermoProperties::perfectFluid) {
             m.R = scalar(1) / (a / m.R + b / s.R);
             m.rho0 = a * m.rho0 + b * s.rho0;
@@ -300,18 +301,9 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
             for (int j = 0; j < ThermoProperties::kPoly; ++j) m.CpC[j] = a * m.CpC[j] + b * s.CpC[j];
             for (int j = 0; j <= ThermoProperties::kPoly; ++j) m.hC[j] = a * m.hC[j] + b * s.hC[j];
         }
-        if (m.capacity == ThermoProperties::hConst || m.capacity == ThermoProperties::eConst) {
-            // hConstThermo / eConstThermo::operator+=
-            m.c = a * m.c + b * s.c;
-            m.Hf = a * m.Hf + b * s.Hf;
-        }
         if (m.eos == ThermoProperties::icoPolynomial) {
             // icoPolynomial::operator+=
             for (int j = 0; j < ThermoProperties::kPoly; ++j) m.rhoC[j] = a * m.rhoC[j] + b * s.rhoC[j];
-        } else if (m.eos == ThermoProperties::rhoConst) {
-            m.rho0 = a * m.rho0 + b * s.rho0;
-        } else if (m.eos == ThermoProperties::incompressiblePerfectGas) {
-            m.pRef = a * m.pRef + b * s.pRef;
         } else if (m.eos == ThermoProperties::Boussinesq) {
             m.rho0 = a * m.rho0 + b * s.rho0;
             m.T0 = a * m.T0 + b * s.T0;
