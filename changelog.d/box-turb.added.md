@@ -1,0 +1,1 @@
+- `vela boxTurb` fills `U` with divergence-free random turbulence of the `boxTurbDict` spectrum and writes `graphs/<time>/Ek.xy`, identical to OpenFOAM v1912's boxTurb (same random sequence; boxTurb16 tutorial).

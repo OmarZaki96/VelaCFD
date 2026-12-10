@@ -22,10 +22,11 @@
 // the mesh-flux term and phi masked by the face mask at its end.
 #include <algorithm>
 #include <cstdint>
-#include <string>
 #include <ostream>
 #include <stdexcept>
+#include <string>
 
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -33,10 +34,10 @@
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "overset_common.hpp"
 
 namespace vela::solvers {
 
@@ -180,6 +181,8 @@ bool oldLevelInterpolated(const std::string& name) {
 
 }  // namespace
 
+bool detail::oversetOldLevelInterpolated(const std::string& name) { return oldLevelInterpolated(name); }
+
 OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std::ostream& log)
     : BuoyantPimpleSolver(caseDir, log, "", allowOverset(true), true) {
     if (!meshMoving()) {
@@ -193,7 +196,10 @@ OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std
     const label n = ctx_->nCells();
     cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
     interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
-    detail::refuseOversetTurbulence("overBuoyantPimpleDyMFoam", turbulence_->type());
+    // kOmegaSST and realizableKE are validated here (movingBox) but not in
+    // overPimpleDyMFoam, which shares the other checks.
+    if (const std::string t = turbulence_->type(); t != "kOmegaSST" && t != "realizableKE")
+        detail::refuseOversetTurbulence("overBuoyantPimpleDyMFoam", t);
     if (radiation_) io::refuse("radiation", "overBuoyantPimpleDyMFoam: radiation is not validated on overset meshes yet");
     if (!mrf_->empty()) io::refuse("MRF", "overBuoyantPimpleDyMFoam: MRF zones are not supported yet");
     if (thermo_->he().name() != "h")
@@ -272,6 +278,11 @@ void OverBuoyantPimpleSolver::updateOverset() {
     if (dpdt_) interp(*dpdt_);
     interp(*gh_);
     if (alphat_) interp(*alphat_);
+    // The wall distance y is a registered field too (wallDist), so it is
+    // interpolated after the motion recomputed it.
+    if (const auto* sst = dynamic_cast<const models::KOmegaSST*>(turbulence_.get())) {
+        if (sst->yCells().size() == nc) ov.interpolate(const_cast<scalar*>(sst->yCells().data()));
+    }
     detail::interpolateModelFields(ov, *turbulence_, nc);
 
     // setCellMask.H; the old mask is the previous step's (the current one

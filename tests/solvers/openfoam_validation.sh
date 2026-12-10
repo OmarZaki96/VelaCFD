@@ -61,7 +61,19 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=()
+declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=() postCheck=()
+# Cases with function objects (postCheck): Ubuntu's OpenFOAM v1912 aborts
+# in functionObjectList::read() (dictionary::digest() fails on its SHA1
+# stream), so those runs preload a library returning a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -1323,6 +1335,61 @@ fd -entry cache -remove "$c19c/system/fvSolution"
 fd -entry boundaryField/inlet -set '{ type scaledFixedValue; scale table ((0 0.5) (10 1.5)); refValue { type swirlInletVelocity; origin (0 0 0); axis (1 0 0); axialVelocity constant 1; radialVelocity constant -0.1; tangentialVelocity table ((0 0) (0.2 1) (0.5 1.5) (1 0.5)); value uniform (1 0 0); } }' "$c19c/0/U"
 cases+=("pipeScaledInlet simpleFoam velaSimple 10 U p phi k epsilon nut")
 
+# Atmospheric boundary layer (the turbineSiting tutorial's conditions, as
+# shipped, on a block mesh instead of its snappyHexMesh terrain):
+# atmBoundaryLayerInletVelocity/K/Epsilon at the inlet, nutkAtmRoughWallFunction
+# (z0 0.1) with kqR/epsilon wall functions on the rough "terrain" floor, a
+# smooth "ground" floor upstream. Then a restart from OpenFOAM's time 10,
+# whose fields carry the profile entries in OpenFOAM's written form
+# (`z0 constant 0.1`).
+abl="$WORK/atmBoundaryLayer"
+rm -rf "$abl" && mkdir -p "$abl"
+cp -r "$TUT/incompressible/simpleFoam/turbineSiting/system" "$TUT/incompressible/simpleFoam/turbineSiting/constant" "$abl/"
+cp -r "$TUT/incompressible/simpleFoam/turbineSiting/0.orig" "$abl/0"
+chmod -R u+w "$abl"
+rm -rf "$abl/constant/fvOptions" "$abl/constant/triSurface" "$abl/system/snappyHexMeshDict" "$abl/system/topoSetDict" "$abl"/system/decomposeParDict*
+cat > "$abl/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices (
+ (0 0 935) (200 0 935) (600 0 935) (0 200 935) (200 200 935) (600 200 935)
+ (0 0 1135) (200 0 1135) (600 0 1135) (0 200 1135) (200 200 1135) (600 200 1135)
+);
+blocks (
+ hex (0 1 4 3 6 7 10 9) (8 4 12) simpleGrading (1 1 4)
+ hex (1 2 5 4 7 8 11 10) (16 4 12) simpleGrading (1 1 4)
+);
+boundary (
+ inlet { type patch; faces ((0 6 9 3)); }
+ outlet { type patch; faces ((2 5 11 8)); }
+ ground { type wall; faces ((0 3 4 1)); }
+ terrain { type wall; faces ((1 4 5 2)); }
+ top { type patch; faces ((6 7 10 9) (7 8 11 10)); }
+ sides { type patch; faces ((0 1 7 6) (1 2 8 7) (3 9 10 4) (4 10 11 5)); }
+);
+EOF
+fd -entry SIMPLE/residualControl -remove "$abl/system/fvSolution"
+fd -entry startFrom -set startTime "$abl/system/controlDict"
+fd -entry endTime -set 20 "$abl/system/controlDict"
+fd -entry writeInterval -set 10 "$abl/system/controlDict"
+fd -entry writeFormat -set ascii "$abl/system/controlDict"
+tight "$abl" p U k epsilon
+cases+=("atmBoundaryLayer simpleFoam velaSimple 20 U p phi k epsilon nut")
+tolerance[atmBoundaryLayer]=1e-8
+# nu enters only the wall functions here (nut ~ 50 nu): x1.001 moves the
+# fields by ~4e-10 only.
+controlNu[atmBoundaryLayer]=1.5
+ablr="$WORK/atmBoundaryLayerRestart"
+rm -rf "$ablr" && cp -r "$abl" "$ablr"
+(cd "$ablr" && blockMesh > log.blockMesh 2>&1 && fd -entry endTime -set 10 system/controlDict &&
+    simpleFoam > log.start 2>&1) || { echo "atmBoundaryLayerRestart: the OpenFOAM start run failed"; exit 1; }
+rm -rf "$ablr/0"
+fd -entry startFrom -set latestTime "$ablr/system/controlDict"
+fd -entry endTime -set 20 "$ablr/system/controlDict"
+grep -q "z0 *constant 0.1" "$ablr/10/U" || { echo "atmBoundaryLayerRestart: OpenFOAM's written z0 form changed"; exit 1; }
+cases+=("atmBoundaryLayerRestart simpleFoam velaSimple 20 U p phi k epsilon nut")
+tolerance[atmBoundaryLayerRestart]=1e-8
+controlNu[atmBoundaryLayerRestart]=1.5
+
 # The tutorial as it is meant to be: cyclicAMI sides, first on the original
 # (matching) faces, then with the cells next to part of side1 refined
 # (refineHexMesh), so the AMI weights interpolate across non-matching faces.
@@ -2390,6 +2457,15 @@ fd -entry PIMPLE/nOuterCorrectors -set 2 "$WORK/sixDoFNewmark/system/fvSolution"
 fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/sixDoFNewmark/system/fvSolution"
 sixDoFCase sixDoFSymplectic "solver { type symplectic; }" "$spring $axial $damper $sdamper $sspring"
 sixDoFCase sixDoFCrankNicolson "solver { type CrankNicolson; }" "$axial $damper"
+# OpenFOAM's sixDoFRigidBodyState function object (its own library) on two
+# of them: the body's centres, Euler angles, velocity and angular velocity
+# at every step, in degrees and in radians.
+for b in sixDoFNewmark sixDoFCrankNicolson; do
+    u=degrees; [ $b = sixDoFCrankNicolson ] && u=radians
+    printf 'functions { state { type sixDoFRigidBodyState; libs (sixDoFRigidBodyState); angleFormat %s; } }\n' "$u" \
+        >> "$WORK/$b/system/controlDict"
+    postCheck[$b]=1
+done
 # Restart from the state written at the middle time (uniform/sixDoFRigidBodyMotionState).
 restartGate sixDoFRestart sixDoFSymplectic 0.025 0.05 Uf pointDisplacement
 tolerance[sixDoFRestart]=1e-9
@@ -2747,7 +2823,8 @@ for entry in "${cases[@]}"; do
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     runEnv=${velaEnv[$name]:-}
-    (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
+    pre=""; [ -n "${postCheck[$name]:-}" ] && pre=$PRELOAD
+    (cd "$c" && LD_PRELOAD="$pre" $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela ($velaSolver) failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"
@@ -2759,6 +2836,10 @@ for entry in "${cases[@]}"; do
     fi
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
         python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
+    fi
+    # Function-object tables (postProcessing), where a case asks for it.
+    if [ -n "${postCheck[$name]:-}" ]; then
+        python3 "$HERE/../functionObjects/compare_postprocessing.py" "$v" "$c" "$tol" || fail=1
     fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)

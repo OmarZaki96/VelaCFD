@@ -9,7 +9,9 @@ Every file of both trees (except the skipped top-level names and paths) must
 exist in the other, gzipped or not, and hold the same tokens after the
 banner, comments and FoamFile header are dropped; numbers agree to 1e-10
 relative. Set files (.../sets/...) are compared as unordered collections,
-since OpenFOAM writes them in hash order."""
+since OpenFOAM writes them in hash order. With VELA_TREES_UNIFORM=1 a
+"uniform X" entry also matches a "nonuniform List<T> N(...)" whose N items
+all match X (for values that are equal only up to round-off)."""
 import sys, os, re, gzip
 tol = 1e-10
 def toks(path):
@@ -22,7 +24,34 @@ def toks(path):
 def num(t):
     try: return float(t)
     except ValueError: return None
+def group(t, i):
+    """End index (exclusive) of the value starting at t[i]: a token or a (...) group."""
+    if t[i] != '(': return i + 1
+    depth = 0
+    for j in range(i, len(t)):
+        depth += t[j] == '('
+        depth -= t[j] == ')'
+        if depth == 0: return j + 1
+    return len(t)
+def expand_uniform(a, b):
+    """a and b with each 'uniform X' expanded where the other has a nonuniform list."""
+    x, y, i, j = [], [], 0, 0
+    def expand(u, i, n, t, j):  # u[i] == 'uniform', t[j] == 'nonuniform'
+        e = group(u, i + 1)
+        return ['nonuniform', t[j + 1], t[j + 2], '('] + u[i + 1:e] * n + [')'], e
+    while i < len(a) and j < len(b):
+        if a[i] == 'uniform' and b[j] == 'nonuniform' and j + 2 < len(b) and b[j + 2].isdigit():
+            ex, i = expand(a, i, int(b[j + 2]), b, j); x += ex
+            f = group(b, j + 3); y += b[j:f]; j = f
+        elif b[j] == 'uniform' and a[i] == 'nonuniform' and i + 2 < len(a) and a[i + 2].isdigit():
+            ex, j = expand(b, j, int(a[i + 2]), a, i); y += ex
+            e = group(a, i + 3); x += a[i:e]; i = e
+        else:
+            x.append(a[i]); y.append(b[j]); i += 1; j += 1
+    return x + a[i:], y + b[j:]
 def same(a, b):
+    if len(a) != len(b) and os.environ.get('VELA_TREES_UNIFORM') == '1':
+        a, b = expand_uniform(a, b)
     if len(a) != len(b): return f'len {len(a)} vs {len(b)}'
     for i, (x, y) in enumerate(zip(a, b)):
         if x == y: continue
