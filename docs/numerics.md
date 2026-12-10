@@ -105,6 +105,12 @@ OpenFOAM v1912 unless noted:
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
   the density field named by `rho` (default rho) in the compressible
   solvers, else the constant `rhoInlet`.
+- `flowRateOutletVelocity`: `volumetricFlowRate` (Function1 of time). The
+  adjacent cell velocity keeps its tangential part; its outward normal part
+  (inflow removed) is scaled to the flow rate when its rate is above half
+  of it, else raised by the missing rate over the patch area, as v1912.
+  Evaluated at construction when the file has no `value`. `massFlowRate`
+  is refused.
 - Field files: `referenceLevel` is added to the internal values and to
   every patch value, as OpenFOAM does when reading (the RAS fluidisedBed's
   `Theta.particles`).

@@ -23,6 +23,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
@@ -1281,21 +1282,47 @@ namespace vela::functionObjects {
 SetFlow::SetFlow(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string mode = dict.get<std::string>("mode");
-    if (mode != "function") {
-        // v1912's rotation and vortex modes mix up the coordinates (rotation
-        // gives U = omega (-r_z e1 - r_x e2)), so they are not reproduced.
-        io::refuse("functionObjects", dict.path() + ": setFlow mode " + mode + " (only mode function)");
+    if (mode == "function") {
+        mode_ = Mode::function;
+    } else if (mode == "rotation") {
+        mode_ = Mode::rotation;
+    } else if (mode == "vortex2D") {
+        mode_ = Mode::vortex2D;
+    } else if (mode == "vortex3D") {
+        mode_ = Mode::vortex3D;
+    } else {
+        throw std::runtime_error(dict.path() + ": unknown setFlow mode " + mode +
+                                 " (function, rotation, vortex2D or vortex3D)");
     }
     if (host.compressible()) io::refuse("functionObjects", dict.path() + ": setFlow in compressible solvers");
-    scale_ = fv::Function1<scalar>::New("scale", dict);
-    velocity_ = fv::Function1<Vec3>::New("velocity", dict);
     hasReverse_ = dict.found("reverseTime");
     if (hasReverse_) reverseTime_ = dict.get<double>("reverseTime");
+    scale_ = fv::Function1<scalar>::New("scale", dict);
+    if (mode_ == Mode::function) {
+        velocity_ = fv::Function1<Vec3>::New("velocity", dict);
+    } else {
+        if (mode_ == Mode::rotation) omega_ = fv::Function1<scalar>::New("omega", dict);
+        origin_ = dict.get<Vec3>("origin");
+        const Vec3 refDir = dict.get<Vec3>("refDir");
+        const Vec3 axis = dict.get<Vec3>("axis");
+        // OpenFOAM's normalise(): v/(|v| + VSMALL) rounds like v/|v|.
+        const Vec3 r = refDir / mag(refDir);
+        const Vec3 a = axis / mag(axis);
+        const Vec3 c = cross(r, a);
+        R_ = Tensor{r.x, r.y, r.z, a.x, a.y, a.z, c.x, c.y, c.z};
+        const auto& pl = host.context().patches();
+        const auto& U = host.U();
+        for (std::size_t i = 0; i < pl.size(); ++i) {
+            const std::string& t = U.patchField(static_cast<label>(i)).type();
+            if (t != "zeroGradient" && t != "empty")
+                io::refuse("functionObjects", dict.path() + ": setFlow mode " + mode + " with a " + t + " U patch (" +
+                                                  pl[i].name + "); zeroGradient and empty are implemented");
+        }
+    }
     if (log_) host.log() << name_ << ":\n    operating mode: " << mode << "\n\n";
 }
 
-void SetFlow::execute() {
-    const double t = host_.time();
+void SetFlow::executeFunction(double t) {
     const bool reverse = hasReverse_ && t > reverseTime_;
     const scalar sign = reverse ? scalar(-1) : scalar(1);
     const Vec3 v = velocity_->value(t);
@@ -1320,6 +1347,95 @@ void SetFlow::execute() {
         for (label k = 0; k < p.size; ++k) f[static_cast<std::size_t>(p.start + k)] = 0;
     }
     phi.values().assign(f);
+}
+
+void SetFlow::execute() {
+    const double t = host_.time();
+    const bool reverse = hasReverse_ && t > reverseTime_;
+    if (mode_ == Mode::function) {
+        executeFunction(t);
+    } else {
+        const scalar pi = scalar(3.14159265358979323846);
+        const fv::FvContext& ctx = host_.context();
+        const MeshGeometry& geo = ctx.mesh().hostGeometry();
+        const label nc = ctx.nCells();
+        auto& U = const_cast<fv::volVectorField&>(host_.U());
+        auto& phi = const_cast<fv::surfaceScalarField&>(host_.phi());
+        std::vector<Vec3> Uc(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c) {
+            const Vec3 d = geo.cellCentres[static_cast<std::size_t>(c)] - origin_;
+            const scalar x = d.x, y = d.y, z = d.z;
+            Vec3 u{};
+            if (mode_ == Mode::rotation) {
+                const scalar omega = omega_->value(t);
+                u = {-omega * z, scalar(0), omega * x};
+            } else if (mode_ == Mode::vortex2D) {
+                const scalar sx = std::sin(pi * x), sz = std::sin(pi * z);
+                u = {-std::sin(2 * pi * z) * (sx * sx), scalar(0), std::sin(2 * pi * x) * (sz * sz)};
+            } else {
+                const scalar sx = std::sin(pi * x), sy = std::sin(pi * y), sz = std::sin(pi * z);
+                u = {2 * (sx * sx) * std::sin(2 * pi * y) * std::sin(2 * pi * z),
+                     -std::sin(2 * pi * x) * (sy * sy) * std::sin(2 * pi * z),
+                     -std::sin(2 * pi * x) * std::sin(2 * pi * y) * (sz * sz)};
+            }
+            Uc[static_cast<std::size_t>(c)] = dot(u, R_);
+        }
+        // The raw patch values set here are re-evaluated by the
+        // (zeroGradient) patches, so only the cells matter.
+        U.setInternal(Uc);
+        U.correctBoundaryConditions();
+        std::vector<scalar> f(static_cast<std::size_t>(ctx.nFaces()), scalar(0));
+        if (mode_ == Mode::rotation) {
+            f = fv::fvc::flux(U).values().toHost();
+        } else if (mode_ == Mode::vortex2D) {
+            // Stream function at the points; R is not applied (as v1912).
+            const PolyMesh& pm = host_.polyMesh();
+            std::vector<scalar> psi(pm.points.size());
+            for (std::size_t p = 0; p < psi.size(); ++p) {
+                const scalar sx = std::sin(pi * (pm.points[p].x - origin_.x));
+                const scalar sz = std::sin(pi * (pm.points[p].z - origin_.z));
+                psi[p] = (scalar(1) / pi) * (sx * sx) * (sz * sz);
+            }
+            const std::vector<label>& polyFace = ctx.mesh().polyFaces();
+            for (std::size_t k = 0; k < f.size(); ++k) {
+                const label pf = polyFace[k];
+                const label b = pm.faceOffsets[static_cast<std::size_t>(pf)];
+                const label n = pm.faceOffsets[static_cast<std::size_t>(pf) + 1] - b;
+                scalar s = 0;
+                for (label i = 0; i < n; ++i) {
+                    const auto p1 = static_cast<std::size_t>(pm.faceVertices[static_cast<std::size_t>(b + i)]);
+                    const auto p2 =
+                        static_cast<std::size_t>(pm.faceVertices[static_cast<std::size_t>(b + (i + 1) % n)]);
+                    s += scalar(0.5) * (psi[p1] + psi[p2]) *
+                         ((pm.points[p2].y - origin_.y) - (pm.points[p1].y - origin_.y));
+                }
+                f[k] = s;
+            }
+        } else {
+            // The field at the face centres, relative to origin on the
+            // internal faces only (v1912); R is not applied.
+            const label nif = ctx.nInternalFaces();
+            for (std::size_t k = 0; k < f.size(); ++k) {
+                const Vec3 cf = geo.faceCentres[k];
+                const Vec3 d = static_cast<label>(k) < nif ? cf - origin_ : cf;
+                const scalar sx = std::sin(pi * d.x), sy = std::sin(pi * d.y), sz = std::sin(pi * d.z);
+                const Vec3 u{2 * (sx * sx) * std::sin(2 * pi * d.y) * std::sin(2 * pi * d.z),
+                             -std::sin(2 * pi * d.x) * (sy * sy) * std::sin(2 * pi * d.z),
+                             -std::sin(2 * pi * d.x) * std::sin(2 * pi * d.y) * (sz * sz)};
+                f[k] = dot(u, geo.faceAreas[k]);
+            }
+        }
+        for (const auto& p : ctx.patches()) {
+            if (p.type != "empty") continue;
+            for (label k = 0; k < p.size; ++k) f[static_cast<std::size_t>(p.start + k)] = 0;
+        }
+        const scalar s = scale_->value(t);
+        for (auto& v : Uc) v = (reverse ? -v : v) * s;
+        for (auto& v : f) v = (reverse ? -v : v) * s;
+        U.setInternal(Uc);
+        U.correctBoundaryConditions();
+        phi.values().assign(f);
+    }
     if (log_) {
         host_.log() << name_ << ":\n    setting U and phi\n";
         if (reverse) host_.log() << "    flow direction: reverse\n";

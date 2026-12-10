@@ -1224,9 +1224,21 @@ private:
     std::vector<std::pair<std::string, std::string>> series_;  // time, file
 };
 
-// setFlow (mode function): U = scale(t) velocity(t) in the cells, phi its
-// flux on every face, fixedValue patches set to velocity(t) (unscaled, with
-// the reverse sign), as OpenFOAM v1912. Reversed after reverseTime.
+// setFlow, as OpenFOAM v1912. Modes:
+//   function  U = scale(t) velocity(t) in the cells, phi its flux on every
+//             face, fixedValue patches set to velocity(t) (unscaled, with
+//             the reverse sign)
+//   rotation  U = omega(t) (-z, 0, x) about origin (cells and raw patch
+//             values at the face centres), U & R, phi = flux(U)
+//   vortex2D  U = (-sin(2 pi z) sin^2(pi x), 0, sin(2 pi x) sin^2(pi z)) & R;
+//             phi from the point stream function sin^2(pi x) sin^2(pi z)/pi
+//             summed along each face's edges (times dy)
+//   vortex3D  U = the 3-D deformation field & R; phi = the same field at
+//             the face centres & Sf (relative to origin on internal faces,
+//             absolute on boundary faces, as v1912)
+// with R = (refDir, axis, refDir^axis) as rows, U and phi reversed after
+// reverseTime and multiplied by scale(t). The rotation and vortex modes
+// accept only zeroGradient and empty U patches.
 class SetFlow : public FunctionObject {
 public:
     SetFlow(Host& host, std::string name, const io::Dictionary& dict);
@@ -1235,8 +1247,14 @@ public:
     void write() override;
 
 private:
+    enum class Mode { function, rotation, vortex2D, vortex3D };
+    void executeFunction(double t);
+    Mode mode_ = Mode::function;
     std::unique_ptr<fv::Function1<scalar>> scale_;
     std::unique_ptr<fv::Function1<Vec3>> velocity_;
+    std::unique_ptr<fv::Function1<scalar>> omega_;
+    Vec3 origin_{};
+    Tensor R_{};
     double reverseTime_ = -1;
     bool hasReverse_ = false;
 };
