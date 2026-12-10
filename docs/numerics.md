@@ -131,6 +131,22 @@ OpenFOAM v1912 unless noted:
   (Function1s of time) about `origin` (or `centre`) and `axis`:
   `U = (omega a) x d + axialVelocity a + radialVelocity d/|d|`, with `d` the
   face centre's distance from the axis and `omega = rpm pi/30`.
+- `swirlInletVelocity`: `axialVelocity`, `radialVelocity` and
+  `tangentialVelocity`, Function1s of the face's distance `r` from the
+  axis through `origin` (not of time): `U = axial a + radial d/r +
+  tangential a x d/r`.
+- `scaledFixedValue`: the fixed-value condition of the `refValue`
+  sub-dictionary times `scale`, a Function1 of time (a uniform
+  PatchFunction1 only).
+- `phaseHydrostaticPressure`: mixed with value fraction = the face's
+  `phaseFraction` (default alpha) bounded to [0, 1] and reference value
+  `pRefValue + rho g.(Cf - pRefPoint)`; the file's `value` at the start.
+- `outletMachNumberPressure` (compressible solvers): from the old-time
+  boundary p and the boundary U relaxed towards its old-time value, the
+  total pressure `p (1 + (gamma-1)/2 Mb^2)^(gamma/(gamma-1))` with `Mb` the
+  patch-mean Mach number; then the static pressure of the patch-mean
+  target Mach number (`M` when `choked`, else from `pBack`, `A1` and `c1`
+  through the nozzle relation), relaxed towards the old-time p by `relax`.
 - `fluxCorrectedVelocity`: the zero-gradient value with its normal
   component replaced by `phi / |Sf|` (flux named by `phi`).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
@@ -297,7 +313,11 @@ These change iteration counts slightly but not the converged solution:
    `DICGaussSeidel`: 3151 V-cycles become 783 PCG iterations with one
    V-cycle each). The answer meets the same tolerances but does not follow
    OpenFOAM's iteration path, so it is off by default and reported as a
-   notice. It uses `nVcycles 1` unless `nVcycles` is set. With an explicit
+   notice. It uses `nVcycles 1` unless `nVcycles` is set, and one
+   smoothing sweep before and after the coarse correction on every level
+   unless `nFinestSweeps`, `nPostSweeps` or `maxPostSweeps` is set
+   (pitzDaily r3 transient on an A100: 1.34x the PCG iterations, 1.61x
+   faster per step, 44.3 to 27.5 ms). With an explicit
    `preconditioner GAMG` the GAMG settings may sit in the
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.

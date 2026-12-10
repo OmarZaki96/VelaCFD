@@ -75,6 +75,18 @@
 #                 OpenFOAM's: listed times for every selection option (and
 #                 what -rm leaves) on a case with odd time names and
 #                 processor directories; regions of every tutorial
+#   PDRblockMesh  `vela PDRblockMesh` against PDRblockMesh: the polyMesh and
+#                 the log for the three tutorials and variants (no ratios,
+#                 uniform lists, scale, default patch, duplicate/invalid
+#                 faces, -dict, -time, -noClean)
+#   chemkinToFoam  `vela chemkinToFoam` against chemkinToFoam: the reactions
+#                 and thermo files for every tutorial CHEMKIN set, a crafted
+#                 mechanism using every rate type and keyword (in four unit
+#                 systems, with and without -newFormat) and failures
+#   createZeroDirectory  `vela createZeroDirectory` against
+#                 createZeroDirectory: log, 0/ fields and rewritten boundary
+#                 files for the three tutorials (meshes stood in by boundary
+#                 files), laminar/RAS models, selectors, -parallel, failures
 #   patchSummary  `vela patchSummary` against patchSummary: the log on every
 #                 fourth blockMesh tutorial and on cavity variants (patch
 #                 groups, -expand, time options, region, -parallel, .gz and
@@ -109,7 +121,8 @@
 # its first grading ratio changed from 1 to 1.01.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
-# VELA_CASES=<regex> runs only the matching cases.
+# VELA_CASES=<regex> runs only the matching cases; VELA_SKIP_CASES=<regex>
+# skips the matching ones (CI splits the groups across runners with these).
 
 set -eo pipefail
 
@@ -130,7 +143,10 @@ done
 echo "== OpenFOAM: $(command -v setFields), tutorials: $TUT, work dir: $WORK"
 
 fail=0
-selected() { [ -z "${VELA_CASES:-}" ] || [[ "$1" =~ $VELA_CASES ]]; }
+selected() {
+    { [ -z "${VELA_CASES:-}" ] || [[ "$1" =~ $VELA_CASES ]]; } &&
+        { [ -z "${VELA_SKIP_CASES:-}" ] || ! [[ "$1" =~ $VELA_SKIP_CASES ]]; }
+}
 
 # Restores the .orig fields of a copied tutorial, writes ASCII, runs blockMesh.
 prepare() {  # dir
@@ -3056,6 +3072,109 @@ SURF
     rm -rf "${G:?}"
 fi
 
+if selected createZeroDirectory; then
+    Z=$WORK/createZeroDirectory
+    rm -rf "${Z:?}" && mkdir -p "$Z"
+    CZ=$TUT/preProcessing/createZeroDirectory
+    cz_pair() {  # name dir [args...]: run both on copies, compare log and files
+        local name=$1 dir=$2
+        shift 2
+        rm -rf "$dir.of" "$dir.vela"
+        cp -r "$dir" "$dir.of" && cp -r "$dir" "$dir.vela"
+        local orc=0 vrc=0
+        if [ "${1:-}" = -parallel ]; then
+            (cd "$dir.of" && PWD=$dir.of mpirun --allow-run-as-root --oversubscribe -np 2 createZeroDirectory "$@" \
+                >log.czd 2>&1) || orc=$?
+        else
+            (cd "$dir.of" && PWD=$dir.of createZeroDirectory "$@" >log.czd 2>&1) || orc=$?
+        fi
+        (cd "$dir.vela" && "$BUILD/vela" createZeroDirectory "$@" >log.czd 2>&1) || vrc=$?
+        if [ $orc -ne 0 ]; then
+            if [ $vrc -ne 0 ]; then echo "ok   $name (both stop)"
+            else echo "FAIL $name: OpenFOAM stops, vela createZeroDirectory does not"; fail=1; fi
+            return
+        fi
+        if [ $vrc -ne 0 ]; then echo "FAIL $name: vela createZeroDirectory failed: $(tail -1 "$dir.vela/log.czd")"; fail=1; return; fi
+        if ! diff <(sed -n '/^Create time/,$p' "$dir.of/log.czd") "$dir.vela/log.czd" >/dev/null; then
+            echo "FAIL $name: logs differ"; fail=1; return; fi
+        local f n=0
+        while IFS= read -r f; do
+            n=$((n + 1))
+            if ! diff <(sed -n '/^FoamFile/,$p' "$dir.of/$f") <(sed -n '/^FoamFile/,$p' "$dir.vela/$f") >/dev/null; then
+                echo "FAIL $name: $f differs"; fail=1; return; fi
+        done < <(cd "$dir.of" && find . -path '*/0/*' -type f -o -path '*polyMesh/boundary' | sort)
+        if [ "$(cd "$dir.of" && find . -path '*/0/*' -type f | sort)" != "$(cd "$dir.vela" && find . -path '*/0/*' -type f | sort)" ]; then
+            echo "FAIL $name: different files written"; fail=1; return; fi
+        echo "ok   $name ($n files)"
+    }
+    # cavity (laminar icoFoam)
+    cp -r "$CZ/cavity" "$Z/cavity"
+    (cd "$Z/cavity" && PWD=$Z/cavity blockMesh >/dev/null 2>&1)
+    cz_pair createZeroDirectory_cavity "$Z/cavity"
+    # motorBike (simpleFoam, kOmegaSST, binary boundary): the blockMesh
+    # patches plus motorbike parts in motorBikeGroup and a zero-face patch.
+    cp -r "$CZ/motorBike" "$Z/motorBike"
+    (cd "$Z/motorBike" && PWD=$Z/motorBike blockMesh >/dev/null 2>&1)
+    python3 - "$Z/motorBike/constant/polyMesh/boundary" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p, "rb").read().decode("latin-1")
+i = s.rindex(")")
+parts = [("motorBike_frt-fairing:001%1", "wall", "2(wall motorBikeGroup)", 12),
+         ("motorBike_rider-body", "wall", "1(motorBikeGroup)", 3), ("emptyOne", "patch", None, 0)]
+extra = "".join("    %s\n    {\n        type            %s;\n%s        nFaces          %d;\n        startFace       9999;\n    }\n"
+                % (n, t, ("        inGroups        %s;\n" % g) if g else "", f) for n, t, g, f in parts)
+s = s[:i] + extra + s[i:]
+s = re.sub(r"\n(\d+)\n\(", lambda m: "\n%d\n(" % (int(m.group(1)) + len(parts)), s, count=1)
+open(p, "wb").write(s.encode("latin-1"))
+PY
+    cz_pair createZeroDirectory_motorBike "$Z/motorBike"
+    # Selectors: a pattern and a group, a later condition overriding an
+    # earlier one; extra caseProperties entries; kEpsilon.
+    cp -r "$Z/motorBike" "$Z/selectors"
+    python3 - "$Z/selectors/system/caseProperties" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("initialConditions\n{", 'note "extra entry";\nlevel 3;\n\ninitialConditions\n{\n    epsilon     uniform 14.855;', 1)
+s = s.replace("patches         (upperWall);", 'patches         ("upper.*" lowerWall);')
+s = s.replace("patches         (motorBikeGroup);", "patches         (motorBikeGroup wall);")
+open(p, "w").write(s)
+PY
+    sed -i 's/RASModel .*/RASModel        kEpsilon;/' "$Z/selectors/constant/turbulenceProperties"
+    cz_pair createZeroDirectory_selectors "$Z/selectors"
+    sed -i 's/simulationType .*/simulationType  laminar;/' "$Z/selectors/constant/turbulenceProperties"
+    cz_pair createZeroDirectory_laminar "$Z/selectors"
+    # Failures: a patch no condition names, an unknown condition type, a
+    # VALUE the values do not set.
+    cp -r "$Z/selectors" "$Z/undefined"
+    sed -i 's/patches         (motorBikeGroup wall);/patches         (wall);/' "$Z/undefined/system/caseProperties"
+    cz_pair createZeroDirectory_undefinedPatch "$Z/undefined"
+    cp -r "$Z/cavity" "$Z/badType" && sed -i '0,/type            noSlip;/s//type            sticky;/' "$Z/badType/system/caseProperties"
+    cz_pair createZeroDirectory_unknownType "$Z/badType"
+    cp -r "$Z/cavity" "$Z/noValue" && sed -i 's/            U           uniform (1 0 0);//' "$Z/noValue/system/caseProperties"
+    cz_pair createZeroDirectory_missingValue "$Z/noValue"
+    # snappyMultiRegionHeater (chtMultiRegionFoam, 5 regions).
+    cp -r "$CZ/snappyMultiRegionHeater" "$Z/heater"
+    python3 "$HERE/czd_fake_boundaries.py" "$Z/heater"
+    cz_pair createZeroDirectory_heater "$Z/heater"
+    # -parallel on the decomposed cavity (processor patches).
+    cp -r "$Z/cavity" "$Z/parallel"
+    cat >"$Z/parallel/system/decomposeParDict" <<'DD'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+coeffs { n (2 1 1); }
+DD
+    (cd "$Z/parallel" && mkdir -p 0 && PWD=$Z/parallel decomposePar -force >/dev/null 2>&1 && rm -rf 0)
+    cz_pair createZeroDirectory_parallel "$Z/parallel" -parallel
+    # Must-fail control: another case's field.
+    if ! diff <(sed -n '/^FoamFile/,$p' "$Z/cavity.of/0/U") <(sed -n '/^FoamFile/,$p' "$Z/motorBike.vela/0/U") >/dev/null; then
+        echo "ok   createZeroDirectory_control (must-fail control failed as it should)"
+    else echo "FAIL createZeroDirectory_control: must-fail control passed"; fail=1; fi
+    rm -rf "${Z:?}"
+fi
+
 if selected patchSummary; then
     ps_pair() {  # name dir [options...]: compare the logs of both tools
         local name=$1 dir=$2
@@ -3969,6 +4088,217 @@ EOF2
         rh_pair refineHexMesh_skewedBox "$H/box" pass c0
     fi
     rm -rf "${H:?}"
+fi
+
+if selected chemkinToFoam; then
+    K=$WORK/chemkinToFoam
+    rm -rf "${K:?}" && mkdir -p "$K"
+    ck_pair() {  # name dir chem therm [-newFormat]: run both, compare files
+        local name=$1 dir=$2 chem=$3 therm=$4
+        shift 4
+        local orc=0 vrc=0
+        (cd "$dir" && PWD=$dir chemkinToFoam "$@" "$chem" "$therm" transportProperties r.of t.of >log.of 2>&1) || orc=$?
+        (cd "$dir" && "$BUILD/vela" chemkinToFoam "$@" "$chem" "$therm" transportProperties r.vela t.vela >log.vela 2>&1) ||
+            vrc=$?
+        if [ $orc -ne 0 ]; then
+            local om vm
+            om=$(grep -A1 'FATAL ERROR' "$dir/log.of" | tail -1)
+            vm=$(sed -n 2p "$dir/log.vela")
+            # Same message (OpenFOAM prints the failing reaction on later lines).
+            if [ $vrc -ne 0 ] && [[ "${vm//\"/}" == "${om//\"/}"* ]]; then
+                echo "ok   $name (both stop)"
+            else echo "FAIL $name: OpenFOAM stops ($om), vela: $vm"; fail=1; fi
+            return
+        fi
+        if [ $vrc -ne 0 ]; then echo "FAIL $name: vela chemkinToFoam failed: $(tail -1 "$dir/log.vela")"; fail=1; return; fi
+        if ! cmp -s "$dir/r.of" "$dir/r.vela"; then echo "FAIL $name: reactions differ"; fail=1; return; fi
+        if ! cmp -s "$dir/t.of" "$dir/t.vela"; then echo "FAIL $name: thermo differs"; fail=1; return; fi
+        echo "ok   $name ($(grep -c ' type ' "$dir/r.of") reactions, $(grep -c '^    specie$' "$dir/t.of") species)"
+    }
+    for c in chemFoam/gri chemFoam/h2 chemFoam/ic8h18 chemFoam/nc7h16 reactingFoam/RAS/SandiaD_LTS; do
+        n=$(basename "$c")
+        cp -r "$TUT/combustion/$c/chemkin" "$K/$n"
+        chem=$(cd "$K/$n" && ls | grep -E '^(chem.inp|grimech30.dat)$')
+        therm=$(cd "$K/$n" && ls | grep -E '^(therm.dat|thermo30.dat)$')
+        ck_pair "chemkinToFoam_$n" "$K/$n" "$chem" "$therm"
+    done
+    # Crafted mechanism: REV, LT/RLT, JAN, FIT1, HIGH/LOW with Troe and SRI
+    # (3 and 4/5 coefficients), named third bodies, efficiencies, FORD/RORD,
+    # UNITS, DUP, '&', a '+' specie name, an isotope weight; thermo from the
+    # h2 tutorial plus a copy of O2 named Q2+.
+    C=$K/crafted
+    mkdir -p "$C"
+    cp "$TUT/combustion/chemFoam/h2/chemkin/"{therm.dat,transportProperties} "$C/"
+    python3 - "$C/therm.dat" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+k = next(i for i, l in enumerate(lines) if l.startswith("O2 ") and l.rstrip().endswith("1"))
+blk = lines[k:k + 4]
+blk[0] = "Q2+" + blk[0][3:]
+e = max(i for i, l in enumerate(lines) if l.strip() == "END")
+open(p, "w").write("\n".join(lines[:e] + blk + lines[e:]))
+PY
+    cat >"$C/mechanism" <<'EOF2'
+! crafted mechanism exercising the CHEMKIN reader
+ELEMENTS
+H O
+N /14.0/
+AR  END
+SPECIES
+H2 H O2 O OH HO2 H2O2 H2O AR N2 Q2+
+H2  ! duplicate
+END
+REACTIONS
+H+O2=>O+OH            1.0E14  0.0  1000.0   ! irreversible
+O+H2=H+OH             5.0E4   2.67 6290.0
+ REV / 1.0E4 2.6 4000.0 /
+H+H+M=H2+M            1.0E18 -1.0  0.0
+ H2O/6.0/ AR/0.7/
+ REV/ 1.0E17 -1.0 100.0 /
+H2+O2=OH+OH           1.0E13  0.0  40000.0
+ LT / 1.0 2.0 /
+H2+O2=HO2+H           1.0E13  0.5  30000.0
+ LT / 1.5 2.5 /
+ REV / 2.0E12 0.1 100.0 /
+ RLT / 3.0 4.0 /
+H+O=OH                1.0E10  0.0  0.0
+ JAN / 1 2 3 4 5 6 7 8 9 /
+H+OH=H2O              2.0D10  0.0  0.0
+ FIT1 / 1.0 2.0 3.0 4.0 /
+H+OH(+M)=H2O(+M)      1.0E10  0.0  0.0
+ HIGH / 1.0E14 0.0 0.0 /
+ TROE / 0.5 100.0 1000.0 /
+ H2O/12.0/
+H+O2(+M)=HO2(+M)      4.5E13  0.0  0.0
+ LOW / 1.0E19 -1.2 0.0 /
+ SRI / 0.5 100.0 1000.0 /
+H+O2(+AR)=HO2(+AR)    4.5E13  0.0  0.0
+ LOW / 1.0E19 -1.2 0.0 /
+ SRI / 0.5 100.0 1000.0 2.0 0.1 /
+O+O(+M)=O2(+M)        1.0E13  0.0  0.0
+ LOW / 1.0E17 -1.0 0.0 /
+ TROE / 0.6 50.0 500.0 5000.0 /
+H+OH(+N2)=H2O(+N2)    1.0E10  0.0  0.0
+ HIGH / 1.0E14 0.0 0.0 /
+2H2+O2=>2H2O          1.0E10  0.0  0.0
+ FORD / H2 1.5 /
+ FORD / O2 0.8 /
+H2O2=OH+OH            1.0E12  0.0  45000.0
+ RORD / OH 1.5 /
+H2+O+O=H2O+O          1.0E15  0.0  0.0
+H2+0.5O2=>H2O         1.0E10  0.0  0.0
+ UNITS /KCAL/
+H+HO2=H2+O2           1.0E13  0.0  1.0
+ DUP
+H+HO2=H2+O2           2.0E13  0.0  2.0
+ DUPLICATE
+ UNITS/KELV/
+Q2+=O2                1.0E5   0.0  0.0
+H+O2&
+=HO2                  1.0E12  0.5  0.0
+O2+H=OH+O             3.0E13  0.0  0.0
+ UNITS / JOUL /
+O+OH=O2+H             1.0E13  0.0  10.0
+ UNITS / KJOU /
+END
+EOF2
+    for u in "" "KCAL/MOLE  MOLES" KELVINS JOULES/MOLE; do
+        tag=${u%%/*}
+        tag=${tag%% *}
+        sed "s|^REACTIONS\$|REACTIONS $u|" "$C/mechanism" >"$C/chem$tag.inp"
+        ck_pair "chemkinToFoam_crafted${tag:+_$tag}" "$C" "chem$tag.inp" therm.dat
+        ck_pair "chemkinToFoam_crafted${tag:+_$tag}_newFormat" "$C" "chem$tag.inp" therm.dat -newFormat
+    done
+    # Failures (both must stop with the same message).
+    i=0
+    while IFS= read -r body; do
+        i=$((i + 1))
+        printf 'ELEMENTS\nH O AR N\nEND\nSPECIES\nH2 H O2 O OH HO2 H2O2 H2O AR N2\nEND\nREACTIONS\n%b\nEND\n' "$body" >"$C/bad$i.inp"
+        ck_pair "chemkinToFoam_failure$i" "$C" "bad$i.inp" therm.dat
+    done <<'EOF2'
+H+O2=OH 1e10 0 0
+H+XX=OH 1e10 0 0
+H+O2=HO2+H 1e10 0 0\n LOW / 1 2 3 /
+H+O2(+M)=HO2(+M) 1e10 0 0\n LOW / 1 2 3 /\n TROE / 1 2 /
+H+O2(+M)=HO2(+M) 1e10 0 0\n LOW / 1 2 /
+H+O2+M=HO2 1e10 0 0
+H+O2(+M)=HO2(+N2) 1e10 0 0\n LOW / 1 2 3 /
+H+O2=HO2 1e10 0 0\n REV / 1 2 /
+H+O2=HO2 1e10 0 0\n XYZ / 1 2 /
+H+O2=HO2 1e10 0 0\n HV / 1 /
+
+EOF2
+    rm -rf "${K:?}"
+fi
+
+if selected PDRblockMesh; then
+    P=$WORK/PDRblockMesh
+    rm -rf "${P:?}" && mkdir -p "$P"
+    pdr_pair() {  # name dir [args...]: run both on copies, compare log and mesh
+        local name=$1 dir=$2
+        shift 2
+        rm -rf "$dir.of" "$dir.vela"
+        cp -r "$dir" "$dir.of" && cp -r "$dir" "$dir.vela"
+        local orc=0 vrc=0
+        (cd "$dir.of" && PWD=$dir.of PDRblockMesh "$@" >log.pdr 2>&1) || orc=$?
+        (cd "$dir.vela" && "$BUILD/vela" PDRblockMesh "$@" >log.pdr 2>&1) || vrc=$?
+        if [ $orc -ne 0 ]; then
+            if [ $vrc -ne 0 ]; then echo "ok   $name (both stop)"
+            else echo "FAIL $name: OpenFOAM stops, vela PDRblockMesh does not"; fail=1; fi
+            return
+        fi
+        if [ $vrc -ne 0 ]; then echo "FAIL $name: vela PDRblockMesh failed: $(tail -1 "$dir.vela/log.pdr")"; fail=1; return; fi
+        # (warnings compared by their text only)
+        if ! diff <(sed -n '/^Create time/,$p' "$dir.of/log.pdr" | grep -v 'FOAM Warning\|    From \|    in file' |
+            sed 's/^    Patch: /Warning: Patch: /') "$dir.vela/log.pdr" >/dev/null; then
+            echo "FAIL $name: logs differ"; fail=1; return; fi
+        local inst=constant
+        [ "${1:-}" = -time ] && inst=$2
+        local res
+        if ! res=$(python3 "$HERE/compare_block_mesh.py" "$dir.of/$inst/polyMesh" "$dir.vela/$inst/polyMesh"); then
+            echo "$res" | head -5; echo "FAIL $name"; fail=1; return; fi
+        if [ "$(cd "$dir.of" && find . -path '*polyMesh*' | sort)" != "$(cd "$dir.vela" && find . -path '*polyMesh*' | sort)" ]; then
+            echo "FAIL $name: different files"; fail=1; return; fi
+        echo "ok   $name ($res)"
+    }
+    for c in mesh/PDRblockMesh/box0 combustion/PDRFoam/pipeLattice preProcessing/PDRsetFields/simplePipeCage; do
+        n=$(basename "$c")
+        cp -r "$TUT/$c" "$P/$n"
+        rm -rf "$P/$n/constant/polyMesh"
+        pdr_pair "PDRblockMesh_$n" "$P/$n"
+    done
+    # Variants of box0.
+    B=$P/box0
+    pdr_variant() {  # name python-edit [args...]
+        local name=$1 edit=$2
+        shift 2
+        rm -rf "$P/$name" && cp -r "$B" "$P/$name"
+        python3 - "$P/$name/system/PDRblockMeshDict" "$edit" <<'PY'
+import sys
+p, edit = sys.argv[1], sys.argv[2]
+s = open(p).read()
+for part in edit.split("|"):
+    a, b = part.split("=>")
+    s = s.replace(a, b)
+open(p, "w").write(s)
+PY
+        pdr_pair "PDRblockMesh_$name" "$P/$name" "$@"
+    }
+    pdr_variant noRatios "    ratios  ( -5.16 1 5.16 );=>"
+    pdr_variant uniform "nCells  ( 10 10 );=>nCells  ( 4 4 );|ratios  ( 1 5.16 );=>ratios  ( 2 2 );"
+    pdr_variant scale "scale   1;=>scale   0.001;"
+    pdr_variant noDefault "defaultPatch=>otherPatch|faces   ( 4 );=>faces   ( 4 4 7 1 );"
+    pdr_variant allDefault "boundary=>boundaryUnused"
+    pdr_variant notMonotonic "( 0.00 4.80 17.26 )=>( 0.00 18 17.26 )"
+    pdr_variant badCount "nCells  ( 10 10 );=>nCells  ( 10 );"
+    pdr_variant oneCell "nCells  ( 10 10 );=>nCells  ( 1 3 );"
+    pdr_variant time "scale   1;=>scale   1;" -time 0.5
+    mkdir -p "$P/time/constant/polyMesh/sets" && touch "$P/time/constant/polyMesh/sets/x"
+    pdr_pair PDRblockMesh_noClean "$P/time" -noClean
+    cp "$B/system/PDRblockMeshDict" "$P/time/system/otherDict"
+    pdr_pair PDRblockMesh_dict "$P/time" -dict system/otherDict
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${P:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

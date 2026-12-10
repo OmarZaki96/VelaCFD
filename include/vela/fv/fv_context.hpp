@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <functional>
 #include <map>
-#include <utility>
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -120,6 +121,32 @@ public:
         turbulenceNuField_ = nullptr;
     }
     bool hasTurbulenceNu() const { return hasTurbulenceNu_; }
+
+    // A property of the fluid thermo on a patch's faces at the current
+    // boundary p and T: "Cp" (OpenFOAM's basicThermo::Cp(p, T, patchi)) or
+    // "gamma" (outletMachNumberPressure). Set by the thermo; host values. `owner` identifies the
+    // setter, which alone may clear it.
+    using PatchCpFn = std::function<std::vector<double>(label patchi, const std::string& property)>;
+    void setThermoPatchCp(const void* owner, PatchCpFn f) {
+        if (thermoCpOwner_ && thermoCpOwner_ != owner) return;
+        thermoCpOwner_ = owner;
+        thermoCp_ = std::move(f);
+    }
+    void clearThermoPatchCp(const void* owner) {
+        if (thermoCpOwner_ != owner) return;
+        thermoCpOwner_ = nullptr;
+        thermoCp_ = nullptr;
+    }
+    const PatchCpFn& thermoPatchCp() const { return thermoCp_; }
+
+    // Boundary values of a field at the old time level (OpenFOAM's
+    // field.oldTime().boundaryField(), created from the current values at
+    // the first request, as OpenFOAM does): a Vec3* for vector fields, a
+    // scalar* for scalar ones, or null when the solver keeps no old level of
+    // that field. Set by the solver that owns the old levels.
+    using OldBoundaryFn = std::function<const void*(const std::string& name)>;
+    void setOldTimeBoundary(OldBoundaryFn f) { oldBoundary_ = std::move(f); }
+    const void* oldTimeBoundary(const std::string& name) const { return oldBoundary_ ? oldBoundary_(name) : nullptr; }
     const VolField<scalar>* turbulenceNuField() const { return turbulenceNuField_; }
     double turbulenceNu() const { return turbulenceNu_; }
 
@@ -168,6 +195,9 @@ private:
     const VolField<scalar>* turbulenceNuField_ = nullptr;
     double turbulenceNu_ = 0;
     bool hasTurbulenceNu_ = false;
+    const void* thermoCpOwner_ = nullptr;
+    PatchCpFn thermoCp_;
+    OldBoundaryFn oldBoundary_;
     Vec3 g_{};
     double ghRef_ = 0;
     bool hasGravity_ = false;
@@ -204,6 +234,15 @@ public:
     // T: scalar, Vec3 or Tensor.
     template <class T>
     void fillGhosts(T* x) const;
+    // Adaptive refinement in a decomposed run: values that a cell array
+    // keeps in the ghost slots [first, first + values.size()) instead of
+    // the exchanged ones, as OpenFOAM's processor patches keep their mapped
+    // values after a topology change until the field is next evaluated.
+    // `x` identifies the array (its data pointer); unpinGhosts() ends it.
+    template <class T>
+    void pinGhosts(const T* x, label first, const std::vector<T>& values) const;
+    void unpinGhosts(const void* x) const;
+    bool ghostsPinned(const void* x) const { return ghostPins_.count(x) != 0; }
     // Decomposed runs: the halo that fills the processor ghosts (slot 0 is
     // ghost ghostOffset), used by fillGhosts and by the matrices' row
     // products (LduAddressing halo).
@@ -260,6 +299,11 @@ private:
     bool solveDir_[3] = {true, true, true};
     mutable FieldRegistry registry_;
     mutable std::map<label, std::pair<Tensor, Tensor>> wedgeCache_;
+    struct GhostPin {
+        std::size_t offset = 0;  // bytes from the array start
+        Array<unsigned char> values;
+    };
+    mutable std::map<const void*, GhostPin> ghostPins_;
 };
 
 }  // namespace vela::fv

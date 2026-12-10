@@ -12,14 +12,17 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaInter` | `interFoam` | two-phase VOF (MULES) on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md) | `PIMPLE` |
 | `vela` | `reactingFoam` | multi-species compressible flow with finite-rate chemistry (janaf/sutherland mixtures, Arrhenius / third-body / fall-off reactions, EulerImplicit and ODE solvers), PIMPLE; see [combustion.md](combustion.md) | `PIMPLE` |
 | `vela` | `rhoReactingFoam` | reactingFoam with `heRhoThermo` and rhoPimpleFoam's pressure corrector; see [combustion.md](combustion.md) | `PIMPLE` |
+| `vela` | `rhoReactingBuoyantFoam` | rhoReactingFoam with buoyancy (p_rgh pressure equation); see [combustion.md](combustion.md) | `PIMPLE` |
 | `vela` | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (`heheuPsiThermo`); see [premixed.md](premixed.md) | `PIMPLE` |
 | `vela` | `XiDyMFoam` | XiFoam on a moving mesh (`dynamicMeshDict`); see [premixed.md](premixed.md#xidymfoam-moving-meshes) | `PIMPLE` |
+| `vela` | `coldEngineFoam` | cold-flow engine: compressible PIMPLE on a layered piston mesh (`constant/engineGeometry`); see [engine.md](engine.md) | `PIMPLE` |
 | `vela` | `chemFoam` | single-cell chemistry at constant pressure or volume (`initialConditions`); see [chem.md](chem.md) | none |
 | `vela` | `fireFoam` | buoyant fires and turbulent diffusion flames: single-step reaction (EDM, infinitelyFastChemistry), radiation, hydrostatic initialisation of `p_rgh`; see [fire.md](fire.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
 | `vela` | `potentialFreeSurfaceFoam` | single-phase free-surface flow: incompressible PIMPLE on `p_gh = p - g.C` with a wave-height free surface (`waveSurfacePressure`), laminar, RAS or LES; see [multiphase.md](multiphase.md#potentialfreesurfacefoam-cases) | `PIMPLE` |
+| `vela` | `potentialFreeSurfaceDyMFoam` | potentialFreeSurfaceFoam on a moving mesh (`dynamicMotionSolverFvMesh`); see [multiphase.md](multiphase.md#potentialfreesurfacefoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `compressibleMultiphaseInterFoam` | any number of compressible, non-isothermal immiscible phases (one heRhoThermo each), VOF with dilatation sources, mixture continuity, temperature and compressible `p_rgh` equations, laminar or RAS/LES; see [multiphase.md](multiphase.md#compressiblemultiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `twoPhaseEulerFoam` | two compressible phases with their own velocities and temperatures (Euler-Euler: drag, virtual mass, heat transfer), PIMPLE; see [multiphase.md](multiphase.md#twophaseeulerfoam-cases) | `PIMPLE` |
@@ -612,7 +615,28 @@ models that use it match v1912 on refined meshes, also in `interFoam`
 (gate damBreakWithObstacle_kOmegaSST in
 `tests/multiphase/openfoam_validation.sh`).
 
-Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
+Decomposed runs (`-parallel`, `pimpleFoam` and the other refining
+solvers) refine as v1912 does: each processor picks its refinement
+candidates from its own cells (a point value is the mean over that
+processor's cells only), the consistency and buffer layers are global,
+children stay on their parent's processor, and processor patches keep
+their mapped values until the field is next evaluated, as v1912 leaves
+them (the momentum gradients, the coupled source of the vector solve and
+the `ddtCorr` interpolation of the old velocity all see those stale
+values). The case needs the processor addressing files from
+`decomposePar` and the undecomposed `constant/polyMesh`. A decomposed
+run restarts from the processor meshes written at the start time (by
+OpenFOAM or Vela): they are assembled into one mesh, the refinement is
+replayed onto it, and cells refined before the restart can be unrefined.
+Cell, face and point zones follow the refinement as in serial runs and
+are split between the processors as `decomposePar` splits them.
+Gates cavityRefineParallel (3 processors, refinement and unrefinement),
+cavityRefineParallelRestart, cavityRefineParallelFromVela,
+cellZoneRefineParallel, prismRefineZonesParallel and
+prismRefineZonesParallelRestart (1e-10, zone members compared).
+
+Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes),
+a refined `constant/polyMesh` and `cyclic` patches in decomposed runs,
 `correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), other turbulence models, other turbulence models or multi-component mixtures in `rhoPimpleFoam`, a refined `constant/polyMesh`
 with `cyclic` patches, the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
@@ -1472,6 +1496,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kEpsilon | nutkRoughWallFunction (transitional and fully rough Ks+), nutUWallFunction, nutURoughWallFunction and nutTabulatedWallFunction (wallFunctionTable Spalding table) on the walls; 10 iterations from the non-uniform start | fields agree to about 1e-8 (nut 3e-8); each law changes nut by 2 to 37% against nutkWallFunction |
 | pitzDaily, simpleFoam, kEpsilon | kLowReWallFunction for k on both walls (default and custom coefficients); fixedShearStress (tau = -0.05 along x) on the upper wall; 10 iterations from the non-uniform start | fields agree to about 1e-9 |
 | TJunctionFan, pimpleFoam, kEpsilon | the tutorial's fan cyclic (jumpTable polynomial), wall baffles and fanPressure inlet from createBaffles; linearUpwind U (limitedLinearV follows round-off even without the fan); adjustable step, 19 steps to 0.02 s | identical time steps; fields agree to about 1e-9 (k, nut 7e-9) |
+| pipeSwirlInlet and pipeScaledInlet, simpleFoam, realizableKE | the pipe sector with cyclic sides and a `swirlInletVelocity` inlet (tangential velocity tabulated against the radius), then the same as the `refValue` of a `scaledFixedValue` scaled 0.5 to 1.5 over the iterations; the tutorial's `cache { grad(U); }` is removed (v1912 reuses the grad(U) the turbulence model cached before the inlet first updated) | fields agree to about 1e-11 |
 | planarContraction and planarPoiseuille, pimpleFoam, Maxwell | tutorial schemes (vanAlbada sigma), 100 and 400 steps, solver tolerance 1e-14; must-fail control scales nuM by 1.001 | identical time steps; U, p and sigma agree to about 1e-11 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |

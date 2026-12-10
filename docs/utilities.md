@@ -38,6 +38,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |
 | `vela patchSummary` | patchSummary | done |
+| `vela createZeroDirectory` | createZeroDirectory | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 
@@ -1269,6 +1270,119 @@ compares 13 selections (and what two `-rm` runs leave) on a case with odd
 time names (`1e-05`, `1.5e+2`, `007`, `0.orig`) and processor directories,
 plus a must-fail control, and foamListRegions with four argument sets on
 every tutorial that has `constant/regionProperties`: all identical.
+
+## createZeroDirectory
+
+```bash
+vela createZeroDirectory [-case <dir>] [-templateDir <dir>] [-parallel]
+```
+
+Writes the `0/` fields the case's solver and turbulence model need, from
+`system/[<region>/]caseProperties` and OpenFOAM's case set-up templates,
+as OpenFOAM v1912's createZeroDirectory does. The templates are
+OpenFOAM's own files: `$WM_PROJECT_DIR/etc/caseDicts/createZeroDirectoryTemplates`
+or `-templateDir` (VelaCFD does not ship them; without either it refuses).
+
+- Fields: `solvers/<application>` (`fluidFields`, `solidFields` for the
+  solid regions of `constant/regionProperties` when `multiRegion`), plus
+  the fields of `models/turbulence/<model>` (the RAS or LES model of
+  `constant/[<region>/]turbulenceProperties`, else laminar).
+- Patch entries: `boundaryConditions/<fluid|solid>/<category>` merged with
+  the solver type's version; `OPTIONS` pick sub-dictionaries of the
+  `*Options` files by the condition's `options`; `VALUE` stands for the
+  condition's `values`. A patch takes the last condition whose `patches`
+  names it, matches it (quoted pattern) or names one of its groups;
+  constraint patches get their own type and the internal field's value.
+- Output: the dictionary re-read with the caseProperties included and every
+  `${...}` expanded, written as OpenFOAM writes dictionaries (single-space
+  tokens, 6 digits); other caseProperties top-level entries stay, first.
+- The boundary file is rewritten: zero-face patches dropped (summed over
+  processors), non-constraint, non-mapped patches typed `wall` (category
+  wall) or `patch`; header format follows `writeFormat`.
+- `-parallel` writes every `processor*` directory.
+
+Refused: meshes in time directories, `writeCompression`, binary boundary
+files holding numbers other than labels, dictionary entries in the
+templates. Unknown categories, types and options, undefined patches and
+VALUEs the condition does not set stop as in OpenFOAM.
+
+### Validation
+
+The `createZeroDirectory` section of `tests/utilities/openfoam_validation.sh`
+compares the log, every field and the rewritten boundary files on the three
+tutorials (cavity; motorBike and snappyMultiRegionHeater with boundary
+files standing in for the snappyHexMesh meshes), kEpsilon and laminar
+variants with pattern/group selectors and extra caseProperties entries,
+`-parallel`, three cases both tools stop on, and a must-fail control: all
+identical.
+
+## PDRblockMesh
+
+```bash
+vela PDRblockMesh [-case <dir>] [-dict <file>] [-noClean] [-time <time>]
+```
+
+Writes a rectilinear polyMesh from `system/PDRblockMeshDict`, as OpenFOAM
+v1912's PDRblockMesh does: for each of `x`, `y`, `z` the control `points`
+(times `scale`), `nCells` per segment and optional expansion `ratios`
+(negative means the inverse); `boundary` entries name a type and the block
+faces they take (0/1 x-min/max, 2/3 y, 4/5 z); the faces no entry takes go
+to `defaultPatch` (`defaultFaces`, `empty`). Point, face and patch order,
+the boundary file and the log are OpenFOAM's (duplicate, invalid and
+already-used faces are ignored with its warnings).
+
+### Validation
+
+The `PDRblockMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the mesh and the log for the three tutorials that run it and 11
+variants (no ratios, uniform lists, scale, default patch, ignored faces,
+one-cell segments, non-monotonic and miscounted inputs, `-time`, `-noClean`,
+`-dict`): all identical.
+
+## chemkinToFoam
+
+```bash
+vela chemkinToFoam [-newFormat] <CHEMKINFile> <CHEMKINThermodynamicsFile> \
+    <CHEMKINTransport> <FOAMChemistryFile> <FOAMThermodynamicsFile>
+```
+
+Converts a CHEMKIN III mechanism and thermodynamics file (and an
+OpenFOAM-format transport dictionary, e.g. `".*" { transport { As 0; Ts 0; } }`)
+into the `reactions` and `thermo` files of OpenFOAM's
+`foamChemistryReader`, as OpenFOAM v1912's chemkinToFoam does: the same
+bytes.
+
+- The CHEMKIN files are tokenised as OpenFOAM's scanner does (longest
+  match, fixed-width thermo records, `!` comments, `&` continuations);
+  ELEMENTS (with isotope weights), SPECIES, THERMO [ALL] and REACTIONS
+  [units] sections, in either file.
+- Reactions: irreversible `=>`, reversible `=`/`<=>`, `REV` (non-equilibrium
+  reversible); `+M` third bodies with efficiencies, `(+M)`/`(+specie)`
+  fall-off with `LOW` (unimolecular) or `HIGH` (chemically activated) and
+  Lindemann, `TROE` (3 or 4 coefficients) or `SRI` (3 or 5); `LT`/`RLT`
+  Landau-Teller, `JAN` Janev, `FIT1` power series; `FORD`/`RORD` orders,
+  `UNITS`, `DUP`. A is converted to kmol/m^3 units, Ta = E/R in the
+  reaction's energy units.
+- Thermo: JANAF coefficients (through OpenFOAM's x R / R round trip),
+  molecular weights from CHEMKIN's periodic table, Sutherland `As`/`Ts`
+  from the transport dictionary, element counts; species in OpenFOAM's
+  hash-table order.
+- `-newFormat`: specie names may contain spaces (read as `_`).
+
+Errors stop as in OpenFOAM (unknown species, elemental imbalance, wrong
+coefficient counts, unsupported `HV`/`TDEP`/`EXCI`/`MOME`/`XSMI`). The
+solvers read CHEMKIN files directly too (`chemistryReader chemkinReader`,
+see [chem.md](chem.md)).
+
+### Validation
+
+The `chemkinToFoam` section of `tests/utilities/openfoam_validation.sh`
+compares both files byte for byte on every tutorial CHEMKIN set (gri, h2,
+ic8h18, nc7h16, GRI-Mech of the reactingFoam tutorials: up to 3796
+reactions and 1406 species), a crafted mechanism using every rate type and
+keyword in four energy units with and without `-newFormat`, and checks
+that both tools stop with the same message on 11 faulty mechanisms: all
+identical.
 
 ## patchSummary
 
