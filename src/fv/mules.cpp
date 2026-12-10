@@ -534,6 +534,16 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
     psi.correctBoundaryConditions();
 }
 
+namespace {
+
+// V0 + f (V - V0) per cell. A free function: nvcc allows no device lambda in
+// a constructor.
+void interpolateVolumes(label nc, const scalar* V0, const scalar* V, scalar f, scalar* out) {
+    parallel_for(nc, VELA_LAMBDA(label c) { out[c] = V0[c] + f * (V[c] - V0[c]); });
+}
+
+}  // namespace
+
 SubCycleVolumes::SubCycleVolumes(const FvContext& ctx, double tFrac, double t0Frac)
     : prevV_(tlVsc), prevV0_(tlVsc0) {
     const FvView v = ctx.view();
@@ -544,18 +554,14 @@ SubCycleVolumes::SubCycleVolumes(const FvContext& ctx, double tFrac, double t0Fr
     const scalar* V0 = v.m.V0;
     if (tFrac < 1 - small) {
         V_ = Array<scalar>(nc);
-        scalar* out = V_.data();
-        const scalar f = static_cast<scalar>(tFrac);
-        parallel_for(nc, VELA_LAMBDA(label c) { out[c] = V0[c] + f * (V[c] - V0[c]); });
+        interpolateVolumes(nc, V0, V, static_cast<scalar>(tFrac), V_.data());
         tlVsc = V_.data();
     } else {
         tlVsc = nullptr;
     }
     if (t0Frac > small) {
         V0_ = Array<scalar>(nc);
-        scalar* out = V0_.data();
-        const scalar f = static_cast<scalar>(t0Frac);
-        parallel_for(nc, VELA_LAMBDA(label c) { out[c] = V0[c] + f * (V[c] - V0[c]); });
+        interpolateVolumes(nc, V0, V, static_cast<scalar>(t0Frac), V0_.data());
         tlVsc0 = V0_.data();
     } else {
         tlVsc0 = nullptr;
