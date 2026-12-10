@@ -181,6 +181,14 @@ OpenFOAM v1912 unless noted:
   start-up, and the sampled values are sent each time the condition is
   updated (checked on pitzDailyMapped cut between the inlet and the sampled
   cells).
+- `mappedVelocityFlux` (OpenFOAM's mappedVelocityFluxFixedValue, velocity
+  only, serial runs): the boundary velocity of the faces sampled by the
+  mapped patch (`sampleMode nearestPatchFace` or `nearestFace`; nearestCell
+  is an error, as in OpenFOAM), and each time it updates the patch's own
+  flux (`phi`) is overwritten with the sampled faces' flux, keeping the sign
+  it has there (an outlet's outflow flux stays positive on the inlet; faces
+  sampling internal faces get zero). Checked on the two pitzDailyMapped
+  variants above (pitzDailyMappedFluxPatchFace, pitzDailyMappedFluxFace).
 - `codedFixedValue` and `codedMixed`: values (or mixed parameters) from C++
   in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`

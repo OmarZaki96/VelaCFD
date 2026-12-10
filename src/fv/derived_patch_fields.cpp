@@ -1344,11 +1344,38 @@ scalar magOf(const T& v) {
 }  // namespace
 
 template <class T>
-MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec)
-    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, withValue(spec), "mapped") {
-    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "mapped");
+MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool flux)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, withValue(spec),
+                         flux ? "mappedVelocityFlux" : "mapped") {
+    const char* type = flux ? "mappedVelocityFlux" : "mapped";
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
     const Patch& p = ctx.patches()[patchi];
     const std::string& pn = p.name;
+    if (flux) {
+        // mappedVelocityFluxFixedValueFvPatchField: the mesh patch's
+        // sampling only; the flux is "phi" unless named.
+        if (p.mapping.sampleMode == "nearestCell") {
+            throw std::runtime_error("patch " + pn + ": " + type + " can not be used in nearestCell mode");
+        }
+        if (!p.mapping.sampleRegion.empty() && this->size_ > 0 && p.mapping.sampleCells.empty()) {
+            io::refuse("mappedSampleRegion",
+                       "patch " + pn + ": " + type + " sampling another region (" + p.mapping.sampleRegion +
+                           ") is not supported");
+        }
+        if (static_cast<label>(p.mapping.sampleCells.size()) != this->size_) {
+            throw std::runtime_error("patch " + pn + ": " + type + " needs a mappedPatch or mappedWall patch");
+        }
+        if (parallel::active()) {
+            io::refuse("mappedVelocityFluxParallel",
+                       "patch " + pn + ": " + type + " is supported in serial runs only");
+        }
+        fluxName_ = word(d, "phi", "phi");
+        sampleCells_.assign(p.mapping.sampleCells);
+        samplesFaces_ = p.mapping.samplesFaces;
+        fluxBuf_.resize(this->size_);
+        area_ = patchArea(ctx, patchi);
+        return;
+    }
     // Patches sampling another region have no sample cells (see
     // resolveMappedPatches).
     if (p.mapping.sampleCells.empty() && this->size_ > 0 && !p.mapping.sampleRegion.empty()) {
@@ -1431,6 +1458,10 @@ void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     T* rv = this->refValue().data();
     if (n > 0) gatherKernel(n, sampleCells_.data(), source, rv);
     exchangeRemote(source, rv);  // before any early return: other ranks may wait on it
+    if (!fluxName_.empty()) {
+        mapFlux();
+        return;
+    }
     if (n == 0 && !(setAverage_ && parallel::active())) return;
     if (!setAverage_) return;
     // mappedPatchFieldBase::mappedField: scale to the target mean, or shift
@@ -1452,6 +1483,20 @@ void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     } else {
         affineKernel(n, scalar(1), average_ - mean, rv);
     }
+}
+
+template <class T>
+void MappedPatchField<T>::mapFlux() {
+    const label n = this->size_;
+    if (n == 0) return;
+    const SurfaceField<scalar>* phi = this->ctx_.registry().surfaceScalar(fluxName_);
+    if (!phi) return;  // before the flux exists
+    // The sampled faces' flux, then written over this patch's flux.
+    scalar* pb = const_cast<scalar*>(phi->boundaryData());
+    gatherKernel(n, sampleCells_.data(), static_cast<const scalar*>(pb), fluxBuf_.data());
+    const scalar* src = fluxBuf_.data();
+    scalar* dst = pb + this->bstart_;
+    parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
 }
 
 // ------------------------------------------------------ freestream U and p

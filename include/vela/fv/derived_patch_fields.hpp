@@ -471,15 +471,27 @@ private:
 // cells sampled by the mesh patch (mappedPatch / mappedWall, sampleMode
 // nearestCell, interpolationScheme cell), optionally scaled or offset so
 // that the area-weighted patch mean is `average` (setAverage).
+//
+// mappedVelocityFlux (OpenFOAM mappedVelocityFluxFixedValue; velocity only, `flux` = true): the sampled
+// patch's boundary velocity (sampleMode nearestPatchFace or nearestFace),
+// and on every update the face flux `phi` of this patch is overwritten with
+// the sampled faces' flux, as OpenFOAM does (the sampled flux keeps the
+// sign it has on the sampled face).
 template <class T>
 class MappedPatchField : public MixedPatchField<T> {
 public:
-    MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool flux = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // Overwrites the patch flux (public: CUDA device lambdas cannot be
+    // defined in private members).
+    void mapFlux();
 
 private:
     void exchangeRemote(const T* source, T* rv);
+
+    std::string fluxName_;  // mappedVelocityFluxFixedValue: the flux it sets
+    Array<scalar> fluxBuf_;
 
     Array<label> sampleCells_;   // -1 for faces sampled on another rank
     bool samplesFaces_ = false;  // nearestPatchFace: sampleCells_ are boundary faces

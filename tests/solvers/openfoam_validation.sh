@@ -734,6 +734,16 @@ sed -i "/^    inlet\$/,/^    }\$/{s/nearestCell;/nearestFace;/;s/samplePatch .*;
     "$c25/constant/polyMesh/boundary"
 grep -q "nearestFace;" "$c25/constant/polyMesh/boundary" || { echo "pitzDailyMappedFace: boundary edit failed"; exit 1; }
 cases+=("pitzDailyMappedFace pisoFoam velaPimple 0.0002 U p phi nut k")
+# mappedVelocityFlux on the same two inlets: the sampled boundary velocity,
+# and the inlet flux overwritten by the sampled faces' flux (outflow-signed
+# outlet fluxes, or zero for faces sampling internal faces) each time the
+# condition updates, as OpenFOAM does.
+for m in PatchFace Face; do
+    cf="$WORK/pitzDailyMappedFlux$m"
+    newCase "$WORK/pitzDailyMapped$m" "$cf"
+    bc "$cf" U inlet "type mappedVelocityFlux; value uniform (10 0 0);"
+    cases+=("pitzDailyMappedFlux$m pisoFoam velaPimple 0.0002 U p phi nut k")
+done
 
 # Detached-eddy simulation on the same LES pitzDaily set-up: Spalart-Allmaras
 # DES/DDES/IDDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega

@@ -672,6 +672,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedMean",
             "scaledFixedValue",
             "mapped",
+            "mappedVelocityFlux",
             "codedFixedValue",
             "codedMixed",
             "freestream",
@@ -791,6 +792,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<CodedPatchField<T>>(ctx, patchi, spec, t == "codedMixed");
+        }
+    }
+    if (t == "mappedVelocityFlux") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, true);
         }
     }
     if (t == "mapped") {
