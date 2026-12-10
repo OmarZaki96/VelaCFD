@@ -1498,4 +1498,44 @@ private:
     std::vector<Zone> zones_;
 };
 
+// psi/rhoReactionThermoMoleFractions: X_<specie> = W Y_k / W_k with W the
+// local mixture's molecular weight, written with the solver's fields (the
+// fractions of the previous time step, as OpenFOAM v1912).
+class MoleFractions : public FunctionObject {
+public:
+    MoleFractions(Host& host, std::string name, const io::Dictionary& dict, bool rho);
+    std::string type() const override {
+        return rho_ ? "rhoReactionThermoMoleFractions" : "psiReactionThermoMoleFractions";
+    }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    void calculate();
+    bool rho_;
+    std::vector<std::unique_ptr<fv::volScalarField>> X_;
+    io::DimensionSet dims_;
+};
+
+// psi/rhoSpecieReactionRates: for every reaction r and specie k the
+// volume average over the region (all cells or a cellZone) of omega_r W_k
+// (v1912 calculateRR: the net molar rate of the reaction times the
+// specie's molecular weight, whether or not the specie takes part), into
+// <name>/<start>/<type>.dat at each write.
+class SpecieReactionRates : public FunctionObject {
+public:
+    SpecieReactionRates(Host& host, std::string name, const io::Dictionary& dict, bool rho);
+    std::string type() const override { return rho_ ? "rhoSpecieReactionRates" : "psiSpecieReactionRates"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    bool rho_;
+    bool all_ = true;
+    std::string region_;
+    std::vector<label> cells_;
+    long long nCells_ = 0;
+    double volume_ = 0;
+};
+
 }  // namespace vela::functionObjects

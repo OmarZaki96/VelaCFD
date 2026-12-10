@@ -34,6 +34,7 @@
 
 namespace vela::thermo {
 class FluidThermo;
+class Chemistry;
 }  // namespace vela::thermo
 
 namespace vela::functionObjects {
@@ -82,6 +83,8 @@ public:
     // The fluid's thermophysical state in compressible solvers (T, psi, mu,
     // alpha), or null.
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
+    // The finite-rate chemistry (reacting solvers with the chemistry on).
+    virtual const thermo::Chemistry* chemistry() const { return nullptr; }
     // -postProcess: fields are read from time directories, nothing is solved.
     virtual bool postProcessing() const { return false; }
     // Ends the run. now: after this time step, writing the fields

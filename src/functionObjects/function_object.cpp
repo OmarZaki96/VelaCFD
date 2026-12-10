@@ -482,12 +482,16 @@ std::vector<std::string> availableTypes() {
                                   "probes",
                                   "processorField",
                                   "proudmanAcousticPower",
+                                  "psiReactionThermoMoleFractions",
+                                  "psiSpecieReactionRates",
                                   "randomise",
                                   "readFields",
                                   "removeRegisteredObject",
                                   "reference",
                                   "regionSizeDistribution",
                                   "residuals",
+                                  "rhoReactionThermoMoleFractions",
+                                  "rhoSpecieReactionRates",
                                   "runTimeControl",
                                   "scalarTransport",
                                   "setFlow",
@@ -556,6 +560,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "DESModelRegions") return std::make_unique<DESModelRegions>(host, name, dict);
     if (type == "fluxSummary") return std::make_unique<FluxSummary>(host, name, dict);
     if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
+    if (type == "psiReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, false);
+    if (type == "rhoReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, true);
+    if (type == "psiSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, false);
+    if (type == "rhoSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, true);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
     if (type == "removeRegisteredObject") return std::make_unique<RemoveRegisteredObject>(host, name, dict);
     if (type == "fieldValueDelta") return std::make_unique<FieldValueDelta>(host, name, dict);

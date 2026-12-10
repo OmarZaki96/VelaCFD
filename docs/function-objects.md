@@ -64,6 +64,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. Vela integrates to 1e-13 whatever the `solver`, so results match OpenFOAM to its ODE tolerance; `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; cellPoint interpolation is refused |
 | `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; in decomposed runs every processor runs every call, as v1912 |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
+| `psiReactionThermoMoleFractions`, `rhoReactionThermoMoleFractions` | `X_<specie>` fields | [details](#mole-fractions-and-specie-reaction-rates) |
+| `psiSpecieReactionRates`, `rhoSpecieReactionRates` | `<type>.dat` | [details](#mole-fractions-and-specie-reaction-rates) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -833,6 +835,40 @@ Writes the listed `objects` at write times. A field already in the time
 directory (written by the solver or by an earlier function object) is left
 as it is; a field the run holds but does not write, such as `nuEff`, is
 written; anything else is reported as ignored.
+
+## Mole fractions and specie reaction rates
+
+These run in the multi-species solvers (reactingFoam, rhoReactingFoam,
+rhoReactingBuoyantFoam). The `psi` forms need an hePsiThermo mixture and
+the `rho` forms an heRhoThermo one; the other combination stops the run,
+as OpenFOAM's "Cannot find thermodynamics model" does.
+
+- `psi/rhoReactionThermoMoleFractions` writes `X_<specie> = W Y_k / W_k`
+  for every specie (W: the local mixture's molecular weight, on cells and
+  boundary faces; `calculated` patches, dimensionless). As in OpenFOAM
+  v1912, the fractions are computed when the object is created and each
+  time it executes, and they are written with the solver's fields, so a
+  time directory holds the fractions of the previous time step (OpenFOAM
+  runs function objects at the start of the next step).
+- `psi/rhoSpecieReactionRates` writes, for every reaction r (one row each)
+  and every specie k (one column each, in the mixture's order), the volume
+  average of `omega_r W_k` over `regionType all` (default) or a `cellZone`
+  (`name`): omega_r is the net molar rate of the reaction at the current
+  state (c = rho Y/W, no Treact test). As in v1912 (`calculateRR`), the
+  value is omega_r times the molecular weight of each specie whether or
+  not the specie takes part in the reaction. The header lists the region,
+  cells, volume, nSpecie and nReaction; each write ends with two blank
+  lines. It needs the chemistry switched on (Vela has no chemistry model
+  otherwise).
+
+`tests/combustion/reacting_validation.sh` compares both with OpenFOAM
+v1912 on counterFlowFlame2D with the chemistry on, to 0.1 s: the `X_`
+fields as reactingFoam (psi) and as rhoReactingFoam and
+rhoReactingBuoyantFoam (rho) agree to 1e-9, the reaction-rate tables (all
+cells and a cellZone) to 4e-9, and the tables of the GRI-Mech 3.0 cases
+(325 reactions, seulex and Rosenbrock34) to 3.5e-10. Rates below 1e-12 of
+the largest in a table are compared at that scale: they come from radicals
+whose concentrations are under the chemistry solvers' tolerances.
 
 ## Running function objects on existing results (-postProcess)
 
