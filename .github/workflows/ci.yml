@@ -183,6 +183,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
       - name: Install VTK (vtkOpenFOAMReader check)
         if: matrix.shard == 'heat-a'
         run: |
@@ -192,11 +193,35 @@ jobs:
         with:
           name: gates-build
           path: build
+      - name: Restore OpenFOAM results (pull requests)
+        # OpenFOAM's results are reused when the case and OpenFOAM are
+        # unchanged (ci/openfoam-gates/of_cache.py); runs on main always run
+        # OpenFOAM and save fresh results.
+        if: github.event_name != 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache
+          key: of-results-${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: of-results-${{ matrix.shard }}-
       - name: OpenFOAM validation gates
+        env:
+          VELA_OF_CACHE_DIR: ${{ runner.temp }}/of-cache
+          VELA_OF_CACHE_MODE: ${{ github.event_name == 'push' && 'record' || 'use' }}
         run: |
           chmod +x build/vela* build/tests/test_io_openfoam_cases
           source /usr/share/openfoam/etc/bashrc || true
+          python3 ci/openfoam-gates/of_cache.py install "$RUNNER_TEMP/of-shim"
+          export PATH="$RUNNER_TEMP/of-shim:$PATH"
           python3 ci/openfoam-gates/run_gates.py "${{ matrix.shard }}" --build build --work "$RUNNER_TEMP/gates"
+      - name: OpenFOAM result cache use
+        if: always()
+        run: python3 ci/openfoam-gates/of_cache.py stats "$RUNNER_TEMP/of-cache"
+      - name: Save OpenFOAM results (main)
+        if: always() && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/of-cache
+          key: of-results-${{ matrix.shard }}-${{ github.run_id }}
 
   openfoam-compat:
     # The required check: passes only when the build and every gate shard
@@ -227,15 +252,40 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: gates-build
           path: build
       - run: chmod +x build/vela*
+      - name: Restore OpenFOAM results (pull requests)
+        # OpenFOAM's results are reused when the case and OpenFOAM are
+        # unchanged (ci/openfoam-gates/of_cache.py); runs on main always run
+        # OpenFOAM and save fresh results.
+        if: github.event_name != 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache
+          key: of-results-collisions-${{ github.run_id }}
+          restore-keys: of-results-collisions-
       - name: Particle collision validation against OpenFOAM
+        env:
+          VELA_OF_CACHE_DIR: ${{ runner.temp }}/of-cache
+          VELA_OF_CACHE_MODE: ${{ github.event_name == 'push' && 'record' || 'use' }}
         run: |
           source /usr/share/openfoam/etc/bashrc || true
+          python3 ci/openfoam-gates/of_cache.py install "$RUNNER_TEMP/of-shim"
+          export PATH="$RUNNER_TEMP/of-shim:$PATH"
           tests/lagrangian/collision_validation.sh build "$RUNNER_TEMP/collisions"
+      - name: OpenFOAM result cache use
+        if: always()
+        run: python3 ci/openfoam-gates/of_cache.py stats "$RUNNER_TEMP/of-cache"
+      - name: Save OpenFOAM results (main)
+        if: always() && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/of-cache
+          key: of-results-collisions-${{ github.run_id }}
 
   lagrangian-dpm:
     # DPMFoam on the Goldschmidt tutorial against OpenFOAM: exact for 100
@@ -253,19 +303,49 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: gates-build
           path: build
       - run: chmod +x build/vela*
+      - name: Restore OpenFOAM results (pull requests)
+        # OpenFOAM's results are reused when the case and OpenFOAM are
+        # unchanged (ci/openfoam-gates/of_cache.py); runs on main always run
+        # OpenFOAM and save fresh results.
+        if: github.event_name != 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache
+          key: of-results-dpm-${{ github.run_id }}
+          restore-keys: of-results-dpm-
       - name: DPMFoam validation against OpenFOAM
+        env:
+          VELA_OF_CACHE_DIR: ${{ runner.temp }}/of-cache
+          VELA_OF_CACHE_MODE: ${{ github.event_name == 'push' && 'record' || 'use' }}
         run: |
           source /usr/share/openfoam/etc/bashrc || true
+          python3 ci/openfoam-gates/of_cache.py install "$RUNNER_TEMP/of-shim"
+          export PATH="$RUNNER_TEMP/of-shim:$PATH"
           tests/lagrangian/dpm_validation.sh build "$RUNNER_TEMP/dpm"
       - name: MPPICFoam validation against OpenFOAM
+        env:
+          VELA_OF_CACHE_DIR: ${{ runner.temp }}/of-cache
+          VELA_OF_CACHE_MODE: ${{ github.event_name == 'push' && 'record' || 'use' }}
         run: |
           source /usr/share/openfoam/etc/bashrc || true
+          python3 ci/openfoam-gates/of_cache.py install "$RUNNER_TEMP/of-shim"
+          export PATH="$RUNNER_TEMP/of-shim:$PATH"
           tests/lagrangian/mppic_validation.sh build "$RUNNER_TEMP/mppic"
+      - name: OpenFOAM result cache use
+        if: always()
+        run: python3 ci/openfoam-gates/of_cache.py stats "$RUNNER_TEMP/of-cache"
+      - name: Save OpenFOAM results (main)
+        if: always() && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/of-cache
+          key: of-results-dpm-${{ github.run_id }}
 
   adjoint-optimisation:
     # adjointOptimisationFoam (singleRun sensitivity maps) against OpenFOAM:
@@ -282,12 +362,37 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+          echo "VELA_OF_CACHE_SALT=openfoam-$(dpkg-query -W -f='${Version}' openfoam)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: gates-build
           path: build
       - run: chmod +x build/vela*
+      - name: Restore OpenFOAM results (pull requests)
+        # OpenFOAM's results are reused when the case and OpenFOAM are
+        # unchanged (ci/openfoam-gates/of_cache.py); runs on main always run
+        # OpenFOAM and save fresh results.
+        if: github.event_name != 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/of-cache
+          key: of-results-adjoint-${{ github.run_id }}
+          restore-keys: of-results-adjoint-
       - name: Adjoint optimisation (adjointOptimisationFoam) validation against OpenFOAM
+        env:
+          VELA_OF_CACHE_DIR: ${{ runner.temp }}/of-cache
+          VELA_OF_CACHE_MODE: ${{ github.event_name == 'push' && 'record' || 'use' }}
         run: |
           source /usr/share/openfoam/etc/bashrc || true
+          python3 ci/openfoam-gates/of_cache.py install "$RUNNER_TEMP/of-shim"
+          export PATH="$RUNNER_TEMP/of-shim:$PATH"
           tests/adjoint/adjoint_optimisation_validation.sh build "$RUNNER_TEMP/adjointOptimisation"
+      - name: OpenFOAM result cache use
+        if: always()
+        run: python3 ci/openfoam-gates/of_cache.py stats "$RUNNER_TEMP/of-cache"
+      - name: Save OpenFOAM results (main)
+        if: always() && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/of-cache
+          key: of-results-adjoint-${{ github.run_id }}
