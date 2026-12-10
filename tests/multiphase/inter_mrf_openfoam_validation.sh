@@ -13,6 +13,10 @@
 #   interIsoBox            the same with interIsoFoam (isoAdvector), 0.2 s
 #   multiphaseInterBox     multiphaseInterFoam mixerVessel2D (4 layered
 #                          phases, closed box: pRefCell), 0.1 s
+#   multiphaseInterEnergyBox  the same with the tutorial's energyTransport
+#                          function object and viscousDissipation fvOption
+#                          (T compared as T - 300; its control also switches
+#                          the dissipation off)
 #   driftFluxBox           driftFluxFoam RAS mixerVessel2D (sludge, kEpsilon)
 #   interMixingBox         interMixingFoam damBreak physics (three phases,
 #                          no surface tension), 0.1 s
@@ -193,6 +197,7 @@ regions (
     boxToCell { box (-1 0.2 -1) (2 0.5 1); fieldValues ( volScalarFieldValue alpha.oil 1 volScalarFieldValue alpha.air 0 ); }
     boxToCell { box (-1 -1 -1) (2 0.2 1); fieldValues ( volScalarFieldValue alpha.mercury 1 volScalarFieldValue alpha.air 0 ); }
 );'
+cp "$c/system/controlDict" "$WORK/multiphaseInterTutorialControlDict"
 # The tutorial's energyTransport function object and the nAlphaCorr entry
 # (unread in v1912's multiphaseMixture too) are left out.
 python3 - "$c/system/controlDict" <<'EOF'
@@ -206,6 +211,28 @@ EOF
 sed -i '/nAlphaCorr/d' "$c/system/fvSolution"
 controls "$c" 0.001 0.1 100
 cases+=("multiphaseInterBox multiphaseInterFoam 0.1 1e-9 U p_rgh p phi alpha.air alpha.water alpha.oil alpha.mercury")
+
+# The same box with the tutorial's energyTransport function object (T from
+# phase-weighted Cp and kappa, transported with rhoPhi) and its
+# viscousDissipation fvOption. Every phase gets nu 0.05 so that viscous
+# heating is the main source of T - 300 (0.065 K at 0.1 s, 15 times what
+# conduction alone gives). "write true;" and the option's "enabled" are unread
+# in v1912 (fv::option reads "active"; -strict flags them) and are left out.
+e="$WORK/multiphaseInterEnergyBox"
+rm -rf "$e"
+cp -r "$WORK/multiphaseInterBox" "$e"
+python3 - "$WORK/multiphaseInterTutorialControlDict" "$e/system/controlDict" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+f = s[s.find('functions'):]
+head, opts = f.split('fvOptions', 1)
+head = '\n'.join(l for l in head.split('\n') if not l.strip().startswith('write '))
+opts = '\n'.join(l for l in opts.split('\n') if not l.strip().startswith('enabled '))
+f = head + 'fvOptions' + opts
+open(sys.argv[2], 'a').write(f)
+PY
+sed -i -E 's/^(\s+nu\s+)[0-9.e-]+;/\10.05;/' "$e/constant/transportProperties"
+cases+=("multiphaseInterEnergyBox multiphaseInterFoam 0.1 1e-9 T@300 U p_rgh p phi alpha.air alpha.water alpha.oil alpha.mercury")
 
 c="$WORK/driftFluxBox"
 copyTutorial "$TUT/driftFluxFoam/RAS/mixerVessel2D" "$c"  # its own rotor/stator conditions
@@ -311,6 +338,19 @@ for entry in "${cases[@]}"; do
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"
+    fi
+    if [ "$name" = multiphaseInterEnergyBox ]; then
+        # Second control: viscous heating off ("active false") must change T.
+        rm -rf "${v}_control" && cp -r "$c" "${v}_control"
+        rm -rf "${v}_control"/0.[0-9]* "${v}_control"/log.*
+        sed -i 's/type            viscousDissipation;/type viscousDissipation; active false;/' "${v}_control/system/controlDict"
+        grep -q "active false" "${v}_control/system/controlDict" || { echo "$name: dissipation control did not apply"; fail=1; continue; }
+        vela "${v}_control" "${v}_control/log.vela" || { echo "$name: dissipation control run failed"; fail=1; continue; }
+        if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" "$t" T@300 > "${v}_control/compare.txt"; then
+            echo "  must-fail control (no viscous dissipation): PASSED the comparison"; fail=1
+        else
+            echo "  must-fail control (no viscous dissipation): detected (as required)"
+        fi
     fi
 done
 

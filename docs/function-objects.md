@@ -764,7 +764,22 @@ values from each processor's own faces.
   rhoCp nut/Prt, T) = 0` with `rhoCp = rhoInf Cp`, like scalarTransport.
   Single phase, incompressible, transient runs without relaxation of T;
   steady or relaxed runs are refused (v1912's relaxed solve differs from
-  this form in a way not reproduced yet), as are phases and fvOptions.
+  this form in a way not reproduced yet), as are `phases` lists and
+  fvOptions there.
+  With a `phaseThermos` dictionary (multiphaseInterFoam's mixerVessel2D
+  tutorial) it is the v1912 multiphase form: `Cp` and `kappa` are the
+  phase-fraction weighted sums over the listed phases, `rhoCp = rho Cp` with
+  `rho` the solver's density field, `phi` names the mass flux (`rhoPhi`), and
+  `ddt(rhoCp, T) + div(interpolate(Cp) phi, T) - Sp(ddt(rhoCp) +
+  div(rhoCpPhi), T) - laplacian(kappa + Cp nut rho/Prt, T)` is solved with
+  `rhoCp`'s old time from the previous step, relaxed when the equation has a
+  relaxation factor. Its `fvOptions` may hold one `viscousDissipation`
+  source for the field (`rho` a field name; `rhoInf` stops v1912 with a
+  dimension error and is an error here too); fv::option reads `active`, not
+  `enabled`. Euler time stepping only; compressible-form turbulence models
+  (driftFluxFoam, compressibleInterFoam) are refused, as v1912 stops there.
+  Validated in `tests/multiphase/inter_mrf_openfoam_validation.sh`
+  (T - 300 to 2e-11 with strong viscous heating).
 
 ## energySpectrum
 

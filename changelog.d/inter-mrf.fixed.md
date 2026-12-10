@@ -1,2 +1,2 @@
-- multiphaseInterFoam: a closed domain (no boundary fixing `p_rgh`) now reads `pRefCell`/`pRefValue` and anchors the pressure, as OpenFOAM does; before, the pressure level drifted.
+- multiphaseInterFoam: a closed domain (no boundary fixing `p_rgh`) now reads `pRefCell`/`pRefValue` and anchors the pressure level, as OpenFOAM does; before, it was left unanchored.
 - compressibleInterFoam: a phase's compressibility term is now off where its volume fraction is exactly 0 (OpenFOAM's `pos(0) = 0`); it was on, so the codes differed where an interface first reaches a cell (depthCharge gates now agree to 1e-7 or better at the end instead of 1e-6).
