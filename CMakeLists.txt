@@ -230,6 +230,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/species.cpp
   src/solvers/chem.cpp
   src/solvers/fire.cpp
+  src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
@@ -247,6 +248,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/reaction_function_objects.cpp
   src/functionObjects/extract_eulerian_particles.cpp
   src/functionObjects/cloud_function_objects.cpp
+  src/functionObjects/coded_function_object.cpp
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp

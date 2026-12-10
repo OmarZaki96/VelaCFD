@@ -864,8 +864,10 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     if (baffleRegion_)
         baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
                               std::max(1, case_.control().writePrecision));
-    if (beforeEnergy_) beforeEnergy_();
+    // (Radiation corrected before the energy equation: the coupled wall
+    // conditions updated with the equation see its new qr.)
     if (radiation_ && radiationBeforeEnergy_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
+    if (beforeEnergy_) beforeEnergy_();
     thermo_->updateEnergyBoundaries();
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();

@@ -94,13 +94,16 @@ void writeIfChanged(const fs::path& p, const std::string& text) {
 }  // namespace
 
 std::string generateSource(const Source& src) {
-    const std::string T = src.fieldType == "scalar" ? "Foam::scalar" : "Foam::vector";
+    const std::string T = src.fieldType == "vector" ? "Foam::vector" : "Foam::scalar";
     const std::string id = identifier(src.name);
+    const bool fo = src.kind == Source::Kind::functionObject;
     const char* typeName = src.kind == Source::Kind::fixedValue ? "codedFixedValue"
                            : src.kind == Source::Kind::mixed    ? "codedMixed"
+                           : fo                                 ? "coded function object"
                                                                 : "codedSource";
     const std::string base = src.kind == Source::Kind::fixedValue ? "Foam::codedFixedValueBase<" + T + ">"
                              : src.kind == Source::Kind::mixed    ? "Foam::codedMixedBase<" + T + ">"
+                             : fo                                 ? std::string("Foam::codedFunctionObjectBase")
                                                                   : "Foam::codedSourceBase<" + T + ">";
     const std::string where = escapeLiteral(src.where);
     std::ostringstream os;
@@ -112,14 +115,25 @@ std::string generateSource(const Source& src) {
     if (!src.localCode.empty()) os << "#line 1 \"" << where << "/localCode\"\n" << src.localCode << "\n";
     os << "namespace {\n"
        << "class " << id << " : public " << base << " {\n"
-       << "public:\n"
-       << "    explicit " << id << "(VelaCodedContext& c) : " << base << "(c) {}\n";
+       << "public:\n";
+    if (fo && !src.codeData.empty()) os << "#line 1 \"" << where << "/codeData\"\n" << src.codeData << "\n";
+    os << "    explicit " << id << "(VelaCodedContext& c) : " << base << "(c) {}\n";
     auto method = [&](const std::string& signature, const std::string& key, const std::string& body) {
         os << "    " << signature << " {\n";
         if (!body.empty()) os << "#line 1 \"" << where << "/" << key << "\"\n" << body << "\n";
         os << "    }\n";
     };
-    if (src.kind == Source::Kind::source) {
+    if (fo) {
+        auto fn = [&](const std::string& signature, const std::string& key, const std::string& body) {
+            os << "    " << signature << " {\n";
+            if (!body.empty()) os << "#line 1 \"" << where << "/" << key << "\"\n" << body << "\n";
+            os << "        return true;\n    }\n";
+        };
+        fn("bool read(const Foam::dictionary& dict)", "codeRead", src.codeRead);
+        fn("bool execute()", "codeExecute", src.codeExecute);
+        fn("bool write()", "codeWrite", src.codeWrite);
+        fn("bool end()", "codeEnd", src.codeEnd);
+    } else if (src.kind == Source::Kind::source) {
         method("void addSup(Foam::fvMatrix<" + T + ">& eqn, const Foam::label fieldi)", "codeAddSup", src.codeAddSup);
         method("void setValue(Foam::fvMatrix<" + T + ">& eqn, const Foam::label fieldi)", "codeSetValue",
                src.codeSetValue);
@@ -157,6 +171,14 @@ EntryFunction load(const Source& src, std::ostream& log) {
         fs::create_directories(dir);
         writeIfChanged(dir / "vela_coded_abi.h", abiHeaderText);
         writeIfChanged(dir / "vela_coded_api.H", apiHeaderText);
+        // OpenFOAM headers that codeInclude commonly names, all covered by
+        // vela_coded_api.H (others fail to compile with a clear message).
+        for (const char* h : {"fvCFD.H", "volFields.H", "surfaceFields.H", "pointField.H", "vectorField.H",
+                              "scalarField.H", "fvPatchFields.H", "fixedValueFvPatchFields.H", "fvMesh.H", "Time.H",
+                              "dictionary.H", "mathematicalConstants.H", "unitConversion.H", "OSspecific.H",
+                              "dimensionedScalar.H", "dimensionedVector.H", "fvPatch.H", "polyPatch.H",
+                              "fvMatrices.H", "fvMatrix.H"})
+            writeIfChanged(dir / h, "#include \"vela_coded_api.H\"\n");
         writeIfChanged(dir / "code.C", source);
         log << "Creating new library in \"" << lib.string() << "\"\n";
         const fs::path tmp = lib.string() + ".tmp" + std::to_string(::getpid());
