@@ -324,6 +324,7 @@ void printHelp() {
               << "  surfacePointMerge merge surface points closer than a distance\n"
               << "  surfaceSplitByPatch write each surface region to its own file\n"
               << "  surfaceFind      nearest surface vertex and face centre to a point\n"
+              << "  surfaceOrient    orient surface triangles consistently about a point\n"
               << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
               << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
               << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
@@ -413,6 +414,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfacePointMerge(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitByPatch")
         return utilities::runSurfaceSplitByPatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceOrient")
+        return utilities::runSurfaceOrient(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFind")
         return utilities::runSurfaceFind(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshInfo")

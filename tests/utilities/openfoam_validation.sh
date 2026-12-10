@@ -111,6 +111,10 @@
 #                 output bytes (date line dropped) for a small OBJ and the
 #                 tutorial motorBike/flange/blob surfaces in every format,
 #                 -group, -scale, -precision, binary STL input
+#   surfaceOrient `vela surfaceOrient` against surfaceOrient: log and
+#                 output bytes for an inconsistent cube (closed and open;
+#                 nearest vertex/edge/face, inside), the foamyHexMesh
+#                 tutorial calls and a scrambled flange; -usePierceTest refused
 #   flattenMesh   `vela flattenMesh` against flattenMesh: points and log
 #                 for a perturbed pitzDaily (z and y normals, binary, points
 #                 in a time directory) and a 3-D mesh both must refuse
@@ -3016,6 +3020,88 @@ OBJ
     SC_VELA_INPUT=$S/ctl.obj sc_pair surfaceConvert_control "$S/small.obj" out.obj control
     if [ "$a" != "$b" ]; then echo "ok   surfaceMeshInfo_control (must-fail control failed as it should)"
     else echo "FAIL surfaceMeshInfo_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceOrient; then
+    S=$WORK/so-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # A unit cube with inconsistent triangles, a duplicated (non-manifold)
+    # face, and an open variant: points nearest a vertex, an edge, a face,
+    # inside and on the surface.
+    cat >"$S/cube.obj" <<'OBJ'
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0 0 1
+v 1 0 1
+v 1 1 1
+v 0 1 1
+g bottom
+f 1 3 2
+f 1 4 3
+g top
+f 5 6 7
+f 5 8 7
+g sides
+f 1 2 6
+f 1 6 5
+f 2 3 7
+f 2 7 6
+f 3 4 8
+f 3 8 7
+f 4 1 5
+f 4 5 8
+g lid
+f 1 2 3
+OBJ
+    grep -v '^f 5 8 7$\|^f 1 2 3$' "$S/cube.obj" >"$S/open.obj"
+    i=0
+    for f in cube open; do
+        for p in '(2 2 2)' '(2 2 0.5)' '(0.5 0.5 3)' '(0.5 0.5 0.5)' '(0 0 0)'; do
+            i=$((i + 1))
+            st_pair surfaceOrient "surfaceOrient_${f}_$i" "$S/$f.obj" @ "$p" out.obj
+            st_pair surfaceOrient "surfaceOrient_${f}_${i}_inside" "$S/$f.obj" -inside @ "$p" out.stl
+        done
+    done
+    st_pair surfaceOrient surfaceOrient_cube_scaleVtk "$S/cube.obj" -scale 2 @ '(1 1 3)' out.vtk
+    st_pair surfaceOrient surfaceOrient_cube_stlb "$S/cube.obj" @ '(1 2 3)' out.stlb
+    # The tutorial calls (foamyHexMesh simpleShapes, mixerVessel), and the
+    # flange with a third of its triangles flipped.
+    FT=$TUT/mesh/foamyHexMesh
+    for f in cone sphere; do
+        [ -f "$FT/simpleShapes/constant/triSurface/$f.stl" ] &&
+            st_pair surfaceOrient "surfaceOrient_$f" "$FT/simpleShapes/constant/triSurface/$f.stl" @ -inside '(0 -0.5 0)' out.stl
+    done
+    R=$FT/mixerVessel/constant/triSurface/rawSurfaces
+    for f in shaft shaftRotating stirrer; do
+        [ -f "$R/$f.stl" ] && st_pair surfaceOrient "surfaceOrient_$f" "$R/$f.stl" -inside @ '(0 0.1 1)' out.stl
+    done
+    if [ -f "$TUT/resources/geometry/flange.stl.gz" ]; then
+        gunzip -c "$TUT/resources/geometry/flange.stl.gz" | python3 -c '
+import sys, random
+random.seed(7)
+lines = sys.stdin.read().split("\n"); out = []; i = 0
+while i < len(lines):
+    if lines[i].strip().startswith("outer loop"):
+        v = lines[i + 1:i + 4]
+        if random.random() < 0.3: v = [v[1], v[0], v[2]]
+        out += [lines[i]] + v; i += 4
+    else:
+        out.append(lines[i]); i += 1
+sys.stdout.write("\n".join(out))' >"$S/flange.stl"
+        st_pair surfaceOrient surfaceOrient_flangeScrambled "$S/flange.stl" @ '(0.01 0.02 -0.03)' out.obj
+        st_pair surfaceOrient surfaceOrient_flangeScrambledInside "$S/flange.stl" -inside @ '(100 100 100)' out.stl
+    fi
+    rc=0; (cd "$S" && "$BUILD/vela" surfaceOrient -usePierceTest cube.obj '(2 2 2)' x.obj >/dev/null 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   surfaceOrient -usePierceTest refused"; else echo "FAIL surfaceOrient -usePierceTest exit code $rc"; fail=1; fi
+    # Must-fail control: the point taken as inside by VelaCFD only.
+    (cd "$S" && surfaceOrient cube.obj '(2 2 2)' a.obj >/dev/null 2>&1 &&
+        "$BUILD/vela" surfaceOrient -inside cube.obj '(2 2 2)' b.obj >/dev/null 2>&1)
+    if ! cmp -s <(grep -v '^# Wavefront' "$S/a.obj") <(grep -v '^# Wavefront' "$S/b.obj"); then
+        echo "ok   surfaceOrient_control (must-fail control failed as it should)"
+    else echo "FAIL surfaceOrient_control: must-fail control passed"; fail=1; fi
     rm -rf "${S:?}"
 fi
 

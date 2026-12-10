@@ -761,6 +761,23 @@ does (OBJ or STL read as MeshedSurface: polygons kept, faces sorted by
 zone). Validated in the `surfaceConvert` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## surfaceOrient
+
+```bash
+vela surfaceOrient [-inside] [-scale <factor>] <input> "(x y z)" <output>
+```
+
+Orients the triangles of a surface so that the point is outside (or inside
+with `-inside`), as OpenFOAM's surfaceOrient does: each connected part is
+first made consistent from its lowest triangle, then the triangle nearest
+the point decides the side of its part (face normal, or the mean normal of
+the edge it is nearest, or the nearest edge at a vertex), until every part
+is decided. Open edges and edges with more than two triangles stop the
+walk. Input and output formats as surfaceConvert. `-usePierceTest` is
+refused. Validated in the `surfaceOrient` section of
+`tests/utilities/openfoam_validation.sh` (an inconsistent cube, open and
+closed, the foamyHexMesh tutorial calls and a scrambled flange).
+
 ## surfacePointMerge and surfaceSplitByPatch
 
 ```bash
