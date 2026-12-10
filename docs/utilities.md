@@ -734,8 +734,10 @@ The mesh, its zones, `meshModifiers` (the last action), the volume fields
 (the emptied patches with empty values) and `meshPhi` (the swept volumes of
 the point motion OpenFOAM does after each change) are written at the next
 time (over the original with `-overwrite`) with at least 10 digits, plus
-`uniform/time` when that time is a write time. Refused: volume fields when a
-sliding match leaves faces in the master or slave patch, input point zones,
+`uniform/time` when that time is a write time. Where a partial match leaves
+faces in the master or slave patch, their patch values come from the face
+each new face was cut from. Refused: nonuniform patch entries other than
+`value` (such as a mixed `refValue`) on such patches, input point zones,
 faces of the two patches already in a face zone, and `-intermediate` with
 more than one action.
 

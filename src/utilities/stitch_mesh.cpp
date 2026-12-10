@@ -5,8 +5,9 @@
 // patches (perfectInterface; `-perfect`, or `match perfect;` entries of
 // system/stitchMeshDict) and sliding-interface matches (integral, the
 // command-line default, and partial; sliding_interface.cpp does the
-// coupling). Volume fields are refused when a sliding match leaves faces
-// in the master or slave patch.
+// coupling). Patch values of faces a partial match leaves in the master or
+// slave patch are mapped from the face they were cut from (other
+// nonuniform patch entries there are refused).
 //  - each perfect action adds the face zone <master><slave>CutFaceZone (master
 //    faces, no flips), matches every slave point to a master point and
 //    every master face centre to a slave face centre (matchPoints, within
@@ -336,6 +337,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
 
         std::string modifierText;
         std::size_t actioni = 0;
+        std::vector<label> lastFaceMap;  // of the last sliding action: new face -> old (master) face
+        std::vector<Patch> lastOldPatches;
         // fvMesh::movePoints after every action: meshPhi = swept volumes of the
         // faces from polyMesh's old motion points to the final points. Those
         // are stored once per time index (the inflated points: an added point
@@ -458,6 +461,8 @@ int runStitchMesh(const std::vector<std::string>& argv) {
             const std::size_t nOldPoints = pts.size();
             TopoResult r =
                 changeMesh(base, c.faces, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0), c.pointRemoved);
+            lastFaceMap = r.faceMap;
+            lastOldPatches = mesh.patches;
             for (std::size_t z = 0; z < extras.faceZones.size(); ++z) {
                 std::vector<std::pair<label, bool> > m;
                 for (std::size_t f = 0; f < c.faces.size(); ++f)
@@ -637,14 +642,35 @@ int runStitchMesh(const std::vector<std::string>& argv) {
                                "    masterPatchName " + a.master + ";\n    slavePatchName  " + a.slave + ";\n}\n";
             }
             const label mp = findPatch(a.master), sp = findPatch(a.slave);
-            if (!fields.empty())
-                for (label p : {mp, sp})
-                    if (mesh.patches[static_cast<std::size_t>(p)].size != 0)
-                        io::refuse(kTool,
-                                   "fields with faces left in patch " + mesh.patches[static_cast<std::size_t>(p)].name);
+            // Patches keeping faces (partial): the patch fields map their
+            // values from the (master) face each new face comes from.
+            for (auto& [name, f] : fields)
+                for (label p : {mp, sp}) {
+                    const Patch& np = mesh.patches[static_cast<std::size_t>(p)];
+                    if (np.size == 0) continue;
+                    const Patch& op = lastOldPatches[static_cast<std::size_t>(p)];
+                    io::PatchFieldData& pd = f.patches[static_cast<std::size_t>(p)];
+                    for (const io::Entry* e : pd.dict.entries()) {
+                        if (e->isDict() || (e->keyword() == "value" && !pd.valueInPlace)) continue;
+                        const io::TokenList& t = e->stream();
+                        if (!t.empty() && t[0].isWord("nonuniform"))
+                            io::refuse(kTool, name + ": patch " + pd.name + ": nonuniform entry " + e->keyword());
+                    }
+                    if (!pd.hasValue || pd.valueUniform) continue;
+                    const auto nc = static_cast<std::size_t>(f.nComponents);
+                    std::vector<double> v;
+                    for (label i = 0; i < np.size; ++i) {
+                        const label of = lastFaceMap[static_cast<std::size_t>(np.start + i)] - op.start;
+                        if (of < 0 || of >= op.size) io::refuse(kTool, name + ": patch " + pd.name + ": unmapped face");
+                        for (std::size_t k = 0; k < nc; ++k)
+                            v.push_back(pd.value[static_cast<std::size_t>(of) * nc + k]);
+                    }
+                    pd.value = std::move(v);
+                }
             // The emptied patches: their per-face field entries go.
             for (auto& [name, f] : fields)
                 for (label p : {mp, sp}) {
+                    if (mesh.patches[static_cast<std::size_t>(p)].size != 0) continue;
                     io::PatchFieldData& pd = f.patches[static_cast<std::size_t>(p)];
                     const io::Dictionary src = pd.dict;
                     for (const io::Entry* e : src.entries()) {

@@ -5437,7 +5437,34 @@ open(d + '/0/U', 'w').write(h('volVectorField', 'U') + 'dimensions [0 1 -1 0 0 0
 EOF
     cp -r "$S/slInt" "$S/slIntBinary"
     sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/slIntBinary/system/controlDict"
-    cp -r "$S/slPart" "$S/slPartFields" && cp -r "$S/slInt/0" "$S/slPartFields/"
+    # Nonuniform patch values on patches that keep faces (partial): mapped
+    # from the face each new face comes from. mixed: nonuniform refValue.
+    slfields() {  # case mixed(0|1)
+        mkdir -p "$1/0"
+        python3 - "$1" "$2" <<'EOF'
+import math, re, sys
+d, mixed = sys.argv[1], sys.argv[2] == '1'
+nc = int(re.search(r'nCells:\s*(\d+)', open(d + '/constant/polyMesh/owner').read()).group(1))
+b = open(d + '/constant/polyMesh/boundary').read()
+sz = {m.group(1): int(m.group(2)) for m in re.finditer(r'(\w+)\s*\{[^}]*nFaces\s+(\d+)', b)}
+m, s = [n for n in sz if n != 'walls']
+h = lambda c, n: 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' % (c, n)
+L = lambda n, f: 'nonuniform List<scalar> %d(%s)' % (n, ' '.join('%.6g' % f(i) for i in range(n)))
+LV = lambda n, f: 'nonuniform List<vector> %d(%s)' % (n, ' '.join('(%.6g %.6g %.6g)' % f(i) for i in range(n)))
+mt = ('mixed; refValue %s; refGradient uniform 0; valueFraction uniform 1' % L(sz[m], lambda i: 400 + i)
+      if mixed else 'fixedValue')
+open(d + '/0/T', 'w').write(h('volScalarField', 'T') + 'dimensions [0 0 0 1 0 0 0];\ninternalField %s;\n'
+    'boundaryField\n{\n walls { type zeroGradient; }\n %s { type %s; value %s; }\n'
+    ' %s { type calculated; value %s; }\n}\n' % (L(nc, lambda i: 300 + math.sin(i)), m, mt,
+                                                 L(sz[m], lambda i: 400 + i), s, L(sz[s], lambda i: 500 + 2 * i)))
+open(d + '/0/U', 'w').write(h('volVectorField', 'U') + 'dimensions [0 1 -1 0 0 0 0];\n'
+    'internalField uniform (1 0 0);\nboundaryField\n{\n walls { type noSlip; }\n'
+    ' %s { type inletOutlet; inletValue uniform (0 0 0); value %s; }\n %s { type fixedValue; value %s; }\n}\n'
+    % (m, LV(sz[m], lambda i: (i, 1, 2)), s, LV(sz[s], lambda i: (0, i * 0.5, -i))))
+EOF
+    }
+    cp -r "$S/slPart" "$S/slPartFields" && slfields "$S/slPartFields" 0
+    cp -r "$S/slPart" "$S/slPartMixed" && slfields "$S/slPartMixed" 1
     cp -r "$S/slPart" "$S/slPartRot" && (cd "$S/slPartRot" && transformPoints -rollPitchYaw '(17 33 -41)' >/dev/null 2>&1)
     # Curved: two annulus sectors meeting on r = 1.5 (7 vs 5 cells round, 2 vs 3 high).
     mkdir -p "$S/slArc/system" "$S/slArc/constant"
@@ -5501,7 +5528,10 @@ EOF
     stc slideArcTolerances slArc slArc pass -toleranceDict slideTol -partial inner outer
     stc slideCubeDict cube cube pass -overwrite
     stc slideCubeDictTime cube cube pass
-    stc slidePartialFields slPartFields slPartFields refuse -partial left right
+    cp -r "$S/slArc" "$S/slArcFields" && slfields "$S/slArcFields" 0
+    stc slidePartialFields slPartFields slPartFields pass -partial left right
+    stc slideArcFields slArcFields slArcFields pass -overwrite -partial outer inner
+    stc slidePartialMixed slPartMixed slPartMixed refuse -partial left right
     stc slideControl slPart slPartChanged pass -partial left right
     rm -rf "${S:?}"
 fi
