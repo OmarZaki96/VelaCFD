@@ -89,6 +89,22 @@ void IncompressibleSolver::makeGh(bool log) {
             ghRef = dot(g_, dir * hRef_);
         }
         ctx_->registry().setGravity(g_, ghRef);
+        // Conditions that OpenFOAM evaluates from g at construction
+        // (uniformDensityHydrostaticPressure without a value) could not be
+        // evaluated before g was read.
+        if (p_) {
+            fv::PatchUpdateArgs a;
+            a.internal = p_->internal().data();
+            a.boundary = p_->boundary().data();
+            for (label i = 0; i < p_->nPatches(); ++i) {
+                fv::PatchField<scalar>& pf = p_->patchField(i);
+                if (pf.type() != "uniformDensityHydrostaticPressure" || !pf.updateOnConstruction()) continue;
+                pf.clearUpdated();
+                pf.update(a);
+                pf.evaluate(p_->internal().data(), p_->boundary().data());
+                pf.clearUpdated();
+            }
+        }
         // (On a moving mesh the same fields are recomputed.)
         if (!gh_) gh_ = std::make_unique<fv::volScalarField>(calcField(ctx, "gh"));
         if (!ghf_) ghf_ = std::make_unique<fv::surfaceScalarField>(ctx, "ghf", scalar(0));

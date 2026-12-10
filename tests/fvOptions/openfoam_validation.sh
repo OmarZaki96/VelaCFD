@@ -33,6 +33,8 @@
 #   rhoEnergy     limitTemperature and fixedTemperatureConstraint
 #   rhoBuoyancyEnergy  buoyancyEnergy in rhoPimpleFoam
 #   rhoViscousDissipation  viscousDissipation (control: the option off)
+#   rhoHeatExchanger  effectivenessHeatExchangerSource (internal face zone)
+#   rhoPimpleHeatExchanger  the same on the inlet patch with targetQdot
 #   rhoMrfSimple  rhoSimpleFoam with an MRF zone and rotating walls
 #   rhoMrfPimple  rhoPimpleFoam with an MRF zone, non-rotating walls and
 #                 fixedFluxPressure
@@ -535,6 +537,54 @@ rhoChannel "$c"
 sed -i 's/(1 0 0)/(30 0 0)/g' "$c/0/U"
 printf '%s\nvd { type viscousDissipation; }\n' "$H" > "$c/constant/fvOptions"
 cases+=("rhoViscousDissipation|5|constant/fvOptions|s/type viscousDissipation;/type viscousDissipation; active false;/|U p T rho phi")
+
+# effectivenessHeatExchangerSource. Steady: the face zone is the zone's
+# upstream cross-section (internal faces, unflipped), a 400 K secondary flow
+# heats the cells (weights from the zone's maximum T), the primary inlet T
+# flux-weighted. Transient: the face zone is the inlet patch (flipped by the
+# normal), a user primary inlet T and a cooling target that relaxes the
+# secondary inlet T every second step (at each of the 2 outer correctors),
+# the table clamped.
+hxTable() {  # file
+    cat > "$1" <<'EOF'
+(
+    (0.02 ((0.01 0.55) (0.1 0.75)))
+    (0.05 ((0.01 0.6) (0.05 0.7) (0.1 0.8)))
+    (0.1 ((0.01 0.65) (0.1 0.9)))
+)
+EOF
+}
+hxZone=('{ name hxSet; type cellSet; action new; source boxToCell; sourceInfo { box (0.29 0 0) (0.5 0.25 0.25); } }'
+    '{ name hxZone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set hxSet; } }')
+c="$WORK/rhoHeatExchanger"
+rhoChannel "$c"
+topo "$c" "${hxZone[@]}" \
+    '{ name hxFaces; type faceSet; action new; source boxToFace; sourceInfo { box (0.28 -1 -1) (0.3 1 1); } }' \
+    '{ name hxFaceZone; type faceZoneSet; action new; source setAndNormalToFaceZone; sourceInfo { faceSet hxFaces; normal (1 0 0); } }'
+hxTable "$c/constant/effectivenessTable"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+hx { type effectivenessHeatExchangerSource; active yes;
+    effectivenessHeatExchangerSourceCoeffs { selectionMode cellZone; cellZone hxZone;
+        secondaryMassFlowRate 0.03; secondaryInletT 400; faceZone hxFaceZone;
+        file "\$FOAM_CASE/constant/effectivenessTable"; outOfBounds clamp; } }
+EOF
+cases+=("rhoHeatExchanger|5|constant/effectivenessTable|s/(0.05 0.7)/(0.05 0.7007)/|U p T rho phi")
+
+c="$WORK/rhoPimpleHeatExchanger"
+rhoChannel "$c" rhoPimpleFoam
+topo "$c" "${hxZone[@]}" \
+    '{ name hxFaces; type faceSet; action new; source patchToFace; sourceInfo { name inlet; } }' \
+    '{ name hxFaceZone; type faceZoneSet; action new; source setAndNormalToFaceZone; sourceInfo { faceSet hxFaces; normal (1 0 0); } }'
+hxTable "$c/constant/effectivenessTable"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+hx { type effectivenessHeatExchangerSource; selectionMode cellZone; cellZone hxZone;
+    secondaryMassFlowRate 0.2; secondaryInletT 280; primaryInletT 300; faceZone hxFaceZone;
+    targetQdot -1500; targetQdotCalcInterval 2; targetQdotRelax 0.7;
+    file "constant/effectivenessTable"; outOfBounds clamp; }
+EOF
+cases+=("rhoPimpleHeatExchanger|0.05|constant/fvOptions|s/targetQdot -1500;/targetQdot -1501.5;/|U p T rho phi")
 
 # MRF in rhoSimpleFoam: rotating walls inside the zone (rho-weighted
 # Coriolis term and relative mass flux).
