@@ -115,6 +115,10 @@
 #                 output bytes for an inconsistent cube (closed and open;
 #                 nearest vertex/edge/face, inside), the foamyHexMesh
 #                 tutorial calls and a scrambled flange; -usePierceTest refused
+#   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
+#                 hanging vertices (make_hanging_points.py) on cavity blocks
+#                 and pitzDaily (sparse, dense, binary), zones, -region, a
+#                 problem cell (both stop) and a must-fail control
 #   flattenMesh   `vela flattenMesh` against flattenMesh: points and log
 #                 for a perturbed pitzDaily (z and y normals, binary, points
 #                 in a time directory) and a 3-D mesh both must refuse
@@ -3105,6 +3109,97 @@ sys.stdout.write("\n".join(out))' >"$S/flange.stl"
     rm -rf "${S:?}"
 fi
 
+
+# Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
+# arguments passed on) and compares the log from "Create time" on and the
+# trees (compare_trees.py). expect = pass | fail (both must stop with an
+# error) | control (VelaCFD's copy is ZU_VELA_DIR; the results must differ).
+zu_pair() {  # name dir expect [args...]
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${ZU_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    local orc=0 rc=0
+    { (cd "$WORK/$name.of" && zipUpMesh "$@" >log.zipUpMesh 2>&1); } 2>/dev/null || orc=$?
+    (cd "$WORK/$name.vela" && "$BUILD/vela" zipUpMesh "$@" >log.zipUpMesh 2>&1) || rc=$?
+    if [ "$expect" = fail ]; then
+        if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   $name (both stop: $(tail -1 "$WORK/$name.vela/log.zipUpMesh"))"
+        else echo "FAIL $name: exit codes OpenFOAM $orc, vela $rc (both should fail)"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    [ $orc = 0 ] || { echo "FAIL $name: OpenFOAM zipUpMesh failed"; fail=1; return; }
+    [ $rc = 0 ] || { echo "FAIL $name: vela zipUpMesh failed:"; tail -3 "$WORK/$name.vela/log.zipUpMesh"; fail=1; return; }
+    local ok=1
+    diff <(sed -n '/^Create time/,$p' "$WORK/$name.of/log.zipUpMesh") "$WORK/$name.vela/log.zipUpMesh" >/dev/null || ok=0
+    python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.zipUpMesh >/dev/null || ok=0
+    if [ "$expect" = control ]; then
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    if [ $ok = 1 ]; then echo "ok   $name ($(grep -c '^Cycle' "$WORK/$name.of/log.zipUpMesh") cycles)"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    else echo "FAIL $name: log or mesh differs"; fail=1; fi
+}
+
+if selected zipUpMesh; then
+    S=$WORK/zu-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    HANG=$HERE/make_hanging_points.py
+    # A 2x2x1 and a 3x3x3 cavity block and pitzDaily, ASCII, no fields.
+    for m in 2x2 3x3; do
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/$m"
+        rm -rf "$S/$m/0"
+        if [ $m = 2x2 ]; then sed -i 's/(20 20 1)/(2 2 1)/' "$S/$m/system/blockMeshDict"
+        else sed -i 's/(20 20 1)/(3 3 3)/' "$S/$m/system/blockMeshDict"; fi
+        (cd "$S/$m" && blockMesh >/dev/null 2>&1 && foamDictionary -entry writeFormat -set ascii system/controlDict >/dev/null)
+    done
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pd" && rm -rf "$S/pd/0"
+    (cd "$S/pd" && blockMesh >/dev/null 2>&1 && foamDictionary -entry writeFormat -set ascii system/controlDict >/dev/null)
+    mk() {  # name base hang-args...
+        local n=$1 b=$2; shift 2
+        rm -rf "${S:?}/$n" && cp -r "$S/$b" "$S/$n"
+        [ $# = 0 ] || python3 "$HANG" "$S/$n/constant/polyMesh" "$@"
+    }
+    mk one 2x2 edge 4 13 0.5 0                      # internal edge, one face
+    mk boundary 2x2 edge 0 1 0.5 10                  # boundary edge
+    mk unchanged 2x2                                 # nothing to zip: no write
+    mk two 2x2 edge 4 13 0.3 2
+    python3 "$HANG" "$S/two/constant/polyMesh" edge 18 13 0.5 2   # two points, one face
+    mk split 2x2 edge 4 13 0.3 0
+    python3 "$HANG" "$S/split/constant/polyMesh" edge 4 13 0.7 2  # different points per face
+    for c in one boundary unchanged two split; do zu_pair "zipUpMesh_$c" "$S/$c" pass; done
+    for s in 21 22 23; do mk "cube$s" 3x3 random $s 60; zu_pair "zipUpMesh_cube$s" "$S/cube$s" pass; done
+    mk pdSparse pd random 1 40; zu_pair zipUpMesh_pitzDailySparse "$S/pdSparse" pass
+    # Dense: several cycles and "already modified edge" skips.
+    mk pdDense pd random 11 3000; zu_pair zipUpMesh_pitzDailyDense "$S/pdDense" pass
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/pdDense/system/controlDict"
+    zu_pair zipUpMesh_pitzDailyBinary "$S/pdDense" pass
+    # Zones (topoSet) and a named region.
+    mk zones 3x3
+    cat >"$S/zones/system/topoSetDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c0; type cellSet; action new; source boxToCell; box (0 0 0) (0.05 0.05 0.01); }
+    { name c0; type cellZoneSet; action new; source setToCellZone; set c0; }
+    { name f0; type faceSet; action new; source boxToFace; box (0 0 0) (0.05 0.05 0.01); }
+    { name f0; type faceZoneSet; action new; source setToFaceZone; faceSet f0; }
+);
+EOF
+    (cd "$S/zones" && topoSet >/dev/null 2>&1)
+    python3 "$HANG" "$S/zones/constant/polyMesh" random 5 60
+    zu_pair zipUpMesh_zones "$S/zones" pass
+    mk region 3x3 random 21 60
+    mkdir -p "$S/region/constant/reg" && mv "$S/region/constant/polyMesh" "$S/region/constant/reg/"
+    zu_pair zipUpMesh_region "$S/region" pass -region reg
+    # An edge used three times in a cell: both stop.
+    mk bad 2x2
+    sed -i 's/^4(0 3 4 1)$/6(0 3 4 13 10 1)/' "$S/bad/constant/polyMesh/faces"
+    zu_pair zipUpMesh_problemCell "$S/bad" fail
+    ZU_VELA_DIR=$S/split zu_pair zipUpMesh_control "$S/two" control
+    rm -rf "${S:?}"
+fi
 # Runs both flattenMesh on copies <name>.of / <name>.vela of <dir> and
 # compares the points (compare_trees.py) and the log from "Create time" on.
 # expect = pass | fail (both must stop with an error) | control (VelaCFD's

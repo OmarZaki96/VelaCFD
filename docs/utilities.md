@@ -796,6 +796,21 @@ OBJ polygons are split into a fan of triangles as triSurface does. Both
 are validated in the `surfaceConvert` section of
 `tests/utilities/openfoam_validation.sh` (log and every file written).
 
+## zipUpMesh
+
+```bash
+vela zipUpMesh [-case <dir>] [-region <name>]
+```
+
+Closes cells whose faces disagree on hanging vertices, as OpenFOAM's
+zipUpMesh does: edges used by only one face of a cell are chained, and the
+inner points of each chain are inserted into the faces that still have the
+chain's end points as an edge, cycle after cycle until nothing changes.
+When anything changed, the mesh is written to `<startTime>/polyMesh`. Cells
+with an edge used more than twice stop with an error, as in OpenFOAM. A mesh
+already in a time directory is refused. Validated in the `zipUpMesh`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## flattenMesh
 
 ```bash

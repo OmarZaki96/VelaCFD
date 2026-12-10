@@ -71,6 +71,7 @@
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/sets_to_zones.hpp"
 #include "vela/utilities/surface_convert.hpp"
+#include "vela/utilities/zip_up_mesh.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
@@ -325,6 +326,7 @@ void printHelp() {
               << "  surfaceSplitByPatch write each surface region to its own file\n"
               << "  surfaceFind      nearest surface vertex and face centre to a point\n"
               << "  surfaceOrient    orient surface triangles consistently about a point\n"
+              << "  zipUpMesh        close cells with hanging vertices\n"
               << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
               << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
               << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
@@ -414,6 +416,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfacePointMerge(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitByPatch")
         return utilities::runSurfaceSplitByPatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "zipUpMesh")
+        return utilities::runZipUpMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceOrient")
         return utilities::runSurfaceOrient(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFind")

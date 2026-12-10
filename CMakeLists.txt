@@ -247,6 +247,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/sets_to_zones.cpp
   src/utilities/surface_convert.cpp
   src/utilities/surface_orient.cpp
+  src/utilities/zip_up_mesh.cpp
   src/utilities/transform_points.cpp
   src/utilities/create_external_coupled_patch_geometry.cpp
   src/utilities/face_agglomerate.cpp
