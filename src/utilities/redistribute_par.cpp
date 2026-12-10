@@ -651,8 +651,11 @@ int runRedistributePar(const std::vector<std::string>& argv) {
             const int nProcs = dict.get<int>("numberOfSubdomains");
             if (dict.found("weightField")) io::refuse(kTool, "weightField in decomposeParDict");
             // The time: -latestTime / -time if they select one, else the
-            // controlDict start time.
+            // controlDict start time (startFrom firstTime/latestTime: the
+            // first/latest time directory).
             std::string t = io::timeName(control.startTime, control);
+            if (control.startFrom == "firstTime" || control.startFrom == "latestTime")
+                t = io::startTimeDir(caseDir, control).name;
             {
                 const auto times = io::listTimes(caseDir);
                 if (latest && !times.empty()) t = times.back().name;

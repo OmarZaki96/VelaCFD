@@ -344,8 +344,8 @@ void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io:
             io::refuse(tool, at + ": outOfBounds " + ob);
         if (ob != "clamp") o.setText("outOfBounds", ob);
         const std::string is = C.getOrDefault<std::string>("interpolationScheme", "linear");
-        if (is != "linear" && is != "step") io::refuse(tool, at + ": interpolationScheme " + is);
-        if (is != "linear") o.setText("interpolationScheme", is);
+        // v1912 interpolationWeights: linear and spline (no step).
+        if (is != "linear") io::refuse(tool, at + ": interpolationScheme " + is);
     };
     auto scalarEntry = [&](io::Dictionary& o, const char* k, double v) {
         o.set(k, io::TokenList{io::Token::makeScalar(v)});
@@ -388,6 +388,9 @@ void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io:
         sub.set("componentColumns", cols);
         sub.set("separator", io::TokenList{io::Token::makeString(C.getOrDefault<std::string>("separator", ","))});
         sub.set("mergeSeparators", io::TokenList{io::Token::makeLabel(C.get<bool>("mergeSeparators") ? 1 : 0)});
+        sub.set("file", io::TokenList{io::Token::makeString(C.get<std::string>("file"))});
+    } else if (type == "tableFile") {
+        tableEntries(sub);
         sub.set("file", io::TokenList{io::Token::makeString(C.get<std::string>("file"))});
     } else if (type == "sine" || type == "square") {
         scalarEntry(sub, "t0", C.getOrDefault<double>("t0", 0.0));

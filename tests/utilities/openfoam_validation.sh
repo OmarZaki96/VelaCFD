@@ -442,6 +442,29 @@ prepare() {  # dir
     )
 }
 
+# pitzDaily with tableFile inlets (a $FOAM_CASE path and a relative one,
+# outOfBounds repeat) in a 3.5 time directory picked by startFrom
+# latestTime.
+tablefile_case() {  # src-dir dst-dir
+    rm -rf "${2:?}" && cp -r "$1" "$2" && rm -rf "$2"/processor*
+    (
+        cd "$2"
+        printf '(\n (0 (1 0 0))\n (10 (3 0.5 0))\n)\n' >constant/inletTable
+        printf '(\n (0 1e-3)\n (10 5e-3)\n)\n' >constant/kTable
+        python3 - <<'TFEOF'
+import re
+for f, rep in (('0/U', 'inlet { type uniformFixedValue; uniformValue tableFile; '
+                'uniformValueCoeffs { file "$FOAM_CASE/constant/inletTable"; outOfBounds clamp; } }'),
+               ('0/k', 'inlet { type uniformFixedValue; uniformValue tableFile; '
+                'uniformValueCoeffs { file "constant/kTable"; outOfBounds repeat; } }')):
+    s = open(f).read()
+    open(f, 'w').write(re.sub(r'inlet\s*\{[^}]*\}', rep, s, count=1))
+TFEOF
+        cp -r 0 3.5
+        foamDictionary -entry startFrom -set latestTime system/controlDict >/dev/null
+    )
+}
+
 # cavity's movingWall as uniformFixedValue: U a constant (a PatchFunction1
 # ConstantField, read as Zero on a patch without faces), p a table.
 ufv_cavity() {  # dir
@@ -941,6 +964,11 @@ SVEOF
     )
     write_dpd "$D/sixDoFBody/system/decomposeParDict" simple "1 2 1"
     decompose_pair decompose_sixDoFInitialPoints "$D/sixDoFBody" pass
+
+    # tableFile Function1 (uniformFixedValue): written form and value f(t).
+    tablefile_case "$D/pitzDaily" "$D/tableFile"
+    write_dpd "$D/tableFile/system/decomposeParDict" simple "2 1 1"
+    decompose_pair decompose_tableFile "$D/tableFile" pass
 
     # controlDict libs: their patch types in their real form (freeSurface*
     # of interfaceTrackingFvMesh; kqRWallFunction and point
@@ -4404,6 +4432,8 @@ if selected redistributePar; then
     rd_pair overset "$S/overset" 2 pass -decompose
     rd_pair TJunction "$S/TJunction" 2 pass -decompose
     rd_pair sineWave "$S/sineWave" 2 pass -decompose
+    tablefile_case "$S/pitzDaily" "$S/tableFile" && dpdict "$S/tableFile" 2 simple "2 1 1"
+    rd_pair tableFile "$S/tableFile" 2 pass -decompose
     # uniformFixedValue constant: Zero on every processor but the master
     # (and when reconstructed), a table kept.
     cp -r "$S/cavity" "$S/cavityUfv" && ufv_cavity "$S/cavityUfv" && dpdict "$S/cavityUfv" 3 simple "1 3 1"
