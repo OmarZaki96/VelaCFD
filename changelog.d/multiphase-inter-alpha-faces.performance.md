@@ -1,0 +1,1 @@
+- multiphaseInterFoam (and compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam): each phase's interpolated gradient, face value and snGrad are computed once per sweep instead of once per phase pair in the alpha corrections and the surface-tension force (damBreak4phase: a third fewer alpha kernels, 40% fewer in the pressure assembly); results are bit-identical.
