@@ -126,6 +126,10 @@ public:
     // The flow-driven rigid-body motion of a moving-mesh run (sixDoF or
     // rigidBody), or null (none, or not created yet).
     virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
+    // interfaceTrackingFvMesh: true, and the free-surface control points
+    // (faMesh face order; empty before the first motion).
+    virtual bool interfaceTrackingMesh() const { return false; }
+    virtual std::vector<Vec3> freeSurfaceControlPoints() const { return {}; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage

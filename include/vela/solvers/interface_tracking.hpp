@@ -58,6 +58,8 @@ public:
     void write(const std::string& timeDir, const std::string& timeName, const io::WriteOptions& opts) const;
 
     label patch() const { return patchi_; }
+    // The control points in faMesh face order (empty before they exist).
+    std::vector<Vec3> controlPointsFaOrder() const;
 
 private:
     struct Geometry {

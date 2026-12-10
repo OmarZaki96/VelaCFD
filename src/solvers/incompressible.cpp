@@ -181,6 +181,10 @@ public:
     }
     const io::Case& caseRef() const override { return s().case_; }
     const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
+    bool interfaceTrackingMesh() const override { return s().interfaceTracking_ != nullptr; }
+    std::vector<Vec3> freeSurfaceControlPoints() const override {
+        return s().interfaceTracking_ ? s().interfaceTracking_->controlPointsFaOrder() : std::vector<Vec3>{};
+    }
     const fv::FvContext& context() const override { return *s().ctx_; }
     const PolyMesh& polyMesh() const override { return *s().polyMesh_; }
     const fv::FvSchemes& schemes() const override { return s().schemes_; }

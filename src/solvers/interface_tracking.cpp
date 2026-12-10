@@ -532,6 +532,13 @@ void InterfaceTracking::meshMoved(const PolyMesh& mesh, fv::VolField<Vec3>& U, f
     // momentum predictor still sees those of the previous pressure solve).
 }
 
+std::vector<Vec3> InterfaceTracking::controlPointsFaOrder() const {
+    std::vector<Vec3> out;
+    if (!haveControlPoints_) return out;
+    for (std::size_t k = 0; k < faces_.size(); ++k) out.push_back(controlPoints_[faOrder_[k]]);
+    return out;
+}
+
 void InterfaceTracking::write(const std::string& timeDir, const std::string& timeName,
                               const io::WriteOptions& opts) const {
     const std::size_t n = faces_.size();
