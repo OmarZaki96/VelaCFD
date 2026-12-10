@@ -641,6 +641,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "cyclic",
             "fixedJump",
             "uniformJump",
+            "fixedJumpAMI, uniformJumpAMI (scalars)",
             "swirlFanVelocity",
             "fan",
             "porousBafflePressure",
@@ -768,7 +769,19 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 wrongRank<T>(t, p, "vector");
             }
         }
-        if (t == "fixedJumpAMI" || t == "uniformJumpAMI" || t == "activeBaffleVelocity" ||
+        if (t == "fixedJumpAMI" || t == "uniformJumpAMI") {
+            if constexpr (std::is_same_v<T, scalar>) {
+                using J = JumpCyclicPatchField;
+                return std::make_unique<J>(ctx, patchi, spec,
+                                           t == "fixedJumpAMI" ? J::Kind::fixedJump : J::Kind::uniformJump, true);
+            } else {
+                io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on " +
+                                             rankName(FieldTraits<T>::nComponents) +
+                                             " fields: OpenFOAM v1912 implements its matrix coupling for scalar "
+                                             "fields only (a vector solve stops there with 'not implemented')");
+            }
+        }
+        if (t == "activeBaffleVelocity" ||
             t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }

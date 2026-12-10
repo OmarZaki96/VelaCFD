@@ -1304,6 +1304,22 @@ cases+=("pipeCyclicAMI simpleFoam velaSimple 10 U p phi k epsilon nut")
 c21="$WORK/pipeCyclicAMIRefined"
 pipeCase "$c21" cyclicAMI refine
 cases+=("pipeCyclicAMIRefined simpleFoam velaSimple 10 U p phi k epsilon nut")
+# fixedJumpAMI and uniformJumpAMI on p across the same AMI pair (side1 owns
+# the jump; side2 takes it interpolated with the AMI weights), on the
+# matching and the refined (non-matching) sides. v1912 couples these jumps
+# in scalar solves only (its vector solve stops with "not implemented").
+for v in "" Refined; do
+    cj="$WORK/pipeFixedJumpAMI$v"
+    pipeCase "$cj" cyclicAMI ${v:+refine}
+    fd -entry boundaryField/side1 -set '{ type fixedJumpAMI; patchType cyclicAMI; jump uniform 0.2; value uniform 0; }' "$cj/0/p"
+    fd -entry boundaryField/side2 -set '{ type fixedJumpAMI; patchType cyclicAMI; value uniform 0; }' "$cj/0/p"
+    cases+=("pipeFixedJumpAMI$v simpleFoam velaSimple 10 U p phi k epsilon nut")
+done
+cu="$WORK/pipeUniformJumpAMI"
+pipeCase "$cu" cyclicAMI refine
+fd -entry boundaryField/side1 -set '{ type uniformJumpAMI; patchType cyclicAMI; jumpTable table ((0 0.1) (10 0.4)); value uniform 0; }' "$cu/0/p"
+fd -entry boundaryField/side2 -set '{ type uniformJumpAMI; patchType cyclicAMI; value uniform 0; }' "$cu/0/p"
+cases+=("pipeUniformJumpAMI simpleFoam velaSimple 10 U p phi k epsilon nut")
 
 # oscillatingInletACMI2D on a static mesh (staticFvMesh instead of the
 # moving inlet block): the cyclicACMI pair couples where the two sides

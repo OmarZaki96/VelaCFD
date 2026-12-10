@@ -45,12 +45,16 @@ std::vector<V> deviceRange(const V* p, label n) {
 }  // namespace
 
 JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
-                                           Kind kind)
-    : CoupledPatchField<scalar>(ctx, patchi, kindName(kind)), kind_(kind) {
+                                           Kind kind, bool ami)
+    : CoupledPatchField<scalar>(ctx, patchi, std::string(kindName(kind)) + (ami ? "AMI" : "")),
+      kind_(kind),
+      ami_(ami) {
     const Patch& p = ctx.patches()[patchi];
-    const std::string where = "patch " + p.name + " (" + kindName(kind) + ")";
-    if (p.type != "cyclic") {
-        io::refuse("jumpCyclic", where + ": jump conditions are implemented on cyclic patches only, not " + p.type);
+    const std::string tname = std::string(kindName(kind)) + (ami ? "AMI" : "");
+    const std::string where = "patch " + p.name + " (" + tname + ")";
+    const char* need = ami ? "cyclicAMI" : "cyclic";
+    if (p.type != need) {
+        io::refuse("jumpCyclic", where + ": this condition needs a " + need + " patch, not " + p.type);
     }
     if (parallel::active()) {
         io::refuse("parallel",
@@ -62,12 +66,36 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
     }
     if (nbrPatch_ < 0)
         throw std::runtime_error(where + ": neighbour patch " + p.coupling.neighbourPatch + " not found");
-    if (ctx.patches()[nbrPatch_].size != p.size) throw std::runtime_error(where + ": the cyclic halves differ in size");
-    if (p.coupling.transform == "rotational")
-        io::refuse("cyclicRotational", where + ": jump conditions on rotational cyclics are not implemented");
+    if (!ami && ctx.patches()[nbrPatch_].size != p.size)
+        throw std::runtime_error(where + ": the cyclic halves differ in size");
+    // A scalar needs no transform: rotational pairs are fine.
     owner_ = patchi < nbrPatch_;
-    nbrCstart_ = ctx.mesh().coupledFace(nbrPatch_, 0);
+    nbrSize_ = ctx.patches()[nbrPatch_].size;
+    nbrCstart_ = nbrSize_ > 0 ? ctx.mesh().coupledFace(nbrPatch_, 0) : 0;
     fillArray(jump_, size_, scalar(0));
+    fillArray(jumpNbr_, nbrSize_, scalar(0));
+    if (ami && owner_ && nbrSize_ > 0) {
+        // The neighbour faces' ghost donors carry the owner faces they
+        // interpolate (polyMesh face; -1 below lowWeightCorrection, where
+        // OpenFOAM's interpolate gives the default, zero).
+        const FvMesh& mesh = ctx.mesh();
+        const Couplings& cp = mesh.couplings();
+        const label polyStart = size_ > 0 ? mesh.polyFaces()[static_cast<std::size_t>(mesh.coupledFace(patchi, 0))] : 0;
+        const label g0 = cp.patchGhostStart.at(static_cast<std::size_t>(nbrPatch_));
+        nbrOffsets_.assign(1, 0);
+        for (label k = 0; k < nbrSize_; ++k) {
+            const label g = g0 + k;
+            for (label d = cp.donorOffsets[g]; d < cp.donorOffsets[g + 1]; ++d) {
+                const label f = cp.donorFaces[d];
+                if (f < 0) continue;
+                const label i = f - polyStart;
+                if (i < 0 || i >= size_) throw std::runtime_error(where + ": AMI donor outside the owner patch");
+                nbrFaces_.push_back(i);
+                nbrWeights_.push_back(cp.donorWeights[d]);
+            }
+            nbrOffsets_.push_back(static_cast<label>(nbrFaces_.size()));
+        }
+    }
     if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
     if (d.found("patchType")) d.lookupStream("patchType");
@@ -79,6 +107,7 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
                 std::vector<scalar> j = readPatchValues<scalar>(d, "jump", size_);
                 if (j.size() == 1) j.assign(static_cast<std::size_t>(size_), j[0]);
                 jump_.assign(j);
+                updateNeighbourJump();
             } else if (d.found("jump")) {
                 d.lookupStream("jump");
             }
@@ -129,6 +158,20 @@ void JumpCyclicPatchField::setJump(const std::vector<double>& j) {
     std::vector<scalar> s(j.size());
     for (std::size_t i = 0; i < j.size(); ++i) s[i] = static_cast<scalar>(j[i]);
     jump_.assign(s);
+    updateNeighbourJump();
+}
+
+void JumpCyclicPatchField::updateNeighbourJump() {
+    if (!owner_) return;
+    if (!ami_) return;  // a cyclic's neighbour faces take jump_ itself
+    const std::vector<scalar> j = deviceRange(jump_.data(), size_);
+    std::vector<scalar> jn(static_cast<std::size_t>(nbrSize_), scalar(0));
+    for (label k = 0; k < nbrSize_; ++k) {
+        scalar v = 0;
+        for (label d = nbrOffsets_[k]; d < nbrOffsets_[k + 1]; ++d) v += nbrWeights_[d] * j[nbrFaces_[d]];
+        jn[static_cast<std::size_t>(k)] = v;
+    }
+    jumpNbr_.assign(jn);
 }
 
 void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
@@ -139,6 +182,7 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
             return;
         case Kind::uniformJump:
             fillArray(jump_, size_, table_->value(ctx_.registry().time()));
+            updateNeighbourJump();
             return;
         case Kind::fan: {
             bool mass = false;
@@ -208,25 +252,57 @@ void JumpCyclicPatchField::updateCoeffs(const PatchUpdateArgs& args) {
 }
 
 void JumpCyclicPatchField::applyToGhosts(scalar* internal) const {
-    if (!owner_ || size_ == 0) return;
+    if (!owner_) return;
     const FvMeshView m = ctx_.mesh().view();
-    const label cs = coupledStart(), ncs = nbrCstart_;
+    const label cs = size_ > 0 ? coupledStart() : 0, ncs = nbrCstart_;
     const scalar* j = jump_.data();
-    parallel_for(
-        size_, VELA_LAMBDA(label i) {
-            internal[m.neighbour[cs + i]] -= j[i];
-            internal[m.neighbour[ncs + i]] += j[i];
-        });
+    if (!ami_) {
+        if (size_ == 0) return;
+        parallel_for(
+            size_, VELA_LAMBDA(label i) {
+                internal[m.neighbour[cs + i]] -= j[i];
+                internal[m.neighbour[ncs + i]] += j[i];
+            });
+        return;
+    }
+    // AMI: each side's faces with their own jump.
+    if (size_ > 0) parallel_for(size_, VELA_LAMBDA(label i) { internal[m.neighbour[cs + i]] -= j[i]; });
+    const scalar* jn = jumpNbr_.data();
+    if (nbrSize_ > 0) parallel_for(nbrSize_, VELA_LAMBDA(label k) { internal[m.neighbour[ncs + k]] += jn[k]; });
 }
 
 void JumpCyclicPatchField::addJumpSource(const linalg::LduMatrix& A, scalar* b, scalar* shift) const {
-    if (!owner_ || size_ == 0) return;
+    if (!owner_) return;
     const FvMeshView m = ctx_.mesh().view();
-    const label cs = coupledStart(), ncs = nbrCstart_;
+    const label cs = size_ > 0 ? coupledStart() : 0, ncs = nbrCstart_;
     const scalar* j = jump_.data();
     // Coupled faces: the row of the patch cell (owner) holds the face's
     // upper coefficient (coefficient index = face index).
     const scalar* up = A.upper().data();
+    if (ami_) {
+        // As the cyclic case, each side with its own jump.
+        if (size_ > 0) {
+            parallel_for(
+                size_, VELA_LAMBDA(label i) {
+                    const label f0 = cs + i;
+                    const scalar a0 = up[f0] * j[i];
+                    b[m.owner[f0]] += a0;
+                    shift[m.owner[f0]] -= a0;
+                });
+        }
+        const scalar* jn = jumpNbr_.data();
+        if (nbrSize_ > 0) {
+            parallel_for(
+                nbrSize_, VELA_LAMBDA(label k) {
+                    const label f1 = ncs + k;
+                    const scalar a1 = up[f1] * jn[k];
+                    b[m.owner[f1]] -= a1;
+                    shift[m.owner[f1]] += a1;
+                });
+        }
+        return;
+    }
+    if (size_ == 0) return;
     parallel_for(
         size_, VELA_LAMBDA(label i) {
             // Owner side: ghost = donor - jump; neighbour side: donor + jump.

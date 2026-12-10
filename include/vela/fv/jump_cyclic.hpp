@@ -28,7 +28,11 @@ namespace vela::fv {
 class JumpCyclicPatchField : public CoupledPatchField<scalar> {
 public:
     enum class Kind { fixedJump, uniformJump, fan, porousBafflePressure };
-    JumpCyclicPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, Kind kind);
+    // ami: fixedJumpAMI / uniformJumpAMI on a cyclicAMI pair (fixedJump or
+    // uniformJump kinds): the neighbour side's jump is the owner's jump
+    // interpolated with the AMI weights.
+    JumpCyclicPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, Kind kind,
+                         bool ami = false);
 
     Kind kind() const { return kind_; }
     // OpenFOAM cyclicPolyPatch::owner(): the patch of the pair with the
@@ -54,9 +58,17 @@ private:
     // density for a mass flux).
     std::vector<double> faceVelocity(const PatchUpdateArgs& args, bool& massFlux) const;
     void setJump(const std::vector<double>& j);
+    // The neighbour side's jump (AMI: interpolated from the owner's).
+    void updateNeighbourJump();
 
     Kind kind_;
+    bool ami_ = false;
     bool owner_ = false;
+    label nbrSize_ = 0;
+    // AMI: per neighbour face, CSR over the owner faces it interpolates.
+    std::vector<label> nbrOffsets_, nbrFaces_;
+    std::vector<scalar> nbrWeights_;
+    Array<scalar> jumpNbr_;
     label nbrPatch_ = -1;
     label nbrCstart_ = 0;
     Array<scalar> jump_;

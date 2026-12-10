@@ -97,8 +97,13 @@ radius when `useRealRadius` is on and rInner < r < rOuter; `origin` defaults
 to the patch centre and the pressure difference is divided by rho for a mass
 flux). For vectors the jump enters the source of the segregated component
 solves only, without the scalar norm shift, as in v1912. `fan` and
-`porousBafflePressure` stay scalar-only, as in OpenFOAM. `fixedJumpAMI`,
-`uniformJumpAMI` and the active baffles are refused. `fanPressure` is
+`porousBafflePressure` stay scalar-only, as in OpenFOAM. `fixedJumpAMI` and
+`uniformJumpAMI` (scalar fields on `cyclicAMI` pairs, rotational ones
+included) take the owner's jump on the owner's faces and the owner's jump
+interpolated with the AMI weights on the neighbour's faces (zero on faces
+below lowWeightCorrection), coupled in the solve as the cyclic jumps are.
+v1912 implements their matrix coupling for scalars only, so vector ones are
+refused. The active baffles are refused. `fanPressure` is
 `totalPressure` with p0 raised (`direction in`) or lowered (`out`) by the
 fan curve (`file` read with the openFoam reader, clamp) at the patch's
 volume flow rate.
