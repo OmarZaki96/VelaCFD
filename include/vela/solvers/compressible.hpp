@@ -293,6 +293,7 @@ public:
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     const thermo::FluidThermo* fluidThermo() const override { return thermo_.get(); }
+    const thermo::Chemistry* chemistryModel() const override { return chemistry_.get(); }
     void reloadExtraFields(const std::string& t) override;
     bool keepsOldTime(const std::string& name) const override;
     // Adaptive refinement: the fields the rebuilt solver takes over.

@@ -62,6 +62,9 @@ public:
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 protected:
+    // Xi and Su besides the compressible fields (XiReactionRate).
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+
     int nGeometricD() const;
 
     label bIndex_ = 0, ftIndex_ = -1;
