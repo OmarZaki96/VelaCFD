@@ -136,6 +136,26 @@ std::vector<double> readPatchEntry(const Dictionary& d, const std::string& key, 
     return expand(v, uniform, nComp, size);
 }
 
+std::vector<double> readPatchFunction1Constant(const Dictionary& d, const std::string& key, int nComp,
+                                               std::size_t size) {
+    if (d.findDict(key))
+        throw ParseError(d.sourceName() + ": " + d.path() + "/" + key +
+                         ": PatchFunction1 given as a dictionary is not implemented (use uniform, nonuniform or "
+                         "constant)");
+    TokenStream ts(d.lookupStream(key), d.sourceName() + ": " + d.path() + "/" + key);
+    const Token& first = ts.peek();
+    if (first.isWord("uniform") || first.isWord("nonuniform")) return readPatchEntry(d, key, nComp, size);
+    std::vector<double> v;
+    if (first.isWord("constant")) {
+        ts.next();
+    } else if (first.isWord()) {
+        ts.error("PatchFunction1 type '" + first.text + "' is not implemented (use uniform, nonuniform or constant)");
+    }
+    readValueTuple(ts, nComp, v);
+    ts.expectEnd();
+    return expand(v, true, nComp, size);
+}
+
 FieldData readField(const std::string& path, const std::vector<PatchInfo>* patches,
                     const std::vector<label>* patchSizes, long long nValues, const ParseOptions& opts) {
     FileHeader h;

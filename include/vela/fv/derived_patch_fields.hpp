@@ -458,6 +458,31 @@ private:
     std::unique_ptr<Function1<scalar>> axial_, radial_, rpm_;
 };
 
+// atmBoundaryLayerInletVelocity / K / Epsilon: inletOutlet conditions whose
+// inlet value is the neutral atmospheric boundary layer profile of
+// Hargreaves and Wright (OpenFOAM's atmBoundaryLayer): with
+// U* = kappa Uref/ln((Zref + z0)/z0) and z = zDir . Cf,
+// U = flowDir U*/kappa ln((z - zGround + z0)/z0), k = U*^2/sqrt(Cmu),
+// epsilon = U*^3/(kappa (z - zGround + z0)). flowDir, zDir, Uref and Zref
+// are Function1s of time, z0 and zGround patch values.
+template <class T>
+class AtmBoundaryLayerInletPatchField : public MixedPatchField<T> {
+public:
+    enum class Quantity { velocity, k, epsilon };
+    AtmBoundaryLayerInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, Quantity q);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::vector<T> profile() const;
+    Quantity q_;
+    std::unique_ptr<Function1<Vec3>> flowDir_, zDir_;
+    std::unique_ptr<Function1<scalar>> Uref_, Zref_;
+    scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09);
+    std::vector<double> z0_, zGround_;
+    std::vector<Vec3> Cf_;
+    bool constant_ = false;
+};
+
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.
 template <class T>
 class UniformFixedValuePatchField : public MixedPatchField<T> {
