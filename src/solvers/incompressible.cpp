@@ -242,6 +242,9 @@ public:
     const fv::volScalarField* rho() const override { return s().densityField(); }
     const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
+    const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
+    const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
+    bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
         return s().hydrostaticPressure(r);
     }

@@ -244,7 +244,7 @@ name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/openfoam_validation.sh"
-estimate = 603
+estimate = 760
 
 [[gate]]
 name = "compressibleMultiphase"
@@ -427,6 +427,13 @@ title = "Per-phase transport (compressibleInterFoam twoPhaseTransport)"
 shard = "multiphase-a"
 script = "tests/multiphase/two_phase_transport_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "compressibleDyM"
+title = "compressibleInterDyMFoam (compressible VOF on moving meshes) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/multiphase/compressible_dym_openfoam_validation.sh"
+estimate = 30
 
 [[gate]]
 name = "overRho"

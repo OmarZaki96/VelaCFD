@@ -277,7 +277,7 @@ void IncompressibleSolver::correctPhiAfterMotion() {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     fv::volVectorField& U = *U_;
-    fv::volScalarField& p = *p_;
+    const fv::volScalarField& p = correctPhiPressure_ ? *correctPhiPressure_ : *p_;
 
     // correctUphiBCs: on patches where U is fixed, the flux of U's (moved)
     // boundary values.
@@ -320,7 +320,12 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
-        const fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        if (correctPhiDivU_) {
+            scalar* d = divPhi.internal().data();
+            const scalar* du = correctPhiDivU_->data();
+            parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { d[c] = d[c] - du[c]; });
+        }
         fv::fvScalarMatrix pcorrEqn = fv::fvm::laplacian(rAUf, pcorr, lapS, gradS) == divPhi.internal();
         if (pcorr.needReference()) pcorrEqn.setReference(0, 0);
         logSolve(pcorrEqn.solve(linearSolver("pcorr")), false);
@@ -364,11 +369,11 @@ void IncompressibleSolver::writeMovedPoints() const {
     writeBodyState();
 }
 
-void IncompressibleSolver::correctUf() {
+void IncompressibleSolver::correctUf(const fv::surfaceScalarField* phiAbsolute) {
     const fv::FvView v = ctx_->view();
     const auto Ui = fv::fvc::interpolate(*U_);
     const Vec3* ui = Ui.values().data();
-    const scalar* ph = phi_->values().data();
+    const scalar* ph = (phiAbsolute ? phiAbsolute : phi_.get())->values().data();
     Vec3* uf = Uf_.data();
     parallel_for(
         v.m.nFaces, VELA_LAMBDA(label f) {

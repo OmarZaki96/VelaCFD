@@ -18,6 +18,7 @@
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -92,6 +93,11 @@ private:
     bool constantD_ = false;
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
+    // Two-phase form (phase keyword): the phase fraction field and the
+    // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
+    std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
+    // The object's own fvOptions (null when it has none).
+    std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +

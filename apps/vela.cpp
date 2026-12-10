@@ -119,6 +119,7 @@ using namespace vela;
 enum class Kind {
     chem,
     compressibleInter,
+    compressibleInterDyM,
     compressibleMultiphaseInter,
     fire,
     interPhaseChange,
@@ -296,6 +297,8 @@ const std::vector<Application> applications = {
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"compressibleInterDyMFoam", Kind::compressibleInterDyM,
+     "compressibleInterFoam on a moving mesh (dynamicMeshDict), with its own pressure equation"},
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
@@ -695,6 +698,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::MultiphaseEulerSolver>(o, label.c_str());
             case Kind::compressibleInter:
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
+            case Kind::compressibleInterDyM:
+                return apps::runSolver<solvers::CompressibleInterDyMSolver>(o, label.c_str());
             case Kind::compressibleMultiphaseInter:
                 return apps::runSolver<solvers::CompressibleMultiphaseInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:

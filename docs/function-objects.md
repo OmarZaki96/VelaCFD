@@ -101,7 +101,7 @@ implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
 `libs` is accepted, `region` must be the default region, and options that
 would change the computed numbers (`porosity`, force bins, scalarTransport
-`fvOptions`) stop the run with a named `unsupported
+`fvOptions` in compressible solvers) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.
 
 ## forces and forceCoeffs
@@ -154,7 +154,16 @@ from the previous time step, as in OpenFOAM. Schemes are
 `div(phi,<schemesField>)`, `laplacian(D<field>,<schemesField>)` and
 `ddt(<schemesField>)`; the solver is `fvSolution/solvers/<schemesField>`,
 and `relaxationFactors/equations/<schemesField>` relaxes the equation.
-`resetOnStartUp` is honoured. `fvOptions` sources are not supported yet.
+`resetOnStartUp` is honoured. The object's own `fvOptions` entry adds
+sources (`== fvOptions(s)`), in the incompressible solvers and interFoam.
+
+In interFoam D is `alphaD` times the mixture's nu plus `alphaDt` nut. With
+`phase <alpha>` the two-phase form of v1912 is solved: ddt(s) +
+div(alphaPhiUn, s) - laplacian(D pos(alpha - 0.99), s) = alpha fvOptions(s).
+v1912 interFoam registers the `phasePhiCompressed` flux `alphaPhiUn` but
+never sets it, so it is zero and s is not convected; VelaCFD does the same.
+`bounded01` (default true) is refused in this form: set `bounded01 false`,
+as the tutorials do. Other interFoam-family solvers refuse scalarTransport.
 
 In the compressible solvers phi is the mass flux and the equation is
 ddt(rho, s) + div(phi, s) - laplacian(D, s) = 0 with D = `alphaD` mu +
