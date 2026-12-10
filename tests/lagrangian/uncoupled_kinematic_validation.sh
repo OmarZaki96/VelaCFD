@@ -196,7 +196,8 @@ makeCase gradient kEpsilon gradientDispersionRAS
 # front and back (a regular-expression patch list and a field filter), plus
 # particleTracks (every third face crossing, at most 4 samples per parcel)
 # and the field-writing ones: voidFraction (kinematicCloudTheta),
-# particleErosion (kinematicCloudQ) and patchCollisionDensity.
+# particleErosion (kinematicCloudQ) and patchCollisionDensity, and two
+# particleCollectors (polygons, concentric circle sectors).
 edit "$WORK/laminar/constant/kinematicCloudProperties" "re.sub(r'cloudFunctions\s*\{\s*\}', '''cloudFunctions
 {
     ppA { type patchPostProcessing; maxStoredParcels 20; patches ( walls ); }
@@ -205,6 +206,21 @@ edit "$WORK/laminar/constant/kinematicCloudProperties" "re.sub(r'cloudFunctions\
     voidFraction1 { type voidFraction; }
     erosion { type particleErosion; patches ( walls ); p 5.4e8; }
     collisions { type patchCollisionDensity; }
+    halves { type particleCollector; mode polygon; normal (0 1 0); negateParcelsOppositeNormal yes; removeCollected no; surfaceFormat vtk; resetOnWrite no; log yes;
+        polygons ( ((0 0.25 -0.01) (0.15 0.25 -0.01) (0.15 0.25 0.02) (0 0.25 0.02)) ((0.15 0.25 -0.01) (0.3 0.25 -0.01) (0.3 0.25 0.02) (0.15 0.25 0.02)) ); }
+    rings { type particleCollector; mode concentricCircle; origin (0.15 0.3 0.003); radius (0.05 0.1 0.2); nSector 3; refDir (1 0 0); normal (0 1 0);
+        negateParcelsOppositeNormal no; removeCollected no; surfaceFormat vtk; resetOnWrite yes; log yes; }
+}''', s)"
+# particleCollector in the kEpsilon case (and its restart): a single-sector
+# circle (its reference direction drawn from the cloud's random numbers,
+# which the dispersion model then continues), and polygons with their own
+# normals for injector 0's parcels only.
+edit "$WORK/kEpsilon/constant/kinematicCloudProperties" "re.sub(r'cloudFunctions\s*\{\s*\}', '''cloudFunctions
+{
+    quadrants { type particleCollector; mode concentricCircle; origin (0.15 0.2 0.003); radius (0.03 0.08 0.3); nSector 1; normal (0 1 0);
+        negateParcelsOppositeNormal yes; removeCollected no; surfaceFormat vtk; formatOptions { vtk { format ascii; precision 10; } } resetOnWrite no; log yes; }
+    plates { type particleCollector; mode polygonWithNormal; parcelType 0; negateParcelsOppositeNormal no; removeCollected no; surfaceFormat none; resetOnWrite yes; log yes;
+        polygons ( ( ((0 0.3 -0.01) (0.1 0.3 -0.01) (0.1 0.3 0.02) (0 0.3 0.02)) (0 -2 0) ) ( ((0.1 0.3 -0.01) (0.3 0.3 -0.01) (0.2 0.3 0.02) (0.1 0.3 0.02) (0.05 0.3 0.01)) (0 1 0) ) ); }
 }''', s)"
 for c in laminar kEpsilon kOmegaSST gradient; do
     copyCase "$c" "${c}_vela"
@@ -245,6 +261,7 @@ python3 "$HERE/compare_cloud_fn_fields.py" "$WORK/laminar" "$WORK/laminar_vela" 
     { echo "laminar: the cloud function fields are missing"; fail=1; }
 python3 "$HERE/compare_post.py" "$WORK/laminar" "$WORK/laminar_vela" 0 100 || fail=1
 compareCase kEpsilon 0.05 0.1
+python3 "$HERE/compare_post.py" "$WORK/kEpsilon" "$WORK/kEpsilon_vela" 0 5 || fail=1
 compareCase kOmegaSST 0.05 0.1
 compareCase gradient 0.05 0.1
 compareCase dym 0.025 0.05
@@ -259,6 +276,7 @@ done
 runOF "$WORK/restart"
 runVela "$WORK/restart_vela"
 compareCase restart 0.1
+python3 "$HERE/compare_post.py" "$WORK/restart" "$WORK/restart_vela" 0 2 || fail=1
 
 echo "-- must-fail control (Sutherland As changed by 0.1%)"
 if python3 "$COMPARE" "$WORK/laminar/0.1/lagrangian/kinematicCloud" "$WORK/control/0.1/lagrangian/kinematicCloud" \

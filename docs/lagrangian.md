@@ -166,9 +166,19 @@ accumulate over the run and continue from the start time's files on a
 restart, as OpenFOAM v1912. Transient clouds; colliding, MPPIC,
 heterogeneous and child-making spray clouds report them as ignored.
 
-`particleCollector` does not change the solution (unless it removes the
-parcels it collects, which is refused): VelaCFD runs such cases and reports
-it as an ignored setting (its files are not written yet).
+`particleCollector` sums the mass (nParticle*mass, negated for parcels
+moving against the normal with `negateParcelsOppositeNormal`) of the
+parcels whose tracking sub-steps cross its polygons (`polygon`,
+`polygonWithNormal`) or concentric circle sectors (`concentricCircle`; one
+sector: four quadrants about a reference direction drawn from the cloud's
+random numbers), optionally for one `parcelType`. At each write time it
+writes the totals and mean mass flow rates to the log,
+`postProcessing/lagrangian/<cloud>/<name>/<start>/particleCollector.dat`
+(`log yes`) and `<time>/collector.vtp` (`surfaceFormat vtk`), and keeps
+them in the cloud's output properties (rounded to writePrecision as
+OpenFOAM's dictionary does), from which a restart continues. Transient
+clouds; `removeCollected yes` is refused, and colliding, MPPIC,
+heterogeneous and child-making spray clouds report it as ignored.
 
 ## uncoupledKinematicParcelFoam cases
 

@@ -2557,6 +2557,10 @@ void KinematicCloud::readProperties() {
     }
     if (!transient_ && (collision_ || mppicCloud_))
         refuse("transient", rel + ": steady-state tracking of colliding or MPPIC clouds is not supported yet");
+    // The cloud's random numbers start here: the cloud functions are built
+    // first (ParticleCollector's single-sector circles draw), then the
+    // injection models (KinematicCloud's member order, then setModels).
+    rnd_.reset(0);
     if (const io::Dictionary* cf = dict.findDict("cloudFunctions")) {
         // CloudFunctionObjectList: one object per sub-dictionary, by type.
         // The post-processing ones only write files (parcel samples, patch
@@ -2573,6 +2577,7 @@ void KinematicCloud::readProperties() {
         tracksFn_.reset();
         faceFns_.clear();
         voidFraction_ = false;
+        collectors_.clear();
         erosionOn_ = false;
         collisionDensityOn_ = false;
         for (const std::string& name : cf->keys()) {
@@ -2647,6 +2652,13 @@ void KinematicCloud::readProperties() {
                 !(reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6))) {
                 // VoidFraction: the <cloud>Theta field (no settings).
                 voidFraction_ = true;
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+                continue;
+            }
+            if (type == "particleCollector" && transient_ && !mppicCloud_ && !colliding_ &&
+                reacting_.kind != CloudKind::heterogeneous &&
+                !(reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6))) {
+                readParticleCollector(name, *fd);
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
@@ -2792,7 +2804,6 @@ void KinematicCloud::readProperties() {
     // Injection (the models' constructors run in dictionary order and the
     // size distributions of manualInjection draw from the cloud's random
     // numbers there).
-    rnd_.reset(0);
     const io::Dictionary& inj = sm.subDict("injectionModels");
     for (const std::string& k : inj.keys()) readInjector(rel, k, inj.subDict(k));
     if (mppicCloud_) mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_, rnd_);
@@ -3241,6 +3252,19 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const bool cdOn = collisionDensityOn_;
     const scalar erP = static_cast<scalar>(erosionP_), erPsi = static_cast<scalar>(erosionPsi_),
                  erK = static_cast<scalar>(erosionK_), cdMin = static_cast<scalar>(cdMinSpeed_);
+    // particleCollector (postMove): the sub-steps that may cross a
+    // collector plane, kCollectHits slots per parcel.
+    const bool pcRec = !collectors_.empty() && !correct && transient_;
+    if (pcRec && pcN_.size() < n) {
+        pcN_.resize(n);
+        pcHit_.resize(n * kCollectHits);
+    }
+    label* pcN = pcRec ? pcN_.data() : nullptr;
+    CollectHit* pcH = pcRec ? pcHit_.data() : nullptr;
+    const label nPcPlanes = pcRec ? pcPlaneP_.size() : 0;
+    const Vec3* pcPP = pcRec ? pcPlaneP_.data() : nullptr;
+    const Vec3* pcPN = pcRec ? pcPlaneN_.data() : nullptr;
+    const label* tidP = pcRec ? P.typeId.data() : nullptr;
     label* trC = trRec ? trCount_.data() : nullptr;
     label* trNp = trRec ? trN_.data() : nullptr;
     PostHit* trR = trRec ? trRec_.data() : nullptr;
@@ -3256,6 +3280,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 if (fhN) fhN[i] = 0;
                 if (vfN) vfN[i] = 0;
                 if (whN) whN[i] = 0;
+                if (pcN) pcN[i] = 0;
                 fate[i] = 0;
                 sysEsc[i] = 0;
                 if (!keep[i]) continue;
@@ -3283,6 +3308,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 scalar npCur = np0;  // spray parcels: breakup changes nParticle
                 for (int iter = 0; keepP && s.stepFraction < 1 && iter < 1000000; ++iter) {
                     const scalar sfrac = s.stepFraction;
+                    const Vec3 pcStart = pcN ? position(m, s) : Vec3{};
                     const Vec3 sv = tTime * Up;
                     const scalar l = L[s.cell];
                     // deviationFromMeshCentre: 2-D meshes
@@ -3628,6 +3654,31 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             }
                         }
                     }
+                    if (pcN) {
+                        // CloudFunctionObjectList::postMove (ParticleCollector):
+                        // keep the sub-step if it may cross a collector plane
+                        // (the exact test is made on the host).
+                        const Vec3 pcEnd = position(m, s);
+                        bool cross = false;
+                        for (label q = 0; q < nPcPlanes && !cross; ++q) {
+                            const Vec3 a = pcStart - pcPP[q], b = pcEnd - pcPP[q];
+                            const scalar d1 = dotOF(pcPN[q], a), d2 = dotOF(pcPN[q], b);
+                            const scalar tol = scalar(1e-9) * std::sqrt(dotOF(pcPN[q], pcPN[q])) *
+                                               (std::sqrt(dotOF(a, a)) + std::sqrt(dotOF(b, b)));
+                            cross = !((d1 > tol && d2 > tol) || (d1 < -tol && d2 < -tol));
+                        }
+                        if (cross) {
+                            const label h = pcN[i]++;
+                            if (h < kCollectHits) {
+                                CollectHit& rec = pcH[i * kCollectHits + h];
+                                rec.p0 = pcStart;
+                                rec.p1 = pcEnd;
+                                rec.U = Up;
+                                rec.m = npCur * (rhoP * (kPi / scalar(6.0) * (d * d * d)));
+                                rec.typeId = tidP[i];
+                            }
+                        }
+                    }
                     if (isActive && onFace(s) && keepP) {
                         // hitFace
                         if (onInternalFace(m, s)) {
@@ -3789,6 +3840,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 }
                 if (vfN && vfN[i] > kSourceSlots) failed[0] = 4;
                 if (whN && whN[i] > kWallHits) failed[0] = 5;
+                if (pcN && pcN[i] > kCollectHits) failed[0] = 6;
                 sysEsc[i] = nSysEsc;
                 st[i] = s;
                 dP[i] = d;
@@ -3833,7 +3885,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                  std::to_string(kWallHits) +
                                  " times in one move (particleErosion/patchCollisionDensity; not supported)");
     if (vfN) accumulateTheta(n);
+    if (failCode == 6)
+        throw std::runtime_error("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
+                                 std::to_string(kCollectHits) + " times in one move (not supported)");
     if (whN) collectWallHits(n);
+    if (pcN) collectCollectorHits(n);
     if (disp || brkRnd) rnd_ = rndDevice_.toHost()[0];
     if (failCode)
         throw std::runtime_error("cloud " + name_ +
@@ -5638,6 +5694,7 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     if (writeTime) writePostFns(time);
     if (writeTime && tracksFn_) writeTracks(time);
     if (writeTime && !faceFns_.empty()) writeFaceFns(time);
+    if (writeTime && !collectors_.empty()) writeCollectors(time);
     if (writeTime && collisionDensityOn_) {
         // PatchCollisionDensity::write: the density and its rate since the
         // last write (or the start).
@@ -6253,11 +6310,450 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
     faceFns_.push_back(std::move(f));
 }
 
+namespace {
+
+// A cloud function object's surface as OpenFOAM v1912's vtk surfaceWriter
+// writes it (XML PolyData, Float32 points and cell fields, the
+// connectivity size header scaled by sizeof(label) as v1912 does).
+void writeSurfaceVtp(const std::string& path, const std::string& comment, const std::vector<Vec3>& points,
+                     const std::vector<label>& conn, const std::vector<label>& offsets,
+                     const std::vector<std::pair<const char*, const std::vector<double>*>>& fields, bool ascii,
+                     int precision) {
+    namespace vx = vela::functionObjects::vtkxml;
+    std::ofstream os(path);
+    const char* fm = ascii ? "ascii" : "binary";
+    os << "<?xml version='1.0'?>\n<!-- " << comment
+       << " -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' "
+          "header_type='UInt64'>\n  <PolyData>\n    <Piece NumberOfPoints='"
+       << points.size() << "' NumberOfPolys='" << offsets.size()
+       << "'>\n      <Points>\n        <DataArray type='Float32' Name='Points' "
+          "NumberOfComponents='3' format='"
+       << fm << "'>\n";
+    std::vector<float> xyz;
+    for (const Vec3& x : points) {
+        xyz.push_back(static_cast<float>(x.x));
+        xyz.push_back(static_cast<float>(x.y));
+        xyz.push_back(static_cast<float>(x.z));
+    }
+    vx::writeData(os, xyz, ascii, precision);
+    os << "        </DataArray>\n      </Points>\n      <Polys>\n        <DataArray type='Int32' "
+          "Name='connectivity' format='"
+       << fm << "'>\n";
+    vx::writeData(os, std::vector<std::int32_t>(conn.begin(), conn.end()), ascii, precision, sizeof(std::int32_t));
+    os << "        </DataArray>\n        <DataArray type='Int32' Name='offsets' format='" << fm << "'>\n";
+    vx::writeData(os, std::vector<std::int32_t>(offsets.begin(), offsets.end()), ascii, precision);
+    os << "        </DataArray>\n      </Polys>\n      <CellData>\n";
+    for (const auto& [nm, v] : fields) {
+        os << "        <DataArray type='Float32' Name='" << nm << "' format='" << fm << "'>\n";
+        vx::writeData(os, std::vector<float>(v->begin(), v->end()), ascii, precision);
+        os << "        </DataArray>\n";
+    }
+    os << "      </CellData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+}
+
+}  // namespace
+
+namespace {
+
+// A nested list of numbers as OpenFOAM reads List<...> entries: "( ... )"
+// with optional size prefixes ("2(...)", "2{...}" uniform).
+struct NumTree {
+    bool leaf = false;
+    double value = 0;
+    std::vector<NumTree> items;
+};
+
+NumTree parseNumTree(const io::TokenList& t, std::size_t& i, const std::string& where) {
+    NumTree n;
+    if (i >= t.size()) throw std::runtime_error(where + ": unexpected end of list");
+    if ((t[i].type == io::Token::Type::Label || t[i].type == io::Token::Type::Scalar) &&
+        !(i + 1 < t.size() && (t[i + 1].isPunct('(') || t[i + 1].isPunct('{')))) {
+        n.leaf = true;
+        n.value = t[i].number();
+        ++i;
+        return n;
+    }
+    std::size_t count = 0;
+    bool counted = false;
+    if (t[i].type == io::Token::Type::Label) {
+        count = static_cast<std::size_t>(t[i].labelValue);
+        counted = true;
+        ++i;
+    }
+    if (i < t.size() && t[i].isPunct('{')) {
+        ++i;
+        const NumTree v = parseNumTree(t, i, where);
+        if (i >= t.size() || !t[i].isPunct('}')) throw std::runtime_error(where + ": '}' expected");
+        ++i;
+        n.items.assign(counted ? count : 0, v);
+        return n;
+    }
+    if (i >= t.size() || !t[i].isPunct('(')) throw std::runtime_error(where + ": '(' expected");
+    ++i;
+    while (i < t.size() && !t[i].isPunct(')')) n.items.push_back(parseNumTree(t, i, where));
+    if (i >= t.size()) throw std::runtime_error(where + ": ')' expected");
+    ++i;
+    return n;
+}
+
+Vec3 treeVec(const NumTree& n, const std::string& where) {
+    if (n.leaf || n.items.size() != 3 || !n.items[0].leaf || !n.items[1].leaf || !n.items[2].leaf)
+        throw std::runtime_error(where + ": a vector (x y z) expected");
+    return Vec3{static_cast<scalar>(n.items[0].value), static_cast<scalar>(n.items[1].value),
+                static_cast<scalar>(n.items[2].value)};
+}
+
+scalar magOF(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+
+// face::areaNormal (central decomposition, centre point last).
+Vec3 faceAreaNormal(const std::vector<label>& f, const std::vector<Vec3>& p) {
+    const std::size_t n = f.size();
+    if (n == 3) return scalar(0.5) * crossOF(p[f[1]] - p[f[0]], p[f[2]] - p[f[0]]);
+    Vec3 c{};
+    for (std::size_t k = 0; k < n; ++k) c += p[f[k]];
+    c /= static_cast<scalar>(n);
+    Vec3 a{};
+    for (std::size_t k = 0; k < n; ++k) {
+        const Vec3& x = p[f[k]];
+        const Vec3& y = k < n - 1 ? p[f[k + 1]] : p[f[0]];
+        a += scalar(0.5) * crossOF(y - x, c - x);
+    }
+    return a;
+}
+
+// face::centre (area-weighted triangle centres about the point average).
+Vec3 faceCentreOF(const std::vector<label>& f, const std::vector<Vec3>& p) {
+    const std::size_t n = f.size();
+    if (n == 3) return (scalar(1.0) / scalar(3.0)) * ((p[f[0]] + p[f[1]]) + p[f[2]]);
+    Vec3 c{};
+    for (std::size_t k = 0; k < n; ++k) c += p[f[k]];
+    c /= static_cast<scalar>(n);
+    scalar sumA = 0;
+    Vec3 sumAc{};
+    for (std::size_t k = 0; k < n; ++k) {
+        const Vec3& x = p[f[k]];
+        const Vec3& y = p[f[(k + 1) % n]];
+        const Vec3 ttc = (x + y) + c;
+        const scalar ta = magOF(crossOF(x - c, y - c));
+        sumA += ta;
+        sumAc += ta * ttc;
+    }
+    return sumA > scalar(1e-300) ? sumAc / (scalar(3.0) * sumA) : c;
+}
+
+}  // namespace
+
+void KinematicCloud::readParticleCollector(const std::string& name, const io::Dictionary& fd) {
+    // ParticleCollector (v1912): the polygons or circle sectors, their
+    // areas and the log file's header.
+    ParticleCollectorFn f;
+    f.name = name;
+    const std::string where = "cloud " + name_ + ": " + name;
+    f.parcelType = fd.getOrDefault<label>("parcelType", -1);
+    (void)fd.get<bool>("removeCollected");  // true is refused above
+    f.resetOnWrite = fd.get<bool>("resetOnWrite");
+    f.log = fd.get<bool>("log");
+    f.negate = fd.get<bool>("negateParcelsOppositeNormal");
+    f.surfaceFormat = fd.get<std::string>("surfaceFormat");
+    const int prec = case_.control().writePrecision;
+    f.precision = prec;
+    if (f.surfaceFormat != "none" && f.surfaceFormat != "vtk")
+        refuse("cloudFunctions", where + ": surfaceFormat " + f.surfaceFormat + " is not supported yet (vtk, none)");
+    if (const io::Dictionary* fo = fd.findDict("formatOptions"))
+        if (const io::Dictionary* v = fo->findDict("vtk")) {
+            f.ascii = v->getOrDefault<std::string>("format", "binary") == "ascii";
+            f.precision = v->getOrDefault<int>("precision", prec);
+        }
+    const double t0 = io::startTimeDir(case_.dir(), case_.control()).value;
+    f.timeOld = t0;
+    const std::string mode = fd.get<std::string>("mode");
+    const auto readTree = [&](const std::string& key) {
+        std::size_t i = 0;
+        return parseNumTree(fd.lookupStream(key), i, where + ": " + key);
+    };
+    if (mode == "polygon" || mode == "polygonWithNormal") {
+        f.mode = 0;
+        const NumTree polys = readTree("polygons");
+        std::vector<std::vector<Vec3>> pts;
+        for (const NumTree& e : polys.items) {
+            const NumTree& pl = mode == "polygon" ? e : (e.items.size() == 2 ? e.items[0] : e);
+            std::vector<Vec3> q;
+            for (const NumTree& v : pl.items) q.push_back(treeVec(v, where + ": polygons"));
+            if (q.size() < 3) throw std::runtime_error(where + ": polygons must consist of at least 3 points");
+            pts.push_back(std::move(q));
+            if (mode == "polygonWithNormal") {
+                if (e.items.size() != 2) throw std::runtime_error(where + ": polygons: (points normal) pairs expected");
+                const Vec3 nn = treeVec(e.items[1], where + ": polygons");
+                const scalar mn = magOF(nn);
+                f.normal.push_back(mn < scalar(1e-300) ? Vec3{} : nn / mn);  // normalised
+            }
+        }
+        for (const auto& q : pts) {
+            std::vector<label> face;
+            for (const Vec3& x : q) {
+                face.push_back(static_cast<label>(f.points.size()));
+                f.points.push_back(x);
+            }
+            f.area.push_back(magOF(faceAreaNormal(face, f.points)));
+            f.faces.push_back(std::move(face));
+        }
+        if (mode == "polygon") {
+            std::size_t i = 0;
+            const Vec3 n0 = treeVec(parseNumTree(fd.lookupStream("normal"), i, where + ": normal"), where);
+            f.normal.assign(f.faces.size(), n0);
+        }
+    } else if (mode == "concentricCircle") {
+        f.mode = 1;
+        std::size_t i = 0;
+        const Vec3 n0 = treeVec(parseNumTree(fd.lookupStream("normal"), i, where + ": normal"), where);
+        f.normal.assign(1, n0);
+        i = 0;
+        f.origin = treeVec(parseNumTree(fd.lookupStream("origin"), i, where + ": origin"), where);
+        for (const NumTree& r : readTree("radius").items) f.radius.push_back(r.value);
+        f.nSector = fd.get<label>("nSector");
+        label nS = f.nSector;
+        Vec3 refDir{};
+        if (f.nSector > 1) {
+            i = 0;
+            refDir = treeVec(parseNumTree(fd.lookupStream("refDir"), i, where + ": refDir"), where);
+            refDir = refDir - n0 * dotOF(n0, refDir);
+            const scalar mr = magOF(refDir);
+            refDir = mr < scalar(1e-300) ? Vec3{} : refDir / mr;
+        } else {
+            // Four quadrants; the reference direction from the cloud's
+            // random numbers (sample01<vector>, until not along the normal).
+            nS = 4;
+            Vec3 tangent{};
+            scalar magTangent = 0;
+            while (magTangent < scalar(1e-15)) {
+                Vec3 v;
+                v.x = static_cast<scalar>(rnd_.sample01());
+                v.y = static_cast<scalar>(rnd_.sample01());
+                v.z = static_cast<scalar>(rnd_.sample01());
+                tangent = v - dotOF(v, n0) * n0;
+                magTangent = magOF(tangent);
+            }
+            refDir = tangent / magTangent;
+        }
+        // coordSystem::cylindrical(origin, normal, refDir): axes E3_E1.
+        const Vec3 ax1 = n0 / magOF(n0);
+        Vec3 ax2 = refDir - dotOF(ax1, refDir) * ax1;
+        ax2 = ax2 / magOF(ax2);
+        f.e1 = ax2;
+        f.e2 = crossOF(ax1, ax2);
+        f.e3 = ax1;
+        double dTheta = 5.0;
+        const double dThetaSector = 360.0 / double(nS);
+        const label intervalPerSector = std::max<label>(1, static_cast<label>(std::ceil(dThetaSector / dTheta)));
+        dTheta = dThetaSector / double(intervalPerSector);
+        const label nPointPerSector = intervalPerSector + 1;
+        const label nPointPerRadius = nS * (nPointPerSector - 1);
+        const auto ring = [&](label i) { return i == nPointPerRadius ? label(0) : i; };  // fcIndex(i - 1)
+        const auto global = [&](double r, double th) {
+            const Vec3 l{static_cast<scalar>(r * std::cos(th)), static_cast<scalar>(r * std::sin(th)), 0};
+            const Vec3 g{(f.e1.x * l.x + f.e2.x * l.y) + f.e3.x * l.z, (f.e1.y * l.x + f.e2.y * l.y) + f.e3.y * l.z,
+                         (f.e1.z * l.x + f.e2.z * l.y) + f.e3.z * l.z};
+            return g + f.origin;
+        };
+        f.points.push_back(f.origin);
+        for (double r : f.radius)
+            for (label k = 0; k < nPointPerRadius; ++k)
+                f.points.push_back(global(r, (double(k) * dTheta) * M_PI / 180.0));
+        for (std::size_t radI = 0; radI < f.radius.size(); ++radI)
+            for (label secI = 0; secI < nS; ++secI) {
+                std::vector<label> face;
+                if (radI == 0) {
+                    face.push_back(0);
+                    for (label k = 0; k < nPointPerSector; ++k) face.push_back(ring(k + secI * (nPointPerSector - 1)) + 1);
+                } else {
+                    const label offset = static_cast<label>(radI - 1) * nPointPerRadius + 1;
+                    for (label k = 0; k < nPointPerSector; ++k)
+                        face.push_back(offset + ring(k + secI * (nPointPerSector - 1)));
+                    for (label k = nPointPerSector - 1; k >= 0; --k)
+                        face.push_back(offset + nPointPerRadius + ring(k + secI * (nPointPerSector - 1)));
+                }
+                f.area.push_back(magOF(faceAreaNormal(face, f.points)));
+                f.faces.push_back(std::move(face));
+            }
+    } else {
+        throw std::runtime_error(where + ": unknown mode " + mode +
+                                 " (available: polygon, polygonWithNormal, concentricCircle)");
+    }
+    const std::size_t nf = f.faces.size();
+    f.mass.assign(nf, 0.0);
+    f.massTotal.assign(nf, 0.0);
+    f.massFlowRate.assign(nf, 0.0);
+    if (f.log) {
+        // makeLogFile: <start>/particleCollector.dat with the geometry.
+        const std::string dir =
+            case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + name + "/" + io::timeName(t0, case_.control());
+        std::filesystem::create_directories(dir);
+        f.file = dir + "/particleCollector.dat";
+        std::ofstream os(f.file);
+        double sumA = 0;
+        for (double a : f.area) sumA += a;
+        os << "# Source     : particleCollector\n# Bins       : " << nf << "\n# Total area : " << fmt(sumA, prec)
+           << "\n# Geometry   :\n#\tBin\t(Centre_x Centre_y Centre_z)\tArea\n";
+        for (std::size_t k = 0; k < nf; ++k) {
+            const Vec3 c = faceCentreOF(f.faces[k], f.points);
+            os << "#\t" << k << "\t(" << fmt(c.x, prec) << " " << fmt(c.y, prec) << " " << fmt(c.z, prec) << ")\t"
+               << fmt(f.area[k], prec) << "\n";
+        }
+        os << "#\n# Output format:\n";
+        for (std::size_t k = 0; k < nf; ++k)
+            os << "#\tTime\tbin_" << k << "\tmass[" << k << "]\tmassFlowRate[" << k << "]\n";
+    }
+    collectors_.push_back(std::move(f));
+    // The planes the device test uses (a point and the normal of each
+    // polygon; the circles' plane).
+    std::vector<Vec3> pp, pn;
+    for (const ParticleCollectorFn& c : collectors_) {
+        if (c.mode == 0) {
+            for (std::size_t k = 0; k < c.faces.size(); ++k) {
+                pp.push_back(c.points[c.faces[k][0]]);
+                pn.push_back(c.normal[k]);
+            }
+        } else {
+            pp.push_back(c.origin);
+            pn.push_back(c.normal[0]);
+        }
+    }
+    pcPlaneP_.assign(pp);
+    pcPlaneN_.assign(pn);
+}
+
+void KinematicCloud::collectCollectorHits(label n) {
+    // ParticleCollector::postMove in parcel and sub-step order.
+    const auto cnt = pcN_.toHost();
+    if (std::none_of(cnt.begin(), cnt.begin() + n, [](label c) { return c > 0; })) return;
+    const auto hits = pcHit_.toHost();
+    for (label k = 0; k < n; ++k)
+        for (label h = 0; h < cnt[static_cast<std::size_t>(k)]; ++h) {
+            const CollectHit& r = hits[static_cast<std::size_t>(k) * kCollectHits + static_cast<std::size_t>(h)];
+            for (ParticleCollectorFn& f : collectors_) {
+                if (f.parcelType != -1 && f.parcelType != r.typeId) continue;
+                std::vector<label> hitFaces;
+                if (f.mode == 0) {
+                    for (std::size_t fi = 0; fi < f.faces.size(); ++fi) {
+                        const std::vector<label>& face = f.faces[fi];
+                        const Vec3& pf = f.points[face[0]];
+                        const scalar d1 = dotOF(f.normal[fi], r.p0 - pf);
+                        const scalar d2 = dotOF(f.normal[fi], r.p1 - pf);
+                        if (signOF(d1) == signOF(d2)) continue;
+                        const Vec3 pI = r.p0 + (d1 / (d1 - d2)) * (r.p1 - r.p0);
+                        const Vec3 an = faceAreaNormal(face, f.points);
+                        bool inside = true;
+                        for (std::size_t i = 0; i < face.size() && inside; ++i) {
+                            const Vec3& a = f.points[face[i]];
+                            const Vec3& b = f.points[face[(i + 1) % face.size()]];
+                            const Vec3 tn = scalar(0.5) * crossOF(a - pI, b - pI);
+                            if (dotOF(an, tn) < 0) inside = false;
+                        }
+                        if (inside) hitFaces.push_back(static_cast<label>(fi));
+                    }
+                } else {
+                    const Vec3& n0 = f.normal[0];
+                    const scalar d1 = dotOF(n0, r.p0 - f.origin);
+                    const scalar d2 = dotOF(n0, r.p1 - f.origin);
+                    if (signOF(d1) == signOF(d2)) continue;
+                    const Vec3 g = (r.p0 + (d1 / (d1 - d2)) * (r.p1 - r.p0)) - f.origin;
+                    const scalar lx = (f.e1.x * g.x + f.e1.y * g.y) + f.e1.z * g.z;
+                    const scalar ly = (f.e2.x * g.x + f.e2.y * g.y) + f.e2.z * g.z;
+                    const scalar rr = std::hypot(lx, ly);
+                    if (rr < f.radius.back()) {
+                        std::size_t radI = 0;
+                        while (rr > f.radius[radI]) ++radI;
+                        label secI;
+                        if (f.nSector == 1) {
+                            secI = 4 * static_cast<label>(radI);
+                        } else {
+                            const scalar theta = std::atan2(ly, lx) + scalar(M_PI);
+                            secI = f.nSector * static_cast<label>(radI) +
+                                   static_cast<label>(std::floor(scalar(f.nSector) * theta / scalar(2 * M_PI)));
+                        }
+                        hitFaces.push_back(secI);
+                    }
+                }
+                for (label fi : hitFaces) {
+                    double m = r.m;
+                    if (f.negate) {
+                        const scalar Un = dotOF(r.U, f.mode == 0 ? f.normal[static_cast<std::size_t>(fi)] : f.normal[0]);
+                        if (Un < 0) m = -m;
+                    }
+                    f.mass[static_cast<std::size_t>(fi)] += m;
+                    if (f.nSector == 1 && f.mode == 1)
+                        for (int q = 1; q <= 3; ++q) f.mass[static_cast<std::size_t>(fi + q)] += m;
+                }
+            }
+        }
+}
+
+void KinematicCloud::writeCollectors(double time) {
+    // ParticleCollector::write.
+    const int prec = case_.control().writePrecision;
+    const std::string tn = io::timeName(time, case_.control());
+    const auto stored = [prec](double v) { return std::stod(fmt(v, prec)); };
+    for (ParticleCollectorFn& f : collectors_) {
+        const double elapsed = time - f.timeOld;
+        f.totalTime += elapsed;
+        const double alpha = (f.totalTime - elapsed) / f.totalTime;
+        const double beta = elapsed / f.totalTime;
+        const std::size_t nf = f.faces.size();
+        for (std::size_t k = 0; k < nf; ++k) {
+            f.massFlowRate[k] = alpha * f.massFlowRate[k] + beta * f.mass[k] / elapsed;
+            f.massTotal[k] += f.mass[k];
+        }
+        log_ << "particleCollector output:\n";
+        std::vector<double> tot(nf, 0.0), rate(nf, 0.0);
+        if (f.hasProps && f.propTotal.size() == nf) tot = f.propTotal;
+        if (f.hasProps && f.propRate.size() == nf) rate = f.propRate;
+        double sumT = 0, sumR = 0;
+        std::ofstream os;
+        if (!f.file.empty()) os.open(f.file, std::ios::app);
+        for (std::size_t k = 0; k < nf; ++k) {
+            tot[k] += f.massTotal[k];
+            rate[k] += f.massFlowRate[k];
+            sumT += tot[k];
+            sumR += rate[k];
+            if (os) os << tn << "\t" << k << "\t" << fmt(tot[k], prec) << "\t" << fmt(rate[k], prec) << "\n";
+        }
+        // Info writes at writePrecision.
+        log_ << "    sum(total mass) = " << fmt(sumT, prec) << "\n    sum(average mass flow rate) = " << fmt(sumR, prec)
+             << "\n\n";
+        if (f.surfaceFormat == "vtk") {
+            const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
+            std::filesystem::create_directories(dir);
+            std::vector<label> conn, offsets;
+            for (const auto& face : f.faces) {
+                conn.insert(conn.end(), face.begin(), face.end());
+                offsets.push_back(static_cast<label>(conn.size()));
+            }
+            writeSurfaceVtp(dir + "/collector.vtp", "collector", f.points, conn, offsets,
+                            {{"massFlowRate", &rate}, {"massTotal", &tot}}, f.ascii, f.precision);
+        }
+        // setModelProperty: the dictionary keeps the values as text.
+        f.hasProps = true;
+        f.propTotal.assign(nf, 0.0);
+        f.propRate.assign(nf, 0.0);
+        if (f.resetOnWrite) {
+            f.timeOld = time;
+            f.totalTime = 0;
+        } else {
+            for (std::size_t k = 0; k < nf; ++k) {
+                f.propTotal[k] = stored(tot[k]);
+                f.propRate[k] = stored(rate[k]);
+            }
+        }
+        std::fill(f.mass.begin(), f.mass.end(), 0.0);
+        std::fill(f.massTotal.begin(), f.massTotal.end(), 0.0);
+        std::fill(f.massFlowRate.begin(), f.massFlowRate.end(), 0.0);
+    }
+}
+
 void KinematicCloud::writeFaceFns(double time) {
     // FacePostProcessing::write: the running mean mass flow rate and the
     // total per face, the zone sums to the log and the .dat file, the
     // per-face values to <time>/<zone>.vtp.
-    namespace vx = vela::functionObjects::vtkxml;
     const int prec = case_.control().writePrecision;
     const std::string tn = io::timeName(time, case_.control());
     for (FacePostProcessingFn& f : faceFns_) {
@@ -6275,7 +6771,8 @@ void KinematicCloud::writeFaceFns(double time) {
             double sm = 0, sr = 0;
             for (double v : z.massTotal) sm += v;
             for (double v : z.massFlowRate) sr += v;
-            log_ << "    " << z.name << ": total mass = " << sm << "; average mass flow rate = " << sr << "\n";
+            log_ << "    " << z.name << ": total mass = " << fmt(sm, prec) << "; average mass flow rate = " << fmt(sr, prec)
+                 << "\n";
             if (!z.file.empty()) {
                 std::ofstream os(z.file, std::ios::app);
                 os << tn << "\t" << fmt(sm, prec) << "\t" << fmt(sr, prec) << "\n";
@@ -6286,40 +6783,9 @@ void KinematicCloud::writeFaceFns(double time) {
             const std::string dir =
                 case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
             std::filesystem::create_directories(dir);
-            for (auto& z : f.zones) {
-                std::ofstream os(dir + "/" + z.name + ".vtp");
-                const char* fm = f.ascii ? "ascii" : "binary";
-                os << "<?xml version='1.0'?>\n<!-- " << z.name
-                   << " -->\n<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' "
-                      "header_type='UInt64'>\n  <PolyData>\n    <Piece NumberOfPoints='"
-                   << z.points.size() << "' NumberOfPolys='" << z.offsets.size()
-                   << "'>\n      <Points>\n        <DataArray type='Float32' Name='Points' "
-                      "NumberOfComponents='3' format='"
-                   << fm << "'>\n";
-                std::vector<float> xyz;
-                for (const Vec3& x : z.points) {
-                    xyz.push_back(static_cast<float>(x.x));
-                    xyz.push_back(static_cast<float>(x.y));
-                    xyz.push_back(static_cast<float>(x.z));
-                }
-                vx::writeData(os, xyz, f.ascii, f.precision);
-                os << "        </DataArray>\n      </Points>\n      <Polys>\n        <DataArray type='Int32' "
-                      "Name='connectivity' format='"
-                   << fm << "'>\n";
-                vx::writeData(os, std::vector<std::int32_t>(z.conn.begin(), z.conn.end()), f.ascii, f.precision,
-                              sizeof(std::int32_t));
-                os << "        </DataArray>\n        <DataArray type='Int32' Name='offsets' format='" << fm << "'>\n";
-                vx::writeData(os, std::vector<std::int32_t>(z.offsets.begin(), z.offsets.end()), f.ascii,
-                              f.precision);
-                os << "        </DataArray>\n      </Polys>\n      <CellData>\n";
-                for (const auto& [nm, v] : {std::pair<const char*, const std::vector<double>*>{"massTotal", &z.massTotal},
-                                            {"massFlowRate", &z.massFlowRate}}) {
-                    os << "        <DataArray type='Float32' Name='" << nm << "' format='" << fm << "'>\n";
-                    vx::writeData(os, std::vector<float>(v->begin(), v->end()), f.ascii, f.precision);
-                    os << "        </DataArray>\n";
-                }
-                os << "      </CellData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
-            }
+            for (auto& z : f.zones)
+                writeSurfaceVtp(dir + "/" + z.name + ".vtp", z.name, z.points, z.conn, z.offsets,
+                                {{"massTotal", &z.massTotal}, {"massFlowRate", &z.massFlowRate}}, f.ascii, f.precision);
         }
         if (f.resetOnWrite) {
             for (auto& z : f.zones) std::fill(z.massFlowRate.begin(), z.massFlowRate.end(), 0.0);
@@ -6798,6 +7264,23 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             if (reacting_.kind == CloudKind::heterogeneous && reacting_.hetero.model != 0)
                 os << "heterogeneousReactionModel\n{\n    mass            "
                    << fmt(surfaceReactionMass_.total(), prec) << ";\n}\n\n";
+            // ParticleCollector's model properties (set at its writes).
+            if (std::any_of(collectors_.begin(), collectors_.end(), [](const auto& c) { return c.hasProps; })) {
+                os << "cloudFunctionObject\n{\n";
+                const auto list = [&](const std::vector<double>& v) {
+                    std::string t = std::to_string(v.size());
+                    const bool uniform = !v.empty() && std::all_of(v.begin(), v.end(), [&](double x) { return x == v[0]; });
+                    if (uniform) return t + " { " + fmt(v[0], prec) + " }";
+                    t += " (";
+                    for (double x : v) t += " " + fmt(x, prec);
+                    return t + " )";
+                };
+                for (const ParticleCollectorFn& c : collectors_)
+                    if (c.hasProps)
+                        os << "    " << c.name << "\n    {\n        massTotal       " << list(c.propTotal)
+                           << ";\n        massFlowRate    " << list(c.propRate) << ";\n    }\n";
+                os << "}\n\n";
+            }
         }
         os << "\n// ************************************************************************* //\n";
         phaseChangeMass_.fold();
@@ -7140,6 +7623,22 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
                 lists("massStick", stickMass_);
             }
         }
+        if (const io::Dictionary* cfo = op.findDict("cloudFunctionObject"))
+            for (ParticleCollectorFn& c : collectors_)
+                if (const io::Dictionary* d = cfo->findDict(c.name)) {
+                    const auto values = [&](const char* key) {
+                        std::vector<double> v;
+                        if (const io::Entry* e = d->findEntry(key)) {
+                            std::size_t i = 0;
+                            const NumTree t = parseNumTree(e->stream(), i, c.name + ": " + key);
+                            for (const NumTree& x : t.items) v.push_back(x.value);
+                        }
+                        return v;
+                    };
+                    c.propTotal = values("massTotal");
+                    c.propRate = values("massFlowRate");
+                    c.hasProps = true;
+                }
     }
 }
 

@@ -136,6 +136,36 @@ struct FacePostProcessingFn {
     std::vector<Zone> zones;
 };
 
+// ParticleCollector: polygons (mode polygon / polygonWithNormal) or
+// concentric circle sectors (concentricCircle) that sum the mass of the
+// parcels whose tracking sub-steps cross them.
+struct ParticleCollectorFn {
+    std::string name, surfaceFormat;
+    int mode = 0;  // 0 polygon, 1 concentric circles
+    label parcelType = -1;
+    bool resetOnWrite = false, log = false, negate = false, ascii = false;
+    int precision = 6;
+    std::vector<Vec3> points, normal;  // normal: per polygon (circles: one)
+    std::vector<std::vector<label>> faces;
+    std::vector<double> area, radius;
+    label nSector = 0;
+    Vec3 origin{}, e1{}, e2{}, e3{};  // the cylindrical system's axes
+    std::vector<double> mass, massTotal, massFlowRate;
+    // The cloud's outputProperties entries (cloudFunctionObject/<name>):
+    // stored through text at writePrecision, as OpenFOAM's dictionary.
+    std::vector<double> propTotal, propRate;
+    bool hasProps = false;
+    double totalTime = 0, timeOld = 0;
+    std::string file;
+};
+
+// A tracking sub-step that may cross a ParticleCollector plane.
+struct CollectHit {
+    Vec3 p0, p1, U;
+    scalar m;  // nParticle*mass
+    label typeId;
+};
+
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
@@ -691,6 +721,14 @@ private:
     Array<scalar> whQ_;
     Array<char> whC_;
     void collectWallHits(label n);
+    std::vector<ParticleCollectorFn> collectors_;
+    static constexpr int kCollectHits = 8;
+    Array<Vec3> pcPlaneP_, pcPlaneN_;  // a point and the normal of each collector plane
+    Array<label> pcN_;
+    Array<CollectHit> pcHit_;
+    void readParticleCollector(const std::string& name, const io::Dictionary& fd);
+    void collectCollectorHits(label n);
+    void writeCollectors(double time);
     void readWallHitFns(const std::string& name, const std::string& type, const io::Dictionary& fd);
     Array<double> injTabX_, injTabY_;
     Array<label> childCount_, childParent_;
