@@ -2944,8 +2944,17 @@ fi
 # Determinism gate: the same run twice gives identical bytes (binary
 # output); one ULP in nu gives different bytes.
 d="$WORK/pitzDailyKEpsilon_determinism"
+# The case itself, as the loop above copies it for vela. The loop skips it
+# when CI runs the pitzDaily cases on another runner (VELA_SKIP_CASES).
+src="$WORK/pitzDailyKEpsilon_vela"
+if [ ! -d "$src" ]; then
+    src="$WORK/pitzDailyKEpsilon"
+    if [ -f "$src/system/blockMeshDict" ] && [ ! -f "$src/constant/polyMesh/owner" ]; then
+        (cd "$src" && blockMesh > log.blockMesh 2>&1)
+    fi
+fi
 for k in 1 2 ulp; do
-    rm -rf "$d$k" && cp -r "$WORK/pitzDailyKEpsilon_vela" "$d$k"
+    rm -rf "$d$k" && cp -r "$src" "$d$k"
     rm -rf "$d$k"/[1-9]* "$d$k"/log.*
     fd -entry writeFormat -set binary "$d$k/system/controlDict"
 done
