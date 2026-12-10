@@ -282,6 +282,17 @@ struct Pyrolysis::Impl {
     void logSolve(const std::vector<linalg::SolverPerformance>& perf) {
         for (const auto& pf : perf) out() << pf.str(precision) << "\n";
     }
+    // A matrix without off-diagonal coefficients: OpenFOAM picks its
+    // diagonal solver whatever fvSolution names (psi = source/diag, zero
+    // residuals, no iterations).
+    void solveDiagonal(fv::volScalarField& psi, const std::vector<double>& d, const std::vector<double>& s) {
+        std::vector<scalar> x(d.size());
+        for (std::size_t c = 0; c < d.size(); ++c) x[c] = static_cast<scalar>(s[c] / d[c]);
+        psi.setInternal(x);
+        psi.correctBoundaryConditions();
+        out() << "diagonal:  Solving for " << psi.name()
+              << ", Initial residual = 0, Final residual = 0, No Iterations 0\n";
+    }
 };
 
 namespace {
@@ -588,20 +599,17 @@ void Pyrolysis::Impl::solveContinuity(double deltaT) {
     for (const auto& r : RRg)
         for (std::size_t c = 0; c < n; ++c) RRgT[c] += r[c];
     if (!moveMesh) {
-        // fvm::ddt(rho) == -RRg: the diagonal system, through the solver
-        // as OpenFOAM does.
+        // fvm::ddt(rho) == -RRg: a diagonal system.
         fv::volScalarField rhoF(*ctx, "rho", scalar(0), "calculated");
         rhoF.setInternal(toScalar(rhoC));
         setBoundary(rhoF, rhoB);
-        fv::fvScalarMatrix M(rhoF);
         const double rDt = 1.0 / deltaT;
         std::vector<double> d(n), s(n);
         for (std::size_t c = 0; c < n; ++c) {
             d[c] = rDt * V[c];
             s[c] = rDt * rhoC[c] * V[c] + V[c] * -RRgT[c];
         }
-        addDiagSource(M, d, s);
-        logSolve(M.solve(*rhoSolver));
+        solveDiagonal(rhoF, d, s);
         rhoC = toDouble(rhoF.internalToHost());
         return;
     }
@@ -670,7 +678,6 @@ void Pyrolysis::Impl::solveSpecies(double deltaT, const std::vector<double>& rho
     for (std::size_t b = 0; b < YtB.size(); ++b) YtB[b] = 0.0 * YB[0][b];
     const double rDt = 1.0 / deltaT;
     for (std::size_t i = 0; i + 1 < nS; ++i) {
-        fv::fvScalarMatrix M(*Y[i]);
         std::vector<double> d(n), s(n);
         for (std::size_t c = 0; c < n; ++c) {
             d[c] = rDt * rhoC[c] * V[c];
@@ -696,8 +703,8 @@ void Pyrolysis::Impl::solveSpecies(double deltaT, const std::vector<double>& rho
             }
             for (std::size_t c = 0; c < n; ++c) s[c] += V[c] * (div[c] / V[c]);
         }
-        addDiagSource(M, d, s);
-        logSolve(M.solve(*YSolver));
+        // The mesh flux is explicit: the matrix stays diagonal.
+        solveDiagonal(*Y[i], d, s);
         YC[i] = toDouble(Y[i]->internalToHost());
         YB[i] = toDouble(Y[i]->boundaryToHost());
         for (double& y : YC[i]) y = std::max(y, 0.0);

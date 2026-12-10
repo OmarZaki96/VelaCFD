@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gates of the pyrolysis region (reactingOneDim) of the fire
+# solver: VelaCFD (the `vela` command, as fireFoam) against a real OpenFOAM
+# installation, on the fireFoam tutorial simplePMMApanel (a PMMA panel
+# heated by fixedIncidentRadiation, the gas region not solved:
+# solvePrimaryRegion false), meshed as its Allrun does (blockMesh, topoSet,
+# extrudeToRegionMesh):
+#   - simplePMMApanel: the tutorial, one solid species, moveMesh true (the
+#     columns shrink as PMMA turns into gas), 3000 steps of 1 s;
+#   - simplePMMApanelRestart: VelaCFD restarted from OpenFOAM's 1000 s
+#     (moved points, PMMA0) to 3000 s;
+#   - woodChar: the panel with oppositeBurningPanels' wood/char solid
+#     (wood^4.86 = char + gas, two solid species, a species equation and the
+#     density equation, moveMesh false), 500 steps of 0.2 s. The explicit
+#     chemistry of this case amplifies round-off (OpenFOAM against itself
+#     with A changed by 1e-14 differs by 3e-7 at 200 s), so it stops at
+#     100 s.
+# Every case writes at writePrecision 15 and solves h (and the wood/char
+# species) to 1e-14. Compared at 1e-9: the panel's fields, the moved points
+# and the pyrolysis lines of the log (min/max T, the volume change and the
+# mass and heat totals). VelaCFD runs with -strict, so every setting of
+# these cases must be honoured.
+#
+# Must-fail controls: each comparison is repeated with the Arrhenius
+# pre-exponential factor A changed by 0.1% in the VelaCFD copy, and that
+# comparison must FAIL.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/combustion/pyrolysis_validation.sh <build-dir> [work-dir]
+# VELA_CASES=<regex> runs only the matching cases.
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: pyrolysis_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v fireFoam >/dev/null || { echo "OpenFOAM is not sourced (fireFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+COMPARE="$HERE/../solvers/compare_fields.py"
+COMPARE_LOG="$HERE/compare_pyrolysis_log.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/combustion/fireFoam/LES/simplePMMApanel" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+OBP="$TUT/combustion/fireFoam/LES/oppositeBurningPanels"
+TUT="$TUT/combustion/fireFoam/LES/simplePMMApanel"
+[ -d "$OBP" ] || { echo "missing $OBP"; exit 1; }
+echo "== OpenFOAM: $(command -v fireFoam), tutorial: $TUT, work dir: $WORK"
+
+fd() { foamDictionary "$@" >/dev/null; }
+newCase() {  # dst endTime writeInterval
+    rm -rf "$1"
+    cp -r "$TUT" "$1"
+    chmod -R u+w "$1"
+    rm -rf "$1"/[1-9]* "$1"/log.* "$1"/constant/polyMesh "$1"/constant/panelRegion/polyMesh
+    (cd "$1" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        extrudeToRegionMesh -overwrite > log.extrudeToRegionMesh 2>&1) || { echo "$1: meshing failed"; exit 1; }
+    local C="$1/system/controlDict"
+    for e in "writeFormat ascii" "writePrecision 15" "endTime $2" "writeInterval $3" \
+             "runTimeModifiable false"; do
+        fd -entry "${e% *}" -set "${e#* }" "$C"
+    done
+    fd -entry solvers/h -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' \
+        "$1/system/panelRegion/fvSolution"
+}
+perturbA() {  # case factor
+    python3 - "$1/constant/panelRegion/reactions" "$2" <<'PY'
+import re, sys
+p, k = sys.argv[1], float(sys.argv[2])
+s = open(p).read()
+m = re.compile(r"(\bA\s+)([-+0-9.eE]+)").search(s)
+old = float(m.group(2))
+open(p, "w").write(s[: m.start(2)] + repr(old * k) + s[m.end(2):])
+print(f"  control: A {old!r} -> {old * k!r}")
+PY
+}
+pointsDiff() {  # a b tol: max |diff| of the panel's moved points < tol * max |ref|
+    python3 - "$1" "$2" "$3" <<'PY'
+import re, sys
+def pts(p):
+    s = open(p).read()
+    return [tuple(map(float, m)) for m in re.findall(r"\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s*\)", s)]
+a, b, tol = pts(sys.argv[1]), pts(sys.argv[2]), float(sys.argv[3])
+if len(a) != len(b) or not b:
+    print(f"  points: {len(a)} against {len(b)}  FAILED"); sys.exit(1)
+scale = max(max(abs(x) for x in q) for q in b)
+d = max(max(abs(x - y) for x, y in zip(p, q)) for p, q in zip(a, b))
+bad = not d <= tol * scale
+print(f"  points: max |diff| = {d:.3e} (max |ref| = {scale:.3e}, rel {d / scale:.2e}){'  FAILED' if bad else ''}")
+sys.exit(1 if bad else 0)
+PY
+}
+
+# --- cases -------------------------------------------------------------------
+# name: times to compare, fields, whether the points move.
+cases=()
+PMMA="T PMMA PMMA0 rho chemistryQdot qr meshPhi"
+WOOD="T wood char wood0 char0 rho chemistryQdot qr"
+
+c="$WORK/simplePMMApanel"
+newCase "$c" 3000 1000
+cases+=("simplePMMApanel 1000,3000 moving $PMMA")
+# The restart case is set up from simplePMMApanel's OpenFOAM run below.
+cases+=("simplePMMApanelRestart 3000 moving $PMMA")
+
+c="$WORK/woodChar"
+newCase "$c" 100 50
+for f in thermo.solid reactions radiationProperties; do
+    cp "$OBP/constant/panelRegion/$f" "$c/constant/panelRegion/$f"
+done
+chmod -R u+w "$c"
+rm "$c/0/panelRegion/PMMA"
+for s in wood char; do
+    sed -e "s/object      PMMA;/object      $s;/" "$TUT/0/panelRegion/PMMA" > "$c/0/panelRegion/$s"
+done
+fd -entry internalField -set 'uniform 0' "$c/0/panelRegion/char"
+fd -entry pyrolysis/reactingOneDimCoeffs/moveMesh -set false "$c/constant/pyrolysisZones"
+for e in "deltaT 0.2" "maxDeltaT 0.2"; do fd -entry "${e% *}" -set "${e#* }" "$c/system/controlDict"; done
+S="$c/system/panelRegion/fvSolution"
+fd -entry solvers/Yi -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }' "$S"
+cases+=("woodChar 50,100 fixed $WOOD")
+
+# --- run and compare -----------------------------------------------------------
+fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
+compareRun() {  # vela-case of-case times moving fields... (exit status: 0 = all agree)
+    local v=$1 o=$2 times=$3 moving=$4 rc=0 t
+    shift 4
+    for t in ${times//,/ }; do
+        echo "  t = $t"
+        python3 "$COMPARE" "$v/$t/panelRegion" "$o/$t/panelRegion" 1e-9 "$@" || rc=1
+        if [ "$moving" = moving ]; then
+            pointsDiff "$v/$t/panelRegion/polyMesh/points" "$o/$t/panelRegion/polyMesh/points" 1e-9 || rc=1
+        fi
+    done
+    python3 "$COMPARE_LOG" "$v/log.vela" "$o/log.fireFoam" 1e-9 || rc=1
+    return $rc
+}
+for entry in "${cases[@]}"; do
+    read -r name times moving fields <<<"$entry"
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    if [ "$name" = simplePMMApanelRestart ]; then
+        o="$WORK/simplePMMApanel"
+        [ -f "$o/1000/panelRegion/polyMesh/points" ] || { echo "$name: needs simplePMMApanel's OpenFOAM run"; fail=1; continue; }
+        rm -rf "$c" && mkdir -p "$c"
+        cp -r "$o/0" "$o/1000" "$o/constant" "$o/system" "$c/"
+        fd -entry startTime -set 1000 "$c/system/controlDict"
+        # OpenFOAM's log of this restart: its own run from 1000 s.
+    fi
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    (cd "$c" && fireFoam > log.fireFoam 2>&1) || { echo "$name: fireFoam failed"; tail "$c/log.fireFoam"; exit 1; }
+    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela (fireFoam)" "$v/log.vela" || { echo "$name: vela did not run fireFoam"; fail=1; }
+    echo "== $name"
+    # shellcheck disable=SC2086
+    compareRun "$v" "$c" "$times" "$moving" $fields || fail=1
+    perturbA "${v}_control" 1.001
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    # shellcheck disable=SC2086
+    if compareRun "${v}_control" "$c" "$times" "$moving" $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== all pyrolysis validation gates passed"
