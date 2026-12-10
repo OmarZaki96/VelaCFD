@@ -49,6 +49,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela engineSwirl` | engineSwirl | done |
 | `vela wallFunctionTable` | wallFunctionTable | done |
 | `vela foamUpgradeCyclics` | foamUpgradeCyclics | done (ASCII writeFormat) |
+| `vela setExprFields` | setExprFields | done (volume expressions, dictionary form) |
 | `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
 | `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
 | `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
@@ -2305,6 +2306,65 @@ the old patches. Every file must agree after its header, backups included.
 A must-fail control gives VelaCFD `-noZero` only; two VelaCFD runs must
 write identical bytes, and binary output, a regex-only match and `-region`
 must be refused.
+
+## setExprFields
+
+```bash
+vela setExprFields [-case <dir>] [-dict <file>] [-dry-run] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Sets fields from expressions, as OpenFOAM v1912's setExprFields does in
+its dictionary form. For every selected time (all times, 0 included, by
+default) and every entry of the `expressions` list in
+`system/setExprFieldsDict`, `expression` is evaluated as a volume field and
+written to `field`. The expression language is v1912's volume expressions:
+numbers, `+ - * / %`, comparisons, `&& || !`, `? :`, the vector products
+`&` and `^`, `.x()`/`.y()`/`.z()`, `vector(a,b,c)`, `pos()` (cell centres),
+`vol()`, `time()`, `pi()`, `degToRad`/`radToDeg`, the scalar functions
+(`exp`, `log`, `log10`, `pow`, `sqr`, `sqrt`, `cbrt`, the trigonometric and
+hyperbolic ones, `atan2`, `hypot`, `floor`, `ceil`, `round`, `pos`, `neg`,
+`pos0`, `neg0`, `sign`), `mag`, `magSqr`, `bool`, elementwise `min`/`max`
+of two fields and the reductions `min`, `max`, `sum`, `average` of one.
+`variables` ("name = expression", `;`-separated) are evaluated first;
+`$[name]`, `$[(vector) name]`, `$name` and comments are expanded and
+stripped as in OpenFOAM.
+
+Without a `condition`, the cell values and the patch values of the patch
+types that accept assignment (`calculated`, `inletOutlet`,
+`fixedFluxPressure`) take the result, while `fixedValue`, `mixed` and the
+other types that ignore it keep theirs. With a logical `condition`, only
+the cells where it holds are set. `create yes` writes a new zero field with
+calculated patches; `dimension` sets the dimensions. OpenFOAM's own
+behaviour is kept where it is surprising: division is by
+`y ± 1e-300`, `==` compares within 1e-300, variables have zero patch
+values, a scalar reduction is assigned to the patches too, and the patch
+values of `pos()` are the mesh's face centres themselves, so an operation
+computed in `pos()`'s storage (`pos() - c`, `-pos()`, `2*pos()`, ...)
+shifts them for every later `pos()` in the run. `pow` of a dimensioned
+field and references to fields fail, as in OpenFOAM (setExprFields does not
+read fields from files).
+
+Refused: the command-line form (`-field`, `-expression`, ...), `-region`,
+`correctResultBoundaryFields`, stored or delayed variables, tensors,
+surface and point fields, cell sets and zones, `rand()`,
+`weightAverage`/`weightSum`, coupled patches, moving meshes, patch types
+whose assignment is not decoded, and patch values `vol()` leaves
+uninitialised when they would be written.
+
+### Validation
+
+The `setExprFields` section of
+`tests/utilities/mesh_conversion_validation.sh` runs OpenFOAM's
+setExprFields and `vela setExprFields` on a graded box with fixedValue,
+inletOutlet, calculated, fixedFluxPressure, noSlip and symmetry patches and
+two times, with expressions using every operator and function, variables,
+`$[...]` expansion, conditions, created fields and `dimension`, plain and
+with `-time`, `-noZero` and `-dry-run`, and on the TJunctionAverage
+tutorial. Every time directory must agree (compare_trees.py) and so must
+the "Set ... cells" log lines. A must-fail control changes a variable in
+VelaCFD's dictionary; field references, a logical value and `pow` of a
+dimensioned field must fail in both; two VelaCFD runs must write identical
+bytes, and the refusals above are checked.
 
 ## ansysToFoam
 

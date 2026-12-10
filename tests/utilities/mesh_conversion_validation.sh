@@ -135,6 +135,11 @@
 #                 -time, -noZero, -dry-run, an existing boundary.old, and a
 #                 mesh split earlier with fields still naming the old
 #                 patches: every file after its header, backups included
+#   setExprFields  a graded box with every operator and function, variables,
+#                 $[...] expansion, conditions, created fields, dimension,
+#                 two times (pos()'s shared face centres included), -time,
+#                 -noZero, -dry-run, and the TJunctionAverage tutorial:
+#                 every time directory and the "Set ... cells" log lines
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -145,7 +150,10 @@
 # foamMeshToFluent, pitzDaily with -ybl 0.00501 in VelaCFD only, and
 # kivaTest with swirlRPMRatio 2.50001 in VelaCFD's engineGeometry, and
 # SpaldingsLaw with kappa 0.4101 in VelaCFD's wallFunctionDict, and
-# foamUpgradeCyclics with -noZero in VelaCFD only must FAIL. Refusals: binary Gmsh files,
+# foamUpgradeCyclics with -noZero in VelaCFD only, and setExprFields with
+# a variable 7.0001 instead of 7 in VelaCFD's dictionary must FAIL. Field
+# references, a logical field value and pow() of a dimensioned base must
+# fail in both. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
 # polyhedral Fluent cells, KIVA wedge faces that do not pair up, SFE labels that are not four characters long
 # boxTurb with graphFormat gnuplot, foamMeshToFluent with a
@@ -153,6 +161,8 @@
 # wallDist method Poisson, engineSwirl with unit names in dimensions and
 # -region, wallFunctionTable -region, and foamUpgradeCyclics with
 # writeFormat binary, a patch matched only by a regular expression or
+# -region, and setExprFields with patch values vol() leaves uninitialised,
+# rand(), cellSet, correctResultBoundaryFields, the command-line form or
 # -region must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
@@ -1298,6 +1308,191 @@ PY
     CONV_BASE=$U/regex refused foamUpgradeCyclics_regexOnly foamUpgradeCyclics
     CONV_BASE=$U/old refused foamUpgradeCyclics_region foamUpgradeCyclics -region other
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${U:?}"
+fi
+
+# Runs OpenFOAM's and VelaCFD's setExprFields (with the given options) on
+# copies of <dir> and compares every time directory (compare_trees.py) and
+# the "Set ... cells" / "Time =" log lines. VELA_SED edits VelaCFD's
+# system/setExprFieldsDict.
+sef_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3 ok=1 t
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if [ -n "${VELA_SED:-}" ]; then sed -i "$VELA_SED" "$WORK/$name.vela/system/setExprFieldsDict"; fi
+    (cd "$WORK/$name.of" && setExprFields "$@" >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" setExprFields "$@" >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    : >"$WORK/$name.of/compare.log"
+    for t in $(cd "$WORK/$name.of" && ls -d [0-9]*); do
+        python3 "$HERE/compare_trees.py" "$WORK/$name.of/$t" "$WORK/$name.vela/$t" >>"$WORK/$name.of/compare.log" 2>&1 || ok=0
+    done
+    cmp -s <(grep -E '^(Time =|Set |Writing|\(dry-run\))' "$WORK/$name.of/log.conv") \
+        <(grep -E '^(Time =|Set |Writing|\(dry-run\))' "$WORK/$name.vela/log.conv") || ok=0
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else head -5 "$WORK/$name.of/compare.log"; echo "FAIL $name: fields or log differ"; fail=1; fi
+    fi
+}
+
+# An expression OpenFOAM rejects (no refusal): both must fail.
+sef_bothfail() {  # name dir
+    local name=$1 dir=$2
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if (cd "$WORK/$name.of" && setExprFields >log.conv 2>&1); then echo "FAIL $name: OpenFOAM accepted it"; fail=1; return; fi
+    if (cd "$WORK/$name.vela" && "$BUILD/vela" setExprFields >log.conv 2>&1); then echo "FAIL $name: vela accepted it"; fail=1
+    elif grep -q unsupported "$WORK/$name.vela/log.conv"; then echo "FAIL $name: vela refused instead of failing"; fail=1
+    else echo "ok   $name (both fail)"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; fi
+}
+
+# Replaces the expressions list of <dir>'s setExprFieldsDict with one entry.
+sef_one() {  # dir field expression [extra entries]
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object setExprFieldsDict; }\nexpressions ( e { field %s; expression "%s"; %s } );\n' \
+        "$2" "$3" "${4:-}" >"$1/system/setExprFieldsDict"
+}
+
+if selected setExprFields; then
+    E=$WORK/sef
+    rm -rf "${WORK:?}/sef" && mkdir -p "$E/box/system" "$E/box/0"
+    cp "$BASE/system/controlDict" "$E/box/system/" && sed -i 's/^writePrecision .*/writePrecision  15;/' "$E/box/system/controlDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes {} gradSchemes {} divSchemes {} laplacianSchemes {} interpolationSchemes {} snGradSchemes {}\n' >"$E/box/system/fvSchemes"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$E/box/system/fvSolution"
+    cat >"$E/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.5) (1 0 0.5) (1 1 0.5) (0 1 0.5));
+blocks (hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (2 1 0.5));
+boundary
+(
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    walls { type wall; faces ((0 1 5 4) (3 7 6 2)); }
+    sym { type symmetry; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    cat >"$E/box/0/T" <<'EOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0];
+internalField uniform 300;
+boundaryField
+{
+    inlet { type fixedValue; value uniform 300; }
+    outlet { type inletOutlet; inletValue uniform 300; value uniform 300; }
+    walls { type calculated; value uniform 1; }
+    sym { type symmetry; }
+}
+EOF
+    cat >"$E/box/0/U" <<'EOF'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    inlet { type fixedValue; value uniform (1 0 0); }
+    outlet { type calculated; value uniform (0 0 0); }
+    walls { type noSlip; }
+    sym { type symmetry; }
+}
+EOF
+    cat >"$E/box/0/p" <<'EOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    inlet { type zeroGradient; }
+    outlet { type fixedValue; value uniform 0; }
+    walls { type fixedFluxPressure; gradient uniform 0; value uniform 0; }
+    sym { type symmetry; }
+}
+EOF
+    # Every operator and function, variables, $[...] expansion, comments,
+    # conditions, created fields, dimension, a second time (time() and the
+    # face centres that pos() - c leaves shifted for the rest of the run).
+    cat >"$E/box/system/setExprFieldsDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object setExprFieldsDict; }
+expressions
+(
+    T
+    {
+        field T;
+        constants { k 2.5; c (0.2 0.3 0.1); }
+        variables ( "a = 2*pos().x(); b = sqr(a) - 1" "d = $[constants.k] * a" );
+        expression #{ 300 + 50*sin(pos().x()*pi()) * cos(2*pos().y()) + max(pos().z(), 0.1) - min(pos()).x()
+            + a*b/(b + 3) - d % 0.7 + mag(pos() - $[(vector)constants.c]) // comment
+            /* block */ + sum(a)/average(b + 2) - max(d) + (pos().x() == 0.5 ? 1 : 2) + mag(pos().y() > 0.5) #};
+    }
+    U
+    {
+        field U;
+        variables "w = pos() - average(pos())";
+        expression "mag(w) > 0.3 ? w/mag(w) : w*2 + (vector(pos().y(), -pos().x(), 0) ^ vector(0,0,1)) * (pos() & vector(1,1,1)) - min(w, vector(0.1,0.1,0.1)) + max(-w, 2*w)";
+    }
+    p
+    {
+        field p;
+        dimension [1 -1 -2 0 0 0 0];
+        expression "pow(mag(pos())/1, 1.5) % 0.3 + atan2(pos().y(), pos().x()) - hypot(1, pos().z()) + floor(pos().x()*10)/10 + ceil(pos().y()*7) - round(pos().z()*9) + sign(pos().x()-0.5) + pos0(pos().y()-0.5) + neg(pos().z()-0.2) + neg0(pos().x() - 0.25) + log10(1+mag(pos())) + exp(-pos().z()) + cbrt(pos().x()) + sqrt(pos().y()) + tanh(pos().z()) + degToRad(30)*time() + radToDeg()*asin(0.5*pos().x()) + acos(pos().y()) + atan(pos().z()) + sinh(pos().x()) + cosh(pos().y()) + tan(pos().z()) + log(2 + pos().x()) + magSqr(pos()) + magSqr(-3) - Zero + -pos().x()*-2";
+    }
+    alpha
+    {
+        field alpha;
+        create yes;
+        condition "pos().x() < 0.5 && !(pos().y() > 0.6) || pos().z() == 0.125 || bool(0)";
+        expression "bool(pos().x() - 0.2) ? 1.5 : pos().y()";
+    }
+    Uc
+    {
+        field Uc;
+        create true;
+        dimension [0 1 -1 0 0 0 0];
+        expression "vector(sum(pos().x()), average(pos().y()), max(pos()).z()) + pos() + degToRad(pos()) - min(2*pos() + vector(1,2,3), (pos().y() > 0.3 ? pos() : 2*pos()))";
+    }
+    Tc
+    {
+        field T;
+        condition "pos().x() > 0.6";
+        expression "T0 * 2";
+        variables ( "T0 = 7" );
+    }
+);
+EOF
+    (cd "$E/box" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL setExprFields: blockMesh"; fail=1; }
+    cp -r "$E/box/0" "$E/box/0.5"
+    sef_pair setExprFields_box "$E/box" pass
+    sef_pair setExprFields_time "$E/box" pass -time 0.5
+    sef_pair setExprFields_noZero "$E/box" pass -noZero
+    sef_pair setExprFields_dryRun "$E/box" pass -dry-run
+    VELA_SED='s/T0 = 7"/T0 = 7.0001"/' sef_pair setExprFields_control "$E/box" fail
+    TJ=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/compressible/rhoPimpleFoam/RAS/TJunctionAverage/system/setExprFieldsDict" ]; then TJ=$d/compressible/rhoPimpleFoam/RAS/TJunctionAverage; break; fi
+    done
+    if [ -n "$TJ" ]; then
+        cp -r "$TJ" "$E/tj" && chmod -R u+w "$E/tj" && (cd "$E/tj" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL setExprFields: TJunction blockMesh"; fail=1; }
+        sef_pair setExprFields_TJunctionAverage "$E/tj" pass
+    else
+        echo "FAIL setExprFields: TJunctionAverage tutorial not found"; fail=1
+    fi
+    rm -rf "${WORK:?}/sef/d1" "${WORK:?}/sef/d2" && cp -r "$E/box" "$E/d1" && cp -r "$E/box" "$E/d2"
+    (cd "$E/d1" && "$BUILD/vela" setExprFields >/dev/null 2>&1) && (cd "$E/d2" && "$BUILD/vela" setExprFields >/dev/null 2>&1) &&
+        diff -r "$E/d1/0" "$E/d2/0" >/dev/null && diff -r "$E/d1/0.5" "$E/d2/0.5" >/dev/null &&
+        echo "ok   setExprFields_determinism" || { echo "FAIL setExprFields_determinism"; fail=1; }
+    mko() { rm -rf "${WORK:?}/sef/${1:?}" && cp -r "$E/box" "$E/$1" && sef_one "$E/$1" "${@:2}"; }
+    mko fieldRef T "T*2"; sef_bothfail setExprFields_fieldReference "$E/fieldRef"
+    mko logical T "pos().x() > 0.5"; sef_bothfail setExprFields_logicalValue "$E/logical"
+    mko powDims T "pow(mag(pos()), 2)"; sef_bothfail setExprFields_powDimensions "$E/powDims"
+    mko vol T "vol()"; CONV_BASE=$E/vol refused setExprFields_uninitialisedPatches setExprFields
+    mko rand T "rand()"; CONV_BASE=$E/rand refused setExprFields_rand setExprFields
+    mko cset T "cellSet(c1) ? 1 : 0"; CONV_BASE=$E/cset refused setExprFields_cellSet setExprFields
+    mko correct T "1" "correctResultBoundaryFields true;"; CONV_BASE=$E/correct refused setExprFields_correctBoundaries setExprFields
+    CONV_BASE=$E/box refused setExprFields_commandLine setExprFields -field T -expression 1
+    CONV_BASE=$E/box refused setExprFields_region setExprFields -region other
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/sef"
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi

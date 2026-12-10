@@ -253,41 +253,6 @@ void rewriteField(bool dryRun, const fs::path& file, const std::string& cls, con
     std::cout << "\n";
 }
 
-// OpenFOAM's timeSelector: a single value picks the nearest time, ranges
-// a:b are inclusive.
-std::vector<io::TimeDir> selectByRanges(const std::vector<io::TimeDir>& times, const std::string& ranges) {
-    std::string r = ranges;
-    std::replace(r.begin(), r.end(), ',', ' ');
-    std::vector<bool> sel(times.size(), false);
-    std::size_t pos = 0;
-    while (pos < r.size()) {
-        while (pos < r.size() && r[pos] == ' ') ++pos;
-        std::size_t end = r.find(' ', pos);
-        if (end == std::string::npos) end = r.size();
-        if (end > pos) {
-            const std::string item = r.substr(pos, end - pos);
-            const auto colon = item.find(':');
-            if (colon == std::string::npos) {
-                const double v = std::stod(item);
-                std::size_t best = 0;
-                for (std::size_t i = 1; i < times.size(); ++i)
-                    if (std::abs(times[i].value - v) < std::abs(times[best].value - v)) best = i;
-                if (!times.empty()) sel[best] = true;
-            } else {
-                const std::string a = item.substr(0, colon), b = item.substr(colon + 1);
-                const double lo = a.empty() ? -1e300 : std::stod(a), hi = b.empty() ? 1e300 : std::stod(b);
-                for (std::size_t i = 0; i < times.size(); ++i)
-                    if (times[i].value >= lo && times[i].value <= hi) sel[i] = true;
-            }
-        }
-        pos = end;
-    }
-    std::vector<io::TimeDir> out;
-    for (std::size_t i = 0; i < times.size(); ++i)
-        if (sel[i]) out.push_back(times[i]);
-    return out;
-}
-
 }  // namespace
 
 int runFoamUpgradeCyclics(const std::vector<std::string>& argv) {
@@ -331,7 +296,7 @@ int runFoamUpgradeCyclics(const std::vector<std::string>& argv) {
         const std::vector<io::TimeDir> all = io::listTimes(caseDir);
         std::vector<io::TimeDir> times;
         if (latest || haveTime) {
-            if (haveTime) times = selectByRanges(all, ranges);
+            if (haveTime) times = selectTimeRanges(all, ranges);
             if (latest && !all.empty()) {
                 const io::TimeDir& last = all.back();
                 if (std::none_of(times.begin(), times.end(), [&](const io::TimeDir& t) { return t.name == last.name; }))

@@ -55,6 +55,10 @@ const std::set<std::string>& noValuePatchTypes();
 std::vector<std::string> selectTimes(const std::string& caseDir, const io::ControlDict& control, bool latest,
                                      bool noZero, const std::string& ranges);
 
+// OpenFOAM's timeSelector -time ranges: a single value picks the nearest
+// time, ranges a:b are inclusive.
+std::vector<io::TimeDir> selectTimeRanges(const std::vector<io::TimeDir>& times, const std::string& ranges);
+
 // The constant of a "constant X" / "uniform X" / "X" entry (nc components),
 // empty if it is anything else.
 std::vector<double> constantOf(const io::TokenList& t, int nc);
