@@ -1367,8 +1367,14 @@ differs in these places:
   (`alphatWallBoilingWallFunction`) adds each wall's mass transfer to the
   pair of the liquid and the wall's `otherPhase`, so different walls can
   boil into different vapour phases.
+- **Partial elimination** (`PIMPLE { partialElimination yes; }`): the
+  explicit drag goes into the mixture flux only, and after the pressure
+  corrector the coupled drag system (`1` on the diagonal, `-rAU_i K` off
+  it; on the faces its interpolate, or `-rAUf_i Kf` with faceMomentum) is
+  solved for the velocities and fluxes in v1912's order (LU without
+  pivoting). Up to eight phases.
 
-Refused in this mode: `partialElimination`, `phaseTransfer` models, the two-phase turbulence models (mixtureKEpsilon,
+Refused in this mode: `phaseTransfer` models other than `deposition`, the two-phase turbulence models (mixtureKEpsilon,
 continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
 kineticTheory), and everything
 reactingTwoPhaseEulerFoam cases refuse except MRF.

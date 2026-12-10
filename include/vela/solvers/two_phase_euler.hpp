@@ -392,6 +392,12 @@ public:
     // Adds interface compression of pair (i, j) to mphir (= -phir).
     void interfaceCompression(int i, int j, scalar cAlpha, fv::surfaceScalarField& mphir) const;
     void correctPressureMultiphaseN(const std::vector<PhaseTransfer>& pt, bool finalIter);
+    // PIMPLE partialElimination (MomentumTransferPhaseSystem): the
+    // velocities and fluxes (pU) or fluxes (pUf) from the implicit drag
+    // system after the pressure corrector.
+    void partialEliminationCells(const std::vector<PhaseTransfer>& pt,
+                                 const std::vector<std::unique_ptr<fv::volScalarField>>& rAU);
+    void partialEliminationFaces(const std::vector<std::unique_ptr<fv::surfaceScalarField>>& rAUf);
     // reactingMultiphaseEulerFoam with faceMomentum yes
     // (reacting_multiphase_face.cpp): pUf/UEqns.H, the pairs' face drag,
     // virtual mass and force fluxes, and pUf/pEqn.H's predicted fluxes.
@@ -822,6 +828,8 @@ private:
     // faceMomentum: the face drag and virtual mass of the momentum
     // equations (momentumTransfer's Kdfs_, Vmfs_) and DUDtf.
     bool faceMomentum_ = false;
+    // reactingMultiphaseEulerFoam: PIMPLE partialElimination.
+    bool partialElimination_ = false;
     bool alpha1OldEvaluated_ = false;
     std::unique_ptr<fv::surfaceScalarField> KdfU_, VmfU_;
     std::vector<Array<scalar>> dudtf_ = std::vector<Array<scalar>>(2);

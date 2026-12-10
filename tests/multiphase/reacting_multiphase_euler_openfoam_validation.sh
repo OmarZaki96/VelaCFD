@@ -33,6 +33,8 @@
 #                           fifth of the liquid): all six ordered drag,
 #                           virtual mass and heat transfer pairs, surface
 #                           tension, a trace of air in the liquid; 0.02 s
+#   column3PhasePartialElimination
+#                           column3Phase with partialElimination yes
 #   column3PhaseDeposition  column3Phase with deposition of the oil onto
 #                           the water (phaseTransfer)
 #   column3PhaseLift        column3Phase with lift and wall lubrication on
@@ -377,6 +379,16 @@ cases+=("column3Phase 0.02")
 gate[column3Phase]=3e-7
 fieldsOf[column3Phase]=$threeFields
 
+# column3Phase with PIMPLE partialElimination (the drag system solved for
+# the velocities and fluxes after the pressure corrector).
+c="$WORK/column3PhasePartialElimination"
+rm -rf "$c"
+cp -r "$WORK/column3Phase" "$c"
+fd -entry PIMPLE/partialElimination -set yes "$c/system/fvSolution"
+cases+=("column3PhasePartialElimination 0.02")
+gate[column3PhasePartialElimination]=3e-7
+fieldsOf[column3PhasePartialElimination]=$threeFields
+
 # column3Phase with deposition of the oil onto the water (phaseTransfer;
 # PhaseTransferPhaseSystem). The table names the pair (oil and water) while
 # the stored pair (from surfaceTension) is (water and oil): v1912's
@@ -623,7 +635,8 @@ nphaseBoilingCase wallBoiling1D_3phase wallBoiling1D_3phase "gas gas2" \
 
 # faceMomentum yes variants (pUf/UEqns.H and pUf/pEqn.H): face drag and
 # virtual mass, face lift, turbulent dispersion and MRF zones.
-for n in bubbleColumnLinear bubbleColumnCyclic column3Phase column3PhaseLift column3PhaseMRF column3PhaseAttou column3PhaseSpecies; do
+for n in bubbleColumnLinear bubbleColumnCyclic column3Phase column3PhaseLift column3PhaseMRF column3PhaseAttou column3PhaseSpecies \
+    column3PhasePartialElimination column3PhaseDeposition; do
     for e in "${cases[@]}"; do
         read -r name tEnd <<<"$e"
         [ "$name" = "$n" ] || continue

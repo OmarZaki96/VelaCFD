@@ -185,10 +185,7 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
                             t == "interfaceCompositionPhaseChangeMultiphaseSystem";
         if (multiphaseSystem_) {
             if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
-                if (d->getOrDefault<bool>("partialElimination", false))
-                    io::refuse("reactingPartialElimination",
-                               "PIMPLE partialElimination yes in reactingMultiphaseEulerFoam cases is not "
-                               "implemented yet");
+                partialElimination_ = d->getOrDefault<bool>("partialElimination", false);
         }
     }
     const auto names = pp.get<std::vector<std::string>>("phases");
