@@ -43,6 +43,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/hexcore_octree.hpp"
+#include "vela/mesh/layer_addition.hpp"
 
 namespace vela::utilities {
 
@@ -291,7 +292,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                      const std::vector<Triangle>& tris, const std::vector<std::string>& patchNames,
                      const std::vector<std::string>& patchTypes, double clampFraction, double snapFraction,
                      double minVolumeFraction, int wallFanPoints, const std::set<mesher::Lattice>& noSnap,
-                     CutStats& stats) {
+                     CutStats& stats, std::vector<double>& cellSize) {
     using mesher::Lattice;
     const std::size_t nLeaves = tree.size();
     std::vector<int> hits;
@@ -1120,6 +1121,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         start += pp.size;
         m.patches.push_back(pp);
     }
+    cellSize.resize(refVol.size());
+    for (std::size_t c = 0; c < refVol.size(); ++c) cellSize[c] = std::cbrt(refVol[c]);
     return m;
 }
 
@@ -1341,6 +1344,7 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
         };
         tree.indexCorners();
         PolyMesh mesh;
+        std::vector<double> cellSize;  // cube edge of each cell
         if (dict.getOrDefault<bool>("cutCells", true)) {
             CutStats st;
             std::set<mesher::Lattice> noSnap;
@@ -1351,7 +1355,7 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             for (int attempt = 0;; ++attempt) {
                 st = CutStats{};
                 mesh = cutCellMesh(tree, cut, seed, grid, tris, patchNames, patchTypes, clamp, snap, minVolumeFraction,
-                                   wallFan, noSnap, st);
+                                   wallFan, noSnap, st, cellSize);
                 std::size_t added = 0;
                 for (const auto& q : st.unsnap) added += noSnap.insert(q).second;
                 if (added == 0 || attempt == 4) break;
@@ -1368,10 +1372,65 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             if (st.unmatched) std::cout << ", " << st.unmatched << " unmatched faces made walls";
             std::cout << "\n";
         } else {
-            mesh = tree.toPolyMesh(keep, patchNames, patchOf);
+            std::vector<long> cellOfLeaf;
+            mesh = tree.toPolyMesh(keep, patchNames, patchOf, &cellOfLeaf);
             for (std::size_t p = 0; p < mesh.patches.size(); ++p) mesh.patches[p].type = patchTypes[p];
+            cellSize.assign(static_cast<std::size_t>(mesh.nCells), 0.0);
+            for (std::size_t l = 0; l < cellOfLeaf.size(); ++l)
+                if (cellOfLeaf[l] >= 0)
+                    cellSize[static_cast<std::size_t>(cellOfLeaf[l])] = tree.cellSize(tree.leaves()[l].level);
         }
         mesh.validate();
+
+        // Prism layers (addLayers): on the wall patches of the surfaces (or
+        // patches) named in `layers`.
+        if (dict.getOrDefault<bool>("addLayers", false)) {
+            const io::Dictionary& layers = dict.subDict("layers");
+            const io::Dictionary* controls = dict.findDict("layerControls");
+            mesher::LayerSettings ls;
+            std::vector<char> layered(mesh.patches.size(), 0);
+            int nLayers = 0;
+            for (const io::Entry* e : layers.entries()) {
+                if (!e->isDict()) continue;
+                const int n = static_cast<int>(e->dict().get<double>("nSurfaceLayers"));
+                bool matched = false;
+                for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                    const std::string& pn = mesh.patches[p].name;
+                    if (pn == e->keyword() || pn.rfind(e->keyword() + "_", 0) == 0) {
+                        if (n > 0) layered[p] = 1;
+                        matched = true;
+                    }
+                }
+                if (!matched) throw std::runtime_error("layers: no surface or patch " + e->keyword());
+                if (n > 0 && nLayers > 0 && n != nLayers)
+                    io::refuse(kTool, "different nSurfaceLayers per surface (" + std::to_string(nLayers) + " and " +
+                                          std::to_string(n) + ")");
+                if (n > 0) nLayers = n;
+            }
+            if (nLayers > 0) {
+                ls.nLayers = nLayers;
+                if (controls) {
+                    ls.expansionRatio = controls->getOrDefault<double>("expansionRatio", ls.expansionRatio);
+                    ls.finalLayerThickness =
+                        controls->getOrDefault<double>("finalLayerThickness", ls.finalLayerThickness);
+                    ls.minThickness = controls->getOrDefault<double>("minThickness", ls.minThickness);
+                    ls.nSmoothThickness =
+                        static_cast<int>(controls->getOrDefault<double>("nSmoothThickness", ls.nSmoothThickness));
+                    ls.maxEdgeFraction = controls->getOrDefault<double>("maxEdgeFraction", ls.maxEdgeFraction);
+                    ls.maxNonOrtho = controls->getOrDefault<double>("maxNonOrtho", ls.maxNonOrtho);
+                }
+                mesher::LayerStats lst;
+                mesh = mesher::addLayers(mesh, layered, cellSize, ls, lst);
+                mesh.validate();
+                std::cout << "Layers: " << nLayers << " on " << lst.layeredFaces << " of " << lst.wallFaces
+                          << " wall faces ("
+                          << 100.0 * static_cast<double>(lst.layeredFaces) /
+                                 static_cast<double>(std::max<std::size_t>(1, lst.wallFaces))
+                          << "%), " << lst.layerCells << " prism cells, mean total thickness " << lst.meanThickness
+                          << " of the local cell size, " << lst.collapsedPoints << " wall points without layers, "
+                          << lst.shrinkPasses << " shrink passes\n";
+            }
+        }
 
         const fs::path out = root / "constant" / "polyMesh";
         fs::create_directories(out);

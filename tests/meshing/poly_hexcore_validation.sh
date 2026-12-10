@@ -11,8 +11,9 @@
 #     on the surface between its facets), every cell closed;
 #   - the same input gives the same mesh (two runs, identical files).
 # Cases: an icosphere in a box with a refinement box, staircase (cutCells
-# off) and cut cells, 2 and 3 levels; a must-fail control keeps the inside
-# of the sphere (locationInMesh in it), whose volume must not pass.
+# off) and cut cells, 2 and 3 levels, both with 3 prism layers too (at
+# least 80% of the wall faces must get them); a must-fail control keeps the
+# inside of the sphere (locationInMesh in it), whose volume must not pass.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/meshing/poly_hexcore_validation.sh <build-dir> [work-dir]
 
@@ -83,6 +84,28 @@ make_case "$WORK/cut3" 3 3 true "(-1.9 -1.9 -1.9)"
 check cutCells_level3 "$WORK/cut3" 1e-3 pass 0
 make_case "$WORK/cut4" 4 4 true "(-1.9 -1.9 -1.9)"
 check cutCells_level4 "$WORK/cut4" 1e-3 pass 0
+# Prism layers: checkMesh and volume as above, and most of the wall covered.
+add_layers() {  # dir
+    printf '%s\n' 'addLayers true;' 'layers { sphere { nSurfaceLayers 3; } }' \
+        'layerControls { expansionRatio 1.2; finalLayerThickness 0.3; }' >>"$1/system/polyHexcoreMeshDict"
+}
+coverage() {  # name dir min-percent
+    local pct
+    pct=$(sed -n 's/^Layers: [0-9]* on [0-9]* of [0-9]* wall faces (\([0-9.]*\)%).*/\1/p' "$2/log.mesh")
+    if [ -z "$pct" ] || ! python3 -c "import sys; sys.exit(0 if $pct >= $3 else 1)"; then
+        echo "FAIL $1: layers on ${pct:-no} % of the wall, wanted at least $3"; fail=1
+    else
+        echo "ok   $1 ($pct % of the wall faces have layers)"
+    fi
+}
+make_case "$WORK/stairL" 3 3 false "(-1.9 -1.9 -1.9)"
+add_layers "$WORK/stairL"
+check staircase_layers "$WORK/stairL" 5e-3 pass 0
+coverage staircase_layers_coverage "$WORK/stairL" 80
+make_case "$WORK/cut3L" 3 3 true "(-1.9 -1.9 -1.9)"
+add_layers "$WORK/cut3L"
+check cutCells_layers "$WORK/cut3L" 1e-3 pass 0
+coverage cutCells_layers_coverage "$WORK/cut3L" 80
 make_case "$WORK/inside" 3 3 true "(0.01 0.02 0.03)"
 check control_inside "$WORK/inside" 1e-3 fail 0
 

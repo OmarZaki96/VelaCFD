@@ -8,9 +8,9 @@ on their meshes.
 
 ## Poly-hexcore mesher
 
-Status: experimental. Stages 1 to 3 run on the host (`vela polyHexcoreMesh`,
-dictionary `system/polyHexcoreMeshDict`); quality fixes, layers and the GPU
-paths are still to come. What is implemented:
+Status: experimental. Stages 1 to 3 and a first layer stage run on the host
+(`vela polyHexcoreMesh`, dictionary `system/polyHexcoreMeshDict`); quality
+fixes and the GPU paths are still to come. What is implemented:
 
 - the octree core with surface and region levels, `nCellsBetweenLevels`
   buffer layers and 2:1 balance, written as a conformal polyMesh (a face
@@ -22,14 +22,30 @@ paths are still to come. What is implemented:
   wall polygons close each cut cell (one cell per connected fluid part);
 - agglomeration of cut pieces under `minVolumeFraction` of their cube, or
   inverted, into the neighbour across the largest face; two faces left
-  between the same pair of cells are joined, or the cells merged.
+  between the same pair of cells are joined, or the cells merged;
+- prism layers (`addLayers true`): every wall point of the layered patches
+  moves into the fluid along its normal, the cells next to the wall shrink,
+  and `nSurfaceLayers` prisms per wall face fill the gap, thinnest at the
+  wall. The total thickness is `finalLayerThickness` (the outermost layer,
+  relative to the local cube edge) grown back by `expansionRatio`, at most
+  `maxEdgeFraction` of the shortest edge from the point into the fluid,
+  smoothed so it tapers to points that cannot move (on a boundary without
+  layers, on an open edge of the surface, or between faces facing opposite
+  ways). Where a cell would get an inverted face pyramid or a face over
+  `maxNonOrtho` (70 degrees), the thicknesses of its points halve, down to
+  `minThickness` (then 0), until every cell is valid. Faces between the
+  same two cells are joined. Sphere: 95% of the wall faces get layers;
+  motorBike: 88%.
 
 The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
 `searchableBox`), `domain { min max cellSize }`, `locationInMesh`,
 `refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`,
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
-`crossingClamp` (0.02) at the top level. The Inputs section below is the
-full design.
+`crossingClamp` (0.02) at the top level; `addLayers` (false),
+`layers { <surface or patch> { nSurfaceLayers n; } }` (one n for all) and
+`layerControls { expansionRatio 1.2; finalLayerThickness 0.3; minThickness
+0.05; nSmoothThickness 10; maxEdgeFraction 0.5; maxNonOrtho 70; }`. The
+Inputs section below is the full design.
 
 Known limits: thin or open parts of a surface (motorBike's mud guards) still
 give some inverted face pyramids and skewed wall faces; `cutCells false`
@@ -142,9 +158,10 @@ Patches are the surface regions plus the domain's six faces (or a single
    concave cells, face and cell volume ratios, as `meshQualityControls`
    defines them). Remaining bad cells are fixed by further merging or by
    smoothing the cut points along the surface.
-5. **Prism layers** (later). Shrink the polyhedral transition away from the
-   wall (displacement smoothed into the volume, as snappyHexMesh's layer
-   stage does) and extrude the cut surface faces into prisms.
+5. **Prism layers.** Move the wall points into the fluid and fill the gap
+   with prisms extruded from the wall faces (implemented as above: the
+   displacement stays in the first cell; smoothing it deeper into the
+   volume, for thicker layers, is next).
 
 Each stage is its own PR with its own tests; stages 1 and 2 give a usable
 mesher (a hex core with exact cut-cell walls).
