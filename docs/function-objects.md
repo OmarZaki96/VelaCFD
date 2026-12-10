@@ -68,6 +68,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `psiSpecieReactionRates`, `rhoSpecieReactionRates` | `<type>.dat` | [details](#mole-fractions-and-specie-reaction-rates) |
 | `psiReactionsSensitivityAnalysis` | `production.dat`, `consumption.dat`, `productionInt.dat`, `consumptionInt.dat` | chemFoam; [details](#mole-fractions-and-specie-reaction-rates) |
 | `XiReactionRate` | `St`, `wdot` fields | XiFoam; [details](#mole-fractions-and-specie-reaction-rates) |
+| `extractEulerianParticles` | `lagrangian/eulerianParticleCloud` | [details](#extracteulerianparticles) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -890,6 +891,35 @@ a net rate is a small difference of large forward and reverse rates, and
 the 1e-12 differences of the state become about 1e-3 in the rates, so the
 gate stops before it. `tests/combustion/xi_validation.sh` compares St and
 wdot of XiReactionRate on moriyoshiHomogeneous to 2e-12.
+
+## extractEulerianParticles
+
+Turns the parts of a phase that cross a faceZone into particles, written as
+the cloud `lagrangian/eulerianParticleCloud` (OpenFOAM's injectedParticle
+format: `positions`, `tag`, `soi`, `d`, `U`, `origId`, `origProcId`, and
+`uniform/lagrangian/eulerianParticleCloud/cloudProperties`). Entries:
+`faceZone`, `alpha`, `alphaThreshold` (0.1), `U`, `rho`, `phi`,
+`nLocations` (0), `minDiameter`, `maxDiameter`. At every step the zone faces
+where the interpolated phase fraction exceeds the threshold are split into
+connected regions (through shared edges). Each region gathers |phi| dt,
+and the volume-weighted face centre and velocity. A region with no
+successor at the next step becomes a particle with diameter cbrt(6V/pi),
+the current time as `soi`, and as `tag` the coarse face of its first face
+(the zone agglomerated into `nLocations` faces, as pairPatchAgglomeration
+does) or -1. The counters (collected and discarded particles and volume)
+go to `uniform/functionObjects/functionObjectProperties` and are read
+back on restart.
+
+As in v1912: patch-face values are read only when the patch is not the
+first patch of the mesh (patch 0 contributes zero), several objects write
+into the same cloud directory (when the later one has no particles, its
+empty `tag`, `soi`, `d` and `U` replace the earlier one's), and `origId`
+and `particleCount` count the particles of all objects. Decomposed runs
+and two-dimensional meshes are refused, and so is a restart from a time that
+holds a cloud. The fallingDrops case of
+`tests/multiphase/openfoam_validation.sh` (drops and a cube falling
+through an internal zone and out of the bottom patch) compares every cloud
+file at three times; they agree to about 1e-12.
 
 ## Running function objects on existing results (-postProcess)
 

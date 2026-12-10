@@ -1552,4 +1552,43 @@ private:
     io::DimensionSet dimsSt_{{0, 1, -1, 0, 0, 0, 0}}, dimsW_{{0, 0, -1, 0, 0, 0, 0}};
 };
 
+// extractEulerianParticles: particles of a phase crossing a faceZone,
+// collected into lagrangian/eulerianParticleCloud (injectedParticle
+// format). See extract_eulerian_particles.cpp.
+class ExtractEulerianParticles : public FunctionObject {
+public:
+    ExtractEulerianParticles(Host& host, std::string name, const io::Dictionary& dict);
+    ~ExtractEulerianParticles() override;
+    std::string type() const override { return "extractEulerianParticles"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Particle {
+        label faceIHit = -1;
+        Vec3 VC{}, VU{};
+        double V = 0;
+    };
+    struct Injected {
+        Vec3 position, U;
+        label tag;
+        double soi, d;
+        label origId;
+    };
+    void collect(double time, label region);
+
+    std::string zoneName_, alphaName_, UName_ = "U", rhoName_ = "rho", phiName_ = "phi";
+    double alphaThreshold_ = 0.1, minDiameter_ = 1e-150, maxDiameter_ = 1e15;
+    label nLocations_ = 0;
+    std::vector<label> zoneFv_, patchId_, fineToCoarse_, regions0_;
+    Array<label> zoneIdx_;
+    std::vector<Vec3> Cf_;
+    std::vector<std::vector<label>> edgeFaces_, faceEdges_;
+    std::vector<Particle> particles_;
+    std::map<label, label> regionToParticle_;
+    std::vector<Injected> cloud_;
+    label nCollected_ = 0, nDiscarded_ = 0;
+    double collectedVolume_ = 0, discardedVolume_ = 0;
+};
+
 }  // namespace vela::functionObjects
