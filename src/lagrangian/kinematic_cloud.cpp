@@ -222,6 +222,7 @@ KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const
         os.precision(case_.control().writePrecision);
         os << mass / massTotal;
         log_ << "Average parcel mass: " << os.str() << "\n";
+        averageParcelMass_ = mass / massTotal;
     }
 }
 
@@ -417,6 +418,8 @@ struct ReactingKernel {
     int smdMethod = 2;
     double ETABk1 = 0.2, ETABk2 = 0.2, ETABWeTransition = 100, ETABAWe = 0;
     double PEB1 = 0.375, PEB2 = 0.2274;
+    double KHB0 = 0.61, KHB1 = 40, KHCtau = 1, KHCRT = 0.1, KHmsLimit = 0.03, KHWeberLimit = 6;
+    double avgParcelMass = 0;  // SprayCloud::averageParcelMass (ReitzKHRT)
     // cellValueSourceCorrection: the corrected carrier temperature and heat
     // capacity of the parcel's cell (ReactingParcel::cellValueSourceCorrection).
     bool corrected = false;
@@ -440,6 +443,10 @@ struct ReactingStepResult {
     bool keep;
     double phaseChangeMass;  // np0 * mass evaporated
     double devolMass = 0, surfaceMass = 0;  // np0 * mass devolatilised / reacted
+    // Spray breakup that adds a child parcel (ReitzKHRT): its diameter,
+    // the mass it takes from the parent and its momentum relaxation time.
+    bool child = false;
+    double dChild = 0, massChild = 0, tMomChild = 0;
 };
 
 // The sources of a sub-step in OpenFOAM's order (exact live accumulation):
@@ -1316,6 +1323,105 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
     return res;
 }
 
+// ReitzKHRT::update: Rayleigh-Taylor breakup once the RT waves have grown
+// for tauRT, otherwise Kelvin-Helmholtz stripping towards the stable
+// diameter; the stripped mass (ms) becomes a child parcel of diameter dc
+// once it exceeds msLimit average parcel masses and the cubic for the
+// parent diameter has a real root. Returns true with dChild and massChild
+// (the total child mass) when a child is added.
+VELA_HD inline bool khrtUpdate(const ReactingKernel& K, scalar dt, const Vec3& gv, scalar& d, scalar& np, scalar* sp,
+                               double rho, double mu, double sigma, const Vec3& U, double rhoc, const Vec3& Urel,
+                               double Urmag, double tMom, double& dChild, double& massChild) {
+    const double pi = 3.14159265358979323846;
+    const double VSMALL = 1e-300, GREAT = 1e15;
+    bool addParcel = false;
+    double dd = d;
+    double nParticle = np;
+    double tc = sp[spTc], ms = sp[spMs], KHindex = sp[spKHindex];
+    const double d0 = sp[spD0];
+    const double r = 0.5 * dd;
+    const double d3 = dd * (dd * dd);
+    const double d03 = d0 * (d0 * d0);
+    const double rhopi6 = rho * pi / 6.0;
+    double mass = nParticle * d3 * rhopi6;
+    const double mass0 = nParticle * d03 * rhopi6;
+    const double weGas = 0.5 * rhoc * (Urmag * Urmag) * dd / sigma;
+    const double weLiquid = 0.5 * rho * (Urmag * Urmag) * dd / sigma;
+    const double reLiquid = rho * Urmag * r / mu;
+    const double ohnesorge = std::sqrt(weLiquid) / (reLiquid + VSMALL);
+    const double taylor = ohnesorge * std::sqrt(weGas);
+    const double ax = double(Urel.x) / tMom, ay = double(Urel.y) / tMom, az = double(Urel.z) / tMom;
+    const double magU = std::sqrt(double(dotOF(U, U)));
+    const double tx = double(U.x) / magU, ty = double(U.y) / magU, tz = double(U.z) / magU;
+    const double gt = (double(gv.x) + ax) * tx + (double(gv.y) + ay) * ty + (double(gv.z) + az) * tz;
+    const double omegaKH = (0.34 + 0.38 * std::pow(weGas, 1.5)) /
+                           ((1.0 + ohnesorge) * (1.0 + 1.4 * std::pow(taylor, 0.6))) *
+                           std::sqrt(sigma / (rho * (r * (r * r))));
+    const double lambdaKH = 9.02 * r * (1.0 + 0.45 * std::sqrt(ohnesorge)) * (1.0 + 0.4 * std::pow(taylor, 0.7)) /
+                            std::pow(1.0 + 0.865 * std::pow(weGas, 1.67), 0.6);
+    const double tauKH = 3.726 * K.KHB1 * r / (omegaKH * lambdaKH);
+    const double dc = 2.0 * K.KHB0 * lambdaKH;
+    double helpVariable = gt * (rho - rhoc);
+    helpVariable = helpVariable < 0 ? -helpVariable : helpVariable;
+    const double omegaRT =
+        std::sqrt(2.0 * std::pow(helpVariable, 1.5) / (3.0 * std::sqrt(3.0 * sigma) * (rhoc + rho)));
+    const double KRT = std::sqrt(helpVariable / (3.0 * sigma + VSMALL));
+    const double lambdaRT = 2.0 * pi * K.KHCRT / (KRT + VSMALL);
+    if ((tc > 0) || (lambdaRT < dd)) tc += double(dt);
+    const double tauRT = K.KHCtau / (omegaRT + VSMALL);
+    if ((tc > tauRT) && (lambdaRT < dd)) {
+        tc = -GREAT;
+        const double nDrops = dd / lambdaRT;
+        dd = std::cbrt(d3 / nDrops);
+    } else if (dc < dd) {
+        if (weGas > K.KHWeberLimit) {
+            const double fraction = double(dt) / tauKH;
+            dd = (fraction * dc + dd) / (1.0 + fraction);
+            const double q = dd / d0;
+            const double ms0 = mass0 * (1.0 - q * (q * q));
+            ms += ms0;
+            if (ms / K.avgParcelMass > K.KHmsLimit) {
+                const double ae3 = 1.0, be3 = -dc, ce3 = 0.0;
+                const double de3 = dd * dd * (dc - dd);
+                const double b3 = be3 / (3.0 * ae3);
+                const double qe3 = b3 * (b3 * b3) - be3 * ce3 / (6.0 * ae3 * ae3) + de3 / (2.0 * ae3);
+                const double pe3 = (3.0 * ae3 * ce3 - be3 * be3) / (9.0 * ae3 * ae3);
+                double D3 = qe3 * qe3 + pe3 * pe3 * pe3;
+                if (!(D3 < 0)) {
+                    D3 = std::sqrt(D3);
+                    const double ue3 = std::cbrt(-qe3 + D3);
+                    const double ve3 = std::cbrt(-qe3 - D3);
+                    const double dParenDrops = ue3 + ve3 - be3 / 3.;
+                    const double mc = nParticle * (dd * (dd * dd) - dParenDrops * (dParenDrops * dParenDrops));
+                    const double nChildDrops = mc / (dc * (dc * dc));
+                    if (nChildDrops >= nParticle) {
+                        addParcel = true;
+                        dd = dParenDrops;
+                        ms = 0.0;
+                        dChild = dc;
+                        massChild = mc * rhopi6;
+                        mass -= massChild;
+                    }
+                }
+            }
+        }
+    } else if (KHindex < 0.5) {
+        const double l2 = 2.0 * pi * Urmag / omegaKH;
+        const double lengthScale = lambdaKH < l2 ? lambdaKH : l2;
+        dd = std::cbrt(1.5 * dd * dd * lengthScale);
+        ms = 0.0;
+        KHindex = 1.0;
+    }
+    const double massDrop = dd * (dd * dd) * rhopi6;
+    nParticle = mass / massDrop;
+    d = scalar(dd);
+    np = scalar(nParticle);
+    sp[spTc] = scalar(tc);
+    sp[spMs] = scalar(ms);
+    sp[spKHindex] = scalar(KHindex);
+    return addParcel;
+}
+
 // ETAB::update (the enhanced TAB model): with the distortion past 1 the
 // drop shrinks to exp(-Kbr dtbu) r, Kbr = k1 omega (AWe We^4 + 1) up to
 // WeTransition and k2 omega sqrt(We) above; nParticle keeps nParticle d^3.
@@ -1633,6 +1739,26 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
         }
         if (K.breakup == 4) {
             pilchErdmanUpdate(K, dt, d, np, rho1, double(sp[spMu]), sigma, rhoAv, Urmag);
+            return res;
+        }
+        if (K.breakup == 5) {
+            double dChild = 0, massChild = 0;
+            if (khrtUpdate(K, dt, g, d, np, sp, rho1, double(sp[spMu]), sigma, Up, rhoAv, Urel, Urmag,
+                           double(sp[spTMom]), dChild, massChild)) {
+                // The child parcel's momentum relaxation time (its own
+                // diameter and mass, Re with the average gas density).
+                const double ReC = rhoAv * Urmag * dChild / muAv;
+                const double mC = rho1 * (pi / 6.0 * (dChild * dChild * dChild));
+                double SpCc = 0;
+                if (dragModel == 1)
+                    SpCc = SpCc + mC * 0.75 * muAv * double(CdReSphere(scalar(ReC))) / (rho1 * (dChild * dChild));
+                ReactingStepResult r2 = res;
+                r2.child = true;
+                r2.dChild = dChild;
+                r2.massChild = massChild;
+                r2.tMomChild = mC / (SpCc + 0);
+                return r2;
+            }
             return res;
         }
         const double d1 = dd;
@@ -2130,7 +2256,7 @@ void KinematicCloud::readProperties() {
     if (mppicCloud_) mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_, rnd_);
 }
 
-void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/, bool correct,
+void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, bool correct,
                           const Array<scalar>* trackTimes) {
     const label n = P.size();
     if (n == 0) return;
@@ -2239,6 +2365,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
         RK.ETABAWe = r.ETABAWe;
         RK.PEB1 = r.PEB1;
         RK.PEB2 = r.PEB2;
+        RK.KHB0 = r.KHB0;
+        RK.KHB1 = r.KHB1;
+        RK.KHCtau = r.KHCtau;
+        RK.KHCRT = r.KHCRT;
+        RK.KHmsLimit = r.KHmsLimit;
+        RK.KHWeberLimit = r.KHWeberLimit;
+        RK.avgParcelMass = averageParcelMass_;
         RK.Cb = r.Cb;
         RK.Cstrip = r.Cstrip;
         RK.Cs = r.Cs;
@@ -2368,7 +2501,40 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                            (reacting_.kind == CloudKind::reactingMultiphase &&
                             (reacting_.coal.devol != 0 || reacting_.coal.surface != 0)));
     const bool brkRnd = thermoCloud && reacting_.spray && reacting_.breakup == 2 && !correct;
-    const bool seq = cvsc || disp || brkRnd || (coupled && !transient_ && !correct) || (exactSrc && !correct);
+    // Breakup that adds child parcels (ReitzKHRT): one thread, the children
+    // recorded in creation order and moved after the parents.
+    const bool kids = thermoCloud && reacting_.spray && reacting_.breakup == 5 && !correct;
+    const label childCap = kids ? n + 256 : 0;
+    if (kids) {
+        childCount_.assign(std::vector<label>{0});
+        if (childParent_.size() < childCap) {
+            childParent_.resize(childCap);
+            childState_.resize(childCap);
+            childU_.resize(childCap);
+            childT_.resize(childCap);
+            childCp_.resize(childCap);
+            childRho_.resize(childCap);
+            childD_.resize(childCap);
+            childNp_.resize(childCap);
+            childMass0_.resize(childCap);
+        }
+        if (childY_.size() < childCap * P.nY) childY_.resize(childCap * P.nY);
+        if (childSp_.size() < childCap * kSprayFields) childSp_.resize(childCap * kSprayFields);
+    }
+    label* cCount = kids ? childCount_.data() : nullptr;
+    label* cPar = kids ? childParent_.data() : nullptr;
+    TrackState* cSt = kids ? childState_.data() : nullptr;
+    Vec3* cU = kids ? childU_.data() : nullptr;
+    scalar* cT = kids ? childT_.data() : nullptr;
+    scalar* cCp = kids ? childCp_.data() : nullptr;
+    scalar* cRho = kids ? childRho_.data() : nullptr;
+    scalar* cD = kids ? childD_.data() : nullptr;
+    scalar* cNp = kids ? childNp_.data() : nullptr;
+    scalar* cM0 = kids ? childMass0_.data() : nullptr;
+    scalar* cY = kids ? childY_.data() : nullptr;
+    scalar* cSp = kids ? childSp_.data() : nullptr;
+    const scalar childY0 = static_cast<scalar>(reacting_.y0), childYDot0 = static_cast<scalar>(reacting_.yDot0);
+    const bool seq = cvsc || disp || brkRnd || kids || (coupled && !transient_ && !correct) || (exactSrc && !correct);
     const bool live = seq && coupled;
     const scalar* Vc = cvsc ? cellV_.data() : nullptr;
     Vec3* utS = live ? UTrans_.data() : nullptr;
@@ -2598,6 +2764,40 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                                                           alc ? alc[s.cell] : scalar(1), grav, g, integ,
                                                           coupled ? &src : nullptr, geomD);
                             pcMass[i] += scalar(rr.phaseChangeMass);
+                            if (rr.child && cCount) {
+                                // SprayParcel::calcBreakup: the child is a copy
+                                // of the parcel at this point with its own
+                                // diameter, mass and spray state.
+                                const label k = cCount[0]++;
+                                if (k < childCap) {
+                                    cPar[k] = i;
+                                    cSt[k] = s;
+                                    cU[k] = Up;
+                                    cT[k] = Tpar;
+                                    cCp[k] = Cppar;
+                                    cRho[k] = rhoP;
+                                    const double dC = rr.dChild;
+                                    const double mC = double(rhoP) * (3.14159265358979323846 / 6.0 * (dC * dC * dC));
+                                    cD[k] = scalar(dC);
+                                    cM0[k] = scalar(mC);
+                                    cNp[k] = scalar(rr.massChild / mC);
+                                    for (int q = 0; q < nYp; ++q)
+                                        cY[static_cast<std::size_t>(k) * nYp + q] =
+                                            Yp[static_cast<std::size_t>(i) * nYp + q];
+                                    scalar* csp = cSp + static_cast<std::size_t>(k) * kSprayFields;
+                                    const scalar* psp = sprayP + static_cast<std::size_t>(i) * kSprayFields;
+                                    for (int q = 0; q < kSprayFields; ++q) csp[q] = psp[q];
+                                    csp[spD0] = scalar(dC);
+                                    csp[spLiquidCore] = 0;
+                                    csp[spKHindex] = 1;
+                                    csp[spY] = childY0;
+                                    csp[spYDot] = childYDot0;
+                                    csp[spTc] = 0;
+                                    csp[spMs] = -static_cast<scalar>(std::numeric_limits<scalar>::digits > 30 ? 1e15 : 1e6);
+                                    csp[spTMom] = scalar(rr.tMomChild);
+                                    csp[spUser] = 0;
+                                }
+                            }
                             if (dvMass) {
                                 dvMass[i] += scalar(rr.devolMass);
                                 srMass[i] += scalar(rr.surfaceMass);
@@ -2803,6 +3003,70 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
             }
         }
     }
+    if (kids) addChildren(P, trackTime, injection, correct);
+}
+
+void KinematicCloud::addChildren(ParcelArrays& P, scalar trackTime, bool injection, bool correct) {
+    // The children a move recorded join the cloud after the parents (Cloud
+    // ::addParticle appends) and move in the same step from the parent's
+    // step fraction at the breakup, as OpenFOAM's move loop reaches them;
+    // children made in an injection move are kept for the injection, which
+    // adds them before their parent, unmoved.
+    const label nc = childCount_.toHost()[0];
+    if (nc == 0) return;
+    const label cap = childParent_.size();
+    if (nc > cap)
+        throw std::runtime_error("cloud " + name_ + ": more than " + std::to_string(cap) +
+                                 " breakup child parcels in one move");
+    HostParcels ph = P.download();
+    std::vector<label> keepH = P.keep.toHost();
+    const auto par = childParent_.toHost();
+    const auto cst = childState_.toHost();
+    const auto cu = childU_.toHost();
+    const auto ct = childT_.toHost(), ccp = childCp_.toHost(), crho = childRho_.toHost(), cd = childD_.toHost();
+    const auto cnp = childNp_.toHost(), cm0 = childMass0_.toHost(), cy = childY_.toHost(), csp = childSp_.toHost();
+    HostParcels ch;
+    ch.nY = ph.nY;
+    ch.nSpray = ph.nSpray;
+    const std::size_t nY = static_cast<std::size_t>(ph.nY), nS = static_cast<std::size_t>(ph.nSpray);
+    for (label k = 0; k < nc; ++k) {
+        const std::size_t kk = static_cast<std::size_t>(k);
+        ch.append(ph, static_cast<std::size_t>(par[kk]));
+        const std::size_t j = ch.size() - 1;
+        ch.state[j] = cst[kk];
+        ch.U[j] = cu[kk];
+        ch.d[j] = cd[kk];
+        ch.rho[j] = crho[kk];
+        ch.nParticle[j] = cnp[kk];
+        ch.age[j] = 0;
+        ch.T[j] = ct[kk];
+        ch.Cp[j] = ccp[kk];
+        ch.mass0[j] = cm0[kk];
+        for (std::size_t q = 0; q < nY; ++q) ch.Y[j * nY + q] = cy[kk * nY + q];
+        for (std::size_t q = 0; q < nS; ++q) ch.spray[j * nS + q] = csp[kk * kSprayFields + q];
+        ch.origId[j] = (*origCounter_)++;
+        ch.active[j] = 1;
+    }
+    if (injection) {
+        if (pendingChildren_.nY != ch.nY || pendingChildren_.nSpray != ch.nSpray) {
+            pendingChildren_ = HostParcels{};
+            pendingChildren_.nY = ch.nY;
+            pendingChildren_.nSpray = ch.nSpray;
+        }
+        for (std::size_t k = 0; k < ch.size(); ++k) pendingChildren_.append(ch, k);
+        return;
+    }
+    ParcelArrays cp;
+    cp.upload(ch);
+    move(cp, trackTime, false, correct);
+    const HostParcels moved = cp.download();
+    const auto keepC = cp.keep.toHost();
+    for (std::size_t k = 0; k < moved.size(); ++k) {
+        ph.append(moved, k);
+        keepH.push_back(keepC[k]);
+    }
+    P.upload(ph);
+    P.keep.assign(keepH);
 }
 
 namespace {
@@ -3550,11 +3814,18 @@ void KinematicCloud::inject(double time, double deltaT) {
         ParcelArrays np;
         np.upload(hn);
         Array<scalar> tt(lagDt);
+        pendingChildren_ = HostParcels{};
+        pendingChildren_.nY = hn.nY;
+        pendingChildren_.nSpray = hn.nSpray;
         move(np, 0, true, false, &tt);
         const HostParcels moved = np.download();
         const auto kp = np.keep.toHost();
         keptNew.nY = moved.nY;
         keptNew.nSpray = moved.nSpray;
+        // Breakup children of the injection moves join before the parcels
+        // (one parcel per flush when there can be children).
+        for (std::size_t k = 0; k < pendingChildren_.size(); ++k) keptNew.append(pendingChildren_, k);
+        pendingChildren_ = HostParcels{};
         for (std::size_t k = 0; k < moved.size(); ++k)
             if (kp[k]) keptNew.append(moved, k);
         HostParcels empty;
@@ -3747,7 +4018,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // Dispersion and the TAB breakup draw random numbers in
                 // the move: each parcel moves before the next is created
                 // (OpenFOAM's order).
-                if (dispersion_ || (reacting_.spray && reacting_.breakup == 2)) flushInjected();
+                if (dispersion_ || (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5)))
+                    flushInjected();
             }
         }
         in.delayedVolume = delayed;

@@ -108,6 +108,8 @@ struct ReactingSettings {
     // PilchErdman (breakup 4) coefficients; ETABAWe = (k2/k1 sqrt(WeT) - 1)/WeT^4.
     double ETABk1 = 0.2, ETABk2 = 0.2, ETABWeTransition = 100, ETABAWe = 0;
     double PEB1 = 0.375, PEB2 = 0.2274;
+    // ReitzKHRT (breakup 5; creates child parcels) coefficients.
+    double KHB0 = 0.61, KHB1 = 40, KHCtau = 1, KHCRT = 0.1, KHmsLimit = 0.03, KHWeberLimit = 6;
     // Cloud radiation (subModels radiation on): constantProperties epsilon0
     // and f0.
     bool radiation = false;

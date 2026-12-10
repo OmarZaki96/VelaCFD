@@ -465,9 +465,26 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
             }
             s.y0 = c->getOrDefault<double>("y0", 0.0);
             s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "ReitzKHRT") {
+            // ReitzKHRT: Kelvin-Helmholtz stripping (child parcels) and
+            // Rayleigh-Taylor breakup; solveOscillationEq is ignored.
+            s.breakup = 5;
+            const io::Dictionary* c = sm.findDict("ReitzKHRTCoeffs");
+            if (!c) refuse("breakupModel", rel + ": ReitzKHRTCoeffs not found");
+            if (c->found("solveOscillationEq")) c->findEntry("solveOscillationEq")->markUsed();
+            if (!c->getOrDefault<bool>("defaultCoeffs", false)) {
+                s.KHB0 = c->get<double>("B0");
+                s.KHB1 = c->get<double>("B1");
+                s.KHCtau = c->get<double>("Ctau");
+                s.KHCRT = c->get<double>("CRT");
+                s.KHmsLimit = c->get<double>("msLimit");
+                s.KHWeberLimit = c->get<double>("WeberLimit");
+            }
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
         } else if (b != "none") {
             refuse("breakupModel", rel + ": breakup model " + b +
-                                       " is not supported yet (none, ReitzDiwakar, TAB, ETAB, PilchErdman)");
+                                       " is not supported yet (none, ReitzDiwakar, TAB, ETAB, PilchErdman, ReitzKHRT)");
         }
     }
     return s;

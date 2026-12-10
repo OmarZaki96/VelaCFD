@@ -56,6 +56,15 @@
 #            the runs at ~0.07 ms.
 #   pe       PilchErdman breakup (B1 0.4), 0.5 ms, compared as `full`;
 #            B1 0.4004 must fail.
+#   khrt     ReitzKHRT breakup (child parcels; the tutorial's commented-out
+#            coefficients), 0.5 ms: the carrier to 1e-6 (agrees to ~6e-8),
+#            the per-step summary (parcels within 0.5% + 2, mass, kinetic
+#            energy, phase change, penetration to 1e-4, D10/D32/Dmax to
+#            2e-3; they agree to ~2e-7 and 1.4e-4). Parcel by parcel the runs
+#            part: v1912 adds the whole mass stripped since injection to ms
+#            at every sub-step, so a ~1e-21 s sub-step that round-off gives
+#            only one code moves the moment a child parcel is made. B1 40.4
+#            instead of 40 must fail.
 #   tab/tab1 TAB breakup with SMDCalculationMethod method2 / method1 in 450 K
 #            gas (at 800 K the TAB drops evaporate within a few steps),
 #            0.15 ms, compared as `full`; WeCrit 12 -> 12.012 must fail.
@@ -205,6 +214,17 @@ for c in etab pe; do
 done
 edit "$WORK/etab_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*k1\s+)0.25;', r'\g<1>0.25025;', s)"
 edit "$WORK/pe_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*B1\s+)0.4;', r'\g<1>0.4004;', s)"
+# ReitzKHRT breakup (child parcels), the tutorial's commented-out
+# coefficients, 0.5 ms.
+mk khrt
+setControl "$WORK/khrt" 5e-4 2.5e-4
+edit "$WORK/khrt/constant/${CLOUD}Properties" "re.sub(r'(\n\s*breakupModel\s+)\w+;', r'\g<1>ReitzKHRT;', s)"
+edit "$WORK/khrt/constant/${CLOUD}Properties" "s.replace('/*\n    ReitzKHRTCoeffs', '    ReitzKHRTCoeffs').replace('WeberLimit      6;\n    }\n*/', 'WeberLimit      6;\n    }\n')"
+for c in khrt_vela khrt_control; do
+    rm -rf "${WORK:?}/$c"
+    cp -r "$WORK/khrt" "$WORK/$c"
+done
+edit "$WORK/khrt_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*B1\s+)40;', r'\g<1>40.4;', s)"
 rm -rf "${WORK:?}/tab_control"
 cp -r "$WORK/tab_vela" "$WORK/tab_control"
 edit "$WORK/tab_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*WeCrit\s+)12;', r'\g<1>12.012;', s)"
@@ -482,6 +502,66 @@ if compareTime "$WORK/pe" "$WORK/pe_control" 0.00025; then
     fail=1
 else
     echo "== pe control: detected (PASS)"
+fi
+compareSprayGlobals() {  # of-log vela-log carrier-dir-of carrier-dir-vela
+    python3 - "$1" "$2" <<'PY' || return 1
+import sys
+def rows(p, key):
+    out = []
+    for l in open(p):
+        if key in l:
+            out.append([float(x) for x in l.split("=", 1)[1].replace(",", " ").split()])
+    return out
+ok = True
+for key, tol in (("Current number of parcels", 0.005), ("Current mass in system", 1e-4),
+                 ("Linear kinetic energy", 1e-4), ("Mass transfer phase change", 1e-4),
+                 ("Liquid penetration", 1e-4), ("D10, D32, Dmax", 2e-3)):
+    a, b = rows(sys.argv[1], key), rows(sys.argv[2], key)
+    if len(a) != len(b) or not a:
+        print("%s: %d vs %d steps" % (key, len(a), len(b)))
+        ok = False
+        continue
+    worst = 0.0
+    for ra, rb in zip(a, b):
+        for x, y in zip(ra, rb):
+            d = abs(x - y)
+            if key.startswith("Current number"):
+                d = max(0.0, d - 2)  # two parcels apart allowed
+            worst = max(worst, d / (abs(x) + 1e-300))
+    print("%-28s %d steps, max relative difference %.3e (allowed %.0e)" % (key, len(a), worst, tol))
+    ok = ok and worst <= tol
+sys.exit(0 if ok else 1)
+PY
+    compareCarrier "$3" "$4" 1e-6
+}
+# ReitzKHRT: v1912 adds the whole stripped mass since injection to ms at
+# every sub-step, so the ~1e-21 s sub-steps that round-off gives one code
+# and not the other change when a child parcel is made; the runs are
+# compared by the per-step cloud summary and the carrier.
+runOF "$WORK/khrt"
+runVela "$WORK/khrt_vela"
+runVela "$WORK/khrt_control"
+ok=1
+for t in 0.00025 0.0005; do
+    echo "-- khrt_vela, t = $t"
+    compareCarrier "$WORK/khrt/$t" "$WORK/khrt_vela/$t" 1e-6 || ok=0
+done
+compareSprayGlobals "$WORK/khrt/log.of" "$WORK/khrt_vela/log.vela" "$WORK/khrt/0.0005" "$WORK/khrt_vela/0.0005" || ok=0
+python3 - "$WORK/khrt" <<'PY' || { echo "khrt case: no child parcels (the case does not test ReitzKHRT)"; ok=0; }
+import re, sys
+added = sum(int(m) for m in re.findall(r"Added (\d+) new parcels", open(sys.argv[1] + "/log.of").read()))
+s = open(sys.argv[1] + "/0.0005/lagrangian/sprayCloud/origId").read()
+ids = [int(x) for x in re.findall(r"\d+", s[s.index("(", s.index("}")):])]
+print("khrt case: %d parcels injected, largest origId %d" % (added, max(ids)))
+sys.exit(0 if max(ids) > added + 1000 else 1)
+PY
+[ "$ok" = 1 ] && echo "== khrt: PASS" || { echo "== khrt: FAIL"; fail=1; }
+echo "-- khrt control (B1 40.4), must FAIL"
+if compareSprayGlobals "$WORK/khrt/log.of" "$WORK/khrt_control/log.vela" "$WORK/khrt/0.0005" "$WORK/khrt_control/0.0005"; then
+    echo "== khrt control: the comparison did not detect a 1% B1 change"
+    fail=1
+else
+    echo "== khrt control: detected (PASS)"
 fi
 runVela "$WORK/tab_control"
 echo "-- tab control (WeCrit 12.012), must FAIL"

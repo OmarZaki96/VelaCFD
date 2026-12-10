@@ -312,6 +312,8 @@ public:
     // of trackTime.
     void move(ParcelArrays& p, scalar trackTime, bool injection, bool correct = false,
               const Array<scalar>* trackTimes = nullptr);
+    // Adds the breakup child parcels a move recorded (see move).
+    void addChildren(ParcelArrays& p, scalar trackTime, bool injection, bool correct);
     // Steps of evolve; public because they hold device lambdas (nvcc).
     void inject(double time, double deltaT);
     void halfStep(scalar dt);
@@ -516,6 +518,16 @@ private:
     const Array<Vec3>* gradkc_ = nullptr;
     bool gradientDispersion_ = false;
     Array<CloudRandom> rndDevice_;
+    // Spray breakup child parcels (ReitzKHRT): the records a move writes
+    // (parent, state and properties at the breakup), and the children
+    // created during injection moves (they join the cloud unmoved, before
+    // their parent, as in OpenFOAM).
+    double averageParcelMass_ = 0;
+    Array<label> childCount_, childParent_;
+    Array<TrackState> childState_;
+    Array<Vec3> childU_;
+    Array<scalar> childT_, childCp_, childRho_, childD_, childNp_, childMass0_, childY_, childSp_;
+    HostParcels pendingChildren_;
 };
 
 }  // namespace vela::lagrangian

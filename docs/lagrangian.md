@@ -462,7 +462,10 @@ parcel state):
   the `SMDCalculationMethod` `method1` or `method2` distribution with the
   cloud's random numbers in OpenFOAM's order), `ETAB` (the TAB equation
   with an exponential size decay; `k1`, `k2`, `WeTransition`, the TAB
-  constants from `TABCoeffs` when present) or `PilchErdman` (`B1`, `B2`);
+  constants from `TABCoeffs` when present), `PilchErdman` (`B1`, `B2`) or
+  `ReitzKHRT` (Kelvin-Helmholtz stripping into child parcels and
+  Rayleigh-Taylor breakup; children join the cloud and move in the same
+  step from the breakup point, as in OpenFOAM);
   `atomizationModel none`;
 - every spray field (`d0`, `position0`, `sigma`, `mu`, `liquidCore`,
   `KHindex`, `y`, `yDot`, `tc`, `ms`, `injector`, `tMom`, `user`) written
@@ -470,7 +473,7 @@ parcel state):
   penetration.
 
 Not yet: `flowType pressureDrivenVelocity`, atomization models (`liquidCore`
-parcels), the ReitzKHRT and SHF breakup models (they create child parcels), `stochasticCollision`, the other
+parcels), the SHF breakup model, `stochasticCollision`, the other
 injection models of SprayCloud and the CHEMKIN reader (convert the
 tutorial's `chemkin/` files with `chemkinToFoam` and set `chemistryReader
 foamChemistryReader`).
@@ -624,7 +627,13 @@ PilchErdman breakup (0.5 ms) matches to 1e-12 and ETAB (0.26 ms) to 1e-13;
 with the tutorial's write control ETAB parts at ~0.07 ms because a parcel
 takes a ~1e-21 s sub-step in OpenFOAM only (round-off), ends in another
 cell, and ETAB's size jump does not scale with the sub-step, so the gate
-writes ETAB every 20 steps. TAB breakup (both SMD methods, in 450 K gas so the small drops survive)
+writes ETAB every 20 steps. ReitzKHRT (0.5 ms, ~6,000 child parcels) is compared by the carrier (agrees
+to 6e-8) and the per-step cloud summary (mass, kinetic energy, phase change
+and penetration to 2e-7, D10/D32/Dmax to 1.4e-4, the parcel count exact):
+v1912 adds the whole mass stripped since injection to `ms` at every
+sub-step, so a ~1e-21 s sub-step that round-off gives only one code moves
+the moment a child is made, and the runs part parcel by parcel; `B1` 1%
+off moves the summary by 1e-2 and must fail. TAB breakup (both SMD methods, in 450 K gas so the small drops survive)
 matches to the same tolerances over 0.15 ms, and `WeCrit` 12.012 instead
 of 12 must fail. Later the TAB runs part: a 1e-11 change of the injection
 temperature moves OpenFOAM's own TAB run by 1e-2 within 0.3 ms (random
