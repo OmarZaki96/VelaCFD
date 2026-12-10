@@ -1,0 +1,153 @@
+# Meshing
+
+VelaCFD's own meshers. They come after the OpenFOAM meshing utilities
+(`blockMesh`, `snappyHexMesh`, `polyDualMesh`, ...), which Vela runs with
+the same output as OpenFOAM v1912. The meshers here have no OpenFOAM
+equivalent; they are judged by mesh quality and by the solutions computed
+on their meshes.
+
+## Poly-hexcore mesher (design)
+
+Status: design. Nothing below is implemented yet.
+
+`vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of
+closed triangulated surfaces:
+
+- **hexahedral core:** a Cartesian octree of cubes, refined toward the
+  surfaces and inside user boxes, fills most of the volume. Cubes are the
+  cheapest and most accurate cells for a finite-volume solver;
+- **polyhedral transition:** near the surfaces the octree cells are cut by
+  the surface, giving polyhedra that fit the geometry exactly, and cells too
+  small to keep are merged into a neighbour;
+- **prism layers** (later stage): wall layers grown from the cut surface
+  into the polyhedral transition.
+
+The result is in the spirit of Fluent's Mosaic poly-hexcore meshes: hexes in
+the volume, polyhedra only where the geometry needs them, every face shared
+by exactly two cells (no hanging nodes left as non-conformal faces: a face
+with a hanging point is written as one polygon, as OpenFOAM's hexRef8
+writes it). The algorithm is our own.
+
+### Why cut cells rather than a tetrahedral gap
+
+Two designs were weighed:
+
+1. **Tetrahedral gap, then dual.** Remove the octree cells near the
+   surface, fill the gap between the staircase core boundary and the surface
+   with tetrahedra, and convert those to polyhedra with `polyDualMesh`. This
+   needs a robust constrained tetrahedral mesher (a large project of its own,
+   roadmap item 3) and a way to join the dual cells to the hex faces of the
+   core, which the dual does not match: the dual's faces on the core boundary
+   are made around the triangulation's points, not along the hex faces.
+2. **Cut cells, then agglomeration (chosen).** Keep the octree right up to
+   the surface and cut each cell that the surface crosses along the surface.
+   Each cut is local to one cell, the faces of neighbouring cells match by
+   construction (a shared face is cut once), and the surface is followed
+   exactly, sharp edges included, once the octree is fine enough there.
+   The weakness of cut cells, tiny or thin pieces, is handled by merging
+   them into a neighbour, which polyhedral cells allow. Every step is a
+   per-cell or per-face operation, so it suits the GPU.
+
+`polyDualMesh` stays useful on its own: it converts tetrahedral meshes from
+other meshers to polyhedra.
+
+### Inputs
+
+`system/polyHexcoreMeshDict`, close to `snappyHexMeshDict` so cases convert
+easily:
+
+```
+geometry          // triangulated surfaces (STL, OBJ), searchable boxes
+{
+    motorBike.obj { type triSurfaceMesh; name motorBike; }
+    refinementBox { type searchableBox; min (-1 -0.7 0); max (8 0.7 2.5); }
+}
+domain            // the background box and its cube size
+{
+    min (-5 -4 0); max (15 4 8);
+    cellSize 0.5;           // level 0 cube edge
+}
+locationInMesh (3 3 0.4);   // a point of the volume to keep
+refinement
+{
+    surfaces { motorBike { level (5 6); regions { ... } } }
+    regions  { refinementBox { mode inside; level 4; } }
+    curvature 15;           // extra levels where the surface curves more
+    nCellsBetweenLevels 2;
+    gapLevel 3;             // cells across narrow gaps
+}
+transition
+{
+    minVolumeFraction 0.2;  // cut cells smaller than this merge away
+    featureAngle 30;
+}
+layers                      // later stage
+{
+    motorBike { nLayers 3; firstLayerThickness 0.002; expansionRatio 1.2; }
+}
+meshQualityControls { ... } // as snappyHexMesh's
+```
+
+Patches are the surface regions plus the domain's six faces (or a single
+`domain` patch), named as snappyHexMesh names them.
+
+### Stages
+
+1. **Octree core.** Start from the domain box cut into level-0 cubes. Refine
+   by surface level (cells the surface crosses, with min/max levels by the
+   angle between the surface normals inside the cell), by curvature, inside
+   region shells and across narrow gaps, keeping at most one level between
+   face neighbours (2:1) and `nCellsBetweenLevels` cells per level. The
+   refinement reuses `HexRefinement` (hexRef8-style splitting with hanging
+   points written into the neighbours' faces) and the surface search octree
+   and triangle tests written for `snappyHexMesh`.
+2. **Cut cells.** For each cell crossed by the surface, clip it against the
+   surface triangles that cross it (exact orientation predicates for which
+   side of a triangle a vertex lies on, intersection points computed once
+   per edge and shared). Faces are clipped once and shared by both cells;
+   the surface part inside the cell becomes a boundary face (one per surface
+   region). Cells on the far side of the surface from `locationInMesh` are
+   removed, together with any region not connected to it.
+3. **Agglomeration.** Cut pieces with a volume under
+   `minVolumeFraction` of an uncut cell of their level, or with a bad aspect
+   ratio, merge into the neighbour with which they share the largest face.
+   Faces between merged pieces disappear; coplanar faces left between the
+   same two cells are joined. Points left on only two faces are removed.
+4. **Quality.** checkMesh-style metrics (non-orthogonality, skewness,
+   concave cells, face and cell volume ratios, as `meshQualityControls`
+   defines them). Remaining bad cells are fixed by further merging or by
+   smoothing the cut points along the surface.
+5. **Prism layers** (later). Shrink the polyhedral transition away from the
+   wall (displacement smoothed into the volume, as snappyHexMesh's layer
+   stage does) and extrude the cut surface faces into prisms.
+
+Each stage is its own PR with its own tests; stages 1 and 2 give a usable
+mesher (a hex core with exact cut-cell walls).
+
+### GPU
+
+The octree refinement tests (cell against surface), the per-cell cut, the
+volume and quality metrics and the smoothing are independent per cell or per
+point and run on the device through Vela's `parallel_for`. Topology changes
+(merging, numbering) stay on the host. The mesher is single-process at
+first; decomposed meshing comes later.
+
+### Validation
+
+There is no OpenFOAM result to match, so each stage is tested on:
+
+- **geometry:** total cell volume equals the enclosed volume of the surface
+  (to round-off for cut cells); boundary face areas sum to the surface area;
+  every cell closed (face area vectors sum to zero); every internal face
+  shared by exactly two cells; no point unused;
+- **quality:** `vela checkMesh` passes with `meshQualityControls` defaults,
+  with the worst non-orthogonality, skewness and smallest volume ratio
+  reported and kept from getting worse by a gate;
+- **solutions:** the solvers run on the meshes of tutorial geometries
+  (pitzDaily's step as an extruded surface, motorBike, the flange) and give
+  forces and pressure drops close to those on the tutorials' snappyHexMesh
+  meshes with a similar cell count, for fewer cells and/or fewer iterations
+  to converge.
+
+Determinism: the same input gives the same mesh, on CPU and GPU, so the
+mesher can run in the validation gates.

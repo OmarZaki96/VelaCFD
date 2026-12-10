@@ -220,7 +220,8 @@ scratch:
    done.
 2. **Poly-hexcore mesher:** hexahedra from an octree in the volume,
    polyhedra in the transition to the walls, and prism layers on them. This is
-   our own design, in the spirit of Fluent's Mosaic meshing.
+   our own design, in the spirit of Fluent's Mosaic meshing. Design:
+   [meshing.md](meshing.md#poly-hexcore-mesher-design).
 3. **Tetrahedral meshing with prism inflation**, for complex CAD. It will be
    our own code or a permissively licensed library, never a GPL or AGPL one,
    so the dual licence is kept.
