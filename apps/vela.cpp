@@ -148,6 +148,7 @@ enum class Kind {
     icoUncoupledKinematicParcel,
     icoUncoupledKinematicParcelDyM,
     dpmDyM,
+    mppicDyM,
     uncoupledKinematicParcel,
     uncoupledKinematicParcelDyM,
     dpm,
@@ -232,6 +233,7 @@ const std::vector<Application> applications = {
      "one kinematic particle cloud in an incompressible continuous phase, with its volume fraction and two-way "
      "momentum coupling, PIMPLE (laminar; -cloud <name>)"},
     {"DPMDyMFoam", Kind::dpmDyM, "DPMFoam on a moving mesh (dynamicMeshDict; laminar; -cloud <name>)"},
+    {"MPPICDyMFoam", Kind::mppicDyM, "MPPICFoam on a moving mesh (dynamicMeshDict; laminar; -cloud <name>)"},
     {"MPPICFoam", Kind::mppic,
      "DPMFoam with an MPPIC cloud: packing, damping and isotropy models instead of resolved collisions (laminar; "
      "-cloud <name>)"},
@@ -664,6 +666,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::DPMSolver>(o, label.c_str());
             case Kind::dpmDyM:
                 if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::DPMDyMSolver>(o, label.c_str());
+            case Kind::mppicDyM:
+                if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
+                solvers::DPMSolver::mppic() = true;
                 return apps::runSolver<solvers::DPMDyMSolver>(o, label.c_str());
             case Kind::reactingParcel:
                 if (!o.cloud.empty()) solvers::ReactingParcelSolver::cloudName() = o.cloud;

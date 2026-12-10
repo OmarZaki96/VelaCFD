@@ -314,6 +314,9 @@ public:
     // An MPPIC cloud with the implicit packing model needs the solver's
     // volume-fraction equation (mppic.hpp).
     bool implicitPacking() const { return mppic_ && mppic_->implicitPacking(); }
+    // An MPPIC cloud with a packing or damping model (v1912 supports neither
+    // on a moving mesh).
+    bool mppicPackingOrDamping() const { return mppic_ && (mppic_->packingActive() || mppic_->dampingActive()); }
     void setImplicitPackingSolver(ImplicitPackingSolver s) {
         if (mppic_) mppic_->setImplicitPackingSolver(std::move(s));
     }
