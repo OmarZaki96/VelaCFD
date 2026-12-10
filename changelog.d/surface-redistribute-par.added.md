@@ -1,0 +1,1 @@
+- `vela surfaceRedistributePar <surface> follow|frozen -parallel`: OpenFOAM's surfaceRedistributePar on a decomposed case (no MPI needed), matching v1912's log and the surface and dictionary of every processor.

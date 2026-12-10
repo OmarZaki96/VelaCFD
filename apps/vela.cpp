@@ -136,6 +136,7 @@
 #include "vela/utilities/surface_mesh_extract.hpp"
 #include "vela/utilities/surface_mesh_import.hpp"
 #include "vela/utilities/surface_patch.hpp"
+#include "vela/utilities/surface_redistribute_par.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/surface_split_non_manifolds.hpp"
 #include "vela/utilities/surface_to_patch.hpp"
@@ -439,6 +440,7 @@ void printHelp() {
               << "  surfaceSplitNonManifolds  split edges with four faces by duplicating points\n"
               << "  surfaceCoarsen   reduce the vertices of a surface (progressive mesh)\n"
               << "  setSet           run batch commands on cell, face and point sets and zones\n"
+              << "  surfaceRedistributePar  spread a surface over the processors of a decomposed case\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -641,6 +643,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceCoarsen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setSet")
         return utilities::runSetSet(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceRedistributePar")
+        return utilities::runSurfaceRedistributePar(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "modifyMesh")
         return utilities::runModifyMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")

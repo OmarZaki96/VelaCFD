@@ -735,6 +735,27 @@ region) match OpenFOAM's. Triangles with a repeated vertex and results
 without triangles are refused. Validated in the `surfaceCoarsen` section
 of `tests/utilities/openfoam_validation.sh`.
 
+## surfaceRedistributePar
+
+```bash
+vela surfaceRedistributePar <surface> <follow|frozen> -parallel [-keepNonMapped] [-case <dir>]
+```
+
+Runs OpenFOAM v1912's surfaceRedistributePar on a decomposed case without
+MPI: the processors are the `numberOfSubdomains` of
+`system/decomposeParDict`. The undecomposed surface
+`constant/triSurface/<surface>` starts on the master. With `follow` every
+processor takes the triangles that overlap its mesh bounding box (grown as
+OpenFOAM grows it, with its random numbers), in surface order with their
+points in order of first use; `-keepNonMapped` leaves the master every
+triangle no other processor took. With `frozen` the master keeps the whole
+surface. Each processor gets `processor<N>/constant/triSurface/<surface>`
+and `<surface>Dict`; the log and the files match OpenFOAM's. Already
+decomposed surfaces and the `independent` and `distributed` types (which
+decompose the triangles with decomposeParDict) are refused. Validated in
+the `surfaceRedistributePar` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSplitNonManifolds
 
 ```bash

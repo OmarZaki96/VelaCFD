@@ -154,6 +154,12 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   surfaceRedistributePar  `vela surfaceRedistributePar` vs v1912 under
+#            mpirun: a sphere STL over cavity in 4 and the motorBike OBJ
+#            over motorBike in 6 (follow, -keepNonMapped, frozen): logs and
+#            every processor's surface and dictionary identical; serial
+#            runs and bad types stop both; independent and already
+#            decomposed surfaces refused; control
 #   setSet   `vela setSet -batch` vs v1912 on cavity (every source with
 #            its positional arguments, zone sources, every action, comments,
 #            unknown commands, -noVTK, face-zone orientation, the time
@@ -4068,6 +4074,108 @@ EOF
     spt refuse noAge noAge
     spt control control tracks
     rm -rf "${S:?}"
+fi
+
+if selected surfaceRedistributePar; then
+    S=$WORK/surface-redistribute-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # cavity in 4 (simple 2 x 2) with a sphere crossing all four; motorBike
+    # in 6 (hierarchical) with the motorBike OBJ (many regions).
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    prepare "$S/cavity"
+    cat >"$S/cavity/system/decomposeParDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 4;
+method simple;
+coeffs { n (2 2 1); }
+DICT
+    mkdir -p "$S/cavity/constant/triSurface"
+    python3 - "$S/cavity/constant/triSurface/ball.stl" <<'EOF'
+import math, sys
+c, r, n, m = (0.05, 0.05, 0.005), 0.03, 8, 16
+def p(i, j):
+    th, ph = math.pi * i / n, 2 * math.pi * j / m
+    return (c[0] + r * math.sin(th) * math.cos(ph), c[1] + r * math.sin(th) * math.sin(ph), c[2] + r * math.cos(th))
+with open(sys.argv[1], "w") as f:
+    f.write("solid ball\n")
+    for i in range(n):
+        for j in range(m):
+            a, b, cc, d = p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1)
+            for t in ((a, b, cc), (a, cc, d)):
+                f.write(" facet normal 0 0 0\n  outer loop\n" + "".join("   vertex %.9g %.9g %.9g\n" % v for v in t)
+                        + "  endloop\n endfacet\n")
+    f.write("endsolid ball\n")
+EOF
+    (cd "$S/cavity" && decomposePar >log.decomposePar 2>&1)
+    cp -r "$TUT/incompressible/simpleFoam/motorBike" "$S/motorBike"
+    (
+        cd "$S/motorBike"
+        mkdir -p constant/triSurface
+        gunzip -c "$TUT/resources/geometry/motorBike.obj.gz" >constant/triSurface/motorBike.obj
+        cp system/decomposeParDict.6 system/decomposeParDict
+        blockMesh >log.blockMesh 2>&1 && decomposePar >log.decomposePar 2>&1
+    )
+
+    # redistribute_pair <name> <case> <np> <expect> <args...>: OpenFOAM under
+    # mpirun and Vela on copies; expect pass (log and every processor's
+    # surface and dictionary identical), stop (both fail), refuse (Vela
+    # exits 2) or fail (must-fail control: Vela keeps the unmapped
+    # triangles).
+    redistribute_pair() {
+        local n=$1 dir=$2 np=$3 expect=$4
+        shift 4
+        local A=$S/$n.of B=$S/$n.vela rc=0 orc=0
+        rm -rf "${A:?}" "${B:?}" && cp -r "$dir" "$A" && cp -r "$dir" "$B"
+        local vargs=("$@")
+        [ "$expect" = fail ] && vargs+=(-keepNonMapped)
+        (cd "$B" && "$BUILD/vela" surfaceRedistributePar "${vargs[@]}" >log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   surfaceRedistributePar_$n (refused: $(tail -1 "$B/log"))"
+            else echo "FAIL surfaceRedistributePar_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        if [ "$np" = 0 ]; then
+            (cd "$A" && surfaceRedistributePar "$@" >log 2>&1) || orc=$?
+        else
+            (cd "$A" && PWD=$A mpirun --allow-run-as-root --oversubscribe -np "$np" surfaceRedistributePar "$@" \
+                >log 2>&1) || orc=$?
+        fi
+        if [ "$expect" = stop ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   surfaceRedistributePar_$n (both stop)"
+            else echo "FAIL surfaceRedistributePar_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL surfaceRedistributePar_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL surfaceRedistributePar_$n: vela failed:"; tail -3 "$B/log"; fail=1; return; fi
+        local bad="" p
+        norm() { sed -n '/^Create time/,$p' "$1" | grep -v '^Finalising parallel run' | sed "s|\"$n\.[a-z]*/|\"CASE/|"; }
+        diff <(norm "$A/log") <(norm "$B/log") >"$S/$n.logdiff" || bad="log"
+        for p in "$A"/processor*; do
+            p=${p##*/}
+            python3 "$HERE/compare_trees.py" "$A/$p/constant/triSurface" "$B/$p/constant/triSurface" \
+                >"$S/$n.$p.diff" 2>&1 || bad="$bad $p"
+        done
+        if [ "$expect" = fail ]; then
+            if [ -n "$bad" ]; then echo "ok   surfaceRedistributePar_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceRedistributePar_$n: must-fail control passed"; fail=1; fi
+        elif [ -z "$bad" ]; then
+            echo "ok   surfaceRedistributePar_$n ($(grep -c 'Triangles' "$A/log") processor stats)"
+        else
+            echo "FAIL surfaceRedistributePar_$n: differs in$bad"; head -5 "$S/$n.logdiff"; fail=1
+        fi
+    }
+    redistribute_pair cavityFollow "$S/cavity" 4 pass ball.stl follow -parallel
+    redistribute_pair cavityKeep "$S/cavity" 4 pass ball.stl follow -parallel -keepNonMapped
+    redistribute_pair cavityFrozen "$S/cavity" 4 pass ball.stl frozen -parallel
+    redistribute_pair motorBikeFollow "$S/motorBike" 6 pass motorBike.obj follow -parallel
+    redistribute_pair motorBikeKeep "$S/motorBike" 6 pass motorBike.obj follow -parallel -keepNonMapped
+    redistribute_pair serial "$S/cavity" 0 stop ball.stl follow
+    redistribute_pair badType "$S/cavity" 4 stop ball.stl sideways -parallel
+    redistribute_pair independent "$S/cavity" 4 refuse ball.stl independent -parallel
+    # A second run would merge the decomposed pieces: refused.
+    cp -r "$S/cavityFollow.vela" "$S/decomposed" && rm -f "$S/decomposed/log"
+    redistribute_pair decomposed "$S/decomposed" 4 refuse ball.stl follow -parallel
+    redistribute_pair control "$S/cavity" 4 fail ball.stl follow -parallel
 fi
 
 if selected setSet; then
