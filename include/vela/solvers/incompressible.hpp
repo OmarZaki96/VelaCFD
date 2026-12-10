@@ -352,7 +352,8 @@ public:
     // and the coefficients of a use of ddt scheme `term` in this step.
     bool crankNicolson(const std::string& term) const;
     CnStep cnStep(const std::string& term, long long start, long long index) const;
-    // (a flux key, ddtCorrDdt0(phi), lives on all faces).
+    // (a flux key, ddtCorrDdt0(phi) or ddtCorrDdt0(phi.<phase>), lives on
+    // all faces).
     CnDdt0<scalar>& cnScalar(const std::string& key, label nb);
     CnDdt0<Vec3>& cnVector(const std::string& key, label nb);
     // Crank-Nicolson restart state (OpenFOAM's ddt0(<field>),

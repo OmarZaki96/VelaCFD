@@ -968,8 +968,9 @@ CnDdt0<T>& cnState(std::map<std::string, CnDdt0<T>>& m, const std::string& key, 
 }  // namespace
 
 CnDdt0<scalar>& IncompressibleSolver::cnScalar(const std::string& key, label nb) {
-    // A flux (ddtCorrDdt0(phi)) lives on all faces, a field on the cells.
-    const bool flux = key == "ddtCorrDdt0(phi)";
+    // A flux (ddtCorrDdt0(phi), or of a phase flux ddtCorrDdt0(phi.<phase>))
+    // lives on all faces, a field on the cells.
+    const bool flux = key == "ddtCorrDdt0(phi)" || key.rfind("ddtCorrDdt0(phi.", 0) == 0;
     return cnState(cnScalar_, key, flux ? ctx_->nFaces() : ctx_->nCells(), nb, time_->timeIndex());
 }
 

@@ -27,8 +27,9 @@
 # (KIND=cn) use CrankNicolson (0.9, floatingObject 0.5) everywhere: there the
 # scheme's state is in the ddt0(...)/ddtCorrDdt0(...) fields, which step 4
 # removes instead (channel, channelKEpsilon, sineWaveDamping, hotRoom buoyant
-# and Boussinesq, interFoam damBreak, damBreak on a stretching mesh and the
-# floatingObject tutorial). Step 5 also compares the two codes' uninterrupted
+# and Boussinesq, interFoam damBreak, damBreak on a stretching mesh, the
+# floatingObject tutorial, and the twoPhaseEulerFoam and multiphaseEulerFoam
+# bubble columns). Step 5 also compares the two codes' uninterrupted
 # runs.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/restart_validation.sh <build-dir> [work-dir]
@@ -487,6 +488,39 @@ if case_on bubbleColumnCN; then
     bubble_column "$WORK/bubbleColumnCN"
     KIND=cn restart_case bubbleColumnCN "$WORK/bubbleColumnCN" twoPhaseEulerFoamShim 0.025 0.05 5e-8 \
         alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water
+fi
+
+# ------------------------------------- multiphaseEulerFoam bubbleColumn (CN)
+# The tutorial (two alpha sub-cycles) with linear momentum convection and
+# CrankNicolson 0.9. ddt0(alpha.<phase>,U.<phase>), ddt0(U.<phase>) (shared
+# by the virtual mass and DDtU) and the flux correction's ddtCorrDdt0(U.<phase>)
+# and ddtCorrDdt0(phi.<phase>) keep the scheme's state; U.<phase>_0,
+# alpha.<phase>_0 and phi.<phase>_0 the old-old levels.
+multiphaseEulerFoamShim() { LD_PRELOAD="$WORK/shim/libdigest.so" multiphaseEulerFoam "$@"; }
+multiphase_bubble_column() { # dir
+    local c=$1
+    eulerShim
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/multiphaseEulerFoam/bubbleColumn" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.air.orig 0/alpha.air && cp 0/alpha.water.orig 0/alpha.water && blockMesh > log.blockMesh 2>&1 &&
+        LD_PRELOAD="$WORK/shim/libdigest.so" setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry writeInterval -set 0.025 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    local p='{ solver PCG; preconditioner DIC; tolerance 1e-17; relTol 0; maxIter 3000; }'
+    fd -entry solvers/p_rgh -set "$p" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$p" "$c/system/fvSolution"
+    fd -entry 'solvers/"pcorr.*"' -set "$p" "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$c/system/fvSchemes"
+}
+if case_on multiphaseBubbleColumnCN; then
+    multiphase_bubble_column "$WORK/multiphaseBubbleColumnCN"
+    KIND=cn restart_case multiphaseBubbleColumnCN "$WORK/multiphaseBubbleColumnCN" multiphaseEulerFoamShim 0.025 0.05 \
+        1e-8 alpha.air alpha.water p_rgh p U.air U.water phi.air phi.water
 fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

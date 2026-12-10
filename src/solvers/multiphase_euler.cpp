@@ -17,6 +17,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "euler_cn.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
@@ -330,10 +331,14 @@ MultiphaseEulerSolver::MultiphaseEulerSolver(const std::string& caseDir, std::os
     if (ctx_->nGhosts() > 0)
         io::refuse("multiphaseEulerFoamCoupled",
                    "coupled patches and decomposed runs in multiphaseEulerFoam cases are not implemented yet");
-    if (schemes_.ddt("default").kind != fv::DdtScheme::Kind::Euler)
-        io::refuse("multiphaseEulerFoamDdt", case_.fvSchemes().sourceName() +
-                                                 ": multiphaseEulerFoam cases need the Euler ddt scheme (others "
-                                                 "are not implemented yet)");
+    {
+        const fv::DdtScheme::Kind k = schemes_.ddt("default").kind;
+        cn_ = k == fv::DdtScheme::Kind::CrankNicolson;
+        if (k != fv::DdtScheme::Kind::Euler && !cn_)
+            io::refuse("multiphaseEulerFoamDdt", case_.fvSchemes().sourceName() +
+                                                     ": multiphaseEulerFoam cases need the Euler or CrankNicolson "
+                                                     "ddt scheme (others are not implemented yet)");
+    }
     if (!fvOptions_->empty())
         io::refuse("multiphaseEulerFoamFvOptions", "fvOptions in multiphaseEulerFoam cases are not implemented yet");
     if (fv::relaxFactor(case_.fvSolution(), "fields", p_->name(), false) >= 0 ||
@@ -346,6 +351,9 @@ MultiphaseEulerSolver::MultiphaseEulerSolver(const std::string& caseDir, std::os
     initFields();
     // createMRFZones: the rotating walls of the zones move with them.
     for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
+    if (cn_ && !mrf_->empty())
+        io::refuse("multiphaseEulerFoamDdt",
+                   "CrankNicolson with MRF zones in multiphaseEulerFoam cases is not implemented yet");
     // The momentum transport of the mixture (laminar: no stress of its
     // own; the phases' viscous stresses are formed here).
     createTurbulence();
@@ -948,7 +956,17 @@ void MultiphaseEulerSolver::solvePhaseFractions() {
         for (const Phase& ph : phases_) sums.emplace_back(*ctx_, "phiSum" + ph.alpha->name(), scalar(0));
         const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
         const scalar n = static_cast<scalar>(nAlphaSubCycles_);
+        // OpenFOAM's sub-cycle stores the phase fractions' old levels at
+        // every sub-step after the first step (the old-old level takes the
+        // old one) and restores only the old level afterwards: with
+        // Crank-Nicolson the old-old level is then the old level (two
+        // sub-steps) or the result of sub-step n - 2.
+        for (Phase& ph : phases_)
+            if (cn_ && ph.alpha00.has && nAlphaSubCycles_ == 2) ph.alpha00.v = ph.alphaStep0.clone();
         for (label k = 0; k < nAlphaSubCycles_; ++k) {
+            for (Phase& ph : phases_)
+                if (cn_ && ph.alpha00.has && nAlphaSubCycles_ > 2 && k == nAlphaSubCycles_ - 2)
+                    ph.alpha00.v = ph.alpha->internal().clone();
             // Each sub-cycle starts from the previous one.
             for (Phase& ph : phases_) ph.alphaOld = ph.alpha->internal().clone();
             solveAlphas(dts);
@@ -1174,12 +1192,33 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
         const scalar* a = ph.alpha->internal().data();
         const scalar* a0 = ph.alphaStep0.data();
         const Vec3* u0 = U.oldTime().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar V = v.m.V[c];
-                D[c] = rDt * a[c] * V + D[c];
-                S[c] = rDt * a0[c] * u0[c] * V + S[c];
-            });
+        if (cn_) {
+            // Crank-Nicolson fvm::ddt(alpha, U): diag rDtCoef alpha V, source
+            // (rDtCoef alpha0 U0 + oc ddt0) V. The scheme creates the
+            // old-old levels of alpha and U (U's with its boundary values).
+            const std::string k = ph.alpha->name() + "," + un;
+            CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
+            const CnStep st = cnStep("ddt(" + k + ")", z.start, z.index);
+            const Vec3* u00 = ph.U00.use(U.oldTime());
+            ph.U00B.use(ph.U0B);
+            const scalar* a00 = ph.alpha00.use(ph.alphaStep0);
+            if (st.evaluate)
+                euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, a0, u0, nullptr, a00, u00);
+            const Vec3* d0 = z.c.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    D[c] = st.rDtCoef * a[c] * V + D[c];
+                    S[c] = (st.rDtCoef * a0[c] * u0[c] + st.oc * d0[c]) * V + S[c];
+                });
+        } else {
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    D[c] = rDt * a[c] * V + D[c];
+                    S[c] = rDt * a0[c] * u0[c] * V + S[c];
+                });
+        }
     }
     // + (alpha/rho) Cvm (ddt(U) + div(phi, U) - Sp(div(phi), U)): row scaling.
     {
@@ -1191,11 +1230,30 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
             Vec3* S = B.source().data();
             const Vec3* u0 = U.oldTime().data();
             const scalar* dp = divPhi.internal().data();
+            // Crank-Nicolson fvm::ddt(U): diag rDtCoef V, source (rDtCoef U0
+            // + oc ddt0(U)) V (ddt0(U) shared with DDtU's fvc::ddt(U)).
+            CnStep st;
+            st.rDtCoef = rDt;
+            const Vec3* d0 = nullptr;
+            if (cn_) {
+                CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
+                st = cnStep("ddt(" + un + ")", z.start, z.index);
+                const Vec3* u00 = ph.U00.use(U.oldTime());
+                if (st.evaluate)
+                    euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
+                                                  u00);
+                d0 = z.c.data();
+            }
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
-                    D[c] = rDt * V + D[c];
-                    S[c] = rDt * u0[c] * V + S[c];
+                    if (d0) {
+                        D[c] = st.rDtCoef * V + D[c];
+                        S[c] = (st.rDtCoef * u0[c] + st.oc * d0[c]) * V + S[c];
+                    } else {
+                        D[c] = rDt * V + D[c];
+                        S[c] = rDt * u0[c] * V + S[c];
+                    }
                     D[c] -= V * dp[c];
                 });
         }
@@ -1425,6 +1483,47 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
             const scalar* p0 = ph.phi0.data();
             const scalar* ra = rAlphaAUf.back().values().data();
             const scalar* fu = fixU.data();
+            // Crank-Nicolson: coeff ((rDtCoef phi0 + oc ddtCorrDdt0(phi))
+            //   - Sf & interpolate(rDtCoef U0 + oc ddtCorrDdt0(U))), both
+            // histories advanced at every call (every corrector) after the
+            // step that created them; phi's old-old level appears at the
+            // first advance, a copy of the old one.
+            std::unique_ptr<fv::surfaceScalarField> flW;
+            const scalar* dph = nullptr;
+            CnStep cs;
+            if (cn_) {
+                const std::string un = ph.U->name();
+                CnDdt0<Vec3>& zu = cnVector("ddtCorrDdt0(" + un + ")", nb);
+                CnDdt0<scalar>& zp = cnScalar("ddtCorrDdt0(" + ph.phi->name() + ")", 0);
+                cs = cnStep("ddt(" + un + ")", zu.start, zu.index);
+                const CnStep sp = cnStep("ddt(" + un + ")", zp.start, zp.index);
+                if (cs.evaluate) {
+                    euler::cnAdvanceProduct<Vec3>(zu.c, nc, cs.rDtCoef0, cs.oc, nullptr, nullptr,
+                                                  ph.U->oldTime().data(), nullptr, nullptr,
+                                                  ph.U00.use(ph.U->oldTime()));
+                    euler::cnAdvanceProduct<Vec3>(zu.b, nb, cs.rDtCoef0, cs.oc, nullptr, nullptr, ph.U0B.data(),
+                                                  nullptr, nullptr, ph.U00B.use(ph.U0B));
+                }
+                if (sp.evaluate)
+                    euler::cnAdvanceProduct<scalar>(zp.c, nf, sp.rDtCoef0, sp.oc, nullptr, nullptr, ph.phi0.data(),
+                                                    nullptr, nullptr, ph.phi00.use(ph.phi0));
+                fv::volVectorField W = calculatedV(ctx, "W");
+                {
+                    const scalar c1 = cs.rDtCoef, oc = cs.oc;
+                    Vec3* wc = W.internal().data();
+                    Vec3* wb = W.boundary().data();
+                    const Vec3* uc = ph.U->oldTime().data();
+                    const Vec3* ub = ph.U0B.data();
+                    const Vec3* dc = zu.c.data();
+                    const Vec3* db = zu.b.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { wc[c] = c1 * uc[c] + oc * dc[c]; });
+                    if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { wb[b] = c1 * ub[b] + oc * db[b]; });
+                }
+                flW = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(W));
+                dph = zp.c.data();
+            }
+            const scalar* fw = flW ? flW->values().data() : nullptr;
+            const scalar c1 = cs.rDtCoef, oc = cs.oc;
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     if (v.active(f) == 0) {
@@ -1435,7 +1534,10 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
                     const scalar phiCorr = p0[f] - f0[f];
                     scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
                     if (bf && fu[f - ni] != 0) coeff = 0;
-                    o[f] = ra[f] * (coeff * rDt * phiCorr);
+                    if (fw)
+                        o[f] = ra[f] * (coeff * ((c1 * p0[f] + oc * dph[f]) - fw[f]));
+                    else
+                        o[f] = ra[f] * (coeff * rDt * phiCorr);
                 });
             if (mrf) mrf_->zeroFilter(corr);
             scalar* h = phiHbyAs.back().values().data();
@@ -1690,13 +1792,35 @@ void MultiphaseEulerSolver::substantiveDerivative(int i) {
     const Vec3* u0 = ph.U->oldTime().data();
     const Vec3* dpu = divPhiU.internal().data();
     const scalar* dp = divPhi.internal().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (rDt * (u[c] - u0[c]) + dpu[c]) - dp[c] * u[c]; });
+    if (cn_) {
+        // fvc::ddt(U) = rDtCoef (U - U0) - oc ddt0(U) (ddt0 advanced again
+        // after the momentum matrix's use from the second step on).
+        CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
+        const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+        if (st.evaluate)
+            euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
+                                          ph.U00.use(ph.U->oldTime()));
+        const Vec3* d0 = z.c.data();
+        parallel_for(
+            nc,
+            VELA_LAMBDA(label c) { o[c] = ((st.rDtCoef * (u[c] - u0[c]) - st.oc * d0[c]) + dpu[c]) - dp[c] * u[c]; });
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (rDt * (u[c] - u0[c]) + dpu[c]) - dp[c] * u[c]; });
+    }
     mrf_->addAcceleration(*ph.U, ph.DDtU);
 }
 
 // ============================================================== time loop
 
 void MultiphaseEulerSolver::storeStepOldTimes() {
+    // Crank-Nicolson: the old-old levels that exist take the old ones.
+    if (cn_)
+        for (Phase& ph : phases_) {
+            ph.U00.shift(ph.U->oldTime());
+            ph.U00B.shift(ph.U0B);
+            ph.alpha00.shift(ph.alphaStep0);
+            ph.phi00.shift(ph.phi0);
+        }
     for (Phase& ph : phases_) {
         ph.U->storeOldTime();
         ph.U0B = ph.U->boundary().clone();
@@ -1837,18 +1961,135 @@ const fv::volScalarField* MultiphaseEulerSolver::findExtraScalarField(const std:
 
 void MultiphaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     // The mixture velocity and flux (no U file: the base writes neither).
+    // The fluxes are oriented: v1912's phase models read phi.<phase> without
+    // setting it, and refuse to add it to an unoriented flux.
     data.push_back(toFieldData(*U_, dimensions(0, 1, -1), "calculated"));
     data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
+    data.back().extra.setText("oriented", "oriented");
     for (const Phase& ph : phases_) {
         data.push_back(toFieldData(*ph.alpha, ph.alphaData));
         data.push_back(toFieldData(*ph.U, ph.UData));
         io::FieldData f = toFieldData(*ph.phi, dimensions(0, 3, -1));
+        f.extra.setText("oriented", "oriented");
+        // The phase model's flux types (fixedValue where U is fixed, slip or
+        // partialSlip): v1912 reads them back from the file on a restart.
+        for (label p = 0; p < ph.U->nPatches() && static_cast<std::size_t>(p) < f.patches.size(); ++p) {
+            const fv::PatchField<Vec3>& pf = ph.U->patchField(p);
+            const std::string t = pf.type();
+            if (t == "slip" || t == "partialSlip" || (pf.fixesValue() && !pf.assignable() && t != "calculated"))
+                if (f.patches[static_cast<std::size_t>(p)].type == "calculated")
+                    f.patches[static_cast<std::size_t>(p)].type = "fixedValue";
+        }
         f.name = ph.phi->name();
         data.push_back(std::move(f));
     }
     data.push_back(toFieldData(*alphas_, dimensions(0, 0, 0), "calculated"));
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
+}
+
+void MultiphaseEulerSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    if (!cn_) {
+        IncompressibleSolver::appendOldTimeData(data);
+        return;
+    }
+    // Crank-Nicolson: <field>_0 of the fields whose old-old level existed
+    // when the old levels were stored (U from the first step, alpha from
+    // the second, the phase fluxes from the third), and the DDt0Fields.
+    const auto find = [&](const std::string& name) -> const io::FieldData* {
+        for (const io::FieldData& d : data)
+            if (d.name == name) return &d;
+        return nullptr;
+    };
+    std::vector<io::FieldData> add;
+    for (const Phase& ph : phases_) {
+        if (ph.U00.has || ph.U00.writeOld)
+            if (const io::FieldData* w = find(ph.U->name())) {
+                add.push_back(toOldTimeFieldData(*ph.U, *w));
+                add.back().patches = cellFieldData<Vec3>(*ctx_, ph.U->name() + "_0", w->dimensions,
+                                                         ph.U->oldTime().toHost(), ph.U0B.toHost())
+                                         .patches;
+                for (std::size_t q = 0; q < add.back().patches.size() && q < w->patches.size(); ++q)
+                    add.back().patches[q].type = w->patches[q].type;
+            }
+        if (ph.alpha00.writeOld)
+            if (const io::FieldData* w = find(ph.alpha->name()))
+                add.push_back(cellFieldData<scalar>(*ctx_, ph.alpha->name() + "_0", w->dimensions,
+                                                    ph.alphaStep0.toHost(), ph.alpha->boundary().toHost()));
+        if (ph.phi00.writeOld)
+            if (const io::FieldData* w = find(ph.phi->name())) {
+                fv::surfaceScalarField f0(*ctx_, ph.phi->name() + "_0");
+                f0.values() = ph.phi0.clone();
+                io::FieldData d0 = toFieldData(f0, w->dimensions);
+                d0.name = ph.phi->name() + "_0";
+                d0.extra.setText("oriented", "oriented");
+                for (std::size_t q = 0; q < d0.patches.size() && q < w->patches.size(); ++q)
+                    d0.patches[q].type = w->patches[q].type;
+                add.push_back(std::move(d0));
+            }
+    }
+    // ddt0(...) and ddtCorrDdt0(...): AUTO_WRITE from the step that creates
+    // them (cell fields with their boundary values, the flux one oriented).
+    for (const auto& [key, z] : cnVector_) {
+        std::vector<Vec3> b(static_cast<std::size_t>(ctx_->nBoundaryFaces()), Vec3{});
+        if (z.b.size() == ctx_->nBoundaryFaces()) b = z.b.toHost();
+        add.push_back(cellFieldData<Vec3>(*ctx_, key, euler::ddt0Dimensions(key), z.c.toHost(), b));
+    }
+    for (const auto& [key, z] : cnScalar_) {
+        fv::surfaceScalarField f(*ctx_, key);
+        f.values() = z.c.clone();
+        io::FieldData d = toFieldData(f, euler::ddt0Dimensions(key));
+        d.name = key;
+        d.extra.setText("oriented", "oriented");
+        add.push_back(std::move(d));
+    }
+    for (io::FieldData& d : add) data.push_back(std::move(d));
+}
+
+void MultiphaseEulerSolver::readExtraRestartOldTimes() {
+    if (!cn_) return;
+    const std::string& t = startTimeName_;
+    const long long run = time_->startTimeIndex();
+    // DDt0Fields read on a restart (their first use is in the first step):
+    // off-centred from the first step, advanced at every use.
+    for (const Phase& ph : phases_) {
+        const std::string un = ph.U->name();
+        for (const std::string& key :
+             {"ddt0(" + un + ")", "ddt0(" + ph.alpha->name() + "," + un + ")", "ddtCorrDdt0(" + un + ")"}) {
+            if (!case_.hasField(key, t)) continue;
+            std::vector<Vec3> c, b;
+            readCellFieldValues<Vec3>(*ctx_, case_.readField(key, t), c, b);
+            CnDdt0<Vec3>& z = cnVector_[key];
+            z.c.assign(c);
+            z.b.assign(b);
+            z.start = -2;
+            z.index = run;
+        }
+        const std::string pk = "ddtCorrDdt0(" + ph.phi->name() + ")";
+        if (case_.hasField(pk, t)) {
+            CnDdt0<scalar>& z = cnScalar_[pk];
+            z.c = makeSurfaceField(*ctx_, case_.readField(pk, t)).values().clone();
+            z.start = -2;
+            z.index = run;
+        }
+    }
+    // <field>_0 (readOldTimeIfPresent): the old level at the start, the
+    // old-old one from the first step.
+    for (Phase& ph : phases_) {
+        if (case_.hasField(ph.alpha->name() + "_0", t)) {
+            std::vector<scalar> c, b;
+            readCellFieldValues<scalar>(*ctx_, case_.readField(ph.alpha->name() + "_0", t), c, b);
+            ph.alpha00.pending.assign(c);
+        }
+        if (case_.hasField(ph.U->name() + "_0", t)) {
+            std::vector<Vec3> c, b;
+            readCellFieldValues<Vec3>(*ctx_, case_.readField(ph.U->name() + "_0", t), c, b);
+            ph.U00.pending.assign(c);
+            ph.U00B.pending.assign(b);
+        }
+        if (case_.hasField(ph.phi->name() + "_0", t))
+            ph.phi00.pending = makeSurfaceField(*ctx_, case_.readField(ph.phi->name() + "_0", t)).values().clone();
+    }
 }
 
 }  // namespace vela::solvers

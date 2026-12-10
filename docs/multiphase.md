@@ -942,6 +942,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (0.9 makes the column unstable within 0.03 s in OpenFOAM itself) | 0.05 | ~7e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
 | bubbleColumnInjection | as bubbleColumnLinear, the injection tutorial's air mass, momentum and energy point sources from t = 0.02 | 0.1 | L2 ~4e-6 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.9` | 0.25 | ~7e-10 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.01 | L2 ~3e-7 |
 | bubbleColumnKEpsilon | RAS tutorial with kEpsilon in both phases, 1% of each phase in the other, linear energy | 0.015 | ~1.6e-8 |
 | bubbleColumnMixtureKEpsilon | RAS tutorial (mixtureKEpsilon), linear energy | 0.05 | ~3.4e-8 |
@@ -1416,11 +1417,21 @@ on a static mesh:
   before it.
 - **Time step** from `maxCo` on the mixture flux (`maxAlphaCo` is not read,
   as in OpenFOAM v1912).
+- **Crank-Nicolson** (`ddtSchemes { default CrankNicolson <psi>; }`):
+  `fvm::ddt(alpha,U)`, the virtual mass's `fvm::ddt(U)`, `DDtU`'s
+  `fvc::ddt(U)` and the flux correction `ddtCorr(U,phi)` each keep their
+  off-centred derivative as v1912 does: created at the first use (step 1,
+  coefficient 1) and advanced at every use after it, so `ddt0(U.<phase>)`
+  is advanced twice per step (momentum and DDtU) and the flux correction's
+  once per pressure corrector. The alpha sub-cycle leaves v1912's
+  phase-fraction old-old level at the old level (two sub-cycles) or at the
+  result of sub-cycle n - 2, and Vela does the same. Restarts read and write
+  the scheme's files (see [io.md](io.md)).
 
 Refused: phase turbulence, other diameter models, nested `blended` drag,
 alpha sub-cycles together with `nOuterCorrectors > 1`, relaxation of
-`p_rgh`, ddt schemes other than Euler, fvOptions, coupled patches and
-decomposed runs.
+`p_rgh`, ddt schemes other than Euler and CrankNicolson (and CrankNicolson
+with MRF zones), fvOptions, coupled patches and decomposed runs.
 
 `tests/multiphase/multiphase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `multiphaseEulerFoam` and `vela -strict` on its
@@ -1431,8 +1442,10 @@ tutorials, with `p_rgh`, `p_rghFinal` and `pcorr` converged to 1e-17 (at
 |---|---|---|---|
 | bubbleColumn | tutorial (air into water, blended drag, virtual mass) | 0.25 | L2 ~2e-7 |
 | bubbleColumnLinear | as bubbleColumn, linear momentum convection | 0.25 | ~5e-11 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.9` | 0.25 | ~7e-10 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.25 | ~4e-11 |
 | damBreak4phase | water, oil, mercury and air: surface tension, compression, contact angles, adjustable deltaT, totalPressure and fluxCorrectedVelocity outlets | 0.05 | ~4e-8 |
+| damBreak4phaseCN | damBreak4phase with `CrankNicolson 0.9` (three alpha sub-cycles, changing deltaT) | 0.02 | ~1.4e-10 |
 | mixerVessel2D | four phases stirred by a rotor in an MRF zone (rotating blade walls), with the reconstruct defect emulated (below) | 2 steps | ~6e-13 |
 
 The numbers are the largest difference of every phase's `alpha`, `U` and

@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "euler_cn.hpp"
 #include "euler_io.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
@@ -75,26 +76,6 @@ std::vector<NamedDict> namedDictList(const io::Dictionary& d, const std::string&
     if (i >= t.size()) bad();
     e->markUsed();
     return out;
-}
-
-// Crank-Nicolson ddt0 update with the products of OpenFOAM's term:
-// d = a*(x0*y0*z0 - x00*y00*z00) - oc*d (x, y null: 1).
-template <class T>
-void cnAdvanceProduct(Array<T>& d, label n, scalar a, scalar oc, const scalar* x0, const scalar* y0, const T* z0,
-                      const scalar* x00, const scalar* y00, const T* z00) {
-    T* o = d.data();
-    parallel_for(
-        n, VELA_LAMBDA(label i) {
-            T now = z0[i], old = z00[i];
-            if (x0) {
-                now = (x0[i] * y0[i]) * z0[i];
-                old = (x00[i] * y00[i]) * z00[i];
-            } else if (y0) {
-                now = y0[i] * z0[i];
-                old = y00[i] * z00[i];
-            }
-            o[i] = a * (now - old) - oc * o[i];
-        });
 }
 
 }  // namespace
@@ -3022,8 +3003,8 @@ void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf, const Array<Vec
         CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
         const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
         if (st.evaluate)
-            cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
-                                   ph.U00.use(ph.U->oldTime()));
+            euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
+                                          ph.U00.use(ph.U->oldTime()));
         const Vec3* d0 = z.c.data();
         parallel_for(
             nc,
@@ -3389,8 +3370,8 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
         CnDdt0<scalar>& z = cnScalar("ddt0(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", 0);
         const CnStep st = cnStep("ddt(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", z.start, z.index);
         if (st.evaluate)
-            cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, a0, r0, nullptr, ph.alpha00.use(ph.alpha0),
-                                     ph.rho00.use(ph.rho0));
+            euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, a0, r0, nullptr,
+                                            ph.alpha00.use(ph.alpha0), ph.rho00.use(ph.rho0));
         const scalar* d0 = z.c.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) { o[c] = (st.rDtCoef * (a[c] * r[c] - a0[c] * r0[c]) - st.oc * d0[c]) + d[c]; });
@@ -3505,7 +3486,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             const Vec3* u00 = ph.U00.use(U.oldTime());
             const scalar* a00 = ph.alpha00.use(ph.alpha0);
             const scalar* r00 = ph.rho00.use(ph.rho0);
-            if (st.evaluate) cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, a0, r0, u0, a00, r00, u00);
+            if (st.evaluate) euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, a0, r0, u0, a00, r00, u00);
             const Vec3* d0 = z.c.data();
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
@@ -3612,7 +3593,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                 cst = cnStep("ddt(" + un + ")", z.start, z.index);
                 const Vec3* u00 = ph.U00.use(U.oldTime());
                 if (cst.evaluate)
-                    cnAdvanceProduct<Vec3>(z.c, nc, cst.rDtCoef0, cst.oc, nullptr, nullptr, u0, nullptr, nullptr, u00);
+                    euler::cnAdvanceProduct<Vec3>(z.c, nc, cst.rDtCoef0, cst.oc, nullptr, nullptr, u0, nullptr, nullptr,
+                                                  u00);
                 cd0 = z.c.data();
             }
             const Vec3* acU = accU.empty() ? nullptr : accU.data();
@@ -3872,7 +3854,8 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + ar + hn + ")", 0);
                     sh = cnStep("ddt(" + ar + hn + ")", z.start, z.index);
                     const scalar* h00 = ph.he00.use(he.oldTime());
-                    if (sh.evaluate) cnAdvanceProduct<scalar>(z.c, nc, sh.rDtCoef0, sh.oc, a0, r0, h0, a00, r00, h00);
+                    if (sh.evaluate)
+                        euler::cnAdvanceProduct<scalar>(z.c, nc, sh.rDtCoef0, sh.oc, a0, r0, h0, a00, r00, h00);
                     dh0 = z.c.data();
                 }
                 {
@@ -3880,7 +3863,8 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + kn + ")", 0);
                     sk = cnStep("ddt(" + kn + ")", z.start, z.index);
                     if (sk.evaluate)
-                        cnAdvanceProduct<scalar>(z.c, nc, sk.rDtCoef0, sk.oc, a0, r0, k0, a00, r00, ph.K00.use(ph.K0));
+                        euler::cnAdvanceProduct<scalar>(z.c, nc, sk.rDtCoef0, sk.oc, a0, r0, k0, a00, r00,
+                                                        ph.K00.use(ph.K0));
                     dk0 = z.c.data();
                 }
                 if (!enthalpy) {
@@ -3888,8 +3872,8 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + p1.alpha->name() + ")", 0);
                     sa = cnStep("ddt(" + p1.alpha->name() + ")", z.start, z.index);
                     if (sa.evaluate)
-                        cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, b10, nullptr, nullptr,
-                                                 p1.alpha00.use(p1.alpha0));
+                        euler::cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, b10, nullptr,
+                                                        nullptr, p1.alpha00.use(p1.alpha0));
                     da0 = z.c.data();
                 }
             }
@@ -4058,8 +4042,8 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
             CnDdt0<scalar>& z = cnScalar("ddt0(" + ph.alpha->name() + ")", 0);
             sa = cnStep("ddt(" + ph.alpha->name() + ")", z.start, z.index);
             if (sa.evaluate)
-                cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, a0, nullptr, nullptr,
-                                         ph.alpha00.use(ph.alpha0));
+                euler::cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, a0, nullptr, nullptr,
+                                                ph.alpha00.use(ph.alpha0));
             da0 = z.c.data();
         }
         {
@@ -4067,7 +4051,8 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
             sp = cnStep("ddt(" + p_->name() + ")", z.start, z.index);
             const scalar* p00 = pRgh00_.use(pRghOld_);
             if (sp.evaluate)
-                cnAdvanceProduct<scalar>(z.c, nc, sp.rDtCoef0, sp.oc, nullptr, nullptr, p0, nullptr, nullptr, p00);
+                euler::cnAdvanceProduct<scalar>(z.c, nc, sp.rDtCoef0, sp.oc, nullptr, nullptr, p0, nullptr, nullptr,
+                                                p00);
             dp0 = z.c.data();
         }
     }
@@ -4947,8 +4932,8 @@ void TwoPhaseEulerSolver::updateDpdt() {
         CnDdt0<scalar>& z = cnScalar("ddt0(" + pStatic_->name() + ")", 0);
         const CnStep st = cnStep("ddt(" + pStatic_->name() + ")", z.start, z.index);
         if (st.evaluate)
-            cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, p0, nullptr, nullptr,
-                                     p00_.use(pOld_));
+            euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, p0, nullptr, nullptr,
+                                            p00_.use(pOld_));
         const scalar* d0 = z.c.data();
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = st.rDtCoef * (p[c] - p0[c]) - st.oc * d0[c]; });
         return;
@@ -5146,31 +5131,6 @@ const fv::volScalarField* TwoPhaseEulerSolver::findExtraScalarField(const std::s
     return nullptr;
 }
 
-namespace {
-// Dimensions of OpenFOAM's ddt0(a,b,...) of twoPhaseEulerFoam: the product
-// of its arguments' over time.
-io::DimensionSet eulerDdt0Dimensions(const std::string& key) {
-    const std::size_t a = key.find('('), e = key.rfind(')');
-    const std::string args = key.substr(a + 1, e - a - 1);
-    io::DimensionSet out;
-    std::size_t b = 0;
-    while (b <= args.size()) {
-        std::size_t c = args.find(',', b);
-        if (c == std::string::npos) c = args.size();
-        const std::string n = args.substr(b, c - b);
-        io::DimensionSet d;
-        if (n.rfind("thermo:rho.", 0) == 0) d = dimensions(1, -3, 0);
-        if (n.rfind("U.", 0) == 0) d = dimensions(0, 1, -1);
-        if (n.rfind("e.", 0) == 0 || n.rfind("h.", 0) == 0 || n.rfind("K.", 0) == 0) d = dimensions(0, 2, -2);
-        if (n == "p" || n == "p_rgh") d = dimensions(1, -1, -2);
-        for (std::size_t i = 0; i < out.exponents.size(); ++i) out.exponents[i] += d.exponents[i];
-        b = c + 1;
-    }
-    out.exponents[2] -= 1;
-    return out;
-}
-}  // namespace
-
 void TwoPhaseEulerSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
     if (!cn_) {
         IncompressibleSolver::appendOldTimeData(data);
@@ -5202,9 +5162,9 @@ void TwoPhaseEulerSolver::appendOldTimeData(std::vector<io::FieldData>& data) co
     const std::vector<scalar> zb(static_cast<std::size_t>(ctx_->nBoundaryFaces()), scalar(0));
     const std::vector<Vec3> zv(static_cast<std::size_t>(ctx_->nBoundaryFaces()), Vec3{});
     for (const auto& [key, z] : cnScalar_)
-        add.push_back(cellFieldData<scalar>(*ctx_, key, eulerDdt0Dimensions(key), z.c.toHost(), zb));
+        add.push_back(cellFieldData<scalar>(*ctx_, key, euler::ddt0Dimensions(key), z.c.toHost(), zb));
     for (const auto& [key, z] : cnVector_)
-        add.push_back(cellFieldData<Vec3>(*ctx_, key, eulerDdt0Dimensions(key), z.c.toHost(), zv));
+        add.push_back(cellFieldData<Vec3>(*ctx_, key, euler::ddt0Dimensions(key), z.c.toHost(), zv));
     for (io::FieldData& d : add) data.push_back(std::move(d));
 }
 
