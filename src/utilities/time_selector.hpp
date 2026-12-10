@@ -35,4 +35,8 @@ std::vector<std::string> foamReadDirFiles(const std::string& dir);
 // Foam::readDir(dir, DIRECTORY) in readdir order.
 std::vector<std::string> foamReadDirDirs(const std::string& dir);
 
+// Time::readDict's warning when the controlDict asks for compressed binary
+// files (OpenFOAM then writes them uncompressed).
+void warnBinaryCompression(const std::string& caseDir, std::ostream& os);
+
 }  // namespace vela::utilities

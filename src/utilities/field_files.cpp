@@ -213,7 +213,8 @@ std::vector<double> constantOf(const io::TokenList& t, int nc) {
     } else if (i < t.size() && t[i].isNumber()) {
         c.push_back(t[i].number());
     }
-    if (static_cast<int>(c.size()) != nc || i0 + (nc == 1 ? 1 : static_cast<std::size_t>(nc) + 2) != t.size()) c.clear();
+    if (static_cast<int>(c.size()) != nc || i0 + (nc == 1 ? 1 : static_cast<std::size_t>(nc) + 2) != t.size())
+        c.clear();
     return c;
 }
 
@@ -295,14 +296,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
          {{{"phi", K::ifDiff, "phi"}, {"rho", K::ifDiff, "rho"}, {"fieldInf", K::keep, ""}, {"lInf", K::keep, ""}},
           nullptr}},
         {"turbulentInlet",
-         {{{"fluctuationScale", K::keep, ""}, {"referenceField", K::keep, ""}, {"alpha", K::always, "0.1"}},
-          nullptr}},
+         {{{"fluctuationScale", K::keep, ""}, {"referenceField", K::keep, ""}, {"alpha", K::always, "0.1"}}, nullptr}},
         {"pressureInletOutletVelocity", {{{"phi", K::ifDiff, "phi"}, {"tangentialVelocity", K::keep, ""}}, nullptr}},
         {"freestreamVelocity", {{{"freestreamValue", K::keep, ""}}, "freestreamValue"}},
         {"freestreamPressure", {{{"freestreamValue", K::keep, ""}}, "freestreamValue"}},
         {"SRFVelocity", {{{"relative", K::keep, ""}, {"inletValue", K::keep, ""}}, nullptr}},
-        {"rotatingWallVelocity",
-         {{{"origin", K::keep, ""}, {"axis", K::keep, ""}, {"omega", K::func1, ""}}, nullptr}},
+        {"rotatingWallVelocity", {{{"origin", K::keep, ""}, {"axis", K::keep, ""}, {"omega", K::func1, ""}}, nullptr}},
         {"outletPhaseMeanVelocity", {{{"Umean", K::keep, ""}, {"alpha", K::keep, ""}}, nullptr}},
         {"variableHeightFlowRateInletVelocity", {{{"flowRate", K::func1, ""}, {"alpha", K::keep, ""}}, nullptr}},
         {"interstitialInletVelocity", {{{"alpha", K::keep, ""}, {"inletVelocity", K::keep, ""}}, nullptr}},
@@ -316,7 +315,10 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
            {"extrapolateProfile", K::always, "false"}},
           nullptr}},
         {"prghTotalHydrostaticPressure",
-         {{{"U", K::ifDiff, "U"}, {"phi", K::ifDiff, "phi"}, {"rho", K::ifDiff, "rho"}, {"ph_rgh", K::ifDiff, "ph_rgh"}},
+         {{{"U", K::ifDiff, "U"},
+           {"phi", K::ifDiff, "phi"},
+           {"rho", K::ifDiff, "rho"},
+           {"ph_rgh", K::ifDiff, "ph_rgh"}},
           nullptr}},
         {"fixedValue", {{}, nullptr}},
         {"calculated", {{}, nullptr}},
@@ -379,8 +381,9 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 std::size_t n = 0;
                 for (const io::Token& tk : ts)
                     if (tk.isNumber()) ++n;
-                const bool plain = ts.size() == 1 ? ts[0].isNumber()
-                                                  : ts.size() == n + 2 && ts.front().isPunct('(') && ts.back().isPunct(')');
+                const bool plain = ts.size() == 1
+                                       ? ts[0].isNumber()
+                                       : ts.size() == n + 2 && ts.front().isPunct('(') && ts.back().isPunct(')');
                 if (!plain) io::refuse(tool, where + ": " + k.key + " other than a constant");
                 io::TokenList c{io::Token::makeWord("constant")};
                 c.insert(c.end(), ts.begin(), ts.end());
@@ -414,21 +417,25 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         else
             out.setText("field", fieldName);
         bool avg = false;
-        if (const io::Entry* e = d.findEntry("setAverage", false, false); e && e->isStream() && e->stream().size() == 1) {
+        if (const io::Entry* e = d.findEntry("setAverage", false, false);
+            e && e->isStream() && e->stream().size() == 1) {
             const std::string& v = e->stream()[0].text;
-            avg = v == "true" || v == "on" || v == "yes" || v == "1" || (e->stream()[0].isNumber() && e->stream()[0].number() != 0);
+            avg = v == "true" || v == "on" || v == "yes" || v == "1" ||
+                  (e->stream()[0].isNumber() && e->stream()[0].number() != 0);
         }
         if (avg) {
             out.setText("setAverage", "true");
             if (const io::Entry* e = d.findEntry("average", false, false)) out.set("average", e->stream());
         }
-        if (const io::Entry* e = d.findEntry("interpolationScheme", false, false)) out.set("interpolationScheme", e->stream());
+        if (const io::Entry* e = d.findEntry("interpolationScheme", false, false))
+            out.set("interpolationScheme", e->stream());
         if (const io::Entry* v = d.findEntry("value", false, false)) out.set("value", v->stream());
         d = std::move(out);
         if (!has("value")) io::refuse(tool, where + ": mapped without a value");
         return;
     }
-    if (t == "timeVaryingMappedFixedValue") io::refuse(tool, where + ": timeVaryingMappedFixedValue (evaluated from boundaryData)");
+    if (t == "timeVaryingMappedFixedValue")
+        io::refuse(tool, where + ": timeVaryingMappedFixedValue (evaluated from boundaryData)");
     for (const char* r : {"fixedNormalInletOutletVelocity", "turbulentDFSEMInlet", "turbulentDigitalFilterInlet",
                           "codedFixedValue", "codedMixed", "exprFixedValue"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
@@ -502,5 +509,172 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     }
 }
 
+// Patch field types of OpenFOAM's finiteVolume and meshTools libraries,
+// the ones transformPoints knows without the case's `libs`. Other types are
+// read as generic patch fields and written back as they are, unless a
+// library in the controlDict's `libs` brings their real class.
+const std::set<std::string>& finiteVolumeTypes() {
+    static const std::set<std::string> s = {"SRFFreestreamVelocity",
+                                            "SRFVelocity",
+                                            "activePressureForceBaffleVelocity",
+                                            "advective",
+                                            "calculated",
+                                            "codedFixedValue",
+                                            "codedMixed",
+                                            "cyclic",
+                                            "cyclicACMI",
+                                            "cyclicAMI",
+                                            "cyclicJump",
+                                            "cyclicSlip",
+                                            "cylindricalInletVelocity",
+                                            "directionMixed",
+                                            "empty",
+                                            "exprFixedValue",
+                                            "fan",
+                                            "fanPressure",
+                                            "fixedFluxExtrapolatedPressure",
+                                            "fixedFluxPressure",
+                                            "fixedGradient",
+                                            "fixedInternalValue",
+                                            "fixedJump",
+                                            "fixedJumpAMI",
+                                            "fixedMean",
+                                            "fixedMeanOutletInlet",
+                                            "fixedNormalInletOutletVelocity",
+                                            "fixedNormalSlip",
+                                            "fixedProfile",
+                                            "fixedValue",
+                                            "flowRateInletVelocity",
+                                            "flowRateOutletVelocity",
+                                            "fluxCorrectedVelocity",
+                                            "freestream",
+                                            "freestreamPressure",
+                                            "freestreamVelocity",
+                                            "inletOutlet",
+                                            "interstitialInletVelocity",
+                                            "mapped",
+                                            "mappedField",
+                                            "mappedFixedInternalValue",
+                                            "mappedFixedPushedInternalValue",
+                                            "mappedFixedValue",
+                                            "mappedFlowRate",
+                                            "mappedVelocityFlux",
+                                            "matchedFlowRateOutletVelocity",
+                                            "mixed",
+                                            "movingWallVelocity",
+                                            "noSlip",
+                                            "nonuniformTransformCyclic",
+                                            "outletInlet",
+                                            "outletMappedUniformInlet",
+                                            "outletPhaseMeanVelocity",
+                                            "partialSlip",
+                                            "plenumPressure",
+                                            "pressureDirectedInletOutletVelocity",
+                                            "pressureDirectedInletVelocity",
+                                            "pressureInletOutletParSlipVelocity",
+                                            "pressureInletOutletVelocity",
+                                            "pressureInletUniformVelocity",
+                                            "pressureInletVelocity",
+                                            "pressureNormalInletOutletVelocity",
+                                            "prghPressure",
+                                            "prghTotalHydrostaticPressure",
+                                            "prghTotalPressure",
+                                            "prghUniformDensityHydrostaticPressure",
+                                            "processor",
+                                            "processorCyclic",
+                                            "rotatingPressureInletOutletVelocity",
+                                            "rotatingTotalPressure",
+                                            "rotatingWallVelocity",
+                                            "sliced",
+                                            "slip",
+                                            "supersonicFreestream",
+                                            "surfaceNormalFixedValue",
+                                            "swirlFlowRateInletVelocity",
+                                            "symmetry",
+                                            "symmetryPlane",
+                                            "timeVaryingMappedFixedValue",
+                                            "totalPressure",
+                                            "totalTemperature",
+                                            "transform",
+                                            "translatingWallVelocity",
+                                            "turbulentDFSEMInlet",
+                                            "turbulentDigitalFilterInlet",
+                                            "turbulentInlet",
+                                            "turbulentIntensityKineticEnergyInlet",
+                                            "uniformFixedGradient",
+                                            "uniformFixedValue",
+                                            "uniformInletOutlet",
+                                            "uniformJump",
+                                            "uniformJumpAMI",
+                                            "uniformNormalFixedValue",
+                                            "uniformTotalPressure",
+                                            "variableHeightFlowRate",
+                                            "variableHeightFlowRateInletVelocity",
+                                            "waveSurfacePressure",
+                                            "waveTransmissive",
+                                            "wedge",
+                                            "zeroGradient"};
+    return s;
+}
+
+// True when the controlDict loads libraries (`libs`): their patch types are
+// then real classes that write their own form.
+bool controlDictLibs(const std::filesystem::path& root, const std::string& caseDir) {
+    bool libs = false;
+    try {
+        io::ParseOptions cpo;
+        cpo.caseDir = caseDir;
+        const io::Dictionary cd = io::readDictionary((root / "system" / "controlDict").string(), cpo);
+        if (const io::Entry* e = cd.findEntry("libs", false, false))
+            libs =
+                !e->isStream() || e->stream().size() > 2 || (e->stream().size() == 1 && !e->stream()[0].isPunct('('));
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception&) {
+        // A controlDict entry VelaCFD cannot expand: look for libs
+        // in the text.
+        static const std::regex re(R"((^|\n)\s*libs\s*\([^)]*[A-Za-z])");
+        libs = std::regex_search(io::readFileContents((root / "system" / "controlDict").string()), re);
+    }
+    return libs;
+}
+
+// A field's internalField as GeometricField writes it: "uniform X", or
+// "nonuniform List<T> " then the list on its own lines and ';' on the next.
+std::string geometricValueText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& wo) {
+    if (!v.empty() && allSame(v, nc)) return entryText(v, nc, type, wo) + ";\n";
+    if (v.empty()) return wo.binary ? "nonuniform 0;\n" : "nonuniform 0();\n";
+    std::string s = "nonuniform List<";
+    s += type;
+    s += "> \n";
+    io::appendScalarList(s, v.data(), v.size() / static_cast<std::size_t>(nc), nc, wo);
+    // ASCII: ')' and ';' on lines of their own; binary: ");".
+    if (wo.binary) {
+        while (!s.empty() && s.back() == '\n') s.pop_back();
+    } else if (s.back() != '\n') {
+        s += '\n';
+    }
+    return s + ";\n";
+}
+
+std::string geometricFieldHeader(const char* cls, const std::string& time, const std::string& name, const char* dims,
+                                 const io::WriteOptions& wo) {
+    std::string s = io::fileHeader(cls, time, name, wo);
+    // OpenFOAM writes the arch line in binary headers only, after the class.
+    const std::size_t a = s.find("    arch ");
+    if (a != std::string::npos) {
+        const std::string archLine = s.substr(a, s.find('\n', a) + 1 - a);
+        s.erase(a, archLine.size());
+        if (wo.binary) {
+            const std::size_t c = s.find("    class ");
+            if (c != std::string::npos) s.insert(s.find('\n', c) + 1, archLine);
+        }
+    }
+    // DimensionedField::writeData: the dimensions entry, then two new lines.
+    s += "dimensions      ";
+    s += dims;
+    s += ";\n\n\n";
+    return s;
+}
 
 }  // namespace vela::utilities

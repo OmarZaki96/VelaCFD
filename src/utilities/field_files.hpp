@@ -13,8 +13,8 @@
 
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
-#include "vela/io/token.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/token.hpp"
 #include "vela/io/writer.hpp"
 
 namespace vela::utilities {
@@ -66,5 +66,21 @@ std::vector<double> constantOf(const io::TokenList& t, int nc);
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
                  const std::string& fieldName = "");
+
+// Patch field types of OpenFOAM's finiteVolume and meshTools libraries
+// (the ones a utility knows without the case's `libs`).
+const std::set<std::string>& finiteVolumeTypes();
+// True when the controlDict loads libraries (`libs`): other patch types are
+// then real classes instead of generic ones.
+bool controlDictLibs(const std::filesystem::path& root, const std::string& caseDir);
+
+// A GeometricField value entry as OpenFOAM writes it at run time: "uniform
+// X;" or "nonuniform List<T> " with the list on its own lines and ';' on the
+// next ("nonuniform 0();" when empty). Ends with a new line.
+std::string geometricValueText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& wo);
+// File header of a GeometricField as OpenFOAM writes it at run time (arch
+// in binary headers only), the dimensions entry and two blank lines.
+std::string geometricFieldHeader(const char* cls, const std::string& time, const std::string& name, const char* dims,
+                                 const io::WriteOptions& wo);
 
 }  // namespace vela::utilities

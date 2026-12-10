@@ -62,7 +62,8 @@ using rotations::V3;
 
 // The numbers of an option value such as "(1 0 0)" or "((1 0 0) 45)";
 // `counts` lists the accepted numbers of values.
-std::vector<double> numbers(const std::string& opt, const std::string& text, std::initializer_list<std::size_t> counts) {
+std::vector<double> numbers(const std::string& opt, const std::string& text,
+                            std::initializer_list<std::size_t> counts) {
     std::vector<double> v;
     for (const io::Token& t : io::tokenize(text, opt)) {
         if (t.isNumber())
@@ -103,40 +104,9 @@ void rotateTuples(std::vector<double>& v, int nc, const T33& r) {
     }
 }
 
-// Patch field types of OpenFOAM's finiteVolume and meshTools libraries,
-// the ones transformPoints knows without the case's `libs`. Other types are
-// read as generic patch fields and written back as they are, unless a
-// library in the controlDict's `libs` brings their real class.
-const std::set<std::string>& finiteVolumeTypes() {
-    static const std::set<std::string> s = {"SRFFreestreamVelocity", "SRFVelocity", "activePressureForceBaffleVelocity", "advective", "calculated", "codedFixedValue", "codedMixed", "cyclic", "cyclicACMI", "cyclicAMI", "cyclicJump", "cyclicSlip", "cylindricalInletVelocity", "directionMixed", "empty", "exprFixedValue", "fan", "fanPressure", "fixedFluxExtrapolatedPressure", "fixedFluxPressure", "fixedGradient", "fixedInternalValue", "fixedJump", "fixedJumpAMI", "fixedMean", "fixedMeanOutletInlet", "fixedNormalInletOutletVelocity", "fixedNormalSlip", "fixedProfile", "fixedValue", "flowRateInletVelocity", "flowRateOutletVelocity", "fluxCorrectedVelocity", "freestream", "freestreamPressure", "freestreamVelocity", "inletOutlet", "interstitialInletVelocity", "mapped", "mappedField", "mappedFixedInternalValue", "mappedFixedPushedInternalValue", "mappedFixedValue", "mappedFlowRate", "mappedVelocityFlux", "matchedFlowRateOutletVelocity", "mixed", "movingWallVelocity", "noSlip", "nonuniformTransformCyclic", "outletInlet", "outletMappedUniformInlet", "outletPhaseMeanVelocity", "partialSlip", "plenumPressure", "pressureDirectedInletOutletVelocity", "pressureDirectedInletVelocity", "pressureInletOutletParSlipVelocity", "pressureInletOutletVelocity", "pressureInletUniformVelocity", "pressureInletVelocity", "pressureNormalInletOutletVelocity", "prghPressure", "prghTotalHydrostaticPressure", "prghTotalPressure", "prghUniformDensityHydrostaticPressure", "processor", "processorCyclic", "rotatingPressureInletOutletVelocity", "rotatingTotalPressure", "rotatingWallVelocity", "sliced", "slip", "supersonicFreestream", "surfaceNormalFixedValue", "swirlFlowRateInletVelocity", "symmetry", "symmetryPlane", "timeVaryingMappedFixedValue", "totalPressure", "totalTemperature", "transform", "translatingWallVelocity", "turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "turbulentInlet", "turbulentIntensityKineticEnergyInlet", "uniformFixedGradient", "uniformFixedValue", "uniformInletOutlet", "uniformJump", "uniformJumpAMI", "uniformNormalFixedValue", "uniformTotalPressure", "variableHeightFlowRate", "variableHeightFlowRateInletVelocity", "waveSurfacePressure", "waveTransmissive", "wedge", "zeroGradient"};
-    return s;
-}
-
 bool hasPoints(const fs::path& dir) {
     std::error_code ec;
     return fs::exists(dir / "points", ec) || fs::exists(dir / "points.gz", ec);
-}
-
-// True when the controlDict loads libraries (`libs`): their patch types are
-// then real classes that write their own form.
-bool controlDictLibs(const fs::path& root, const std::string& caseDir) {
-    bool libs = false;
-    try {
-        io::ParseOptions cpo;
-        cpo.caseDir = caseDir;
-        const io::Dictionary cd = io::readDictionary((root / "system" / "controlDict").string(), cpo);
-        if (const io::Entry* e = cd.findEntry("libs", false, false))
-            libs = !e->isStream() || e->stream().size() > 2 ||
-                   (e->stream().size() == 1 && !e->stream()[0].isPunct('('));
-    } catch (const io::UnsupportedError&) {
-        throw;
-    } catch (const std::exception&) {
-        // A controlDict entry VelaCFD cannot expand: look for libs
-        // in the text.
-        static const std::regex re(R"((^|\n)\s*libs\s*\([^)]*[A-Za-z])");
-        libs = std::regex_search(io::readFileContents((root / "system" / "controlDict").string()), re);
-    }
-    return libs;
 }
 
 // Reads a volume or surface field and rotates it as OpenFOAM's
@@ -196,8 +166,7 @@ io::FieldData rotatedField(const std::string& path, const std::string& name, Fie
         }
         // Types OpenFOAM writes without a value; an empty
         // patch's value is written "nonuniform 0()".
-        if (kind == FieldKind::vol && pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type))
-            pd.hasValue = false;
+        if (kind == FieldKind::vol && pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
         if (mp.size == 0) {
             // A patch without faces: every field entry and the
             // value are written as empty lists.
@@ -221,11 +190,9 @@ io::FieldData rotatedField(const std::string& path, const std::string& name, Fie
                 std::vector<double> full = pd.value;
                 if (pd.valueUniform) {
                     full.clear();
-                    for (label i = 0; i < mp.size; ++i)
-                        full.insert(full.end(), pd.value.begin(), pd.value.end());
+                    for (label i = 0; i < mp.size; ++i) full.insert(full.end(), pd.value.begin(), pd.value.end());
                 }
-                pd.dict.setText("value",
-                                mp.size > 0 ? entryText(full, nc, lt, wo) : listText(full, nc, lt, wo));
+                pd.dict.setText("value", mp.size > 0 ? entryText(full, nc, lt, wo) : listText(full, nc, lt, wo));
             }
         }
     }
@@ -406,7 +373,8 @@ int runTransformPoints(const std::vector<std::string>& argv) {
                 // OpenFOAM skips backup files when it lists a directory.
                 bool backup = !name.empty() && name.back() == '~';
                 for (const char* ext : {".bak", ".BAK", ".old", ".save"})
-                    if (name.size() > std::strlen(ext) && name.compare(name.size() - std::strlen(ext), std::string::npos, ext) == 0)
+                    if (name.size() > std::strlen(ext) &&
+                        name.compare(name.size() - std::strlen(ext), std::string::npos, ext) == 0)
                         backup = true;
                 if (backup) continue;
                 const FieldKind kind = kindOf(cls);
@@ -548,9 +516,9 @@ int runRotateMesh(const std::vector<std::string>& argv) {
         io::ParseOptions po;
         po.caseDir = caseDir;
         const bool libs = controlDictLibs(root, caseDir);
-        static const char* const kinds[] = {"volVectorField",     "volSphericalTensorField",     "volSymmTensorField",
-                                            "volTensorField",     "surfaceVectorField",          "surfaceSphericalTensorField",
-                                            "surfaceSymmTensorField", "surfaceTensorField"};
+        static const char* const kinds[] = {
+            "volVectorField",     "volSphericalTensorField",     "volSymmTensorField",     "volTensorField",
+            "surfaceVectorField", "surfaceSphericalTensorField", "surfaceSymmTensorField", "surfaceTensorField"};
         for (const std::string& tn : times) {
             std::cout << "Time = " << tn << "\n";
             const fs::path tdir = root / tn;
@@ -583,7 +551,8 @@ int runRotateMesh(const std::vector<std::string>& argv) {
                     const std::string path = (tdir / n).string();
                     if (std::string(k).find("SphericalTensor") != std::string::npos)
                         io::refuse(tool, path + ": " + k + " fields are not supported yet");
-                    const io::FieldData f = rotatedField(path, n, kindOf(k), mesh, extras, sizes, rot, libs, wo, po, tool);
+                    const io::FieldData f =
+                        rotatedField(path, n, kindOf(k), mesh, extras, sizes, rot, libs, wo, po, tool);
                     io::writeField(path, f, tn, wo);
                 }
             }
@@ -749,8 +718,7 @@ int runFlattenMesh(const std::vector<std::string>& argv) {
         }
         std::vector<double> xyz;
         for (const Vec3& p : pts) xyz.insert(xyz.end(), {p.x, p.y, p.z});
-        std::cout << "Writing points into directory \"" << fs::absolute(pmDir).lexically_normal().string()
-                  << "\"\n\n";
+        std::cout << "Writing points into directory \"" << fs::absolute(pmDir).lexically_normal().string() << "\"\n\n";
         std::string s = io::fileHeader("vectorField", (instance / "polyMesh").string(), "points", wo);
         io::appendScalarList(s, xyz.data(), pts.size(), 3, wo);
         s += io::fileFooter();

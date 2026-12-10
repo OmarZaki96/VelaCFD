@@ -1032,6 +1032,31 @@ lagrangian clouds and `-enableFunctionEntries` are refused, and nothing is
 written when a refusal is hit. Validated in the `foamFormatConvert` section
 of `tests/utilities/openfoam_validation.sh`.
 
+## temporalInterpolate
+
+```bash
+vela temporalInterpolate [-case <dir>] [-region <name>] [-fields <list>]
+                         [-divisions <n>] [-interpolationType linear|spline]
+                         [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Writes vol and surface fields at `-divisions` (default 1) evenly spaced
+times between each pair of selected time directories, as OpenFOAM's
+temporalInterpolate does: linear weights from the two neighbouring times, or
+spline weights from up to four (with OpenFOAM's warning when the intervals
+differ). The times are named in the controlDict time format, the fields of
+the earlier time are taken (filtered by `-fields`, quoted items are regular
+expressions), and every patch is written as `calculated` (constraint patches
+keep their type). Patch values are the ones OpenFOAM holds after reading:
+the file's value, the owner cell values for zeroGradient, zero for noSlip,
+the inlet value for inletOutlet without a value, and so on. The files match
+OpenFOAM's after the banner. Patch types outside OpenFOAM's finiteVolume
+library (wall functions, which stop OpenFOAM's temporalInterpolate),
+coupled patches, a field missing at a time the weights need, moving meshes
+and spherical tensor fields are refused before anything is written.
+Validated in the `temporalInterpolate` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

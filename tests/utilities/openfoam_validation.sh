@@ -198,6 +198,15 @@
 #                 binary back to ascii, with zones, -region, -latestTime
 #                 -noZero, -noConstant -time; a one-cell mesh (short lists,
 #                 $variables kept, pattern keys); pitzDaily; control
+#   temporalInterpolate  `vela temporalInterpolate` against temporalInterpolate:
+#                 log and every written field after the banner, for the
+#                 solved cavity (linear, 0 and 2 divisions, spline with
+#                 regex -fields, spline on unequal intervals with its
+#                 warning, -latestTime, -noZero), patch values on read
+#                 (inletOutlet and mixed without value, fixedFluxPressure
+#                 with and without gradient, uniformFixedValue, zeroGradient
+#                 vectors, symmetry), binary with compression and a fixed
+#                 time format, -region; control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4001,6 +4010,108 @@ PY
     ffc pitzDaily pitzDaily pitzDaily
     # Must-fail control: VelaCFD converts a changed velocity field.
     ffc control cavity cavityChanged -latestTime
+    rm -rf "${S:?}"
+fi
+if selected temporalInterpolate; then
+    S=$WORK/ti-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1)
+    # Patch types whose value OpenFOAM constructs on read, on a symmetry
+    # front and back.
+    cp -r "$S/cavity" "$S/bc" && rm -rf "$S/bc/0"
+    sed -i 's/type            empty;/type            symmetry;/; s/inGroups        1(empty);/inGroups        1(symmetry);/' \
+        "$S/bc/constant/polyMesh/boundary"
+    (cd "$S/bc" && python3 - <<'PY'
+for k, t in enumerate(['0.1', '0.2', '0.3', '0.4', '0.5']):
+    for f in ['p', 'U', 'phi']:
+        s = open(t + '/' + f).read()
+        s = s.replace('type            empty;', 'type            symmetry;')
+        s = s.replace('value           nonuniform 0();', 'value uniform 0;')
+        def patch(s, name, nxt, body):
+            i = s.index('    ' + name); j = s.index('    ' + nxt)
+            return s[:i] + '    ' + name + '\n    {\n' + body + '    }\n' + s[j:]
+        if f == 'p':
+            if k == 2:
+                s = patch(s, 'movingWall', 'fixedWalls', '        type mixed;\n        refValue uniform 7;\n'
+                          '        refGradient uniform 0;\n        valueFraction uniform 0.25;\n')
+            else:
+                s = patch(s, 'movingWall', 'fixedWalls', '        type inletOutlet;\n        inletValue uniform %d;\n' % (k + 1))
+            s = patch(s, 'fixedWalls', 'frontAndBack', '        type fixedFluxPressure;\n' if k % 2 == 0 else
+                      '        type fixedFluxPressure;\n        gradient uniform 0;\n        value uniform %g;\n' % (0.5 * k))
+        if f == 'U':
+            s = patch(s, 'movingWall', 'fixedWalls', '        type uniformFixedValue;\n        uniformValue constant (%d 0 0);\n'
+                      '        value uniform (9 9 9);\n' % (k + 1))
+            s = patch(s, 'fixedWalls', 'frontAndBack', '        type zeroGradient;\n')
+        open(t + '/' + f, 'w').write(s)
+PY
+    )
+    cp -r "$S/cavity" "$S/binary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/; s/^writeCompression .*/writeCompression on;/; s/^writePrecision .*/writePrecision 8;/; s/^timePrecision .*/timePrecision 4;/; s/^timeFormat .*/timeFormat fixed;/' \
+        "$S/binary/system/controlDict"
+    cp -r "$S/cavity" "$S/digits"
+    sed -i 's/^writePrecision .*/writePrecision 12;/; s/^timePrecision .*/timePrecision 2;/' "$S/digits/system/controlDict"
+    # The bc case as region r1.
+    cp -r "$S/bc" "$S/region" && mkdir -p "$S/region/constant/r1" "$S/region/system/r1"
+    mv "$S/region/constant/polyMesh" "$S/region/constant/r1/"
+    cp "$S/region/system/fvSchemes" "$S/region/system/fvSolution" "$S/region/system/r1/"
+    for t in "$S"/region/0.*; do mkdir "$t/r1" && mv "$t/p" "$t/U" "$t/phi" "$t/r1/"; done
+    # Control: VelaCFD's copy has a different first pressure value at 0.3.
+    cp -r "$S/cavity" "$S/cavityChanged"
+    python3 - "$S/cavityChanged/0.3/p" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split('\n')
+k = lines.index('(') + 1
+lines[k] = repr(float(lines[k]) * 1.001 + 1e-3)
+open(p, 'w').write('\n'.join(lines))
+PY
+    ti() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/$c" "$S/$n.of" && cp -r "$S/$vc" "$S/$n.vela"
+        (cd "$S/$n.of" && temporalInterpolate "$@" >../$n.of.log 2>&1) ||
+            { echo "FAIL temporalInterpolate_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" temporalInterpolate "$@" >../$n.vela.log 2>&1) ||
+            { echo "FAIL temporalInterpolate_$n: vela failed:"; tail -3 "$S/$n.vela.log"; fail=1; return; }
+        local ok=1
+        diff <(sed '1,/^\/\/ \* \* \*/d; s|Reading ".*/system/controlDict"|Reading "controlDict"|' "$S/$n.of.log") \
+            <(sed 's|Reading ".*/system/controlDict"|Reading "controlDict"|' "$S/$n.vela.log") >/dev/null || ok=0
+        python3 - "$S/$n.of" "$S/$n.vela" <<'PY' || ok=0
+import sys, os, gzip
+a, b = sys.argv[1], sys.argv[2]
+def body(p):
+    d = gzip.open(p).read() if p.endswith('.gz') else open(p, 'rb').read()
+    end = b'\\*---------------------------------------------------------------------------*/\n'
+    i = d.find(end)
+    return d[i + len(end):] if d.startswith(b'/*') and i >= 0 else d
+def files(r):
+    return sorted(os.path.relpath(os.path.join(d, f), r) for d, _, fs in os.walk(r) for f in fs)
+fa, fb = files(a), files(b)
+sys.exit(0 if fa == fb and all(body(os.path.join(a, f)) == body(os.path.join(b, f)) for f in fa) else 1)
+PY
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   temporalInterpolate_$n (must-fail control failed as it should)"
+            else echo "FAIL temporalInterpolate_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   temporalInterpolate_$n"
+        else echo "FAIL temporalInterpolate_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela" "$S/$n.of.log" "$S/$n.vela.log"
+    }
+    ti linear cavity cavity
+    ti divisions2 cavity cavity -divisions 2
+    ti divisions0 cavity cavity -divisions 0
+    ti splineFields cavity cavity -fields '(p "U.*")' -interpolationType spline -divisions 3 -time '0.1:0.3'
+    ti splineUnequal cavity cavity -fields U -time '0.1,0.2,0.4' -interpolationType spline
+    ti splineLatest cavity cavity -interpolationType spline -latestTime -divisions 2
+    ti noZero cavity cavity -noZero -divisions 3
+    ti patchValues bc bc -divisions 2
+    ti patchValuesSpline bc bc -interpolationType spline -divisions 3
+    ti binary binary binary -divisions 2
+    ti digits digits digits -divisions 4
+    ti region region region -region r1 -divisions 2
+    ti regionSpline region region -region r1 -interpolationType spline -fields '("p|U")'
+    ti control cavity cavityChanged
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

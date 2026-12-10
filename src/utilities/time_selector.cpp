@@ -9,8 +9,11 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <ostream>
+
+#include "vela/io/parser.hpp"
 
 namespace vela::utilities {
 
@@ -203,6 +206,30 @@ std::vector<io::TimeDir> selectTimeDirs(const std::string& caseDir, const TimeOp
     for (std::size_t i = 0; i < times.size(); ++i)
         if (take[i]) out.push_back(times[i]);
     return out;
+}
+
+void warnBinaryCompression(const std::string& caseDir, std::ostream& os) {
+    namespace fs = std::filesystem;
+    // Time::readDict refuses to compress binary files.
+    const std::string cdPath = (fs::path(caseDir) / "system" / "controlDict").string();
+    const io::TokenList toks = io::tokenize(io::readFileContents(cdPath), cdPath);
+    std::size_t first = 0;
+    if (!toks.empty() && toks[0].isWord() && toks[0].text == "FoamFile") {
+        int depth = 0;
+        for (first = 1; first < toks.size(); ++first) {
+            if (toks[first].isPunct('{')) ++depth;
+            if (toks[first].isPunct('}') && --depth == 0) {
+                ++first;
+                break;
+            }
+        }
+    }
+    const int from = first < toks.size() ? toks[first].line : 0;
+    const int to = toks.empty() ? 0 : toks.back().line;
+    os << "--> FOAM Warning : \n    From function virtual void Foam::Time::readDict()\n    in file "
+          "db/Time/TimeIO.C at line 410\n    Reading \""
+       << fs::absolute(cdPath).lexically_normal().string() << "\" from line " << from << " to line " << to
+       << "\n    Disabled binary format compression (inefficient/ineffective)\n";
 }
 
 }  // namespace vela::utilities

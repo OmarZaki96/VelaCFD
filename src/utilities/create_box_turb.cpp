@@ -99,54 +99,18 @@ struct Part {
     MeshGeometry geo;
     std::vector<V> U;
     std::vector<double> k, divU;
-    std::vector<double> procWeight;  // per boundary face of processor patches
+    std::vector<double> procWeight;             // per boundary face of processor patches
     std::vector<std::vector<double>> patchDiv;  // div(U) boundary values per patch
 };
-
-// A field's internalField as GeometricField writes it: "uniform X", or
-// "nonuniform List<T> " then the list on its own lines and ';' on the next.
-std::string internalText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& wo) {
-    if (!v.empty() && allSame(v, nc)) return entryText(v, nc, type, wo) + ";\n";
-    std::string s = "nonuniform List<";
-    s += type;
-    s += "> \n";
-    io::appendScalarList(s, v.data(), v.size() / static_cast<std::size_t>(nc), nc, wo);
-    // ASCII: ')' and ';' on lines of their own; binary: ");".
-    if (wo.binary) {
-        while (!s.empty() && s.back() == '\n') s.pop_back();
-    } else if (s.back() != '\n') {
-        s += '\n';
-    }
-    return s + ";\n";
-}
-
-std::string fieldHeader(const char* cls, const std::string& time, const std::string& name, const char* dims,
-                        const io::WriteOptions& wo) {
-    std::string s = io::fileHeader(cls, time, name, wo);
-    // OpenFOAM writes the arch line in binary headers only, after the class.
-    const std::size_t a = s.find("    arch ");
-    if (a != std::string::npos) {
-        const std::string archLine = s.substr(a, s.find('\n', a) + 1 - a);
-        s.erase(a, archLine.size());
-        if (wo.binary) {
-            const std::size_t c = s.find("    class ");
-            if (c != std::string::npos) s.insert(s.find('\n', c) + 1, archLine);
-        }
-    }
-    // DimensionedField::writeData: the dimensions entry, then two new lines.
-    s += "dimensions      ";
-    s += dims;
-    s += ";\n\n\n";
-    return s;
-}
 
 void writeCreateBlockMesh(const std::string& caseDir, const V& L, const std::array<long, 3>& N) {
     std::cout << "Creating block\nCreating cells\nCreating boundary faces\nCreating patch dictionaries\n"
                  "Creating polyMesh\nWriting polyMesh\n\nEnd\n\n";
     // blockMesh of one hex block with the six faces as cyclic pairs (the
     // mesh OpenFOAM builds from the same block) in a scratch case.
-    const fs::path tmp = fs::temp_directory_path() /
-                         ("vela-createBoxTurb-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path tmp =
+        fs::temp_directory_path() /
+        ("vela-createBoxTurb-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(tmp / "system");
     fs::create_directories(tmp / "constant");
     fs::copy_file(fs::path(caseDir) / "system" / "controlDict", tmp / "system" / "controlDict");
@@ -337,7 +301,8 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
             const label nCells = p.mesh.nCells;
             p.U.assign(static_cast<std::size_t>(nCells), V{});
             std::vector<V> C(static_cast<std::size_t>(nCells));
-            for (label c = 0; c < nCells; ++c) C[static_cast<std::size_t>(c)] = toV(p.geo.cellCentres[static_cast<std::size_t>(c)]);
+            for (label c = 0; c < nCells; ++c)
+                C[static_cast<std::size_t>(c)] = toV(p.geo.cellCentres[static_cast<std::size_t>(c)]);
             for (std::size_t m = 0; m < modes.size(); ++m) {
                 const Mode& md = modes[m];
                 const double psi = pi == 0 ? md.psi : slavePsi[m];
@@ -420,7 +385,8 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
                     if (pt.type == "cyclic") {
                         const label gh = cp.patchGhostStart[pa] + i;
                         const double w = cp.weight[static_cast<std::size_t>(gh)];
-                        const label dn = cp.donorCells[static_cast<std::size_t>(cp.donorOffsets[static_cast<std::size_t>(gh)])];
+                        const label dn =
+                            cp.donorCells[static_cast<std::size_t>(cp.donorOffsets[static_cast<std::size_t>(gh)])];
                         const V& Un = p.U[static_cast<std::size_t>(dn)];
                         const double w1 = 1.0 - w;
                         uf = V{w * Uo.x + w1 * Un.x, w * Uo.y + w1 * Un.y, w * Uo.z + w1 * Un.z};
@@ -431,7 +397,8 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
                         const double magSn = std::sqrt(dotV(sn, sn)) + 1e-300;
                         const V nn{sn.x / magSn, sn.y / magSn, sn.z / magSn};
                         const V dnb = sub(toV(o2.geo.faceCentres[static_cast<std::size_t>(fn)]),
-                                          toV(o2.geo.cellCentres[static_cast<std::size_t>(o2.mesh.owner[static_cast<std::size_t>(fn)])]));
+                                          toV(o2.geo.cellCentres[static_cast<std::size_t>(
+                                              o2.mesh.owner[static_cast<std::size_t>(fn)])]));
                         const double ncn = dotV(nn, dnb);
                         const double magS = std::sqrt(dotV(s, s));
                         const V nf{s.x / magS, s.y / magS, s.z / magS};
@@ -461,10 +428,12 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
                     const Part& o = parts[nbPart];
                     const Patch& q = o.mesh.patches[nbPatch];
                     for (label i = 0; i < q.size; ++i)
-                        v.push_back(o.divU[static_cast<std::size_t>(o.mesh.owner[static_cast<std::size_t>(q.start + i)])]);
+                        v.push_back(
+                            o.divU[static_cast<std::size_t>(o.mesh.owner[static_cast<std::size_t>(q.start + i)])]);
                 } else if (pt.type != "cyclic" && pt.type != "empty") {
                     for (label i = 0; i < pt.size; ++i)
-                        v.push_back(p.divU[static_cast<std::size_t>(p.mesh.owner[static_cast<std::size_t>(pt.start + i)])]);
+                        v.push_back(
+                            p.divU[static_cast<std::size_t>(p.mesh.owner[static_cast<std::size_t>(pt.start + i)])]);
                 }
             }
         }
@@ -490,7 +459,7 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
                         v = (*values)[pa];
                     else
                         v.assign(static_cast<std::size_t>(pt.size) * static_cast<std::size_t>(nc), 0.0);
-                    s += "        value           " + internalText(v, nc, type, wo);
+                    s += "        value           " + geometricValueText(v, nc, type, wo);
                 }
                 s += "    }\n";
             }
@@ -506,8 +475,8 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
                 u.push_back(x.y);
                 u.push_back(x.z);
             }
-            std::string s = fieldHeader("volVectorField", p.time, "U", "[0 1 -1 0 0 0 0]", wo);
-            s += "internalField   " + internalText(u, 3, "vector", wo) + "\n";
+            std::string s = geometricFieldHeader("volVectorField", p.time, "U", "[0 1 -1 0 0 0 0]", wo);
+            s += "internalField   " + geometricValueText(u, 3, "vector", wo) + "\n";
             s += boundaryText(p, 3, "vector", "calculated", nullptr);
             s += io::fileFooter();
             io::writeFileContents((tdir / "U").string(), s, wo.compress);
@@ -538,8 +507,8 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
         };
         std::cout << "Generating kinetic energy field\n";
         for (const Part& p : parts) {
-            std::string s = fieldHeader("volScalarField", p.time, "k", "[0 2 -2 0 0 0 0]", wo);
-            s += "internalField   " + internalText(p.k, 1, "scalar", wo) + "\n";
+            std::string s = geometricFieldHeader("volScalarField", p.time, "k", "[0 2 -2 0 0 0 0]", wo);
+            s += "internalField   " + geometricValueText(p.k, 1, "scalar", wo) + "\n";
             s += boundaryText(p, 1, "scalar", "calculated", nullptr);
             s += io::fileFooter();
             io::writeFileContents((p.dir / p.time / "k").string(), s, wo.compress);
@@ -547,8 +516,8 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
         stats(&Part::k, "k");
         std::cout << "Generating div(U) field\n";
         for (const Part& p : parts) {
-            std::string s = fieldHeader("volScalarField", p.time, "div(U)", "[0 0 -1 0 0 0 0]", wo);
-            s += "internalField   " + internalText(p.divU, 1, "scalar", wo) + "\n";
+            std::string s = geometricFieldHeader("volScalarField", p.time, "div(U)", "[0 0 -1 0 0 0 0]", wo);
+            s += "internalField   " + geometricValueText(p.divU, 1, "scalar", wo) + "\n";
             s += boundaryText(p, 1, "scalar", "extrapolatedCalculated", &p.patchDiv);
             s += io::fileFooter();
             io::writeFileContents((p.dir / p.time / "div(U)").string(), s, wo.compress);
@@ -557,8 +526,8 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
 
         const double cpu = double(std::clock() - cpu0) / CLOCKS_PER_SEC;
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
-        std::cout << "\nExecutionTime = " << num(std::round(cpu * 100) / 100, 6) << " s  ClockTime = " << std::llround(wall)
-                  << " s\n\nEnd\n\n";
+        std::cout << "\nExecutionTime = " << num(std::round(cpu * 100) / 100, 6)
+                  << " s  ClockTime = " << std::llround(wall) << " s\n\nEnd\n\n";
         if (parallel) std::cout << "Finalising parallel run\n";
     } catch (const std::exception& e) {
         std::cout.flush();
