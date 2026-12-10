@@ -246,6 +246,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/reaction_function_objects.cpp
   src/functionObjects/extract_eulerian_particles.cpp
   src/functionObjects/cloud_function_objects.cpp
+  src/functionObjects/coded_function_object.cpp
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
