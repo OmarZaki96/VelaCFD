@@ -587,7 +587,8 @@ FixedMultiPhaseHeatFluxPatchField::FixedMultiPhaseHeatFluxPatchField(const FvCon
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue,
                               needValueSpec(ctx, patchi, spec, "fixedMultiPhaseHeatFlux"), "fixedMultiPhaseHeatFlux") {
     const io::Dictionary& d = *spec.dict;
-    if (!d.found("q")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": fixedMultiPhaseHeatFlux needs q");
+    if (!d.found("q"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": fixedMultiPhaseHeatFlux needs q");
     toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
     relax_ = static_cast<scalar>(d.getOrDefault<double>("relax", 1.0));
     Tmin_ = static_cast<scalar>(d.getOrDefault<double>("Tmin", 273.0));
@@ -1012,6 +1013,155 @@ void InterstitialInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& /*
     parallel_for(size_, VELA_LAMBDA(label k) { r[k] = (uni ? in[0] : in[k]) / a[k]; });
 }
 
+// ------------------------------------ variableHeightFlowRateInletVelocity
+namespace {
+PatchFieldSpec<Vec3> mixedStart(PatchFieldSpec<Vec3> s) {
+    // mixedFvPatchField dictionary constructors: refValue 0, refGradient 0,
+    // valueFraction 0.
+    s.refValue = {Vec3{0, 0, 0}};
+    s.refGradient = {Vec3{0, 0, 0}};
+    s.valueFraction = {scalar(0)};
+    return s;
+}
+scalar clamp01(scalar a, scalar lo, scalar hi) { return a < lo ? lo : (a > hi ? hi : a); }
+}  // namespace
+
+VariableHeightFlowRateInletVelocityPatchField::VariableHeightFlowRateInletVelocityPatchField(
+    const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec),
+                            "variableHeightFlowRateInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "variableHeightFlowRateInletVelocity");
+    const std::string& pn = patchName(ctx, patchi);
+    if (!d.found("flowRate"))
+        throw std::runtime_error("patch " + pn + ": variableHeightFlowRateInletVelocity needs flowRate");
+    if (!d.found("alpha"))
+        throw std::runtime_error("patch " + pn + ": variableHeightFlowRateInletVelocity needs alpha");
+    flowRate_ = Function1<scalar>::New("flowRate", d);
+    alphaName_ = d.get<std::string>("alpha");
+}
+
+void VariableHeightFlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (!ctx_.registry().scalarField(alphaName_)) {
+        if (size_ == 0 && parallel::active()) {
+            // Still take part in the sum below on every processor.
+        } else {
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": variableHeightFlowRateInletVelocity: no field " + alphaName_);
+        }
+    }
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    const scalar* a = size_ > 0 ? patchValues(alphaName_) : nullptr;
+    const scalar local =
+        size_ == 0
+            ? scalar(0)
+            : parallel_sum<scalar>(size_, VELA_LAMBDA(label i) { return m.magSf[start + i] * clamp01(a[i], 0, 1); });
+    const scalar wetted = parallel::sum(local);
+    if (size_ == 0) return;
+    const scalar avgU = -flowRate_->value(ctx_.registry().time()) / wetted;
+    Vec3* rv = refValue().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            rv[i] = (m.Sf[f] / m.magSf[f]) * avgU * clamp01(a[i], 0, 1);
+        });
+}
+
+// ------------------------------------------------ outletPhaseMeanVelocity
+OutletPhaseMeanVelocityPatchField::OutletPhaseMeanVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, mixedStart(spec), "outletPhaseMeanVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "outletPhaseMeanVelocity");
+    const std::string& pn = patchName(ctx, patchi);
+    if (!d.found("Umean")) throw std::runtime_error("patch " + pn + ": outletPhaseMeanVelocity needs Umean");
+    if (!d.found("alpha")) throw std::runtime_error("patch " + pn + ": outletPhaseMeanVelocity needs alpha");
+    Umean_ = static_cast<scalar>(d.get<double>("Umean"));
+    alphaName_ = d.get<std::string>("alpha");
+}
+
+void OutletPhaseMeanVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (!args.internal) {
+        updated_ = false;
+        return;
+    }
+    if (!ctx_.registry().scalarField(alphaName_))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": outletPhaseMeanVelocity: no field " +
+                                 alphaName_);
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    const scalar* a = size_ > 0 ? patchValues(alphaName_) : nullptr;
+    const Vec3* Ui = static_cast<const Vec3*>(args.internal);
+    scalar s[2] = {0, 0};
+    if (size_ > 0) {
+        s[0] = parallel_sum<scalar>(
+            size_, VELA_LAMBDA(label i) {
+                const label f = start + i;
+                return clamp01(a[i], 0, 1) * dot(m.Sf[f], Ui[m.owner[f]]);
+            });
+        s[1] = parallel_sum<scalar>(size_, VELA_LAMBDA(label i) { return clamp01(a[i], 0, 1) * m.magSf[start + i]; });
+    }
+    parallel::sum(s, 2);
+    if (size_ == 0) return;
+    const scalar Uzg = s[0] / s[1];
+    const scalar Um = Umean_;
+    const bool above = Uzg >= Um;
+    const scalar w = above ? scalar(1) - Um / Uzg : scalar(1) - Uzg / Um;
+    const scalar r = above ? scalar(0) : Um + Uzg;
+    Vec3* rv = refValue().data();
+    scalar* vf = valueFraction().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            rv[i] = r * (m.Sf[f] / m.magSf[f]);
+            vf[i] = w;
+        });
+}
+
+// --------------------------------------------------- variableHeightFlowRate
+VariableHeightFlowRatePatchField::VariableHeightFlowRatePatchField(const FvContext& ctx, label patchi,
+                                                                   const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(
+          ctx, patchi, Kind::mixed,
+          [&] {
+              PatchFieldSpec<scalar> s = spec;
+              s.refValue = {scalar(0)};
+              s.refGradient = {scalar(0)};
+              s.valueFraction = {scalar(0)};
+              return s;
+          }(),
+          "variableHeightFlowRate") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "variableHeightFlowRate");
+    const std::string& pn = patchName(ctx, patchi);
+    if (!d.found("lowerBound") || !d.found("upperBound"))
+        throw std::runtime_error("patch " + pn + ": variableHeightFlowRate needs lowerBound and upperBound");
+    lower_ = static_cast<scalar>(d.get<double>("lowerBound"));
+    upper_ = static_cast<scalar>(d.get<double>("upperBound"));
+    phiName_ = d.getOrDefault<std::string>("phi", "phi");
+}
+
+void VariableHeightFlowRatePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    if (!args.internal || (!args.phiBoundary && !ctx_.registry().surfaceScalar(phiName_))) {
+        updated_ = false;
+        return;
+    }
+    const scalar* phi = patchFlux(args, phiName_);
+    const scalar* ai = static_cast<const scalar*>(args.internal);
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    const scalar lo = lower_, hi = upper_;
+    const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    scalar* rv = refValue().data();
+    scalar* vf = valueFraction().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const scalar a = ai[m.owner[start + i]];
+            const bool in = phi[i] < -small;
+            rv[i] = in ? (a < lo ? scalar(0) : (a > hi ? scalar(1) : a)) : scalar(0);
+            vf[i] = in ? scalar(1) : scalar(0);
+        });
+}
+
 // ------------------------------------------------- surfaceNormalFixedValue
 SurfaceNormalFixedValuePatchField::SurfaceNormalFixedValuePatchField(const FvContext& ctx, label patchi,
                                                                      const PatchFieldSpec<Vec3>& spec)
@@ -1120,7 +1270,8 @@ OutletMachNumberPressurePatchField::OutletMachNumberPressurePatchField(const FvC
     if (choked_ && !(M_ > 0))
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + ": M must be positive when choked");
     if (!choked_ && (A1_ == 0 || c1_ == 0))
-        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + ": A1 and c1 are needed when not choked");
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t +
+                                 ": A1 and c1 are needed when not choked");
 }
 
 void OutletMachNumberPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {

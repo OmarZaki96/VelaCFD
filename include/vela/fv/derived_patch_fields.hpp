@@ -381,6 +381,52 @@ public:
     scalar area_ = 0;
 };
 
+// variableHeightFlowRateInletVelocity: U = n avgU alpha with alpha the
+// phase fraction's patch values clipped to [0, 1] and avgU =
+// -flowRate(t)/sum(|Sf| alpha) (OpenFOAM v1912): the inlet flow rate is
+// carried by the wetted part of the patch.
+class VariableHeightFlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    VariableHeightFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    std::unique_ptr<Function1<scalar>> flowRate_;
+    std::string alphaName_;
+};
+
+// outletPhaseMeanVelocity: mixed condition that brings the alpha-weighted
+// mean normal velocity of the zero-gradient values to Umean (v1912): with
+// Uzg the phase mean of the cell velocities, refValue 0 and valueFraction
+// 1 - Umean/Uzg when Uzg >= Umean, else refValue (Umean + Uzg) n and
+// valueFraction 1 - Uzg/Umean.
+class OutletPhaseMeanVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    OutletPhaseMeanVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // The file's value stays until the first evaluation; the snGrad is
+    // always that of the coefficients (OpenFOAM mixedFvPatchField).
+    bool initialValueFromFile() const override { return true; }
+    bool snGradFromValue() const override { return false; }
+
+    scalar Umean_ = 0;
+    std::string alphaName_;
+};
+
+// variableHeightFlowRate (phase fraction): where the flux enters (phi <
+// -SMALL) the value is fixed to the cell value clipped to [lowerBound,
+// upperBound] (0 below the lower and 1 above the upper bound), elsewhere
+// zero gradient (v1912).
+class VariableHeightFlowRatePatchField : public MixedPatchField<scalar> {
+public:
+    VariableHeightFlowRatePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    bool initialValueFromFile() const override { return true; }
+    bool snGradFromValue() const override { return false; }
+
+    std::string phiName_ = "phi";
+    scalar lower_ = 0, upper_ = 1;
+};
+
 // interstitialInletVelocity: the interstitial velocity of a phase with
 // volume fraction alpha (registered field `alpha`, the patch values):
 // U = inletVelocity/alpha. Until that field exists the file value is kept.

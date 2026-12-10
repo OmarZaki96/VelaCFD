@@ -676,6 +676,9 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "flowRateInletVelocity",
             "flowRateOutletVelocity (volumetricFlowRate)",
             "interstitialInletVelocity (DPMFoam, MPPICFoam)",
+            "variableHeightFlowRateInletVelocity",
+            "outletPhaseMeanVelocity",
+            "variableHeightFlowRate",
             "surfaceNormalFixedValue",
             "fixedMean",
             "scaledFixedValue",
@@ -954,6 +957,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<PhaseHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
+        if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);
         if (t == "prghTotalHydrostaticPressure")
             return std::make_unique<PrghTotalHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "adjointOutletPressure") return std::make_unique<AdjointOutletPressurePatchField>(ctx, patchi, spec);
@@ -987,11 +991,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
             t == "prghPressure" || t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" ||
             t == "totalTemperature" || t == "waveSurfacePressure" || t == "smoluchowskiJumpT" ||
-            t == "copiedFixedValue" || t == "fixedMultiPhaseHeatFlux" ||
-            t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
-            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
+            t == "copiedFixedValue" || t == "fixedMultiPhaseHeatFlux" || t == "constantAlphaContactAngle" ||
+            t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
-            t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure")
+            t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" || t == "variableHeightFlowRate")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
@@ -1001,6 +1004,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "flowRateOutletVelocity") return std::make_unique<FlowRateOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "variableHeightFlowRateInletVelocity")
+            return std::make_unique<VariableHeightFlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "outletPhaseMeanVelocity")
+            return std::make_unique<OutletPhaseMeanVelocityPatchField>(ctx, patchi, spec);
         if (t == "surfaceNormalFixedValue")
             return std::make_unique<SurfaceNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
@@ -1028,8 +1035,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" || t == "SRFWallVelocity" ||
             t == "SRFFreestreamVelocity" || t == "adjointOutletVelocity" || t == "rotatingWallVelocity" ||
             t == "cylindricalInletVelocity" || t == "swirlInletVelocity" || t == "fixedShearStress" ||
-            t == "pressureInletOutletParSlipVelocity" ||
-            t == "fixedNormalInletOutletVelocity")
+            t == "pressureInletOutletParSlipVelocity" || t == "fixedNormalInletOutletVelocity" ||
+            t == "variableHeightFlowRateInletVelocity" || t == "outletPhaseMeanVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

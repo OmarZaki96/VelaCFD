@@ -111,6 +111,24 @@ OpenFOAM v1912 unless noted:
   of it, else raised by the missing rate over the patch area, as v1912.
   Evaluated at construction when the file has no `value`. `massFlowRate`
   is refused.
+- `variableHeightFlowRateInletVelocity` (interFoam weirOverflow): the
+  inlet flow rate `flowRate` (Function1 of time) carried by the wetted part
+  of the patch, `U = n avgU alpha` with alpha the face values of the phase
+  fraction named by `alpha` clipped to [0, 1] and `avgU = -flowRate/sum(|Sf|
+  alpha)`.
+- `variableHeightFlowRate` (phase fraction): where the flux enters (phi <
+  -SMALL) the value is the cell value clipped to [`lowerBound`,
+  `upperBound`] (0 below the lower bound, 1 above the upper bound),
+  elsewhere zero gradient. Like every v1912 mixed condition it ignores
+  field assignment: interFoam's under-relaxed MULES correction leaves its
+  last evaluated values.
+- `outletPhaseMeanVelocity` (interFoam DTCHull): mixed condition that sets
+  the alpha-weighted mean normal velocity of the zero-gradient values to
+  `Umean`: refValue 0 and valueFraction 1 - Umean/Uzg when that mean Uzg
+  is at least Umean, else refValue (Umean + Uzg) n and valueFraction 1 -
+  Uzg/Umean. These three are validated against v1912 interFoam in
+  `tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh` (the
+  weirOverflow tutorial and a 2-D channel, ~1e-13 to 1e-9).
 - Field files: `referenceLevel` is added to the internal values and to
   every patch value, as OpenFOAM does when reading (the RAS fluidisedBed's
   `Theta.particles`).

@@ -396,3 +396,10 @@ title = "MRF zones in the interFoam family"
 shard = "multiphase-a"
 script = "tests/multiphase/inter_mrf_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "interFreeSurfaceBCs"
+title = "Free-surface inlet/outlet conditions (weirOverflow, DTCHull)"
+shard = "multiphase-a"
+script = "tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh"
+estimate = 90

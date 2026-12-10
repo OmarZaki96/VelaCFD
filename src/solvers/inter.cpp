@@ -837,7 +837,19 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 const scalar* a10 = alpha10.data();
                 const scalar* a10b = alpha10B.data();
                 parallel_for(nc, VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
-                parallel_for(nb, VELA_LAMBDA(label i) { ab[i] = scalar(0.5) * ab[i] + scalar(0.5) * a10b[i]; });
+                // GeometricField assignment: v1912's mixedFvPatchField (and
+                // the conditions derived from it, e.g. variableHeightFlowRate)
+                // ignores it and keeps its last evaluated values;
+                // inletOutlet and the other patch types take the blend.
+                for (label pi = 0; pi < alpha1.nPatches(); ++pi) {
+                    const fv::PatchField<scalar>& pf = alpha1.patchField(pi);
+                    const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
+                    if (pf.size() == 0 || (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::mixed)) continue;
+                    const label b0 = pf.boundaryStart();
+                    parallel_for(
+                        pf.size(),
+                        VELA_LAMBDA(label k) { ab[b0 + k] = scalar(0.5) * ab[b0 + k] + scalar(0.5) * a10b[b0 + k]; });
+                }
                 if (ctx.nGhosts() > 0) alpha1.updateGhosts();
                 parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += scalar(0.5) * c[f]; });
             }
