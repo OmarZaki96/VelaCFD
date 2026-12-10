@@ -1373,7 +1373,7 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
           (s.kind != DdtScheme::Kind::CrankNicolson || !psi.context().mesh().crankNicolsonMotionAllowed())) ||
          rDeltaT)) {
         io::refuse("dynamicMesh", "ddt(" + psi.name() +
-                                      "): only the Euler scheme (and CrankNicolson in pimpleFoam, interFoam and "
+                                      "): only the Euler scheme (and CrankNicolson in pimpleFoam, interFoam, multiphaseInterFoam and "
                                       "interIsoFoam) is supported on a moving mesh so far");
     }
     const FvView v = psi.context().view();

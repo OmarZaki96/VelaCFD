@@ -555,8 +555,14 @@ translating as a solid body, movingWallVelocity walls) agrees to about
 its `"(U|alpha)"` solver entry hides `"alpha.*"`, so `nAlphaSubCycles` is
 not found; VelaCFD stops the same way.
 
-Refused: fvOptions, local time stepping, ddt schemes other than Euler,
-and alpha sub-cycles together with more than one outer corrector.
+**Crank-Nicolson.** `ddt(U)`/`ddt(rho,U)` may be `CrankNicolson`, on
+static and moving meshes. v1912 never reads `ddt(alpha)` here (the phase
+fractions are explicit MULES), so only the momentum equation and `ddtCorr`
+follow the scheme; on a moving mesh the mesh flux and moving-wall velocities
+are off-centred as in pimpleFoam (see [numerics](numerics.md)).
+
+Refused: fvOptions, local time stepping, ddt schemes other than Euler and
+CrankNicolson, and alpha sub-cycles together with more than one outer corrector.
 
 `tests/multiphase/multiphase_openfoam_validation.sh <build-dir>` runs OpenFOAM
 v1912 `multiphaseInterFoam` and `vela -strict` on the damBreak4phase
@@ -571,6 +577,9 @@ tutorial (water, oil, mercury and air; 2268 cells), with linear solvers at
 | damBreak4phaseSigmas | a different sigma for each pair | 20 | ~6e-11 |
 | damBreak4phaseInlet | oil flowing in through the left wall (fixedValue fractions) | 50 | ~9e-11 |
 | damBreak4phaseContactAngle | alphaContactAngle on water, oil and mercury, static and dynamic | 50 | ~8e-11 |
+| damBreak4phaseCN | `CrankNicolson 0.5` | 20 | ~2e-11 |
+| damBreak4phaseShaken | tank shaken as a solid body (oscillatingLinearMotion), movingWallVelocity walls, no sub-cycles | 20 | ~6e-12 |
+| damBreak4phaseShakenCN | the same with `CrankNicolson 0.5` | 20 | ~5e-12 |
 
 The numbers are the largest difference of every phase fraction, `alphas`,
 `p_rgh`, `p`, `U` and `phi` relative to their largest values, over all

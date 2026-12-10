@@ -234,7 +234,7 @@ name = "multiphaseN"
 title = "N-phase (multiphaseInterFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/multiphase_openfoam_validation.sh"
-estimate = 53
+estimate = 75
 
 [[gate]]
 name = "potentialFreeSurface"

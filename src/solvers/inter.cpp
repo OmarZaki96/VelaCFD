@@ -24,6 +24,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/inter_iso.hpp"
+#include "vela/solvers/multiphase_inter.hpp"
 
 namespace vela::solvers {
 
@@ -162,7 +163,7 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
             if (k != fv::DdtScheme::Kind::Euler &&
                 (k != fv::DdtScheme::Kind::CrankNicolson || !meshMoving() || !crankNicolsonOnMovingMesh())) {
                 io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
-                                              ": only Euler (or CrankNicolson in interFoam and interIsoFoam without "
+                                              ": only Euler (or CrankNicolson in interFoam, interIsoFoam and multiphaseInterFoam without "
                                               "refinement) is supported on a moving mesh so far");
             }
         }
@@ -963,7 +964,8 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
 }
 
 bool InterSolver::crankNicolsonOnMovingMesh() const {
-    return typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(InterIsoSolver);
+    return typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(InterIsoSolver) ||
+           typeid(*this) == typeid(MultiphaseInterSolver);
 }
 
 std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {

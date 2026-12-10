@@ -90,11 +90,14 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
     if (lts_)
         io::refuse("multiphaseInterFoamLTS",
                    "local time stepping (localEuler) in multiphaseInterFoam cases is not implemented yet");
-    for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
-        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
-            io::refuse("multiphaseInterFoamDdt",
-                       case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
-                           " must be Euler in multiphaseInterFoam cases (CrankNicolson is not implemented yet)");
+    // The phase fractions are always advanced explicitly (v1912's
+    // multiphaseMixture never reads ddt(alpha)); the momentum equation and
+    // ddtCorr take Euler or CrankNicolson.
+    for (const char* term : {"ddt(rho,U)", "ddt(U)"}) {
+        const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
+        if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::CrankNicolson)
+            io::refuse("multiphaseInterFoamDdt", case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
+                                                     " must be Euler or CrankNicolson in multiphaseInterFoam cases");
     }
     if (!fvOptions_->empty())
         io::refuse("multiphaseInterFoamFvOptions", "fvOptions in multiphaseInterFoam cases are not implemented yet");
@@ -812,6 +815,7 @@ void MultiphaseInterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) co
 void MultiphaseInterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
+    rho00_ = std::move(rho0_);
     rho0_ = rho_->internal().clone();
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
