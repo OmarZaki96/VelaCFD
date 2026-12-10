@@ -99,6 +99,10 @@ public:
     // Further explicit momentum terms, before the stress (driftFluxFoam's
     // fvc::div(tauDm)).
     virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
+    // The stress divergence of the momentum equation from a model per phase
+    // (compressibleInterFoam twoPhaseTransport): added to UEqn in place of
+    // the mixture's divDevRhoReff when this returns true.
+    virtual bool addPhaseStresses(fv::fvVectorMatrix& /*UEqn*/, const fv::volTensorField& /*gradU*/) { return false; }
 
 protected:
     // overInterDyMFoam (OverInterSolver): the same set-up on a

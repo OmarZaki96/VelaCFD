@@ -13,9 +13,10 @@
 
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
-#include "vela/io/token.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/token.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/poly_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -54,6 +55,10 @@ const std::set<std::string>& noValuePatchTypes();
 std::vector<std::string> selectTimes(const std::string& caseDir, const io::ControlDict& control, bool latest,
                                      bool noZero, const std::string& ranges);
 
+// OpenFOAM's timeSelector -time ranges: a single value picks the nearest
+// time, ranges a:b are inclusive.
+std::vector<io::TimeDir> selectTimeRanges(const std::vector<io::TimeDir>& times, const std::string& ranges);
+
 // The constant of a "constant X" / "uniform X" / "X" entry (nc components),
 // empty if it is anything else.
 std::vector<double> constantOf(const io::TokenList& t, int nc);
@@ -62,9 +67,23 @@ std::vector<double> constantOf(const io::TokenList& t, int nc);
 // rewrites the field (probed type by type): defaulted entries filled in,
 // entries reordered, `value` constructed where the file has none. `pi`: the
 // cell values next to the patch faces; `size` faces; `tool` names the
-// utility in refusals.
+// utility in refusals. `deltaCoeffs`: the patch's 1/|delta|; when given (the
+// field as read on its own mesh), mixed patches are re-evaluated as
+// OpenFOAM does on reading, else a mixed value in the file is kept.
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
-                 const std::string& fieldName = "");
+                 const std::string& fieldName = "", const std::vector<double>* deltaCoeffs = nullptr);
+
+// Refuses a non-empty top-level controlDict `libs` list: patch types from
+// libraries are written in their own form.
+void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts);
+
+// Every patch of a vol field read from `path` and modified in its cells, in
+// the form OpenFOAM writes it: patch values as constructing the field left
+// them (from `original`, the cell values as read), empty patches as
+// zero-length lists. Coupled patches are the caller's to refuse.
+void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                          const io::WriteOptions& wo, const std::string& path, const char* tool,
+                          const std::string& fieldName);
 
 }  // namespace vela::utilities

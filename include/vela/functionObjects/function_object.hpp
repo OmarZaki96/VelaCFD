@@ -35,7 +35,16 @@
 
 namespace vela::thermo {
 class FluidThermo;
+class Chemistry;
 }  // namespace vela::thermo
+
+namespace vela::lagrangian {
+class KinematicCloud;
+}  // namespace vela::lagrangian
+
+namespace vela::solvers {
+class BodyMotion;
+}
 
 namespace vela::functionObjects {
 
@@ -83,6 +92,11 @@ public:
     // The fluid's thermophysical state in compressible solvers (T, psi, mu,
     // alpha), or null.
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
+    // The finite-rate chemistry (reacting solvers with the chemistry on).
+    virtual const thermo::Chemistry* chemistry() const { return nullptr; }
+    // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
+    // Includes the clouds of function objects (icoUncoupledKinematicCloud).
+    virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return functionObjectClouds; }
     // -postProcess: fields are read from time directories, nothing is solved.
     virtual bool postProcessing() const { return false; }
     // Ends the run. now: after this time step, writing the fields
@@ -103,6 +117,9 @@ public:
     // scheme and old density levels).
     virtual const fv::volScalarField* rho() const { return nullptr; }
     virtual const fv::volScalarField* mu() const { return nullptr; }
+    // The flow-driven rigid-body motion of a moving-mesh run (sixDoF or
+    // rigidBody), or null (none, or not created yet).
+    virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
     // The phaseForces fields of a phase (reacting Euler solvers): the
     // interfacial force densities it receives; false if there are none.
@@ -118,6 +135,8 @@ public:
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
+    // Clouds evolved by function objects (icoUncoupledKinematicCloud).
+    std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;
     // Surfaces kept by the surfaces function object (store true), as
     // "<function object>.<surface>", for surfaceFieldValue's regionType
     // functionObjectSurface: one polygon per cut cell (this processor's).
@@ -218,6 +237,11 @@ public:
     // Fields the solver writes with its own fields at write times
     // (scalarTransport's field).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
+    // This object's entry of uniform/functionObjects/functionObjectProperties
+    // ("<name>\n{\n...}\n"), written by FunctionObjectList at write times
+    // after the objects have run (as v1912's state dictionary); empty if
+    // none.
+    virtual std::string stateEntry() const { return {}; }
     // Adaptive refinement rebuilds the solver on each new mesh and carries
     // the function objects over (their files, counters and averages):
     // releaseMesh() drops what was built on the old mesh, while the old
@@ -293,6 +317,7 @@ public:
     void attachMesh(const std::vector<io::FieldData>& mapped);
 
 private:
+    void writeState() const;
     struct Item;
     Host& host_;
     std::vector<std::unique_ptr<Item>> items_;

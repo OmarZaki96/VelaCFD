@@ -137,6 +137,11 @@ public:
     bool on() const { return settings_.on; }
     // Reaction rate of specie i [kg/m^3/s], one value per cell.
     const scalar* RR(label i) const { return RR_.data() + static_cast<std::size_t>(i) * nCells_; }
+    // Net molar rate [kmol/m^3/s] of reaction ri in every cell at the
+    // current state (StandardChemistryModel::omegaI; c = rho Y/W, no Treact
+    // test), as v1912's calculateRR uses it.
+    void reactionRate(label ri, scalar* out) const;
+    label nSpecie() const { return nSpecie_; }
     // Qdot = -sum_i Hc_i RR_i [W/m^3], per cell.
     void Qdot(scalar* out) const;
     label nReactions() const { return static_cast<label>(reactions_.size()); }

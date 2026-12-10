@@ -70,6 +70,8 @@ struct OptionsHost {
     // with a "phase" entry: limitTemperature, fixedTemperatureConstraint);
     // null for an unknown phase.
     std::function<const thermo::FluidThermo*(const std::string&)> phaseThermo = {};
+    // The solver's flux phi (volumetric, or mass flux when rho is set).
+    std::function<const surfaceScalarField*()> phi = {};
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -161,6 +163,24 @@ protected:
     std::vector<bool> applied_;
 };
 
+// scalar/vector/symmTensorPhaseLimitStabilization (OpenFOAM v1912): in a
+// phase's transport equation of `field` (the phase forms of the laminar
+// stress models, e.g. a viscoelastic phase's sigma), the implicit
+// - Sp(max(residualAlpha - alpha, 0) rho rate, field) on the right-hand
+// side, with `rate` the model's uniform rate (rLambda.<phase>). Only the
+// solver whose phase model solves `field` applies it.
+class PhaseLimitStabilization : public FvOption {
+public:
+    PhaseLimitStabilization(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host);
+    const std::string& field() const { return field_; }
+    const std::string& rate() const { return rate_; }
+    scalar residualAlpha() const { return residualAlpha_; }
+
+private:
+    std::string field_, rate_;
+    scalar residualAlpha_ = 0;
+};
+
 class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.
@@ -188,6 +208,10 @@ public:
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
     void addSup(fvScalarMatrix& eqn);
+    // The same without the density (fvOptions(psi) of an incompressible
+    // equation in a solver whose momentum is density-weighted: the
+    // turbulence equations of interFoam's mixture model).
+    void addSupKinematic(fvScalarMatrix& eqn);
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
@@ -242,6 +266,11 @@ void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Ve
 // scalarCodedSource / vectorCodedSource (src/fv/coded_source.cpp).
 std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const std::string& type,
                                                 const io::Dictionary& dict, const OptionsHost& host);
+
+// multiphaseMangrovesSource / multiphaseMangrovesTurbulenceModel
+// (src/fv/fv_option_mangroves.cpp); null for other types.
+std::unique_ptr<FvOption> makeMangroveOption(const std::string& name, const std::string& type,
+                                             const io::Dictionary& dict, const OptionsHost& host);
 
 // Energy options of the compressible solvers (src/fv/fv_option_energy.cpp):
 // limitTemperature, fixedTemperatureConstraint, buoyancyEnergy,

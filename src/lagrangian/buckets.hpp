@@ -1,0 +1,85 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Entries grouped by bucket (cell) on the device, each bucket's entries in
+// entry order: the same CSR lists as a host counting sort over the entries
+// in order, without copying the keys to the host.
+#pragma once
+
+#include "vela/core/exec.hpp"
+
+namespace vela::lagrangian::detail {
+
+VELA_HD inline label atomicAddLabel(label* p, label v) {
+#if defined(__CUDA_ARCH__)
+    return atomicAdd(p, v);
+#else
+    return __atomic_fetch_add(p, v, __ATOMIC_RELAXED);
+#endif
+}
+
+// off[0..nb] and list: the entries e in [0, nEntries) with key(e) in
+// [0, nb), grouped by key, ascending e within a group (key(e) < 0: left
+// out). tot: scratch.
+template <class Key>
+void deviceBuckets(label nEntries, label nb, Key key, Array<label>& off, Array<label>& list, Array<label>& fill,
+                   Array<label>& tot) {
+    if (off.size() != nb + 1) off.resize(nb + 1);
+    if (fill.size() != nb + 1) fill.resize(nb + 1);
+    if (tot.size() != BlockContext::maxThreads + 1) tot.resize(BlockContext::maxThreads + 1);
+    label* po = off.data();
+    label* pf = fill.data();
+    label* pt = tot.data();
+    parallel_for(nb + 1, VELA_LAMBDA(label c) { pf[c] = 0; });
+    parallel_for(
+        nEntries, VELA_LAMBDA(label e) {
+            const label k = key(e);
+            if (k >= 0) atomicAddLabel(pf + k, 1);
+        });
+    // Exclusive scan of the counts into off (chunk per thread, fixed order).
+    single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        const label T = ctx.nThreads(), t = ctx.thread();
+        const label chunk = (nb + T - 1) / T;
+        const label lo = t * chunk < nb ? t * chunk : nb, hi = lo + chunk < nb ? lo + chunk : nb;
+        label s = 0;
+        for (label c = lo; c < hi; ++c) s += pf[c];
+        pt[t + 1] = s;
+        ctx.sync();
+        if (t == 0) {
+            pt[0] = 0;
+            for (label i = 0; i < T; ++i) pt[i + 1] += pt[i];
+        }
+        ctx.sync();
+        s = pt[t];
+        for (label c = lo; c < hi; ++c) {
+            po[c] = s;
+            s += pf[c];
+        }
+        if (t == T - 1) po[nb] = pt[T];
+        ctx.sync();
+        for (label c = lo; c < hi; ++c) pf[c] = po[c];
+    });
+    // Sized for every entry, so the host need not wait for the total.
+    if (list.size() < nEntries || list.size() == 0) list.resize(nEntries > 0 ? nEntries : 1);
+    label* pl = list.data();
+    parallel_for(
+        nEntries, VELA_LAMBDA(label e) {
+            const label k = key(e);
+            if (k >= 0) pl[atomicAddLabel(pf + k, 1)] = e;
+        });
+    // Entry order within each bucket (buckets hold a few entries each).
+    parallel_for(
+        nb, VELA_LAMBDA(label c) {
+            for (label i = po[c] + 1; i < po[c + 1]; ++i) {
+                const label v = pl[i];
+                label j = i - 1;
+                while (j >= po[c] && pl[j] > v) {
+                    pl[j + 1] = pl[j];
+                    --j;
+                }
+                pl[j + 1] = v;
+            }
+        });
+}
+
+}  // namespace vela::lagrangian::detail

@@ -279,10 +279,45 @@ coefficients, default 1; `compressible::alphatWallFunction` walls with their
 own `Prt`) adds to each phase's diffusivity in the temperature equation.
 The case needs `0/alphat`.
 
-Refused: `simulationType twoPhaseTransport` (a model per phase, as
-climbingRod's viscoelastic liquid) and climbingRod's `rotatingWallVelocity`,
-`transonic yes`, fvOptions, local time stepping, and any ddt scheme other
-than Euler.
+`simulationType twoPhaseTransport` (OpenFOAM's
+`compressibleInterPhaseTransportModel` with a model per phase, as in the
+climbingRod tutorial) reads `constant/turbulenceProperties.<phase>` for each
+phase. Each phase is laminar `Stokes` or `Maxwell` (viscoelastic, `nuM` and
+`lambda`, stress field `0/sigma.<phase>`). The phase models work on the
+phase's fraction, its thermo density and its mass flux
+`alphaRhoPhi.<phase>`, set right after the alpha solve:
+`interpolate(rho1) alphaPhi10` for the first phase and
+`interpolate(rho2) (phi - alphaPhi10)` for the second. The momentum
+equation takes the sum of the phases' stresses. The Maxwell stress equation
+`ddt(alpha rho sigma) + div(alphaRhoPhi, sigma) + alpha rho sigma/lambda =
+alpha rho (twoSymm(sigma & grad(U)) - nuM/lambda twoSymm(grad(U)))` is
+solved after the pressure correctors on the final outer corrector
+(`sigma.<phase>` / `sigma.<phase>Final` solver settings). The only fvOption
+allowed with it is `(scalar|vector|symmTensor)PhaseLimitStabilization` on a
+Maxwell stress (`-Sp(max(residualAlpha - alpha, 0) rho rate, sigma)`, with
+`rate` the `rLambda.<phase>` field). The explicit divergence terms of the
+phase stresses must be `Gauss linear`; the stress convection scheme
+`div(alphaRhoPhi.<phase>,sigma.<phase>)` can be any supported one.
+Turbulent phase models (RAS/LES per phase) are refused.
+
+Refused: `transonic yes`, fvOptions (other than the stabilisation above),
+local time stepping, and any ddt scheme other than Euler.
+
+MULES on wedge patches: OpenFOAM v1912's limiter sets lambda to 0 on wedge
+faces through a sliced field whose assignment does nothing, so wedge faces
+keep lambda 1 and are never limited. VelaCFD does the same. It matters only
+when there is flux through the wedge faces (swirl, as climbingRod's
+rotating rod).
+
+`tests/multiphase/two_phase_transport_openfoam_validation.sh <build-dir>`
+runs climbingRod (80x80 wedge cells, rotating rod, Maxwell liquid with the
+stabilisation, 0.05 s with adjustable time steps), the same with 2 outer
+correctors, and with both phases Stokes. Phase fraction, pressure, density
+and the Maxwell stress agree to about 1e-11 and the time-step sequences are
+identical. U agrees to about 1e-5 of its largest value: at the start the
+flux through the atmosphere patch is round-off with different signs in the
+two codes, which switches a few top faces of `pressureInletOutletVelocity`
+to inflow in one code only.
 
 `tests/multiphase/compressible_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `compressibleInterFoam` and `vela -strict` on the depthCharge
