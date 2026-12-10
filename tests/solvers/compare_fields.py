@@ -15,7 +15,9 @@
 # singular (dnsFoam), whose level depends on the linear solver's path. A
 # field given as name@offset is compared relative to its largest deviation
 # from the offset (for fields that change little from a uniform start, such
-# as T).
+# as T). A field given as name*weight is compared multiplied by another
+# field of the same time directory (each side its own), such as a phase's
+# mass fraction times its phase fraction where the phase is nearly absent.
 # Exit code 0 when all fields pass.
 import itertools
 import math
@@ -66,8 +68,14 @@ def main():
     ok = True
     for spec in args[3:]:
         name, _, off = spec.partition("@")
+        name, _, wname = name.partition("*")
         offset = float(off) if off else 0.0
         A, B = read_internal(f"{a}/{name}"), read_internal(f"{b}/{name}")
+        if wname:
+            WA, WB = read_internal(f"{a}/{wname}"), read_internal(f"{b}/{wname}")
+            A = [[x * w[0] for x in v] for v, w in zip(A, WA)]
+            B = [[x * w[0] for x in v] for v, w in zip(B, WB)]
+            name = f"{name} * {wname}"
         if offset:
             A = [[x - offset for x in v] for v in A]
             B = [[x - offset for x in v] for v in B]

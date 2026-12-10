@@ -22,7 +22,8 @@
 #                           (hRefConst, dpdt) for air and eRefConst water,
 #                           0.05 s
 #   bubbleColumnMRF         as bubbleColumnLinear with an MRF rotor zone,
-#                           six steps of 1e-3 s (L2 1e-6, see below)
+#                           six steps of 1e-3 s (L2 1e-6, see below);
+#                           bubbleColumnMRFFace with faceMomentum yes
 #   steamInjection          thermal phase change (thermalPhaseChangeTwo-
 #                           PhaseSystem, two-resistance heat transfer to the
 #                           saturation temperature, interfacial mass
@@ -42,6 +43,10 @@
 #                           those cases with faceMomentum yes
 #   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace
 #                           granular particle phases (see below)
+#   wallBoiling, wallBoiling1D
+#                           the RAS wallBoiling tutorials with the heat flux
+#                           of their second stage from time 0 (wall boiling,
+#                           see below), 50 steps
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -147,6 +152,20 @@ fd -entry maxCo -set 0.1 "$c/system/controlDict"
 fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
 cases+=("bubbleColumnAdjustable 0.1")
 
+# The laminar IATE tutorial: the air's diameter from the transported
+# interfacial area concentration (wake entrainment; the random coalescence
+# and turbulent break-up need the water's k, zero here). kappai is solved
+# twice per outer corrector (fluid.correct() also ends EEqns.H) and
+# convected linearly (vanLeer flips on round-off in the uniform kappai).
+c="$WORK/bubbleColumnIATE"
+columnCase "$c" 0.05 0.025 laminar/bubbleColumnIATE
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry 'solvers/"(U|kappai).*"' -set "$tight" "$c/system/fvSolution"
+sed -i 's/div(phi.air,kappai.air) *Gauss vanLeer;/div(phi.air,kappai.air) Gauss linear;/' "$c/system/fvSchemes"
+grep -q "kappai.air) Gauss linear;" "$c/system/fvSchemes" || { echo "$c: kappai scheme edit failed"; exit 1; }
+cases+=("bubbleColumnIATE 0.05")
+extra[bubbleColumnIATE]="kappai.air d.air"
+
 c="$WORK/bubbleColumnNoBlending"
 columnCase "$c" 0.02 0.005
 linearEnergy "$c"
@@ -223,6 +242,8 @@ cases+=("bubbleColumnWallDamped 0.02")
 #   bubbleColumnSmagorinsky SmagorinskyZhang (water) and Smagorinsky (air)
 #   bubbleColumnKOmegaSST   kOmegaSST in both phases
 #   bubbleColumnKEqn        kEqn (water) and Smagorinsky (air)
+#   bubbleColumnLahey       LaheyKEpsilon (water) and continuousGasKEpsilon
+#                           (air) on bubbleColumnKEpsilon
 turbFields="k.air k.water nut.air nut.water alphat.air alphat.water"
 c="$WORK/bubbleColumnRAS"
 columnCase "$c" 0.02 0.01 RAS/bubbleColumn
@@ -250,6 +271,39 @@ open(f, "w").write(s[:m.end()] + "\n" + "\n".join(repr(x) for x in v) + "\n" + b
 EOP
 cases+=("bubbleColumnKEpsilon 0.02")
 extra[bubbleColumnKEpsilon]="$turbFields epsilon.air epsilon.water"
+
+c="$WORK/bubbleColumnLahey"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+sed -i 's/^\( *RASModel  *\)kEpsilon;.*/\1continuousGasKEpsilon;/' "$c/constant/turbulenceProperties.air"
+sed -i 's/^\( *RASModel  *\)kEpsilon;.*/\1LaheyKEpsilon;/' "$c/constant/turbulenceProperties.water"
+grep -q "RASModel  *LaheyKEpsilon;" "$c/constant/turbulenceProperties.water" ||
+    { echo "$c: RASModel edit failed"; exit 1; }
+# Lahey's bubble-induced k source, Cp |Ur|^3 alpha_gas/d_gas per unit liquid
+# mass, is meant for bubbles in a continuous liquid: in the tutorial's air
+# head space (water fraction 0.01, |Ur| 12 m/s) it drives nut.water to 1e7
+# within a step, and neither code's k and energy solvers converge any more.
+# So the air fraction is held within [0.01, 0.75] (the gas blend of
+# continuousGasKEpsilon is still exercised above 0.5), with PBiCGStab for
+# k, epsilon and energy and 1 ms steps.
+python3 - "$c/0/alpha.air" <<'EOP'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+m = re.search(r"internalField\s+nonuniform\s+List<scalar>\s*(\d+)\s*\(", s)
+body = s[m.end():]
+j = body.find(")")
+v = [min(max(float(x), 0.01), 0.75) for x in body[:j].split()]
+assert len(v) == int(m.group(1))
+open(f, "w").write(s[:m.end()] + "\n" + "\n".join(repr(x) for x in v) + "\n" + body[j:])
+EOP
+for e in '"(k|epsilon).*"' '"(h|e).*"'; do
+    fd -entry "solvers/$e" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }' "$c/system/fvSolution"
+done
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.004 "$c/system/controlDict"
+fd -entry writeInterval -set 0.002 "$c/system/controlDict"
+cases+=("bubbleColumnLahey 0.004")
+extra[bubbleColumnLahey]="${extra[bubbleColumnKEpsilon]} nutEff.air"
 
 c="$WORK/bubbleColumnLES"
 columnCase "$c" 0.02 0.01 LES/bubbleColumn
@@ -527,6 +581,35 @@ base[bubbleColumnEvaporating]="$evapFields"
 extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
 
+# The bubbleColumnEvaporatingDissolving tutorial as it ships (multi-component
+# const/eConst/perfectFluid liquid; saturated water vapour on the gas side,
+# Henry air dissolution on the liquid side), upwind convection, 20 steps.
+# The dissolved air is compared times the liquid fraction: in the pure gas
+# (alpha.liquid ~ 1e-11) the liquid's mass fractions only follow round-off.
+c="$WORK/bubbleColumnEvaporatingDissolving"
+rm -rf "$c"
+cp -r "$TUT/multiphase/$APP/laminar/bubbleColumnEvaporatingDissolving" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.*
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry writeCompression -set off "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"Yi.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; minIter 1; residualAlpha 1e-8; }' "$c/system/fvSolution"
+sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+cases+=("bubbleColumnEvaporatingDissolving 0.05")
+base[bubbleColumnEvaporatingDissolving]="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid water.gas air.gas water.liquid air.liquid*alpha.liquid"
+extra[bubbleColumnEvaporatingDissolving]="Tf.gasAndLiquid"
+tfile[bubbleColumnEvaporatingDissolving]=constant/thermophysicalProperties.liquid
+
 # Granular phases: the fluidisedBed tutorials (particles in air,
 # GidaspowErgunWenYu drag, Ranz-Marshall heat transfer, implicit phase
 # pressure), 5 steps, with faceMomentum no and yes (as they ship):
@@ -588,8 +671,8 @@ done
 
 # faceMomentum yes variants of the interfacial-force cases (face lift, wall
 # lubrication with the swapped pair orientation, wall-damped lift, face
-# turbulent dispersion).
-for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSwapped; do
+# turbulent dispersion, MRF zones).
+for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSwapped bubbleColumnMRF; do
     for e in "${cases[@]}"; do
         read -r name tEnd <<<"$e"
         [ "$name" = "$n" ] || continue
@@ -604,6 +687,93 @@ for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSw
         [ -z "${tfile[$n]:-}" ] || tfile[${n}Face]=${tfile[$n]}
     done
 done
+
+# Wall boiling: the RAS wallBoiling tutorial (steam and water, mapped
+# inlet, faceMomentum, LaheyKEpsilon water and continuousGasKEpsilon steam,
+# Burns turbulent dispersion, two-resistance heat transfer with a
+# saturation temperature table, alphatPhaseChangeJayatilleke on the
+# adiabatic wall and alphatWallBoiling (RPI partitioning) with
+# fixedMultiPhaseHeatFlux on the heated one) with the heat flux of its second
+# stage (q 1e5) from time 0, 50 steps of 1e-4 s. The tutorial starts with no
+# steam, where OpenFOAM's own steam energy equation does not converge
+# (smoothSolver at maxIter): the steam fraction is seeded to 0.01. The
+# energy solves take a fixed 40 sweeps (the codes normalise the residual of
+# the nearly uniform water energy differently), convection is linear
+# (limitedLinear switches on round-off in the uniform fields), and the
+# settings neither code reads are removed (-strict).
+# wallBoilingCase name tutorial heated-walls q extra-fields [endTime (0.005)]
+wallBoilingCase() {
+    local c="$WORK/$1" w dm te=${6:-0.005}
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/RAS/$2" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry endTime -set "$te" "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry deltaT -set 1e-4 "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 10 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "${tightPCG/1e-13/1e-12}" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "${tightPCG/1e-13/1e-12}" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon|Theta).*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(e|h).*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-30; relTol 0; maxIter 40; minIter 1; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/; s/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+    for w in $3; do
+        fd -entry "boundaryField/$w/q" -set "uniform $4" "$c/0/T.liquid"
+        fd -entry "boundaryField/$w/phase" -remove "$c/0/T.liquid"
+    done
+    if [ -f "$c/0/kappai.gas" ]; then fd -entry 'solvers/"kappai.gas.*"' -set "$tight" "$c/system/fvSolution"; fi
+    sed -i 's/^\( *"div\\(phi\.\*,kappai\.\*\\)" *\)Gauss vanLeer;/\1Gauss linear;/' "$c/system/fvSchemes"
+    dm=$(foamDictionary -entry gas/diameterModel -value "$(pp "$c")")
+    for w in constant isothermal; do
+        if [ "$dm" != "$w" ] && foamDictionary -entry "gas/${w}Coeffs" "$(pp "$c")" > /dev/null 2>&1; then
+            fd -entry "gas/${w}Coeffs" -remove "$(pp "$c")"
+        fi
+    done
+    if [ "$(foamDictionary -entry thermoType/equationOfState -value "$c/constant/thermophysicalProperties.gas")" = perfectGas ]; then
+        fd -entry mixture/equationOfState -remove "$c/constant/thermophysicalProperties.gas"
+    fi
+    fd -entry mixture/equationOfState/R -remove "$c/constant/thermophysicalProperties.liquid"
+    fd -entry mixture/equationOfState/rho0 -remove "$c/constant/thermophysicalProperties.liquid"
+    # phaseFraction partitioning reads no alphaCrit (wallBoiling1D has one).
+    sed -i '/type *phaseFraction;/{n;/alphaCrit/d}' "$c"/0/alphat.*
+    fd -entry internalField -set 'uniform 0.01' "$c/0/alpha.gas"
+    fd -entry boundaryField/inlet/value -set 'uniform 0.01' "$c/0/alpha.gas"
+    fd -entry internalField -set 'uniform 0.99' "$c/0/alpha.liquid"
+    fd -entry boundaryField/inlet/value -set 'uniform 0.99' "$c/0/alpha.liquid"
+    cases+=("$1 $te")
+    base[$1]="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid"
+    extra[$1]="$5 iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
+    ctrl[$1]='s/^\( *rho  *\)959;/\1960;/'
+    tfile[$1]=constant/thermophysicalProperties.liquid
+}
+wallBoilingCase wallBoiling wallBoiling wall2 1e5 \
+    "k.gas k.liquid epsilon.gas epsilon.liquid nut.gas nut.liquid alphat.gas alphat.liquid"
+# The 1D tutorial: both walls heated (q 5e5, its second stage), laminar
+# steam and kEpsilon water, no turbulent dispersion.
+wallBoilingCase wallBoiling1D wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.liquid nut.liquid alphat.liquid"
+# wallBoiling with the steam's diameter from IATE: wake entrainment and
+# random coalescence, turbulent break-up, the interfacial phase change and
+# the wall boiling departure diameters as kappai sources. At this fixed
+# time step the interfacial evaporation into the small bubbles makes the
+# run itself unstable after 0.0024 s (in both codes): 0.002 s.
+wallBoilingCase wallBoilingIATE wallBoilingIATE wall2 1e5 \
+    "k.gas k.liquid epsilon.gas epsilon.liquid nut.gas nut.liquid alphat.gas alphat.liquid kappai.gas d.gas" 0.002
+# wallBoiling with kOmegaSST in both phases: the mapped omega inlet samples
+# the wall cells before the omegaWallFunction patches set them, as v1912
+# updates the omega patches in order (without that the fields part at
+# 5e-4 within 20 steps). 20 steps, held to 1e-6: the steam's k still moves
+# by ~6e-8 in the two inlet corner cells from the second step.
+wallBoilingCase wallBoilingKOmegaSST wallBoiling wall2 1e5 \
+    "k.gas k.liquid omega.gas omega.liquid nut.gas nut.liquid alphat.gas alphat.liquid" 0.002
+python3 "$HERE/euler_turbulence_variant.py" kOmegaSST "$WORK/wallBoilingKOmegaSST"
+gate[wallBoilingKOmegaSST]=1e-6
 
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

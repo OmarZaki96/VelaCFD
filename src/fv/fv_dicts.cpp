@@ -77,6 +77,10 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     // With krylovAcceleration, one V-cycle per PCG iteration unless nVcycles
     // is given: the extra cycle costs more than the iterations it saves.
     if (c.krylovAcceleration && c.solver == "GAMG" && !d.found("nVcycles")) c.nVcycles = 1;
+    // ... and one sweep per side on every level unless sweeps are set: on
+    // pitzDaily r3 (A100) 1.34x the PCG iterations at 0.47x the time each.
+    c.krylovSingleSweeps = c.krylovAcceleration && c.solver == "GAMG" && !d.found("nFinestSweeps") &&
+                           !d.found("nPostSweeps") && !d.found("maxPostSweeps");
     // VelaCFD extension (opt-in, VELA_PCG_GAMG=1): PCG entries run with a
     // GAMG preconditioner (one V-cycle unless nVcycles is set) instead of
     // their own, which converges in far fewer iterations on large pressure

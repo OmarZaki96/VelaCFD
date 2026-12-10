@@ -630,6 +630,9 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedShearStress",
             "cylindricalInletVelocity",
             "swirlInletVelocity",
+            "atmBoundaryLayerInletVelocity",
+            "atmBoundaryLayerInletK",
+            "atmBoundaryLayerInletEpsilon",
             "inletOutlet",
             "outletInlet",
             "mixed",
@@ -658,6 +661,10 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "uniformTotalPressure",
             "prghTotalHydrostaticPressure (fireFoam)",
             "totalTemperature",
+            "outletMappedUniformInletHeatAddition",
+            "wallHeatTransfer",
+            "copiedFixedValue (scalars)",
+            "fixedMultiPhaseHeatFlux (reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam)",
             "partialSlip (vectors)",
             "maxwellSlipU",
             "smoluchowskiJumpT",
@@ -673,6 +680,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedMean",
             "scaledFixedValue",
             "mapped",
+            "mappedVelocityFlux",
+            "pressurePIDControlInletVelocity",
             "codedFixedValue",
             "codedMixed",
             "freestream",
@@ -686,6 +695,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "adjointOutletPressure, adjointOutletVelocity (adjointShapeOptimizationFoam)",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "compressible::turbulentTemperatureRadCoupledMixed (multi-region cases)",
+            "humidityTemperatureCoupledMixed (multi-region cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
             "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
@@ -701,7 +711,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "turbulentIntensityKineticEnergyInlet",
             "turbulentMixingLengthDissipationRateInlet",
             "turbulentMixingLengthFrequencyInlet",
-            "wall functions (nutkWallFunction, nutkRoughWallFunction, nutUWallFunction, nutURoughWallFunction, "
+            "wall functions (nutkWallFunction, nutkRoughWallFunction, nutkAtmRoughWallFunction, nutUWallFunction, "
+            "nutURoughWallFunction, "
             "nutTabulatedWallFunction, nutUBlendedWallFunction, nutUSpaldingWallFunction, "
             "nutLowReWallFunction, kqRWallFunction, kLowReWallFunction, "
             "epsilonWallFunction, omegaWallFunction, v2WallFunction, fWallFunction) as their base types"};
@@ -733,8 +744,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
     if (p.type == "wedge") {
-        if constexpr (std::is_same_v<T, SymmTensor> || std::is_same_v<T, SymmTensorGrad>) {
-            wrongRank<T>("wedge", p, "scalar, vector or tensor");
+        if constexpr (std::is_same_v<T, SymmTensorGrad>) {
+            wrongRank<T>("wedge", p, "scalar, vector, symmetric tensor or tensor");
         } else {
             return std::make_unique<WedgePatchField<T>>(ctx, patchi);
         }
@@ -808,6 +819,20 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<CodedPatchField<T>>(ctx, patchi, spec, t == "codedMixed");
         }
     }
+    if (t == "pressurePIDControlInletVelocity") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<PressurePIDControlInletVelocityPatchField>(ctx, patchi, spec);
+        }
+    }
+    if (t == "mappedVelocityFlux") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, true);
+        }
+    }
     if (t == "mapped") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -861,10 +886,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "nutkRoughWallFunction" ||
-        t == "nutURoughWallFunction" || t == "nutTabulatedWallFunction" || t == "epsilonWallFunction" ||
-        t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
+        t == "nutkAtmRoughWallFunction" || t == "nutURoughWallFunction" || t == "nutTabulatedWallFunction" ||
+        t == "epsilonWallFunction" || t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
         t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction" ||
-        t == "alphatJayatillekeWallFunction") {
+        t == "alphatJayatillekeWallFunction" || t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
+        t == "compressible::alphatWallBoilingWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
@@ -910,6 +936,22 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (spec.dict)
             for (const char* k : {"mode", "Q", "q", "h", "Ta", "thicknessLayers", "kappaLayers", "relaxation",
                                   "emissivity", "qrRelaxation", "qr", "qrPrevious", "kappaMethod", "kappa"})
+                if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
+        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+    }
+    if (t == lumpedMassWallTemperatureType()) {
+        if (!regionCoupling)
+            io::refuse("lumpedMassWallTemperature",
+                       "patch " + p.name +
+                           ": supported in multi-region cases (chtMultiRegionSimpleFoam, chtMultiRegionFoam) only");
+        // As v1912: refValue and value from "value", refGrad 0, value
+        // fraction 1 (a restart's written coefficients are not read).
+        if (spec.value.empty()) throw std::runtime_error("patch " + p.name + ": missing entry 'value'");
+        spec.refValue = spec.value;
+        spec.refGradient = {FieldTraits<T>::uniform(0)};
+        spec.valueFraction = {scalar(1)};
+        if (spec.dict)
+            for (const char* k : {"Cp", "mass", "kappaMethod", "kappa", "refValue", "refGradient", "valueFraction"})
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
@@ -969,6 +1011,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "waveSurfacePressure") return std::make_unique<WaveSurfacePressurePatchField>(ctx, patchi, spec);
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
+        if (t == "outletMappedUniformInletHeatAddition")
+            return std::make_unique<OutletMappedUniformInletHeatAdditionPatchField>(ctx, patchi, spec);
+        if (t == "wallHeatTransfer") return std::make_unique<WallHeatTransferPatchField>(ctx, patchi, spec);
+        if (t == "copiedFixedValue") return std::make_unique<CopiedFixedValuePatchField>(ctx, patchi, spec);
+        if (t == "fixedMultiPhaseHeatFlux")
+            return std::make_unique<FixedMultiPhaseHeatFluxPatchField>(ctx, patchi, spec);
         if (t == "smoluchowskiJumpT") return std::make_unique<SmoluchowskiJumpTPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
@@ -979,6 +1027,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             if (spec.dict) (void)spec.dict->findEntry("thetaProperties");
             return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, "alphaContactAngle");
         }
+        if (t == "atmBoundaryLayerInletK")
+            return std::make_unique<AtmBoundaryLayerInletPatchField<scalar>>(
+                ctx, patchi, spec, AtmBoundaryLayerInletPatchField<scalar>::Quantity::k);
+        if (t == "atmBoundaryLayerInletEpsilon")
+            return std::make_unique<AtmBoundaryLayerInletPatchField<scalar>>(
+                ctx, patchi, spec, AtmBoundaryLayerInletPatchField<scalar>::Quantity::epsilon);
         if (t == "turbulentIntensityKineticEnergyInlet")
             return std::make_unique<TI>(ctx, patchi, TI::Model::intensityK, spec);
         if (t == "turbulentMixingLengthDissipationRateInlet")
@@ -990,10 +1044,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
             t == "prghPressure" || t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" ||
             t == "totalTemperature" || t == "waveSurfacePressure" || t == "smoluchowskiJumpT" ||
-            t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
+            t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
+            t == "fixedMultiPhaseHeatFlux" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
-            t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure")
+            t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
+            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
@@ -1022,6 +1078,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "cylindricalInletVelocity")
             return std::make_unique<CylindricalInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "swirlInletVelocity") return std::make_unique<SwirlInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "atmBoundaryLayerInletVelocity")
+            return std::make_unique<AtmBoundaryLayerInletPatchField<Vec3>>(
+                ctx, patchi, spec, AtmBoundaryLayerInletPatchField<Vec3>::Quantity::velocity);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
             t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
@@ -1029,7 +1088,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
             t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
             t == "swirlInletVelocity" || t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
-            t == "fixedNormalInletOutletVelocity")
+            t == "fixedNormalInletOutletVelocity" || t == "atmBoundaryLayerInletVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

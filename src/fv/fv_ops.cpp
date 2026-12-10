@@ -582,6 +582,21 @@ void gradConstraintPatchKernel(const FvView v, label start, label n, const T* sn
         });
 }
 
+// Boundary gradient on a patch whose snGrad is zero (zeroGradient), as
+// OpenFOAM: the cell gradient minus its normal component, whatever the face
+// values (they may be stale, e.g. after an overset interpolation).
+template <class T>
+void gradZeroSnGradPatchKernel(const FvView v, label start, label n, const GradType<T>* g, GradType<T>* gb) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const label bf = f - v.m.nInternalFaces;
+            const Vec3 nf = v.m.Sf[f] / v.m.magSf[f];
+            const GradType<T>& gc = g[v.m.owner[f]];
+            gb[bf] = gc + outerProduct(nf, T{} - dotGrad(nf, gc));
+        });
+}
+
 template <class T>
 VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, const LaplacianScheme& s,
                               const GradScheme& gs) {
@@ -817,6 +832,10 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         if (pf.size() == 0 || pf.snGradFromValue() || pf.isEmpty()) continue;
         const std::string t = g.patchField(i).type();
         if (t == "symmetryPlane" || t == "symmetry" || t == "wedge") continue;
+        if (pf.snGradZero()) {
+            gradZeroSnGradPatchKernel<T>(v, pf.start(), pf.size(), g.internal().data(), g.boundary().data());
+            continue;
+        }
         if (!snb) snb = std::make_unique<Array<T>>(ctx.nBoundaryFaces());
         pf.snGrad(vi, snb->data());
         gradConstraintPatchKernel(v, pf.start(), pf.size(), snb->data(), vi, vb, g.boundary().data());

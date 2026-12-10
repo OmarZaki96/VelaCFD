@@ -168,8 +168,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     s.mixture = mixture;
     const bool premixed = s.type == "heheuPsiThermo";
     const bool singleStep = mixture == "singleStepReactingMixture";
-    const bool multi =
-        !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
+    const bool multi = !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
     if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture")
         refuseModel("mixture", mixture + " with heheuPsiThermo", "homogeneousMixture, inhomogeneousMixture");
     if (!premixed && mixture != "pureMixture" && !multi)
@@ -202,12 +201,20 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("thermo", thermo, "hConst, eConst, hRefConst, eRefConst, janaf, hPolynomial");
     if ((multi || solid) && (thermo == "hRefConst" || thermo == "eRefConst"))
         refuseModel("thermo", thermo + " with " + mixture, "single-component fluids");
+    // v1912's multi-component thermos: sutherland/janaf/perfectGas, the
+    // const transport with hConst or eConst and perfectGas, perfectFluid,
+    // rhoConst or incompressiblePerfectGas, and (not single-step)
+    // polynomial/hPolynomial/icoPolynomial.
     const bool gasForm = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
+    const bool constForm =
+        transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
+        (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" || eos == "incompressiblePerfectGas");
     const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
-    if (multi && !gasForm && !(polyForm && !singleStep))
+    if (multi && !gasForm && !(constForm && mixture == "multiComponentMixture") && !(polyForm && !singleStep))
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
-                    "sutherland/janaf/perfectGas or polynomial/hPolynomial/icoPolynomial with a multi-component "
-                    "mixture");
+                    "sutherland/janaf/perfectGas, const/hConst|eConst/perfectGas|perfectFluid|rhoConst|"
+                    "incompressiblePerfectGas with multiComponentMixture, or polynomial/hPolynomial/icoPolynomial "
+                    "with a multi-component mixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
         eos != "rPolynomial" && eos != "icoPolynomial")
         refuseModel("equationOfState", eos,
@@ -221,8 +228,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // energy "ea" not yet).
         if (thermo != "janaf" || eos != "perfectGas")
             refuseModel("thermoType", thermo + "/" + eos + " with heheuPsiThermo", "janaf/perfectGas");
-        if (energy != "absoluteEnthalpy")
-            refuseModel("energy", energy + " with heheuPsiThermo", "absoluteEnthalpy");
+        if (energy != "absoluteEnthalpy") refuseModel("energy", energy + " with heheuPsiThermo", "absoluteEnthalpy");
     } else if (energy != "sensibleEnthalpy" && energy != "sensibleInternalEnergy") {
         refuseModel("energy", energy, "sensibleEnthalpy, sensibleInternalEnergy");
     }
@@ -351,7 +357,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             const auto path = [&](const std::string& key) {
                 std::string f = s.dict.get<std::string>(key);
                 for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.constantDir()},
-                                              std::pair<std::string, std::string>{"<case>", c.dir()}})
+                                               std::pair<std::string, std::string>{"<case>", c.dir()}})
                     if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
                 // $FOAM_CASE (the case, not the region: the multi-region
                 // tutorials write $FOAM_CASE/constant/<region>/reactions).
@@ -1086,6 +1092,30 @@ Array<scalar> FluidThermo::CpCells() const {
     const scalar* pc = p_.internal().data();
     const scalar* Tc = T_->internal().data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = mv.cell(c).Cp(pc[c], Tc[c]); });
+    return out;
+}
+
+Array<scalar> FluidThermo::CpBoundary() const {
+    const MixtureView mv = mixtureView();
+    const label nb = ctx_.nBoundaryFaces();
+    Array<scalar> out(nb);
+    scalar* o = out.data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    parallel_for(nb, VELA_LAMBDA(label b) { o[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+    return out;
+}
+
+Array<scalar> FluidThermo::kappaEffBoundary(const fv::volScalarField* alphat) const {
+    Array<scalar> out = CpBoundary();
+    scalar* o = out.data();
+    const scalar* a = alpha_->boundary().data();
+    const scalar* at = alphat ? alphat->boundary().data() : nullptr;
+    // One kernel per case (nvcc 12.6.3 stalls on null-pointer choices in loops).
+    if (at)
+        parallel_for(out.size(), VELA_LAMBDA(label b) { o[b] = o[b] * (a[b] + at[b]); });
+    else
+        parallel_for(out.size(), VELA_LAMBDA(label b) { o[b] = o[b] * a[b]; });
     return out;
 }
 

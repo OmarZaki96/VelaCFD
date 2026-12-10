@@ -67,10 +67,10 @@ struct ThermoProperties {
     int capacity = hConst;
     int transport = constTransport;
     int eos = perfectGas;
-    scalar R = 0;       // specific gas constant RR/W [J/(kg K)]
-    scalar W = 0;       // molecular weight [kg/kmol] (species of a mixture)
-    scalar RR = 0;      // universal gas constant [J/(kmol K)] (species of a mixture)
-    scalar c = 0;       // Cp (hConst) or Cv (eConst) [J/(kg K)]
+    scalar R = 0;   // specific gas constant RR/W [J/(kg K)]
+    scalar W = 0;   // molecular weight [kg/kmol] (species of a mixture)
+    scalar RR = 0;  // universal gas constant [J/(kmol K)] (species of a mixture)
+    scalar c = 0;   // Cp (hConst) or Cv (eConst) [J/(kg K)]
     // hRefConst / eRefConst: the energy is c (T - Tref) + heRef (Href or
     // Eref); hConst / eConst have Tref = heRef = 0.
     scalar Tref = 0;
@@ -263,12 +263,29 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
     Ym = sumY;
     if ((Ym < 0 ? -Ym : Ym) > small) {
         const scalar a = Y1 / Ym, b = Ys / Ym;
-        // janafThermo::operator+=
-        m.Tlow = m.Tlow > s.Tlow ? m.Tlow : s.Tlow;
-        m.Thigh = m.Thigh < s.Thigh ? m.Thigh : s.Thigh;
-        for (int j = 0; j < 7; ++j) {
-            m.hi[j] = a * m.hi[j] + b * s.hi[j];
-            m.lo[j] = a * m.lo[j] + b * s.lo[j];
+        // The equations of state: perfectFluid (R, rho0), rhoConst (rho),
+        // incompressiblePerfectGas (pRef); perfectGas has nothing to mix.
+        if (m.eos == ThermoProperties::perfectFluid) {
+            m.R = scalar(1) / (a / m.R + b / s.R);
+            m.rho0 = a * m.rho0 + b * s.rho0;
+        } else if (m.eos == ThermoProperties::rhoConst) {
+            m.rho0 = a * m.rho0 + b * s.rho0;
+        } else if (m.eos == ThermoProperties::incompressiblePerfectGas) {
+            m.pRef = a * m.pRef + b * s.pRef;
+        }
+        if (m.capacity == ThermoProperties::janaf) {
+            // janafThermo::operator+=
+            m.Tlow = m.Tlow > s.Tlow ? m.Tlow : s.Tlow;
+            m.Thigh = m.Thigh < s.Thigh ? m.Thigh : s.Thigh;
+            for (int j = 0; j < 7; ++j) {
+                m.hi[j] = a * m.hi[j] + b * s.hi[j];
+                m.lo[j] = a * m.lo[j] + b * s.lo[j];
+            }
+        } else if (m.capacity != ThermoProperties::hPolynomial) {
+            // hConstThermo / eConstThermo::operator+= (hPolynomial's Hf is
+            // mixed below, once)
+            m.c = a * m.c + b * s.c;
+            m.Hf = a * m.Hf + b * s.Hf;
         }
         if (m.capacity == ThermoProperties::hPolynomial) {
             // hPolynomialThermo::operator+=
@@ -311,10 +328,11 @@ VELA_HD inline ThermoProperties scaledSpecie(const ThermoProperties& s) {
 // further specie (mixAdd). Y[k] points to specie k's values; i is the cell
 // or boundary face.
 VELA_HD inline ThermoProperties mixSpecies(const ThermoProperties* sp, int n, const scalar* const* Y, label i) {
-    ThermoProperties m = sp[0];
+    ThermoProperties m = scaledSpecie(sp[0]);
     scalar Ym = Y[0][i];
-    for (int k = 1; k < n; ++k) mixAdd(m, Ym, sp[k], Y[k][i]);
-    m.R = m.RR / m.W;
+    for (int k = 1; k < n; ++k) mixAdd(m, Ym, scaledSpecie(sp[k]), Y[k][i]);
+    // The specie's gas constant, except perfectFluid's own (mixed above).
+    if (m.eos != ThermoProperties::perfectFluid) m.R = m.RR / m.W;
     return m;
 }
 
@@ -355,7 +373,7 @@ VELA_HD inline ThermoProperties inhomogeneousMix(const ThermoProperties* sp, sca
 
 // constant/thermophysicalProperties.
 struct ThermoSettings {
-    std::string type;     // hePsiThermo | heRhoThermo
+    std::string type;  // hePsiThermo | heRhoThermo
     // pureMixture | multiComponentMixture | reactingMixture |
     // singleStepReactingMixture
     std::string mixture;
@@ -526,6 +544,11 @@ public:
 
     // Cp and Cpv on cells (for diagnostics and models).
     Array<scalar> CpCells() const;
+    // Cp at the boundary faces' p and T (all boundary faces).
+    Array<scalar> CpBoundary() const;
+    // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));
+    // alphat may be null (laminar).
+    Array<scalar> kappaEffBoundary(const fv::volScalarField* alphat) const;
 
     // heheuPsiThermo: the unburnt-gas temperature Tu and energy heu
     // ("hau"), with heu's boundary conditions derived from Tu's

@@ -52,6 +52,7 @@ public:
     // Field names that are never interpolated (OpenFOAM's
     // nonInterpolatedFields and oversetInterpolationSuppressed).
     void suppress(const std::string& name) { suppressed_.insert(name); }
+    void unsuppress(const std::string& name) { suppressed_.erase(name); }
     bool suppressed(const std::string& name) const;
 
     // In-place interpolation of the interpolated cells (T: scalar, Vec3, Tensor).

@@ -143,6 +143,15 @@ OpenFOAM v1912 unless noted:
   `tangentialVelocity`, Function1s of the face's distance `r` from the
   axis through `origin` (not of time): `U = axial a + radial d/r +
   tangential a x d/r`.
+- `atmBoundaryLayerInletVelocity`, `atmBoundaryLayerInletK`,
+  `atmBoundaryLayerInletEpsilon`: inletOutlet conditions whose inlet value
+  is the neutral atmospheric boundary layer (Hargreaves and Wright), with
+  `U* = kappa Uref/ln((Zref + z0)/z0)` and `z = zDir . Cf`:
+  `U = flowDir U*/kappa ln((z - zGround + z0)/z0)`, `k = U*^2/sqrt(Cmu)`,
+  `epsilon = U*^3/(kappa (z - zGround + z0))`. `flowDir`, `zDir`, `Uref`
+  and `Zref` are Function1s of time; `z0` and `zGround` per-face values
+  (`uniform`, `nonuniform` or `constant`); `kappa` 0.41 and `Cmu` 0.09 by
+  default. Without a `value` entry the patch starts at the profile.
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).
@@ -181,14 +190,39 @@ OpenFOAM v1912 unless noted:
   U's assignable patches (`inletOutlet` keeps its inlet value where the flux
   enters, `pressureInletOutletVelocity` its tangential value) before they
   are re-evaluated in patch order, which a patch sampling a later patch can
-  see. Other sample modes, regions, fields and
+  see. A `field` entry naming another field of the same type samples that
+  field's current values (wallBoiling1D_3phase's `U.gas2` inlet samples
+  `U.gas`). Other sample modes, regions and
   interpolation schemes are refused (`[mappedSampleMode]`,
-  `[mappedSampleRegion]`, `[mappedFieldName]`,
-  `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
+  `[mappedSampleRegion]`, `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
   cell of another processor: the sample points are shared once at
   start-up, and the sampled values are sent each time the condition is
   updated (checked on pitzDailyMapped cut between the inlet and the sampled
   cells).
+- `mappedVelocityFlux` (OpenFOAM's mappedVelocityFluxFixedValue, velocity
+  only, serial runs): the boundary velocity of the faces sampled by the
+  mapped patch (`sampleMode nearestPatchFace` or `nearestFace`; nearestCell
+  is an error, as in OpenFOAM), and each time it updates the patch's own
+  flux (`phi`) is overwritten with the sampled faces' flux, keeping the sign
+  it has there (an outlet's outflow flux stays positive on the inlet; faces
+  sampling internal faces get zero). Checked on the two pitzDailyMapped
+  variants above (pitzDailyMappedFluxPatchFace, pitzDailyMappedFluxFace).
+- `pressurePIDControlInletVelocity` (serial runs): a uniform inlet
+  velocity -n Q/A. Q is the flow rate that a lossless analysis of the duct
+  between the faceZones `upstream` and `downstream` gives for the target drop
+  `deltaP` (transient: the quadratic with the L/A inertia term,
+  `shapeFactor` blending a linear and a step area change; steady when the
+  default ddt scheme is steadyState: sqrt(deltaP/a)), corrected by a PID
+  controller (gains `P`, `I`, `D`) on the difference from the flow rate
+  the measured drop gives. The measured drop is the area-weighted mean of
+  the linearly interpolated pressure over each zone. As in OpenFOAM only
+  internal faces are averaged (a zone with no internal faces is an error here;
+  OpenFOAM divides by a zero area). The old flow rate and errors advance
+  once per time step. `error` and `errorIntegral` are read from the file
+  but not written back, so a restart begins from the file's values.
+  Checked on pitzDaily with the zones at x = 0.206 and inside the
+  contraction (pitzDailyPIDControl on pimpleFoam, pitzDailyPIDControlSteady
+  on simpleFoam).
 - `codedFixedValue` and `codedMixed`: values (or mixed parameters) from C++
   in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
@@ -320,7 +354,11 @@ These change iteration counts slightly but not the converged solution:
    `DICGaussSeidel`: 3151 V-cycles become 783 PCG iterations with one
    V-cycle each). The answer meets the same tolerances but does not follow
    OpenFOAM's iteration path, so it is off by default and reported as a
-   notice. It uses `nVcycles 1` unless `nVcycles` is set. With an explicit
+   notice. It uses `nVcycles 1` unless `nVcycles` is set, and one
+   smoothing sweep before and after the coarse correction on every level
+   unless `nFinestSweeps`, `nPostSweeps` or `maxPostSweeps` is set
+   (pitzDaily r3 transient on an A100: 1.34x the PCG iterations, 1.61x
+   faster per step, 44.3 to 27.5 ms). With an explicit
    `preconditioner GAMG` the GAMG settings may sit in the
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.

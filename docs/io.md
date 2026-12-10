@@ -105,8 +105,8 @@ gets `uniform/time` so OpenFOAM and VelaCFD can restart from it.
 
 Unit tests (`tests/io/`) cover the parser, mesh and field round trips, and a
 synthetic case. `tests/io/openfoam_compat.sh` runs against a real OpenFOAM
-installation (the CI job `OpenFOAM case compatibility` uses Ubuntu's
-`openfoam` package): it generates the cavity and pitzDaily tutorials with
+installation (CI's OpenFOAM gate jobs use Ubuntu's
+`openfoam` package; see `ci/openfoam-gates/gates.toml`): it generates the cavity and pitzDaily tutorials with
 OpenFOAM's own tools in ASCII and binary, checks that VelaCFD reads them
 (and that ASCII and binary versions agree), rewrites every case in ASCII,
 binary and compressed binary, and then checks the rewritten cases with
