@@ -120,6 +120,8 @@ protected:
         bool pressureReference = false;
         // The mesh moves with a dynamicMeshDict (compressibleInterDyMFoam).
         bool movingMesh = false;
+        // The solved pressure (cavitatingFoam: p).
+        std::string pressureName = "p_rgh";
     };
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'

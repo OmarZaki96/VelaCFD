@@ -237,6 +237,9 @@ public:
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
+    std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
+        return s().hydrostaticPressure(r);
+    }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s().linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).

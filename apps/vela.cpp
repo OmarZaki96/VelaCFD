@@ -18,6 +18,7 @@
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/cavitating.hpp"
 #include "vela/solvers/chem.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
@@ -28,18 +29,19 @@
 #include "vela/solvers/drift_flux.hpp"
 #include "vela/solvers/dsmc.hpp"
 #include "vela/solvers/electromagnetics.hpp"
+#include "vela/solvers/engine.hpp"
 #include "vela/solvers/fire.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
 #include "vela/solvers/lagrangian.hpp"
-#include "vela/solvers/reacting_parcel.hpp"
 #include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
+#include "vela/solvers/reacting_parcel.hpp"
 #include "vela/solvers/rho_central.hpp"
 #include "vela/solvers/shallow_water.hpp"
 #include "vela/solvers/solid_displacement.hpp"
@@ -81,6 +83,8 @@
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
+#include "vela/utilities/pdr_block_mesh.hpp"
+#include "vela/utilities/poly_dual_mesh.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
@@ -146,6 +150,7 @@ enum class Kind {
     shallowWater,
     potentialFreeSurface,
     potentialFreeSurfaceDyM,
+    cavitating,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -215,6 +220,8 @@ const std::vector<Application> applications = {
      "LES)"},
     {"potentialFreeSurfaceDyMFoam", Kind::potentialFreeSurfaceDyM,
      "potentialFreeSurfaceFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
+    {"cavitatingFoam", Kind::cavitating,
+     "transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -392,6 +399,7 @@ void printHelp() {
               << "  kivaToFoam          convert a KIVA-3V grid (otape17) to polyMesh\n"
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
+              << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -572,6 +580,8 @@ int main(int argc, char** argv) {
         return utilities::runGmshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mirrorMesh")
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
+        return utilities::runPolyDualMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
@@ -646,6 +656,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::PotentialFreeSurfaceSolver>(o, label.c_str());
             case Kind::potentialFreeSurfaceDyM:
                 return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str());
+            case Kind::cavitating:
+                return apps::runSolver<solvers::CavitatingSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:

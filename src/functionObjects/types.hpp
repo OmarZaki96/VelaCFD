@@ -1097,6 +1097,22 @@ private:
     io::DimensionSet dims_;
 };
 
+// hydrostaticPressure (initialisationFunctionObjects): reads ph_rgh and, at
+// the first time step (or with reInitialise), lets the buoyant solver set
+// p_rgh, p and rho from it (see Host::hydrostaticPressure); ph_rgh is
+// written at write times.
+class HydrostaticPressure : public FunctionObject {
+public:
+    HydrostaticPressure(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "hydrostaticPressure"; }
+    void execute() override {}
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    io::FieldData phData_;
+    std::unique_ptr<fv::volScalarField> ph_;
+};
+
 // momentum: linear momentum sum(rho U V) of the whole mesh and its volume.
 class Momentum : public FunctionObject {
 public:

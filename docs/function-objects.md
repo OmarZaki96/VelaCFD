@@ -1030,6 +1030,33 @@ their function objects (fieldAverage, dsmcFields and, on wedge15Ma5,
 forces with directForceDensity): fields identical to v1912's, force tables
 within 5e-16.
 
+## hydrostaticPressure
+
+`libinitialisationFunctionObjects`' hydrostatic initialisation, for the
+buoyant p_rgh solvers (buoyantPimpleFoam, buoyantSimpleFoam). At
+construction it reads `ph_rgh` (entry `ph_rgh`) from the start time and,
+when the run starts at time index 0 (no `uniform/time`, or index 0 there)
+or with `reInitialise true`:
+
+- incompressible equations of state (rhoConst, incompressiblePerfectGas,
+  icoPolynomial): the thermo is corrected, rho taken from it,
+  p = ph_rgh + rho gh + pRef and p_rgh = ph_rgh;
+- otherwise p = ph_rgh + rho gh + pRef, thermo and rho are corrected, and
+  `nCorrectors` (5) times the hydrostatic balance
+  laplacian(rhof, ph_rgh) == div(phig), phig = -rhof ghf snGrad(rho) |Sf|,
+  is solved (fixedFluxPressure constrained, `relaxationFactors` of
+  ph_rgh applied), each followed by p, thermo and rho; then
+  p_rgh = ph_rgh and ph_rgh is written.
+
+Then rho, p_rgh and p are written into the start time. ph_rgh is written
+again at every write time. `pRef` is `none` (0) or `pInf` with
+`pRefValue`; v1912's buoyant solvers register no `pRef` field, so the
+default `pRef` is refused (OpenFOAM stops there). The solver's initial mass
+and flux are those from before the initialisation, as in v1912.
+`tests/functionObjects/hydrostatic_validation.sh` compares hotRoom with a
+hot box (compressible, pInf with a restart, incompressiblePerfectGas):
+initial and final fields within 1e-9 of v1912's.
+
 ## Running function objects on existing results (-postProcess)
 
 `vela -postProcess` (or `velaSimple -postProcess`, ...) runs the

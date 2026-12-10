@@ -31,6 +31,7 @@ namespace vela::functionObjects {
 class FunctionObjectList;
 class PatchForces;
 class Host;
+struct HydrostaticPressureRequest;
 }  // namespace vela::functionObjects
 
 namespace vela::lagrangian {
@@ -486,6 +487,11 @@ protected:
     // none (interFoam).
     virtual const fv::volScalarField* forceDensityField() const { return densityField(); }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // The hydrostaticPressure function object (buoyant p_rgh solvers):
+    // empty once done, else why not.
+    virtual std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& /*r*/) {
+        return "the solver has no p_rgh, gh and thermo (buoyant solvers only)";
+    }
     virtual void addRhoDdt(fv::FvMatrix<SymmTensor>& /*eqn*/, const fv::VolField<SymmTensor>& /*psi*/) {}
     // Two-phase solvers: the mixture's laminar kinematic viscosity.
     virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
