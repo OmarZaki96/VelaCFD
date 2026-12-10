@@ -735,7 +735,8 @@ struct SurfaceFilm::Impl {
         }
         T->correctBoundaryConditions();
         // Ts = T (zeroGradient on every patch).
-        Ts = T->internal().toHost();
+        const auto th = T->internal().toHost();
+        Ts.assign(th.begin(), th.end());
         const Patch& p = patch(coupled);
         const FvMeshView m = view();
         scalar* tw = Tw.data();
@@ -1441,7 +1442,8 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         hsKernel(ctx.nCells(), im.Cp->internal().data(), im.T->internal().data(), im.hs->internal().data());
         hsKernel(im.nb(), im.Cp->boundary().data(), im.T->boundary().data(), im.hs->boundary().data());
         im.setFixedValues(*im.hs);
-        im.Ts = im.T->internal().toHost();
+        const auto th = im.T->internal().toHost();
+        im.Ts.assign(th.begin(), th.end());
     } else {
         im.setUniform(*im.rho, im.rho0);
         im.setUniform(*im.mu, im.mu0);

@@ -376,7 +376,7 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
     // createSurfaceFilmModel.H (after the hydrostatic initialisation); a Tf
     // mappedField on its wall samples the pyrolysis region's T.
     {
-        SurfaceFilm::Primary pf{U_.get(), pt_, rho_.get(), &thermo_->T(), thermo_.get()};
+        SurfaceFilm::Primary pf{U_.get(), pt_, rho_.get(), &thermo_->T(), thermo_.get(), {}, {}};
         if (pyrolysis_ && solvePrimary_) {
             pf.mappedRegion = pyrolysis_->regionName();
             pf.wallT = [this] { return pyrolysis_->boundaryTemperature(film_->primaryPatch()); };
