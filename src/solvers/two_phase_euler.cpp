@@ -111,10 +111,6 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         faceMomentum_ = d->getOrDefault<bool>("faceMomentum", false);
         transonic_ = d->getOrDefault<bool>("transonic", false);
-        if (transonic_ && ctx_->nGhosts() > 0)
-            io::refuse("twoPhaseEulerFoamTransonic",
-                       "PIMPLE transonic yes with coupled (cyclic, processor) patches is not "
-                       "implemented yet");
         (void)d->getOrDefault<label>("nCorrectors", 1);
     }
     readGravity();
@@ -5145,8 +5141,13 @@ void TwoPhaseEulerSolver::transonicCompressibility(int i, Array<scalar>& diag, A
         scalar* L = M->ldu().lower().data();
         parallel_for(
             ni, VELA_LAMBDA(label k) {
+                // Coupled faces (cyclic, processor: the last nGhosts
+                // internal faces) are their owner row's interface
+                // coefficients, scaled with the row as OpenFOAM scales the
+                // coupled patch coefficients.
                 U[k] *= fp[v.m.owner[k]];
-                L[k] *= fp[v.m.neighbour[k]];
+                const label n = v.m.neighbour[k];
+                if (n < nc) L[k] *= fp[n];
             });
         scalar* ic = M->internalCoeffs().data();
         scalar* bc = M->boundaryCoeffs().data();

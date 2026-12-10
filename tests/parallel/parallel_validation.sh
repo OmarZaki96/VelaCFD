@@ -335,6 +335,15 @@ python3 "$HERE/../multiphase/euler_cyclic_variant.py" "$WORK/bubbleColumnReactin
     { echo "bubbleColumnReactingCyclic: cyclic variant failed"; exit 1; }
 rm -rf "$WORK/bubbleColumnReactingCyclic/constant/polyMesh"
 cases+=("bubbleColumnReactingCyclic reactingTwoPhaseEulerFoam 0.02 2_1_1 2 $eulerFields T.air T.water")
+# transonic (the processor coefficients of div(phid, p_rgh)).
+c="$WORK/bubbleColumnReactingTransonic"
+eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$c" 0.02
+fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+for k in p_rgh p_rghFinal; do
+    fd -entry "solvers/$k" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+done
+for ph in air water; do fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c/system/fvSchemes"; done
+cases+=("bubbleColumnReactingTransonic reactingTwoPhaseEulerFoam 0.02 2_2_1 4 $eulerFields T.air T.water")
 eulerCase reactingMultiphaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnMultiphase" 0.02
 cases+=("bubbleColumnMultiphase reactingMultiphaseEulerFoam 0.02 1_3_1 3 $eulerFields T.air T.water")
 eulerCase multiphaseEulerFoam bubbleColumn "$WORK/bubbleColumnMultiphaseEuler" 0.05

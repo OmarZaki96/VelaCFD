@@ -314,6 +314,12 @@ columnCase "$c" 0.05
 linearEnergy "$c"
 cyclicColumn "$c"
 cases+=("bubbleColumnCyclic 0.05")
+# transonic with the cyclic pair (the coupled coefficients of div(phid, p_rgh)).
+c="$WORK/bubbleColumnCyclicTransonic"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnTransonic" "$c"
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+cyclicColumn "$c"
+cases+=("bubbleColumnCyclicTransonic 0.05")
 c="$WORK/bubbleColumnCyclicKEpsilon"
 rm -rf "$c" && cp -r "$WORK/bubbleColumnKEpsilon" "$c"
 cyclicColumn "$c"

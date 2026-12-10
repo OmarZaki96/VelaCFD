@@ -907,7 +907,8 @@ thermophysical model, one dispersed in the other
   relaxed with p_rgh's equation factor; the pressure matrix is asymmetric
   (use PBiCGStab or GAMG), the `div(phid.<phase>,p_rgh)` scheme must not be
   a corrected one (linearUpwind, LUST: OpenFOAM refuses to scale those
-  matrices too), and coupled patches are refused with it for now.
+  matrices too). Cyclic and decomposed meshes work (gates
+  bubbleColumnCyclicTransonic and the parallel bubbleColumnReactingTransonic).
   multiphaseEulerFoam has no transonic form in v1912.
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
