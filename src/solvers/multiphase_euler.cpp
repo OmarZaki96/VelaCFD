@@ -1572,7 +1572,9 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
             parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * dv[c]; });
         }
         if (p.needReference()) M.setReference(pRefCell_, pRefValue_);
-        const bool finalInner = finalIter && finalCorr_ && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        (void)finalIter;
+        const bool finalInner = finalCorr_ && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");
