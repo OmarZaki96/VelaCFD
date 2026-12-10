@@ -256,7 +256,28 @@ void ReactingParcelSolver::evolveCloud() {
     updateCloudCarrier();
     if (cloud_->dispersion() || (limestone_ && limestone_->dispersion())) updateCloudTurbulence();
     if (!simple_ && !coal_) log_ << "Evolving " << cloud_->name() << "\n";
+    const bool filmCloud = film_ && cloud_->surfaceFilmModel();
+    const fv::FvContext& ctx = *ctx_;
+    const Patch* filmPatch =
+        filmCloud ? &ctx.patches()[static_cast<std::size_t>(film_->primaryPatch())] : nullptr;
+    if (filmCloud) {
+        // ThermoSurfaceFilm: the film thickness (SurfaceFilmModel::inject
+        // caches it before the injection) and the carrier velocity on the
+        // film's patch.
+        if (!filmAttached_) {
+            cloud_->attachFilm(filmPatch->name);
+            filmAttached_ = true;
+        }
+        const std::vector<Vec3> Ub = U_->boundary().toHost();
+        std::vector<Vec3> Uw(static_cast<std::size_t>(filmPatch->size));
+        for (label k = 0; k < filmPatch->size; ++k)
+            Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(filmPatch->start + k - ctx.nInternalFaces())];
+        cloud_->setFilmState(film_->primaryPatchDelta(), Uw);
+    }
     cloud_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
+    if (filmCloud)
+        for (const lagrangian::KinematicCloud::FilmHit& h : cloud_->takeFilmHits())
+            film_->addSources(filmPatch->start + h.patchFace, h.mass, h.momentum, h.pressure, h.energy);
     if (limestone_) limestone_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (radiation_ && !radiation_->cloudNames().empty()) updateDispersedRadiation();
     profileMark("cloud");

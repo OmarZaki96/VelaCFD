@@ -342,6 +342,13 @@ script = "tests/film/film_validation.sh"
 estimate = 200
 
 [[gate]]
+name = "surfaceFilmCloud"
+title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/film_cloud_validation.sh"
+estimate = 400
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"
@@ -353,21 +360,21 @@ name = "compressibleMultiphaseInter"
 title = "Compressible N-phase VOF (compressibleMultiphaseInterFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/compressible_multiphase_openfoam_validation.sh"
-estimate = 120
+estimate = 400
 
 [[gate]]
 name = "engine"
 title = "Engine (coldEngineFoam) validation against OpenFOAM"
 shard = "heat-a"
 script = "tests/combustion/engine_validation.sh"
-estimate = 120
+estimate = 400
 
 [[gate]]
 name = "potentialFreeSurfaceDyM"
 title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
-estimate = 120
+estimate = 400
 
 [[gate]]
 name = "simpleReactingParcel"

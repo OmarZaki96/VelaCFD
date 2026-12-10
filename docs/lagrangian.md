@@ -392,6 +392,27 @@ models, injection and transfer models, phase change, film radiation, other
 film turbulence models and forces, `zeroForcePatches`, more than one
 coupled patch and decomposed runs.
 
+Parcels and the film (`subModels surfaceFilmModel thermoSurfaceFilm` in a
+reacting or reacting multiphase cloud of reactingParcelFoam, OpenFOAM's
+`ThermoSurfaceFilm`): a parcel reaching the film's wall patch is absorbed
+(its mass, tangential momentum, impingement pressure and sensible enthalpy
+go to the film at its next step), bounces, or with `interactionType
+splashBai` (`deltaWet`, `Adry`, `Awet`, `Cf`, `parcelsPerSplash`,
+`splashParcelType`) splashes: dry or wet by the film thickness under it,
+absorbed, bounced or split into `parcelsPerSplash` new parcels thrown back
+into the gas, with OpenFOAM's random sequence (the cloud's moves then run
+in one device thread). The cloud writes the absorbed / ejected / splash
+counters to its `OutputProperties` and reads them back on restart.
+Injection with `reactingMultiphaseLookupTableInjection` (`inputFile` in
+`constant/`, `duration`, `parcelsPerSecond`, `randomise`) is supported in
+reacting multiphase clouds. Not supported yet: the film in spray clouds and
+the film's own parcel injection.
+
+The gate `tests/film/film_cloud_validation.sh` runs the splashPanel
+tutorial (drops splashing on a thermo film, 0.1 s, and a restart from
+OpenFOAM's 0.05 s output) against OpenFOAM: every step's parcel and splash
+counts are the same, and the parcels, the film and the gas agree to ~1e-10.
+
 The gate `tests/film/film_validation.sh` runs the rivuletPanel tutorial
 (0.005 s, and a restart from OpenFOAM's 0.0025 s output), kinematic and
 with a thermo film entering warmer than the gas, against OpenFOAM: the film

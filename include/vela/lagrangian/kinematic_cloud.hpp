@@ -209,6 +209,24 @@ public:
     // Uw1. deltaT: the time step (the mesh motion's velocity).
     void setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld);
     void setMeshDeltaT(double deltaT) { meshDeltaT_ = deltaT; }
+    // ThermoSurfaceFilm (subModels surfaceFilmModel thermoSurfaceFilm):
+    // parcels hitting the wall patch a surface film covers are absorbed
+    // into the film, bounce, or splash (splashBai). The solver names the
+    // film's primary patch once, and before each evolve
+    // gives the film thickness and the carrier velocity on its faces (patch
+    // order; the thickness as the film's last step left it, as
+    // SurfaceFilmModel::inject caches it). The absorbed parcels' sources
+    // (mass, tangential momentum, impingement pressure, energy, per patch
+    // face, in OpenFOAM's order) are taken after the evolve.
+    bool surfaceFilmModel() const { return film_.interaction >= 0; }
+    void attachFilm(const std::string& patchName);
+    void setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw);
+    struct FilmHit {
+        label patchFace;
+        double mass, pressure, energy;
+        Vec3 momentum;
+    };
+    std::vector<FilmHit> takeFilmHits() { return std::move(filmHits_); }
     // pairCollision is active (a colliding cloud with a pair collision model).
     bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
@@ -449,7 +467,8 @@ private:
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
         std::string name;
-        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection
+        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection,
+                       // 3 reactingMultiphaseLookupTableInjection
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -483,7 +502,18 @@ private:
         std::vector<label> triPts, triToFace, cellOwners;
         std::vector<double> triCumulative;
         std::vector<Vec3> patchNormal;
+        // reactingMultiphaseLookupTableInjection: the injectors of the
+        // inputFile (positions moved as findCellAtPosition leaves them).
+        struct TableRow {
+            Vec3 x, U;
+            double d = 0, rho = 0, mDot = 0, T = 0, Cp = 0;
+            std::vector<double> Y, YGas, YLiquid, YSolid;
+            label cell = -1;
+        };
+        std::vector<TableRow> table;
+        bool randomise = false;
     };
+    void readLookupTable(Injector& in, const std::string& rel, const io::Dictionary& d);
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
     // InjectionModel::findCellAtPosition (-1: not found).
@@ -558,8 +588,29 @@ private:
     Array<label> childCount_, childParent_;
     Array<TrackState> childState_;
     Array<Vec3> childU_;
-    Array<scalar> childT_, childCp_, childRho_, childD_, childNp_, childMass0_, childY_, childSp_;
+    Array<scalar> childT_, childCp_, childRho_, childD_, childNp_, childMass0_, childY_, childSp_, childAge_;
     HostParcels pendingChildren_;
+    // ThermoSurfaceFilm (see attachFilm).
+    struct FilmSettings {
+        int interaction = -1;  // -1 no model, 0 absorb, 1 bounce, 2 splashBai
+        label patch = -1;      // polyMesh patch
+        double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
+        int parcelsPerSplash = 2;
+        label splashParcelType = -1;
+    } film_;
+    Array<scalar> filmDelta_;
+    Array<Vec3> filmUw_, filmNf_, filmCf_;
+    // Per parcel of a move: the patch face of its film hit (-1 none) and
+    // the sources it brings.
+    Array<label> filmFace_;
+    Array<scalar> filmMass_, filmPres_, filmEnergy_;
+    Array<Vec3> filmMom_;
+    std::vector<FilmHit> filmHits_;
+    // SurfaceFilmModel / ThermoSurfaceFilm counters (since the last write,
+    // and the totals at the last write or restart).
+    mutable label filmTransferred_ = 0, filmSplashed_ = 0;
+    mutable label filmTransferred0_ = 0, filmInjected0_ = 0, filmSplashed0_ = 0;
+    static constexpr int kMaxSplash = 8;
 };
 
 }  // namespace vela::lagrangian

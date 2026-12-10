@@ -82,6 +82,12 @@ def main():
             name = f"{name} - {off}"
         if zero_mean:
             A, B = remove_mean(A), remove_mean(B)
+        # A uniform field against a list (OpenFOAM writes `uniform` only
+        # when every value is bit-identical): the uniform value everywhere.
+        if len(A) == 1 and len(B) > 1:
+            A = A * len(B)
+        elif len(B) == 1 and len(A) > 1:
+            B = B * len(A)
         if len(A) != len(B):
             print(f"  {name}: size {len(A)} vs {len(B)}  FAILED")
             ok = False
