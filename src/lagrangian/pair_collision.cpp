@@ -211,6 +211,12 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
     const PolyMesh& pm = mesh.mesh();
     for (const Patch& p : pm.patches) {
         const std::string& t = p.type;
+        // An untransformed cyclicAMI adds no referred interactions in a
+        // serial run (InteractionLists only refers cells through coupling
+        // transforms); the direct lists are geometric.
+        const std::string& tr = p.coupling.transform;
+        if (t == "cyclicAMI" && (tr.empty() || tr == "unknown" || tr == "coincidentFullMatch" || tr == "noOrdering"))
+            continue;
         if (t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic" ||
             t == "cyclicSlip")
             refuse("pairCollision", file + ": pair collisions across coupled patches (" + p.name +
@@ -484,6 +490,21 @@ void PairCollision::cellOccupancy(const ParcelArrays& P) {
         list[static_cast<std::size_t>(fill[static_cast<std::size_t>(st[k].cell)]++)] = static_cast<label>(k);
     occOffsets_.assign(off);
     occ_.assign(list);
+}
+
+void PairCollision::meshMoved() {
+    using sz = std::size_t;
+    const PolyMesh& pm = mesh_.mesh();
+    std::vector<Vec3> centre(static_cast<sz>(pm.nFaces())), normal(static_cast<sz>(pm.nFaces()));
+    const auto& Sf = mesh_.geometry().faceAreas;
+    for (std::size_t i = 0; i < pm.patches.size(); ++i)
+        if (pm.patches[i].type == "wall")
+            for (label f = pm.patches[i].start; f < pm.patches[i].start + pm.patches[i].size; ++f) {
+                centre[static_cast<sz>(f)] = faceCentreOF(pm, f);
+                normal[static_cast<sz>(f)] = normalisedOF(Sf[static_cast<sz>(f)]);
+            }
+    faceCentre_.assign(centre);
+    faceNormal_.assign(normal);
 }
 
 void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& wallU) {

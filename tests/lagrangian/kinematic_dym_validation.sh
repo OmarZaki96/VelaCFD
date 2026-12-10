@@ -21,6 +21,12 @@
 #             stator, cyclicAMI between them, cellPoint U from the moving
 #             walls) without pair collisions, to 0.05 s: parcels cross the
 #             rotating AMI (checked: some parcel changes cell zone)
+#   collide   the mixerVesselAMI2D tutorial as it is (pairCollision with
+#             2 move-collide sub-cycles: the tets move over each
+#             sub-cycle's part of the mesh motion; wall contacts with the
+#             moving rotor and stator), to 5 ms: every parcel and the
+#             cloud summary of every step (contacts start after ~2.5 ms;
+#             checked: rotational kinetic energy appears)
 #   restart   moving, restarted at 0.05 s from OpenFOAM's own output
 #             (moved points, lagrangian and uniform/lagrangian state;
 #             the injector removed, see below)
@@ -121,6 +127,11 @@ edit "$WORK/mixer/system/controlDict" "re.sub(r'\nwriteFormat\s+[^;]*;', '\nwrit
 edit "$WORK/mixer/constant/kinematicCloudProperties" "re.sub(r'collisionModel\s+\w+;', 'collisionModel none;', s)"
 (cd "$WORK/mixer" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1) ||
     { echo "mixer blockMesh failed"; exit 1; }
+rm -rf "${WORK:?}/collide"
+cp -r "$WORK/mixer" "$WORK/collide"
+cp "$MIXER/constant/kinematicCloudProperties" "$WORK/collide/constant/"
+chmod u+w "$WORK/collide/constant/kinematicCloudProperties"
+setControl "$WORK/collide" 0.005 0.0025
 
 fail=0
 runOF() {
@@ -170,7 +181,7 @@ compareCase() {  # name times...
     [ "$ok" = 1 ] && echo "== $name: PASS" || { echo "== $name: FAIL"; fail=1; }
 }
 
-for name in moving noslip mixer; do
+for name in moving noslip mixer collide; do
     rm -rf "${WORK:?}/${name}_vela"
     cp -r "$WORK/$name" "$WORK/${name}_vela"
 done
@@ -178,17 +189,23 @@ rm -rf "${WORK:?}/noslip_control"
 cp -r "$WORK/noslip" "$WORK/noslip_control"
 motion "$WORK/noslip_control" 8.008
 
-for name in moving noslip mixer; do runOF "$WORK/$name"; done
+for name in moving noslip mixer collide; do runOF "$WORK/$name"; done
 runVela "$WORK/moving_vela"
 grep -q "^VelaCFD .* vela (icoUncoupledKinematicParcelDyMFoam)" "$WORK/moving_vela/log.vela" ||
     { echo "vela did not run icoUncoupledKinematicParcelDyMFoam"; fail=1; }
 runVela "$WORK/noslip_vela"
 runVela "$WORK/mixer_vela"
+runVela "$WORK/collide_vela"
 runVela "$WORK/noslip_control"
 
 compareCase moving 0.05 0.1
 compareCase noslip 0.025 0.05
 compareCase mixer 0.025 0.05
+compareCase collide 0.0025 0.005
+grep -q "move-collide subCycles" "$WORK/collide/log.of" ||
+    { echo "collide case: no move-collide sub-cycles"; fail=1; }
+grep -q "Rotational kinetic energy       = [1-9]" "$WORK/collide/log.of" ||
+    { echo "collide case: no contact (no rotational kinetic energy)"; fail=1; }
 # Some parcel crossed the AMI between the rotor and the stator zone.
 python3 - "$WORK/mixer" <<'PY' || { echo "mixer case: no parcel crossed the AMI"; fail=1; }
 import re, sys

@@ -148,6 +148,7 @@ enum class Kind {
     icoUncoupledKinematicParcel,
     icoUncoupledKinematicParcelDyM,
     uncoupledKinematicParcel,
+    uncoupledKinematicParcelDyM,
     dpm,
     mppic,
     electrostatic,
@@ -222,6 +223,8 @@ const std::vector<Application> applications = {
      "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
     {"icoUncoupledKinematicParcelDyMFoam", Kind::icoUncoupledKinematicParcelDyM,
      "icoUncoupledKinematicParcelFoam on a moving mesh (dynamicMeshDict; -cloud <name>)"},
+    {"uncoupledKinematicParcelDyMFoam", Kind::uncoupledKinematicParcelDyM,
+     "uncoupledKinematicParcelFoam on a moving mesh (dynamicMeshDict; -cloud <name>)"},
     {"uncoupledKinematicParcelFoam", Kind::uncoupledKinematicParcel,
      "passive transport of one kinematic particle cloud in a given compressible flow (psiThermo; -cloud <name>)"},
     {"DPMFoam", Kind::dpm,
@@ -647,6 +650,9 @@ int main(int argc, char** argv) {
             case Kind::uncoupledKinematicParcel:
                 if (!o.cloud.empty()) solvers::UncoupledKinematicParcelSolver::cloudName() = o.cloud;
                 return apps::runSolver<solvers::UncoupledKinematicParcelSolver>(o, label.c_str());
+            case Kind::uncoupledKinematicParcelDyM:
+                if (!o.cloud.empty()) solvers::UncoupledKinematicParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::UncoupledKinematicParcelDyMSolver>(o, label.c_str());
             case Kind::dpm:
                 if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
                 return apps::runSolver<solvers::DPMSolver>(o, label.c_str());

@@ -64,6 +64,11 @@ public:
     // (TrackMeshView::amiReceive); empty to clear.
     void setAmiReceive(const std::vector<label>& receive);
     bool hasAmi() const { return !amiReceiveHost_.empty(); }
+    // particle::stepFractionSpan of the current sub-cycle ((0, 1) outside).
+    void setStepFractionSpan(scalar start, scalar scale) const {
+        spanStart_ = start;
+        spanScale_ = scale;
+    }
     bool moving() const { return moving_; }
     // cell::centre of cell c with the points p.
     Vec3 cellCentreOF(label c, const std::vector<Vec3>& p) const;
@@ -74,6 +79,7 @@ private:
     std::vector<Vec3> oldPointsHost_, ccOldHost_, ccNewHost_;
     Array<Vec3> oldPoints_, ccOld_, ccNew_;
     std::vector<label> amiReceiveHost_;
+    mutable scalar spanStart_ = 0, spanScale_ = 1;
     Array<label> amiReceive_;
     const PolyMesh& mesh_;
     const MeshGeometry& geometry_;

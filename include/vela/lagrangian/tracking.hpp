@@ -76,6 +76,10 @@ struct TrackMeshView {
     // (cyclicAMIPolyPatch::pointFace), -1 if none, -2 for faces of other
     // patches. Null without cyclicAMI patches.
     const label* amiReceive = nullptr;
+    // particle::stepFractionSpan: in a sub-cycle of the time step (the
+    // move-collide sub-cycles of a colliding cloud) the tets move over the
+    // part [spanStart, spanStart + spanScale] of the mesh motion.
+    scalar spanStart = 0, spanScale = 1;
 };
 
 // Particle position state: barycentric coordinates in the tet (cell,
@@ -124,7 +128,7 @@ VELA_HD inline void movingTetGeometry(const TrackMeshView& m, const TrackState& 
                                       Vec3 g1[4]) {
     label tri[3];
     faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
-    const scalar f0 = s.stepFraction, f1 = fraction;
+    const scalar f0 = m.spanStart + s.stepFraction * m.spanScale, f1 = fraction * m.spanScale;
     const Vec3 cO = m.cellCentresOld[s.cell], cN = m.cellCentresNew[s.cell];
     g0[0] = lerpOF(cO, cN, f0);
     g1[0] = f1 * (cN - cO);
@@ -443,6 +447,11 @@ VELA_HD inline scalar trackToMovingTri(const TrackMeshView& m, TrackState& s, co
 VELA_HD inline scalar trackToTri(const TrackMeshView& m, TrackState& s, const Vec3& x1, scalar fraction, int& tetTri,
                                  bool& ok) {
     return m.moving ? trackToMovingTri(m, s, x1, fraction, tetTri, ok) : trackToStationaryTri(m, s, x1, fraction, tetTri);
+}
+
+// particle::currentTimeFraction.
+VELA_HD inline scalar currentTimeFraction(const TrackMeshView& m, const TrackState& s) {
+    return m.spanStart + s.stepFraction * m.spanScale;
 }
 
 // particle::patchData on a moving mesh: the velocity of the wall at the

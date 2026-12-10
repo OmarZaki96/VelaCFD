@@ -3321,7 +3321,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     const label bf = s.face - m.nInternalFaces;
                                     wHit[0] = 1;
                                     const Vec3 w1 = wU1[bf], w0 = wU0[bf];
-                                    const Vec3 Ub = lerpOF(w0, w1, s.stepFraction);
+                                    const Vec3 Ub = lerpOF(w0, w1, currentTimeFraction(m, s));
                                     auto nn = [&nw](const Vec3& v) {
                                         return Vec3{nw.x * nw.x * v.x + nw.x * nw.y * v.y + nw.x * nw.z * v.z,
                                                     nw.y * nw.x * v.x + nw.y * nw.y * v.y + nw.y * nw.z * v.z,
@@ -4797,11 +4797,29 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         const label nSub = collision_->nSubCycles(parcels_, deltaT);
         if (nSub > 1) log_ << "    " << nSub << " move-collide subCycles\n";
         const scalar dt = static_cast<scalar>(nSub > 1 ? deltaT / static_cast<double>(nSub) : deltaT);
+        // On a moving mesh each sub-cycle tracks through its part of the
+        // mesh motion (particle::stepFractionSpan, from the sub-cycle times
+        // as Time::subCycle and operator++ accumulate them).
+        const bool spans = nSub > 1 && mesh_.moving();
+        const double meshDt0 = meshDeltaT_;
+        double tSub = time - deltaT;
+        if (mesh_.moving()) collision_->meshMoved();
         for (label k = 0; k < nSub; ++k) {
+            if (spans) {
+                const double dts = deltaT / static_cast<double>(nSub);
+                tSub = tSub + dts;
+                mesh_.setStepFractionSpan(static_cast<scalar>(((tSub - dts) - (time - deltaT)) / deltaT),
+                                          static_cast<scalar>(dts / deltaT));
+                meshDeltaT_ = dts;
+            }
             halfStep(dt);
             linearTrack(dt);
             collision_->collide(parcels_, dt, *Ub_);
             halfStep(dt);
+        }
+        if (spans) {
+            mesh_.setStepFractionSpan(0, 1);
+            meshDeltaT_ = meshDt0;
         }
     }
     if (coupled_) {

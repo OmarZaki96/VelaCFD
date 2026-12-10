@@ -19,6 +19,10 @@
 #   kOmegaSST the same with k and omega (epsilon = betaStar k omega)
 #   gradient  kEpsilon with gradientDispersionRAS (along -grad(k))
 #   restart   kEpsilon restarted at 0.05 s from OpenFOAM's output, to 0.1 s
+#   dym       gradient as uncoupledKinematicParcelDyMFoam with the whole
+#             mesh rotating (solidBody rotatingMotion), to 0.05 s: tracking
+#             through moving tets, grad(k) on the moved mesh, positions of
+#             a non-colliding cloud written in the new geometry
 #
 # Must-fail control: laminar with the Sutherland coefficient As changed by
 # 0.1% in the VelaCFD copy (the carrier viscosity); it must FAIL.
@@ -188,6 +192,22 @@ makeCase gradient kEpsilon gradientDispersionRAS
 for c in laminar kEpsilon kOmegaSST gradient; do
     copyCase "$c" "${c}_vela"
 done
+copyCase gradient dym
+cat > "$WORK/dym/constant/dynamicMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs ("libfvMotionSolvers.so");
+solver solidBody;
+solidBodyCoeffs
+{
+    solidBodyMotionFunction rotatingMotion;
+    rotatingMotionCoeffs { origin (0.15 0.25 0); axis (0 0 1); omega 8; }
+}
+EOF
+edit "$WORK/dym/system/controlDict" "re.sub(r'\napplication\s+[^;]*;', '\napplication uncoupledKinematicParcelDyMFoam;', s)"
+edit "$WORK/dym/system/controlDict" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime 0.05;', s)"
+edit "$WORK/dym/system/controlDict" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval 0.025;', s)"
+copyCase dym dym_vela
 copyCase laminar control
 edit "$WORK/control/constant/thermophysicalProperties" "s.replace('As 1.4792e-06', 'As 1.48068e-06')"
 
@@ -200,11 +220,14 @@ grep -q "^VelaCFD .* vela (uncoupledKinematicParcelFoam)" "$WORK/laminar_vela/lo
 grep -q "Selecting dispersion model stochasticDispersionRAS" "$WORK/kEpsilon/log.of" ||
     { echo "kEpsilon case: OpenFOAM did not select the dispersion model"; fail=1; }
 runVela "$WORK/control"
+(cd "$WORK/dym" && uncoupledKinematicParcelDyMFoam > log.of 2>&1) || { echo "OpenFOAM failed in dym"; tail "$WORK/dym/log.of"; exit 1; }
+runVela "$WORK/dym_vela"
 
 compareCase laminar 0.05 0.1
 compareCase kEpsilon 0.05 0.1
 compareCase kOmegaSST 0.05 0.1
 compareCase gradient 0.05 0.1
+compareCase dym 0.025 0.05
 
 # Restart from OpenFOAM's 0.05 s output.
 for c in restart restart_vela; do

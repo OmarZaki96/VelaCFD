@@ -87,9 +87,6 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
                                muP_.size() ? &muP_ : nullptr);
     }
     if (motion_) {
-        if (cloud_->pairCollisions())
-            io::refuse("dynamicMesh", "constant/" + cloudName() +
-                                          "Properties: pair collisions on a moving mesh are not supported yet");
         setupMeshMotion();
     }
     updateAmiCrossing();
@@ -97,12 +94,13 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
     reportNotices(false);
 }
 
+namespace {
+
 // cyclicAMIPolyPatch::pointFace: v1912's AMI tgtPointFace/srcPointFace take
 // the first overlapping neighbour face that the ray (FULL_RAY) hits or
 // misses eligibly, which is the first face of the AMI addressing unless all
 // its triangles are degenerate.
-void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
-    const PolyMesh& pm = *polyMesh_;
+void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm) {
     bool any = false;
     for (const auto& pt : pm.patches) {
         if (pt.type == "cyclicAMI") {
@@ -113,7 +111,7 @@ void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
         }
     }
     if (!any) return;
-    const Couplings& cp = mesh_->couplings();
+    const Couplings& cp = fm.couplings();
     const label nb = pm.nFaces() - pm.nInternalFaces();
     std::vector<label> recv(static_cast<std::size_t>(nb), -2);
     for (label g = 0; g < cp.nGhosts; ++g) {
@@ -128,20 +126,27 @@ void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
         const label k1 = cp.donorOffsets[static_cast<std::size_t>(g) + 1];
         recv[static_cast<std::size_t>(f - pm.nInternalFaces())] = k < k1 ? cp.donorFaces[static_cast<std::size_t>(k)] : -1;
     }
-    trackMesh_->setAmiReceive(recv);
+    tm.setAmiReceive(recv);
 }
 
-void IcoUncoupledKinematicParcelSolver::updateWallVelocity() {
+// KinematicCloud::patchData: U's boundary values and fixesValue flags.
+void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud) {
     // Per PolyMesh boundary face (the boundary arrays share its numbering).
-    const std::vector<Vec3> Ub = U_->boundary().toHost();
+    const std::vector<Vec3> Ub = U.boundary().toHost();
     std::vector<char> fix(Ub.size(), 0);
-    for (label i = 0; i < U_->nPatches(); ++i) {
-        const auto& pf = U_->patchField(i);
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const auto& pf = U.patchField(i);
         if (!pf.fixesValue()) continue;
         for (label k = 0; k < pf.size(); ++k) fix[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
     }
-    cloud_->setWallVelocity(Ub, fix, true);
+    cloud.setWallVelocity(Ub, fix, true);
 }
+
+}  // namespace
+
+void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() { setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_); }
+
+void IcoUncoupledKinematicParcelSolver::updateWallVelocity() { setCloudWallVelocity(*U_, *cloud_); }
 
 // mesh.update(); U.correctBoundaryConditions(): the points move to the new
 // time; the particles keep their barycentric coordinates and are tracked
@@ -243,11 +248,14 @@ std::string& UncoupledKinematicParcelSolver::cloudName() {
     return name;
 }
 
-UncoupledKinematicParcelSolver::UncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
+UncoupledKinematicParcelSolver::UncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log,
+                                                               bool movingMesh)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [movingMesh] {
           Setup s;
           s.passive = true;
           s.writePhi = false;
+          s.movingMesh = movingMesh;
+          s.writeUf = false;
           return s;
       }()) {
     const fv::FvContext& ctx = *ctx_;
@@ -316,7 +324,32 @@ UncoupledKinematicParcelSolver::UncoupledKinematicParcelSolver(const std::string
         cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr,
                                muP_.size() ? &muP_ : nullptr);
     }
+    if (motion_) setupMeshMotion();
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
+    setCloudWallVelocity(*U_, *cloud_);
     reportNotices(false);
+}
+
+// As icoUncoupledKinematicParcelDyMFoam: mesh.update(),
+// U.correctBoundaryConditions(), then the cloud's geometry follows (and
+// gradientDispersionRAS's grad(k), which OpenFOAM computes every step).
+void UncoupledKinematicParcelSolver::moveMeshAndCloudGeometry() {
+    const std::vector<Vec3> oldPoints = polyMesh_->points;
+    moveMesh(false, true);
+    U_->correctBoundaryConditions();
+    polyGeometry_ = computeGeometry(*polyMesh_);
+    trackMesh_->movePoints(oldPoints);
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
+    if (pointInterp_) {
+        const fv::volScalarField& mu = thermo_->mu();
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        if (rhoP_.size()) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
+        if (UP_.size()) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
+        if (muP_.size()) pointInterp_->interpolate(mu.internal(), mu.boundary(), muP_);
+    }
+    if (cloud_->dispersion() && cloud_->gradientDispersion())
+        gradk_ = fv::fvc::grad(*k_, schemes_.grad("grad(k)")).internal().clone();
+    setCloudWallVelocity(*U_, *cloud_);
 }
 
 UncoupledKinematicParcelSolver::~UncoupledKinematicParcelSolver() = default;
@@ -422,6 +455,8 @@ int UncoupledKinematicParcelSolver::run() {
         log_ << "Time = " << time_->timeName() << "\n\n";
         mem::orderFreeBlocks();
         clearSolverRecords();
+        if (motion_) moveMeshAndCloudGeometry();
+        cloud_->setMeshDeltaT(time_->deltaT());
         log_ << "Evolving " << cloud_->name() << "\n";
         cloud_->evolve(time_->value(), time_->deltaT());
         profileMark("cloud");

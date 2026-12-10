@@ -329,6 +329,8 @@ TrackMeshView TrackMesh::view() const {
         v.cellCentresNew = ccNew_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
+    v.spanStart = spanStart_;
+    v.spanScale = spanScale_;
     return v;
 }
 
@@ -353,6 +355,8 @@ TrackMeshView TrackMesh::hostView() const {
         v.cellCentresNew = ccNewHost_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
+    v.spanStart = spanStart_;
+    v.spanScale = spanScale_;
     return v;
 }
 

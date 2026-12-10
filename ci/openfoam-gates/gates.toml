@@ -395,14 +395,14 @@ name = "uncoupledKinematic"
 title = "Kinematic cloud in a compressible flow (uncoupledKinematicParcelFoam) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/lagrangian/uncoupled_kinematic_validation.sh"
-estimate = 80
+estimate = 150
 
 [[gate]]
 name = "kinematicDyM"
 title = "Kinematic cloud on a moving mesh (icoUncoupledKinematicParcelDyMFoam) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/lagrangian/kinematic_dym_validation.sh"
-estimate = 480
+estimate = 720
 
 [[gate]]
 name = "heterogeneous"

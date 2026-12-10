@@ -64,7 +64,8 @@ public:
     // -cloud <name> (set by the app before construction).
     static std::string& cloudName();
 
-    UncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: uncoupledKinematicParcelDyMFoam.
+    UncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~UncoupledKinematicParcelSolver() override;
     int run() override;
 
@@ -92,6 +93,14 @@ private:
     io::FieldData kData_, epsilonData_;
     Array<scalar> rhoP_, muP_, epsilonC_;
     Array<Vec3> UP_, gradk_;
+    void moveMeshAndCloudGeometry();
+};
+
+// uncoupledKinematicParcelDyMFoam.
+class UncoupledKinematicParcelDyMSolver : public UncoupledKinematicParcelSolver {
+public:
+    UncoupledKinematicParcelDyMSolver(const std::string& caseDir, std::ostream& log)
+        : UncoupledKinematicParcelSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers
