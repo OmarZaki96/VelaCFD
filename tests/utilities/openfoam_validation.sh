@@ -876,6 +876,72 @@ EOF
     write_dpd "$D/periodicAMI/system/decomposeParDict" simple "2 1 1"
     decompose_pair decompose_periodicAMIZero "$D/periodicAMI" pass
 
+    # sixDoFRigidBodyDisplacement point patches (controlDict libs): the
+    # motion state, body, restraints, constraints (parallel-axes inertia
+    # about a plane constraint's centre), solver, initialPoints mapped per
+    # processor point (from the patch, or from a list after reconstructPar).
+    cp -r "$TUT/multiphase/compressibleInterDyMFoam/laminar/sphereDrop" "$D/sphereDrop"
+    prepare "$D/sphereDrop"
+    write_dpd "$D/sphereDrop/system/decomposeParDict" simple "2 1 1"
+    decompose_pair decompose_sphereDrop "$D/sphereDrop" pass
+    rm -rf "$D/sixDoFBody" && cp -r "$D/sphereDrop" "$D/sixDoFBody" && rm -rf "$D/sixDoFBody"/processor*
+    python3 - "$D/sixDoFBody" <<'SDEOF'
+import sys
+p = sys.argv[1] + '/0/pointDisplacement'
+s = open(p).read()
+i = s.index('    sphere\n')
+j = s.index('\n    }\n', s.index('value', i)) + 7
+new = '''    sphere
+    {
+        type            sixDoFRigidBodyDisplacement;
+        centreOfMass    (0.01 0.147 0.002);
+        momentOfInertia (2e-3 2e-3 3e-3);
+        velocity        (0 -3.77 0.1);
+        angularMomentum (0 0 1e-4);
+        mass            2.08e-3;
+        rho             rhoInf;
+        rhoInf          1000;
+        g               (0 -9.81 0);
+        report          on;
+        restraints
+        {
+            spring1 { sixDoFRigidBodyMotionRestraint linearSpring; anchor (0 0.2 0); refAttachmentPt (0 0.15 0); stiffness 10; damping 0.1; restLength 0.05; }
+            damp1 { sixDoFRigidBodyMotionRestraint sphericalAngularDamper; coeff 0.3; }
+            ang1 { sixDoFRigidBodyMotionRestraint linearAxialAngularSpring; axis (0 0 2); stiffness 1; damping 0.2; }
+            chain { sixDoFRigidBodyMotionRestraint linearSpringDamper; refAttachmentPt (0 0.15 0); wn 2; restLength 0.1; numberOfChains 3; frelax 0.7; }
+            sph { sixDoFRigidBodyMotionRestraint sphericalAngularSpring; referenceOrientation (1 0 0 0 1 0 0 0 1); stiffness 2; damping 0.1; }
+            lind { sixDoFRigidBodyMotionRestraint linearDamper; coeff 0.5; }
+        }
+        constraints
+        {
+            maxIterations 500;
+            plane1 { sixDoFRigidBodyMotionConstraint plane; centreOfRotation (0 0.15 0); normal (0 0 3); }
+            axis1 { sixDoFRigidBodyMotionConstraint axis; axis (0 0 4); }
+        }
+        solver { type CrankNicolson; voc 0.4; }
+        value           uniform (0 0 0);
+    }
+'''
+open(p, 'w').write(s[:i] + new + s[j:])
+SDEOF
+    decompose_pair decompose_sixDoFBody "$D/sixDoFBody" pass
+    (
+        cd "$D/sixDoFBody"
+        decomposePar >log.decomposeInit 2>&1 && reconstructPar -withZero >log.reconstructInit 2>&1
+        rm -rf processor*
+        python3 - 0/pointDisplacement <<'SVEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index('    sphere')
+j = s.index('value', s.index('initialPoints', i))
+k = s.index(';', s.index(')', j))
+open(p, 'w').write(s[:j] + 'value uniform (0 0 0)' + s[k:])
+SVEOF
+    )
+    write_dpd "$D/sixDoFBody/system/decomposeParDict" simple "1 2 1"
+    decompose_pair decompose_sixDoFInitialPoints "$D/sixDoFBody" pass
+
     # controlDict libs: their patch types in their real form (freeSurface*
     # of interfaceTrackingFvMesh; kqRWallFunction and point
     # uniformFixedValue with fvMotionSolvers; a regex entry on an empty
