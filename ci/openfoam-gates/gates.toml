@@ -434,3 +434,10 @@ title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/cavitating_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "exprBC"
+title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/expr_bc_validation.sh"
+estimate = 3

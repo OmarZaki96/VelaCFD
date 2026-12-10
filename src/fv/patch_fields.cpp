@@ -8,6 +8,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/expr_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
@@ -687,6 +688,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "surfaceNormalFixedValue",
             "fixedMean",
             "scaledFixedValue",
+            "exprFixedValue, exprMixed (scalars and vectors)",
             "mapped",
             "mappedVelocityFlux",
             "pressurePIDControlInletVelocity",
@@ -832,6 +834,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec);
+        }
+    }
+    if (t == "exprFixedValue" || t == "exprMixed") {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            return std::make_unique<ExprPatchField<T>>(ctx, patchi, spec, t == "exprMixed");
+        } else {
+            wrongRank<T>(t, p, "scalar or vector");
         }
     }
     if (t == "scaledFixedValue") {
