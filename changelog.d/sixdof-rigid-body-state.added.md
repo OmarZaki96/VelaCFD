@@ -1,0 +1,1 @@
+- `sixDoFRigidBodyState` function object: reports the sixDoF body's centres, Euler angles, velocity and angular velocity. Matches OpenFOAM v1912 on the sixDoF gates.

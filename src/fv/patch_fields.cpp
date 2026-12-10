@@ -653,6 +653,9 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "overset (overPimpleDyMFoam)",
             "fixedFluxPressure",
             "tractionDisplacement (solidDisplacementFoam)",
+            "fixedIncidentRadiation (pyrolysis regions of fireFoam)",
+            "totalFlowRateAdvectiveDiffusive (fireFoam)",
+            "mappedFlowRate (fireFoam with a pyrolysis region)",
             "totalPressure",
             "uniformTotalPressure",
             "prghTotalHydrostaticPressure (fireFoam)",
@@ -674,6 +677,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedMean",
             "scaledFixedValue",
             "mapped",
+            "mappedVelocityFlux",
+            "pressurePIDControlInletVelocity",
             "codedFixedValue",
             "codedMixed",
             "freestream",
@@ -796,6 +801,20 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<CodedPatchField<T>>(ctx, patchi, spec, t == "codedMixed");
         }
     }
+    if (t == "pressurePIDControlInletVelocity") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<PressurePIDControlInletVelocityPatchField>(ctx, patchi, spec);
+        }
+    }
+    if (t == "mappedVelocityFlux") {
+        if constexpr (!std::is_same_v<T, Vec3>) {
+            wrongRank<T>(t, p, "vector");
+        } else {
+            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec, true);
+        }
+    }
     if (t == "mapped") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -838,6 +857,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     // iteration through MixedPatchField::refGrad(); starts at zero.
     // tractionDisplacement (solidDisplacementFoam): the gradient is set by
     // the solver from the traction and pressure before each D equation.
+    // fixedIncidentRadiation (pyrolysis regions): a fixed gradient the
+    // region model sets each step; zero until then.
+    if (t == "fixedIncidentRadiation") {
+        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
+        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
+    }
     if (t == "tractionDisplacement") {
         if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
@@ -948,6 +973,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "fanPressure") return std::make_unique<FanPressurePatchField>(ctx, patchi, spec);
         if (t == "phaseHydrostaticPressure")
             return std::make_unique<PhaseHydrostaticPressurePatchField>(ctx, patchi, spec);
+        if (t == "totalFlowRateAdvectiveDiffusive")
+            return std::make_unique<TotalFlowRateAdvectiveDiffusivePatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
         if (t == "prghTotalHydrostaticPressure")
@@ -993,6 +1020,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "mappedFlowRate") return std::make_unique<MappedFlowRatePatchField>(ctx, patchi, spec);
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "surfaceNormalFixedValue")
@@ -1017,7 +1045,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "swirlInletVelocity") return std::make_unique<SwirlInletVelocityPatchField>(ctx, patchi, spec);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
+            t == "mappedFlowRate" || t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
             t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" ||
             t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
             t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
