@@ -16,6 +16,7 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/foam_eigen.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
@@ -39,97 +40,10 @@ io::DimensionSet perLength(const io::DimensionSet& a, double power) {
 }
 
 // The middle eigenvalue of a general tensor as OpenFOAM v1912's
-// eigenValues(tensor) finds it: the characteristic cubic x^3 + b x^2 + c x +
-// d solved by its closed form (one root evaluated directly, the others from
-// a linear and a quadratic equation), complex roots taken as 0, then the
-// three sorted.
-struct Root {
-    int type;  // 0 real, 1 complex, 2 +inf, 3 -inf, 4 nan
-    scalar x;
-};
-VELA_HD scalar signOf(scalar x) { return x >= 0 ? scalar(1) : scalar(-1); }
-VELA_HD Root linearRoot(scalar a, scalar b) {
-    if (a == 0) return {4, 0};
-    if (fabs(b / scalar(1e300)) >= fabs(a)) return {signOf(a) == signOf(b) ? 3 : 2, 0};
-    return {0, -b / a};
-}
-VELA_HD void quadraticRoots(scalar a, scalar b, scalar c, Root* r) {
-    if (a == 0) {
-        r[0] = linearRoot(b, c);
-        r[1] = {4, 0};
-        return;
-    }
-    const scalar disc = b * b / 4 - a * c;
-    if (disc == 0) {
-        r[0] = r[1] = linearRoot(a, b / 2);
-    } else if (disc > 0) {
-        const scalar x = -b / 2 - signOf(b) * sqrt(disc);
-        r[0] = linearRoot(-a, x);
-        r[1] = linearRoot(-x, c);
-    } else {
-        r[0] = r[1] = {1, 0};
-    }
-}
+// eigenValues(tensor) finds it.
 VELA_HD scalar tensorMiddleEigenvalue(const scalar t[3][3]) {
-    const scalar b = -t[0][0] - t[1][1] - t[2][2];
-    const scalar c = t[0][0] * t[1][1] + t[0][0] * t[2][2] + t[1][1] * t[2][2] - t[0][1] * t[1][0] - t[1][2] * t[2][1] -
-                     t[2][0] * t[0][2];
-    const scalar d = -t[0][0] * t[1][1] * t[2][2] - t[0][1] * t[1][2] * t[2][0] - t[0][2] * t[2][1] * t[1][0] +
-                     t[0][0] * t[1][2] * t[2][1] + t[1][1] * t[2][0] * t[0][2] + t[2][2] * t[0][1] * t[1][0];
-    const scalar a = 1;
-    Root r[3];
-    const scalar p = c * a - b * b / 3;
-    const scalar q = b * b * b * scalar(2) / 27 - b * c * a / 3 + d * a * a;
-    const scalar disc = p * p * p / 27 + q * q / 4;
-    const scalar sqrt3 = sqrt(scalar(3));
-    scalar x = 0;
-    bool done = false;
-    if (disc == 0 && p == 0) {
-        r[0] = r[1] = r[2] = linearRoot(a, b / 3);
-        done = true;
-    } else if (disc == 0) {
-        if (q * b > 0) {
-            x = -2 * cbrt(q / 2) - b / 3;
-        } else {
-            x = cbrt(q / 2) - b / 3;
-            r[0] = r[1] = linearRoot(-a, x);
-            r[2] = linearRoot(x * x, a * d);
-            done = true;
-        }
-    } else if (disc < 0) {
-        const scalar wCbRe = -q / 2, wCbIm = sqrt(-disc);
-        const scalar wAbs = cbrt(hypot(wCbRe, wCbIm));
-        const scalar wArg = atan2(wCbIm, wCbRe) / 3;
-        const scalar wRe = wAbs * cos(wArg), wIm = wAbs * sin(wArg);
-        x = b > 0 ? -wRe - fabs(wIm) * sqrt3 - b / 3 : 2 * wRe - b / 3;
-    } else {
-        const scalar wCb = -q / 2 - signOf(q) * sqrt(disc);
-        const scalar w = cbrt(wCb);
-        const scalar tt = w - p / (3 * w);
-        if (p + tt * b < 0) {
-            x = tt - b / 3;
-        } else {
-            const scalar xRe = -tt / 2 - b / 3, xIm = sqrt3 / 2 * (w + p / 3 / w);
-            x = -a * a * d / (xRe * xRe + xIm * xIm);
-            r[0] = linearRoot(-a, x);
-            quadraticRoots(a * x, x * x + b * x, -a * d, r + 1);
-            done = true;
-        }
-    }
-    if (!done) {
-        r[0] = linearRoot(-a, x);
-        quadraticRoots(-x * x, c * x + a * d, d * x, r + 1);
-    }
     scalar l[3];
-    for (int k = 0; k < 3; ++k) {
-        // Complex: 0 (OpenFOAM warns); nan: OpenFOAM stops (taken as 0 here,
-        // unreachable for a = 1).
-        l[k] = r[k].type == 0 ? r[k].x : r[k].type == 2 ? scalar(1e300) : r[k].type == 3 ? scalar(-1e300) : 0;
-    }
-    scalar tmp;
-    if (l[0] > l[1]) tmp = l[0], l[0] = l[1], l[1] = tmp;
-    if (l[1] > l[2]) tmp = l[1], l[1] = l[2], l[2] = tmp;
-    if (l[0] > l[1]) tmp = l[0], l[0] = l[1], l[1] = tmp;
+    foamEigen::eigenValues(t, l);
     return l[1];
 }
 

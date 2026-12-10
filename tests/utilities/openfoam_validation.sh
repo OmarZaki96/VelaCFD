@@ -179,6 +179,11 @@
 #                 -dry-run, -verbose, named fields, -withZero, -constant,
 #                 -time ranges, -processor, .gz/hidden/backup names, a bad
 #                 method); control
+#   surfaceInertia  `vela surfaceInertia` against surfaceInertia: log and
+#                 axes.obj for the flange, blob and bullet geometries (solid,
+#                 -shellProperties, -density, -referencePoint) and generated
+#                 boxes (rotated, permuted axes, inside-out, OBJ, a degenerate
+#                 triangle); control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -3705,6 +3710,88 @@ if selected foamRestoreFields; then
     rf processorDry proc proc -method mean -processor -dry-run -time 0.2
     rf badMethod case case -method average
     rf control case caseExtra -method mean -time 0.2
+    rm -rf "${S:?}"
+fi
+if selected surfaceInertia; then
+    S=$WORK/si-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    for g in flange blob bullet; do zcat "$TUT/resources/geometry/$g.stl.gz" >"$S/$g.stl"; done
+    python3 - "$S" <<'PY'
+import math, sys
+d = sys.argv[1]
+def box(l, R, off):
+    P = [(x * l[0], y * l[1], z * l[2]) for x in (0, 1) for y in (0, 1) for z in (0, 1)]
+    P = [tuple(sum(R[i][j] * p[j] for j in range(3)) + off[i] for i in range(3)) for p in P]
+    F = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
+         (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+    return P, F
+def stl(name, P, F, flip=False, shift=0.0):
+    with open(f"{d}/{name}", "w") as f:
+        f.write("solid s\n")
+        for k, t in enumerate(F):
+            if flip:
+                t = (t[0], t[2], t[1])
+            f.write(" facet normal 0 0 0\n  outer loop\n")
+            for i in t:
+                p = P[i]
+                if k == 0 and i == t[0]:
+                    p = (p[0] + shift, p[1], p[2])
+                f.write("   vertex %.17g %.17g %.17g\n" % p)
+            f.write("  endloop\n endfacet\n")
+        f.write("endsolid s\n")
+def obj(name, P, F):
+    with open(f"{d}/{name}", "w") as f:
+        for p in P:
+            f.write("v %.17g %.17g %.17g\n" % p)
+        for t in F:
+            f.write("f %d %d %d\n" % (t[0] + 1, t[1] + 1, t[2] + 1))
+a, b = 0.3, 0.5
+Rz = [[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]]
+Rx = [[1, 0, 0], [0, math.cos(b), -math.sin(b)], [0, math.sin(b), math.cos(b)]]
+R = [[sum(Rz[i][k] * Rx[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+P, F = box((1, 2, 3), R, (0.5, -1, 2))
+stl("rot.stl", P, F)
+stl("rotInv.stl", P, F, flip=True)
+stl("rotShifted.stl", P, F, shift=1e-6)
+obj("rot.obj", P, F)
+P, F = box((3, 1, 2), [[0, 0, 1], [1, 0, 0], [0, 1, 0]], (1, 1, 1))
+stl("perm.stl", P, F)
+P, F = box((1, 2, 3), I, (0, 0, 0))
+obj("degen.obj", P, F + [(0, 0, 1)])
+PY
+    si() {  # name surface vela-surface args...
+        local n=$1 f=$2 vf=$3
+        shift 3
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela" && mkdir -p "$S/$n.of" "$S/$n.vela"
+        (cd "$S/$n.of" && surfaceInertia "$@" "$S/$f" >log 2>&1) ||
+            { echo "FAIL surfaceInertia_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" surfaceInertia "$@" "$S/$vf" >log 2>&1) ||
+            { echo "FAIL surfaceInertia_$n: vela failed:"; tail -3 "$S/$n.vela/log"; fail=1; return; }
+        local ok=1
+        # The axes file name is printed; the control's differs only there.
+        diff <(sed '1,/^\/\/ \* \* \*/d; s/ of ".*" to / of X to /' "$S/$n.of/log") \
+            <(sed 's/ of ".*" to / of X to /' "$S/$n.vela/log") >/dev/null || ok=0
+        cmp -s "$S/$n.of/axes.obj" "$S/$n.vela/axes.obj" || ok=0
+        if [ "$f" != "$vf" ]; then
+            if [ $ok = 0 ]; then echo "ok   surfaceInertia_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceInertia_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   surfaceInertia_$n"
+        else echo "FAIL surfaceInertia_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+    }
+    si flange flange.stl flange.stl
+    si flangeShell flange.stl flange.stl -shellProperties -density 7800
+    si blob blob.stl blob.stl -shellProperties -density 2.5 -referencePoint '(1 2 3)'
+    si bullet bullet.stl bullet.stl -referencePoint '(0 0 1)'
+    si rotated rot.stl rot.stl
+    si rotatedShell rot.stl rot.stl -shellProperties
+    si insideOut rotInv.stl rotInv.stl -density 3
+    si obj rot.obj rot.obj -referencePoint '(1 1 1)'
+    si permuted perm.stl perm.stl
+    si degenerate degen.obj degen.obj
+    # Must-fail control: one vertex of VelaCFD's surface moved by 1e-6.
+    si control rot.stl rotShifted.stl
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

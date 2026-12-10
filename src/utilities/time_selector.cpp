@@ -46,7 +46,6 @@ bool readNumber(const std::string& s, double& v) {
     return *end == '\0';
 }
 
-
 // scalarRange::parse; false for an item OpenFOAM reports as bad.
 bool parseRange(const std::string& item, Range& r) {
     r = Range{};

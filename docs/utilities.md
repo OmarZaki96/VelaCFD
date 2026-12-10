@@ -954,6 +954,25 @@ aliasing defect, so its output differs from VelaCFD's (which is exact).
 Validated in the `postProcess` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## surfaceInertia
+
+```bash
+vela surfaceInertia [-shellProperties] [-density <scalar>] [-referencePoint <vector>] <surface>
+```
+
+Mass, centre of mass, surface area, inertia tensor and principal moments and
+axes of a closed surface (a solid body), or of a thin shell with
+`-shellProperties`, as OpenFOAM's surfaceInertia computes them, with the
+same printed digits and the same `axes.obj` (centre of mass and scaled
+principal axes). The surface is read as OpenFOAM's triSurface reads it (STL,
+OBJ, gzipped). When the axes are unique the orientation tensor and the
+`sixDoFRigidBodyDisplacement` entries are printed too; `-referencePoint`
+adds the inertia tensor about that point. Refused: an inertia tensor whose
+characteristic cubic gives complex roots (for example a cube, where
+OpenFOAM warns, takes those eigenvalues as 0 and often stops on a
+floating-point exception). Validated in the `surfaceInertia` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## foamRestoreFields
 
 ```bash
