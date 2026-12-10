@@ -83,6 +83,7 @@
 #include "vela/utilities/snappy_hex_mesh.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/subset_mesh.hpp"
+#include "vela/utilities/surface_check.hpp"
 #include "vela/utilities/surface_convert.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_inertia.hpp"
@@ -333,6 +334,7 @@ void printHelp() {
               << "  surfaceOrient    orient surface triangles consistently about a point\n"
               << "  autoPatch        split the boundary into patches at feature edges\n"
               << "  postProcess      run function objects (-func/-funcs) on existing time directories\n"
+              << "  surfaceCheck     geometric and topological quality report of a surface\n"
               << "  surfaceInertia   mass, centre of mass and inertia tensor of a surface (writes axes.obj)\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
@@ -439,6 +441,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceMeshConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "objToVTK")
         return utilities::runObjToVTK(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceCheck")
+        return utilities::runSurfaceCheck(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceInertia")
         return utilities::runSurfaceInertia(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamRestoreFields")

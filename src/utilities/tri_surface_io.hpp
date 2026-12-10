@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -57,5 +58,13 @@ std::string surfaceExt(const std::string& path);
 // per region; binary STL with the region as attribute), numbers at
 // `precision` significant digits (VTK points as floats).
 void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision);
+
+// triSurface::writeStats: triangles and regions used, used vertices and
+// their bounding box.
+void writeTriSurfaceStats(const TriSurfaceData& s, std::ostream& os);
+
+// The patch names of a surface as triSurface sets them (patch<i> when
+// unnamed), one per region up to the highest used.
+std::vector<std::string> patchNames(const TriSurfaceData& s);
 
 }  // namespace vela::utilities

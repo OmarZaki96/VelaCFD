@@ -276,6 +276,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/time_selector.cpp
   src/utilities/foam_restore_fields.cpp
   src/utilities/surface_inertia.cpp
+  src/utilities/surface_check.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp

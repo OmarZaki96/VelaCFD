@@ -954,6 +954,24 @@ aliasing defect, so its output differs from VelaCFD's (which is exact).
 Validated in the `postProcess` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## surfaceCheck
+
+```bash
+vela surfaceCheck [-blockMesh] [-splitNonManifold] [-outputThreshold <n>] [-verbose] <surface>
+```
+
+Checks a triangulated surface as OpenFOAM's surfaceCheck does, with the same
+report: statistics, region sizes, illegal (degenerate or duplicate)
+triangles, the triangle-quality histogram, shortest and longest edges,
+nearby points, open and multiply connected edges, connected parts and areas
+of consistent normal orientation. It writes the same files: `illegalFaces`
+and `badFaces` (face labels for surfaceSubset), `<base>.vtp` with the part
+or orientation zone of each triangle, and `<base>_<i>.obj` /
+`<base>_normal_<i>.obj` per part (at most `-outputThreshold`, default 10;
+0 writes no files). `-blockMesh` prints a blockMeshDict block around the
+surface. Refused: `-checkSelfIntersection` and `-writeSets`. Validated in
+the `surfaceCheck` section of `tests/utilities/openfoam_validation.sh`.
+
 ## surfaceInertia
 
 ```bash

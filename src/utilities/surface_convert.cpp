@@ -26,42 +26,15 @@
 #include "primitive_patch.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/dictionary.hpp"
-#include "vela/io/values_impl.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values_impl.hpp"
 
 namespace vela::utilities {
 
 namespace {
 
 constexpr const char* kTool = "surfaceConvert";
-
-void writeStats(const TriSurfaceData& s, std::ostream& os) {
-    std::vector<char> used(s.points.size(), 0);
-    std::set<int> regions;
-    std::size_t n = 0;
-    std::array<double, 3> lo{1e150, 1e150, 1e150}, hi{-1e150, -1e150, -1e150};  // boundBox::invertedBox
-    for (std::size_t f = 0; f < s.faces.size(); ++f) {
-        regions.insert(s.region[f]);
-        for (int v : s.faces[f]) {
-            if (used[static_cast<std::size_t>(v)]) continue;
-            used[static_cast<std::size_t>(v)] = 1;
-            ++n;
-            for (int k = 0; k < 3; ++k) {
-                lo[static_cast<std::size_t>(k)] =
-                    std::min(lo[static_cast<std::size_t>(k)],
-                             s.points[static_cast<std::size_t>(v)][static_cast<std::size_t>(k)]);
-                hi[static_cast<std::size_t>(k)] =
-                    std::max(hi[static_cast<std::size_t>(k)],
-                             s.points[static_cast<std::size_t>(v)][static_cast<std::size_t>(k)]);
-            }
-        }
-    }
-    os << "Triangles    : " << s.faces.size() << " in " << regions.size() << " region(s)\n"
-       << "Vertices     : " << n << "\n"
-       << "Bounding Box : (" << lo[0] << ' ' << lo[1] << ' ' << lo[2] << ") (" << hi[0] << ' ' << hi[1] << ' ' << hi[2]
-       << ")\n";
-}
 
 // UnsortedMeshedSurface<face> of an OBJ file as OBJsurfaceFormat reads it:
 // '\\' continues a line, '#' starts a comment, lines with fewer than two
@@ -274,12 +247,12 @@ int runSurfacePointMerge(const std::vector<std::string>& argv) {
             for (auto& p : s.points)
                 for (double& c : p) c *= scale;
         std::cout << "Original surface:\n";
-        writeStats(s, std::cout);
+        writeTriSurfaceStats(s, std::cout);
         while (true) {
             const std::size_t nOld = usedPoints(s);
             mergeSurfacePoints(s, tol);
             std::cout << "After merging points:\n";
-            writeStats(s, std::cout);
+            writeTriSurfaceStats(s, std::cout);
             if (nOld == usedPoints(s)) break;
         }
         writeTriSurface(s, out, false, 6);
@@ -624,7 +597,7 @@ int runSurfaceConvert(const std::vector<std::string>& argv) {
             for (auto& p : s.points)
                 for (double& c : p) c *= scale;
         std::cout << "Read surface:\n";
-        writeStats(s, std::cout);
+        writeTriSurfaceStats(s, std::cout);
         std::cout << "\n";
         std::cout << (group ? "Reordering faces into groups; one per region.\n" : "Maintaining face ordering\n");
         std::cout << "writing \"" << out << "\"\n";
@@ -670,7 +643,7 @@ int runSurfaceSubset(const std::vector<std::string>& argv) {
         std::cout << "Reading surface \"" << args[1] << "\" ...\n";
         TriSurfaceData s = readTriSurface(args[1], tool);
         std::cout << "Original:\n";
-        writeStats(s, std::cout);
+        writeTriSurfaceStats(s, std::cout);
         std::cout << "\n";
         const auto markedPoints = dict.get<std::vector<label>>("localPoints");
         const auto markedEdges = dict.get<std::vector<label>>("edges");
@@ -680,7 +653,8 @@ int runSurfaceSubset(const std::vector<std::string>& argv) {
             throw std::runtime_error("zone specification should be two points, min and max of the boundingbox");
         const bool addNeighbours = dict.get<bool>("addFaceNeighbours");
         const bool invert = dict.getOrDefault<bool>("invertSelection", false);
-        if (dict.found("surface")) io::refuse(tool, "the surface entry (inside/outside selection) is not supported yet");
+        if (dict.found("surface"))
+            io::refuse(tool, "the surface entry (inside/outside selection) is not supported yet");
 
         const std::size_t nF = s.faces.size();
         std::vector<std::vector<label>> faces(nF);
@@ -691,11 +665,13 @@ int runSurfaceSubset(const std::vector<std::string>& argv) {
             std::cout << "Found " << markedPoints.size() << " marked point(s).\n";
             std::vector<std::vector<label>> pointFaces(pp.nPoints());
             for (std::size_t f = 0; f < nF; ++f)
-                for (label v : pp.localFaces[f]) pointFaces[static_cast<std::size_t>(v)].push_back(static_cast<label>(f));
+                for (label v : pp.localFaces[f])
+                    pointFaces[static_cast<std::size_t>(v)].push_back(static_cast<label>(f));
             for (label p : markedPoints) {
                 if (p < 0 || static_cast<std::size_t>(p) >= pp.nPoints())
-                    throw std::runtime_error("localPoint label " + std::to_string(p) + "out of range. The mesh has got " +
-                                             std::to_string(pp.nPoints()) + " localPoints.");
+                    throw std::runtime_error("localPoint label " + std::to_string(p) +
+                                             "out of range. The mesh has got " + std::to_string(pp.nPoints()) +
+                                             " localPoints.");
                 for (label f : pointFaces[static_cast<std::size_t>(p)]) mark[static_cast<std::size_t>(f)] = 1;
             }
         }
@@ -743,10 +719,14 @@ int runSurfaceSubset(const std::vector<std::string>& argv) {
                 const io::Dictionary& e = pd.subDict("planeEquationDict");
                 const double a = e.get<double>("a"), b = e.get<double>("b"), c = e.get<double>("c"),
                              d = e.get<double>("d");
-                if (std::abs(a) > 1e-300) origin = {-d / a, 0, 0};
-                else if (std::abs(b) > 1e-300) origin = {0, -d / b, 0};
-                else if (std::abs(c) > 1e-300) origin = {0, 0, -d / c};
-                else throw std::runtime_error("At least one plane coefficient must have a value");
+                if (std::abs(a) > 1e-300)
+                    origin = {-d / a, 0, 0};
+                else if (std::abs(b) > 1e-300)
+                    origin = {0, -d / b, 0};
+                else if (std::abs(c) > 1e-300)
+                    origin = {0, 0, -d / c};
+                else
+                    throw std::runtime_error("At least one plane coefficient must have a value");
                 normal = {a, b, c};
             } else {
                 throw std::runtime_error("Invalid plane type: " + type);
@@ -760,13 +740,16 @@ int runSurfaceSubset(const std::vector<std::string>& argv) {
                 const auto &a = s.points[static_cast<std::size_t>(s.faces[f][0])],
                            &b = s.points[static_cast<std::size_t>(s.faces[f][1])],
                            &q = s.points[static_cast<std::size_t>(s.faces[f][2])];
-                const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {q[0] - a[0], q[1] - a[1], q[2] - a[2]};
+                const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]},
+                             v[3] = {q[0] - a[0], q[1] - a[1], q[2] - a[2]};
                 const double n[3] = {0.5 * (u[1] * v[2] - u[2] * v[1]), 0.5 * (u[2] * v[0] - u[0] * v[2]),
                                      0.5 * (u[0] * v[1] - u[1] * v[0])};
                 const double m = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
                 const double nf[3] = {m < 1e-150 ? 0 : n[0] / m, m < 1e-150 ? 0 : n[1] / m, m < 1e-150 ? 0 : n[2] / m};
-                const double sd = (c[0] - origin.x) * normal.x + (c[1] - origin.y) * normal.y + (c[2] - origin.z) * normal.z;
-                if (std::abs(sd) < distance && std::abs(normal.x * nf[0] + normal.y * nf[1] + normal.z * nf[2]) > cosAngle)
+                const double sd =
+                    (c[0] - origin.x) * normal.x + (c[1] - origin.y) * normal.y + (c[2] - origin.z) * normal.z;
+                if (std::abs(sd) < distance &&
+                    std::abs(normal.x * nf[0] + normal.y * nf[1] + normal.z * nf[2]) > cosAngle)
                     mark[f] = 1;
             }
         }
@@ -809,7 +792,7 @@ int runSurfaceSubset(const std::vector<std::string>& argv) {
             sub.region.push_back(s.region[f]);
         }
         std::cout << "Subset:\n";
-        writeStats(sub, std::cout);
+        writeTriSurfaceStats(sub, std::cout);
         std::cout << "\nWriting surface to \"" << args[2] << "\"\n";
         writeTriSurface(sub, args[2], false, 6);
         std::cout << "\nEnd\n\n";
@@ -867,8 +850,8 @@ void cleanupSurface(TriSurfaceData& s, std::ostream& os) {
             if (eq >= 0) {
                 map[pi] = map[static_cast<std::size_t>(eq)];
                 os << "Foam::mergePoints : Merging points " << pi << " and " << eq
-                   << " with coordinates:" << pointText(p) << " and " << pointText(s.points[static_cast<std::size_t>(eq)])
-                   << "\n";
+                   << " with coordinates:" << pointText(p) << " and "
+                   << pointText(s.points[static_cast<std::size_t>(eq)]) << "\n";
             } else {
                 map[pi] = next++;
             }
@@ -887,10 +870,10 @@ void cleanupSurface(TriSurfaceData& s, std::ostream& os) {
                     nf.push_back(t);
                     nr.push_back(s.region[f]);
                 } else {
-                    os << "stitchTriangles : Removing triangle " << f << " with non-unique vertices.\n    vertices   :(("
-                       << t[0] << ' ' << t[1] << ' ' << t[2] << ") " << s.region[f] << ")\n    coordinates:3("
-                       << pointText(s.points[static_cast<std::size_t>(t[0])]) << ' '
-                       << pointText(s.points[static_cast<std::size_t>(t[1])]) << ' '
+                    os << "stitchTriangles : Removing triangle " << f
+                       << " with non-unique vertices.\n    vertices   :((" << t[0] << ' ' << t[1] << ' ' << t[2] << ") "
+                       << s.region[f] << ")\n    coordinates:3(" << pointText(s.points[static_cast<std::size_t>(t[0])])
+                       << ' ' << pointText(s.points[static_cast<std::size_t>(t[1])]) << ' '
                        << pointText(s.points[static_cast<std::size_t>(t[2])]) << ")\n";
                 }
             }
@@ -924,8 +907,8 @@ void cleanupSurface(TriSurfaceData& s, std::ostream& os) {
     const char* hdr = "--> FOAM Warning : \n    From function void Foam::triSurface::";
     auto tri = [&](std::size_t f) {
         const auto& t = s.faces[f];
-        os << "--> FOAM Warning :     vertex numbers:" << t[0] << ' ' << t[1] << ' ' << t[2] << "\n    vertex coords :"
-           << pointText(s.points[static_cast<std::size_t>(t[0])]) << ' '
+        os << "--> FOAM Warning :     vertex numbers:" << t[0] << ' ' << t[1] << ' ' << t[2]
+           << "\n    vertex coords :" << pointText(s.points[static_cast<std::size_t>(t[0])]) << ' '
            << pointText(s.points[static_cast<std::size_t>(t[1])]) << ' '
            << pointText(s.points[static_cast<std::size_t>(t[2])]) << "    region        :" << s.region[f] << "\n\n";
     };
@@ -938,8 +921,8 @@ void cleanupSurface(TriSurfaceData& s, std::ostream& os) {
             const auto& f = s.faces[fi];
             if (f[0] == f[1] || f[0] == f[2] || f[1] == f[2]) {
                 valid[fi] = 0;
-                os << hdr << "checkTriangles(bool)\n    in file triSurface/triSurface.C at line 194\n    triangle " << fi
-                   << " does not have three unique vertices:\n";
+                os << hdr << "checkTriangles(bool)\n    in file triSurface/triSurface.C at line 194\n    triangle "
+                   << fi << " does not have three unique vertices:\n";
                 tri(fi);
                 continue;
             }
@@ -985,20 +968,9 @@ void cleanupSurface(TriSurfaceData& s, std::ostream& os) {
         appendInnerList(list, ef);
         while (!list.empty() && list.back() == '\n') list.pop_back();
         os << hdr << "checkEdges(bool)\n    in file triSurface/triSurface.C at line 291\n    Edge " << e
-           << " with vertices (" << pp.edges[e][0] << ' ' << pp.edges[e][1] << ") has more than 2 faces connected to it : "
-           << list << "\n";
+           << " with vertices (" << pp.edges[e][0] << ' ' << pp.edges[e][1]
+           << ") has more than 2 faces connected to it : " << list << "\n";
     }
-}
-
-// The patch names of a surface as triSurface sets them (patch<i> when
-// unnamed), one per region up to the highest used.
-std::vector<std::string> patchNames(const TriSurfaceData& s) {
-    std::size_t n = s.regionNames.size();
-    for (int r : s.region) n = std::max(n, static_cast<std::size_t>(r) + 1);
-    std::vector<std::string> names(n);
-    for (std::size_t i = 0; i < n; ++i)
-        names[i] = i < s.regionNames.size() && !s.regionNames[i].empty() ? s.regionNames[i] : "patch" + std::to_string(i);
-    return names;
 }
 
 }  // namespace
@@ -1071,7 +1043,7 @@ int runSurfaceAdd(const std::vector<std::string>& argv) {
         };
         const TriSurfaceData s1 = readScaled(in1);
         os << "Surface1:\n";
-        writeStats(s1, os);
+        writeTriSurfaceStats(s1, os);
         os << "\n";
         TriSurfaceData all;
         if (addPoints) {
@@ -1087,7 +1059,7 @@ int runSurfaceAdd(const std::vector<std::string>& argv) {
         } else {
             const TriSurfaceData s2 = readScaled(in2);
             os << "Surface2:\n";
-            writeStats(s2, os);
+            writeTriSurfaceStats(s2, os);
             os << "\n";
             const std::vector<std::string> n1 = patchNames(s1), n2 = patchNames(s2);
             std::vector<int> map1(n1.size()), map2(n2.size());
@@ -1127,7 +1099,7 @@ int runSurfaceAdd(const std::vector<std::string>& argv) {
         }
         cleanupSurface(all, os);
         os << "Merged surface:\n";
-        writeStats(all, os);
+        writeTriSurfaceStats(all, os);
         os << "\nWriting : " << q(out) << "\n";
         writeTriSurface(all, out, mergeRegions, 6);
         os << "End\n\n";

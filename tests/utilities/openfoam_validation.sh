@@ -184,6 +184,13 @@
 #                 -shellProperties, -density, -referencePoint) and generated
 #                 boxes (rotated, permuted axes, inside-out, OBJ, a degenerate
 #                 triangle); control
+#   surfaceCheck  `vela surfaceCheck` against surfaceCheck: log, illegalFaces,
+#                 badFaces, <base>.vtp and the part/normal-zone OBJ files for
+#                 the flange (also gzipped) and blob geometries and generated
+#                 surfaces (disjoint parts with -outputThreshold 1 and 0,
+#                 flipped triangles, degenerate and duplicate triangles, close
+#                 points, non-manifold edges with -splitNonManifold,
+#                 -blockMesh, a surface in a subdirectory); control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -3792,6 +3799,89 @@ PY
     si degenerate degen.obj degen.obj
     # Must-fail control: one vertex of VelaCFD's surface moved by 1e-6.
     si control rot.stl rotShifted.stl
+    rm -rf "${S:?}"
+fi
+if selected surfaceCheck; then
+    S=$WORK/sc-cases
+    rm -rf "${S:?}" && mkdir -p "$S/in/sub"
+    for g in flange blob; do zcat "$TUT/resources/geometry/$g.stl.gz" >"$S/in/$g.stl"; done
+    cp "$TUT/resources/geometry/flange.stl.gz" "$S/in/flangeGz.stl.gz"
+    python3 - "$S/in" <<'PY'
+import sys
+d = sys.argv[1]
+def box(off):
+    P = [(off[0] + x, off[1] + y, off[2] + z) for x in (0, 1) for y in (0, 1) for z in (0, 1)]
+    F = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
+         (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+    return P, F
+def obj(name, P, F, groups=None):
+    with open(f"{d}/{name}", "w") as f:
+        for p in P:
+            f.write("v %.17g %.17g %.17g\n" % p)
+        cur = None
+        for k, t in enumerate(F):
+            if groups and groups[k] != cur:
+                cur = groups[k]
+                f.write("g %s\n" % cur)
+            f.write("f %d %d %d\n" % (t[0] + 1, t[1] + 1, t[2] + 1))
+P, F, G = [], [], []
+for i in range(4):
+    p, f = box((3 * i, 0, 0))
+    n = len(P)
+    P += p
+    F += [(a + n, b + n, c + n) for a, b, c in f]
+    G += ["g%d" % (i % 2)] * 12
+obj("parts.obj", P, F, G)
+obj("sub/parts.obj", P, F, G)
+F2 = list(F)
+for k in (0, 13):
+    F2[k] = (F2[k][0], F2[k][2], F2[k][1])
+obj("flipped.obj", P, F2, G)
+p, f = box((0, 0, 0))
+f2 = f + [(0, 0, k) for k in range(1, 8)] + [(1, 1, k) for k in (0, 2, 3, 4, 5, 6)]
+f2 += [f[0], f[5], (f[6][1], f[6][0], f[6][2])]
+obj("illegal.obj", p, f2)
+for name, eps in (("close.obj", 1e-8), ("closeFar.obj", 1e-3)):
+    obj(name, p + [(eps, 0, 0), (1 + eps, 1, 1)], f + [(0, 8, 1), (1, 8, 5)])
+q, g = box((1, 1, 0))
+remap = {8: 6, 9: 7}
+F3 = f + [tuple(remap.get(v + 8, v + 8) for v in t) for t in g]
+obj("nonmanifold.obj", p + q, F3)
+PY
+    sc() {  # name surface vela-surface args...
+        local n=$1 f=$2 vf=$3
+        shift 3
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/in" "$S/$n.of" && cp -r "$S/in" "$S/$n.vela"
+        [ "$f" = "$vf" ] || cp "$S/in/$vf" "$S/$n.vela/$f"
+        (cd "$S/$n.of" && surfaceCheck "$@" "$f" >../$n.of.log 2>&1) ||
+            { echo "FAIL surfaceCheck_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" surfaceCheck "$@" "$f" >../$n.vela.log 2>&1) ||
+            { echo "FAIL surfaceCheck_$n: vela failed:"; tail -3 "$S/$n.vela.log"; fail=1; return; }
+        local ok=1
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/$n.of.log") "$S/$n.vela.log" >/dev/null || ok=0
+        diff -r -I '^# Wavefront OBJ file written' "$S/$n.of" "$S/$n.vela" >/dev/null || ok=0
+        if [ "$f" != "$vf" ]; then
+            if [ $ok = 0 ]; then echo "ok   surfaceCheck_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceCheck_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   surfaceCheck_$n"
+        else echo "FAIL surfaceCheck_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela" "$S/$n.of.log" "$S/$n.vela.log"
+    }
+    sc flange flange.stl flange.stl
+    sc flangeGz flangeGz.stl.gz flangeGz.stl.gz
+    sc blob blob.stl blob.stl -blockMesh
+    sc parts parts.obj parts.obj
+    sc partsLimited parts.obj parts.obj -outputThreshold 1
+    sc partsNoFiles parts.obj parts.obj -outputThreshold 0
+    sc subdirectory sub/parts.obj sub/parts.obj
+    sc flipped flipped.obj flipped.obj
+    sc illegal illegal.obj illegal.obj -outputThreshold 3
+    sc close close.obj close.obj
+    sc nonManifold nonmanifold.obj nonmanifold.obj
+    sc splitNonManifold nonmanifold.obj nonmanifold.obj -splitNonManifold
+    # Must-fail control: VelaCFD's nearby point is 1e-3 away instead of 1e-8.
+    sc control close.obj closeFar.obj
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

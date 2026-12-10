@@ -6,21 +6,23 @@
 #include "tri_surface_io.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <ostream>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <cmath>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <map>
-#include <sstream>
 
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -309,7 +311,6 @@ TriSurfaceData readStlSurface(const std::string& raw, const std::string& file, c
     return mergeStl(tris, std::move(st.region), std::move(st.names));
 }
 
-
 namespace {
 
 using P3 = std::array<double, 3>;
@@ -531,6 +532,46 @@ void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sort
         writeVtk(s, path, precision);
     else
         throw std::runtime_error("cannot write surface format ." + ext);
+}
+
+// triSurface::writeStats.
+void writeTriSurfaceStats(const TriSurfaceData& s, std::ostream& os) {
+    std::vector<char> used(s.points.size(), 0);
+    std::set<int> regions;
+    std::size_t n = 0;
+    std::array<double, 3> lo{1e150, 1e150, 1e150}, hi{-1e150, -1e150, -1e150};  // boundBox::invertedBox
+    for (std::size_t f = 0; f < s.faces.size(); ++f) {
+        regions.insert(s.region[f]);
+        for (int v : s.faces[f]) {
+            if (used[static_cast<std::size_t>(v)]) continue;
+            used[static_cast<std::size_t>(v)] = 1;
+            ++n;
+            for (int k = 0; k < 3; ++k) {
+                lo[static_cast<std::size_t>(k)] =
+                    std::min(lo[static_cast<std::size_t>(k)],
+                             s.points[static_cast<std::size_t>(v)][static_cast<std::size_t>(k)]);
+                hi[static_cast<std::size_t>(k)] =
+                    std::max(hi[static_cast<std::size_t>(k)],
+                             s.points[static_cast<std::size_t>(v)][static_cast<std::size_t>(k)]);
+            }
+        }
+    }
+    os << "Triangles    : " << s.faces.size() << " in " << regions.size() << " region(s)\n"
+       << "Vertices     : " << n << "\n"
+       << "Bounding Box : (" << lo[0] << ' ' << lo[1] << ' ' << lo[2] << ") (" << hi[0] << ' ' << hi[1] << ' ' << hi[2]
+       << ")\n";
+}
+
+// The patch names of a surface as triSurface sets them (patch<i> when
+// unnamed), one per region up to the highest used.
+std::vector<std::string> patchNames(const TriSurfaceData& s) {
+    std::size_t n = s.regionNames.size();
+    for (int r : s.region) n = std::max(n, static_cast<std::size_t>(r) + 1);
+    std::vector<std::string> names(n);
+    for (std::size_t i = 0; i < n; ++i)
+        names[i] =
+            i < s.regionNames.size() && !s.regionNames[i].empty() ? s.regionNames[i] : "patch" + std::to_string(i);
+    return names;
 }
 
 }  // namespace vela::utilities
