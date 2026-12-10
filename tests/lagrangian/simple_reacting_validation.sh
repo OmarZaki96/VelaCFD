@@ -30,6 +30,14 @@
 #              1e-5 of a source between cells.)
 #   explicit   as full with explicit source terms
 #   restart    restarted at iteration 10 from OpenFOAM's output, to 30
+#   spray      simpleSprayFoam (v1912 has no tutorial for it): full with the
+#              cloud turned into a spray cloud (sprayCloud1: singlePhase-
+#              Mixture water, ReitzDiwakar breakup, no atomization). The
+#              spray is far more sensitive: OpenFOAM's own result moves by
+#              5e-5 when T0 changes by 1e-10 (relative), and VelaCFD differs
+#              from it by 7e-7, so this case allows carrier 1e-5, sources
+#              1e-3 per cell and 1e-5 in their sums, logs 1e-5; must-fail
+#              control: the injection temperature changed by 0.1%
 #
 # Must-fail controls (VelaCFD copies of `full`): the injection temperature
 # changed by 0.1% (350 -> 350.35 K), and stochasticDispersionRAS replaced by
@@ -142,12 +150,23 @@ mk() {  # name: copies the base case
 }
 mk full
 mk explicit
+mk spray
+sp=$WORK/spray/constant
+mv "$sp/${CLOUD}Properties" "$sp/sprayCloud1Properties"
+edit "$sp/sprayCloud1Properties" "s.replace('object      ${CLOUD}Properties;', 'object      sprayCloud1Properties;')"
+edit "$sp/sprayCloud1Properties" "re.sub(r'compositionModel\s+singleMixtureFraction;', 'compositionModel singlePhaseMixture;', s)"
+edit "$sp/sprayCloud1Properties" "re.sub(r'\n\s*(devolatilisationModel|surfaceReactionModel)\s+none;', '', s)"
+edit "$sp/sprayCloud1Properties" \
+    "re.sub(r'singleMixtureFractionCoeffs\s*\{.*?YSolidTot0\s+0;\s*\}', 'singlePhaseMixtureCoeffs\n    {\n        phases\n        (\n            liquid\n            {\n                H2O 1;\n            }\n        );\n    }', s, flags=re.S)"
+edit "$sp/sprayCloud1Properties" \
+    "re.sub(r'(\n\s*radiation\s+off;)', r'\1\n    atomizationModel none;\n    breakupModel ReitzDiwakar;\n    ReitzDiwakarCoeffs\n    {\n        solveOscillationEq false;\n        Cbag 6;\n        Cb 0.785;\n        Cstrip 0.5;\n        Cs 10;\n    }', s)"
+edit "$WORK/spray/system/controlDict" "re.sub(r'\napplication\s+\w+;', '\napplication simpleSprayFoam;', s)"
 edit "$WORK/explicit/constant/${CLOUD}Properties" \
     "re.sub(r'(\n\s*(?:rho|U|Yi|h|radiation)\s+)semiImplicit', r'\g<1>explicit', s)"
 
 fail=0
-runOF() {
-    (cd "$1" && simpleReactingParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
+runOF() {  # case-dir [application]
+    (cd "$1" && "${2:-simpleReactingParcelFoam}" > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
 }
 runVela() {
     "$BUILD/vela" -case "$1" > "$1/log.vela" 2>&1 || { echo "vela failed in $1"; tail -20 "$1/log.vela"; exit 1; }
@@ -189,7 +208,7 @@ PY
 # largest magnitude, and the cloud source fields to a tolerance relative to
 # their largest value.
 compareFields() {  # of-time-dir vela-time-dir carrier-tol source-tol source-sum-tol
-    python3 - "$1" "$2" "$3" "$4" "$CLOUD" "$5" <<'PY'
+    python3 - "$1" "$2" "$3" "$4" "${CASE_CLOUD:-$CLOUD}" "$5" <<'PY'
 import glob, os, re, sys
 num = r"-?\d+\.?\d*(?:e[-+]?\d+)?"
 def read(p, key):
@@ -237,19 +256,19 @@ noParcels() {  # vela-time-dir
         return 1
     fi
 }
-compareCase() {  # name ok-variable
+compareCase() {  # name [carrier-tol source-tol source-sum-tol log-tol]
     local name=$1 ok=1 t
     for t in 10 20 30; do
         [ -d "$WORK/$name/$t" ] || continue
         echo "-- $name, iteration $t"
-        compareFields "$WORK/$name/$t" "$WORK/${name}_vela/$t" 1e-7 1e-4 1e-6 || ok=0
+        compareFields "$WORK/$name/$t" "$WORK/${name}_vela/$t" "${2:-1e-7}" "${3:-1e-4}" "${4:-1e-6}" || ok=0
         noParcels "$WORK/${name}_vela/$t" || ok=0
     done
-    compareLog "$WORK/$name/log.of" "$WORK/${name}_vela/log.vela" 1e-7 || ok=0
+    compareLog "$WORK/$name/log.of" "$WORK/${name}_vela/log.vela" "${5:-1e-7}" || ok=0
     [ "$ok" = 1 ] && echo "== $name: PASS" || { echo "== $name: FAIL"; fail=1; }
 }
 
-for c in full explicit; do
+for c in full explicit spray; do
     rm -rf "${WORK:?}/${c}_vela"
     cp -r "$WORK/$c" "$WORK/${c}_vela"
 done
@@ -272,6 +291,25 @@ grep -qE "Mass transfer phase change +=  *[0.]*[1-9]" "$WORK/full/log.of" ||
     { echo "full case: no phase change (the case does not test evaporation)"; fail=1; }
 compareCase full
 compareCase explicit
+
+# simpleSprayFoam.
+runOF "$WORK/spray" simpleSprayFoam
+runVela "$WORK/spray_vela"
+grep -q "^VelaCFD .* vela (simpleSprayFoam)" "$WORK/spray_vela/log.vela" ||
+    { echo "vela did not run simpleSprayFoam"; fail=1; }
+CASE_CLOUD=sprayCloud1 compareCase spray 1e-5 1e-3 1e-5 1e-5
+rm -rf "${WORK:?}/control_spray"
+mkdir "$WORK/control_spray"
+cp -r "$WORK/spray/0" "$WORK/spray/constant" "$WORK/spray/system" "$WORK/control_spray/"
+edit "$WORK/control_spray/constant/sprayCloud1Properties" "re.sub(r'(\n\s*T0\s+)350;', r'\g<1>350.35;', s)"
+runVela "$WORK/control_spray"
+echo "-- control_spray (VelaCFD), must FAIL"
+if CASE_CLOUD=sprayCloud1 compareFields "$WORK/spray/30" "$WORK/control_spray/30" 1e-5 1e-3 1e-5 >/dev/null; then
+    echo "== control_spray: the comparison did not detect the change"
+    fail=1
+else
+    echo "== control_spray: detected (PASS)"
+fi
 
 # Restart from OpenFOAM's iteration 10.
 for c in restart restart_vela; do

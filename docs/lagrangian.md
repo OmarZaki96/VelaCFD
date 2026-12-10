@@ -17,6 +17,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
 | `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with a heterogeneous reacting cloud: solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`, e.g. magnetite to hematite); validated on the rectangularDuct tutorial |
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
+| `vela` | `simpleSprayFoam` | simpleReactingParcelFoam with a steady spray cloud (`sprayCloud1`: patch or manual injection, evaporation, ReitzDiwakar breakup); validated on the verticalChannel tutorial's physics (v1912 has no tutorial for it) |
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
 | `vela` | `coalChemistryFoam` | transonic compressible reacting carrier (PIMPLE, RAS, PaSR) with two clouds: coal (devolatilisation, char burnout, parcel radiation) and limestone (thermo-only), P1 radiation with cloud absorption and emission; validated on the simplifiedSiwek tutorial |
 | `vela` | `simpleCoalParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady coal cloud (devolatilisation, char burnout, parcel radiation in P1); validated on a channel with the simplifiedSiwek coal physics (v1912 has no tutorial) |
@@ -372,7 +373,17 @@ reactingParcelFoam, above) is steady (`transient no`, forced for
   fluctuation along `-grad(k)`, `gradSchemes` `grad(k)`) and the `general`
   size distribution are supported for every reacting cloud.
 
-Not yet: steady tracking with collisions or MPPIC packing, and the
+simpleSprayFoam is the same solver with a spray cloud (`sprayCloud1`,
+`constant/sprayCloud1Properties`: sprayFoam's cloud, below, tracked in
+steady mode). Steady spray parcels take the liquids' density, Cp, surface
+tension and viscosity at the cell pressure and `T0` when injected. As in
+v1912, a spray cloud with `patchInjection` draws one random number when
+it is built (the injectors' average parcel mass), and every steady evolve
+after the first starts from a reseeded generator (the stored copy's
+`Random` is reset to its seed).
+
+Not yet: steady tracking with collisions or MPPIC packing,
+`coneNozzleInjection` in a steady spray, and the
 `verticalChannel` tutorial's own mesh, on which OpenFOAM v1912 itself
 diverges at the first iteration (see the validation below).
 

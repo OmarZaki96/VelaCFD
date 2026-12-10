@@ -31,13 +31,14 @@ bool& ReactingParcelSolver::heterogeneous() {
 
 ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple,
                                            bool coal, bool coalModels)
-    : ReactingSolver(caseDir, log, !spray && !coal, false, !spray && !simple && !coal, simple, coal),
+    : ReactingSolver(caseDir, log, !coal && (!spray || simple), false, !spray && !simple && !coal, simple, coal),
       spray_(spray),
       simple_(simple),
       coal_(coal),
       simpleCoal_(simple && coalModels) {
     const fv::FvContext& ctx = *ctx_;
-    const std::string app = spray         ? "sprayFoam"
+    const std::string app = spray && simple ? "simpleSprayFoam"
+                            : spray         ? "sprayFoam"
                             : simpleCoal_ ? "simpleCoalParcelFoam"
                             : simple      ? "simpleReactingParcelFoam"
                             : coal        ? "coalChemistryFoam"
@@ -88,7 +89,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
              : (coal || simpleCoal_) ? "\nConstructing coal cloud\n"
                     : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
-        spray    ? std::string("sprayCloud")
+        spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
         : simple ? std::string("reactingCloud1")
         : coal   ? std::string("coalCloud1")
                  : cloudName(),
@@ -522,12 +523,12 @@ void ReactingParcelSolver::addWriteData(std::vector<io::FieldData>& data) const 
 }
 
 void ReactingParcelSolver::step() {
-    if (spray_) {
-        sprayStep();
-        return;
-    }
     if (simple_) {
         simpleStep();
+        return;
+    }
+    if (spray_) {
+        sprayStep();
         return;
     }
     if (coal_) {

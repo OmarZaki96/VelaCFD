@@ -137,6 +137,14 @@ public:
         : ReactingParcelSolver(caseDir, log, false, true) {}
 };
 
+// simpleSprayFoam (OpenFOAM v1912): simpleReactingParcelFoam with a spray
+// cloud (constant/sprayCloud1Properties: a reacting cloud with atomization
+// and breakup models) tracked in steady mode.
+class SimpleSpraySolver : public ReactingParcelSolver {
+public:
+    SimpleSpraySolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, true, true) {}
+};
+
 // simpleCoalParcelFoam (OpenFOAM v1912): simpleReactingParcelFoam with a
 // coal cloud (constant/reactingCloud1Properties: devolatilisation, char
 // surface reaction and cloud radiation allowed). Differences: the energy

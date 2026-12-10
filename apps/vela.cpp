@@ -154,6 +154,7 @@ enum class Kind {
     dsmcInitialise,
     reactingParcel,
     reactingHeterogenousParcel,
+    simpleSpray,
     spray,
     simpleReactingParcel,
     coalChemistry,
@@ -244,6 +245,9 @@ const std::vector<Application> applications = {
     {"simpleCoalParcelFoam", Kind::simpleCoalParcel,
      "steady compressible reacting flow (SIMPLE) with a coal cloud tracked in steady mode (devolatilisation, char "
      "oxidation, radiation with P1)"},
+    {"simpleSprayFoam", Kind::simpleSpray,
+     "steady compressible reacting flow (SIMPLE) with a spray cloud tracked in steady mode (patch or manual injection, "
+     "evaporation, ReitzDiwakar breakup)"},
     {"sprayFoam", Kind::spray,
      "transient compressible reacting flow (hePsiThermo) with a spray cloud (cone nozzle injection, evaporation, "
      "ReitzDiwakar breakup)"},
@@ -653,6 +657,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str());
             case Kind::spray:
                 return apps::runSolver<solvers::SpraySolver>(o, label.c_str());
+            case Kind::simpleSpray:
+                return apps::runSolver<solvers::SimpleSpraySolver>(o, label.c_str());
             case Kind::simpleReactingParcel:
                 return apps::runSolver<solvers::SimpleReactingParcelSolver>(o, label.c_str());
             case Kind::coalChemistry:

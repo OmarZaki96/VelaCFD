@@ -127,7 +127,7 @@ Still to do, roughly in the order they are planned:
 
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
-| Lagrangian particles | moving-mesh variants (DPMDyMFoam, MPPICDyMFoam, sprayDyMFoam, uncoupledKinematicParcelDyMFoam), simpleSprayFoam, engineFoam (uncoupledKinematicParcelFoam, reactingHeterogenousParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam, MPPICInterFoam done) | in progress |
+| Lagrangian particles | moving-mesh variants (DPMDyMFoam, MPPICDyMFoam, sprayDyMFoam, uncoupledKinematicParcelDyMFoam), engineFoam (simpleSprayFoam, uncoupledKinematicParcelFoam, reactingHeterogenousParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam, MPPICInterFoam done) | in progress |
 | Multiphase | cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam (MPPICInterFoam done) | in progress |
 | Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | PDRFoam, XiEngineFoam (rhoReactingBuoyantFoam, coldEngineFoam done) | in progress |

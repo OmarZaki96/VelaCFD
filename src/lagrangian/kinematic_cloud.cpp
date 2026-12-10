@@ -207,9 +207,14 @@ KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const
                 nTotal = static_cast<label>(in.positions.size());
             else if (in.type == 2)
                 nTotal = in.duration > 0 ? static_cast<label>(std::floor(in.duration * in.parcelsPerSecond)) : 0;
-            else
-                refuse("injectionModels",
-                       "constant/" + name_ + "Properties: patchInjection in a spray cloud is not supported yet");
+            else if (0.0 < in.duration) {
+                // PatchInjection::parcelsToInject(0, duration) (steady: (0,
+                // 1)): draws the cloud's first random number.
+                const double nParcels = (transient_ ? in.duration : 1.0) * in.parcelsPerSecond;
+                const double rndPos = 0.0 + rnd_.sample01() * (1.0 - 0.0);
+                nTotal = static_cast<label>(std::floor(nParcels));
+                if (nTotal > 0 && nParcels - double(nTotal) > rndPos) ++nTotal;
+            }
             mass += in.massTotal * (in.massTotal / double(nTotal));
             massTotal += in.massTotal;
         }
@@ -3603,6 +3608,7 @@ void KinematicCloud::injectSteady(double time) {
     hn.nY = parcels_.nY;
     hn.nSpray = parcels_.nSpray;
     std::vector<Vec3> pos;
+    std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
     for (Injector& in : injectors_) {
         if (time < in.SOI) continue;
         if (in.type == 2)
@@ -3637,7 +3643,15 @@ void KinematicCloud::injectSteady(double time) {
                 if (gD[1] == -1) p.y = mid.y;
                 if (gD[2] == -1) p.z = mid.z;
             }
-            const double rhoP = rho0_;
+            // setParcelThermoProperties (spray parcels: the liquids'
+            // density at the cell pressure and T0), then setProperties.
+            double rhoP = rho0_;
+            SprayLiquid sl{};
+            if (reacting_.spray) {
+                if (pHost.empty()) pHost = pc_->toHost();
+                sl = sprayLiquid(double(pHost[static_cast<std::size_t>(cell)]), reacting_.T0);
+                rhoP = sl.rho;
+            }
             const double dk = in.type == 0 ? in.diameters[static_cast<std::size_t>(k)] : sampleSize(in);
             Vec3 U = in.U0;
             if (nGD < 3) {
@@ -3664,6 +3678,23 @@ void KinematicCloud::injectSteady(double time) {
             pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, (*origCounter_)++,
                           in.injectorId);
             if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
+            if (reacting_.spray) {
+                // SprayCloud: the liquids' Cp, sigma and mu;
+                // checkParcelProperties: position0, d0, y0, yDot0, the
+                // liquid core.
+                const std::size_t kk = hn.size() - 1;
+                hn.Cp[kk] = static_cast<scalar>(sl.Cp);
+                scalar* sp = hn.spray.data() + kk * kSprayFields;
+                sp[spSigma] = static_cast<scalar>(sl.sigma);
+                sp[spMu] = static_cast<scalar>(sl.mu);
+                sp[spD0] = static_cast<scalar>(dk);
+                sp[spY] = static_cast<scalar>(reacting_.y0);
+                sp[spYDot] = static_cast<scalar>(reacting_.yDot0);
+                sp[spLiquidCore] = 0;
+                sp[spPos0x] = p.x;
+                sp[spPos0y] = p.y;
+                sp[spPos0z] = p.z;
+            }
             pos.push_back(p);
             ++added;
             massAdded += double(npS) * (rhoP * vp);
@@ -3710,12 +3741,14 @@ void KinematicCloud::steadyEvolve(double time) {
     // KinematicCloud::solve for steady tracking: storeState, preEvolve,
     // evolveCloud (resetSourceTerms, injectSteadyState, Cloud::move over
     // maxTrackTime), relaxSources, info, postEvolve, restoreState.
-    if (reacting_.spray)
-        refuse("transient", "cloud " + name_ + ": steady tracking of spray clouds is not supported yet");
     steadyCopy_ = std::make_unique<SteadyState>();
     SteadyState& c = *steadyCopy_;
     c.parcels = parcels_.download();
-    c.rnd = rnd_;
+    // The copy's generator is reseeded (Random(rnd, reset = true): seed
+    // Pstream::myProcNo()), so every evolve after the first starts from the
+    // seed; the first one continues the constructor's draws (a spray
+    // cloud's averageParcelMass).
+    c.rnd = CloudRandom(0);
     c.injectors = injectors_;
     c.stickMass = stickMass_;
     c.escapeMass = escapeMass_;
