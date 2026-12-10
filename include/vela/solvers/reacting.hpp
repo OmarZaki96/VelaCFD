@@ -33,7 +33,7 @@ public:
     // transonicOk: the solver supports the legacy transonic pressure
     // equation (coalChemistryFoam).
     ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false, bool fire = false,
-                   bool buoyant = false, bool simple = false, bool transonicOk = false);
+                   bool buoyant = false, bool simple = false, bool transonicOk = false, bool movingMesh = false);
     int run() override;
     void step();
 

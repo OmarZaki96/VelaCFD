@@ -69,7 +69,10 @@ protected:
     // coal: coalChemistryFoam (CoalChemistrySolver); simple and coalModels:
     // simpleCoalParcelFoam (SimpleCoalParcelSolver).
     ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple = false,
-                         bool coal = false, bool coalModels = false);
+                         bool coal = false, bool coalModels = false, bool movingMesh = false);
+    // sprayDyMFoam: mesh.update() (and CorrectPhi), then the cloud's
+    // tracking geometry, point interpolation and wall velocities follow.
+    void moveMeshAndCloudGeometry(bool correctPhi);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool spray_ = false, simple_ = false, coal_ = false, simpleCoal_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
@@ -92,6 +95,7 @@ private:
     Array<Vec3> gradk_;
     long long gradkStamp_ = -1;
     const Array<Vec3>* gradk(const fv::volScalarField& k);
+    bool pointConstraintsMade_ = false;
 };
 
 // sprayFoam (OpenFOAM v1912): transient compressible reacting flow
@@ -104,6 +108,21 @@ private:
 class SpraySolver : public ReactingParcelSolver {
 public:
     SpraySolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, true) {}
+
+protected:
+    SpraySolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+        : ReactingParcelSolver(caseDir, log, true, false, false, false, movingMesh) {}
+};
+
+// sprayDyMFoam (OpenFOAM v1912): sprayFoam on a moving mesh
+// (constant/dynamicMeshDict). Per time step: divrhoU on the old mesh, the
+// mesh moves (CorrectPhi from rhoUf, correctPhi on by default), the cloud
+// tracks through the moving cells, then sprayFoam's step with the moving
+// mesh's ddt, the relative flux in the pressure equation and rhoUf
+// corrected after the velocity.
+class SprayDyMSolver : public SpraySolver {
+public:
+    SprayDyMSolver(const std::string& caseDir, std::ostream& log) : SpraySolver(caseDir, log, true) {}
 };
 
 // coalChemistryFoam (OpenFOAM v1912): transient compressible reacting flow

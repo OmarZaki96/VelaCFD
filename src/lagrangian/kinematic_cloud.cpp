@@ -4778,6 +4778,9 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         return;
     }
     log_ << "\nSolving " << mesh_.nGeometricD() << "-D cloud " << name_ << "\n";
+    // cellValueSourceCorrection's cell masses use the current cell volumes
+    // (a moving mesh's, after mesh.update()).
+    if (cellValueSourceCorrection_ && mesh_.moving()) cellV_.assign(mesh_.geometry().cellVolumes);
     curTime_ = time;
     if (reacting_.spray && reacting_.atomization != 0 && pc_) {
         // ThermoCloud::preEvolve: pAmbient = the mean carrier pressure.

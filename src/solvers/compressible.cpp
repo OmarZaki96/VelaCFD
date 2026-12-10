@@ -1638,6 +1638,8 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         }
         correctVelocity();
         updateK();
+        // sprayDyMFoam: rhoUf from the clipped rho.
+        if (meshDynamic()) correctRhoUf();
         updateDpdt();
     } else if (legacyPressure_) {
         // reactingFoam pEqn.H: rhoEqn, continuity errors, p.relax, U, K,

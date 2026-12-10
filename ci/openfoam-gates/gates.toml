@@ -412,6 +412,13 @@ script = "tests/lagrangian/dpm_dym_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "sprayDyM"
+title = "sprayDyMFoam (sprayFoam on a moving mesh) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/spray_dym_validation.sh"
+estimate = 160
+
+[[gate]]
 name = "heterogeneous"
 title = "Heterogeneous reacting cloud (reactingHeterogenousParcelFoam) validation against OpenFOAM"
 shard = "multiphase-a"

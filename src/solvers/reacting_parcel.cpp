@@ -16,6 +16,7 @@
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/lagrangian.hpp"
 
 namespace vela::solvers {
 
@@ -30,14 +31,16 @@ bool& ReactingParcelSolver::heterogeneous() {
 }
 
 ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple,
-                                           bool coal, bool coalModels)
-    : ReactingSolver(caseDir, log, !coal && (!spray || simple), false, !spray && !simple && !coal, simple, coal),
+                                           bool coal, bool coalModels, bool movingMesh)
+    : ReactingSolver(caseDir, log, !coal && (!spray || simple), false, !spray && !simple && !coal, simple, coal,
+                     movingMesh),
       spray_(spray),
       simple_(simple),
       coal_(coal),
       simpleCoal_(simple && coalModels) {
     const fv::FvContext& ctx = *ctx_;
     const std::string app = spray && simple ? "simpleSprayFoam"
+                            : spray && movingMesh ? "sprayDyMFoam"
                             : spray         ? "sprayFoam"
                             : simpleCoal_ ? "simpleCoalParcelFoam"
                             : simple      ? "simpleReactingParcelFoam"
@@ -47,6 +50,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
     if (parallel::active())
         io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
+    if (movingMesh && refinement_)
+        io::refuse("dynamicMeshDict", app + ": mesh refinement (topology changes) with a spray cloud is not supported yet");
     if (thermo_->he().name() != "h" && thermo_->he().name() != "e")
         throw std::runtime_error(app + ": the energy must be h or e");
     const io::Dictionary& d = algorithmDict();
@@ -245,7 +250,6 @@ void ReactingParcelSolver::updateCloudTurbulence() {
 void ReactingParcelSolver::evolveCloud() {
     updateCloudCarrier();
     if (cloud_->dispersion() || (limestone_ && limestone_->dispersion())) updateCloudTurbulence();
-    if (!simple_ && !coal_) log_ << "Evolving " << cloud_->name() << "\n";
     cloud_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (limestone_) limestone_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (radiation_ && !radiation_->cloudNames().empty()) updateDispersedRadiation();
@@ -576,14 +580,52 @@ void ReactingParcelSolver::step() {
     rhoFromThermo();
 }
 
+void ReactingParcelSolver::moveMeshAndCloudGeometry(bool correctPhi) {
+    // The walls' U before the move is U.oldTime()'s (stored when CorrectPhi
+    // re-evaluates the fixed-value patches); the cloud's wall velocity runs
+    // from it to the moved walls' (from the moved walls' in the first step,
+    // where U.oldTime() is first made by the cloud).
+    const bool first = !pointConstraintsMade_;
+    if (!first) setCloudWallVelocity(*U_, *cloud_, false);
+    const std::vector<Vec3> oldPoints = polyMesh_->points;
+    moveMesh(correctPhi, false);
+    polyGeometry_ = computeGeometry(*polyMesh_);
+    trackMesh_->movePoints(oldPoints);
+    if (pointInterp_) {
+        // volPointInterpolation's weights follow the mesh; its patch-edge
+        // constraints stay those of the first interpolation (after the
+        // first move).
+        auto pi = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        if (!first) pi->keepEdgeConstraintsOf(*pointInterp_);
+        pointInterp_ = std::move(pi);
+    }
+    pointConstraintsMade_ = true;
+    setCloudWallVelocity(*U_, *cloud_, false);
+    cloud_->setMeshDeltaT(time_->deltaT());
+}
+
 void ReactingParcelSolver::sprayStep() {
     // sprayFoam.C: parcels.evolve(), rhoEqn, the PIMPLE loop, rho =
-    // thermo.rho().
+    // thermo.rho(). sprayDyMFoam: divrhoU and the mesh motion first.
     clearSolverRecords();
-    evolveCloud();
-    storeOldTimesRho();
-    for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
     const io::Dictionary& d = algorithmDict();
+    if (meshMoving()) {
+        const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
+        if (correctPhi) storeDivRhoU();
+        d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+        storeOldTimesRho();
+        for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
+        // CorrectPhi's fvm::ddt(psi, pcorr) makes psi's old level at the
+        // start of the step (sprayFoam makes it later, in the first pEqn).
+        if (correctPhi) psi0_.ensure0(thermo_->psi().internal(), thermo_->psi().boundary());
+        moveMeshAndCloudGeometry(correctPhi);
+        profileMark("mesh motion");
+        evolveCloud();
+    } else {
+        evolveCloud();
+        storeOldTimesRho();
+        for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
+    }
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);

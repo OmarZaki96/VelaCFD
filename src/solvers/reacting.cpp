@@ -15,8 +15,8 @@
 namespace vela::solvers {
 
 ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire, bool buoyant,
-                               bool simple, bool transonicOk)
-    : CompressibleSolver(caseDir, log, simple ? "SIMPLE" : "PIMPLE", fire || buoyant, "", fire) {
+                               bool simple, bool transonicOk, bool movingMesh)
+    : CompressibleSolver(caseDir, log, simple ? "SIMPLE" : "PIMPLE", fire || buoyant, "", fire, movingMesh) {
     const char* app = fire        ? "fireFoam"
                       : simple    ? "simpleReactingParcelFoam"
                       : buoyant   ? "reactingParcelFoam"
