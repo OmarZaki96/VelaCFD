@@ -50,6 +50,17 @@ namespace vela::functionObjects {
 // Everything a function object reads from the solver that runs it.
 class FunctionObject;
 
+// hydrostaticPressure (v1912 initialisationFunctionObjects): what the
+// solver needs to initialise p_rgh, p and rho from the hydrostatic ph_rgh.
+struct HydrostaticPressureRequest {
+    std::string pRgh = "p_rgh", rho = "rho", U = "U", gh = "gh", ghf = "ghf";
+    scalar pRef = 0;  // pRef none: 0; pInf: pRefValue
+    label nCorrectors = 5;
+    bool log = true;
+    fv::volScalarField* phRgh = nullptr;  // the function object's ph_rgh
+    io::FieldData* phRghData = nullptr;   // its file (boundary entries)
+};
+
 class Host {
 public:
     virtual ~Host() = default;
@@ -130,6 +141,11 @@ public:
     // rigidBody), or null (none, or not created yet).
     virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // hydrostaticPressure's calculateAndWrite: an empty string once done,
+    // else why the solver cannot (only the buoyant p_rgh solvers can).
+    virtual std::string hydrostaticPressure(const HydrostaticPressureRequest& /*r*/) {
+        return "the solver has no p_rgh, gh and thermo (buoyant solvers only)";
+    }
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function

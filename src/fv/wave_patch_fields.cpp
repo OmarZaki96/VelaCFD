@@ -18,7 +18,7 @@ namespace {
 template <class T>
 const PatchFieldSpec<T>& needValue(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
                                    const char* type) {
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + ctx.patches()[patchi].name + ": " + type + " needs a value");
     return spec;
 }

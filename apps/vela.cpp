@@ -18,6 +18,7 @@
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/cavitating.hpp"
 #include "vela/solvers/chem.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
@@ -104,6 +105,7 @@
 #include "vela/utilities/pdr_mesh.hpp"
 #include "vela/utilities/pdr_set_fields.hpp"
 #include "vela/utilities/plot3d_to_foam.hpp"
+#include "vela/utilities/poly_dual_mesh.hpp"
 #include "vela/utilities/post_channel.hpp"
 #include "vela/utilities/post_process.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
@@ -190,6 +192,7 @@ enum class Kind {
     shallowWater,
     potentialFreeSurface,
     potentialFreeSurfaceDyM,
+    cavitating,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -259,6 +262,8 @@ const std::vector<Application> applications = {
      "LES)"},
     {"potentialFreeSurfaceDyMFoam", Kind::potentialFreeSurfaceDyM,
      "potentialFreeSurfaceFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
+    {"cavitatingFoam", Kind::cavitating,
+     "transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -495,6 +500,7 @@ void printHelp() {
               << "  kivaToFoam          convert a KIVA-3V grid (otape17) to polyMesh\n"
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
+              << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -789,6 +795,8 @@ int main(int argc, char** argv) {
         return utilities::runGmshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mirrorMesh")
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
+        return utilities::runPolyDualMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
@@ -877,6 +885,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::PotentialFreeSurfaceSolver>(o, label.c_str());
             case Kind::potentialFreeSurfaceDyM:
                 return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str());
+            case Kind::cavitating:
+                return apps::runSolver<solvers::CavitatingSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:

@@ -22,7 +22,8 @@ enum VelaCodedKind {
     VELA_CODED_FO_EXECUTE = 6,
     VELA_CODED_FO_WRITE = 7,
     VELA_CODED_FO_END = 8,
-    VELA_CODED_FO_DESTROY = 9
+    VELA_CODED_FO_DESTROY = 9,
+    VELA_CODED_STREAM = 10  // #codeStream in a dictionary
 };
 
 struct VelaCodedContext {
@@ -101,6 +102,10 @@ struct VelaCodedContext {
     // dict), or null.
     const char* (*dictEntry)(void* host, const char* key);
     double endTime;
+
+    // #codeStream: the text written to os, and the digits of its scalars.
+    void (*streamOut)(void* host, const char* text);
+    int streamPrecision;
 };
 }
-#define VELA_CODED_ABI 3
+#define VELA_CODED_ABI 4

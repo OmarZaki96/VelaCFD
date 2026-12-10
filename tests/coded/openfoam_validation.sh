@@ -29,6 +29,9 @@
 #   foDeltaT  pimpleFoam channel: a coded codeExecute halving the time step
 #             from t = 0.01 (setDeltaT); OpenFOAM is restarted at 0.01 with
 #             the smaller step
+#   codeStream  #codeStream in the cylinder and bump2D tutorials
+#             blockMeshDicts (vela blockMesh against OpenFOAM's blockMesh on
+#             the expanded text) and in a dictionary
 #   cylinder, rutland  the coded function objects of the v1912 tutorials
 #             potentialFoam cylinder and rhoPimpleAdiabaticFoam
 #             rutlandVortex2D, unchanged; check_tutorial_code.py evaluates
@@ -498,21 +501,9 @@ tutCase() {  # src dst
 }
 v="$WORK/cylinder_vela"
 tutCase "$TUT/basic/potentialFoam/cylinder" "$v"
-# The tutorial's blockMeshDict computes its vertices with #codeStream, which
-# OpenFOAM's package cannot compile either: write them out.
-python3 - "$v/system/blockMeshDict" <<'PYEOF'
-import re, sys
-p = sys.argv[1]
-s = open(p).read()
-pts = [tuple(float(v) for v in m.split(",")) for m in re.findall(r"points\[\d+\]\s*=\s*point\(([^)]*)\)", s)]
-pts += [(x, y, -z) for x, y, z in pts]
-i = s.index("vertices #codeStream")
-j = s.index("};", s.index("os  << points")) + 2
-j = s.index("};", j) + 2
-s = s[:i] + "vertices\n(\n" + "".join("    (%r %r %r)\n" % q for q in pts) + ");" + s[j:]
-open(p, "w").write(s)
-PYEOF
-(cd "$v" && blockMesh > log.blockMesh 2>&1) || { echo "cylinder: blockMesh failed"; tail "$v/log.blockMesh"; exit 1; }
+# Its blockMeshDict computes the vertices with #codeStream (see the
+# codeStream cases below).
+"$BUILD/vela" blockMesh -case "$v" > "$v/log.blockMesh" 2>&1 || { echo "cylinder: vela blockMesh failed"; tail "$v/log.blockMesh"; exit 1; }
 v="$WORK/rutland_vela"
 tutCase "$TUT/compressible/rhoPimpleAdiabaticFoam/rutlandVortex2D" "$v"
 (cd "$v" && blockMesh > log.blockMesh 2>&1) || { echo "rutland: blockMesh failed"; tail "$v/log.blockMesh"; exit 1; }
@@ -540,6 +531,75 @@ for entry in "cylinder|system/controlDict|s/pow((radius\/magCentres),2)/pow((1.0
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# --- codeStream: #codeStream in dictionaries -----------------------------------------
+# The blockMeshDicts of the v1912 tutorials potentialFoam cylinder (vertices)
+# and simpleFoam bump2D (spline edges), unchanged, meshed by vela blockMesh;
+# OpenFOAM meshes the same dictionaries with the code's output written in by
+# expand_code_stream.py (at the stream precision, controlDict's
+# writePrecision). The points must be identical; a control changes one
+# constant of the code. A last dictionary checks $variables in the code and
+# #codeStream at keyword level (floatingObject's momentOfInertia code).
+for entry in "cylinder|basic/potentialFoam/cylinder|s/point(0.5, 0, -0.5)/point(0.5005, 0, -0.5)/" \
+             "bump2D|incompressible/simpleFoam/bump2D|s/0.05\*pow4/0.05005*pow4/"; do
+    IFS="|" read -r name src ctlSed <<<"$entry"
+    v="$WORK/codeStream_${name}_vela"
+    c="$WORK/codeStream_${name}"
+    rm -rf "$v" "$c" "${v}_control"
+    cp -r "$TUT/$src" "$v" && chmod -R u+w "$v"
+    cp -r "$v" "$c" && cp -r "$v" "${v}_control"
+    prec=$(foamDictionary -entry writePrecision -value "$c/system/controlDict")
+    python3 "$HERE/expand_code_stream.py" "$name" "$c/system/blockMeshDict" "$prec"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "codeStream $name: OpenFOAM blockMesh failed"; exit 1; }
+    "$BUILD/vela" blockMesh -case "$v" > "$v/log.vela" 2>&1 || { echo "codeStream $name: vela blockMesh failed"; tail "$v/log.vela"; fail=1; continue; }
+    echo "== codeStream $name (vela blockMesh, tutorial dictionary unchanged)"
+    pts() { sed -n '/^(/,$p' "$1/constant/polyMesh/points"; }
+    if [ "$(pts "$v")" = "$(pts "$c")" ]; then echo "  points: identical"; else echo "  points: DIFFER"; fail=1; fi
+    sed -i "$ctlSed" "${v}_control/system/blockMeshDict"
+    if cmp -s "${v}_control/system/blockMeshDict" "$v/system/blockMeshDict"; then echo "  control edit did not apply"; fail=1; fi
+    "$BUILD/vela" blockMesh -case "${v}_control" > "${v}_control/log.vela" 2>&1 || { echo "codeStream $name: control failed"; fail=1; continue; }
+    if [ "$(pts "${v}_control")" = "$(pts "$c")" ]; then
+        echo "  must-fail control: points still identical"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+d="$WORK/codeStreamDict"
+rm -rf "$d" && mkdir -p "$d/system"
+cat > "$d/system/testDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object testDict; }
+Lx 0.3; Ly 0.2; Lz 0.5; mass 15;
+momentOfInertia #codeStream
+{
+    codeInclude
+    #{
+        #include "diagTensor.H"
+    #};
+    code
+    #{
+        scalar sqrLx = sqr($Lx);
+        scalar sqrLy = sqr($Ly);
+        scalar sqrLz = sqr($Lz);
+        os  <<
+            $mass
+           *diagTensor(sqrLy + sqrLz, sqrLx + sqrLz, sqrLx + sqrLy)/12.0;
+    #};
+};
+#codeStream
+{
+    code
+    #{
+        os << "generated " << 2*$Lx << ";" << nl;
+    #};
+}
+EOF
+got=$("$BUILD/vela" foamDictionary -entry momentOfInertia -value "$d/system/testDict" 2>&1 | tr -s ' ')
+got2=$("$BUILD/vela" foamDictionary -entry generated -value "$d/system/testDict" 2>&1)
+if [ "$got" = "( 0.3625 0.425 0.1625 )" ] && [ "$got2" = "0.6" ]; then
+    echo "== codeStream dictionary: \$variables and keyword-level output read back (as required)"
+else
+    echo "== codeStream dictionary: got '$got' and '$got2'"; fail=1
+fi
 
 # Code outside the supported interface stops with the compiler's message.
 b="$WORK/badCode"

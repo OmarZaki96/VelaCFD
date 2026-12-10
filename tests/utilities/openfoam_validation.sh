@@ -388,6 +388,10 @@
 #                 pPrime2Mean at two times (times without them, -latestTime),
 #                 symmetric and not, gnuplot/xmgr/jplot at other precisions,
 #                 layers seeded on cyclic patches (x, z); control
+#   polyDualMesh  `vela polyDualMesh` against polyDualMesh: the whole case
+#                 (mesh, zones, mapped fields, .obj dumps) and the log on
+#                 perturbed tet/hex/L-shaped meshes with zones and fields,
+#                 every option, binary output and pitzDaily
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -10567,6 +10571,91 @@ if selected createBoxTurb; then
         cbt_pair createBoxTurb_control "6 5 4" 30 1 "" "" "s/nModes      30/nModes      31/"
     fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${B:?}"
+fi
+
+pd_pair() {  # name input-dir expect args... (PD_VELA_ARGS replaces vela's args)
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    local vargs=("$@")
+    if [ -n "${PD_VELA_ARGS:-}" ]; then read -r -a vargs <<<"$PD_VELA_ARGS"; fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" polyDualMesh "${vargs[@]}" >log.pd 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.pd"; fail=1; return; }
+    (cd "$WORK/$name.of" && polyDualMesh "$@" >log.pd 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    local ok=1 res
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.pd) || ok=0
+    # The log from "Feature:" on (OpenFOAM's banner and "Create mesh" lines dropped).
+    if ! diff <(sed -n '/^Feature:/,$p' "$WORK/$name.of/log.pd") "$WORK/$name.vela/log.pd" >/dev/null; then
+        ok=0; res="$res
+log differs"
+    fi
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+# polyDualMesh: tetrahedral, perturbed hex and L-shaped meshes (concave
+# feature edges) with zones from topoSet and nonuniform fields; every
+# option; pitzDaily with the tutorial's fields; binary output.
+if selected polyDualMesh; then
+    D=$WORK/pd-cases
+    rm -rf "${D:?}" && mkdir -p "$D"
+    C=$TUT/incompressible/icoFoam/cavity/cavity
+    if [ -d "$C" ]; then
+        mkdir -p "$D/sys"
+        cp "$C/system/controlDict" "$C/system/fvSchemes" "$C/system/fvSolution" "$D/sys/"
+        sed -i 's/writePrecision .*/writePrecision  12;/' "$D/sys/controlDict"
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }' \
+            'actions (' \
+            '{ name c0; type cellSet; action new; source boxToCell; box (-1 -1 -1) (0.5 0.5 0.5); }' \
+            '{ name cz0; type cellZoneSet; action new; source setToCellZone; set c0; }' \
+            '{ name c1; type cellSet; action new; source boxToCell; box (0.3 0.3 -1) (2 2 2); }' \
+            '{ name cz1; type cellZoneSet; action new; source setToCellZone; set c1; }' \
+            '{ name f0; type faceSet; action new; source cellToFace; set c0; option both; }' \
+            '{ name f1; type faceSet; action new; source boxToFace; box (-1 -1 -1) (0.5 0.5 0.5); }' \
+            '{ name f1; type faceSet; action delete; source faceToFace; set f0; }' \
+            '{ name fz0; type faceZoneSet; action new; source setsToFaceZone; faceSet f1; cellSet c0; }' \
+            '{ name p0; type pointSet; action new; source boxToPoint; box (0.2 0.2 -1) (0.8 0.8 2); }' \
+            '{ name pz0; type pointZoneSet; action new; source setToPointZone; set p0; }' \
+            ');' >"$D/topoSetDict"
+        pd_case() {  # name zones(0|1) generator-args...
+            local name=$1 zones=$2
+            shift 2
+            python3 "$HERE/poly_dual_cases.py" "$D/$name" "$@" --fields
+            cp -r "$D/sys" "$D/$name/system"
+            if [ "$zones" = 1 ]; then
+                cp "$D/topoSetDict" "$D/$name/system/"
+                (cd "$D/$name" && topoSet >log.topoSet 2>&1 && rm -rf constant/polyMesh/sets)
+            fi
+        }
+        pd_case tet 0 3 2 2 --tet --perturb 0.25
+        pd_pair polyDualMesh_tet "$D/tet" pass 30 -overwrite
+        pd_case hex 1 3 3 3 --perturb 0.2
+        pd_pair polyDualMesh_hexZones "$D/hex" pass 30 -overwrite
+        pd_case lsh 1 4 4 2 --lshape --perturb 0.1
+        pd_pair polyDualMesh_concave "$D/lsh" pass 30 -concaveMultiCells
+        pd_pair polyDualMesh_noFaceZones "$D/lsh" pass 30 -overwrite -doNotPreserveFaceZones
+        PD_VELA_ARGS="45 -concaveMultiCells" pd_pair polyDualMesh_control "$D/lsh" fail 30 -concaveMultiCells
+        pd_case ltet 1 4 4 2 --lshape --tet --perturb 0.2
+        pd_pair polyDualMesh_tetConcave "$D/ltet" pass 10 -overwrite -concaveMultiCells
+        pd_pair polyDualMesh_splitAllFaces "$D/ltet" pass 20 -splitAllFaces
+        pd_case flat 0 4 3 1
+        sed -i 's/writeFormat .*/writeFormat     binary;/' "$D/flat/system/controlDict"
+        pd_pair polyDualMesh_binary "$D/flat" pass 30 -overwrite
+    fi
+    P=$TUT/incompressible/simpleFoam/pitzDaily
+    if [ -d "$P" ]; then
+        cp -r "$P" "$D/pitz" && chmod -R u+w "$D/pitz"
+        (cd "$D/pitz" && blockMesh >log.blockMesh 2>&1)
+        pd_pair polyDualMesh_pitzDaily "$D/pitz" pass 30 -overwrite
+    fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${D:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
