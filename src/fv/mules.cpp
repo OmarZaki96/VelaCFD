@@ -15,6 +15,11 @@ namespace vela::fv::mules {
 
 namespace {
 
+// Sub-cycle volumes (SubCycleVolumes); null outside a sub-cycle.
+thread_local const scalar* tlVsc = nullptr;
+thread_local const scalar* tlVsc0 = nullptr;
+
+
 #ifdef VELA_SINGLE_PRECISION
 constexpr scalar kRootVSmall = 1e-18f;  // OpenFOAM ROOTVSMALL (float)
 constexpr scalar kSmallSqr = 1e-12f;    // SMALL*SMALL (float)
@@ -79,6 +84,8 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
     const label nGhostCells = ctx.nCellsWithGhosts();
     const bool corrector = a.psi0 == nullptr;
     const bool moving = v.m.V0 != v.m.V;
+    const scalar* Vsc = moving && tlVsc ? tlVsc : v.m.V;
+    const scalar* Vsc0 = moving && tlVsc0 ? tlVsc0 : v.m.V0;
     const scalar boundaryDeltaExtrema = maxS(c.boundaryExtremaCoeff - c.extremaCoeff, scalar(0));
     const scalar extremaCoeff = c.extremaCoeff, smoothLimiter = c.smoothLimiter;
 
@@ -140,7 +147,7 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                     mx = minS(smoothLimiter * psiC + (1 - smoothLimiter) * mx, A.psiMax);
                     mn = maxS(smoothLimiter * psiC + (1 - smoothLimiter) * mn, A.psiMin);
                 }
-                const scalar V = v.m.V[cell];
+                const scalar V = Vsc[cell];
                 const scalar rdt = A.rDeltaTc ? A.rDeltaTc[cell] : A.rDeltaT;
                 // (rho rDeltaT - Sp) psiMaxn - Su - rho.oldTime rDeltaT psi0
                 // (rho = 1), as OpenFOAM; with no sources the same values
@@ -151,7 +158,7 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                 if (A.psi0 && moving) {
                     // Moving mesh: the old value fills the old volume.
                     const scalar p0 = A.psi0[cell];
-                    const scalar V0r = v.m.V0[cell] * rdt;
+                    const scalar V0r = Vsc0[cell] * rdt;
                     pMax[cell] = V * (k * mx - srcU) - V0r * p0 + sumBD;
                     pMin[cell] = V * (srcU - k * mn) + V0r * p0 - sumBD;
                 } else if (A.psi0) {
@@ -231,10 +238,11 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                     }
                     const int kind = kinds[f - v.m.nInternalFaces];
                     if (kind == kSkip) return;
-                    if (kind == kWedge) {
-                        lam[f] = 0;
-                        return;
-                    }
+                    // OpenFOAM v1912 means to zero lambda on wedge patches,
+                    // but assigns through a sliced patch field whose
+                    // operator= is a no-op: wedge faces keep lambda = 1 and
+                    // skip the outflow limiting.
+                    if (kind == kWedge) return;
                     // Corrector form: outflow faces of non-coupled patches.
                     if (corrector && phi[f] + pcorr[f] > kSmallSqr) {
                         const label o = v.m.owner[f];
@@ -291,6 +299,8 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
     }
     // psi = (psi rDeltaT - surfaceIntegrate(phiCorr)) / rDeltaT
     {
+        // surfaceIntegrate divides by mesh.Vsc() (sub-cycle volumes).
+        const scalar* Vi = Vsc(ctx);
         scalar* p = psi.internal().data();
         const scalar* pc = phiCorr.values().data();
         const int* k = kinds.data();
@@ -305,7 +315,7 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
                         s += pc[f];
                     }
                 }
-                s /= v.m.V[cell];
+                s /= Vi[cell];
                 const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
                 if (Sp || Su) {
                     const scalar su = Su ? Su[cell] : scalar(0);
@@ -369,6 +379,10 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
     // psi = (psi0 rDeltaT - surfaceIntegrate(phiPsi)) / rDeltaT
     {
         const bool moving = v.m.V0 != v.m.V;
+        const scalar* Vsc = moving && tlVsc ? tlVsc : v.m.V;
+        const scalar* Vsc0 = moving && tlVsc0 ? tlVsc0 : v.m.V0;
+        // surfaceIntegrate divides by mesh.Vsc() too.
+        const scalar* Vi = Vsc;
         scalar* p = psi.internal().data();
         const scalar* p0 = psi0.data();
         const scalar* pp = phiPsi.values().data();
@@ -384,10 +398,10 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
                         s += pp[f];
                     }
                 }
-                s /= v.m.V[cell];
+                s /= Vi[cell];
                 const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
                 // Moving mesh: the old value scaled by V0/V.
-                const scalar p0r = moving ? v.m.V0[cell] * p0[cell] * rdt / v.m.V[cell] : p0[cell] * rdt;
+                const scalar p0r = moving ? Vsc0[cell] * p0[cell] * rdt / Vsc[cell] : p0[cell] * rdt;
                 if (Sp || Su) {
                     const scalar su = Su ? Su[cell] : scalar(0);
                     p[cell] = (p0r + su - s) / (rdt - (Sp ? Sp[cell] : scalar(0)));
@@ -457,8 +471,8 @@ void limitSum(const std::vector<surfaceScalarField*>& phiCorrs) {
     CorrPtrs c{};
     c.n = static_cast<int>(phiCorrs.size());
     for (int i = 0; i < c.n; ++i) c.p[i] = phiCorrs[i]->values().data();
-    // Boundary corrections are zero except on coupled faces, so the same
-    // rule applies to every face.
+        // Boundary corrections are zero except on coupled faces, so the same
+        // rule applies to every face.
 #ifdef VELA_SINGLE_PRECISION
     const scalar vSmall = 1e-37f;  // OpenFOAM VSMALL (float)
 #else
@@ -493,6 +507,7 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     const Array<int> kinds = boundaryKinds(psi);
+    const scalar* Vi = Vsc(ctx);
     scalar* p = psi.internal().data();
     const scalar* p0 = psi0.data();
     const scalar* pp = phiPsi.values().data();
@@ -508,7 +523,7 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
                     s += pp[f];
                 }
             }
-            s /= v.m.V[cell];
+            s /= Vi[cell];
             if (Sp || Su) {
                 const scalar su = Su ? Su[cell] : scalar(0);
                 const scalar sp = Sp ? Sp[cell] : scalar(0);
@@ -518,6 +533,50 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
             }
         });
     psi.correctBoundaryConditions();
+}
+
+namespace {
+
+// V0 + f (V - V0) per cell. A free function: nvcc allows no device lambda in
+// a constructor.
+void interpolateVolumes(label nc, const scalar* V0, const scalar* V, scalar f, scalar* out) {
+    parallel_for(nc, VELA_LAMBDA(label c) { out[c] = V0[c] + f * (V[c] - V0[c]); });
+}
+
+}  // namespace
+
+SubCycleVolumes::SubCycleVolumes(const FvContext& ctx, double tFrac, double t0Frac)
+    : prevV_(tlVsc), prevV0_(tlVsc0) {
+    const FvView v = ctx.view();
+    if (v.m.V0 == v.m.V) return;
+    constexpr double small = 1e-15;
+    const label nc = ctx.nCells();
+    const scalar* V = v.m.V;
+    const scalar* V0 = v.m.V0;
+    if (tFrac < 1 - small) {
+        V_ = Array<scalar>(nc);
+        interpolateVolumes(nc, V0, V, static_cast<scalar>(tFrac), V_.data());
+        tlVsc = V_.data();
+    } else {
+        tlVsc = nullptr;
+    }
+    if (t0Frac > small) {
+        V0_ = Array<scalar>(nc);
+        interpolateVolumes(nc, V0, V, static_cast<scalar>(t0Frac), V0_.data());
+        tlVsc0 = V0_.data();
+    } else {
+        tlVsc0 = nullptr;
+    }
+}
+
+const scalar* Vsc(const FvContext& ctx) {
+    const FvView v = ctx.view();
+    return v.m.V0 != v.m.V && tlVsc ? tlVsc : v.m.V;
+}
+
+SubCycleVolumes::~SubCycleVolumes() {
+    tlVsc = prevV_;
+    tlVsc0 = prevV0_;
 }
 
 }  // namespace vela::fv::mules

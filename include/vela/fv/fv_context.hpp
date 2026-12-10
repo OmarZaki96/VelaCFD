@@ -18,6 +18,7 @@
 
 namespace vela::io {
 class Dictionary;
+struct Zone;
 }
 
 namespace vela::parallel {
@@ -86,6 +87,17 @@ class FvSchemes;
 // time). Solvers and models register the fields they own; registered fields
 // must outlive their registration (remove() before destroying them).
 class Overset;
+
+// An object that boundary conditions create on first use and share by name
+// (OpenFOAM's objects stored on the mesh registry, such as a patch's wave
+// model). Solvers write them with their fields.
+class RegistryObject {
+public:
+    virtual ~RegistryObject() = default;
+    // Writes the object's state for time directory timeDir (full path) of
+    // time timeName, if it has any.
+    virtual void write(const std::string& /*timeDir*/, const std::string& /*timeName*/, int /*precision*/) const {}
+};
 
 class FieldRegistry {
 public:
@@ -187,9 +199,44 @@ public:
     // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
     void setThermoDict(const io::Dictionary* d) { thermoDict_ = d; }
     const io::Dictionary* thermoDict() const { return thermoDict_; }
+    // Cp of the solver's thermo at the boundary faces' p and T (all
+    // boundary faces), for conditions that need it
+    // (outletMappedUniformInletHeatAddition). Unset without a thermo.
+    void setBoundaryCp(std::function<Array<scalar>()> f) { boundaryCp_ = std::move(f); }
+    const std::function<Array<scalar>()>& boundaryCp() const { return boundaryCp_; }
+    // Effective conductivity Cp (alpha + alphat) of the solver's thermo and
+    // turbulence on all boundary faces (wallHeatTransfer). Unset without.
+    void setBoundaryKappaEff(std::function<Array<scalar>()> f) { boundaryKappaEff_ = std::move(f); }
+    const std::function<Array<scalar>()>& boundaryKappaEff() const { return boundaryKappaEff_; }
+
+    // Shared objects by name (null if absent).
+    std::shared_ptr<RegistryObject> object(const std::string& name) const {
+        auto it = objects_.find(name);
+        return it == objects_.end() ? nullptr : it->second;
+    }
+    void storeObject(const std::string& name, std::shared_ptr<RegistryObject> o) { objects_[name] = std::move(o); }
+    void writeObjects(const std::string& timeDir, const std::string& timeName, int precision) const {
+        for (const auto& [name, o] : objects_) o->write(timeDir, timeName, precision);
+    }
+    // The polyMesh at the current points (patch point coordinates and face
+    // vertices, for conditions that need the patch's points) and the case's
+    // data directory and start time name (restart state under
+    // <start>/uniform). Set by the solvers that support such conditions.
+    void setPolyMesh(const PolyMesh* m) { polyMesh_ = m; }
+    const PolyMesh* polyMesh() const { return polyMesh_; }
+    void setStartTime(std::string dataDir, std::string startTimeName) {
+        dataDir_ = std::move(dataDir);
+        startTimeName_ = std::move(startTimeName);
+    }
+    const std::string& dataDir() const { return dataDir_; }
+    const std::string& startTimeName() const { return startTimeName_; }
 
 private:
+    std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
+    const PolyMesh* polyMesh_ = nullptr;
+    std::string dataDir_, startTimeName_;
     const io::Dictionary* thermoDict_ = nullptr;
+    std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;
@@ -266,6 +313,11 @@ public:
     void leastSquares() const;
     // Registered fields and the current time, for boundary conditions.
     FieldRegistry& registry() const { return registry_; }
+    // The mesh's faceZones (PolyMesh face labels), for conditions that
+    // average over them (pressurePIDControlInletVelocity). Null until the
+    // solver sets them.
+    void setFaceZones(const std::vector<io::Zone>* z) { faceZones_ = z; }
+    const std::vector<io::Zone>* faceZones() const { return faceZones_; }
     // Wedge transforms (faceT, cellT) by patch, computed once per mesh
     // (they need a global average over the patch faces); cleared when the
     // mesh moves.
@@ -283,6 +335,7 @@ public:
     const Overset* overset() const { return overset_.get(); }
 
 private:
+    const std::vector<io::Zone>* faceZones_ = nullptr;
     long meshMoves_ = 0;
     std::shared_ptr<Overset> overset_;
     void buildAddressing();

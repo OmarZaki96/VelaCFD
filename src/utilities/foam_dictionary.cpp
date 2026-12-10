@@ -131,7 +131,6 @@ std::string element(const io::CompoundList& c, std::size_t i) {
 }
 
 std::string compound(const io::CompoundList& c) {
-    if (c.elementType == "bool") io::refuse(kTool, "List<bool> values are not supported yet");
     const std::size_t n = c.size();
     std::string o = c.typeName + " ";
     if (gBinary) {
@@ -405,9 +404,12 @@ std::string foamDictionaryBlock(const io::Dictionary& d, int precision) {
     return s;
 }
 
-std::string openfoamDictionaryText(const io::Dictionary& d) {
+std::string openfoamDictionaryText(const io::Dictionary& d, int precision) {
+    const int saved = gPrecision;
+    gPrecision = precision;
     std::string s;
     writeEntries(s, d, 0, true);
+    gPrecision = saved;
     return s;
 }
 

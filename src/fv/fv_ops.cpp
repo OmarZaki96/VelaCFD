@@ -252,6 +252,21 @@ void tvdWeightsVector(const FvView v, const scalar* phi, const Vec3* vi, const T
         });
 }
 
+// interfaceCompression: limiter from the owner and neighbour values.
+void interfaceCompressionWeights(const FvView v, const scalar* phi, const scalar* vi, scalar* w) {
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (f >= v.m.nInternalFaces) {
+                w[f] = 1;
+                return;
+            }
+            const scalar pP = vi[v.m.owner[f]], pN = vi[v.m.neighbour[f]];
+            const scalar a = 1 - 4 * pP * (1 - pP), b = 1 - 4 * pN * (1 - pN);
+            const scalar lim = minS(maxS(1 - maxS(a * a, b * b), scalar(0)), scalar(1));
+            w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
+        });
+}
+
 void simpleWeights(const FvView v, const scalar* phi, scalar linearFrac, scalar* w) {
     // w = a*linear + (1-a)*upwind
     parallel_for(
@@ -379,6 +394,14 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         case Interp::upwind:
             simpleWeights(v, pphi, 0, w.data());
             return;
+        case Interp::interfaceCompression:
+            if constexpr (std::is_same_v<T, scalar>) {
+                interfaceCompressionWeights(v, pphi, vf.internal().data(), w.data());
+                return;
+            } else {
+                throw std::runtime_error("interfaceCompression interpolation applies to scalar fields (field " +
+                                         vf.name() + ")");
+            }
         case Interp::cubic: {
             linalg::copy(w.span(), Span<const scalar>(v.m.weights, ctx.nFaces()));
             if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
@@ -579,6 +602,21 @@ void gradConstraintPatchKernel(const FvView v, label start, label n, const T* sn
             const T sn = snb ? snb[bf] : (vb[bf] - vi[v.m.owner[f]]) * v.m.deltaCoeffs[f];
             const GradType<T> base = gb[bf];
             gb[bf] = base + outerProduct(nf, sn - dotGrad(nf, base));
+        });
+}
+
+// Boundary gradient on a patch whose snGrad is zero (zeroGradient), as
+// OpenFOAM: the cell gradient minus its normal component, whatever the face
+// values (they may be stale, e.g. after an overset interpolation).
+template <class T>
+void gradZeroSnGradPatchKernel(const FvView v, label start, label n, const GradType<T>* g, GradType<T>* gb) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const label bf = f - v.m.nInternalFaces;
+            const Vec3 nf = v.m.Sf[f] / v.m.magSf[f];
+            const GradType<T>& gc = g[v.m.owner[f]];
+            gb[bf] = gc + outerProduct(nf, T{} - dotGrad(nf, gc));
         });
 }
 
@@ -817,6 +855,10 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         if (pf.size() == 0 || pf.snGradFromValue() || pf.isEmpty()) continue;
         const std::string t = g.patchField(i).type();
         if (t == "symmetryPlane" || t == "symmetry" || t == "wedge") continue;
+        if (pf.snGradZero()) {
+            gradZeroSnGradPatchKernel<T>(v, pf.start(), pf.size(), g.internal().data(), g.boundary().data());
+            continue;
+        }
         if (!snb) snb = std::make_unique<Array<T>>(ctx.nBoundaryFaces());
         pf.snGrad(vi, snb->data());
         gradConstraintPatchKernel(v, pf.start(), pf.size(), snb->data(), vi, vb, g.boundary().data());

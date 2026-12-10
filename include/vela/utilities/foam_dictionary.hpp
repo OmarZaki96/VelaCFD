@@ -18,9 +18,9 @@ namespace vela::utilities {
 int runFoamDictionary(const std::vector<std::string>& args);
 
 // The entries of `d` as OpenFOAM's dictionary::write puts them in a file
-// (keywords padded to column 16, single-space tokens, numbers at 6 digits,
+// (keywords padded to column 16, single-space tokens, numbers at `precision`,
 // a blank line between top-level entries).
-std::string openfoamDictionaryText(const io::Dictionary& d);
+std::string openfoamDictionaryText(const io::Dictionary& d, int precision = 6);
 // One entry as OpenFOAM writes it at the top level ("key<pad>value;\n").
 std::string openfoamEntryText(const io::Entry& e);
 // openfoamDictionaryText at a given precision; with `binary`, numeric lists

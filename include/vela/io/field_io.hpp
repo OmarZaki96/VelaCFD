@@ -78,6 +78,12 @@ const Dictionary* findPatchEntry(const Dictionary& boundaryField, const PatchInf
 std::vector<double> readPatchEntry(const Dictionary& patchDict, const std::string& key, int nComponents,
                                    std::size_t size);
 
+// Same for a PatchFunction1 that does not change in time (OpenFOAM's
+// ConstantField): "uniform X", "nonuniform List<T> ...", "constant X" or a
+// bare value. Other PatchFunction1 types are refused.
+std::vector<double> readPatchFunction1Constant(const Dictionary& patchDict, const std::string& key, int nComponents,
+                                               std::size_t size);
+
 // Write a field file. `location` is the time directory name, e.g. "0.5".
 // When `patches` is non-empty it is written as the boundaryField (with each
 // patch's dict, replacing "value" with the stored values); otherwise the raw

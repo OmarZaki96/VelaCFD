@@ -28,7 +28,8 @@
 utilities = 3
 solvers-1 = 1
 solvers-2 = 1
-compressible = 1
+compressible-1 = 1
+compressible-2 = 1
 heat-a = 1
 heat-b = 1
 multiphase-a = 1
@@ -59,11 +60,20 @@ env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinde
 estimate = 1010
 
 [[gate]]
-name = "compressible"
-title = "Compressible solver validation against OpenFOAM"
-shard = "compressible"
+name = "compressible-1"
+title = "Compressible solver validation against OpenFOAM (part 1)"
+shard = "compressible-1"
 script = "tests/compressible/openfoam_validation.sh"
-estimate = 1376
+env = { VELA_CASES = "^(TJunctionMachNumber)$" }
+estimate = 3000
+
+[[gate]]
+name = "compressible-2"
+title = "Compressible solver validation against OpenFOAM (part 2)"
+shard = "compressible-2"
+script = "tests/compressible/openfoam_validation.sh"
+env = { VELA_SKIP_CASES = "^(TJunctionMachNumber)$" }
+estimate = 1300
 
 [[gate]]
 name = "rhoCentral"
@@ -186,6 +196,20 @@ shard = "utilities"
 script = "tests/utilities/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints|extrudeMesh|refineMesh)$" }
 estimate = 1370
+
+[[gate]]
+name = "meshConversion"
+title = "Mesh converter and field pre-processing (boxTurb, applyBoundaryLayer, engineSwirl, wallFunctionTable, foamUpgradeCyclics, setExprFields, setExprBoundaryFields, mapFieldsPar, PDRsetFields) validation against OpenFOAM (gmsh, Fluent 2-D/3-D, I-DEAS, Netgen, TetGen, Adventure, PLOT3D, GAMBIT, CFX-4, STAR-CD, VTK, AVL/FIRE, ANSYS, KIVA, dat, foamMeshToFluent, foamToFireMesh, foamToStarMesh, writeMeshObj)"
+shard = "utilities"
+script = "tests/utilities/mesh_conversion_validation.sh"
+estimate = 40
+
+[[gate]]
+name = "thermoUtilities"
+title = "Thermophysical utilities validation against OpenFOAM (adiabaticFlameT, equilibriumFlameT, ...)"
+shard = "utilities"
+script = "tests/utilities/thermo_utilities_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "fvOptions"
@@ -335,6 +359,13 @@ script = "tests/lagrangian/reacting_validation.sh"
 estimate = 300
 
 [[gate]]
+name = "surfaceFilm"
+title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/film_validation.sh"
+estimate = 200
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"
@@ -349,6 +380,13 @@ script = "tests/multiphase/compressible_multiphase_openfoam_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "overInter"
+title = "Overset VOF (overInterDyMFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/over_inter_openfoam_validation.sh"
+estimate = 400
+
+[[gate]]
 name = "engine"
 title = "Engine (coldEngineFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -361,3 +399,24 @@ title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation 
 shard = "multiphase-b"
 script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "waves"
+title = "Wave generation (waveModels, waveMaker, mangroves) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/waves_openfoam_validation.sh"
+estimate = 900
+
+[[gate]]
+name = "twoPhaseTransport"
+title = "Per-phase transport (compressibleInterFoam twoPhaseTransport)"
+shard = "multiphase-a"
+script = "tests/multiphase/two_phase_transport_openfoam_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "overRho"
+title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/overset_validation.sh"
+estimate = 240

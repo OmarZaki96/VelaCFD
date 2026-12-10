@@ -89,14 +89,10 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                        case_.fvSolution().sourceName() + ": ddtSchemes " + term +
                            " must be Euler in compressibleInterFoam cases (CrankNicolson is not implemented yet)");
     }
-    if (!fvOptions_->empty())
+    const bool twoPhaseTransport = turbulenceProps_->simulationType == "twoPhaseTransport";
+    if (!fvOptions_->empty() && !twoPhaseTransport)
         io::refuse("compressibleInterFoamFvOptions",
                    "fvOptions in compressibleInterFoam cases are not implemented yet");
-    if (turbulenceProps_->simulationType == "twoPhaseTransport")
-        io::refuse("compressibleInterFoamTurbulence",
-                   "simulationType twoPhaseTransport (a momentum transport model per phase, as the viscoelastic "
-                   "liquid of climbingRod) in compressibleInterFoam cases is not implemented yet (laminar, RAS "
-                   "and LES on the mixture are)");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         if (d->getOrDefault<bool>("transonic", false))
             io::refuse("compressibleInterFoamTransonic",
@@ -110,7 +106,17 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     momentumSp_ = &contErr_;
     // The model's laminar viscosity mu/rho needs the mixture mu.
     updateViscosity();
-    createTurbulence();
+    if (twoPhaseTransport) {
+        // A model per phase; the mixture model is a placeholder (laminar,
+        // never used for the stress).
+        turbulenceProps_->simulationType = "laminar";
+        turbulenceProps_->model.clear();
+        createTurbulence();
+        readPhaseTransport();
+        correctPhasePhi();
+    } else {
+        createTurbulence();
+    }
     createAlphat();
     reportNotices(false);
     mem::synchronize();
@@ -118,8 +124,6 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     loopStart_ = lastMark_;
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
 }
-
-CompressibleInterSolver::~CompressibleInterSolver() = default;
 
 void CompressibleInterSolver::readThermo() {
     log_ << "Constructing twoPhaseMixtureThermo\n\n";
@@ -255,6 +259,7 @@ void CompressibleInterSolver::extraWriteData(std::vector<io::FieldData>& data) c
     data.push_back(thermo1_->TwriteData());
     data.push_back(thermo2_->TwriteData());
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
+    phaseTransportWriteData(data);
 }
 
 // ============================================================== mixture
@@ -742,6 +747,7 @@ void CompressibleInterSolver::step() {
     }
     thermo1_->storeOldTimes();
     thermo2_->storeOldTimes();
+    if (!phaseTransport_.empty()) phaseTransportStepStart();
 
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
@@ -759,6 +765,7 @@ void CompressibleInterSolver::step() {
         const bool final = outer == nOuter;
         storePrevIter();
         solveAlpha(final);
+        if (!phaseTransport_.empty()) correctPhasePhi();
         // OpenFOAM keeps the old density, temperature, kinetic energy and
         // the phases' densities from where they are first asked for: in the
         // first time step that is after the alpha equation (rho), the
@@ -859,6 +866,10 @@ void CompressibleInterSolver::correctTurbulence(bool finalIter) {
     // CompressibleTurbulenceModel::nu() = mixture mu/rho with the current
     // density (after the pressure correctors) and the mu of the last
     // temperature equation.
+    if (!phaseTransport_.empty()) {
+        correctPhaseTransport(finalIter);
+        return;
+    }
     updateViscosity();
     turbulence_->correctViscosity();
     turbulence_->correct(finalIter);

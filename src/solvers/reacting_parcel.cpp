@@ -32,8 +32,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     const io::Dictionary& d = algorithmDict();
     if (!spray && d.getOrDefault<bool>("SIMPLErho", false))
         io::refuse("PIMPLE", app + ": SIMPLErho is not supported yet");
-    if (!d.getOrDefault<bool>(spray ? "solveFlow" : "solvePrimaryRegion", true))
-        io::refuse("PIMPLE", app + (spray ? ": solveFlow" : ": solvePrimaryRegion") + " false is not supported yet");
+    if (spray && !d.getOrDefault<bool>("solveFlow", true))
+        io::refuse("PIMPLE", app + ": solveFlow false is not supported yet");
     readGravity();
     if (!spray) {
         makeGh();
@@ -46,17 +46,6 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     radiation_ = Radiation::New(ctx, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
-    if (!spray) {
-        const std::string f = case_.constantDir() + "/surfaceFilmProperties";
-        if (io::fileExists(f)) {
-            static io::Dictionary sf;
-            sf = io::readDictionary(f, case_.parseOptions());
-            const std::string m = sf.getOrDefault<std::string>("surfaceFilmModel", "none");
-            if (m != "none" && sf.getOrDefault<bool>("active", true))
-                io::refuse("surfaceFilmProperties",
-                           "reactingParcelFoam: surface film model " + m + " is not supported yet");
-        }
-    }
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
@@ -91,6 +80,27 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                        "is not supported yet");
     }
     updateCloudCarrier();
+    if (!spray && !d.getOrDefault<bool>("solvePrimaryRegion", true)) {
+        // Only the cloud and the film are solved: pimpleControl still reads
+        // its controls, and the primary solvers are simply not needed.
+        for (const char* k : {"nOuterCorrectors", "nCorrectors", "nNonOrthogonalCorrectors", "momentumPredictor",
+                              "turbOnFinalIterOnly"})
+            if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+        if (const io::Entry* e = case_.fvSolution().findEntry("solvers")) {
+            e->markUsed();
+            if (e->isDict())
+                for (const io::Entry* s : e->dict().entries()) {
+                    s->markUsed();
+                    if (s->isDict())
+                        for (const io::Entry* x : s->dict().entries()) x->markUsed();
+                }
+        }
+    }
+    if (!spray) {
+        // createSurfaceFilmModel.H (after the clouds).
+        film_ = SurfaceFilm::New(case_, ctx, g_, SurfaceFilm::Primary{U_.get(), pt_, rho_.get(), &thermo_->T()},
+                                 startTimeName_, log_);
+    }
     reportNotices(false);
     mem::synchronize();
 }
@@ -291,9 +301,14 @@ void ReactingParcelSolver::step() {
     }
     clearSolverRecords();
     evolveCloud();
+    if (film_) {
+        film_->evolve(time_->deltaT(), time_->writeTime());
+        profileMark("surface film");
+    }
+    const io::Dictionary& d = algorithmDict();
+    if (!d.getOrDefault<bool>("solvePrimaryRegion", true)) return;
     storeOldTimesRho();
     for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
-    const io::Dictionary& d = algorithmDict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
@@ -395,10 +410,13 @@ int ReactingParcelSolver::run() {
         writeFieldsRho();
         cloud_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()),
                       case_.control().writePrecision);
+        if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     };
     while (time_->running()) {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        // setMultiRegionDeltaT.H: min(maxCo/(CoNum + SMALL), maxCo/(filmCo + SMALL)).
+        if (film_) co = std::max(co, static_cast<scalar>(film_->courantNumber(time_->deltaT())));
         adjustDeltaT(false, co);
         time_->increment();
         ctx_->registry().setTime(time_->value());
