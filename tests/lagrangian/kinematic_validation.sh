@@ -22,7 +22,9 @@
 #   restart   escape, restarted at 0.05 s from OpenFOAM's own output
 #             (lagrangian and uniform/lagrangian state), to 0.1 s
 # The cloud summary of the log (parcel count, mass, momentum, escape and
-# stick statistics) must match too.
+# stick statistics) must match too. The rebound case also runs the cloud
+# function objects (cloudInfo, dataCloud, vtkCloud with parcel selections):
+# their files and functionObjectProperties entries must match.
 #
 # Must-fail control: the rebound comparison is repeated with the particle
 # density changed by 0.1% in the VelaCFD copy, and that comparison must FAIL.
@@ -89,6 +91,35 @@ mk() {  # name: copies the base case
 }
 mk rebound
 setControl "$WORK/rebound" 0.25 0.05
+# The cloud function objects on the rebound case: cloudInfo, dataCloud
+# (label/scalar/vector fields, stride and field selections) and vtkCloud
+# (ascii with field and stride selections and a field list; binary
+# cellData with every field).
+python3 - "$WORK/rebound/system/controlDict" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+fo = """functions
+{
+    info1 { type cloudInfo; libs (lagrangianFunctionObjects); clouds (kinematicCloud); writeControl writeTime; }
+    data1 { type dataCloud; libs (lagrangianFunctionObjects); cloud kinematicCloud; field d; precision 10;
+        writeControl writeTime; selection { s { action add; source stride; stride 3; } } }
+    data2 { type dataCloud; libs (lagrangianFunctionObjects); cloud kinematicCloud; field U; writeControl writeTime; }
+    data3 { type dataCloud; libs (lagrangianFunctionObjects); cloud kinematicCloud; field origId; writeControl writeTime;
+        selection { a { action all; } b { action subtract; source field; field U; accept (greater 0.5); } } }
+    vtk1 { type vtkCloud; libs (lagrangianFunctionObjects); format ascii; precision 12; cloud kinematicCloud;
+        fields (U d "orig.*"); writeControl writeTime;
+        selection { all { action all; } low { action subtract; source field; field origId; accept (less 100) or (ge 3000); }
+            slow { action subset; source field; field U; accept (greater 0.05); }
+            big { action subset; source field; field d; accept (greater 0) and (less 1); }
+            s4 { action subset; source stride; stride 4; } } }
+    vtk2 { type vtkCloud; libs (lagrangianFunctionObjects); clouds (".*"); cellData true; writeControl writeTime; }
+}
+
+"""
+i = s.rindex("// ****")
+open(p, "w").write(s[:i] + fo + s[i:])
+PY
 mk escape
 setControl "$WORK/escape" 0.1 0.05
 edit "$WORK/escape/0/U" "re.sub(r'internalField\s+uniform\s*\([^)]*\);', 'internalField uniform (0.3 -0.5 0);', s)"
@@ -102,8 +133,19 @@ edit "$WORK/stick/constant/kinematicCloudProperties" \
     "re.sub(r'type rebound; e 0.97; mu 0.09;', 'type stick;', s)"
 
 fail=0
+# Ubuntu's v1912 package aborts in dictionary::digest() with function
+# objects: a preloaded stub returns a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 runOF() {
-    (cd "$1" && icoUncoupledKinematicParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
+    (cd "$1" && LD_PRELOAD="$PRELOAD" icoUncoupledKinematicParcelFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
 }
 runVela() {  # case [binary]
     local bin=${2:-vela}
@@ -172,6 +214,23 @@ runVela "$WORK/stick_vela"
 runVela "$WORK/rebound_control"
 
 compareCase rebound 0.05 0.1 0.15 0.2 0.25
+# Cloud function objects of the rebound case.
+FO="$HERE/../functionObjects"
+echo "-- rebound: cloudInfo, dataCloud and vtkCloud"
+python3 "$FO/compare_clouds.py" --tree "$WORK/rebound_vela/postProcessing" "$WORK/rebound/postProcessing" "$TOL" || fail=1
+for v in vtk1 vtk2; do
+    python3 "$FO/compare_vtk.py" "$WORK/rebound_vela/postProcessing/$v" "$WORK/rebound/postProcessing/$v" "$TOL" \
+        rebound_vela rebound clouds || fail=1
+done
+for t in 0.05 0.1 0.15 0.2 0.25; do
+    p=uniform/functionObjects/functionObjectProperties
+    if ! diff -q <(sed '1,/^}/d' "$WORK/rebound/$t/$p") <(sed '1,/^}/d' "$WORK/rebound_vela/$t/$p") > /dev/null; then
+        echo "  $t/$p differs  FAILED"
+        fail=1
+    fi
+done
+grep -q "After filtering using [1-9][0-9]*/3300 parcels" "$WORK/rebound/log.of" ||
+    { echo "rebound: the vtkCloud selection kept no parcel (the case does not test it)"; fail=1; }
 compareCase escape 0.05 0.1
 compareCase stick 0.1 0.2
 grep -q "escape                      = [1-9]" "$WORK/escape/log.of" ||
@@ -206,6 +265,13 @@ if python3 "$COMPARE" "$WORK/rebound/0.25/lagrangian/kinematicCloud" \
     fail=1
 else
     echo "== control: detected (as it must be)"
+fi
+if python3 "$HERE/../functionObjects/compare_clouds.py" --tree "$WORK/rebound_control/postProcessing" \
+    "$WORK/rebound/postProcessing" "$TOL" >/dev/null; then
+    echo "== control (function objects): the perturbed run PASSED the comparison: FAIL"
+    fail=1
+else
+    echo "== control (function objects): detected (as it must be)"
 fi
 
 [ "$fail" = 0 ] && echo "== kinematic cloud validation: PASS" || { echo "== kinematic cloud validation: FAIL"; exit 1; }

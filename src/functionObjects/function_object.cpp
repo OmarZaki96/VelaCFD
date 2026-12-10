@@ -19,6 +19,7 @@
 
 #include "types.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::functionObjects {
@@ -384,6 +385,27 @@ void FunctionObjectList::execute() {
         if (it->writeControl.check(host_)) it->fo->write();
     }
     for (auto& it : items_) it->fo->afterStep();
+    if (host_.writeTime()) writeState();
+}
+
+void FunctionObjectList::writeState() const {
+    std::string body;
+    for (const auto& it : items_) {
+        const std::string e = it->fo->stateEntry();
+        if (e.empty()) continue;
+        if (!body.empty()) body += "\n";
+        body += e;
+    }
+    if (body.empty() || !parallel::master()) return;
+    const std::string& tn = host_.timeName();
+    io::WriteOptions opts;
+    opts.precision = std::max(1, host_.caseRef().control().writePrecision);
+    const std::string dir = host_.caseRef().dataDir() + "/" + tn + "/uniform/functionObjects";
+    std::filesystem::create_directories(dir);
+    io::writeFileContents(dir + "/functionObjectProperties",
+                          io::fileHeader("dictionary", tn + "/uniform/functionObjects", "functionObjectProperties", opts) +
+                              body + io::fileFooter(),
+                          false);
 }
 
 void FunctionObjectList::end() {
@@ -448,9 +470,11 @@ std::vector<std::string> availableTypes() {
                                   "abort",
                                   "add",
                                   "blendingFactor",
+                                  "cloudInfo",
                                   "columnAverage",
                                   "components",
                                   "continuityError",
+                                  "dataCloud",
                                   "ddt",
                                   "ddt2",
                                   "derivedFields",
@@ -516,6 +540,7 @@ std::vector<std::string> availableTypes() {
                                   "valueAverage",
                                   "volFieldValue",
                                   "vorticity",
+                                  "vtkCloud",
                                   "vtkWrite",
                                   "wallBoundedStreamLine",
                                   "wallHeatFlux",
@@ -566,6 +591,9 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "rhoReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, true);
     if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
+    if (type == "cloudInfo") return std::make_unique<CloudInfo>(host, name, dict);
+    if (type == "dataCloud") return std::make_unique<DataCloud>(host, name, dict);
+    if (type == "vtkCloud") return std::make_unique<VtkCloud>(host, name, dict);
     if (type == "psiSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, false);
     if (type == "rhoSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, true);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);

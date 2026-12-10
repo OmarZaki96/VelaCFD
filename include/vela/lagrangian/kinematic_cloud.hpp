@@ -224,6 +224,21 @@ public:
     // Writes lagrangian/<name>/ in time directory `dir`.
     void write(const std::string& dir, int precision) const;
     label size() const { return parcels_.size(); }
+    // The parcel fields as v1912's writeObjects registers them, with the
+    // Cartesian positions (dataCloud, vtkCloud).
+    struct Objects {
+        std::vector<Vec3> positions;
+        std::vector<std::pair<std::string, std::vector<label>>> labels;
+        std::vector<std::pair<std::string, std::vector<double>>> scalars;
+        std::vector<std::pair<std::string, std::vector<Vec3>>> vectors;
+    };
+    Objects objects() const;
+    // Parcel count, mass in system, Dmax, D10 and D32 (cloudInfo).
+    struct Summary {
+        label nParcels = 0;
+        double mass = 0, Dmax = 0, D10 = 0, D32 = 0;
+    };
+    Summary summary() const;
 
     // Two-way coupling (solution coupled): the momentum the parcels gave the
     // carrier over the last evolve (UTrans, kg m/s) and its implicit
@@ -281,6 +296,7 @@ private:
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
     void info() const;
+    std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;
 
     std::string name_, phase_;
     ReactingSettings reacting_;

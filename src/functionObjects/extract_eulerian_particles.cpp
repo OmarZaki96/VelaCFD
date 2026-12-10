@@ -25,7 +25,8 @@
 // At every write: the cloud (positions with cell -1, tag, soi, d, U, origId,
 // origProcId; an empty cloud writes only tag, soi, d and U, as empty
 // lists, so with several objects the later ones overwrite those files) and
-// the counters in uniform/functionObjects/functionObjectProperties.
+// the counters in uniform/functionObjects/functionObjectProperties (written
+// by FunctionObjectList with the other objects' entries).
 // particleCount and origId count the particles of all such objects
 // (OpenFOAM's static particle counter).
 
@@ -433,20 +434,12 @@ void ExtractEulerianParticles::write() {
     list("scalarField", "soi", soi, true);
     list("scalarField", "d", d, true);
     list("vectorField", "U", U, true);
+}
 
-    // functionObjectProperties: every extractEulerianParticles object.
-    {
-        std::string s = io::fileHeader("dictionary", tn + "/uniform/functionObjects", "functionObjectProperties", opts);
-        for (const ExtractEulerianParticles* e : instances()) {
-            s += e->name() + "\n{\n    nCollectedParticles " + std::to_string(e->nCollected_) +
-                 ";\n    collectedVolume " + num(e->collectedVolume_) + ";\n    nDiscardedParticles " +
-                 std::to_string(e->nDiscarded_) + ";\n    discardedVolume " + num(e->discardedVolume_) + ";\n}\n\n";
-        }
-        s.pop_back();
-        s += io::fileFooter();
-        std::filesystem::create_directories(dir + "/uniform/functionObjects");
-        io::writeFileContents(dir + "/uniform/functionObjects/functionObjectProperties", s, false);
-    }
+std::string ExtractEulerianParticles::stateEntry() const {
+    return name_ + "\n{\n    nCollectedParticles " + std::to_string(nCollected_) + ";\n    collectedVolume " +
+           num(collectedVolume_) + ";\n    nDiscardedParticles " + std::to_string(nDiscarded_) +
+           ";\n    discardedVolume " + num(discardedVolume_) + ";\n}\n";
 }
 
 }  // namespace vela::functionObjects

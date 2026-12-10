@@ -5,7 +5,9 @@
 # vertex order of a shape may differ) with a positive volume in VTK's
 # convention, and field values within a relative tolerance (Float32 data).
 # usage: compare_vtk.py <vela postProcessing/<name>> <openfoam postProcessing/<name>> <tol>
-#        [<vela case name> <openfoam case name>]  (file names start with the case name)
+#        [<vela case name> <openfoam case name> [clouds]]  (file names start with the case name)
+# clouds (vtkCloud files): the points are compared within the tolerance
+# (parcel positions are computed values), Int32 data exactly.
 import base64
 import os
 import re
@@ -40,7 +42,7 @@ def parse(path):
         nc = re.search(r"NumberOfComponents='(\d+)'", head)
         nc = int(nc.group(1)) if nc else 1
         before = s[:m.start()]
-        section = max(("PointData", "CellData", "Points", "Cells", "Polys", "FieldData"),
+        section = max(("PointData", "CellData", "Points", "Cells", "Polys", "Verts", "FieldData"),
                       key=lambda k: before.rfind("<" + k + ">"))
         body = m.group(2)
         if fmt == "ascii":
@@ -51,7 +53,7 @@ def parse(path):
             code = {"Float32": "f", "Float64": "d", "Int32": "i", "Int64": "q", "UInt8": "B"}[t]
             size = struct.calcsize(code)
             v = [float(x) for x in struct.unpack("<%d%s" % (n // size, code), raw[8:8 + n])]
-        arrays[(section, name)] = (v, nc)
+        arrays[(section, name)] = (v, nc, t)
     skeleton.append(s[pos:])
     return "".join(skeleton), arrays
 
@@ -102,6 +104,7 @@ def main():
     vela, ref, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
     if len(sys.argv) > 5:
         RENAME = (sys.argv[4], sys.argv[5])
+    clouds = len(sys.argv) > 6 and sys.argv[6] == "clouds"
     ok = True
     files = sorted(os.path.relpath(os.path.join(d, f), ref) for d, _, fs in os.walk(ref) for f in fs)
     for rel in files:
@@ -134,8 +137,16 @@ def main():
                 print(f"  {rel}: {key[1]} size differs  FAILED")
                 ok = False
                 continue
+            t = av[key][2]
             v, r = av[key][0], r[0]
-            if key[0] in ("Points", "Cells", "Polys") or key[1] in ("cellID", "patchID", "TimeValue"):
+            if clouds and key[0] == "Points" and r:
+                scale = max(max(abs(x) for x in r), 1e-30)
+                worst = max(worst, max(abs(x - y) for x, y in zip(v, r)) / scale)
+            elif clouds and t == "Int32":
+                if v != r:
+                    print(f"  {rel}: {key[1]} differs  FAILED")
+                    ok = False
+            elif key[0] in ("Points", "Cells", "Polys") or key[1] in ("cellID", "patchID", "TimeValue"):
                 if v != r:
                     print(f"  {rel}: {key[1]} differs  FAILED")
                     ok = False

@@ -203,6 +203,7 @@ public:
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
+    std::vector<const lagrangian::KinematicCloud*> clouds() const override { return s().lagrangianClouds(); }
     bool postProcessing() const override { return s().postProcessing_; }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
     void requestStop(StopAt when) override {

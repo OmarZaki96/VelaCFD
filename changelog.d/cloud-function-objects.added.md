@@ -1,0 +1,1 @@
+- Function objects `cloudInfo`, `dataCloud` and `vtkCloud` for the particle solvers' clouds, with OpenFOAM v1912's parcel `selection` (stride and field filters), matching its output files.

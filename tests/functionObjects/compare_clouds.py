@@ -13,6 +13,11 @@ in their file (in the *Properties dictionaries: tol times their own
 magnitude). Every file OpenFOAM wrote must exist, and no other.
 
 Usage: compare_clouds.py <vela-time-dir> <openfoam-time-dir> <tol>
+       compare_clouds.py --tree <vela-dir> <openfoam-dir> <tol>
+The --tree form compares every file below the OpenFOAM directory except
+VTK files (.vtp, .series: compare_vtk.py) the same way, each number within
+tol of its own magnitude (at least 1e-6 of the largest in its file):
+postProcessing tables of cloudInfo and dataCloud.
 """
 import os
 import re
@@ -52,12 +57,25 @@ def files(t):
     return out
 
 
+def tree(d):
+    out = []
+    for root, _, fs in os.walk(d):
+        for f in fs:
+            if not f.endswith((".vtp", ".series")):
+                out.append(os.path.relpath(os.path.join(root, f), d))
+    return sorted(out)
+
+
 def main():
+    mode = "clouds"
+    if sys.argv[1] == "--tree":
+        mode = "tree"
+        del sys.argv[1]
     vela, ref, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
     ok = True
-    fr, fv = files(ref), files(vela)
+    fr, fv = (tree(ref), tree(vela)) if mode == "tree" else (files(ref), files(vela))
     if not fr:
-        print(f"  clouds: OpenFOAM wrote no cloud files in {ref}")
+        print(f"  OpenFOAM wrote no files in {ref}")
         return 1
     for f in sorted(set(fr) ^ set(fv)):
         print(f"  clouds: {f} only in {'OpenFOAM' if f in fr else 'VelaCFD'}")
@@ -74,6 +92,7 @@ def main():
         scale = max(nums) if nums else 0.0
         # Dictionaries (counters next to volumes): each number on its own.
         own = f.endswith("Properties")
+        floor = 1e-6 * scale if mode == "tree" else 0.0
         worst, bad = 0.0, None
         for k, (x, y) in enumerate(zip(a, b)):
             nx, ny = number(x), number(y)
@@ -82,7 +101,7 @@ def main():
                     bad = f"token {k}: '{x}' vs '{y}'"
                     break
                 continue
-            s = abs(ny) if own else scale
+            s = max(abs(ny), floor) if mode == "tree" else abs(ny) if own else scale
             d = abs(nx - ny) / s if s > 0 else abs(nx - ny)
             worst = max(worst, d)
         if bad:

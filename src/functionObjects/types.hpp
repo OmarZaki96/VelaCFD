@@ -13,6 +13,7 @@
 
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
@@ -1576,6 +1577,7 @@ private:
         label origId;
     };
     void collect(double time, label region);
+    std::string stateEntry() const override;
 
     std::string zoneName_, alphaName_, UName_ = "U", rhoName_ = "rho", phiName_ = "phi";
     double alphaThreshold_ = 0.1, minDiameter_ = 1e-150, maxDiameter_ = 1e15;
@@ -1589,6 +1591,71 @@ private:
     std::vector<Injected> cloud_;
     label nCollected_ = 0, nDiscarded_ = 0;
     double collectedVolume_ = 0, discardedVolume_ = 0;
+};
+
+// Parcel selection of dataCloud and vtkCloud (v1912
+// Detail::parcelSelection).
+class ParcelSelection {
+public:
+    // Reads (and checks) the entries now, so that -strict sees them used.
+    void setDict(const io::Dictionary* d);
+    // True if a filter applies; selected() then flags the parcels.
+    bool calculate(const lagrangian::KinematicCloud::Objects& o, std::ostream& log, bool doLog);
+    const std::vector<char>& selected() const { return selected_; }
+
+private:
+    const io::Dictionary* dict_ = nullptr;
+    std::vector<char> selected_;
+};
+
+// cloudInfo: per cloud, parcel count, mass, Dmax, D10 and D32 at each write.
+class CloudInfo : public FunctionObject {
+public:
+    CloudInfo(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "cloudInfo"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> clouds_;
+};
+
+// dataCloud: "x y z value" of one parcel field per cloud and write.
+class DataCloud : public FunctionObject {
+public:
+    DataCloud(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "dataCloud"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    int precision_;
+    std::vector<std::string> clouds_;
+    std::string field_, dir_;
+    ParcelSelection selection_;
+};
+
+// vtkCloud: the parcels and their fields as VTK poly data.
+class VtkCloud : public FunctionObject {
+public:
+    VtkCloud(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "vtkCloud"; }
+    void execute() override {}
+    void write() override;
+    std::string stateEntry() const override;
+
+private:
+    bool ascii_ = false, useVerts_ = false, prune_ = false;
+    int precision_;
+    std::vector<std::string> clouds_, fields_;
+    std::string dir_;
+    ParcelSelection selection_;
+    struct Written {
+        std::string file;
+        std::vector<std::string> fields;
+    };
+    std::map<std::string, Written> props_;
+    std::map<std::string, std::vector<std::pair<std::string, double>>> series_;
 };
 
 }  // namespace vela::functionObjects

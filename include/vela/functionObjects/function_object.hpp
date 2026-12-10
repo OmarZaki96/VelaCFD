@@ -37,6 +37,10 @@ class FluidThermo;
 class Chemistry;
 }  // namespace vela::thermo
 
+namespace vela::lagrangian {
+class KinematicCloud;
+}  // namespace vela::lagrangian
+
 namespace vela::functionObjects {
 
 // Everything a function object reads from the solver that runs it.
@@ -85,6 +89,8 @@ public:
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
     // The finite-rate chemistry (reacting solvers with the chemistry on).
     virtual const thermo::Chemistry* chemistry() const { return nullptr; }
+    // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
+    virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return {}; }
     // -postProcess: fields are read from time directories, nothing is solved.
     virtual bool postProcessing() const { return false; }
     // Ends the run. now: after this time step, writing the fields
@@ -214,6 +220,11 @@ public:
     // Fields the solver writes with its own fields at write times
     // (scalarTransport's field).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
+    // This object's entry of uniform/functionObjects/functionObjectProperties
+    // ("<name>\n{\n...}\n"), written by FunctionObjectList at write times
+    // after the objects have run (as v1912's state dictionary); empty if
+    // none.
+    virtual std::string stateEntry() const { return {}; }
     // Adaptive refinement rebuilds the solver on each new mesh and carries
     // the function objects over (their files, counters and averages):
     // releaseMesh() drops what was built on the old mesh, while the old
@@ -289,6 +300,7 @@ public:
     void attachMesh(const std::vector<io::FieldData>& mapped);
 
 private:
+    void writeState() const;
     struct Item;
     Host& host_;
     std::vector<std::unique_ptr<Item>> items_;

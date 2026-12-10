@@ -69,6 +69,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `psiReactionsSensitivityAnalysis` | `production.dat`, `consumption.dat`, `productionInt.dat`, `consumptionInt.dat` | chemFoam; [details](#mole-fractions-and-specie-reaction-rates) |
 | `XiReactionRate` | `St`, `wdot` fields | XiFoam; [details](#mole-fractions-and-specie-reaction-rates) |
 | `extractEulerianParticles` | `lagrangian/eulerianParticleCloud` | [details](#extracteulerianparticles) |
+| `cloudInfo`, `dataCloud`, `vtkCloud` | `<cloud>.dat`, `<cloud>_<index>.dat`, `<cloud>_<index>.vtp` | particle solvers; [details](#cloudinfo-datacloud-and-vtkcloud) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -920,6 +921,49 @@ holds a cloud. The fallingDrops case of
 `tests/multiphase/openfoam_validation.sh` (drops and a cube falling
 through an internal zone and out of the bottom patch) compares every cloud
 file at three times; they agree to about 1e-12.
+
+## cloudInfo, dataCloud and vtkCloud
+
+For the clouds of the particle solvers (icoUncoupledKinematicParcelFoam,
+DPMFoam, MPPICFoam, reactingParcelFoam, sprayFoam):
+
+- `cloudInfo` (`clouds`, required) writes at each write the parcel count,
+  the mass in the system, the largest diameter, D10 and D32 to
+  `postProcessing/<name>/<start>/<cloud>.dat`. Like v1912, D10 and D32 are
+  sum(n d^i) / sum(n d^j) (no root).
+- `dataCloud` (`cloud` or `clouds`, `field`, `precision`, `width`,
+  `directory`, `selection`) writes `# x y z <field>` and one line per
+  parcel to `postProcessing/<name>/<cloud>_<timeIndex>.dat`; nothing when
+  no parcel is selected.
+- `vtkCloud` (`cloud` or `clouds`, `fields`, `format`, `precision`, `width`,
+  `cellData`, `prune`, `directory`, `selection`) writes the parcels and
+  their fields (label fields, then scalars, then vectors, each sorted by
+  name; positions as Float32 points) to
+  `postProcessing/<name>/<cloud>_<timeIndex>.vtp`, keeps
+  `<cloud>.vtp.series`, and records the file and fields in
+  `uniform/functionObjects/functionObjectProperties`.
+
+The parcel fields are those v1912's writeObjects gives: `origProc`,
+`origId`, `active`, `typeId`, `nParticle`, `d`, `dTarget`, `U`, `rho`,
+`age`, `tTurb`, `UTurb`; `f`, `angularMomentum`, `torque` (colliding
+clouds); `UCorrect` (MPPIC); `T`, `Cp` (thermo and reacting); `mass0` and
+`Y<specie><state>` for single-phase reacting clouds with parcels;
+reacting multiphase clouds give each component's fraction times its phase
+fraction and no `mass0`; spray clouds add their parcel fields.
+
+`selection` holds v1912's parcel selection actions in order: `all`,
+`clear`, `invert`, `ignore`, and `add`, `subtract`, `subset`, `use` with
+`source stride` (`stride`: origId divisible by it; as in v1912 a stride of
+1 only acts with add and subtract) or `source field` (`field`, `accept
+(op value)` or `(op value) and|or (op value)` with lt, le, gt, ge, eq, neq
+or their long names; vector fields test their magnitude). Decomposed runs
+are refused for dataCloud and vtkCloud.
+
+`tests/lagrangian/kinematic_validation.sh` runs all three (with stride and
+field selections, ascii and binary, cellData) on the hopper rebound case
+and `tests/lagrangian/reacting_validation.sh` on the parcelInBox droplet;
+the files and the functionObjectProperties entries are identical to
+v1912's.
 
 ## Running function objects on existing results (-postProcess)
 
