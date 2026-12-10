@@ -3,9 +3,12 @@
 `vela` runs a case whose `application` is `fireFoam` with the solver of
 OpenFOAM v1912's fireFoam: transient buoyant reacting flow solved for
 `p_rgh`, with a single-step global reaction, a turbulent combustion model,
-radiation and the optional hydrostatic initialisation of `p_rgh`. The
-Lagrangian cloud, the surface film and the pyrolysis regions of fireFoam
-must be inactive (see [Not yet supported](#not-yet-supported)).
+radiation and the optional hydrostatic initialisation of `p_rgh`. A
+`reactingOneDim` pyrolysis region runs with the gas frozen
+(`solvePrimaryRegion false`) or coupled to it (see
+[Pyrolysis region](#pyrolysis-region)).
+The Lagrangian cloud and the surface film of fireFoam must be inactive
+(see [Not yet supported](#not-yet-supported)).
 
 ## Thermophysical model
 
@@ -111,12 +114,54 @@ result is written to `0/ph_rgh` and copied into `p_rgh`. The
 on inflow faces) needs that field. With `adjustTimeStep yes` the time step
 follows fireFoam's setMultiRegionDeltaT (at most 1.2 times the previous one).
 
+## Pyrolysis region
+
+`constant/pyrolysisZones` with one active `reactingOneDim` zone adds the
+solid region it names (`constant/<region>/polyMesh`, as
+extrudeToRegionMesh writes it, coupled to the gas through `mappedWall` or
+`mappedPatch` patches). Each step, before the gas, the region evolves as
+OpenFOAM v1912's: the solid reactions (`irreversibleArrheniusSolidReaction`
+with `Tcrit`; `useChemistrySolvers false` takes the rates of the current
+state, `useChemistrySolvers true`, the default, integrates each cell's
+solid and gas masses and a temperature that follows the heat of reaction
+over the step with the `ode` chemistry solver's `seulex` as v1912 does,
+from `initialChemicalTimeStep`, `absTol` and `relTol` in
+`chemistryProperties`), the mass loss
+(`moveMesh true` shrinks each one-dimensional column along the coupled
+face normal and writes `meshPhi` and the moved points; `moveMesh false`
+solves the solid density), the in-depth radiation (`qrHSource`, with
+`opaqueSolid` and `greyMeanSolidAbsorptionEmission`), the solid species and
+the enthalpy equation with `nNonOrthCorr` correctors. The solid thermo is
+`heSolidThermo` with `reactingMixture`, `constIso` transport, `hConst`
+thermo, `rhoConst` and `sensibleEnthalpy`. Temperature conditions:
+`fixedValue`, `zeroGradient` and `fixedIncidentRadiation`
+(`kappaMethod solidThermo`). The time step honours `maxDi` through
+fireFoam's multi-region time step, and the region writes `T`, `p`, `qr`,
+the species and their initial masses (`<Y>0`), `rho`, `chemistryQdot` and
+`phiGas` at each write time; the log has OpenFOAM's pyrolysis lines and
+totals.
+
+With the gas solved (`solvePrimaryRegion true`) the region evolves at the
+start of each step, before the gas, and the two couple through the mapped
+walls: `compressible::turbulentTemperatureRadCoupledMixed` on both sides
+(the panel with `kappaMethod solidThermo` and `qrNbr qr`, the gas with
+`kappaMethod fluidThermo` and its own radiative flux `qr`), the gas walls'
+emissivity from the panel's solid (`opaqueDiffusive` with
+`solidAbsorption` in `boundaryRadiationProperties`, grey fvDOM walls),
+`mappedFlowRate` on the gas velocity (from the region's `phiGas`, which
+v1912's reactingOneDim never updates: it stays zero) and
+`totalFlowRateAdvectiveDiffusive` on the fuel. A `mappedField` qr in the
+panel keeps its file value (v1912 only evaluates it with `qrHSource`).
+
 ## Not yet supported
 
 Refused with an `unsupported [...]` error: active Lagrangian clouds
-(`reactingCloud1Properties`), a surface film model, active pyrolysis
-regions, `solvePrimaryRegion false`, `sensibleInternalEnergy`, other
-combustion models, `consistent`, local time stepping and MRF zones.
+(`reactingCloud1Properties`), a surface film model, an active pyrolysis
+region coupled to a surface film (`filmPyrolysisRadiativeCoupledMixed`),
+other ODE solvers than `seulex` (with `useChemistrySolvers true`), solid
+reactions with several left-hand-side species (with `useChemistrySolvers
+true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
+`consistent`, local time stepping and MRF zones.
 
 ## Validation
 
@@ -128,3 +173,18 @@ convected upwind and every equation is solved to 1e-13, and all fields
 (including ph_rgh, G, qr and the ray intensities) agree to about 1e-11; the
 gate compares at 1e-9, with must-fail controls (CH4 molecular weight +0.1%)
 and a determinism gate.
+
+`tests/combustion/pyrolysis_validation.sh` runs the tutorial
+simplePMMApanel (3000 s, the columns shrinking), a restart of it from
+OpenFOAM's 1000 s, and the panel with oppositeBurningPanels' wood/char
+solid (`moveMesh false`, 100 s), the same panel with the ODE chemistry
+starting at 600 K (10 s), and the oppositeBurningPanels tutorial on a
+coarser mesh with the panels coupled to the gas (20 steps, the tutorial's
+ODE chemistry). The panel's and the gas's fields, the moved points and
+the log's pyrolysis lines agree to about 1e-12; the gate compares at
+1e-9, with must-fail controls (Arrhenius A +0.1%, the wood's conductivity
++0.1%). With the ODE chemistry the first step agrees exactly; after it
+the rates, the change of the integrated masses over the step, turn the
+1e-15 differences of T the conduction solve leaves into about 3e-7 (as
+OpenFOAM does against itself with A changed by 1e-14), so that case
+compares its later times at 1e-6.
