@@ -96,6 +96,40 @@ private:
 // rho g.(Cf - pRefPoint) weighted by the bounded phase fraction on the
 // patch, zero gradient elsewhere (OpenFOAM's
 // phaseHydrostaticPressureFvPatchScalarField).
+// totalFlowRateAdvectiveDiffusive (the gas species on a pyrolysis
+// region's mapped wall): constructed as OpenFOAM does (refValue 1, the
+// file's value), so that a case whose gas is not solved can run; using it
+// in an equation is not supported yet (its valueFraction needs the
+// turbulence model's alphaEff).
+// totalFlowRateAdvectiveDiffusive: a species entering with the flux phi at
+// the mass fraction massFluxFraction (refValue), against its diffusion:
+// valueFraction = 1/(1 + alphaEff*deltaCoeffs*magSf/max(|phi|, SMALL)),
+// alphaEff = the registered thermo:alpha plus alphat.
+class TotalFlowRateAdvectiveDiffusivePatchField : public MixedPatchField<scalar> {
+public:
+    TotalFlowRateAdvectiveDiffusivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string phiName_ = "phi";
+    scalar massFluxFraction_ = 1;
+};
+
+// mappedFlowRate: the velocity of the flux nbrPhi of a coupled region on
+// the sampled patch, U = -nf*nbrPhi/magSf (divided by the face density
+// when phi is a mass flux). The coupled region's solver provides the flux
+// (FieldRegistry::setMappedFlux).
+class MappedFlowRatePatchField : public MixedPatchField<Vec3> {
+public:
+    MappedFlowRatePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string nbrPhiName_ = "phi", phiName_ = "phi", rhoName_ = "rho";
+    Array<scalar> nbrPhi_;
+};
+
 class PhaseHydrostaticPressurePatchField : public MixedPatchField<scalar> {
 public:
     PhaseHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);

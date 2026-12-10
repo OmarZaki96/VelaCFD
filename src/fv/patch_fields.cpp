@@ -436,6 +436,11 @@ void MixedPatchField<T>::snGrad(const T* internal, T* out) const {
         parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = rg ? rg[i] : rg0; });
         return;
     }
+    if (fromFile_ && !fluxSeen_ && plainFlux()) {
+        // OpenFOAM's constructor coefficients (valueFraction 0, refGradient 0).
+        parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = T{}; });
+        return;
+    }
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     const T* rv = refValue_.data();
@@ -656,6 +661,9 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "overset (overPimpleDyMFoam)",
             "fixedFluxPressure",
             "tractionDisplacement (solidDisplacementFoam)",
+            "fixedIncidentRadiation (pyrolysis regions of fireFoam)",
+            "totalFlowRateAdvectiveDiffusive (fireFoam)",
+            "mappedFlowRate (fireFoam with a pyrolysis region)",
             "totalPressure",
             "uniformTotalPressure",
             "rotatingTotalPressure",
@@ -867,6 +875,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     // iteration through MixedPatchField::refGrad(); starts at zero.
     // tractionDisplacement (solidDisplacementFoam): the gradient is set by
     // the solver from the traction and pressure before each D equation.
+    // fixedIncidentRadiation (pyrolysis regions): a fixed gradient the
+    // region model sets each step; zero until then.
+    if (t == "fixedIncidentRadiation") {
+        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
+        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
+    }
     if (t == "tractionDisplacement") {
         if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
@@ -992,6 +1006,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "fanPressure") return std::make_unique<FanPressurePatchField>(ctx, patchi, spec);
         if (t == "phaseHydrostaticPressure")
             return std::make_unique<PhaseHydrostaticPressurePatchField>(ctx, patchi, spec);
+        if (t == "totalFlowRateAdvectiveDiffusive")
+            return std::make_unique<TotalFlowRateAdvectiveDiffusivePatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
         if (t == "prghTotalHydrostaticPressure")
@@ -1067,6 +1083,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             if (mode) return std::make_unique<PressureInletVelocityPatchField>(ctx, patchi, spec, *mode);
         }
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "mappedFlowRate") return std::make_unique<MappedFlowRatePatchField>(ctx, patchi, spec);
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "surfaceNormalFixedValue")
@@ -1095,7 +1112,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 ctx, patchi, spec, AtmBoundaryLayerInletPatchField<Vec3>::Quantity::velocity);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
+            t == "mappedFlowRate" || t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
             t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" ||
             t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
             t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
