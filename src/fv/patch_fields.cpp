@@ -719,7 +719,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "turbulentIntensityKineticEnergyInlet",
             "turbulentMixingLengthDissipationRateInlet",
             "turbulentMixingLengthFrequencyInlet",
-            "wall functions (nutkWallFunction, nutkRoughWallFunction, nutkAtmRoughWallFunction, nutUWallFunction, "
+            "wall functions (nutkWallFunction, nutkRoughWallFunction, nutkAtmRoughWallFunction, nutkFilmWallFunction, "
+            "nutUWallFunction, "
             "nutURoughWallFunction, "
             "nutTabulatedWallFunction, nutUBlendedWallFunction, nutUSpaldingWallFunction, "
             "nutLowReWallFunction, kqRWallFunction, kLowReWallFunction, "
@@ -890,7 +891,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "epsilonWallFunction" || t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
         t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction" ||
         t == "alphatJayatillekeWallFunction" || t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
-        t == "compressible::alphatWallBoilingWallFunction") {
+        t == "compressible::alphatWallBoilingWallFunction" || t == "nutkFilmWallFunction" ||
+        t == "alphatFilmWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
