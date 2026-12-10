@@ -250,6 +250,39 @@ for ph in air water; do sed -i 's/RASModel mixtureKEpsilon;/RASModel kEpsilon;/'
 grep -q "RASModel kEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: model edit failed"; exit 1; }
 cases+=("bubbleColumnKEpsilon 0.015")
 
+# LaheyKEpsilon (water) and continuousGasKEpsilon (air) on
+# bubbleColumnKEpsilon. Lahey's bubble-induced k source is meant for
+# bubbles in a continuous liquid: in the air head space (|Ur| near 12 m/s)
+# it drives nut.water to 1e7 within a step and neither code's solvers
+# converge any more, so the air fraction is held within [0.01, 0.75], with
+# PBiCGStab for k, epsilon and energy and 1 ms steps.
+c="$WORK/bubbleColumnLahey"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+sed -i 's/RASModel kEpsilon;/RASModel continuousGasKEpsilon;/' "$c/constant/turbulenceProperties.air"
+sed -i 's/RASModel kEpsilon;/RASModel LaheyKEpsilon;/' "$c/constant/turbulenceProperties.water"
+grep -q "RASModel LaheyKEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: model edit failed"; exit 1; }
+python3 - "$c/0/alpha.air" <<'EOP'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+m = re.search(r"internalField\s+nonuniform\s+List<scalar>\s*(\d+)\s*\(", s)
+body = s[m.end():]
+j = body.find(")")
+v = [min(max(float(x), 0.01), 0.75) for x in body[:j].split()]
+assert len(v) == int(m.group(1))
+open(f, "w").write(s[:m.end()] + "\n" + "\n".join(repr(x) for x in v) + "\n" + body[j:])
+EOP
+for k in '"(k|epsilon|Theta).*"' '"e.*"'; do
+    fd -entry "solvers/$k" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }' "$c/system/fvSolution"
+done
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.004 "$c/system/controlDict"
+fd -entry writeInterval -set 0.002 "$c/system/controlDict"
+cases+=("bubbleColumnLahey 0.004")
+# nut.water ends near 5e-8 (it is 1e2 where k is 2e2).
+gate[bubbleColumnLahey]=1e-6
+
 # Turbulent dispersion (no v1912 tutorial uses it): bubbleColumnKEpsilon
 # to 0.01 s with Burns on the air bubbles and LopezDeBertodano on the water
 # droplets (bubbleColumnBurns), and Gosman and constantCoefficient
@@ -442,6 +475,7 @@ ctrlSed[fluidisedBedKineticTheory]=${ctrlSed[fluidisedBed]}
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
 # Turbulent cases also compare the phases' model fields.
 extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
+extraFields[bubbleColumnLahey]="${extraFields[bubbleColumnKEpsilon]} nutEff.air"
 extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"
 extraFields[bubbleColumnLES]="k.air nut.air k.water nut.water"
 extraFields[bubbleColumnSmagorinskyZhang]="nut.air nut.water"
