@@ -23,5 +23,11 @@ int runFoamDictionary(const std::vector<std::string>& args);
 std::string openfoamDictionaryText(const io::Dictionary& d);
 // One entry as OpenFOAM writes it at the top level ("key<pad>value;\n").
 std::string openfoamEntryText(const io::Entry& e);
+// openfoamDictionaryText at a given precision; with `binary`, numeric lists
+// are written as OpenFOAM writes them to a binary stream.
+std::string openfoamDictionaryText(const io::Dictionary& d, int precision, bool binary);
+// "    name\n    {\n" + entries at two levels + "    }\n": one dictionary
+// of a boundary or zone list.
+std::string openfoamNamedDictText(const std::string& name, const io::Dictionary& d, int precision);
 
 }  // namespace vela::utilities

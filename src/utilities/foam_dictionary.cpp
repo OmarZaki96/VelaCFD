@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -44,6 +45,8 @@ namespace {
 constexpr const char* kTool = "foamDictionary";
 
 int gPrecision = 6;
+// Lists of numbers written as binary blocks (IOstream::BINARY).
+bool gBinary = false;
 
 // A file whose #includeFunc / #includeModel VelaCFD does not expand (it has
 // no OpenFOAM etc templates): only entries outside `functions` are shown.
@@ -131,6 +134,21 @@ std::string compound(const io::CompoundList& c) {
     if (c.elementType == "bool") io::refuse(kTool, "List<bool> values are not supported yet");
     const std::size_t n = c.size();
     std::string o = c.typeName + " ";
+    if (gBinary) {
+        // UList binary output: "\nN\n" then "(bytes)" when not empty.
+        o += "\n" + std::to_string(n) + "\n";
+        if (n == 0) return o;
+        o += "(";
+        if (c.isLabel) {
+            for (std::int64_t v : c.labels) {
+                const std::int32_t l = static_cast<std::int32_t>(v);
+                o.append(reinterpret_cast<const char*>(&l), sizeof l);
+            }
+        } else {
+            o.append(reinterpret_cast<const char*>(c.data.data()), c.data.size() * sizeof(double));
+        }
+        return o + ")";
+    }
     bool uniform = n > 1;
     const std::size_t nc = static_cast<std::size_t>(c.nComponents);
     for (std::size_t i = 1; uniform && i < n; ++i)
@@ -394,6 +412,36 @@ std::string openfoamDictionaryText(const io::Dictionary& d) {
 }
 
 std::string openfoamEntryText(const io::Entry& e) { return entryText(e); }
+
+std::string openfoamDictionaryText(const io::Dictionary& d, int precision, bool binary) {
+    const int savedP = gPrecision;
+    const bool savedB = gBinary;
+    gPrecision = precision;
+    gBinary = binary;
+    std::string s;
+    try {
+        writeEntries(s, d, 0, true);
+    } catch (...) {
+        gPrecision = savedP, gBinary = savedB;
+        throw;
+    }
+    gPrecision = savedP, gBinary = savedB;
+    return s;
+}
+
+std::string openfoamNamedDictText(const std::string& name, const io::Dictionary& d, int precision) {
+    const int savedP = gPrecision;
+    gPrecision = precision;
+    std::string s = "    " + name + "\n    {\n";
+    try {
+        writeEntries(s, d, 2, false);
+    } catch (...) {
+        gPrecision = savedP;
+        throw;
+    }
+    gPrecision = savedP;
+    return s + "    }\n";
+}
 
 int runFoamDictionary(const std::vector<std::string>& argv) {
     try {

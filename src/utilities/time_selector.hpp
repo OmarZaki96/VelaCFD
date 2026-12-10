@@ -28,4 +28,11 @@ struct TimeOptions {
 // ("Bad scalar-range while parsing: ...") and skipped.
 std::vector<io::TimeDir> selectTimeDirs(const std::string& caseDir, const TimeOptions& o, std::ostream* info = nullptr);
 
+// Foam::readDir(dir, FILE) in readdir order: hidden files, backups (~, .bak,
+// .BAK, .old, .save) and names with quotes or white space left out, ".gz"
+// dropped from names.
+std::vector<std::string> foamReadDirFiles(const std::string& dir);
+// Foam::readDir(dir, DIRECTORY) in readdir order.
+std::vector<std::string> foamReadDirDirs(const std::string& dir);
+
 }  // namespace vela::utilities

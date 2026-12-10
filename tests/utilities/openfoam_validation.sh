@@ -191,6 +191,13 @@
 #                 flipped triangles, degenerate and duplicate triangles, close
 #                 points, non-manifold edges with -splitNonManifold,
 #                 -blockMesh, a surface in a subdirectory); control
+#   foamFormatConvert  `vela foamFormatConvert` against foamFormatConvert:
+#                 log and every file byte for byte after the banner, for the
+#                 solved cavity to ascii, binary, compressed, 10 digits,
+#                 binary with compression (refused by OpenFOAM's Time),
+#                 binary back to ascii, with zones, -region, -latestTime
+#                 -noZero, -noConstant -time; a one-cell mesh (short lists,
+#                 $variables kept, pattern keys); pitzDaily; control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -3882,6 +3889,118 @@ PY
     sc splitNonManifold nonmanifold.obj nonmanifold.obj -splitNonManifold
     # Must-fail control: VelaCFD's nearby point is 1e-3 away instead of 1e-8.
     sc control close.obj closeFar.obj
+    rm -rf "${S:?}"
+fi
+if selected foamFormatConvert; then
+    S=$WORK/ffc-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1)
+    ffcFormat() {  # case format precision compression
+        sed -i "s/^writeFormat .*/writeFormat $2;/; s/^writePrecision .*/writePrecision $3;/; s/^writeCompression .*/writeCompression $4;/" "$S/$1/system/controlDict"
+    }
+    for v in binary:binary:6:off gz:ascii:6:on p10:ascii:10:off bingz:binary:8:on; do
+        IFS=: read -r n f p z <<<"$v"
+        cp -r "$S/cavity" "$S/$n" && ffcFormat "$n" "$f" "$p" "$z"
+    done
+    # Binary files converted back to ascii (OpenFOAM converts the copy first).
+    cp -r "$S/binary" "$S/back" && (cd "$S/back" && foamFormatConvert >/dev/null 2>&1) && ffcFormat back ascii 6 off
+    # Zones from sets.
+    cp -r "$S/cavity" "$S/zones" && rm -rf "$S/zones"/0.[1-5]
+    cat >"$S/zones/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c1; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 0) (0.05 0.05 1); } }
+    { name f1; type faceSet; action new; source cellToFace; sourceInfo { set c1; option all; } }
+    { name p1; type pointSet; action new; source cellToPoint; sourceInfo { set c1; option all; } }
+    { name c2; type cellSet; action new; source boxToCell; sourceInfo { box (0.09 0.09 0) (0.1 0.1 1); } }
+);
+DICT
+    (cd "$S/zones" && topoSet >/dev/null 2>&1 && setsToZones -noFlipMap >/dev/null 2>&1)
+    cp -r "$S/zones" "$S/zonesBinary" && ffcFormat zonesBinary binary 6 off
+    # A second region holding a copy of the mesh and fields.
+    cp -r "$S/cavity" "$S/region" && mkdir -p "$S/region/constant/r1" "$S/region/0/r1"
+    cp -r "$S/region/constant/polyMesh" "$S/region/constant/r1/" && cp "$S/region/0/U" "$S/region/0/p" "$S/region/0/r1/"
+    # One cell: short and uniform lists, a $variable and a pattern key.
+    mkdir -p "$S/one/system" "$S/one/0" "$S/one/constant"
+    cp "$S/cavity/system/controlDict" "$S/cavity/system/fvSchemes" "$S/cavity/system/fvSolution" "$S/one/system/"
+    cat >"$S/one/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ( (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (1 1 1) simpleGrading (1 1 1) );
+boundary ( walls { type wall; faces ( (0 4 7 3) (2 6 5 1) (1 5 4 0) (3 7 6 2) (0 3 2 1) (4 5 6 7) ); } );
+DICT
+    cat >"$S/one/0/T" <<'DICT'
+FoamFile { version 2.0; format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0];
+Tval 300;
+internalField uniform $Tval;
+boundaryField { walls { type fixedValue; value nonuniform List<scalar> 6(1 2 3 4 5 6); } ".*" { type zeroGradient; } }
+DICT
+    (cd "$S/one" && blockMesh >/dev/null 2>&1)
+    cp -r "$S/one" "$S/oneBinary" && ffcFormat oneBinary binary 6 off
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    (cd "$S/pitzDaily" && blockMesh >/dev/null 2>&1)
+    # Control: VelaCFD's copy has a different last velocity value.
+    cp -r "$S/cavity" "$S/cavityChanged"
+    python3 - "$S/cavityChanged/0.5/U" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split('\n')
+k = next(i for i, l in enumerate(lines) if l.startswith('(') and len(l.split()) == 3)
+x = lines[k][1:-1].split()
+lines[k] = '(' + ' '.join(repr(float(v) * 1.001) for v in x) + ')'
+open(p, 'w').write('\n'.join(lines))
+PY
+    ffc() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/$c" "$S/$n.of" && cp -r "$S/$vc" "$S/$n.vela"
+        (cd "$S/$n.of" && foamFormatConvert "$@" >../$n.of.log 2>&1) ||
+            { echo "FAIL foamFormatConvert_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" foamFormatConvert "$@" >../$n.vela.log 2>&1) ||
+            { echo "FAIL foamFormatConvert_$n: vela failed:"; tail -3 "$S/$n.vela.log"; fail=1; return; }
+        local ok=1
+        diff <(sed '1,/^\/\/ \* \* \*/d; s|Reading ".*/system/controlDict"|Reading "controlDict"|' "$S/$n.of.log") \
+            <(sed 's|Reading ".*/system/controlDict"|Reading "controlDict"|' "$S/$n.vela.log") >/dev/null || ok=0
+        python3 - "$S/$n.of" "$S/$n.vela" <<'PY' || ok=0
+import sys, os, gzip
+a, b = sys.argv[1], sys.argv[2]
+def body(p):
+    d = gzip.open(p).read() if p.endswith('.gz') else open(p, 'rb').read()
+    end = b'\\*---------------------------------------------------------------------------*/\n'
+    i = d.find(end)
+    return d[i + len(end):] if d.startswith(b'/*') and i >= 0 else d
+def files(r):
+    return sorted(os.path.relpath(os.path.join(d, f), r) for d, _, fs in os.walk(r) for f in fs)
+fa, fb = files(a), files(b)
+sys.exit(0 if fa == fb and all(body(os.path.join(a, f)) == body(os.path.join(b, f)) for f in fa) else 1)
+PY
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   foamFormatConvert_$n (must-fail control failed as it should)"
+            else echo "FAIL foamFormatConvert_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   foamFormatConvert_$n"
+        else echo "FAIL foamFormatConvert_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela" "$S/$n.of.log" "$S/$n.vela.log"
+    }
+    ffc ascii cavity cavity
+    ffc binary binary binary
+    ffc compressed gz gz
+    ffc precision p10 p10
+    ffc binaryCompressed bingz bingz
+    ffc backToAscii back back
+    ffc zones zones zones
+    ffc zonesBinary zonesBinary zonesBinary
+    ffc region region region -region r1
+    ffc latest cavity cavity -latestTime -noZero
+    ffc noConstant cavity cavity -noConstant -time '0.1:0.3'
+    ffc oneCell one one
+    ffc oneCellBinary oneBinary oneBinary
+    ffc pitzDaily pitzDaily pitzDaily
+    # Must-fail control: VelaCFD converts a changed velocity field.
+    ffc control cavity cavityChanged -latestTime
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

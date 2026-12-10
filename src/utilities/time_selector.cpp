@@ -3,6 +3,9 @@
 
 #include "time_selector.hpp"
 
+#include <dirent.h>
+#include <sys/stat.h>
+
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -100,7 +103,64 @@ std::vector<Range> parseRanges(const std::string& text, std::ostream* info) {
     return out;
 }
 
+int statType(const std::string& path) {  // 1 file, 2 directory, 0 other (links followed)
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0) return 0;
+    if (S_ISREG(st.st_mode)) return 1;
+    if (S_ISDIR(st.st_mode)) return 2;
+    return 0;
+}
+
+// fileName::isBackup.
+bool isBackup(const std::string& s) {
+    if (s.empty()) return false;
+    if (s.back() == '~') return true;
+    const std::size_t dot = s.find_last_of("./");
+    if (dot == std::string::npos || dot == 0 || s[dot] == '/') return false;
+    const std::string ext = s.substr(dot + 1);
+    return ext == "bak" || ext == "BAK" || ext == "old" || ext == "save";
+}
+
+bool validName(const std::string& s) {
+    for (char c : s)
+        if (c == '"' || c == '\'' || std::isspace(static_cast<unsigned char>(c))) return false;
+    return true;
+}
+
 }  // namespace
+
+// Foam::readDir(dir, FILE) in readdir order.
+std::vector<std::string> foamReadDirFiles(const std::string& dir) {
+    std::vector<std::string> out;
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return out;
+    while (const dirent* e = ::readdir(d)) {
+        const std::string name = e->d_name;
+        if (name.empty() || name[0] == '.' || !validName(name) || isBackup(name)) continue;
+        if (statType(dir + "/" + name) != 1) continue;
+        const std::size_t dot = name.find_last_of("./");
+        if (dot != std::string::npos && dot != 0 && name[dot] == '.' && name.substr(dot + 1) == "gz") {
+            out.push_back(name.substr(0, dot));
+        } else {
+            out.push_back(name);
+        }
+    }
+    ::closedir(d);
+    return out;
+}
+
+std::vector<std::string> foamReadDirDirs(const std::string& dir) {
+    std::vector<std::string> out;
+    DIR* d = ::opendir(dir.c_str());
+    if (!d) return out;
+    while (const dirent* e = ::readdir(d)) {
+        const std::string name = e->d_name;
+        if (name.empty() || name[0] == '.' || !validName(name)) continue;
+        if (statType(dir + "/" + name) == 2) out.push_back(name);
+    }
+    ::closedir(d);
+    return out;
+}
 
 std::vector<io::TimeDir> selectTimeDirs(const std::string& caseDir, const TimeOptions& o, std::ostream* info) {
     const std::vector<io::TimeDir> times = io::listTimes(caseDir);

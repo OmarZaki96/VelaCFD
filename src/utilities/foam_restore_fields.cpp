@@ -9,7 +9,6 @@
 
 #include "vela/utilities/foam_restore_fields.hpp"
 
-#include <dirent.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -35,61 +34,12 @@ bool endsWith(const std::string& s, const std::string& e) {
     return s.size() >= e.size() && s.compare(s.size() - e.size(), e.size(), e) == 0;
 }
 
-int statType(const std::string& path) {  // 1 file, 2 directory, 0 other (links followed)
+int statType(const std::string& path) {  // 1 file, 2 directory, 0 other
     struct stat st {};
     if (::stat(path.c_str(), &st) != 0) return 0;
     if (S_ISREG(st.st_mode)) return 1;
     if (S_ISDIR(st.st_mode)) return 2;
     return 0;
-}
-
-// fileName::isBackup.
-bool isBackup(const std::string& s) {
-    if (s.empty()) return false;
-    if (s.back() == '~') return true;
-    const std::size_t dot = s.find_last_of("./");
-    if (dot == std::string::npos || dot == 0 || s[dot] == '/') return false;
-    const std::string ext = s.substr(dot + 1);
-    return ext == "bak" || ext == "BAK" || ext == "old" || ext == "save";
-}
-
-bool validName(const std::string& s) {
-    for (char c : s)
-        if (c == '"' || c == '\'' || std::isspace(static_cast<unsigned char>(c))) return false;
-    return true;
-}
-
-// Foam::readDir(dir, FILE) in readdir order.
-std::vector<std::string> readFiles(const std::string& dir) {
-    std::vector<std::string> out;
-    DIR* d = ::opendir(dir.c_str());
-    if (!d) return out;
-    while (const dirent* e = ::readdir(d)) {
-        const std::string name = e->d_name;
-        if (name.empty() || name[0] == '.' || !validName(name) || isBackup(name)) continue;
-        if (statType(dir + "/" + name) != 1) continue;
-        const std::size_t dot = name.find_last_of("./");
-        if (dot != std::string::npos && dot != 0 && name[dot] == '.' && name.substr(dot + 1) == "gz") {
-            out.push_back(name.substr(0, dot));
-        } else {
-            out.push_back(name);
-        }
-    }
-    ::closedir(d);
-    return out;
-}
-
-std::vector<std::string> readDirs(const std::string& dir) {
-    std::vector<std::string> out;
-    DIR* d = ::opendir(dir.c_str());
-    if (!d) return out;
-    while (const dirent* e = ::readdir(d)) {
-        const std::string name = e->d_name;
-        if (name.empty() || name[0] == '.' || !validName(name)) continue;
-        if (statType(dir + "/" + name) == 2) out.push_back(name);
-    }
-    ::closedir(d);
-    return out;
 }
 
 std::size_t hashCapacity(std::size_t n) { return std::max<std::size_t>(8, 2 * n); }
@@ -250,7 +200,7 @@ int runFoamRestoreFields(const std::vector<std::string>& argv) {
         if (processor) {
             static const std::regex procRe("processors?[0-9]+(_[0-9]+-[0-9]+)?");
             long maxProc = -1;
-            for (const std::string& d : readDirs(caseDir)) {
+            for (const std::string& d : foamReadDirDirs(caseDir)) {
                 if (d.rfind("processors", 0) == 0) {
                     io::refuse(kTool, "collated processor directories (" + d + ")");
                 }
@@ -280,12 +230,12 @@ int runFoamRestoreFields(const std::vector<std::string>& argv) {
             if (processor) {
                 std::vector<std::string> files;
                 if (lead >= 0)
-                    files = readFiles(caseDir + "/" + procDirs[static_cast<std::size_t>(lead)] + "/" + t.name);
+                    files = foamReadDirFiles(caseDir + "/" + procDirs[static_cast<std::size_t>(lead)] + "/" + t.name);
                 for (const std::string& pd : procDirs)
                     count += restoreFields(settings, caseDir + "/" + pd + "/" + t.name, t.name, files, targetNames);
             } else {
-                count += restoreFields(settings, caseDir + "/" + t.name, t.name, readFiles(caseDir + "/" + t.name),
-                                       targetNames);
+                count += restoreFields(settings, caseDir + "/" + t.name, t.name,
+                                       foamReadDirFiles(caseDir + "/" + t.name), targetNames);
             }
             if (settings.dryRun) std::cout << "dry-run: ";
             std::cout << "moved " << count << " files\n";

@@ -1011,6 +1011,27 @@ directories are refused. Without a valid `-method` the tool stops as
 OpenFOAM does, but exits 1 (the Ubuntu v1912 binary exits 0). Validated in
 the `foamRestoreFields` section of `tests/utilities/openfoam_validation.sh`.
 
+## foamFormatConvert
+
+```bash
+vela foamFormatConvert [-case <dir>] [-region <name>] [-noConstant]
+                       [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Rewrites the mesh (`points`, `faces`, `owner`, `neighbour`, `boundary`,
+zones) and every vol, surface and point field of the selected times in the
+`writeFormat`, `writePrecision` and `writeCompression` of
+`system/controlDict`, as OpenFOAM's foamFormatConvert does. The written files
+match OpenFOAM's byte for byte (binary lists, `faceCompactList` faces, short
+inline lists, uniform `N{v}` lists, `.gz` output), apart from the banner.
+`boundary` is always ASCII and zone files are only rewritten in ASCII, as in
+v1912. Binary with compression prints OpenFOAM's warning and writes
+uncompressed. `constant/` is included unless `-noConstant` is given. Field
+files with `#` directives, a `cells` file, `internalDelaunayVertices`,
+lagrangian clouds and `-enableFunctionEntries` are refused, and nothing is
+written when a refusal is hit. Validated in the `foamFormatConvert` section
+of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash
