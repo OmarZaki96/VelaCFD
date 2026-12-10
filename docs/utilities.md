@@ -669,6 +669,22 @@ the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
 `-overwrite`) with at least 10 digits. Sliding-interface matches
 (`integral`, the command-line default, and `partial`) are refused.
 
+## surfaceCoarsen
+
+```bash
+vela surfaceCoarsen <input> <factor> <output> [-scale <s>]
+```
+
+Runs OpenFOAM's surfaceCoarsen on a surface file (paths relative to the
+working directory; OBJ, STL or VTK): Stan Melax's progressive-mesh
+reduction, in single precision as OpenFOAM's bundled copy computes it,
+orders the vertices by cheapest edge collapse, and the first
+`factor * nPoints` vertices (0 < factor <= 1) are kept, with the faces
+mapped onto them. The log and the written surface (all points, one
+region) match OpenFOAM's. Triangles with a repeated vertex and results
+without triangles are refused. Validated in the `surfaceCoarsen` section
+of `tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSplitNonManifolds
 
 ```bash

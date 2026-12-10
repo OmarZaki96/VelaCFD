@@ -126,6 +126,7 @@
 #include "vela/utilities/stitch_mesh.hpp"
 #include "vela/utilities/subset_mesh.hpp"
 #include "vela/utilities/surface_check.hpp"
+#include "vela/utilities/surface_coarsen.hpp"
 #include "vela/utilities/surface_convert.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_hook_up.hpp"
@@ -435,6 +436,7 @@ void printHelp() {
               << "  selectCells      cellSets of cells cut by, inside or outside a surface (selectCellsDict)\n"
               << "  surfaceInflate   push a surface out along its point normals without self-intersection\n"
               << "  surfaceSplitNonManifolds  split edges with four faces by duplicating points\n"
+              << "  surfaceCoarsen   reduce the vertices of a surface (progressive mesh)\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -633,6 +635,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceInflate(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitNonManifolds")
         return utilities::runSurfaceSplitNonManifolds(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceCoarsen")
+        return utilities::runSurfaceCoarsen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "modifyMesh")
         return utilities::runModifyMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")

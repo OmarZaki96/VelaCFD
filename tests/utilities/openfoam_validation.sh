@@ -154,6 +154,11 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   surfaceCoarsen  `vela surfaceCoarsen <in> <factor> <out>` vs v1912
+#            (bunnylod) on icospheres, a sphere pair STL, a cube, an open
+#            two-region sheet and the flange tutorial STL; factor 1, -scale,
+#            VTK output; empty results refused; bad factors stop both;
+#            control.
 #   surfaceSplitNonManifolds  `vela surfaceSplitNonManifolds <in> <out>` vs
 #            v1912 on cubes touching along edges (single edges split first,
 #            longer lines, partial overlap, three cubes, a 6x6 checkerboard
@@ -4054,6 +4059,148 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceCoarsen; then
+    S=$WORK/surface-coarsen-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base"
+    python3 - "$S/base" <<'EOF'
+import sys, math, random
+d = sys.argv[1]
+def ico(level, c, r, rot=0.0):
+    t = (1 + 5 ** 0.5) / 2
+    V = [(-1,t,0),(1,t,0),(-1,-t,0),(1,-t,0),(0,-1,t),(0,1,t),(0,-1,-t),(0,1,-t),(t,0,-1),(t,0,1),(-t,0,-1),(-t,0,1)]
+    F = [(0,11,5),(0,5,1),(0,1,7),(0,7,10),(0,10,11),(1,5,9),(5,11,4),(11,10,2),(10,7,6),(7,1,8),
+         (3,9,4),(3,4,2),(3,2,6),(3,6,8),(3,8,9),(4,9,5),(2,4,11),(6,2,10),(8,6,7),(9,8,1)]
+    V = [tuple(x / math.sqrt(sum(y*y for y in v)) for x in v) for v in V]
+    for _ in range(level):
+        mid = {}
+        def m(a, b):
+            k = (min(a,b), max(a,b))
+            if k not in mid:
+                p = [(V[a][i]+V[b][i])/2 for i in range(3)]
+                n = math.sqrt(sum(x*x for x in p)); V.append(tuple(x/n for x in p)); mid[k] = len(V)-1
+            return mid[k]
+        G = []
+        for a,b,cc in F:
+            ab, bc, ca = m(a,b), m(b,cc), m(cc,a)
+            G += [(a,ab,ca),(b,bc,ab),(cc,ca,bc),(ab,bc,ca)]
+        F = G
+    cs, sn = math.cos(rot), math.sin(rot)
+    P = []
+    for x,y,z in V:
+        x, y = cs*x - sn*y, sn*x + cs*y
+        P.append((c[0]+r*x, c[1]+r*y, c[2]+r*z))
+    return P, F
+def box(c, h, n):
+    # closed cube surface, n x n per face, triangulated
+    P, F, idx = [], [], {}
+    def pt(p):
+        k = tuple(round(x, 12) for x in p)
+        if k not in idx: idx[k] = len(P); P.append(p)
+        return idx[k]
+    for ax in range(3):
+        for s in (-1, 1):
+            u, v = [a for a in range(3) if a != ax]
+            for i in range(n):
+                for j in range(n):
+                    q = []
+                    for di, dj in ((0,0),(1,0),(1,1),(0,1)):
+                        p = [0,0,0]; p[ax] = c[ax] + s*h
+                        p[u] = c[u] - h + 2*h*(i+di)/n; p[v] = c[v] - h + 2*h*(j+dj)/n
+                        q.append(pt(tuple(p)))
+                    if (s > 0) == (ax == 1): q = q[::-1]
+                    F += [(q[0],q[1],q[2]),(q[0],q[2],q[3])]
+    return P, F
+def grid(nx, ny, seed):
+    random.seed(seed)
+    P = []
+    for j in range(ny+1):
+        for i in range(nx+1):
+            x, y = i/nx, j/ny
+            P.append((x + 0.01*random.uniform(-1,1)*(0<i<nx), y, 0.15*math.sin(3*x)*math.cos(2*y) + 0.02*random.uniform(-1,1)))
+    F = []
+    for j in range(ny):
+        for i in range(nx):
+            a = j*(nx+1)+i
+            F += [(a,a+1,a+nx+2),(a,a+nx+2,a+nx+1)]
+    return P, F
+def wobj(fn, P, F, groups=None):
+    with open(d+'/'+fn,'w') as f:
+        for p in P: f.write('v %.10g %.10g %.10g\n' % p)
+        if groups is None:
+            for t in F: f.write('f %d %d %d\n' % tuple(x+1 for x in t))
+        else:
+            for g, name in enumerate(groups[0]):
+                f.write('g %s\n' % name)
+                for t, gg in zip(F, groups[1]):
+                    if gg == g: f.write('f %d %d %d\n' % tuple(x+1 for x in t))
+def wstl(fn, P, F, names, reg):
+    with open(d+'/'+fn,'w') as f:
+        for g, name in enumerate(names):
+            f.write('solid %s\n' % name)
+            for t, gg in zip(F, reg):
+                if gg != g: continue
+                f.write(' facet normal 0 0 0\n  outer loop\n')
+                for k in t: f.write('   vertex %.7g %.7g %.7g\n' % P[k])
+                f.write('  endloop\n endfacet\n')
+            f.write('endsolid %s\n' % name)
+P, F = ico(2, (0.5, 0.4, 0.3), 0.25, 0.1); wobj('ball.obj', P, F)
+P1, F1 = ico(2, (0.5, 0.4, 0.3), 0.25, 0.1); P2, F2 = ico(2, (1.0, 0.43, 0.31), 0.24, 0.4)
+n = len(P1); wobj('two.obj', P1 + P2, F1 + [(a+n,b+n,c+n) for a,b,c in F2])
+reg = [0]*len(F1) + [1]*len(F2)
+wstl('two.stl', P1 + P2, F1 + [(a+n,b+n,c+n) for a,b,c in F2], ['left', 'right'], reg)
+P, F = box((0.1, 0.2, 0.3), 0.5, 4); wobj('box.obj', P, F)
+P, F = grid(8, 6, 3); wobj('sheet.obj', P, F, (['lo','hi'], [int(i >= len(F)//2) for i in range(len(F))]))
+P, F = ico(4, (0.1, 0.2, 0.3), 1.0, 0.2); wobj('ball4.obj', P, F)
+EOF
+    gzip -dc "$TUT/resources/geometry/flange.stl.gz" >"$S/base/flange.stl"
+    sco_ok=0
+    sco() {  # expect(pass|fail|refuse|control) name input factor output [args]
+        local expect=$1 n=$2 rc=0 orc=0
+        shift 2
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/base" "$S/of_$n"
+        cp -r "$S/base" "$S/vela_$n"
+        local vargs=("$@")
+        [ "$expect" = control ] && vargs[1]=$(python3 -c "print(${2}*0.9)")
+        (cd "$S/vela_$n" && "$BUILD/vela" surfaceCoarsen "${vargs[@]}" >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   surfaceCoarsen_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL surfaceCoarsen_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && surfaceCoarsen "$@" >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   surfaceCoarsen_$n (both stop)"
+            else echo "FAIL surfaceCoarsen_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL surfaceCoarsen_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL surfaceCoarsen_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Input surface/,$p' "$S/of_$n.log") "$S/vela_$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   surfaceCoarsen_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceCoarsen_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then sco_ok=$((sco_ok + 1))
+        else echo "$res" | head -5; echo "FAIL surfaceCoarsen_$n differs"; fail=1; fi
+    }
+    sco pass ball ball.obj 0.5 out.obj
+    sco pass ballAll ball.obj 1 out.obj
+    sco pass ball4 ball4.obj 0.1 out.obj
+    sco pass two two.stl 0.3 out.stl
+    sco pass box box.obj 0.7 out.obj
+    sco pass sheet sheet.obj 0.4 out.obj
+    sco pass scaled ball.obj 0.5 out.vtk -scale 2.5
+    sco pass flange flange.stl 0.2 out.stl
+    echo "ok   surfaceCoarsen: $sco_ok coarsened surfaces identical"
+    sco refuse empty ball.obj 0.01 out.obj
+    sco fail zero ball.obj 0 out.obj
+    sco fail above ball.obj 1.5 out.obj
+    sco control control ball4.obj 0.1 out.obj
     rm -rf "${S:?}"
 fi
 
