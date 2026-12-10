@@ -83,6 +83,7 @@
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
+#include "vela/utilities/refine_wall_layer.hpp"
 #include "vela/utilities/refinement_level.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
@@ -362,6 +363,7 @@ void printHelp() {
               << "  surfaceMeshImport OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
               << "  surfaceMeshExport surfMesh to an OBJ/STL file\n"
               << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
+              << "  refineWallLayer   split the cells next to patches at a fraction of their edges\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -475,6 +477,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamDataToFluent")
         return utilities::runFoamDataToFluent(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "refineWallLayer")
+        return utilities::runRefineWallLayer(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "postChannel")
         return utilities::runPostChannel(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshImport")

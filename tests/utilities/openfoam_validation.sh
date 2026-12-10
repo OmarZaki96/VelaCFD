@@ -266,6 +266,12 @@
 #                 compressed, binary+compressed at writePrecision 12) and
 #                 their export to OBJ/STL (scaled, binary input, files found
 #                 in -1 and constant); controls
+#   refineWallLayer  `vela refineWallLayer` against refineWallLayer: log and
+#                 trees for the cavity (patch, regex, two patches, empty
+#                 patch, -overwrite, -useSet), pitzDaily (group wall, two
+#                 patches) and a 3-D graded box (one patch, a group meeting
+#                 at corners, opposite patches); refusals (cyclic patch,
+#                 unknown patch) and a control
 #   postChannel   `vela postChannel` against postChannel: log and every graph
 #                 for channel395's mesh with synthetic UMean/UPrime2Mean/
 #                 pPrime2Mean at two times (times without them, -latestTime),
@@ -5055,6 +5061,81 @@ PY
     pc cyclicX jplot jplot
     pc cyclicZ raw raw -noZero
     pc control ch chChanged -latestTime
+    rm -rf "${S:?}"
+fi
+
+if selected refineWallLayer; then
+    S=$WORK/rwl-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cav"
+    (cd "$S/cav" && blockMesh >/dev/null 2>&1)
+    cp -r "$S/cav" "$S/cs"
+    cat >"$S/cs/system/topoSetDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name c0; type cellSet; action new; source boxToCell; box (0 0.05 -1) (0.05 1 1); } );
+EOF
+    (cd "$S/cs" && topoSet >/dev/null 2>&1)
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pd"
+    (cd "$S/pd" && blockMesh >/dev/null 2>&1)
+    mkdir -p "$S/box/system"
+    cp "$S/cav/system/controlDict" "$S/cav/system/fvSchemes" "$S/cav/system/fvSolution" "$S/box/system/"
+    cat >"$S/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (5 4 3) simpleGrading (1 2 1));
+boundary (
+ bottom { type wall; faces ((0 3 2 1)); }
+ top { type patch; faces ((4 5 6 7)); }
+ sides { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+);
+EOF
+    (cd "$S/box" && blockMesh >/dev/null 2>&1)
+    # Control: VelaCFD's copy has one point moved.
+    cp -r "$S/cav" "$S/cavChanged"
+    sed -i '0,/^(0 0 0)$/{/^(0 0 0)$/s//(0 0 1e-6)/}' "$S/cavChanged/constant/polyMesh/points"
+    # Refusal: a cyclic pair.
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$S/ch"
+    (cd "$S/ch" && blockMesh >/dev/null 2>&1)
+    rw() {  # name case vela-case expect(pass|refuse) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" refineWallLayer "$@" >../$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   refineWallLayer_$n (refused: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL refineWallLayer_$n: expected a refusal, got exit $rc"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        (cd "$S/of/$n" && refineWallLayer "$@" >../$n.log 2>&1) || { echo "FAIL refineWallLayer_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused refineWallLayer_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL refineWallLayer_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   refineWallLayer_$n (must-fail control failed as it should)"
+            else echo "FAIL refineWallLayer_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   refineWallLayer_$n"
+        else echo "$res" | head -5; echo "FAIL refineWallLayer_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    rw cavity cav cav pass '(movingWall)' 0.3
+    rw regex cav cav pass '("fixed.*")' 0.5
+    rw overwrite cav cav pass '(movingWall)' 0.1 -overwrite
+    rw empty cav cav pass '(frontAndBack)' 0.5
+    rw useSet cs cs pass '(movingWall)' 0.3 -useSet c0
+    rw useSetOverwrite cs cs pass '(movingWall)' 0.3 -useSet c0 -overwrite
+    rw group pd pd pass '(wall)' 0.3
+    rw twoPatches pd pd pass '(upperWall inlet)' 0.25
+    rw box box box pass '(bottom)' 0.4
+    rw boxGroup box box pass '(wall)' 0.3
+    rw boxOpposite box box pass '(bottom top)' 0.5 -overwrite
+    rw cyclic ch ch refuse '(topWall)' 0.3
+    rw unknown cav cav refuse '(movingWall nothing)' 0.3
+    rw control cav cavChanged pass '(movingWall)' 0.3
     rm -rf "${S:?}"
 fi
 

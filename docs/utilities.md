@@ -1258,6 +1258,25 @@ coupled patches other than cyclic and moving meshes are refused. The log
 and graphs match OpenFOAM's. Validated in the `postChannel` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## refineWallLayer
+
+```bash
+vela refineWallLayer [-case <dir>] [-overwrite] [-useSet <cellSet>] '(<patches>)' <edgeFraction>
+```
+
+Splits every cell touching the selected patches (names or regular
+expressions, else patch groups such as `wall`) by cutting each edge that
+leaves a patch point at `edgeFraction` of its length from the patch, as
+OpenFOAM's refineWallLayer does (cellCuts walking the loop of each cell
+through the cuts of its faces, then meshCutter). `-useSet` keeps only the
+cells of a cellSet in `constant/polyMesh/sets`. Only the mesh is written:
+to the next time, or over `constant/polyMesh` with `-overwrite`, which
+then removes `polyMesh/sets` and the `*ProcAddressing` files. Patterns
+that match nothing, cuts OpenFOAM's cellCuts would warn about, non-empty
+zones, coupled patches and meshes in time directories are refused. The log
+and mesh files match OpenFOAM's. Validated in the `refineWallLayer`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

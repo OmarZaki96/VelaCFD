@@ -57,8 +57,9 @@ constexpr double kPiByTwo = 1.57079632679489661923;
 template <class V>
 class LabelHash {
 public:
+    // OpenFOAM's HashTableCore::canonicalSize: a power of two, at least 8.
     explicit LabelHash(std::size_t size) {
-        std::size_t cap = 1;
+        std::size_t cap = 8;
         while (cap < size) cap *= 2;
         buckets_.resize(cap);
     }
@@ -276,6 +277,8 @@ public:
     }
 
     CutResult run(const std::vector<label>& cells, const Vec3& dir);
+    CutResult runEdges(const std::vector<label>& cells, const std::vector<label>& cutEdges,
+                       const std::vector<double>& weights);
 
 private:
     using Loop = std::vector<label>;
@@ -301,6 +304,18 @@ private:
                    LabelHash<Edge>& split, std::set<label>& anchors) const;
     label loopFace(label c, const Loop& loop) const;
     bool calcAnchors(label c, const Loop& loop, const std::vector<Vec3>& loopPts, std::set<label>& anchors) const;
+    CutResult setRefinement(const LabelHash<Edge>& faceSplitCut);
+    // cellCuts from cut edges: face cuts and the cell walks.
+    void calcFaceCuts();
+    bool walkPoint(label c, label startCut, label ex0, label ex1, label otherCut, std::size_t& nVisited,
+                   Loop& visited) const;
+    bool crossEdge(label c, label startCut, label f, label otherCut, std::size_t& nVisited, Loop& visited) const;
+    bool addCut(label c, label cut, std::size_t& nVisited, Loop& visited) const;
+    bool walkFace(label c, label startCut, label f, label cut, label& lastCut, label& beforeLastCut,
+                  std::size_t& nVisited, Loop& visited) const;
+    bool walkCell(label c, label startCut, label f, label cut, std::size_t& nVisited, Loop& visited) const;
+    std::vector<Loop> faceCuts_;
+    mutable std::string warning_;  // the first message OpenFOAM's verbose cellCuts would print
 
     Addressing a_;
     const std::vector<Vec3>& cc_;
@@ -684,6 +699,10 @@ CutResult Cutter::run(const std::vector<label>& cellList, const Vec3& dir) {
         }
     }
 
+    return setRefinement(faceSplitCut);
+}
+
+CutResult Cutter::setRefinement(const LabelHash<Edge>& faceSplitCut) {
     // meshCutter::setRefinement
     const PolyMesh& m = a_.m;
     CutResult r;
@@ -858,6 +877,214 @@ CutResult Cutter::run(const std::vector<label>& cellList, const Vec3& dir) {
     return r;
 }
 
+// cellCuts::calcFaceCuts: per face, the cut points and edges in face order,
+// from the first cut after an uncut stretch.
+void Cutter::calcFaceCuts() {
+    faceCuts_.assign(static_cast<std::size_t>(a_.nF), {});
+    for (label f = 0; f < a_.nF; ++f) {
+        const auto fv = a_.faceVerts(f);
+        const std::size_t n = fv.size();
+        Loop& cuts = faceCuts_[static_cast<std::size_t>(f)];
+        auto edgeCut = [&](label v0, label v1) {
+            return edgeIsCut_[static_cast<std::size_t>(a_.findEdge(v0, v1))] != 0;
+        };
+        long startFp = -1;
+        for (std::size_t fp = 0; fp < n; ++fp) {
+            const label v0 = fv[fp];
+            if (pointIsCut_[static_cast<std::size_t>(v0)]) {
+                const label vm = fv[(fp + n - 1) % n];
+                if (!pointIsCut_[static_cast<std::size_t>(vm)] && !edgeCut(v0, vm)) {
+                    cuts.push_back(v0);
+                    startFp = static_cast<long>((fp + 1) % n);
+                    break;
+                }
+            }
+        }
+        if (startFp == -1) {
+            for (std::size_t fp = 0; fp < n; ++fp) {
+                const std::size_t fp1 = (fp + 1) % n;
+                const label e = a_.findEdge(fv[fp], fv[fp1]);
+                if (edgeIsCut_[static_cast<std::size_t>(e)] && !pointIsCut_[static_cast<std::size_t>(fv[fp])]) {
+                    cuts.push_back(edgeToEVert(e));
+                    startFp = static_cast<long>(fp1);
+                    break;
+                }
+            }
+        }
+        if (startFp == -1) startFp = 0;
+        std::size_t fp = static_cast<std::size_t>(startFp);
+        bool allCut = true;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t fp1 = (fp + 1) % n;
+            const label e = a_.findEdge(fv[fp], fv[fp1]);
+            if (pointIsCut_[static_cast<std::size_t>(fv[fp])])
+                cuts.push_back(fv[fp]);
+            else
+                allCut = false;
+            if (edgeIsCut_[static_cast<std::size_t>(e)]) cuts.push_back(edgeToEVert(e));
+            fp = fp1;
+        }
+        if (allCut) {
+            if (warning_.empty()) warning_ = "face " + std::to_string(f) + " has all its vertices cut";
+            cuts.clear();
+        }
+        if (cuts.size() > 1 && cuts.back() == cuts.front()) cuts.pop_back();
+    }
+}
+
+bool Cutter::addCut(label c, label cut, std::size_t& nVisited, Loop& visited) const {
+    for (std::size_t i = 0; i < nVisited; ++i)
+        if (visited[i] == cut) {
+            // OpenFOAM prints "For cell c : trying to add duplicate cut".
+            if (warning_.empty()) warning_ = "cell " + std::to_string(c) + ": a walk meets a cut twice";
+            return false;
+        }
+    visited[nVisited++] = cut;
+    return true;
+}
+
+bool Cutter::walkFace(label c, label, label f, label cut, label& lastCut, label& beforeLastCut, std::size_t& nVisited,
+                      Loop& visited) const {
+    const Loop& fc = faceCuts_[static_cast<std::size_t>(f)];
+    if (fc.size() < 2) return false;
+    if (fc.size() == 2) {
+        if (!addCut(c, cut, nVisited, visited)) return false;
+        beforeLastCut = cut;
+        lastCut = fc[0] == cut ? fc[1] : fc[0];
+        return true;
+    }
+    if (fc.front() == cut) {
+        for (std::size_t i = 0; i + 1 < fc.size(); ++i)
+            if (!addCut(c, fc[i], nVisited, visited)) return false;
+        beforeLastCut = fc[fc.size() - 2];
+        lastCut = fc.back();
+    } else if (fc.back() == cut) {
+        for (std::size_t i = fc.size() - 1; i >= 1; --i)
+            if (!addCut(c, fc[i], nVisited, visited)) return false;
+        beforeLastCut = fc[1];
+        lastCut = fc[0];
+    } else {
+        if (warning_.empty()) warning_ = "cell " + std::to_string(c) + ": a walk starts in the middle of a face's cuts";
+        return false;
+    }
+    return true;
+}
+
+bool Cutter::walkPoint(label c, label startCut, label ex0, label ex1, label otherCut, std::size_t& nVisited,
+                       Loop& visited) const {
+    for (label of : a_.pointFaces[static_cast<std::size_t>(getVertex(otherCut))]) {
+        if (of != ex0 && of != ex1 && a_.faceOnCell(c, of)) {
+            const std::size_t old = nVisited;
+            if (walkCell(c, startCut, of, otherCut, nVisited, visited)) return true;
+            nVisited = old;
+        }
+    }
+    return false;
+}
+
+bool Cutter::crossEdge(label c, label startCut, label f, label otherCut, std::size_t& nVisited, Loop& visited) const {
+    const label of = a_.otherFace(c, f, getEdge(otherCut));
+    const std::size_t old = nVisited;
+    if (walkCell(c, startCut, of, otherCut, nVisited, visited)) return true;
+    nVisited = old;
+    return false;
+}
+
+bool Cutter::walkCell(label c, label startCut, label f, label cut, std::size_t& nVisited, Loop& visited) const {
+    label lastCut = -1, beforeLastCut = -1;
+    if (!walkFace(c, startCut, f, cut, lastCut, beforeLastCut, nVisited, visited)) return false;
+    if (lastCut == startCut) return nVisited >= 3;
+    if (isEdge(beforeLastCut)) {
+        if (isEdge(lastCut)) return crossEdge(c, startCut, f, lastCut, nVisited, visited);
+        return walkPoint(c, startCut, f, -1, lastCut, nVisited, visited);
+    }
+    if (isEdge(lastCut)) return crossEdge(c, startCut, f, lastCut, nVisited, visited);
+    const label e = a_.findEdge(getVertex(beforeLastCut), getVertex(lastCut));
+    const auto& fe = a_.faceEdges[static_cast<std::size_t>(f)];
+    if (e != -1 && std::find(fe.begin(), fe.end(), e) != fe.end()) {
+        const auto [f0, f1] = a_.edgeFacesOnCell(c, e);
+        return walkPoint(c, startCut, f0, f1, lastCut, nVisited, visited);
+    }
+    return walkPoint(c, startCut, f, -1, lastCut, nVisited, visited);
+}
+
+CutResult Cutter::runEdges(const std::vector<label>& cells, const std::vector<label>& cutEdges,
+                           const std::vector<double>& weights) {
+    for (std::size_t i = 0; i < cutEdges.size(); ++i) {
+        edgeIsCut_[static_cast<std::size_t>(cutEdges[i])] = 1;
+        edgeWeight_[static_cast<std::size_t>(cutEdges[i])] = weights[i];
+    }
+    for (std::size_t e = 0; e < edgeIsCut_.size(); ++e) {
+        if (!edgeIsCut_[e]) continue;
+        if (edgeWeight_[e] < 0 || edgeWeight_[e] > 1)
+            throw std::runtime_error("Weight out of range [0,1]. Edge " + std::to_string(e));
+    }
+    // cellCuts::calcCellLoops
+    calcFaceCuts();
+    std::vector<long> nCutFaces(static_cast<std::size_t>(a_.nC), 0);
+    constexpr long kMin = std::numeric_limits<long>::min() / 2;
+    for (label f = 0; f < a_.nF; ++f) {
+        const std::size_t n = faceCuts_[static_cast<std::size_t>(f)].size();
+        const auto own = static_cast<std::size_t>(a_.m.owner[static_cast<std::size_t>(f)]);
+        if (n == static_cast<std::size_t>(a_.m.faceSize(f))) {
+            nCutFaces[own] = kMin;
+            if (f < a_.nInt) nCutFaces[static_cast<std::size_t>(a_.m.neighbour[static_cast<std::size_t>(f)])] = kMin;
+        } else if (n >= 2) {
+            ++nCutFaces[own];
+            if (f < a_.nInt) ++nCutFaces[static_cast<std::size_t>(a_.m.neighbour[static_cast<std::size_t>(f)])];
+        }
+    }
+    Loop visited(static_cast<std::size_t>(a_.nP) + edgeIsCut_.size());
+    for (label c : cells) {
+        bool ok = false;
+        std::size_t nVisited = 0;
+        if (nCutFaces[static_cast<std::size_t>(c)] >= 1) {
+            for (label f : a_.cells[static_cast<std::size_t>(c)]) {
+                const Loop& fc = faceCuts_[static_cast<std::size_t>(f)];
+                if (fc.size() >= 2) {
+                    nVisited = 0;
+                    ok = walkCell(c, fc[0], f, fc[0], nVisited, visited);
+                    if (ok) break;
+                }
+            }
+            if (!ok && warning_.empty()) warning_ = "no valid loop for cell " + std::to_string(c);
+        }
+        cellLoops_[static_cast<std::size_t>(c)] =
+            ok ? Loop(visited.begin(), visited.begin() + static_cast<long>(nVisited)) : Loop();
+    }
+    // cellCuts::setFromCellLoops: every loop checked again, in cell order.
+    std::fill(pointIsCut_.begin(), pointIsCut_.end(), 0);
+    std::fill(edgeIsCut_.begin(), edgeIsCut_.end(), 0);
+    LabelHash<Edge> faceSplitCut(cells.size());
+    for (label c = 0; c < a_.nC; ++c) {
+        Loop& loop = cellLoops_[static_cast<std::size_t>(c)];
+        if (loop.empty()) continue;
+        std::vector<double> w(loop.size(), -kGreat);
+        for (std::size_t i = 0; i < loop.size(); ++i)
+            if (isEdge(loop[i])) w[i] = edgeWeight_[static_cast<std::size_t>(getEdge(loop[i]))];
+        std::set<label> anchors;
+        LabelHash<Edge> split(loop.size());
+        if (!validLoop(c, loop, w, faceSplitCut, split, anchors)) {
+            if (warning_.empty()) warning_ = "illegal loop for cell " + std::to_string(c);
+            loop.clear();
+            anchors_[static_cast<std::size_t>(c)].clear();
+            continue;
+        }
+        anchors_[static_cast<std::size_t>(c)] = anchors;
+        for (label f : split.order()) faceSplitCut.insert(f, split.at(f));
+        for (label cut : loop) {
+            if (isEdge(cut))
+                edgeIsCut_[static_cast<std::size_t>(getEdge(cut))] = 1;
+            else
+                pointIsCut_[static_cast<std::size_t>(getVertex(cut))] = 1;
+        }
+    }
+    for (std::size_t e = 0; e < edgeIsCut_.size(); ++e)
+        if (!edgeIsCut_[e]) edgeWeight_[e] = -kGreat;
+    if (!warning_.empty()) throw std::runtime_error(warning_);
+    return setRefinement(faceSplitCut);
+}
+
 }  // namespace
 
 std::uint64_t edgeKey(label a, label b) {
@@ -924,6 +1151,13 @@ CutResult cutCells(const PolyMesh& m, const std::vector<Vec3>& cellCentres, cons
                    const Vec3& dir) {
     Cutter cutter(m, cellCentres);
     return cutter.run(cells, dir);
+}
+
+CutResult cutCellsByEdges(const PolyMesh& m, const std::vector<label>& cells, const std::vector<label>& cutEdges,
+                          const std::vector<double>& weights) {
+    static const std::vector<Vec3> noCentres;
+    Cutter cutter(m, noCentres);
+    return cutter.runEdges(cells, cutEdges, weights);
 }
 
 }  // namespace vela::utilities::cutter

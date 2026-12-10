@@ -51,4 +51,13 @@ struct CutResult {
 CutResult cutCells(const PolyMesh& m, const std::vector<Vec3>& cellCentres, const std::vector<label>& cells,
                    const Vec3& dir);
 
+// cellCuts from cut edges (each cut at its weight from the edge's start,
+// edges numbered as foamEdgeNumbers) followed by meshCutter, as
+// refineWallLayer uses them: the loop of each listed cell is walked
+// through the cuts of its faces, every loop is checked again in cell
+// order. Throws std::runtime_error where OpenFOAM's (verbose) cellCuts
+// would print a warning or drop a loop.
+CutResult cutCellsByEdges(const PolyMesh& m, const std::vector<label>& cells, const std::vector<label>& cutEdges,
+                          const std::vector<double>& weights);
+
 }  // namespace vela::utilities::cutter

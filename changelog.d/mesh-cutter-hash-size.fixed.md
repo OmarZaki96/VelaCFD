@@ -1,0 +1,1 @@
+- The cell cutter used by `vela snappyHexMesh` directional refinement and `vela refineMesh` now sizes its hash tables as OpenFOAM does (at least 8 buckets), so the order of split faces matches OpenFOAM for small cut loops and cell sets.
