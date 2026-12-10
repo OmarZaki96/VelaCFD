@@ -512,6 +512,8 @@ public:
                                           scalar a2) const;
     // nut = a1 k/max(a1 omega, b1 F23 sqrt(S2)), then the nut wall functions.
     void correctNut(const fv::volScalarField& S2);
+    // Added to nut before the wall functions (kOmegaSSTSato).
+    virtual void addNutExtra() {}
     // omegaWallFunction: omega and G in the wall cells, omega on the wall faces.
     void omegaWallFunction(Array<scalar>& G);
     // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
@@ -544,6 +546,25 @@ protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+};
+
+// OpenFOAM kOmegaSSTSato (two-phase Euler liquids): kOmegaSST with the
+// bubble-induced viscosity of Sato added to nut,
+//   nut += (1 - exp(-yPlus/16))^2 Cmub d_gas alpha_gas |U - U_gas|,
+//   yPlus = betaStar^(1/4) y sqrt(k)/nu.
+// The solver supplies d_gas alpha_gas |U - U_gas| (nutExtra).
+class KOmegaSSTSato : public KOmegaSST {
+public:
+    KOmegaSSTSato(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmegaSSTSato"; }
+    scalar Cmub() const { return Cmub_; }
+    // d_gas alpha_gas |U - U_gas| on cells and boundary faces.
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+    // Public for nvcc: adds the damped Sato term to nut (cells and faces).
+    void addNutExtra() override;
+
+private:
+    scalar Cmub_ = 0.6;
 };
 
 // k-omega SST scale-adaptive simulation (Menter & Egorov 2010), OpenFOAM

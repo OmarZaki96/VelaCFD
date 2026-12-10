@@ -584,9 +584,9 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
             io::refuse("twoPhaseEulerFoamTurbulence",
                        f + ": laminar model " + t.model + " in twoPhaseEulerFoam cases is not implemented yet");
         const bool ras = t.simulationType == "RAS" &&
-                         (t.model == "kEpsilon" || t.model == "kOmegaSST" || t.model == "mixtureKEpsilon" ||
-                          t.model == "phasePressure" || t.model == "kineticTheory" || t.model == "LaheyKEpsilon" ||
-                          t.model == "continuousGasKEpsilon");
+                         (t.model == "kEpsilon" || t.model == "kOmegaSST" || t.model == "kOmegaSSTSato" ||
+                          t.model == "mixtureKEpsilon" || t.model == "phasePressure" || t.model == "kineticTheory" ||
+                          t.model == "LaheyKEpsilon" || t.model == "continuousGasKEpsilon");
         const bool les = t.simulationType == "LES" &&
                          (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn" || t.model == "Smagorinsky" ||
                           t.model == "SmagorinskyZhang" || t.model == "kEqn");
@@ -594,7 +594,7 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
             io::refuse("twoPhaseEulerFoamTurbulence",
                        f + ": " + t.simulationType + " model " + t.model +
                            " in twoPhaseEulerFoam cases is not implemented yet "
-                           "(laminar Stokes, the RAS kEpsilon, "
+                           "(laminar Stokes, the RAS kEpsilon, kOmegaSST, kOmegaSSTSato, "
                            "mixtureKEpsilon, LaheyKEpsilon, continuousGasKEpsilon, phasePressure and "
                            "kineticTheory, and the LES "
                            "Smagorinsky, "
@@ -1462,6 +1462,13 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         auto* m = dynamic_cast<models::SmagorinskyZhang*>(phases_[static_cast<std::size_t>(i)].turbulence.get());
         if (m) m->nutExtra = [this, i](fv::volScalarField& extra) { nicenoNutExtra(i, extra); };
     }
+    // kOmegaSSTSato (the liquid): Sato's bubble-induced viscosity from the
+    // other phase's diameter, fraction and velocity.
+    for (int i = 0; i < 2; ++i) {
+        auto* m = dynamic_cast<models::KOmegaSSTSato*>(phases_[static_cast<std::size_t>(i)].turbulence.get());
+        if (!m) continue;
+        m->nutExtra = [this, i](fv::volScalarField& extra) { nicenoNutExtra(i, extra); };
+    }
     // LaheyKEpsilon (the liquid) and continuousGasKEpsilon (the gas):
     // coupled to the other phase's k, epsilon and nut, the (gas in liquid)
     // drag (Lahey) and virtual mass (continuousGas) models.
@@ -1574,9 +1581,12 @@ void TwoPhaseEulerSolver::nicenoNutExtra(int i, fv::volScalarField& extra) const
     const Phase& po = phases_[static_cast<std::size_t>(1 - i)];
     const auto* niceno = dynamic_cast<const models::PhaseKEqn*>(ph.turbulence.get());
     const auto* lahey = dynamic_cast<const models::PhaseKEpsilon*>(ph.turbulence.get());
-    const scalar Cmub = niceno  ? niceno->Cmub()
-                        : lahey ? lahey->Cmub()
-                                : dynamic_cast<const models::SmagorinskyZhang&>(*ph.turbulence).Cmub();
+    // kOmegaSSTSato applies Cmub and the wall damping itself.
+    const bool sato = dynamic_cast<const models::KOmegaSSTSato*>(ph.turbulence.get()) != nullptr;
+    const scalar Cmub = sato     ? scalar(1)
+                        : niceno ? niceno->Cmub()
+                        : lahey  ? lahey->Cmub()
+                                 : dynamic_cast<const models::SmagorinskyZhang&>(*ph.turbulence).Cmub();
     fv::volScalarField d = calculated(ctx, "d");
     phaseDiameter(1 - i, d);
     const SP dd = rd(d);

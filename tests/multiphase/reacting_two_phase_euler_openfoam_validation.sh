@@ -275,6 +275,7 @@ done
 #                           the LES tutorial
 #   bubbleColumnSmagorinsky SmagorinskyZhang (water) and Smagorinsky (air)
 #   bubbleColumnKOmegaSST   kOmegaSST in both phases
+#   bubbleColumnKOmegaSSTSato  kOmegaSSTSato in the water, kOmegaSST in the air
 #   bubbleColumnKEqn        kEqn (water) and Smagorinsky (air)
 #   bubbleColumnLahey       LaheyKEpsilon (water) and continuousGasKEpsilon
 #                           (air) on bubbleColumnKEpsilon
@@ -435,6 +436,15 @@ for v in KOmegaSST KEqn; do
     cases+=("bubbleColumn$v 0.01")
 done
 extra[bubbleColumnKOmegaSST]="k.air k.water nut.air nut.water alphat.air alphat.water omega.air omega.water"
+# kOmegaSSTSato in the water (Sato's bubble-induced viscosity from the
+# air's diameter, fraction and velocity), kOmegaSST in the air.
+c="$WORK/bubbleColumnKOmegaSSTSato"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnKOmegaSST" "$c"
+sed -i 's/^\(\s*RASModel\s\+\)kOmegaSST;/\1kOmegaSSTSato;/' "$c/constant/turbulenceProperties.water"
+grep -q kOmegaSSTSato "$c/constant/turbulenceProperties.water" || { echo "$c: RASModel edit failed"; exit 1; }
+cases+=("bubbleColumnKOmegaSSTSato 0.01")
+extra[bubbleColumnKOmegaSSTSato]="k.air k.water nut.air nut.water alphat.air alphat.water omega.air omega.water"
 extra[bubbleColumnKEqn]="k.water nut.air nut.water alphat.air alphat.water"
 
 # Turbulent dispersion on bubbleColumnRAS:

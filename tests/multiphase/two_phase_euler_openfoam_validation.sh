@@ -398,6 +398,14 @@ cp -r "$WORK/bubbleColumnKEpsilon" "$c"
 python3 "$HERE/euler_turbulence_variant.py" kOmegaSST "$c"
 cases+=("bubbleColumnKOmegaSST 0.015")
 extraFields[bubbleColumnKOmegaSST]="k.air omega.air nut.air k.water omega.water nut.water"
+# kOmegaSSTSato in the water, kOmegaSST in the air.
+c="$WORK/bubbleColumnKOmegaSSTSato"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnKOmegaSST" "$c"
+sed -i 's/^\(\s*RASModel\s\+\)kOmegaSST;/\1kOmegaSSTSato;/' "$c/constant/turbulenceProperties.water"
+grep -q kOmegaSSTSato "$c/constant/turbulenceProperties.water" || { echo "$c: RASModel edit failed"; exit 1; }
+cases+=("bubbleColumnKOmegaSSTSato 0.015")
+extraFields[bubbleColumnKOmegaSSTSato]="k.air omega.air nut.air k.water omega.water nut.water"
 c="$WORK/bubbleColumnKEqn"
 rm -rf "$c"
 cp -r "$WORK/bubbleColumnLES" "$c"

@@ -800,6 +800,10 @@ thermophysical model, one dispersed in the other
     drag) and the viscosity `Cmub d_gas alpha_gas |Ur|`. Each needs a model
     with k in the other phase. The gas is corrected first, so it sees the
     liquid's k of the previous step.
+  - RAS `kOmegaSSTSato` (the liquid): kOmegaSST with Sato's
+    bubble-induced viscosity added to nut before the wall functions,
+    `(1 - exp(-yPlus/16))^2 Cmub d_gas alpha_gas |U - U_gas|` with
+    `yPlus = betaStar^(1/4) y sqrt(k)/nu` and `Cmub` 0.6 by default.
   - RAS `LaheyKEpsilon` (the liquid) and `continuousGasKEpsilon` (the
     gas): kEpsilon in each phase, with k and epsilon relaxed towards the
     other phase's where the phase's own fraction is below `alphaInversion`
@@ -928,6 +932,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
 | bubbleColumnLahey | as bubbleColumnKEpsilon with LaheyKEpsilon (water) and continuousGasKEpsilon (air), air fraction within [0.01, 0.75], PBiCGStab for k, epsilon and e, 1 ms steps | 0.004 | ~5e-8 |
 | bubbleColumnKOmegaSST | as bubbleColumnKEpsilon with kOmegaSST in both phases | 0.015 | ~1.2e-8 |
+| bubbleColumnKOmegaSSTSato | as bubbleColumnKOmegaSST with kOmegaSSTSato in the water | 0.015 | ~2e-8 |
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99]; two steps (one ULP moves OpenFOAM's own velocities by 1e-7 after four) | 0.01 | ~1e-9 |
 | bubbleColumnLift | as bubbleColumnLinear with constantCoefficient lift and Antal wall lubrication on the air bubbles | 0.02 | ~1.3e-8 |
 | bubbleColumnTomiyama | as bubbleColumnLinear with Tomiyama lift and Frank wall lubrication on the bubbles, constantCoefficient lift and Tomiyama wall lubrication on the water droplets | 0.02 | ~8e-9 |
@@ -1224,7 +1229,7 @@ mass, RanzMarshall heat transfer, linear or no blending, constant surface
 tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
 steps, lift, wall lubrication and turbulent dispersion, the Ergun, WenYu
 and GidaspowErgunWenYu drags, and the phase turbulence models RAS
-`kEpsilon`, `kOmegaSST`, `mixtureKEpsilon`, `LaheyKEpsilon`,
+`kEpsilon`, `kOmegaSST`, `kOmegaSSTSato`, `mixtureKEpsilon`, `LaheyKEpsilon`,
 `continuousGasKEpsilon`, `phasePressure` and `kineticTheory` and LES `Smagorinsky`,
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated and Henry
@@ -1255,6 +1260,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (NicenoKEqn water, continuousGasKEqn air), linear convection | 0.02 | ~7e-9 |
 | bubbleColumnSmagorinsky | as bubbleColumnLES with SmagorinskyZhang and Smagorinsky | 0.02 | ~2e-8 |
 | bubbleColumnKOmegaSST | as bubbleColumnKEpsilon with kOmegaSST in both phases | 0.01 | ~5e-10 |
+| bubbleColumnKOmegaSSTSato | as bubbleColumnKOmegaSST with kOmegaSSTSato in the water | 0.01 | ~1e-9 |
 | bubbleColumnLahey | as bubbleColumnKEpsilon with LaheyKEpsilon (water) and continuousGasKEpsilon (air), air fraction within [0.01, 0.75], PBiCGStab for k, epsilon and e, 1 ms steps | 0.004 | ~8e-9 |
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99] | 0.01 | ~5e-10 |
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |

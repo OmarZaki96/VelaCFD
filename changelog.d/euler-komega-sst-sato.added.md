@@ -1,0 +1,1 @@
+- `kOmegaSSTSato` phase turbulence (Sato bubble-induced viscosity in the liquid) in twoPhaseEulerFoam and reactingTwoPhaseEulerFoam cases, validated against OpenFOAM v1912.
