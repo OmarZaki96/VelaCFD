@@ -1223,7 +1223,9 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     const std::size_t budgetBytes =
         std::max(std::size_t(256) << 20, std::min(mem::deviceMemoryBytes() / 8, std::size_t(4) << 30));
     const label budget = static_cast<label>(budgetBytes / (sizeof(scalar) * std::size_t(nScalar)));
-    const label chunk = std::max<label>(1, std::min<label>(nc, budget));
+    label chunk = std::max<label>(1, std::min<label>(nc, budget));
+    if (const char* e = std::getenv("VELA_CHEM_CHUNK"); e && std::atol(e) > 0)  // cells per launch (tuning)
+        chunk = std::min<label>(chunk, static_cast<label>(std::atol(e)));
     if (work_.size() != chunk * nScalar) work_ = Array<scalar>(chunk * nScalar);
     if (iwork_.size() != chunk * nInt) iwork_ = Array<int>(chunk * nInt);
     scalar* work = work_.data();
