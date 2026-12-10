@@ -1,0 +1,1 @@
+- Euler solvers: the phase-fraction and temperature log lines take one or two device reductions instead of up to six, so the GPU waits less often per time step; results are unchanged.
