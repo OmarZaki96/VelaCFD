@@ -1354,6 +1354,24 @@ binary or pre-v1706 clouds, moving meshes, and parcel numbers past the
 track list (where OpenFOAM crashes) are refused. Validated in the
 `particleTracks` section of `tests/utilities/openfoam_validation.sh`.
 
+## steadyParticleTracks
+
+```bash
+vela steadyParticleTracks [-case <dir>] [-dict <file>] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Writes, for each selected time, the parcels of a cloud joined into tracks
+to `VTK/<time>/particleTracks.vtk`, as OpenFOAM's steadyParticleTracks does
+with `constant/particleTrackDict` (`cloud`, `fields`). Parcels with the
+same origin (`origProcId`, `origId`) form one track, numbered by first
+appearance and sorted by `age`; this suits clouds of samples such as the
+one the `particleTracks` cloud function writes. The listed label, scalar
+and vector fields are written per point (unavailable ones are reported as
+OpenFOAM does). The log and files match OpenFOAM's. Tensor fields, clouds
+without an `age` field, binary clouds and moving meshes are refused.
+Validated in the `steadyParticleTracks` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## pdfPlot
 
 ```bash

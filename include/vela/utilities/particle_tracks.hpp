@@ -12,5 +12,7 @@ namespace vela::utilities {
 
 // Arguments after "particleTracks". Returns the process exit code.
 int runParticleTracks(const std::vector<std::string>& args);
+// Arguments after "steadyParticleTracks".
+int runSteadyParticleTracks(const std::vector<std::string>& args);
 
 }  // namespace vela::utilities

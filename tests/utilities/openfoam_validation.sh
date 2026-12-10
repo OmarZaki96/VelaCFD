@@ -148,6 +148,12 @@
 #                 position cap, time selection, parcels from three
 #                 processors; ids past the track list (OpenFOAM crashes) and
 #                 setFormat raw refused; control
+#   steadyParticleTracks  `vela steadyParticleTracks` against
+#                 steadyParticleTracks: log and per-time VTK tracks of the
+#                 hopper cloud's particleTracks samples (label, scalar and
+#                 vector fields, unavailable fields, 15 digits, -dict, time
+#                 selection) and of the plain cloud; no age field refused;
+#                 control
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
 #                 log and every part file for the mixerVessel stirrer
 #                 (tutorial call), baffles, vessel and a cube with a fin
@@ -3938,6 +3944,80 @@ EOF
     ptr refuse pastEnd pastEnd
     ptr refuse raw raw
     ptr control control hopper
+    rm -rf "${S:?}"
+fi
+
+if selected steadyParticleTracks; then
+    S=$WORK/sptr-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # The hopper tutorial without collisions and with the particleTracks
+    # cloud function (a sample at every face crossing) to 0.02 s.
+    cp -r "$TUT/lagrangian/icoUncoupledKinematicParcelFoam/hopper/hopperInitialState" "$S/tracks"
+    chmod -R u+w "$S/tracks"
+    python3 - "$S/tracks" <<'EOF'
+import re, sys
+d = sys.argv[1]
+def sub(f, a, b):
+    s = open(d + '/' + f).read()
+    open(d + '/' + f, 'w').write(re.sub(a, b, s))
+sub('constant/kinematicCloudProperties', r'collisionModel\s+\w+;', 'collisionModel none;')
+sub('constant/kinematicCloudProperties', r'patchInteractionModel\s+none;',
+    'patchInteractionModel standardWallInteraction;\n    standardWallInteractionCoeffs { type rebound; e 0.97; mu 0.09; }')
+sub('constant/kinematicCloudProperties', r'cloudFunctions\s*\{\s*\}',
+    'cloudFunctions { particleTracks1 { type particleTracks; trackInterval 1; maxSamples 1000000; resetOnWrite yes; } }')
+sub('system/controlDict', r'\nendTime\s+[^;]*;', '\nendTime 0.02;')
+sub('system/controlDict', r'\nwriteInterval\s+[^;]*;', '\nwriteInterval 0.01;')
+EOF
+    (cd "$S/tracks" && blockMesh >/dev/null 2>&1 && icoUncoupledKinematicParcelFoam >/dev/null 2>&1)
+    sptdict() {  # file cloud fields
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object particleTrackDict; }\ncloud %s;\nfields %s;\n' \
+            "$2" "$3" >"$1"
+    }
+    # Label, scalar and vector fields, a missing and a list-of-lists field.
+    sptdict "$S/tracks/constant/particleTrackDict" kinematicCloudTracks '(d U origId age nope collisionRecordsWallData typeId)'
+    cp -r "$S/tracks" "$S/fine"
+    sed -i 's/^writePrecision .*/writePrecision 15;/' "$S/fine/system/controlDict"
+    sptdict "$S/fine/system/tracksDict" kinematicCloudTracks '(U f)'
+    # The plain cloud (one sample per parcel) and a cloud with no age field.
+    cp -r "$S/tracks" "$S/plain"
+    sptdict "$S/plain/constant/particleTrackDict" kinematicCloud '(rho d)'
+    cp -r "$S/tracks" "$S/noAge"
+    rm -f "$S/noAge"/0.0*/lagrangian/kinematicCloudTracks/age
+    cp "$S/tracks/constant/particleTrackDict" "$S/controlDict"
+    sed -i 's/fields .*/fields (d U age typeId);/' "$S/controlDict"
+    spt_ok=0
+    spt() {  # expect(pass|refuse|control) name case args...
+        local expect=$1 n=$2 c=$3 rc=0
+        shift 3
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/$c" "$S/of_$n" && cp -r "$S/$c" "$S/vela_$n"
+        [ "$expect" = control ] && cp "$S/controlDict" "$S/vela_$n/constant/particleTrackDict"
+        (cd "$S/vela_$n" && "$BUILD/vela" steadyParticleTracks "$@" >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   steadyParticleTracks_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL steadyParticleTracks_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && steadyParticleTracks "$@" >../of_$n.log 2>&1) || { echo "FAIL steadyParticleTracks_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL steadyParticleTracks_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log" | sed "s|$S/of_$n|CASE|") \
+            <(sed "s|$S/vela_$n|CASE|" "$S/vela_$n.log") >/dev/null || ok=0
+        diff -r "$S/of_$n/VTK" "$S/vela_$n/VTK" >/dev/null || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   steadyParticleTracks_$n (must-fail control failed as it should)"
+            else echo "FAIL steadyParticleTracks_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then spt_ok=$((spt_ok + 1))
+        else echo "FAIL steadyParticleTracks_$n ($c $*) differs"; fail=1; fi
+    }
+    spt pass tracks tracks
+    spt pass fine fine -dict system/tracksDict
+    spt pass latest tracks -latestTime
+    spt pass noZero fine -noZero -dict system/tracksDict
+    spt pass plain plain -time 0.01
+    echo "ok   steadyParticleTracks: $spt_ok track sets identical"
+    spt refuse noAge noAge
+    spt control control tracks
     rm -rf "${S:?}"
 fi
 

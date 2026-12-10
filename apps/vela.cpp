@@ -397,6 +397,7 @@ void printHelp() {
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
               << "  particleTracks   write the tracks of a cloud's parcels to VTK/particleTracks.vtk\n"
+              << "  steadyParticleTracks  write sampled parcel tracks per time to VTK/<time>/particleTracks.vtk\n"
               << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
               << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
@@ -614,6 +615,8 @@ int main(int argc, char** argv) {
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
         return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "steadyParticleTracks")
+        return utilities::runSteadyParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "particleTracks")
         return utilities::runParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrude2DMesh")
