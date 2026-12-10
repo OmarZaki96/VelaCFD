@@ -10,6 +10,9 @@
 #                   gas and liquid with species, surface tension), to 0.02 s
 #   inertPredictor  the same with the momentum predictor, to 0.005 s
 #   inertLES        the same with Smagorinsky LES, to 0.005 s
+#   inertClosed     the same with the top closed (wall, fixedFluxPressure:
+#                   no fixed pressure level, pRefCell 0 / pRefValue 1e5),
+#                   to 0.005 s
 #   evaporation     the evaporationMultiComponent tutorial (Lee liquid to
 #                   vapour.gas, kEpsilon), to 1.2 ms: the top patch is
 #                   zeroGradient for U, k, epsilon and T with p_rgh fixed,
@@ -171,6 +174,28 @@ EOF
     ) || { echo "evaporation: case setup failed"; exit 1; }
 }
 
+# The inert tutorial in a closed box: every top patch a wall.
+inertClosedCase() {
+    inertCase "$1" "$2"
+    python3 - "$1/0" <<'PY2'
+import os, re, sys
+d = sys.argv[1]
+for f in os.listdir(d):
+    p = os.path.join(d, f)
+    s = open(p).read()
+    m = re.search(r'\n    top\s*\{[^}]*\}', s)
+    if not m:
+        continue
+    t = {'U': 'fixedValue; value uniform (0 0 0)', 'p_rgh': 'fixedFluxPressure; value $internalField',
+         'p': 'calculated; value $internalField', 'alphat': 'calculated; value $internalField'}.get(f, 'zeroGradient')
+    open(p, 'w').write(s[:m.start()] + '\n    top { type %s; }' % t + s[m.end():])
+PY2
+    fd -entry PIMPLE/pRefCell -add 0 "$1/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -add 1e5 "$1/system/fvSolution"
+    grep -q pressureInletOutletVelocity "$1/0/U" && { echo "inertClosed: top not closed"; exit 1; }
+    return 0
+}
+
 meltingCase() {
     tutorialCase solidMelting2D "$1" "$2"
 }
@@ -179,6 +204,7 @@ cases=(
     "inert 0.02 inert 1e-8"
     "inertPredictor 0.005 inert 1e-8"
     "inertLES 0.005 inert 1e-8"
+    "inertClosed 0.005 inert 1e-8"
     "evaporation 0.0012 evaporation 1e-7"
     "solidMelting 2 melting 1e-6"
 )
@@ -199,6 +225,7 @@ for entry in "${cases[@]}"; do
             fd -entry PIMPLE/momentumPredictor -set yes "$c/system/fvSolution"
             ;;
         inertLES) inertLESCase "$c" "$tEnd" ;;
+        inertClosed) inertClosedCase "$c" "$tEnd" ;;
         evaporation) evaporationCase "$c" "$tEnd" ;;
         solidMelting) meltingCase "$c" "$tEnd" ;;
     esac

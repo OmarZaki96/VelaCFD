@@ -129,7 +129,13 @@ scalar dimensionedEntry(const io::Dictionary& d, const std::string& key) { retur
 // ============================================================== set-up
 
 IcoReactingMultiphaseInterSolver::IcoReactingMultiphaseInterSolver(const std::string& caseDir, std::ostream& log)
-    : MultiphaseInterSolver(caseDir, log, DeferSetup{}) {
+    : MultiphaseInterSolver(caseDir, log, [] {
+          DeferSetup d;
+          // createFields.H/pEqn.H: setRefCell and the p level shift when no
+          // boundary fixes p_rgh (closed domains).
+          d.pressureReference = true;
+          return d;
+      }()) {
     logContinuityErrors_ = false;
     if (lts_)
         io::refuse("icoReactingMultiphaseInterFoamLTS",
@@ -485,10 +491,6 @@ void IcoReactingMultiphaseInterSolver::initIcoFields() {
     rhoPhi_ = std::make_unique<fv::surfaceScalarField>(ctx, "rhoPhi", scalar(0));
     ctx_->registry().add(*rhoPhi_);
     makeGh();
-    if (p_->needReference())
-        io::refuse("icoReactingMultiphaseInterFoamReference",
-                   "p_rgh without a fixed level (closed domains) in icoReactingMultiphaseInterFoam cases is not "
-                   "implemented yet");
     updateStaticPressure(true);
     updateViscosity();
 

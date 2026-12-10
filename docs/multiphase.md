@@ -1798,6 +1798,8 @@ multi-component phases, Lee phase change and melting solids.
   `maxAlphaDdt` and `maxDi` (diffusion number of static phases).
 - **Turbulence:** laminar, kEpsilon (RAS), Smagorinsky and kEqn (LES), the
   models OpenFOAM v1912 builds for this solver.
+- **Closed domains:** when no boundary fixes `p_rgh`, the level is set with
+  `pRefCell`/`pRefPoint` and `pRefValue` (PIMPLE), as in interFoam cases.
 - **Not yet:** other mass transfer models, more than one model per specie,
   `nYiSubCycles` > 1, `nOuterCorrectors` > 1, fvOptions, LTS and ddt schemes
   other than Euler, decomposed runs and coupled patches are refused.
@@ -1806,7 +1808,8 @@ multi-component phases, Lee phase change and melting solids.
 runs OpenFOAM v1912 `icoReactingMultiphaseInterFoam` and `vela -strict` with
 the linear solvers converged to round-off: the inertMultiphaseMultiComponent
 tutorial (4 phases, species, surface tension) to 0.02 s, also with the
-momentum predictor and with Smagorinsky LES; the evaporationMultiComponent
+momentum predictor, with Smagorinsky LES and closed at the top (pRefCell);
+the evaporationMultiComponent
 tutorial (Lee evaporation into vapour.gas, kEpsilon) for 7 steps; and the
 solidMelting2D tutorial (static solid, Boussinesq melt, porosity) to 2 s.
 They agree to 1e-9 (melting: 5e-7) with identical time steps. The
