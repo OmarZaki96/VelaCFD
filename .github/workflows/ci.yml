@@ -5,11 +5,14 @@ on:
     branches: [main]
   pull_request:
 
-# PR runs are superseded by newer pushes to the same PR. Runs on main each get
-# their own group and always finish: a cancelled run shows as "failing" on the
-# README's CI badge even when main is fine.
+# PR runs are superseded by newer pushes to the same PR. A run on main always
+# finishes once started (a cancelled run shows as "failing" on the README's CI
+# badge), but only the newest push waits behind it: GitHub drops an older
+# waiting run of the same group when a newer one arrives. Without that, every
+# merge queued a full run (about 20 jobs) and main's backlog held pull
+# requests for hours behind the 20-job limit for free accounts.
 concurrency:
-  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -172,7 +175,7 @@ jobs:
     name: OpenFOAM gates (${{ matrix.shard }})
     needs: gates-build
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

@@ -1,0 +1,1 @@
+- `vela PDRsetFields` prepares PDRFoam blockage, drag and flame-wrinkling fields, blocked face/cell sets and `PDRMeshDict` from obstacle dictionaries, matching OpenFOAM v1912's PDRsetFields byte for byte.

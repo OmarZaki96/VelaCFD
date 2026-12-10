@@ -48,6 +48,8 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/solvers/engine.hpp"
+#include "vela/utilities/ansys_to_foam.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
@@ -56,14 +58,27 @@
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
+#include "vela/utilities/dat_to_foam.hpp"
+#include "vela/utilities/box_turb.hpp"
+#include "vela/utilities/foam_mesh_to_fluent.hpp"
+#include "vela/utilities/thermo_tools.hpp"
+#include "vela/utilities/fluent_3d_mesh_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/face_agglomerate.hpp"
+#include "vela/utilities/gambit_to_foam.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
 #include "vela/utilities/foam_list.hpp"
+#include "vela/utilities/fluent_mesh_to_foam.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
+#include "vela/utilities/gmsh_to_foam.hpp"
+#include "vela/utilities/ideas_unv_to_foam.hpp"
+#include "vela/utilities/kiva_to_foam.hpp"
 #include "vela/utilities/map_fields.hpp"
+#include "vela/utilities/pdr_block_mesh.hpp"
+#include "vela/utilities/pdr_set_fields.hpp"
+#include "vela/utilities/plot3d_to_foam.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
@@ -79,7 +94,19 @@
 #include "vela/utilities/subset_mesh.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
+#include "vela/utilities/star4_to_foam.hpp"
+#include "vela/utilities/vtk_unstructured_to_foam.hpp"
+#include "vela/utilities/foam_to_fire_mesh.hpp"
+#include "vela/utilities/foam_to_star_mesh.hpp"
+#include "vela/utilities/apply_boundary_layer.hpp"
+#include "vela/utilities/engine_swirl.hpp"
+#include "vela/utilities/wall_function_table.hpp"
+#include "vela/utilities/foam_upgrade_cyclics.hpp"
+#include "vela/utilities/set_expr_fields.hpp"
+#include "vela/utilities/write_mesh_obj.hpp"
+#include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
+#include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/view_factors_gen.hpp"
@@ -110,6 +137,10 @@ enum class Kind {
     overPimple,
     overBuoyantPimple,
     overInter,
+    overRhoPimple,
+    overRhoSimple,
+    rhoCentralDyM,
+    sonicDyM,
     overSimple,
     nonNewtonianIco,
     ico,
@@ -269,10 +300,12 @@ const std::vector<Application> applications = {
      "transient weakly compressible flow for low Mach number aeroacoustics, isentropic, PIMPLE"},
     {"thermoFoam", Kind::thermo,
      "energy transport and thermodynamics on a frozen flow field, SIMPLE or PIMPLE (laminar, RAS, LES; radiation)"},
+    {"sonicDyMFoam", Kind::sonicDyM, "sonicFoam on a moving mesh (dynamicMeshDict)"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
     {"sonicLiquidFoam", Kind::sonicLiquid,
      "transient trans-sonic/supersonic compressible liquid, constant compressibility, PIMPLE (laminar)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
+    {"rhoCentralDyMFoam", Kind::rhoCentralDyM, "rhoCentralFoam on a moving mesh (dynamicMeshDict)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
      "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
     {"buoyantBoussinesqPimpleFoam", Kind::boussinesqPimple,
@@ -281,6 +314,8 @@ const std::vector<Application> applications = {
     {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
     {"overBuoyantPimpleDyMFoam", Kind::overBuoyantPimple,
      "transient buoyant compressible on moving overset meshes (inverseDistance)"},
+    {"overRhoPimpleDyMFoam", Kind::overRhoPimple, "transient compressible on moving overset meshes"},
+    {"overRhoSimpleFoam", Kind::overRhoSimple, "steady compressible on overset meshes"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
@@ -307,6 +342,7 @@ void printHelp() {
               << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
               << "  reconstructPar   join processor directories back into the case\n"
               << "  mapFields        map the fields of another case onto this case's mesh\n"
+              << "  mapFieldsPar     map fields conservatively (overlap volumes and areas)\n"
               << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n"
               << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
               << "  checkMesh        check the mesh and report its quality\n"
@@ -323,6 +359,37 @@ void printHelp() {
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
               << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
+              << "  fluentMeshToFoam    convert an ASCII Fluent mesh to polyMesh\n"
+              << "  fluent3DMeshToFoam  convert a 3-D ASCII Fluent mesh (any cell shape) to polyMesh\n"
+              << "  ideasUnvToFoam      convert an I-DEAS universal (.unv) mesh to polyMesh\n"
+              << "  netgenNeutralToFoam convert a Netgen neutral tetrahedral mesh to polyMesh\n"
+              << "  tetgenToFoam        convert TetGen .node/.ele/.face files to polyMesh\n"
+              << "  mshToFoam           convert an Adventure .msh mesh to polyMesh\n"
+              << "  plot3dToFoam        convert an ASCII PLOT3D grid to polyMesh\n"
+              << "  gambitToFoam        convert a GAMBIT neutral file to polyMesh\n"
+              << "  cfx4ToFoam          convert a CFX-4 geometry file to polyMesh\n"
+              << "  star4ToFoam         convert a STAR-CD/PROSTAR v4 mesh to polyMesh\n"
+              << "  vtkUnstructuredToFoam convert a legacy ASCII VTK unstructured grid to polyMesh\n"
+              << "  fireToFoam          convert an AVL/FIRE polyhedral mesh (.fpma/.fpmb) to polyMesh\n"
+              << "  foamToFireMesh      write the mesh as an AVL/FIRE polyhedral mesh (meshExport.fpmb)\n"
+              << "  foamToStarMesh      write the mesh as PROSTAR v4 files (meshExport.vrt/.cel/.bnd)\n"
+              << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
+              << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
+              << "  applyBoundaryLayer  1/7th power-law boundary layer in U near walls\n"
+              << "  engineSwirl       Bessel-function swirl in U (constant/engineGeometry)\n"
+              << "  wallFunctionTable u+ against Re table for tabulated wall functions\n"
+              << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
+              << "  setExprFields       set fields from expressions (setExprFieldsDict)\n"
+              << "  setExprBoundaryFields  set patch entries from expressions (setExprBoundaryFieldsDict)\n"
+              << "  writeMeshObj        write the mesh as OBJ files (points, edges, centres, patches)\n"
+              << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
+              << "  adiabaticFlameT     adiabatic flame temperature over equivalence ratios\n"
+              << "  mixtureAdiabaticFlameT adiabatic flame temperature of a mixture\n"
+              << "  equilibriumFlameT   equilibrium flame temperature (CO2/H2O dissociation)\n"
+              << "  equilibriumCO       equilibrium constants of CO2/O2/H2O dissociation\n"
+              << "  ansysToFoam         convert an ANSYS input mesh to polyMesh\n"
+              << "  gmshToFoam          convert a Gmsh .msh mesh to polyMesh\n"
+              << "  kivaToFoam          convert a KIVA-3V grid (otape17) to polyMesh\n"
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
@@ -342,7 +409,8 @@ void printHelp() {
               << "  patchSummary     the boundary condition types of the fields on each patch\n"
               << "  createZeroDirectory  0/ fields from system/caseProperties and OpenFOAM's templates\n"
               << "  chemkinToFoam    convert CHEMKIN III mechanism/thermo files to OpenFOAM format\n"
-              << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n\n";
+              << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
+              << "  PDRsetFields     PDRFoam blockage/drag fields from obstacle dictionaries\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -415,6 +483,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamListRegions(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "PDRblockMesh")
         return utilities::runPDRblockMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "PDRsetFields")
+        return utilities::runPDRsetFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "chemkinToFoam")
         return utilities::runChemkinToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createZeroDirectory")
@@ -437,6 +507,70 @@ int main(int argc, char** argv) {
         return utilities::runFaceAgglomerate(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "viewFactorsGen")
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "netgenNeutralToFoam")
+        return utilities::runNetgenNeutralToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "star4ToFoam")
+        return utilities::runStar4ToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "applyBoundaryLayer")
+        return utilities::runApplyBoundaryLayer(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "engineSwirl")
+        return utilities::runEngineSwirl(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "wallFunctionTable")
+        return utilities::runWallFunctionTable(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setExprFields")
+        return utilities::runSetExprFields(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mapFieldsPar")
+        return utilities::runMapFieldsPar(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "writeMeshObj")
+        return utilities::runWriteMeshObj(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setExprBoundaryFields")
+        return utilities::runSetExprBoundaryFields(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamUpgradeCyclics")
+        return utilities::runFoamUpgradeCyclics(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToStarMesh")
+        return utilities::runFoamToStarMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToFireMesh")
+        return utilities::runFoamToFireMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "fireToFoam")
+        return utilities::runFireToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "vtkUnstructuredToFoam")
+        return utilities::runVtkUnstructuredToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "cfx4ToFoam")
+        return utilities::runCfx4ToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "gambitToFoam")
+        return utilities::runGambitToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "plot3dToFoam")
+        return utilities::runPlot3dToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mshToFoam")
+        return utilities::runMshToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "tetgenToFoam")
+        return utilities::runTetgenToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "ideasUnvToFoam")
+        return utilities::runIdeasUnvToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "fluent3DMeshToFoam")
+        return utilities::runFluent3DMeshToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "fluentMeshToFoam")
+        return utilities::runFluentMeshToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "adiabaticFlameT")
+        return utilities::runAdiabaticFlameT(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mixtureAdiabaticFlameT")
+        return utilities::runMixtureAdiabaticFlameT(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "equilibriumFlameT")
+        return utilities::runEquilibriumFlameT(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "equilibriumCO")
+        return utilities::runEquilibriumCO(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamMeshToFluent")
+        return utilities::runFoamMeshToFluent(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "boxTurb")
+        return utilities::runBoxTurb(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "datToFoam")
+        return utilities::runDatToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "ansysToFoam")
+        return utilities::runAnsysToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "kivaToFoam")
+        return utilities::runKivaToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "gmshToFoam")
+        return utilities::runGmshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mirrorMesh")
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
@@ -569,10 +703,16 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str());
             case Kind::overInter:
                 return apps::runSolver<solvers::OverInterSolver>(o, label.c_str());
+            case Kind::overRhoPimple:
+                return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str());
+            case Kind::overRhoSimple:
+                return apps::runSolver<solvers::OverRhoSimpleSolver>(o, label.c_str());
             case Kind::rhoPorousSimple:
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:
                 return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
+            case Kind::sonicDyM:
+                return apps::runSolver<solvers::SonicDyMSolver>(o, label.c_str());
             case Kind::sonicLiquid:
                 return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
             case Kind::rhoPimpleAdiabatic:
@@ -581,6 +721,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ThermoSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
+            case Kind::rhoCentralDyM:
+                return apps::runSolver<solvers::RhoCentralDyMSolver>(o, label.c_str());
             case Kind::chtSimple:
                 return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str());
             case Kind::cht:

@@ -198,6 +198,20 @@ env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMes
 estimate = 1370
 
 [[gate]]
+name = "meshConversion"
+title = "Mesh converter and field pre-processing (boxTurb, applyBoundaryLayer, engineSwirl, wallFunctionTable, foamUpgradeCyclics, setExprFields, setExprBoundaryFields, mapFieldsPar, PDRsetFields) validation against OpenFOAM (gmsh, Fluent 2-D/3-D, I-DEAS, Netgen, TetGen, Adventure, PLOT3D, GAMBIT, CFX-4, STAR-CD, VTK, AVL/FIRE, ANSYS, KIVA, dat, foamMeshToFluent, foamToFireMesh, foamToStarMesh, writeMeshObj)"
+shard = "utilities"
+script = "tests/utilities/mesh_conversion_validation.sh"
+estimate = 40
+
+[[gate]]
+name = "thermoUtilities"
+title = "Thermophysical utilities validation against OpenFOAM (adiabaticFlameT, equilibriumFlameT, ...)"
+shard = "utilities"
+script = "tests/utilities/thermo_utilities_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"
@@ -399,3 +413,10 @@ title = "Per-phase transport (compressibleInterFoam twoPhaseTransport)"
 shard = "multiphase-a"
 script = "tests/multiphase/two_phase_transport_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "overRho"
+title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/overset_validation.sh"
+estimate = 240
