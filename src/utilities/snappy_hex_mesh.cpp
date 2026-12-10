@@ -47,7 +47,9 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#ifndef VELA_SINGLE_PRECISION
 #include "foam_octree.hpp"
+#endif
 #include "hex_refinement_faces.hpp"
 #include "mesh_quality.hpp"
 #include "tri_surface_io.hpp"
@@ -65,6 +67,20 @@
 #include "vela/utilities/patch_entries.hpp"
 
 namespace vela::utilities {
+
+#ifdef VELA_SINGLE_PRECISION
+
+// snappyHexMesh reproduces OpenFOAM's double-precision geometry (surface
+// searches, snapping, quality checks) bit for bit; with a float scalar it
+// could only approximate it, so single-precision builds refuse it.
+int runSnappyHexMesh(const std::vector<std::string>&) {
+    std::cerr << "--> VelaCFD FATAL ERROR (vela snappyHexMesh):\n"
+              << "snappyHexMesh is not supported in single-precision builds (VELA_SINGLE_PRECISION); "
+                 "use a double-precision build\n";
+    return 2;
+}
+
+#else
 
 namespace fs = std::filesystem;
 
@@ -7811,5 +7827,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
     }
     return 0;
 }
+
+#endif  // VELA_SINGLE_PRECISION
 
 }  // namespace vela::utilities
