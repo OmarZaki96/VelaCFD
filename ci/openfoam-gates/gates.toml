@@ -436,6 +436,13 @@ script = "tests/compressible/overset_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "generalBC"
+title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/general_bc_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "cavitating"
 title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
