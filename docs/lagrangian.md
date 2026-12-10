@@ -466,14 +466,20 @@ parcel state):
   `ReitzKHRT` (Kelvin-Helmholtz stripping into child parcels and
   Rayleigh-Taylor breakup; children join the cloud and move in the same
   step from the breakup point, as in OpenFOAM);
-  `atomizationModel none`;
+- `atomizationModel none`, `blobsSheetAtomization` (`B`, `angle`) or `LISA`
+  (`Cl`, `cTau`, `lisaExp`, `injectorDirection`, both
+  `SMDCalculationMethod`s; flash boiling from the liquid's vapour
+  pressure): injected parcels start as liquid core (`liquidCore` 1), feel
+  no drag and are not broken up until they atomize; the ambient pressure
+  is the mean cell pressure at the start of the step and the injected
+  volume flow comes from the `coneNozzleInjection` profile (atomization
+  is refused with other injection models or more than four injectors);
 - every spray field (`d0`, `position0`, `sigma`, `mu`, `liquidCore`,
   `KHindex`, `y`, `yDot`, `tc`, `ms`, `injector`, `tMom`, `user`) written
   and read on restart, the cloud summary with D10, D32, Dmax and the liquid
   penetration.
 
-Not yet: `flowType pressureDrivenVelocity`, atomization models (`liquidCore`
-parcels), the SHF breakup model, `stochasticCollision`, the other
+Not yet: `flowType pressureDrivenVelocity`, the SHF breakup model, `stochasticCollision`, the other
 injection models of SprayCloud and the CHEMKIN reader (convert the
 tutorial's `chemkin/` files with `chemkinToFoam` and set `chemistryReader
 foamChemistryReader`).
@@ -633,7 +639,11 @@ and penetration to 2e-7, D10/D32/Dmax to 1.4e-4, the parcel count exact):
 v1912 adds the whole mass stripped since injection to `ms` at every
 sub-step, so a ~1e-21 s sub-step that round-off gives only one code moves
 the moment a child is made, and the runs part parcel by parcel; `B1` 1%
-off moves the summary by 1e-2 and must fail. TAB breakup (both SMD methods, in 450 K gas so the small drops survive)
+off moves the summary by 1e-2 and must fail. Atomization
+(`blobsSheetAtomization` with `B` 2000, `LISA` with `Cl` 1000 and
+`method2`, both with ReitzDiwakar breakup, 0.5 ms; the large constants
+keep liquid-core parcels alive for many steps) matches parcel by parcel to
+~1e-11; `B` 2020 and `lisaExp` 0.6006 must fail. TAB breakup (both SMD methods, in 450 K gas so the small drops survive)
 matches to the same tolerances over 0.15 ms, and `WeCrit` 12.012 instead
 of 12 must fail. Later the TAB runs part: a 1e-11 change of the injection
 temperature moves OpenFOAM's own TAB run by 1e-2 within 0.3 ms (random

@@ -402,8 +402,34 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         if (kind != CloudKind::reacting)
             refuse("sprayCloud", rel + ": a spray cloud is a reacting (single phase) cloud");
         if (s.idLiquid < 0) refuse("compositionModel", rel + ": a spray cloud needs a liquid phase");
-        if (const std::string a = sm.getOrDefault<std::string>("atomizationModel", "none"); a != "none")
-            refuse("atomizationModel", rel + ": atomization model " + a + " is not supported yet (none)");
+        const std::string a = sm.getOrDefault<std::string>("atomizationModel", "none");
+        if (a == "blobsSheetAtomization") {
+            s.atomization = 1;
+            const io::Dictionary* c = sm.findDict("blobsSheetAtomizationCoeffs");
+            if (!c) refuse("atomizationModel", rel + ": blobsSheetAtomizationCoeffs not found");
+            s.BSB = c->get<double>("B");
+            s.BSangle = c->get<double>("angle");
+        } else if (a == "LISA") {
+            s.atomization = 2;
+            const io::Dictionary* c = sm.findDict("LISACoeffs");
+            if (!c) refuse("atomizationModel", rel + ": LISACoeffs not found");
+            s.LISACl = c->get<double>("Cl");
+            s.LISAcTau = c->get<double>("cTau");
+            (void)c->get<double>("Q");  // read, not used (v1912 uses rhoAv/rho)
+            s.LISAExp = c->get<double>("lisaExp");
+            std::vector<double> dir;
+            for (const io::Token& t : c->lookupStream("injectorDirection"))
+                if (t.isNumber()) dir.push_back(t.number());
+            if (dir.size() != 3) refuse("atomizationModel", rel + ": LISACoeffs/injectorDirection is not a vector");
+            // Vector::normalise: v/|v| (zero below ROOTVSMALL).
+            const double m = std::sqrt((dir[0] * dir[0] + dir[1] * dir[1]) + dir[2] * dir[2]);
+            for (int k = 0; k < 3; ++k) s.LISADir[k] = m < 1e-150 ? 0.0 : dir[static_cast<std::size_t>(k)] / m;
+            const std::string m2 = c->get<std::string>("SMDCalculationMethod");
+            s.LISASmd = m2 == "method1" ? 1 : 2;  // v1912: anything else is method2
+        } else if (a != "none") {
+            refuse("atomizationModel", rel + ": atomization model " + a +
+                                           " is not supported yet (none, blobsSheetAtomization, LISA)");
+        }
         const std::string b = sm.getOrDefault<std::string>("breakupModel", "none");
         if (b == "ReitzDiwakar") {
             s.breakup = 1;

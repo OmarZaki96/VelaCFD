@@ -65,6 +65,10 @@
 #            at every sub-step, so a ~1e-21 s sub-step that round-off gives
 #            only one code moves the moment a child parcel is made. B1 40.4
 #            instead of 40 must fail.
+#   bs/lisa  liquid-core atomization (blobsSheetAtomization B 2000,
+#            LISA Cl 1000 method2) with ReitzDiwakar breakup, 0.5 ms,
+#            compared as `full` (agree to ~1e-11); B 2020 and lisaExp
+#            0.6006 must fail.
 #   tab/tab1 TAB breakup with SMDCalculationMethod method2 / method1 in 450 K
 #            gas (at 800 K the TAB drops evaporate within a few steps),
 #            0.15 ms, compared as `full`; WeCrit 12 -> 12.012 must fail.
@@ -225,6 +229,24 @@ for c in khrt_vela khrt_control; do
     cp -r "$WORK/khrt" "$WORK/$c"
 done
 edit "$WORK/khrt_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*B1\s+)40;', r'\g<1>40.4;', s)"
+# Liquid-core atomization (blobsSheetAtomization, LISA) with the tutorial's ReitzDiwakar
+# breakup, 0.5 ms. B 2000 and Cl 1000 keep the liquid-core parcels alive
+# for many steps (with the usual values they atomize in the first step).
+mk bs
+setControl "$WORK/bs" 5e-4 2.5e-4
+edit "$WORK/bs/constant/${CLOUD}Properties" "re.sub(r'(\n\s*atomizationModel\s+)\w+;', r'\g<1>blobsSheetAtomization;', s)"
+edit "$WORK/bs/constant/${CLOUD}Properties" "re.sub(r'(\n    TABCoeffs\n)', '\n    blobsSheetAtomizationCoeffs\n    {\n        B 2000;\n        angle 10;\n    }\n' + r'\1', s, count=1)"
+mk lisa
+setControl "$WORK/lisa" 5e-4 2.5e-4
+edit "$WORK/lisa/constant/${CLOUD}Properties" "re.sub(r'(\n\s*atomizationModel\s+)\w+;', r'\g<1>LISA;', s)"
+edit "$WORK/lisa/constant/${CLOUD}Properties" "re.sub(r'(\n    TABCoeffs\n)', '\n    LISACoeffs\n    {\n        Cl 1000;\n        cTau 12;\n        Q 0;\n        lisaExp 0.6;\n        injectorDirection (0 -1 0);\n        SMDCalculationMethod method2;\n    }\n' + r'\1', s, count=1)"
+for c in bs lisa; do
+    rm -rf "${WORK:?}/${c}_vela" "${WORK:?}/${c}_control"
+    cp -r "$WORK/$c" "$WORK/${c}_vela"
+    cp -r "$WORK/$c" "$WORK/${c}_control"
+done
+edit "$WORK/bs_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*B\s+)2000;', r'\g<1>2020;', s)"
+edit "$WORK/lisa_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*lisaExp\s+)0.6;', r'\g<1>0.6006;', s)"
 rm -rf "${WORK:?}/tab_control"
 cp -r "$WORK/tab_vela" "$WORK/tab_control"
 edit "$WORK/tab_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*WeCrit\s+)12;', r'\g<1>12.012;', s)"
@@ -563,6 +585,30 @@ if compareSprayGlobals "$WORK/khrt/log.of" "$WORK/khrt_control/log.vela" "$WORK/
 else
     echo "== khrt control: detected (PASS)"
 fi
+for c in bs lisa; do
+    runOF "$WORK/$c"
+    runVela "$WORK/${c}_vela"
+    compareCase $c 0.00025 0.0005
+    python3 - "$WORK/$c/0.00025/lagrangian/$CLOUD/liquidCore" <<'PY' || { echo "$c case: no liquid-core parcels at 0.25 ms (the case does not test atomization)"; fail=1; }
+import re, sys
+s = open(sys.argv[1]).read()
+body = s[s.index("(", s.index("}")):]
+vals = [float(x) for x in re.findall(r"[-+0-9.eE]+", body)]
+n = sum(1 for v in vals if v > 0.5)
+print("liquid-core parcels at 0.25 ms: %d of %d" % (n, len(vals)))
+sys.exit(0 if 0 < n < len(vals) else 1)
+PY
+    runVela "$WORK/${c}_control"
+done
+echo "-- bs control (B 2020), lisa control (lisaExp 0.6006), must FAIL"
+for c in bs lisa; do
+    if compareTime "$WORK/$c" "$WORK/${c}_control" 0.00025; then
+        echo "== $c control: the comparison did not detect the coefficient change"
+        fail=1
+    else
+        echo "== $c control: detected (PASS)"
+    fi
+done
 runVela "$WORK/tab_control"
 echo "-- tab control (WeCrit 12.012), must FAIL"
 if compareTime "$WORK/tab" "$WORK/tab_control" 0.00015; then

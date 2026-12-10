@@ -523,6 +523,10 @@ private:
     // created during injection moves (they join the cloud unmoved, before
     // their parent, as in OpenFOAM).
     double averageParcelMass_ = 0;
+    // Atomization: the time at the end of the step, the ambient pressure and
+    // the injectors' flow-rate tables on the device.
+    double curTime_ = 0, pAmbient_ = 0;
+    Array<double> injTabX_, injTabY_;
     Array<label> childCount_, childParent_;
     Array<TrackState> childState_;
     Array<Vec3> childU_;

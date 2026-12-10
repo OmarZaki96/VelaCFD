@@ -110,6 +110,13 @@ struct ReactingSettings {
     double PEB1 = 0.375, PEB2 = 0.2274;
     // ReitzKHRT (breakup 5; creates child parcels) coefficients.
     double KHB0 = 0.61, KHB1 = 40, KHCtau = 1, KHCRT = 0.1, KHmsLimit = 0.03, KHWeberLimit = 6;
+    // atomizationModel: none (0), blobsSheetAtomization (1: B, angle) or
+    // LISA (2: Cl, cTau, lisaExp, the normalised
+    // injectorDirection, SMD method 1 or 2). Parcels start with liquidCore 1.
+    int atomization = 0;
+    double BSB = 0, BSangle = 0;
+    double LISACl = 0, LISAcTau = 0, LISAExp = 0, LISADir[3] = {0, 0, 0};
+    int LISASmd = 2;
     // Cloud radiation (subModels radiation on): constantProperties epsilon0
     // and f0.
     bool radiation = false;

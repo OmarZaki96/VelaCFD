@@ -420,6 +420,19 @@ struct ReactingKernel {
     double PEB1 = 0.375, PEB2 = 0.2274;
     double KHB0 = 0.61, KHB1 = 40, KHCtau = 1, KHCRT = 0.1, KHmsLimit = 0.03, KHWeberLimit = 6;
     double avgParcelMass = 0;  // SprayCloud::averageParcelMass (ReitzKHRT)
+    // Atomization (SprayParcel::calcAtomization): the model and its
+    // coefficients, the time at the end of the step, the injectors' first
+    // start and last end, the ambient pressure (the carrier's mean p) and the
+    // cone nozzles' flow-rate profiles (volumeToInject).
+    int atomization = 0;
+    double BSB = 0, BSangle = 0, LISACl = 0, LISAcTau = 0, LISAExp = 0, LISADir[3] = {0, 0, 0};
+    int LISASmd = 2;
+    double curTime = 0, soi = 0, tEnd = 0, pAmbient = 0;
+    static constexpr int kMaxInj = 4;
+    int nInj = 0;
+    const double *injX = nullptr, *injY = nullptr;
+    int injOff[kMaxInj] = {}, injN[kMaxInj] = {}, injTable[kMaxInj] = {};
+    double injC[kMaxInj] = {}, injDur[kMaxInj] = {};
     // cellValueSourceCorrection: the corrected carrier temperature and heat
     // capacity of the parcel's cell (ReactingParcel::cellValueSourceCorrection).
     bool corrected = false;
@@ -1323,6 +1336,206 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
     return res;
 }
 
+// TimeFunction::integrate on the device (linearInterpolationWeights::
+// integrationWeights, each weight summed in the same order); bad when the
+// interval leaves the table.
+VELA_HD inline double tableIntegrate(const double* x, const double* y, int n, double t1, double t2, bool& bad) {
+    int i1 = -1, i2 = -1;
+    for (int k = 0; k < n; ++k) {
+        if (x[k] <= t1) i1 = k;
+        if (x[k] < t2) i2 = k;
+    }
+    if (i1 == -1 || i2 == n - 1) {
+        bad = true;
+        return 0;
+    }
+    const int m = i2 - i1 + 2;
+    auto pairW = [&](int i, double t, double& a, double& b) {
+        const double sv = (t - x[i]) / (x[i + 1] - x[i]);
+        const double dd = x[i + 1] - t;
+        a = dd * 0.5 * (1 - sv);
+        b = dd * 0.5 * (1 + sv);
+    };
+    double a1, b1, a2, b2;
+    pairW(i1, t1, a1, b1);
+    pairW(i2, t2, a2, b2);
+    double sum = 0;
+    for (int k = 0; k < m; ++k) {
+        double w = 0.0;
+        int i = i1 + k - 1;
+        if (i >= i1 + 1 && i <= i2) w += 0.5 * (x[i + 1] - x[i]);
+        i = i1 + k;
+        if (i >= i1 + 1 && i <= i2) w += 0.5 * (x[i + 1] - x[i]);
+        if (k == 0) w += a1;
+        if (k == 1) w += b1;
+        if (k == i2 - i1) w += -a2;
+        if (k == i2 - i1 + 1) w += -b2;
+        if (k == 0)
+            sum = w * y[i1];
+        else
+            sum += w * y[i1 + k];
+    }
+    return sum;
+}
+
+// InjectionModelList::volumeToInject: the cone nozzles' flow-rate profile
+// integrals (0 outside [0, duration) of each).
+VELA_HD inline double volumeToInject(const ReactingKernel& K, double t0, double t1, bool& bad) {
+    double vol = 0.0;
+    for (int j = 0; j < K.nInj; ++j) {
+        double v = 0.0;
+        if (t0 >= 0.0 && t0 < K.injDur[j])
+            v = K.injTable[j] ? tableIntegrate(K.injX + K.injOff[j], K.injY + K.injOff[j], K.injN[j], t0, t1, bad)
+                              : K.injC[j] * (t1 - t0);
+        vol += v;
+    }
+    return vol;
+}
+
+// SprayParcel::calcAtomization for a liquid-core parcel: BlobsSheet (the
+// core ends past the breakup length) or LISA (sheet thickness, wave growth,
+// the ligament and drop sizes, the drop drawn at the breakup length).
+VELA_HD inline void atomize(const ReactingKernel& K, scalar dt, scalar& d, scalar* sp, double rho, double mu,
+                            double sigma, double rhoAv, const Vec3& Up, const Vec3& pos, double age, double pc,
+                            double T, const double* X, CloudRandom* rnd, bool& bad) {
+    const double pi = 3.14159265358979323846;
+    const double Urel = std::sqrt(double(dotOF(Up, Up)));
+    const double dx = double(pos.x) - double(sp[spPos0x]), dy = double(pos.y) - double(sp[spPos0y]),
+                 dz = double(pos.z) - double(sp[spPos0z]);
+    const double pWalk = std::sqrt((dx * dx + dy * dy) + dz * dz);
+    double dd = d;
+    double liquidCore = sp[spLiquidCore], tc = sp[spTc];
+    if (K.atomization == 1) {
+        const double a = rhoAv * Urel;
+        const double lBU = K.BSB * std::sqrt(rho * sigma * dd * std::cos(K.BSangle * pi / 360.0) / (a * a));
+        if (pWalk > lBU) liquidCore = 0.0;
+        sp[spLiquidCore] = scalar(liquidCore);
+        return;
+    }
+    // LISA
+    const double t0 = (K.curTime - age) - K.soi > 0.0 ? (K.curTime - age) - K.soi : 0.0;
+    const double te = K.tEnd - K.soi;
+    const double t1 = t0 + double(dt) < te ? t0 + double(dt) : te;
+    const double volFlowRate = volumeToInject(K, t0, t1, bad) / double(dt);
+    // chi: flash boiling.
+    double chi = 0.0;
+    {
+        const thermo::LiquidMixtureView& liq = *K.liq;
+        const double pAmb = K.pAmbient;
+        const double pv = liq.pv(pc, T, X);
+        for (int i = 0; i < liq.n; ++i) {
+            if (pv >= 0.999 * pAmb) {
+                const thermo::LiquidProperties& L = liq.p[i];
+                const double TBoil = L.pvInvert(pc);
+                const double hl = L.hlL(pAmb, TBoil);
+                const double iTp = L.hL(pAmb, T) - pAmb / L.rhoL(pAmb, T);
+                const double iTb = L.hL(pAmb, TBoil) - pAmb / L.rhoL(pAmb, TBoil);
+                chi += X[i] * (iTp - iTb) / hl;
+            }
+        }
+        chi = chi > 0.0 ? chi : 0.0;
+        chi = chi < 1.0 ? chi : 1.0;
+    }
+    if (volFlowRate < 1e-15) return;  // SMALL
+    double tau = 0.0, dL = 0.0, k = 0.0;
+    tc += double(dt);
+    const double We = 0.5 * rhoAv * (Urel * Urel) * dd / sigma;
+    const double nu = mu / rho;
+    const double Q = rhoAv / rho;
+    const double traveledTime = pWalk / Urel;
+    const double h = dx * K.LISADir[0] + dy * K.LISADir[1] + dz * K.LISADir[2];
+    const double delta = std::sqrt(pWalk * pWalk - h * h);
+    const double hSheet = volFlowRate / (pi * delta * Urel);
+    dd = dd < hSheet ? dd : hSheet;
+    const double U2 = Urel * Urel, nu2 = nu * nu;
+    if (We > 27.0 / 16.0) {
+        double kPos = 0.0;
+        double kNeg = Q * U2 * rho / sigma;
+        double derivPos = std::sqrt(Q * U2);
+        auto deriv = [&](double kk) {
+            const double k2 = kk * kk, k3 = kk * k2, k4 = k2 * k2;
+            return (8.0 * nu2 * k3 + Q * U2 * kk - 3.0 * sigma / 2.0 / rho * k2) /
+                       std::sqrt(4.0 * nu2 * k4 + Q * U2 * k2 - sigma * k3 / rho) -
+                   4.0 * nu * kk;
+        };
+        double derivNeg = deriv(kNeg);
+        double kOld = 0.0;
+        for (int i = 0; i < 40; i++) {
+            k = kPos - (derivPos / ((derivNeg - derivPos) / (kNeg - kPos)));
+            const double derivk = deriv(k);
+            if (derivk > 0) {
+                derivPos = derivk;
+                kPos = k;
+            } else {
+                derivNeg = derivk;
+                kNeg = k;
+            }
+            const double dk = k - kOld;
+            if ((dk < 0 ? -dk : dk) / k < 1e-4) break;
+            kOld = k;
+        }
+        const double k2 = k * k, k3 = k * k2, k4 = k2 * k2;
+        const double omegaS = -2.0 * nu * k2 + std::sqrt(4.0 * nu2 * k4 + Q * U2 * k2 - sigma * k3 / rho);
+        tau = K.LISAcTau / omegaS;
+        dL = std::sqrt(8.0 * dd / k);
+    } else {
+        k = rhoAv * U2 / (2.0 * sigma);
+        const double J = 0.5 * traveledTime * hSheet;
+        const double U4 = U2 * U2;
+        tau = std::pow(3.0 * K.LISAcTau, 2.0 / 3.0) * std::cbrt(J * sigma / ((Q * Q) * U4 * rho));
+        dL = std::sqrt(4.0 * dd / k);
+    }
+    const double kL = 1.0 / (dL * std::sqrt(0.5 + 1.5 * mu / std::sqrt(rho * sigma * dL)));
+    double dD = std::cbrt(3.0 * pi * (dL * dL) / kL);
+    const double pRatio = K.pAmbient / 1.0e+5;
+    dD = dD * std::pow(pRatio, K.LISAExp);
+    dD = dD * (1.0 - chi * std::pow(pRatio, -0.135));
+    const double lBU = K.LISACl * (Urel < 0 ? -Urel : Urel) * tau;
+    if (pWalk > lBU) {
+        double x = 0;
+        if (K.LISASmd == 1) {
+            double minValue = dd < dD / 10.0 ? dd : dD / 10.0;
+            const double maxValue = dD;
+            if (maxValue - minValue < 1e-15) minValue = dd / 10.0;
+            const double range = maxValue - minValue;
+            bool success = false;
+            while (!success) {
+                x = minValue + range * rnd->sample01();
+                const double y = rnd->sample01();
+                const double xx = std::pow(x / dD, 1.0);
+                const double pr = xx * std::exp(-xx);
+                if (y < pr) success = true;
+            }
+        } else {
+            const double delta2 = dD / 1.;
+            double minValue = dD / 10.0;
+            const double maxValue = dD;
+            if (maxValue - minValue < 1e-15) minValue = maxValue / 20.0;
+            const double range = maxValue - minValue;
+            const double nExp = 3;
+            const double probFactorMin = std::exp(-std::pow(minValue / delta2, nExp));
+            const double probFactorMax = std::exp(-std::pow(maxValue / delta2, nExp));
+            const double probFactor = 1.0 / (probFactorMin - probFactorMax);
+            const double yv = rnd->sample01();
+            int kk = 0;
+            bool success = false;
+            while (!success && kk < 500) {
+                const double xx = minValue + range * kk / 500;
+                const double rrd = (probFactorMin - std::exp(-std::pow(xx / delta2, nExp))) * probFactor;
+                if (rrd > yv) success = true;
+                kk++;
+            }
+            x = minValue + range * (kk - 0.5) / 500.0;
+        }
+        liquidCore = 0.0;
+        dd = x;
+        tc = 0.0;
+    }
+    d = scalar(dd);
+    sp[spLiquidCore] = scalar(liquidCore);
+    sp[spTc] = scalar(tc);
+}
+
 // ReitzKHRT::update: Rayleigh-Taylor breakup once the RT waves have grown
 // for tauRT, otherwise Kelvin-Helmholtz stripping towards the stable
 // diameter; the stripped mass (ms) becomes a child parcel of diameter dc
@@ -1648,9 +1861,11 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
                                             scalar muc, scalar& np, scalar& d, scalar& rhoP, scalar& T, scalar& Cp,
                                             scalar* Y, scalar* sp, Vec3& Up, int dragModel, scalar ac, bool grav,
                                             const Vec3& g, int integ, ReactingSources* S, const int* geomD,
-                                            CloudRandom* rnd) {
+                                            CloudRandom* rnd, const Vec3& pos, double ageP, bool& bad) {
     const double pi = 3.14159265358979323846;
     const thermo::LiquidMixtureView& liq = *K.liq;
+    // Liquid-core parcels feel no coupled forces (drag).
+    const bool core = double(sp[spLiquidCore]) > 0.5;
     double pc = K.pc[cell];
     if (pc < K.pMin) pc = K.pMin;
     double Yl[thermo::kMaxLiquids] = {}, X[thermo::kMaxLiquids] = {};
@@ -1669,7 +1884,8 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
     ReactingKernel K2 = K;
     K2.TMax = TMax;
     const ReactingStepResult res =
-        reactingStep(K2, cell, dt, rhoc, Uc, muc, np, d, rhoP, T, Cp, Y, Up, dragModel, ac, grav, g, integ, S, geomD);
+        reactingStep(K2, cell, dt, rhoc, Uc, muc, np, d, rhoP, T, Cp, Y, Up, core ? 0 : dragModel, ac, grav, g, integ,
+                     S, geomD);
     if (!res.keep) return res;
     {
         const double dd = d;
@@ -1687,6 +1903,23 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
     rhoP = scalar(rho1);
     sp[spMu] = scalar(liq.mu(pc, T1, X));
     d = scalar(double(d) * std::cbrt(rho0 / rho1));
+    if (core) {
+        // calcAtomization, then nParticle keeps the parcel's volume.
+        const double d1 = d;
+        if (K.atomization != 0) {
+            double Tc = K.corrected ? K.TcCorr : double(K.Tc[cell]);
+            if (Tc < K.TMin) Tc = K.TMin;
+            const double Wc = double(rhoc) * kThermoRR * Tc / pc;
+            const double R = kThermoRR / Wc;
+            const double Tav = (2.0 * double(T) + Tc) / 3.0;
+            const double rhoAv = pc / (R * Tav);
+            atomize(K, dt, d, sp, rho1, double(sp[spMu]), sigma, rhoAv, Up, pos, ageP, pc, double(T), X, rnd, bad);
+        }
+        const double d2 = d;
+        const double q = d1 / d2;
+        np = scalar(double(np) * (q * (q * q)));
+        return res;
+    }
     if (K.breakup == 2 || K.breakup == 3) {
         // SprayParcel::solveTABEq (TAB: the distortion y and its rate).
         const double r = 0.5 * double(d), r2 = r * r, r3 = r * r2;
@@ -2372,6 +2605,52 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.KHmsLimit = r.KHmsLimit;
         RK.KHWeberLimit = r.KHWeberLimit;
         RK.avgParcelMass = averageParcelMass_;
+        RK.atomization = r.atomization;
+        RK.BSB = r.BSB;
+        RK.BSangle = r.BSangle;
+        RK.LISACl = r.LISACl;
+        RK.LISAcTau = r.LISAcTau;
+        RK.LISAExp = r.LISAExp;
+        for (int k = 0; k < 3; ++k) RK.LISADir[k] = r.LISADir[k];
+        RK.LISASmd = r.LISASmd;
+        if (r.atomization != 0) {
+            // InjectionModelList timeStart/timeEnd and the cone nozzles'
+            // flow-rate profiles.
+            if (injectors_.size() > static_cast<std::size_t>(ReactingKernel::kMaxInj))
+                refuse("atomizationModel", "cloud " + name_ + ": atomization with more than " +
+                                               std::to_string(ReactingKernel::kMaxInj) + " injectors");
+            std::vector<double> xs, ys;
+            double soi = 1e15, tEnd = -1e15;
+            RK.nInj = static_cast<int>(injectors_.size());
+            for (std::size_t j = 0; j < injectors_.size(); ++j) {
+                const Injector& in = injectors_[j];
+                if (in.type != 2)
+                    refuse("atomizationModel", "cloud " + name_ + ": atomization needs coneNozzleInjection injectors");
+                soi = soi < in.SOI ? soi : in.SOI;
+                tEnd = tEnd > in.SOI + in.duration ? tEnd : in.SOI + in.duration;
+                RK.injOff[j] = static_cast<int>(xs.size());
+                RK.injN[j] = static_cast<int>(in.flowRateProfile.x.size());
+                RK.injTable[j] = in.flowRateProfile.table ? 1 : 0;
+                RK.injC[j] = in.flowRateProfile.c;
+                RK.injDur[j] = in.duration;
+                xs.insert(xs.end(), in.flowRateProfile.x.begin(), in.flowRateProfile.x.end());
+                ys.insert(ys.end(), in.flowRateProfile.y.begin(), in.flowRateProfile.y.end());
+            }
+            if (xs.empty()) {
+                xs.push_back(0);
+                ys.push_back(0);
+            }
+            if (injTabX_.size() != static_cast<label>(xs.size())) {
+                injTabX_.assign(xs);
+                injTabY_.assign(ys);
+            }
+            RK.injX = injTabX_.data();
+            RK.injY = injTabY_.data();
+            RK.soi = soi;
+            RK.tEnd = tEnd;
+            RK.curTime = curTime_;
+            RK.pAmbient = pAmbient_;
+        }
         RK.Cb = r.Cb;
         RK.Cstrip = r.Cstrip;
         RK.Cs = r.Cs;
@@ -2500,7 +2779,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                            reacting_.kind == CloudKind::heterogeneous ||
                            (reacting_.kind == CloudKind::reactingMultiphase &&
                             (reacting_.coal.devol != 0 || reacting_.coal.surface != 0)));
-    const bool brkRnd = thermoCloud && reacting_.spray && reacting_.breakup == 2 && !correct;
+    const bool brkRnd =
+        thermoCloud && reacting_.spray && (reacting_.breakup == 2 || reacting_.atomization == 2) && !correct;
+    const bool atomPos = thermoCloud && reacting_.spray && reacting_.atomization != 0;
     // Breakup that adds child parcels (ReitzKHRT): one thread, the children
     // recorded in creation order and moved after the parents.
     const bool kids = thermoCloud && reacting_.spray && reacting_.breakup == 5 && !correct;
@@ -2593,6 +2874,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 bool isActive = active[i] != 0;
                 bool keepP = true;
                 bool ok = true;
+                bool atomBad = false;
                 label nSysEsc = 0;
                 int nSrc = 0;
                 const scalar np0 = nPcl[i];
@@ -2758,7 +3040,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                        Yp + static_cast<std::size_t>(i) * nYp,
                                                        sprayP + static_cast<std::size_t>(i) * kSprayFields, Up,
                                                        dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ,
-                                                       coupled ? &src : nullptr, geomD, brkRnd ? rndD : nullptr)
+                                                       coupled ? &src : nullptr, geomD, brkRnd ? rndD : nullptr,
+                                                       atomPos ? position(m, s) : Vec3{}, double(age[i]), atomBad)
                                            : reactingStep(KC, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar,
                                                           Yp + static_cast<std::size_t>(i) * nYp, Up, dragModel,
                                                           alc ? alc[s.cell] : scalar(1), grav, g, integ,
@@ -2937,6 +3220,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                     }
                 }
                 if (!ok) failed[0] = 1;
+                if (atomBad) failed[0] = 3;
                 if (coupled) {
                     if (!live && nSrc > kSourceSlots) failed[0] = 2;
                     srcN[i] = live ? 0 : (nSrc < kSourceSlots ? nSrc : kSourceSlots);
@@ -2967,6 +3251,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         }
     }
     const label failCode = failed_.toHost()[0];
+    if (failCode == 3)
+        throw std::runtime_error("cloud " + name_ +
+                                 ": the atomization's volumeToInject left the flowRateProfile table (OpenFOAM "
+                                 "fails too)");
     if (failCode == 2)
         throw std::runtime_error("cloud " + name_ + ": a parcel crossed more than " + std::to_string(kSourceSlots) +
                                  " cells in one move (VelaCFD keeps that many momentum sources per parcel); reduce "
@@ -4005,7 +4293,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                     sp[spD0] = static_cast<scalar>(dk);
                     sp[spY] = static_cast<scalar>(reacting_.y0);
                     sp[spYDot] = static_cast<scalar>(reacting_.yDot0);
-                    sp[spLiquidCore] = 0;
+                    sp[spLiquidCore] = reacting_.atomization != 0 ? 1 : 0;  // initLiquidCore
                     sp[spPos0x] = p.x;
                     sp[spPos0y] = p.y;
                     sp[spPos0z] = p.z;
@@ -4018,7 +4306,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // Dispersion and the TAB breakup draw random numbers in
                 // the move: each parcel moves before the next is created
                 // (OpenFOAM's order).
-                if (dispersion_ || (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5)))
+                if (dispersion_ || (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 ||
+                                                         reacting_.atomization == 2)))
                     flushInjected();
             }
         }
@@ -4230,7 +4519,7 @@ void KinematicCloud::injectSteady(double time) {
                 sp[spD0] = static_cast<scalar>(dk);
                 sp[spY] = static_cast<scalar>(reacting_.y0);
                 sp[spYDot] = static_cast<scalar>(reacting_.yDot0);
-                sp[spLiquidCore] = 0;
+                sp[spLiquidCore] = reacting_.atomization != 0 ? 1 : 0;  // initLiquidCore
                 sp[spPos0x] = p.x;
                 sp[spPos0y] = p.y;
                 sp[spPos0z] = p.z;
@@ -4351,6 +4640,14 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
         return;
     }
     log_ << "\nSolving " << mesh_.nGeometricD() << "-D cloud " << name_ << "\n";
+    curTime_ = time;
+    if (reacting_.spray && reacting_.atomization != 0 && pc_) {
+        // ThermoCloud::preEvolve: pAmbient = the mean carrier pressure.
+        const auto ph = pc_->toHost();
+        double sum = 0;
+        for (scalar v : ph) sum += double(v);
+        pAmbient_ = ph.empty() ? 0.0 : sum / double(ph.size());
+    }
     if (coupled_) resetSources();
     inject(time, deltaT);
     if (!collision_) {
