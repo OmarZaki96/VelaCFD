@@ -1,0 +1,1 @@
+- `krylovAcceleration`: the GAMG preconditioner now sweeps once before and once after the coarse correction on every level unless the solver entry sets `nFinestSweeps`, `nPostSweeps` or `maxPostSweeps`. pitzDaily r3 transient on an A100: 44.3 to 27.5 ms/step (brae: 34). The default (OpenFOAM-matching) path is unchanged.
