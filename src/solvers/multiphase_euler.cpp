@@ -341,10 +341,18 @@ MultiphaseEulerSolver::MultiphaseEulerSolver(const std::string& caseDir, std::os
                                                  "are not implemented yet)");
     if (!fvOptions_->empty())
         io::refuse("multiphaseEulerFoamFvOptions", "fvOptions in multiphaseEulerFoam cases are not implemented yet");
-    if (fv::relaxFactor(case_.fvSolution(), "fields", p_->name(), false) >= 0 ||
-        fv::relaxFactor(case_.fvSolution(), "fields", p_->name(), true) >= 0)
-        io::refuse("multiphaseEulerFoamPRelax",
-                   "relaxation of p_rgh in multiphaseEulerFoam cases is not implemented yet");
+    // p_rgh.relax() after the fluxes: the PIMPLE loop stores p_rgh's
+    // previous iteration only when a factor for "p_rgh" (or a default)
+    // exists; OpenFOAM stops when only "p_rghFinal" asks for relaxation.
+    {
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", p_->name(), false);
+        const double af = fv::relaxFactor(case_.fvSolution(), "fields", p_->name(), true);
+        pRelaxStore_ = a >= 0;
+        if (!pRelaxStore_ && af >= 0 && af < 1)
+            io::refuse("multiphaseEulerFoamPRelax",
+                       "a p_rghFinal field relaxation factor without a p_rgh one has no reference behaviour "
+                       "(OpenFOAM v1912 stops: the previous iteration of p_rgh is not stored)");
+    }
     readTransportProperties();
     readGravity();
     makeGh();
@@ -500,11 +508,6 @@ void MultiphaseEulerSolver::readTransportProperties() {
         const io::Dictionary& d = io::solverDict(case_.fvSolution(), key);
         ph.mules = fv::mules::readControls(d, false);
     }
-    const io::Dictionary* pimple = case_.fvSolution().findDict(algorithm_);
-    if (nAlphaSubCycles_ > 1 && pimple && pimple->getOrDefault<label>("nOuterCorrectors", 1) > 1)
-        io::refuse("multiphaseEulerFoamSubCycles",
-                   "alpha sub-cycles (nAlphaSubCycles > 1) together with nOuterCorrectors > 1 in "
-                   "multiphaseEulerFoam cases are not implemented yet");
 }
 
 const scalar* MultiphaseEulerSolver::cvmLookup(int i, int j) const {
@@ -945,7 +948,7 @@ fv::surfaceScalarField MultiphaseEulerSolver::surfaceTension(int i) const {
 
 // ============================================================== alpha
 
-void MultiphaseEulerSolver::solvePhaseFractions() {
+void MultiphaseEulerSolver::solvePhaseFractions(bool laterOuter) {
     // multiphaseSystem::solve (the phases' models need no correction).
     const scalar dt = static_cast<scalar>(time_->deltaT());
     const label nf = ctx_->nFaces();
@@ -954,9 +957,16 @@ void MultiphaseEulerSolver::solvePhaseFractions() {
         for (const Phase& ph : phases_) sums.emplace_back(*ctx_, "phiSum" + ph.alpha->name(), scalar(0));
         const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
         const scalar n = static_cast<scalar>(nAlphaSubCycles_);
+        // OpenFOAM's sub-cycles store alpha's old level at each sub-cycle's
+        // time index, so a later outer corrector starts from the previous
+        // corrector's fractions; except in the run's first time step, where
+        // the first sub-cycle's index equals the global one: there alpha
+        // keeps the step's starting level as its old one.
+        const bool keepStart = laterOuter && time_->timeIndex() == 1;
         for (label k = 0; k < nAlphaSubCycles_; ++k) {
             // Each sub-cycle starts from the previous one.
-            for (Phase& ph : phases_) ph.alphaOld = ph.alpha->internal().clone();
+            for (Phase& ph : phases_)
+                ph.alphaOld = k == 0 && keepStart ? ph.alphaStep0.clone() : ph.alpha->internal().clone();
             solveAlphas(dts);
             for (std::size_t i = 0; i < phases_.size(); ++i) {
                 scalar* s = sums[i].values().data();
@@ -1625,6 +1635,23 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
                     pm[f] += a[f] * h[f] + absS(a[f] * r[f]) * m[f] / rho;
                 });
         }
+        // p_rgh.relax(): prevIter + a (p_rgh - prevIter), boundary included.
+        {
+            const double a = fv::relaxFactor(case_.fvSolution(), "fields", pName, finalIter);
+            if (a >= 0 && a < 1 && pRelaxStore_) {
+                const scalar al = static_cast<scalar>(a);
+                const SP q = {pRghPrev_.data(), pRghPrevB_.data()};
+                const SW o = wr(p);
+                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = q(k, b) + al * (o(k, b) - q(k, b)); });
+                // mSfGradp = pEqnIncomp.flux()/rAUf again: the matrix flux
+                // of the relaxed p_rgh (the phase fluxes keep the solved one).
+                const auto fl2 = M.flux();
+                const scalar* b2 = fl2.values().data();
+                const scalar* ra = rAUf.values().data();
+                scalar* m = mSfGradp.values().data();
+                parallel_for(nf, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? b2[f] / ra[f] : scalar(0); });
+            }
+        }
         // p = p_rgh + rho gh
         {
             const SP pr = rd(p);
@@ -1731,7 +1758,12 @@ void MultiphaseEulerSolver::step() {
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (nOuter > 1) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
-        solvePhaseFractions();
+        // pimple.loop(): storePrevIterFields.
+        if (pRelaxStore_) {
+            pRghPrev_ = p_->internal().clone();
+            pRghPrevB_ = p_->boundary().clone();
+        }
+        solvePhaseFractions(outer > 1);
         mixtureDensity();
         // MRFCorrectBCs.H
         for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);

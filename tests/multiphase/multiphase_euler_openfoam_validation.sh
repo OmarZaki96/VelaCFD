@@ -10,6 +10,8 @@
 #                       blended SchillerNaumann drag, virtual mass,
 #                       isothermal air bubbles), tutorial settings, 0.25 s
 #   bubbleColumnLinear  as bubbleColumn with linear momentum convection
+#   bubbleColumnOuter   as bubbleColumnLinear with 3 outer correctors, 0.05 s
+#   bubbleColumnRelax   as bubbleColumnOuter with p_rgh relaxation 0.9
 #   bubbleColumnCyclic  as bubbleColumnLinear with cyclic side walls, 0.1 s
 #   bubbleColumnMRF     as bubbleColumnLinear with a rotating frame (MRF
 #                       zone, omega 2 rad/s) on a box in the column's middle
@@ -126,6 +128,38 @@ makeCase bubbleColumn "$c" 0.25 0.05
 sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
 cases+=("bubbleColumnLinear 0.25")
 fieldsOf[bubbleColumnLinear]=$bubbleFields
+
+# bubbleColumnOuter: bubbleColumnLinear with 3 outer correctors and the
+# tutorial's 2 alpha sub-cycles, 0.05 s. OpenFOAM's sub-cycles store alpha's
+# old level at each sub-cycle time index: later outer correctors start from
+# the previous corrector's fractions, except in the run's first step, whose
+# first sub-cycle index equals the global one (the step's starting level).
+c="$WORK/bubbleColumnOuter"
+makeCase bubbleColumn "$c" 0.05 0.025
+sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
+sed -i 's/^\( *nOuterCorrectors *\)1;/\13;/' "$c/system/fvSolution"
+grep -q "nOuterCorrectors 3;" "$c/system/fvSolution" || { echo "$c: nOuterCorrectors edit failed"; exit 1; }
+cases+=("bubbleColumnOuter 0.05")
+fieldsOf[bubbleColumnOuter]=$bubbleFields
+
+# bubbleColumnRelax: bubbleColumnOuter with p_rgh field relaxation 0.9 on
+# the first two correctors (p_rgh.relax() after the phase fluxes; the
+# velocities take the matrix flux of the relaxed p_rgh).
+c="$WORK/bubbleColumnRelax"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnOuter" "$c"
+python3 - "$c/system/fvSolution" <<'PYEOF'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+t = re.sub(r"relaxationFactors\n\{.*?\n\}\n",
+           "relaxationFactors\n{\n    fields\n    {\n        p_rgh 0.9;\n    }\n"
+           "    equations\n    {\n        \".*\" 1;\n    }\n}\n", s, count=1, flags=re.S)
+assert t != s
+open(f, "w").write(t)
+PYEOF
+cases+=("bubbleColumnRelax 0.05")
+fieldsOf[bubbleColumnRelax]=$bubbleFields
 
 # bubbleColumnCyclic: bubbleColumnLinear with cyclic side walls
 # (euler_cyclic_variant.py: the walls patch becomes the cyclic pair

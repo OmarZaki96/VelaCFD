@@ -944,6 +944,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
 | bubbleColumnInjection | as bubbleColumnLinear, the injection tutorial's air mass, momentum and energy point sources from t = 0.02 | 0.1 | L2 ~4e-6 |
+| bubbleColumnOuter | as bubbleColumnLinear, 3 outer correctors with the 2 alpha sub-cycles | 0.05 | ~3e-13 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.01 | L2 ~3e-7 |
 | bubbleColumnKEpsilon | RAS tutorial with kEpsilon in both phases, 1% of each phase in the other, linear energy | 0.015 | ~1.6e-8 |
 | bubbleColumnMixtureKEpsilon | RAS tutorial (mixtureKEpsilon), linear energy | 0.05 | ~3.4e-8 |
@@ -1538,7 +1539,11 @@ on a static mesh:
   `div(phir,alpha.*,alpha.*)` schemes), with interface compression where
   `interfaceCompression` asks for it and alpha sub-cycles
   (`nAlphaSubCycles`); the limited corrections are made to sum to zero
-  over the phases (`limitSum`).
+  over the phases (`limitSum`). With sub-cycles and several outer
+  correctors, each later corrector starts from the previous one's
+  fractions (OpenFOAM stores alpha's old level at every sub-cycle time
+  index), except in the run's first step, where the first sub-cycle keeps
+  the step's starting fractions as the old level.
 - **Momentum.** One matrix per phase (no momentum predictor) with the
   viscous stress, virtual mass (`virtualMass ( (a b) Cvm ... )`, against
   the other phases' substantive derivatives) and, in the pressure
@@ -1564,12 +1569,16 @@ on a static mesh:
   phase by phase, so that, as in OpenFOAM, the drag of a phase sees the
   absolute flux of the phases after it and the relative flux of those
   before it.
+- **Field relaxation of `p_rgh`** (`relaxationFactors { fields { p_rgh
+  ...; } }`, `p_rghFinal` on the final outer corrector): after the phase
+  fluxes, against `p_rgh` at the corrector's start; `p` and the phase
+  velocities take the relaxed pressure (the velocities its matrix flux).
 - **Time step** from `maxCo` on the mixture flux (`maxAlphaCo` is not read,
   as in OpenFOAM v1912).
 
 Refused: phase turbulence, other diameter models, nested `blended` drag,
-alpha sub-cycles together with `nOuterCorrectors > 1`, relaxation of
-`p_rgh`, ddt schemes other than Euler, fvOptions, coupled patches other
+a `p_rghFinal` relaxation factor without a `p_rgh` one (OpenFOAM stops),
+ddt schemes other than Euler, fvOptions, coupled patches other
 than `cyclic` (gate case `bubbleColumnCyclic`; decomposed runs work too).
 
 `tests/multiphase/multiphase_euler_openfoam_validation.sh <build-dir>`
@@ -1581,6 +1590,7 @@ tutorials, with `p_rgh`, `p_rghFinal` and `pcorr` converged to 1e-17 (at
 |---|---|---|---|
 | bubbleColumn | tutorial (air into water, blended drag, virtual mass) | 0.25 | L2 ~2e-7 |
 | bubbleColumnLinear | as bubbleColumn, linear momentum convection | 0.25 | ~5e-11 |
+| bubbleColumnRelax | as bubbleColumnOuter with p_rgh relaxation 0.9 | 0.05 | ~4e-12 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.25 | ~4e-11 |
 | damBreak4phase | water, oil, mercury and air: surface tension, compression, contact angles, adjustable deltaT, totalPressure and fluxCorrectedVelocity outlets | 0.05 | ~4e-8 |
 | mixerVessel2D | four phases stirred by a rotor in an MRF zone (rotating blade walls), with the reconstruct defect emulated (below) | 2 steps | ~6e-13 |
