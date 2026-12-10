@@ -1112,6 +1112,30 @@ Array<scalar> FluidThermo::CpCells() const {
     return out;
 }
 
+Array<scalar> FluidThermo::CpBoundary() const {
+    const MixtureView mv = mixtureView();
+    const label nb = ctx_.nBoundaryFaces();
+    Array<scalar> out(nb);
+    scalar* o = out.data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    parallel_for(nb, VELA_LAMBDA(label b) { o[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+    return out;
+}
+
+Array<scalar> FluidThermo::kappaEffBoundary(const fv::volScalarField* alphat) const {
+    Array<scalar> out = CpBoundary();
+    scalar* o = out.data();
+    const scalar* a = alpha_->boundary().data();
+    const scalar* at = alphat ? alphat->boundary().data() : nullptr;
+    // One kernel per case (nvcc 12.6.3 stalls on null-pointer choices in loops).
+    if (at)
+        parallel_for(out.size(), VELA_LAMBDA(label b) { o[b] = o[b] * (a[b] + at[b]); });
+    else
+        parallel_for(out.size(), VELA_LAMBDA(label b) { o[b] = o[b] * a[b]; });
+    return out;
+}
+
 void FluidThermo::storeOldTimes() {
     he_->storeOldTime();
     T_->storeOldTime();

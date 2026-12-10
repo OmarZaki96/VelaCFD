@@ -35,8 +35,13 @@ class PatchForces;
 class Host;
 }  // namespace vela::functionObjects
 
+namespace vela::lagrangian {
+class KinematicCloud;
+}  // namespace vela::lagrangian
+
 namespace vela::thermo {
 class FluidThermo;
+class Chemistry;
 }  // namespace vela::thermo
 
 namespace vela::solvers {
@@ -218,6 +223,9 @@ public:
     }
     // controlDict function objects (null before run() starts them).
     const functionObjects::FunctionObjectList* functionObjects() const { return functionObjects_.get(); }
+    // A scalar field a function object made (scalarTransport's field), or
+    // null.
+    fv::volScalarField* functionObjectScalar(const std::string& name);
 
     // Algorithm building blocks. Public because nvcc does not allow device
     // lambdas inside private or protected member functions.
@@ -297,6 +305,9 @@ public:
     // Registers solver fields that only the function objects look up (run
     // at the start of startFunctionObjects, after the solver's set-up).
     virtual void registerFunctionObjectFields() {}
+    // The same from another dictionary's `functions` (the entries of one
+    // region of a multi-region case).
+    void startFunctionObjects(const io::Dictionary& controlDict);
     void executeFunctionObjects();
     // Adaptive refinement: hands the function objects (released from this
     // mesh, their fields mapped by `map`) to the rebuilt solver, which
@@ -499,6 +510,9 @@ protected:
     // (lagrangian clouds).
     virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
+    virtual const thermo::Chemistry* chemistryModel() const { return nullptr; }
+    // Lagrangian clouds for function objects (particle solvers).
+    virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
     virtual void reloadExtraFields(const std::string& /*t*/) {}
@@ -561,6 +575,7 @@ protected:
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
+    bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
     // CrankNicolsonDdtScheme::meshPhi): the mesh flux of the previous step,

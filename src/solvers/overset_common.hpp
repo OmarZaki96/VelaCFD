@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 // Pieces shared by the overset solvers (src/solvers/overset_pimple.cpp,
-// src/solvers/over_buoyant.cpp).
+// src/solvers/over_buoyant.cpp, src/solvers/over_rho_pimple.cpp).
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,5 +25,8 @@ void interpolateModelFields(const fv::Overset& ov, const models::IncompressibleM
 void refuseOversetTurbulence(const std::string& solver, const std::string& turbulenceType);
 // cellTypes and zoneID, written as dynamicOversetFvMesh::writeObject does.
 void writeOversetFields(const fv::FvContext& ctx, const fv::Overset& ov, std::vector<io::FieldData>& data);
+// Whether interpolateFields reaches name_0 before name is overwritten
+// (v1912 visits the registry in hash order: lookup3 bucket of 64).
+bool oversetOldLevelInterpolated(const std::string& name);
 
 }  // namespace vela::solvers::detail

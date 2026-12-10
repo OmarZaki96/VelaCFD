@@ -940,6 +940,9 @@ vela() {  # case-dir log-file
 for entry in "${cases[@]}"; do
     read -r name ofSolver t fields <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    # VELA_SKIP_CASES=<regex>: skip the matching cases (CI runs them on
+    # another runner with VELA_CASES set to the same regex).
+    if [ -n "${VELA_SKIP_CASES:-}" ] && [[ $name =~ $VELA_SKIP_CASES ]]; then continue; fi
     c="$WORK/$name"
     (cd "$c" && eval "${meshCmd[$name]:-blockMesh}" > log.blockMesh 2>&1) || { echo "$name: meshing failed"; exit 1; }
     if [ -n "${restartFrom[$name]:-}" ]; then

@@ -156,7 +156,15 @@ public:
     double deltaT() const override { return s_.time_->deltaT(); }
     double deltaT0() const override { return s_.time_->deltaT0(); }
     long long timeIndex() const override { return s_.time_->timeIndex(); }
-    void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
+    // An incompressible model (no density field) takes the kinematic
+    // sources even where the momentum sources are density-weighted
+    // (interFoam: fvOptions(k) of the mixture's incompressible model).
+    void addSources(fv::fvScalarMatrix& eqn) override {
+        if (s_.densityField())
+            s_.fvOptions_->addSup(eqn);
+        else
+            s_.fvOptions_->addSupKinematic(eqn);
+    }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
     const fv::volScalarField* rho() const override { return s_.densityField(); }
@@ -190,6 +198,7 @@ public:
         start_ = true;
     }
     const io::Case& caseRef() const override { return s().case_; }
+    const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
     const fv::FvContext& context() const override { return *s().ctx_; }
     const PolyMesh& polyMesh() const override { return *s().polyMesh_; }
     const fv::FvSchemes& schemes() const override { return s().schemes_; }
@@ -221,8 +230,19 @@ public:
     }
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
+    const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
+    std::vector<const lagrangian::KinematicCloud*> clouds() const override {
+        std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
+        v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());
+        return v;
+    }
     bool postProcessing() const override { return s().postProcessing_; }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    bool setDeltaT(double dt) override {
+        s().time_->setDeltaT(dt, true);
+        return true;
+    }
+    double endTime() const override { return s().time_->endTime(); }
     void requestStop(StopAt when) override {
         if (s().stopRequested_ && when != StopAt::now) return;
         s().stopRequested_ = true;
@@ -324,6 +344,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    ctx_->registry().setPolyMesh(polyMesh_);
+    ctx_->registry().setStartTime(case_.dataDir(), t0.name);
+    ctx_->setFaceZones(&case_.meshExtras().faceZones);
     if (!procPatches.empty()) {
         ctx_->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
                                    procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),
@@ -474,6 +497,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         fv::OptionsHost{*ctx_, pm, case_.meshExtras(), caseDir, t0.name, log_, [this] { return time_->value(); },
                         [this] { return time_->writeTime(); }, [this](double x) { return num(x); }, nu_});
     optionsHost_->region = setup.region;
+    optionsHost_->phi = [this]() -> const fv::surfaceScalarField* { return phi_.get(); };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
     mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
@@ -622,10 +646,19 @@ functionObjects::Host& IncompressibleSolver::functionObjectHost() {
     return *foHost_;
 }
 
-void IncompressibleSolver::startFunctionObjects() {
+fv::volScalarField* IncompressibleSolver::functionObjectScalar(const std::string& name) {
+    if (!foHost_) return nullptr;
+    const auto& m = static_cast<functionObjects::Host&>(*foHost_).functionObjectScalars;
+    const auto it = m.find(name);
+    return it == m.end() ? nullptr : const_cast<fv::volScalarField*>(it->second);
+}
+
+void IncompressibleSolver::startFunctionObjects() { startFunctionObjects(case_.control().dict); }
+
+void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDict) {
     registerFunctionObjectFields();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
-    functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
+    functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
     if (refinement_) {
         std::string list;
         for (const auto& n : functionObjects_->withoutMeshChange()) list += (list.empty() ? "" : ", ") + n;
@@ -1519,6 +1552,10 @@ void IncompressibleSolver::writeFields() {
     writeRefinedMesh();
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     writeExtraFiles(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    {
+        const std::string tn = io::timeName(time_->value(), case_.control());
+        ctx_->registry().writeObjects(case_.dir() + "/" + tn, tn, case_.control().writePrecision);
+    }
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();
