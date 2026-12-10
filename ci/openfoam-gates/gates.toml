@@ -427,3 +427,10 @@ title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) 
 shard = "multiphase-b"
 script = "tests/compressible/overset_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "cavitating"
+title = "Cavitation (cavitatingFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/cavitating_openfoam_validation.sh"
+estimate = 60
