@@ -251,7 +251,11 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
         const V L = toV(dict.get<Vec3>("L"));
         const Vec3 Nv = dict.get<Vec3>("N");
         const std::array<long, 3> N = {std::lround(double(Nv.x)), std::lround(double(Nv.y)), std::lround(double(Nv.z))};
-        const auto Ek = fv::Function1<double>::New("Ek", dict);
+#ifdef VELA_SINGLE_PRECISION
+        // The spectrum is evaluated in double precision, as in OpenFOAM.
+        io::refuse(kTool, "single-precision builds (VELA_SINGLE_PRECISION); use a double-precision build");
+#endif
+        const auto Ek = fv::Function1<scalar>::New("Ek", dict);
         const long nModes = dict.get<label>("nModes");
         const V delta{L.x / double(N[0]), L.y / double(N[1]), L.z / double(N[2])};
 
@@ -310,7 +314,7 @@ int runCreateBoxTurb(const std::vector<std::string>& argv) {
             Mode md;
             md.kappa = kappa0 + deltaKappa * double(m - 1);
             std::cout << "Processing mode:" << m << " kappaM:" << num(md.kappa, prec) << "\n";
-            const double E = Ek->value(md.kappa);
+            const double E = double(Ek->value(md.kappa));
             md.q = std::sqrt(E * deltaKappa);
             md.kHat = randomUnitVector(master);
             const double half = 0.5 * md.kappa;
