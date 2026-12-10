@@ -469,8 +469,7 @@ PatchFieldSpec<scalar> prghPressureSpec(const FvContext& ctx, label patchi, Patc
     const char* type = total ? "prghTotalPressure" : "prghPressure";
     const char* key = total ? "p0" : "p";
     const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
-    if (!d.found(key))
-        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs " + key);
+    if (!d.found(key)) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs " + key);
     // Without a value entry the condition starts at p (p0).
     if (s.value.empty()) s.value = readPatchValues<scalar>(d, key, ctx.patches()[patchi].size);
     return s;
@@ -486,7 +485,8 @@ void prghTotalPressureKernel(const FvMeshView m, label start, label n, const sca
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar in = scalar(1) - (phi[i] >= 0 ? scalar(1) : scalar(0));
-            out[i] = (p0[i] - ((scalar(0.5) * rho[i]) * in) * magSqr(U[i])) - rho[i] * (dot(g, m.Cf[start + i]) - ghRef);
+            out[i] =
+                (p0[i] - ((scalar(0.5) * rho[i]) * in) * magSqr(U[i])) - rho[i] * (dot(g, m.Cf[start + i]) - ghRef);
         });
 }
 }  // namespace
@@ -508,8 +508,8 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
     const FieldRegistry& r = ctx_.registry();
     if (!r.hasGravity())
-        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
-                                 ": " + type() + " needs a solver with gravity (p_rgh)");
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": " + type() +
+                                 " needs a solver with gravity (p_rgh)");
     // Until the solver registers the density the condition keeps its value.
     if (!r.scalarField(rhoName_)) return;
     if (total_) {
@@ -1063,7 +1063,8 @@ OutletMachNumberPressurePatchField::OutletMachNumberPressurePatchField(const FvC
     if (choked_ && !(M_ > 0))
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + ": M must be positive when choked");
     if (!choked_ && (A1_ == 0 || c1_ == 0))
-        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + ": A1 and c1 are needed when not choked");
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t +
+                                 ": A1 and c1 are needed when not choked");
 }
 
 void OutletMachNumberPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
@@ -2429,7 +2430,31 @@ VELA_HD inline Tensor rotate(const Tensor& R, const Tensor& v) {
         }
     return r;
 }
+// Symmetric tensors: R s R^T as OpenFOAM's transform(tensor, symmTensor)
+// (row i of R s, dotted with row j of R).
+VELA_HD inline scalar symmAt(const SymmTensor& s, int i, int j) {
+    const int k = i <= j ? (i == 0 ? j : (i == 1 ? 2 + j : 5)) : (j == 0 ? i : (j == 1 ? 2 + i : 5));
+    return s[k];
+}
+VELA_HD inline SymmTensor rotate(const Tensor& R, const SymmTensor& s) {
+    scalar rs[9];
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k)
+            rs[3 * i + k] =
+                R[3 * i] * symmAt(s, 0, k) + R[3 * i + 1] * symmAt(s, 1, k) + R[3 * i + 2] * symmAt(s, 2, k);
+    scalar r[6];
+    const int I[6] = {0, 0, 0, 1, 1, 2}, J[6] = {0, 1, 2, 1, 2, 2};
+    for (int m = 0; m < 6; ++m)
+        r[m] = rs[3 * I[m]] * R[3 * J[m]] + rs[3 * I[m] + 1] * R[3 * J[m] + 1] + rs[3 * I[m] + 2] * R[3 * J[m] + 2];
+    return {r[0], r[1], r[2], r[3], r[4], r[5]};
+}
 VELA_HD inline scalar wedgeDiag(const Tensor&, scalar) { return 0; }
+// OpenFOAM's snGradTransformDiag for rank 2: symm(d d) with
+// d = 0.5 diag(I - cellT).
+VELA_HD inline SymmTensor wedgeDiag(const Tensor& cT, const SymmTensor&) {
+    const scalar dx = scalar(0.5) * (1 - cT.xx), dy = scalar(0.5) * (1 - cT.yy), dz = scalar(0.5) * (1 - cT.zz);
+    return {dx * dx, dx * dy, dx * dz, dy * dy, dy * dz, dz * dz};
+}
 VELA_HD inline Vec3 wedgeDiag(const Tensor& cT, const Vec3&) {
     return {scalar(0.5) * (1 - cT.xx), scalar(0.5) * (1 - cT.yy), scalar(0.5) * (1 - cT.zz)};
 }
@@ -2873,5 +2898,6 @@ template class AdvectivePatchField<Vec3>;
 template class WedgePatchField<scalar>;
 template class WedgePatchField<Vec3>;
 template class WedgePatchField<Tensor>;
+template class WedgePatchField<SymmTensor>;
 
 }  // namespace vela::fv

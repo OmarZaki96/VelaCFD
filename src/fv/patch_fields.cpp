@@ -740,8 +740,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
     if (p.type == "wedge") {
-        if constexpr (std::is_same_v<T, SymmTensor> || std::is_same_v<T, SymmTensorGrad>) {
-            wrongRank<T>("wedge", p, "scalar, vector or tensor");
+        if constexpr (std::is_same_v<T, SymmTensorGrad>) {
+            wrongRank<T>("wedge", p, "scalar, vector, symmetric tensor or tensor");
         } else {
             return std::make_unique<WedgePatchField<T>>(ctx, patchi);
         }
