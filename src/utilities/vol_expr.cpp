@@ -1082,6 +1082,17 @@ private:
                 // Further methods are handled by postfix().
                 return v;
             }
+            if (d_.ctx_.field) {
+                VolValue v;
+                if (d_.ctx_.field(t.text, d_.ctx_.patch, v)) return v;
+                if (!t.quoted && dot != std::string::npos && inList(kMethods, t.text.substr(dot + 1)) &&
+                    d_.ctx_.field(t.text.substr(0, dot), d_.ctx_.patch, v)) {
+                    expectOp("(");
+                    expectOp(")");
+                    return component(v, t.text.substr(dot + 1));
+                }
+                fatal("Object " + t.text + " does not exist or wrong type in expression");
+            }
             // setExprFields does not search files, and setExprBoundaryFields
             // does not find them either: fields are not found.
             fatal("Object " + t.text + " does not exist or wrong type in expression (fields are not read from files)");
@@ -1091,6 +1102,73 @@ private:
 };
 
 VolDriver::VolDriver(VolContext ctx) : ctx_(ctx) {}
+
+// fvExprDriver::evaluateVariableRemote: "[type']name[/region]"; the patch
+// driver for a patch name, the volume driver for an empty name, "volume" or
+// "internalField". The result is exprResult::getUniform: the plain average
+// of the remote values (of the cells for the volume driver), here uniform.
+VolValue VolDriver::remoteValue(std::string remote, const std::string& expr) {
+    const auto trimWord = [](const std::string& s) {
+        std::string w;
+        for (char c : s)
+            if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' &&
+                c != '{' && c != '}')
+                w += c;
+        return w;
+    };
+    const std::size_t slash = remote.find('/');
+    if (slash != std::string::npos) io::refuse(ctx_.tool, "remote variables of another mesh region (" + remote + ")");
+    std::string type = "patch", ident;
+    const std::size_t quote = remote.find('\'');
+    if (quote != std::string::npos) {
+        type = trimWord(remote.substr(0, quote));
+        ident = trimWord(remote.substr(quote + 1));
+    } else {
+        ident = trimWord(remote);
+    }
+    if (type == "patch" && (ident.empty() || ident == "volume" || ident == "internalField")) type = "internalField";
+    VolContext rc = ctx_;
+    if (type == "internalField") {
+        rc.patch = -1;
+    } else if (type == "patch") {
+        rc.patch = -1;
+        for (std::size_t i = 0; i < ctx_.mesh->patches.size(); ++i)
+            if (ctx_.mesh->patches[i].name == ident) rc.patch = static_cast<int>(i);
+        if (rc.patch < 0) fatal("No patch " + ident + " for the remote variable");
+    } else {
+        io::refuse(ctx_.tool, "remote variables of driver type " + type + " (patch and internalField are supported)");
+    }
+    VolDriver other(rc);
+    const VolValue v = other.parse(expr);
+    if (v.kind == Kind::logical) io::refuse(ctx_.tool, "logical remote variables");
+    const int nc = v.nc();
+    const std::size_t n = v.cells.size() / static_cast<std::size_t>(nc);
+    double avg[3] = {0, 0, 0};
+    for (int k = 0; k < nc; ++k) {
+        double s = 0;
+        for (std::size_t i = 0; i < n; ++i) s += v.cells[i * nc + k];
+        avg[k] = n ? s / static_cast<double>(n) : 0.0;
+    }
+    // A value of this driver's shape.
+    VolValue r;
+    r.kind = v.kind;
+    const std::size_t nHere = ctx_.patch >= 0 ? static_cast<std::size_t>(ctx_.mesh->patches[ctx_.patch].size)
+                                              : static_cast<std::size_t>(ctx_.mesh->nCells);
+    r.cells.resize(nHere * nc);
+    for (std::size_t i = 0; i < nHere; ++i)
+        for (int k = 0; k < nc; ++k) r.cells[i * nc + k] = avg[k];
+    if (ctx_.patch < 0) {
+        for (const Patch& p : ctx_.mesh->patches) {
+            const std::size_t np = p.type == "empty" ? 0 : static_cast<std::size_t>(p.size);
+            std::vector<double> pv(np * nc);
+            for (std::size_t i = 0; i < np; ++i)
+                for (int k = 0; k < nc; ++k) pv[i * nc + k] = avg[k];
+            r.patches.push_back(std::move(pv));
+        }
+        r.known.assign(r.patches.size(), 1);
+    }
+    return r;
+}
 
 VolValue VolDriver::parse(const std::string& text) {
     VolValue v = Parser(*this, scan(text)).run();
@@ -1114,7 +1192,22 @@ void VolDriver::addVariables(const std::vector<std::string>& items) {
             if (eq == std::string::npos) fatal("No '=' found in expression " + v);
             std::string lhs = trim(v.substr(0, eq));
             const std::string rhs = trim(v.substr(eq + 1));
-            if (lhs.find('{') != std::string::npos) io::refuse(ctx_.tool, "remote variables (" + lhs + ")");
+            const std::size_t lb = lhs.find('{');
+            if (lb != std::string::npos && !ctx_.remoteVariables)
+                io::refuse(ctx_.tool, "remote variables (" + lhs + ")");
+            if (lb != std::string::npos) {
+                const std::size_t rb = lhs.find('}');
+                if (rb == std::string::npos || rb < lb) fatal("No closing '}' found in " + lhs);
+                if (lb + 1 == rb) fatal("Empty '{}' location in " + lhs);
+                std::string remote = lhs.substr(lb + 1, rb - lb - 1);
+                std::string name;
+                for (char c : lhs.substr(0, lb))
+                    if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' &&
+                        c != '{' && c != '}')
+                        name += c;
+                variables_[name] = remoteValue(remote, rhs);
+                continue;
+            }
             // word::validate: drop characters a word cannot hold.
             std::string name;
             for (char c : lhs)
