@@ -173,10 +173,11 @@ OpenFOAM v1912 unless noted:
   U's assignable patches (`inletOutlet` keeps its inlet value where the flux
   enters, `pressureInletOutletVelocity` its tangential value) before they
   are re-evaluated in patch order, which a patch sampling a later patch can
-  see. Other sample modes, regions, fields and
+  see. A `field` entry naming another field of the same type samples that
+  field's current values (wallBoiling1D_3phase's `U.gas2` inlet samples
+  `U.gas`). Other sample modes, regions and
   interpolation schemes are refused (`[mappedSampleMode]`,
-  `[mappedSampleRegion]`, `[mappedFieldName]`,
-  `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
+  `[mappedSampleRegion]`, `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
   cell of another processor: the sample points are shared once at
   start-up, and the sampled values are sent each time the condition is
   updated (checked on pitzDailyMapped cut between the inlet and the sampled
