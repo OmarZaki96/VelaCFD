@@ -314,7 +314,7 @@ private:
     double sourceCoeffH_ = 1, sourceCoeffRho_ = 1;
     std::vector<std::string> carrierNames_;
     Array<int> srcMGid_;  // carrier specie of each srcM component
-    Array<label> srcOffsets_, srcList_;
+    Array<label> srcOffsets_, srcList_, srcFill_, srcTot_;
     scalar alphaMax_ = 1;
     bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
     bool mppicCloud_ = false;

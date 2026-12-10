@@ -4,6 +4,7 @@
 // Kinematic particle cloud: the algorithm of OpenFOAM v1912's KinematicCloud
 // and KinematicParcel, written from their documented behaviour.
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "buckets.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1590,25 +1591,17 @@ void KinematicCloud::accumulateSources(const ParcelArrays& P) {
     // KinematicParcel::calc adds each sub-step's source to its cell as the
     // parcels move one after the other: per cell, in parcel order and then
     // sub-step order.
-    const auto nh = P.srcN.toHost();
-    std::size_t total = 0;
-    for (label k : nh) total += static_cast<std::size_t>(k);
-    if (total == 0) return;
-    const auto ch = P.srcCell.toHost();
-    std::vector<label> cellOf, entry;
-    cellOf.reserve(total);
-    entry.reserve(total);
-    for (std::size_t i = 0; i < nh.size(); ++i)
-        for (label k = 0; k < nh[i]; ++k) {
-            const std::size_t at = i * kSourceSlots + static_cast<std::size_t>(k);
-            cellOf.push_back(ch[at]);
-            entry.push_back(static_cast<label>(at));
-        }
+    // The lists are built on the device: slot at = i*kSourceSlots + k (k <
+    // srcN[i]) under cell srcCell[at], ascending slots per cell.
     const label nc = mesh_.mesh().nCells;
-    std::vector<label> off, list;
-    cellLists(cellOf, nc, off, list, &entry);
-    srcOffsets_.assign(off);
-    srcList_.assign(list);
+    {
+        const label* sn = P.srcN.data();
+        const label* sc = P.srcCell.data();
+        detail::deviceBuckets(
+            P.size() * kSourceSlots, nc,
+            VELA_LAMBDA(label at) { return at % kSourceSlots < sn[at / kSourceSlots] ? sc[at] : label(-1); },
+            srcOffsets_, srcList_, srcFill_, srcTot_);
+    }
     const label* o = srcOffsets_.data();
     const label* l = srcList_.data();
     const Vec3* su = P.srcU.data();
