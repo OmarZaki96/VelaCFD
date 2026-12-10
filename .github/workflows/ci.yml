@@ -144,6 +144,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/combustion/xi_validation.sh build "$RUNNER_TEMP/xi"
+      - name: Engine (coldEngineFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/combustion/engine_validation.sh build "$RUNNER_TEMP/engine"
       - name: Fire (fireFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -244,6 +248,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/potential_free_surface_openfoam_validation.sh build "$RUNNER_TEMP/potentialFreeSurface"
+      - name: Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/potential_free_surface_dym_openfoam_validation.sh build "$RUNNER_TEMP/potentialFreeSurfaceDyM"
       - name: Compressible N-phase VOF (compressibleMultiphaseInterFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

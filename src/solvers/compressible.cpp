@@ -171,13 +171,14 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                        bool buoyant, const std::string& region, bool rhoIO, bool movingMesh,
-                                       bool premixed, bool overset)
+                                       bool premixed, bool overset, bool engineMesh)
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
-          s.movingMesh = movingMesh;
+          s.movingMesh = movingMesh || engineMesh;
           s.overset = overset;
+          s.engineMesh = engineMesh;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
-          s.refiningMesh = movingMesh && !buoyant && !premixed && algorithm == "PIMPLE";
+          s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
           return s;
       }()) {
     transient_ = algorithm_ != "SIMPLE";
@@ -227,8 +228,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
-    // (the buoyant solvers never read it)
-    if (!buoyant_ && rhoIO_ && case_.hasField("rho", startTimeName_)) {
+    // The buoyant solvers, XiFoam and coldEngineFoam never read it (NO_READ).
+    if (!buoyant_ && !premixed && !engineMesh && rhoIO_ && case_.hasField("rho", startTimeName_)) {
         rhoData_ = case_.readField("rho", startTimeName_);
         rho_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, rhoData_));
         rhoFromFile_ = true;
@@ -237,6 +238,18 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         rhoFromThermo();
     }
     ctx_->registry().add(*rho_);
+    // Old-time boundary values of p and U (outletMachNumberPressure).
+    ctx_->registry().setOldTimeBoundary([this](const std::string& name) -> const void* {
+        if (name == p_->name()) {
+            p0_.ensure0(p_->internal(), p_->boundary());
+            return p0_.b0.data();
+        }
+        if (name == U_->name()) {
+            U0_.ensure0(U_->internal(), U_->boundary());
+            return U0_.b0.data();
+        }
+        return nullptr;
+    });
     // flowRateInletVelocity with massFlowRate and no stored value: OpenFOAM
     // evaluates it at construction with the density field (not the
     // rhoInlet guess), which exists only now here.
@@ -493,7 +506,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     mem::synchronize();
 }
 
-CompressibleSolver::~CompressibleSolver() = default;
+CompressibleSolver::~CompressibleSolver() { ctx_->registry().setOldTimeBoundary(nullptr); }
 
 const io::Dictionary& CompressibleSolver::algorithmDict() const {
     static const io::Dictionary empty;

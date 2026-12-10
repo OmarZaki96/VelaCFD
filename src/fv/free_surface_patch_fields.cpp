@@ -193,18 +193,19 @@ void WaveSurfacePressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
         return;
     }
     // OpenFOAM's zeta.oldTime(): created from the current zeta at the first
-    // update, then stored at the first update of each new time step.
-    if (timeIndex_ != reg.timeIndex()) {
-        if (!haveOld_) {
-            zeta0_.resize(size_);
-            zeta00_.resize(size_);
-            copyVec(size_, zeta_.data(), zeta0_.data());
-            copyVec(size_, zeta_.data(), zeta00_.data());
-            haveOld_ = true;
-        } else {
-            std::swap(zeta0_, zeta00_);
-            copyVec(size_, zeta_.data(), zeta0_.data());
-        }
+    // update. boundaryFieldRef() stores the old time when zeta's time index
+    // differs from the current one, and only that store sets the index: in
+    // the first time step the second update already stores the first
+    // update's zeta (zeta was made at the start time index).
+    if (!haveOld_) {
+        zeta0_.resize(size_);
+        zeta00_.resize(size_);
+        copyVec(size_, zeta_.data(), zeta0_.data());
+        copyVec(size_, zeta_.data(), zeta00_.data());
+        haveOld_ = true;
+    } else if (timeIndex_ != reg.timeIndex()) {
+        std::swap(zeta0_, zeta00_);
+        copyVec(size_, zeta_.data(), zeta0_.data());
         timeIndex_ = reg.timeIndex();
     }
     const DdtScheme ddt = reg.schemes()->ddt(zetaName_);

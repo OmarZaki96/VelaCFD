@@ -6,9 +6,11 @@
 # command, as chemFoam) against a real OpenFOAM installation, on the chemFoam
 # tutorials. The tutorials read CHEMKIN files; VelaCFD reads OpenFOAM's own
 # format, so each case is converted with chemkinToFoam first and both codes
-# run the converted case (chemistryReader foamChemistryReader):
+# run the converted case (chemistryReader foamChemistryReader), except
+# h2Chemkin, which both run with the tutorial's chemkinReader:
 #   - h2: hydrogen/air (10 species, 27 reactions) at constant pressure,
 #     seulex, adjustTimeStep, to 1 ms;
+#   - h2Chemkin: the same reading the CHEMKIN files (chemkinReader);
 #   - h2Volume: the same at constant volume (p = rho0 R T);
 #   - h2Rosenbrock: the same with Rosenbrock34 and mass fractions;
 #   - h2EulerImplicit: the same with EulerImplicit (cTauChem 1), a fixed
@@ -65,13 +67,15 @@ newCase() {  # dst tutorial endTime writeInterval
     cp -r "$TUT/$2" "$1"
     chmod -R u+w "$1"
     rm -rf "$1"/[1-9]* "$1"/0* "$1"/log.* "$1"/chemFoam.out "$1"/validation
-    (cd "$1" && chemkinToFoam chemkin/chem.inp chemkin/therm.dat chemkin/transportProperties \
-        constant/reactions constant/thermo > log.chemkinToFoam 2>&1) || { echo "$1: chemkinToFoam failed"; exit 1; }
-    local T="$1/constant/thermophysicalProperties"
-    for k in CHEMKINFile CHEMKINThermoFile CHEMKINTransportFile; do fd -entry $k -remove "$T"; done
-    fd -entry chemistryReader -add foamChemistryReader "$T"
-    fd -entry foamChemistryFile -add '"<constant>/reactions"' "$T"
-    fd -entry foamChemistryThermoFile -add '"<constant>/thermo"' "$T"
+    if [ "${5:-}" != chemkin ]; then
+        (cd "$1" && chemkinToFoam chemkin/chem.inp chemkin/therm.dat chemkin/transportProperties \
+            constant/reactions constant/thermo > log.chemkinToFoam 2>&1) || { echo "$1: chemkinToFoam failed"; exit 1; }
+        local T="$1/constant/thermophysicalProperties"
+        for k in CHEMKINFile CHEMKINThermoFile CHEMKINTransportFile; do fd -entry $k -remove "$T"; done
+        fd -entry chemistryReader -add foamChemistryReader "$T"
+        fd -entry foamChemistryFile -add '"<constant>/reactions"' "$T"
+        fd -entry foamChemistryThermoFile -add '"<constant>/thermo"' "$T"
+    fi
     local C="$1/system/controlDict"
     # gri's psiReactionsSensitivityAnalysis: the Debian v1912 package aborts
     # on any controlDict with functions (a dictionary digest defect).
@@ -124,6 +128,12 @@ fd -entry deltaT -set 1e-6 "$c/system/controlDict"
 fd -entry writeInterval -set 100 "$c/system/controlDict"
 fd -entry T -set 1100 "$c/constant/initialConditions"
 cases+=("h2EulerImplicit 1e-7 0.0001 0.0003 0.0005")
+
+# The tutorial as it is: chemkinReader reads the CHEMKIN files itself (its
+# in-memory values, not chemkinToFoam's 10 digits).
+c="$WORK/h2Chemkin"
+newCase "$c" h2 0.001 2e-4 chemkin
+cases+=("h2Chemkin 1e-9 0.0002 0.0006 0.001")
 
 c="$WORK/gri"
 newCase "$c" gri 0.07 0.01
