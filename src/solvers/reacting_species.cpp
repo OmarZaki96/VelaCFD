@@ -213,7 +213,20 @@ void TwoPhaseEulerSolver::correctPhaseReaction(int i) {
     const label nc = ctx.nCells();
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     thermo::FluidThermo& th = *ph.thermo;
-    ph.chemistry->solve(static_cast<scalar>(time_->deltaT()));
+    if (lts_) {
+        // laminar::correct with local time stepping: each cell integrates
+        // over 1/rDeltaT (capped by maxIntegrationTime when given).
+        Array<scalar> dtc(nc);
+        scalar* o = dtc.data();
+        const scalar* rd = rDeltaT_->internal().data();
+        const double mit = ph.chem.maxIntegrationTime;
+        const bool cap = mit >= 0;
+        const scalar m = static_cast<scalar>(mit);
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = cap ? minS(scalar(1) / rd[c], m) : scalar(1) / rd[c]; });
+        ph.chemistry->solve(dtc.data());
+    } else {
+        ph.chemistry->solve(static_cast<scalar>(time_->deltaT()));
+    }
     scalar* q = ph.Qdot.data();
     ph.chemistry->Qdot(q);
     if (ph.combustionKappa) {

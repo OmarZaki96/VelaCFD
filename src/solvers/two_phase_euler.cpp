@@ -6332,8 +6332,6 @@ void TwoPhaseEulerSolver::refuseLocalTimeStepping() const {
                                                "behaviour (OpenFOAM v1912 has no rDeltaTf field there and stops)");
     for (const Phase& ph : phases_) {
         const std::string w = src + ": phase " + ph.name;
-        if (ph.chemistry)
-            io::refuse("twoPhaseEulerFoamDdt", w + ": reacting phases (chemistry) are not implemented yet");
     }
 }
 

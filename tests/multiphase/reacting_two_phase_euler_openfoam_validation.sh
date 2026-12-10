@@ -1254,6 +1254,9 @@ gate[wallBoilingKOmegaSST]=1e-6
 #   fluidisedBedLTS                 phasePressure, implicitPhasePressure
 #   LBendLTS                        kineticTheory, Johnson-Jackson walls,
 #                                   faceMomentum
+#   bubbleColumnReactingLTS         laminar chemistry in the gas, each cell
+#                                   integrated over min(1/rDeltaT,
+#                                   maxIntegrationTime 1e-4)
 ltsVariant() {  # source new steps maxCo
     local c="$WORK/$2"
     rm -rf "$c"
@@ -1280,6 +1283,11 @@ ltsVariant bubbleColumnEvaporating bubbleColumnEvaporatingLTS 3 0.04
 ltsVariant bubbleColumnPolydisperse bubbleColumnPolydisperseLTS 3 0.04
 ltsVariant fluidisedBed fluidisedBedLTS 3 0.005
 ltsVariant LBend LBendLTS 2 0.002
+ltsVariant bubbleColumnEvaporatingReactingLaminar bubbleColumnReactingLTS 3 0.04
+sed -i 's/^combustionModel laminar;/combustionModel laminar;\nlaminarCoeffs { maxIntegrationTime 1e-4; }/' \
+    "$WORK/bubbleColumnReactingLTS/constant/combustionProperties.gas"
+grep -q maxIntegrationTime "$WORK/bubbleColumnReactingLTS/constant/combustionProperties.gas" ||
+    { echo "bubbleColumnReactingLTS: combustionProperties edit failed"; exit 1; }
 
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

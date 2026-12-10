@@ -930,11 +930,13 @@ thermophysical model, one dispersed in the other
   boiling, phase turbulence (mixtureKEpsilon, kineticTheory with
   Johnson-Jackson walls, phasePressure) and implicitPhasePressure work with
   it. v1912 has no face form in the N-phase solver, so N-phase
-  `faceMomentum` with local time stepping is refused, as are reacting
-  phases (chemistry) and coupled or decomposed meshes. Gates
+  `faceMomentum` with local time stepping is refused, as are coupled or
+  decomposed meshes. Reacting phases integrate their chemistry over each
+  cell's `1/rDeltaT`, capped by the combustion model's
+  `maxIntegrationTime` when given. Gates
   bubbleColumnLTS(Face), bubbleColumnIATELTS, bubbleColumnEvaporatingLTS,
-  bubbleColumnPolydisperseLTS, fluidisedBedLTS, LBendLTS and
-  column3PhaseLTS (~1e-10).
+  bubbleColumnPolydisperseLTS, fluidisedBedLTS, LBendLTS,
+  bubbleColumnReactingLTS and column3PhaseLTS (~1e-10).
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
   when the momentum equations are constructed (before the drag) and

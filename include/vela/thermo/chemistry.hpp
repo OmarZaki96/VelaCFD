@@ -78,6 +78,9 @@ struct ChemistrySettings {
     // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
     std::string combustionModel;
     scalar Cmix = 0;  // PaSR
+    // laminar/PaSR coeffs maxIntegrationTime (local time stepping only; <0:
+    // absent).
+    double maxIntegrationTime = -1;
     // EDC: version index (v1981, v1996, v2005, v2016) and coefficients.
     int edcVersion = 2;
     scalar C1 = 0, C2 = 0, Cgamma = 0, Ctau = 0, exp1 = 0, exp2 = 0;
