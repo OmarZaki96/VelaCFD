@@ -9,6 +9,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
+#include "vela/fv/turbulent_inlet_patch_fields.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
@@ -683,6 +684,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedProfile",
             "outletMappedUniformInlet",
             "uniformNormalFixedValue (vectors)",
+            "turbulentDFSEMInlet",
             "matchedFlowRateOutletVelocity",
             "inletOutletTotalTemperature",
             "uniformDensityHydrostaticPressure",
@@ -1078,6 +1080,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<UniformNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "matchedFlowRateOutletVelocity")
             return std::make_unique<MatchedFlowRateOutletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "turbulentDFSEMInlet") return std::make_unique<TurbulentDfsemInletPatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);
         if (t == "partialSlip") return std::make_unique<PartialSlipPatchField>(ctx, patchi, spec);
@@ -1108,7 +1111,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
             t == "swirlInletVelocity" || t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
             t == "fixedNormalInletOutletVelocity" || t == "waveVelocity" || t == "atmBoundaryLayerInletVelocity" ||
-            t == "uniformNormalFixedValue" || t == "matchedFlowRateOutletVelocity")
+            t == "uniformNormalFixedValue" || t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

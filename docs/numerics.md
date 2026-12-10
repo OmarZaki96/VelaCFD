@@ -189,6 +189,15 @@ OpenFOAM v1912 unless noted:
   `tas`..`tae`, decelerating over `tds`..`tde`) and whose gas mass `ams`
   changes with the patch flux each time step; `ams` is written back for
   restarts. As in v1912 the flux is summed over each processor's own faces.
+- `turbulentDFSEMInlet` (synthetic eddies, Poletto et al.): the mean
+  profile `U` plus the fluctuations of eddies seeded in a box of half-width
+  `max sigma_x` around the patch, rescaled to the flow rate of the area-mean
+  velocity. `R`, `L` and `U` are patch entries or are read from
+  `constant/boundaryData/<patch>/` (`mapMethod nearestCell`). The eddies
+  are drawn from v1912's random stream (seed 123456), so a case gets
+  v1912's inlet to round-off; as in v1912 they are seeded afresh at a
+  restart. Serial runs only; `planarInterpolation` and `writeEddies` are
+  refused.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,

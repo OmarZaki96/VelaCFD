@@ -427,3 +427,10 @@ title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, mat
 shard = "solvers-1"
 script = "tests/solvers/general_bc_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "turbulentInflow"
+title = "Synthetic-turbulence inlets (turbulentDFSEMInlet) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/turbulent_inflow_validation.sh"
+estimate = 40
