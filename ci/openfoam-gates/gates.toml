@@ -181,6 +181,13 @@ script = "tests/functionObjects/openfoam_validation.sh"
 estimate = 198
 
 [[gate]]
+name = "hydrostaticPressure"
+title = "hydrostaticPressure function object validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/functionObjects/hydrostatic_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "utilities-1"
 title = "Pre-processing utilities validation against OpenFOAM (part 1)"
 shard = "utilities"
