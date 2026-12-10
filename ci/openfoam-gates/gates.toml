@@ -363,7 +363,7 @@ name = "surfaceFilmCloud"
 title = "Parcel-film coupling (reactingParcelFoam splashPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_cloud_validation.sh"
-estimate = 400
+estimate = 600
 
 [[gate]]
 name = "spray"

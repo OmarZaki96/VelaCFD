@@ -2467,6 +2467,7 @@ void KinematicCloud::readProperties() {
                 refuse("surfaceFilmModel", rel + ": thermoSurfaceFilm needs a reacting cloud");
             const io::Dictionary& fc = sm.subDict("thermoSurfaceFilmCoeffs");
             const std::string it = fc.get<std::string>("interactionType");
+            film_.ejectedParcelType = fc.getOrDefault<label>("ejectedParcelType", -1);
             if (reacting_.spray)
                 refuse("surfaceFilmModel", rel + ": thermoSurfaceFilm in spray clouds is not supported yet");
             if (it == "absorb")
@@ -4569,7 +4570,95 @@ bool KinematicCloud::patchInjectionPosition(const Injector& in, Vec3& p, label& 
     return true;
 }
 
+void KinematicCloud::injectFromFilm() {
+    // SurfaceFilmModel::inject (ThermoSurfaceFilm's parcel properties): on
+    // each face of the film's patch with a parcel diameter, a parcel at
+    // Cf - 1.1 max(d, delta) Sf/|Sf| in the face's cell (particle(mesh,
+    // position, celli): tracked from the cell centre), with the cloud's
+    // thermo properties (setParcelThermoProperties), then the film's d, U,
+    // rho, nParticle = mass/(rho pi/6 d^3), T and Cp; kept if nParticle >
+    // 0.001 (the particle counter advances either way). They are appended
+    // after the parcels in flight and move over the whole step.
+    if (film_.interaction < 0 || filmEject_.empty()) return;
+    const PolyMesh& pm = mesh_.mesh();
+    const Patch& pp = pm.patches[static_cast<std::size_t>(film_.patch)];
+    if (static_cast<label>(filmEject_.size()) != pp.size)
+        throw std::logic_error("cloud " + name_ + ": setFilmEjection: wrong patch size");
+    const std::vector<scalar> dFilm = filmDelta_.toHost();
+    const double pi = 3.14159265358979323846;
+    HostParcels hn;
+    hn.nY = parcels_.nY;
+    hn.nSpray = parcels_.nSpray;
+    std::vector<Vec3> pos;
+    for (label j = 0; j < pp.size; ++j) {
+        const FilmEject& e = filmEject_[static_cast<std::size_t>(j)];
+        if (!(e.d > 0)) continue;
+        const auto gf = static_cast<std::size_t>(pp.start + j);
+        const label cell = pm.owner[gf];
+        const Vec3 Sf = mesh_.geometry().faceAreas[gf];
+        const Vec3 Cf = mesh_.geometry().faceCentres[gf];
+        const double magSf = std::sqrt(double(dotOF(Sf, Sf)));
+        const double offset = std::max(e.d, double(dFilm[static_cast<std::size_t>(j)]));
+        const double o = 1.1 * offset;
+        const Vec3 p{static_cast<scalar>(double(Cf.x) - o * double(Sf.x) / magSf),
+                     static_cast<scalar>(double(Cf.y) - o * double(Sf.y) / magSf),
+                     static_cast<scalar>(double(Cf.z) - o * double(Sf.z) / magSf)};
+        const label oid = (*origCounter_)++;
+        const double vol = pi / 6.0 * (e.d * e.d * e.d);
+        const double np = e.mass / e.rho / vol;
+        if (!(np > 0.001)) continue;
+        TrackState st;
+        st.cell = cell;
+        st.y = Bary{scalar(1) - 3 * kTrackSmall, kTrackSmall, kTrackSmall, kTrackSmall};
+        st.tetFace = mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
+        st.tetPt = 1;
+        st.face = -1;
+        st.stepFraction = 1;  // checkParcelProperties with lagrangianDt 0
+        const label tid = film_.ejectedParcelType >= 0 ? film_.ejectedParcelType : parcelTypeId_;
+        pushNewParcel(hn, st, e.U, static_cast<scalar>(e.d), static_cast<scalar>(e.rho), static_cast<scalar>(np), oid,
+                      tid);
+        const std::size_t k = hn.size() - 1;
+        setParcelThermo(hn, k);  // T0, Cp0, Y0; mass0 = mass (film d and rho)
+        hn.T[k] = static_cast<scalar>(e.T);
+        hn.Cp[k] = static_cast<scalar>(e.Cp);
+        pos.push_back(p);
+        ++filmInjected_;
+    }
+    filmEject_.clear();
+    const label nNew = static_cast<label>(hn.size());
+    if (nNew == 0) return;
+    Array<TrackState> S(hn.state);
+    Array<Vec3> X(pos);
+    {
+        TrackState* ps = S.data();
+        const Vec3* px = X.data();
+        const TrackMeshView mv = mesh_.view();
+        label* failed = failed_.data();
+        parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+        parallel_for(
+            nNew, VELA_LAMBDA(label i) {
+                TrackState s = ps[i];
+                bool ok = true;
+                track(mv, s, px[i] - position(mv, s), 0, ok);
+                if (!ok || onFace(s)) failed[0] = 1;
+                s.stepFraction = 1;
+                ps[i] = s;
+            });
+        if (failed_.toHost()[0])
+            throw std::runtime_error("cloud " + name_ +
+                                     ": a film parcel's position could not be reached from its cell centre "
+                                     "(a position outside the mesh is not supported yet)");
+    }
+    hn.state = S.toHost();
+    HostParcels all = parcels_.download();
+    all.nY = hn.nY;
+    all.nSpray = hn.nSpray;
+    for (std::size_t k = 0; k < hn.size(); ++k) all.append(hn, k);
+    parcels_.upload(all);
+}
+
 void KinematicCloud::inject(double time, double deltaT) {
+    injectFromFilm();
     // InjectionModelList::inject: each model in turn creates its parcels
     // one after the other (the random numbers are drawn here, on the host,
     // in OpenFOAM's order), each parcel then moves over its own Lagrangian
@@ -5417,7 +5506,7 @@ void KinematicCloud::info() const {
              << "      - mass introduced             = " << num(in.massInjected) << "\n";
     if (film_.interaction >= 0)
         log_ << "    Surface film:\n      - parcels absorbed            = " << filmTransferred0_ + filmTransferred_
-             << "\n      - parcels ejected             = " << filmInjected0_
+             << "\n      - parcels ejected             = " << filmInjected0_ + filmInjected_
              << "\n      - new splash parcels          = " << filmSplashed0_ + filmSplashed_ << "\n";
     log_ << "    Parcel fate: system (number, mass)\n"
          << "      - escape                      = " << escapedParcels_ << ", " << num(escapedMass_.total()) << "\n";
@@ -5782,8 +5871,9 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             }
             if (film_.interaction >= 0)
                 os << "surfaceFilmModel\n{\n    thermoSurfaceFilm\n    {\n        nParcelsTransferred "
-                   << filmTransferred0_ + filmTransferred_ << ";\n        nParcelsInjected " << filmInjected0_
-                   << ";\n        nParcelsSplashed " << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
+                   << filmTransferred0_ + filmTransferred_ << ";\n        nParcelsInjected "
+                   << filmInjected0_ + filmInjected_ << ";\n        nParcelsSplashed " << filmSplashed0_ + filmSplashed_
+                   << ";\n    }\n}\n\n";
             os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
                << fmt(escapedMass_.total(), prec) << ";\n";
             if (!interactionModel_.empty()) {
@@ -5826,8 +5916,10 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         for (auto& m : stickMass_) m.fold();
         filmTransferred0_ += filmTransferred_;
         filmSplashed0_ += filmSplashed_;
+        filmInjected0_ += filmInjected_;
         filmTransferred_ = 0;
         filmSplashed_ = 0;
+        filmInjected_ = 0;
     }
     // OpenFOAM writes no parcel files for an empty cloud.
     if (parcels_.size() == 0) {

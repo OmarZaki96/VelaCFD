@@ -99,6 +99,17 @@ public:
     label primaryPatch() const;
     void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
     std::vector<scalar> primaryPatchDelta() const;
+    // The film's injection models (curvatureSeparation, drippingInjection):
+    // per primary patch face (patch order), the mass and parcel diameter
+    // the film ejects (cloudMassTrans, cloudDiameterTrans of its last step),
+    // its surface velocity Us, density, surface temperature Ts and Cp on
+    // the coupled patch, as SurfaceFilmModel::cacheFilmFields reads them.
+    bool injection() const;
+    struct Ejection {
+        std::vector<double> mass, diameter, rho, T, Cp;
+        std::vector<Vec3> U;
+    };
+    Ejection primaryPatchEjection() const;
 
     // The film's sources to the primary region (thermoSingleLayer::Srho,
     // Srho(vapour) and Sh with standardPhaseChange): the mass and energy

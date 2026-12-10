@@ -173,7 +173,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     if (!spray) {
         // createSurfaceFilmModel.H (after the clouds).
         film_ = SurfaceFilm::New(case_, ctx, g_,
-                                 SurfaceFilm::Primary{U_.get(), pt_, rho_.get(), &thermo_->T(), thermo_.get()},
+                                 SurfaceFilm::Primary{U_.get(), pt_, rho_.get(), &thermo_->T(), thermo_.get(), {}, {}},
                                  startTimeName_, log_);
     }
     reportNotices(false);
@@ -273,6 +273,15 @@ void ReactingParcelSolver::evolveCloud() {
         for (label k = 0; k < filmPatch->size; ++k)
             Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(filmPatch->start + k - ctx.nInternalFaces())];
         cloud_->setFilmState(film_->primaryPatchDelta(), Uw);
+        if (film_->injection()) {
+            // SurfaceFilmModel::inject: the film's ejected parcels.
+            const SurfaceFilm::Ejection e = film_->primaryPatchEjection();
+            std::vector<lagrangian::KinematicCloud::FilmEject> fe(e.mass.size());
+            for (std::size_t k = 0; k < fe.size(); ++k)
+                fe[k] =
+                    lagrangian::KinematicCloud::FilmEject{e.mass[k], e.diameter[k], e.rho[k], e.T[k], e.Cp[k], e.U[k]};
+            cloud_->setFilmEjection(std::move(fe));
+        }
     }
     cloud_->evolve(time_->value(), time_->deltaT(), time_->timeIndex(), time_->writeTime());
     if (filmCloud)

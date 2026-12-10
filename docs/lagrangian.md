@@ -393,6 +393,14 @@ was extruded from. Supported so far:
   cell and boundary face with OpenFOAM's random sequence);
 - `snGrad` and laplacian schemes `orthogonal` or `uncorrected`, `Euler`
   time derivatives, `linear` interpolation;
+- `injectionModels` `curvatureSeparation` (`deltaByR1Min`,
+  `definedPatchRadii` by patch name or quoted regular expression) and
+  `drippingInjection` (`deltaStable`, `particlesPerParcel`, a
+  `RosinRammler`, `uniform` or `fixedValue` `parcelDistribution`), run in
+  list order as v1912 does: a later model overwrites the mass an earlier
+  one marked in the cells where it ejects nothing (that separated mass is
+  lost, not injected), and curvatureSeparation's own injected-mass total
+  stays 0;
 - `Tf` `inletOutlet` on the film's open patches, and `mappedField` from a
   fireFoam pyrolysis region's `T` on the coupled patch (see
   [fireFoam](fire.md#surface-film-on-the-panel));
@@ -405,7 +413,7 @@ the `standardPhaseChange` `phaseChangeMass` and the `transferModelList`
 `massTransferred`, read back on restart). It samples the gas `U`, `p`,
 `rho` (and `T`, `thermo:mu` and the vapour) next to the wall and gives
 back only the evaporated mass. Refused for now: other film
-models, injection and transfer models, other phase change models, film radiation, other
+models, other injection models, transfer models, other phase change models, film radiation, other
 film turbulence models and forces, `zeroForcePatches`, more than one
 coupled patch and decomposed runs.
 
@@ -422,13 +430,21 @@ in one device thread). The cloud writes the absorbed / ejected / splash
 counters to its `OutputProperties` and reads them back on restart.
 Injection with `reactingMultiphaseLookupTableInjection` (`inputFile` in
 `constant/`, `duration`, `parcelsPerSecond`, `randomise`) is supported in
-reacting multiphase clouds. Not supported yet: the film in spray clouds and
-the film's own parcel injection.
+reacting multiphase clouds. The mass the film's injection models eject becomes
+parcels at the start of the cloud's next step (before the injectors'), one
+per face of the film's patch, at 1.1 times the larger of the diameter and
+the film thickness off the wall, with the film's surface velocity
+sqrt(2) U, density, temperature and Cp (`ejectedParcelType`). Not
+supported yet: the film in spray clouds.
 
 The gate `tests/film/film_cloud_validation.sh` runs the splashPanel
 tutorial (drops splashing on a thermo film, 0.1 s, and a restart from
 OpenFOAM's 0.05 s output) against OpenFOAM: every step's parcel and splash
 counts are the same, and the parcels, the film and the gas agree to ~1e-10.
+It also runs the film's injection models on the same panel: dripping from
+the film with gravity reversed (0.1 s), and curvature separation alone
+(0.028 s; later, cells emptied by separation keep a round-off film whose
+temperature follows round-off, in OpenFOAM against itself too).
 
 The gate `tests/film/film_validation.sh` runs the rivuletPanel tutorial
 (0.005 s, and a restart from OpenFOAM's 0.0025 s output), kinematic and

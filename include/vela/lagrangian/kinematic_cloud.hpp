@@ -227,6 +227,15 @@ public:
         Vec3 momentum;
     };
     std::vector<FilmHit> takeFilmHits() { return std::move(filmHits_); }
+    // SurfaceFilmModel::inject: the parcels the film's injection models
+    // (curvatureSeparation, drippingInjection) eject, per patch face (patch
+    // order; d <= 0: none), from the film's last step. Created before the
+    // injectors' parcels in the next evolve.
+    struct FilmEject {
+        double mass = 0, d = 0, rho = 0, T = 0, Cp = 0;
+        Vec3 U{};
+    };
+    void setFilmEjection(std::vector<FilmEject> e) { filmEject_ = std::move(e); }
     // pairCollision is active (a colliding cloud with a pair collision model).
     bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
@@ -347,6 +356,8 @@ public:
     void addChildren(ParcelArrays& p, scalar trackTime, bool injection, bool correct);
     // Steps of evolve; public because they hold device lambdas (nvcc).
     void inject(double time, double deltaT);
+    // SurfaceFilmModel::inject (public: it launches device lambdas).
+    void injectFromFilm();
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
     void accumulateSources(const ParcelArrays& p);
@@ -596,8 +607,9 @@ private:
         label patch = -1;      // polyMesh patch
         double deltaWet = 0, Adry = 0, Awet = 0, Cf = 0;
         int parcelsPerSplash = 2;
-        label splashParcelType = -1;
+        label splashParcelType = -1, ejectedParcelType = -1;
     } film_;
+    std::vector<FilmEject> filmEject_;
     Array<scalar> filmDelta_;
     Array<Vec3> filmUw_, filmNf_, filmCf_;
     // Per parcel of a move: the patch face of its film hit (-1 none) and
@@ -608,7 +620,7 @@ private:
     std::vector<FilmHit> filmHits_;
     // SurfaceFilmModel / ThermoSurfaceFilm counters (since the last write,
     // and the totals at the last write or restart).
-    mutable label filmTransferred_ = 0, filmSplashed_ = 0;
+    mutable label filmTransferred_ = 0, filmSplashed_ = 0, filmInjected_ = 0;
     mutable label filmTransferred0_ = 0, filmInjected0_ = 0, filmSplashed0_ = 0;
     static constexpr int kMaxSplash = 8;
 };
