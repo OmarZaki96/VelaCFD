@@ -2248,6 +2248,29 @@ sed -i 's/uniform 70;/uniform 90;/' "$c2/0/contactAngle"
 # compared through meshPhi instead.
 cases+=("contactAngleCavitySlosh pimpleFoam velaPimple 0.005 U p phi meshPhi Us")
 tolerance[contactAngleCavitySlosh]=1e-9
+# sloshing2D: the free surface without a contact angle field (its end
+# points take the end control points' height) and with
+# pointNormalsCorrectionPatches (left right), which takes the wall normal
+# out of the end point normals. The tutorial's makeWave (a compiled
+# utility) is replaced by a tilted gravity; nu 0.01 (the tutorial's
+# commented value) instead of 0, for the must-fail control. 10 steps.
+c=$WORK/sloshing2D
+newCase "$TUT/incompressible/pimpleFoam/laminar/sloshing2D" "$c"
+rm -rf "$c/makeWave"
+tight "$c" p pFinal U UFinal '"cellMotionU|cellMotionUFinal"'
+fd -entry functions -remove "$c/system/controlDict" || true
+fd -entry libs -remove "$c/system/controlDict"
+fd -entry dynamicFvMeshLibs -add "(interfaceTrackingFvMesh)" "$c/constant/dynamicMeshDict"
+fd -entry endTime -set 0.2 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+fd -entry value -set "(0.5 -1 0)" "$c/constant/g"
+sed -i 's/^nu .*/nu              [0 2 -1 0 0 0 0] 0.01;/' "$c/constant/transportProperties"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1) ||
+    { echo "sloshing2D: mesh generation failed"; exit 1; }
+cases+=("sloshing2D pimpleFoam velaPimple 0.2 U p phi meshPhi Us")
+tolerance[sloshing2D]=1e-9
 
 # Restarts of moving-mesh runs: OpenFOAM runs the base case to the middle
 # time here, then both codes continue from what it wrote there (points,

@@ -83,6 +83,10 @@ private:
     std::vector<std::array<label, 2>> columns_;
     std::array<std::string, 2> endPatches_;  // faMesh patch at each end
     std::array<scalar, 2> contactAngle_{};   // degrees
+    // pointNormalsCorrectionPatches: the end's side-wall face (PolyMesh)
+    // whose normal is taken out of the end point normal, -1 if not listed.
+    std::array<label, 2> correctedEndWallFace_{-1, -1};
+    bool hasContactAngle_ = true;
     std::vector<io::PatchInfo> faPatches_;   // name, type (faBoundary)
     io::Dictionary contactAngleDict_;        // 0/contactAngle as read
     std::string contactAngleText_;

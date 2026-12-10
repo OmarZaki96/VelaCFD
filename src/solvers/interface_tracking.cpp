@@ -132,7 +132,12 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
     motionDir_ = unit(motionDir_);
     if (d.getOrDefault<bool>("normalMotionDir", false))
         io::refuse("interfaceTracking", d.path() + "/normalMotionDir: only the fixed motionDir is supported yet");
-    for (const char* key : {"fixedFreeSurfacePatches", "pointNormalsCorrectionPatches"}) {
+    std::vector<std::string> normalsCorrection;
+    if (const io::Entry* e = d.findEntry("pointNormalsCorrectionPatches"); e && e->isStream()) {
+        for (const auto& tok : e->stream())
+            if (tok.isWord()) normalsCorrection.push_back(tok.text);
+    }
+    for (const char* key : {"fixedFreeSurfacePatches"}) {
         if (const io::Entry* e = d.findEntry(key); e && e->isStream()) {
             const io::TokenList& t = e->stream();
             // "()" or "0()": an empty list
@@ -254,6 +259,16 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
             throw std::runtime_error(faDir + "/faBoundary: no patch for the free-surface edge on patch " +
                                      (side < 0 ? std::string("?") : mesh.patches[static_cast<std::size_t>(side)].name));
         endPatches_[static_cast<std::size_t>(end)] = faPatches_[static_cast<std::size_t>(it->second)].name;
+        const std::string& sideName = mesh.patches[static_cast<std::size_t>(side)].name;
+        if (std::find(normalsCorrection.begin(), normalsCorrection.end(), sideName) != normalsCorrection.end()) {
+            for (label g : edgeFaces[e])
+                if (patchOfFace[static_cast<std::size_t>(g)] == side) correctedEndWallFace_[static_cast<std::size_t>(end)] = g;
+        }
+    }
+    for (const std::string& n : normalsCorrection) {
+        bool found = false;
+        for (const Patch& q : mesh.patches) found = found || q.name == n;
+        if (!found) throw std::runtime_error(d.path() + "/pointNormalsCorrectionPatches: no patch " + n);
     }
     // FvMesh faces of the chain, and the faMesh order.
     std::map<label, label> fvOfPoly;
@@ -275,8 +290,15 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
     // Contact angles (degrees) on the side walls: <start>/contactAngle.
     {
         const std::string f = c.dataDir() + "/" + startTime + "/contactAngle";
-        if (!io::fileExists(f))
-            io::refuse("interfaceTracking", f + ": the contact angle on the side walls is needed (no default yet)");
+        if (!io::fileExists(f)) {
+            // No contact angle field: the end points take the end control
+            // points' height (90 degrees), as OpenFOAM v1912 does.
+            hasContactAngle_ = false;
+            contactAngle_ = {90, 90};
+        }
+    }
+    if (hasContactAngle_) {
+        const std::string f = c.dataDir() + "/" + startTime + "/contactAngle";
         contactAngleText_ = readText(f);
         const io::FieldData ca = io::readField(f);
         for (int end = 0; end < 2; ++end) {
@@ -367,10 +389,16 @@ InterfaceTracking::Geometry InterfaceTracking::geometry(const PolyMesh& mesh) co
         const Vec3 a = mesh.points[static_cast<std::size_t>(columns_[j][0])];
         const Vec3 b = mesh.points[static_cast<std::size_t>(columns_[j][1])];
         g.Ce[j] = (a + b) / scalar(2);
-        if (j == 0) {
-            g.ne[j] = g.n[0];
-        } else if (j == nc - 1) {
-            g.ne[j] = g.n[n - 1];
+        if (j == 0 || j == nc - 1) {
+            g.ne[j] = j == 0 ? g.n[0] : g.n[n - 1];
+            // pointNormalsCorrectionPatches: without the wall's normal part.
+            const label wf = correctedEndWallFace_[j == 0 ? 0 : 1];
+            if (wf >= 0) {
+                Vec3 cw, sw;
+                faceCentreAndArea(mesh, wf, cw, sw);
+                const Vec3 nw = unit(sw);
+                g.ne[j] = unit(g.ne[j] - nw * dot(nw, g.ne[j]));
+            }
         } else {
             g.ne[j] = unit(unit(pn[columns_[j][0]]) + unit(pn[columns_[j][1]]));
         }
@@ -554,7 +582,7 @@ void InterfaceTracking::write(const std::string& timeDir, const std::string& tim
                        areaField("fsNetPhi", "areaScalarField", 1, dimensions(0, 3, -1), v, false, "calculated"),
                        timeName, opts);
     }
-    {
+    if (hasContactAngle_) {
         io::FieldData ca = areaField("contactAngle", "areaScalarField", 1, dimensions(0, 0, 0), {0.0}, true,
                                      "calculated");
         for (io::PatchFieldData& pd : ca.patches) {

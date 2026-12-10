@@ -513,7 +513,9 @@ the flow, as in the `contactAngleCavity` tutorial: run `blockMesh` and
 `constant/faMesh`), then `vela`. The surface is followed through control
 points that move with the relative flux through each surface face; the
 surface points are rebuilt from them, meeting the walls at the angle in
-`0/contactAngle`, and the velocityLaplacian motion solver moves the rest of
+`0/contactAngle` (without that file, as in `sloshing2D`, the end points
+take the end control points' height and no `contactAngle` is written), and
+the velocityLaplacian motion solver moves the rest of
 the mesh. `U` on the surface is `freeSurfaceVelocity` (the tangential
 stress-free and continuity conditions) and `p` is `freeSurfacePressure`
 (`pa`, surface tension `sigma` from `transportProperties`, gravity from
@@ -524,13 +526,16 @@ the relative flux.
 
 Checked against OpenFOAM v1912 on the tutorial (fields agree to about 1e-8
 after 50 steps; the whole 0.2 s run to OpenFOAM's 6 written digits) and on a
-sloshing variant with a 90 degree contact angle (about 1e-11). OpenFOAM
+sloshing variant with a 90 degree contact angle (about 1e-11), and on
+`sloshing2D` with a tilted gravity in place of its compiled `makeWave`
+(about 1e-11). `pointNormalsCorrectionPatches (left right)` takes the
+wall's normal out of the end points' normals. OpenFOAM
 starts the two end control points about 6e-12 off the face centres for
 reasons not matched, which is the 1e-8.
 
 Only two-dimensional surfaces with uniform spacing, `motionDir` (not
-`normalMotionDir`), empty `fixedFreeSurfacePatches` and
-`pointNormalsCorrectionPatches`, laminar Newtonian flow and the
+`normalMotionDir`), empty `fixedFreeSurfacePatches`, laminar Newtonian
+flow and the
 velocityLaplacian motion solver; other set-ups are refused with
 `[interfaceTracking]`. A restart continues as OpenFOAM's does: the
 surface velocity `Us` and the control points start afresh (OpenFOAM does
