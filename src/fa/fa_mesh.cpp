@@ -12,6 +12,7 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
 
@@ -33,7 +34,8 @@ T33 frame(const P3& E, const P3& from, const P3& n, bool fromE) {
 }  // namespace
 
 FaMesh::FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::vector<label>>& areaFaces,
-               std::vector<label> labels, std::vector<FaPatch> bnd, bool emptyEdges)
+               std::vector<label> labels, std::vector<FaPatch> bnd, bool emptyEdges,
+               const std::vector<char>* polySharedPoints)
     : faceLabels(std::move(labels)), patches(std::move(bnd)) {
     const utilities::PrimitivePatch pp(areaFaces);
     meshPoints = pp.meshPoints;
@@ -46,6 +48,16 @@ FaMesh::FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::ve
     nInternalEdges_ = pp.nInternalEdges;
 
     for (const FaPatch& p : patches) {
+        if (p.processor()) {
+            if (!parallel::active())
+                unsupported("processor faPatch " + p.name + " outside a decomposed (-parallel) run");
+            if (p.myProcNo != parallel::myRank())
+                throw std::runtime_error("faBoundary: processor patch " + p.name + " has myProcNo " +
+                                         std::to_string(p.myProcNo) + " on processor " +
+                                         std::to_string(parallel::myRank()));
+            hasProc_ = true;
+            continue;
+        }
         if (p.type != "patch" && p.type != "symmetry" && p.type != "empty")
             unsupported("faPatch type " + p.type + " (patch " + p.name + ")");
         if (p.type == "empty" && p.size() > 0 && !emptyEdges) unsupported("empty faPatch " + p.name + " with edges");
@@ -75,6 +87,15 @@ FaMesh::FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::ve
                                  " boundary edges of the area mesh are in no patch");
     for (const auto& ef : pp.edgeFaces)
         if (ef.size() > 2) unsupported("area mesh edges shared by more than two faces");
+
+    procEdge.assign(edges.size(), 0);
+    for (const FaPatch& p : patches)
+        if (p.processor())
+            for (label i = 0; i < p.size(); ++i) procEdge[static_cast<std::size_t>(p.start + i)] = 1;
+    sharedPoint_.assign(points.size(), 0);
+    if (polySharedPoints)
+        for (std::size_t i = 0; i < points.size(); ++i)
+            sharedPoint_[i] = (*polySharedPoints)[static_cast<std::size_t>(meshPoints[i])];
 
     pointFaces.assign(points.size(), {});
     for (std::size_t f = 0; f < faces.size(); ++f)
@@ -142,7 +163,103 @@ void FaMesh::calcPointNormals() {
             }
         }
     }
+    if (parallel::active()) syncPointNormals();
     for (P3& n : pointNormals) n = n / mag(n);
+}
+
+// v1912 faMesh::calcPointAreaNormals in a decomposed run: each processor's
+// sums over its own faces (processor points are boundary points of its
+// part) plus the neighbour's sums across each processor patch, except for
+// points shared by more than two processors, which get the sum over all
+// processors (faGlobalMeshData). Patch points are matched by position
+// (decomposePar copies the points, so shared points coincide exactly).
+void FaMesh::syncPointNormals() {
+    const std::vector<P3> partial = pointNormals;
+    std::vector<char> onProcPatch(points.size(), 0);
+    for (const FaPatch& p : patches) {
+        if (!p.processor()) continue;
+        // faPatch::pointLabels: first appearance along the patch edges.
+        std::vector<label> pl;
+        std::vector<char> seen(points.size(), 0);
+        for (label i = 0; i < p.size(); ++i)
+            for (label q : edges[static_cast<std::size_t>(p.start + i)])
+                if (!seen[static_cast<std::size_t>(q)]++) pl.push_back(q);
+        std::vector<double> send;
+        for (label q : pl) {
+            onProcPatch[static_cast<std::size_t>(q)] = 1;
+            const P3& x = points[static_cast<std::size_t>(q)];
+            const P3& n = partial[static_cast<std::size_t>(q)];
+            send.insert(send.end(), {x[0], x[1], x[2], n[0], n[1], n[2]});
+        }
+        const std::vector<long long> cnt =
+            parallel::swap<long long>(p.neighbProcNo, 7301, {static_cast<long long>(send.size())}, 1);
+        const std::vector<double> recv =
+            parallel::swap<double>(p.neighbProcNo, 7302, send, static_cast<std::size_t>(cnt[0]));
+        for (std::size_t k = 0; k + 5 < recv.size(); k += 6) {
+            const P3 x{recv[k], recv[k + 1], recv[k + 2]};
+            for (label q : pl) {
+                if (points[static_cast<std::size_t>(q)] != x) continue;
+                if (!sharedPoint_[static_cast<std::size_t>(q)])
+                    pointNormals[static_cast<std::size_t>(q)] += P3{recv[k + 3], recv[k + 4], recv[k + 5]};
+                break;
+            }
+        }
+    }
+    // Global (shared) points: the sum of every processor's own sums.
+    std::vector<double> mine;
+    std::vector<label> sharedLocal;
+    for (std::size_t q = 0; q < points.size(); ++q) {
+        if (!onProcPatch[q] || !sharedPoint_[q]) continue;
+        sharedLocal.push_back(static_cast<label>(q));
+        mine.insert(mine.end(),
+                    {points[q][0], points[q][1], points[q][2], partial[q][0], partial[q][1], partial[q][2]});
+    }
+    const std::vector<double> all = parallel::allGathervOf(mine);
+    for (label q : sharedLocal) {
+        P3 sum{0, 0, 0};
+        for (std::size_t k = 0; k + 5 < all.size(); k += 6)
+            if (P3{all[k], all[k + 1], all[k + 2]} == points[static_cast<std::size_t>(q)])
+                sum += P3{all[k + 3], all[k + 4], all[k + 5]};
+        pointNormals[static_cast<std::size_t>(q)] = sum;
+    }
+}
+
+void FaMesh::exchangeBytes(const void* send, void* recv, std::size_t bpe) const {
+    const auto* s = static_cast<const unsigned char*>(send);
+    auto* r = static_cast<unsigned char*>(recv);
+    for (const FaPatch& p : patches) {
+        if (!p.processor()) continue;
+        const std::size_t off = static_cast<std::size_t>(p.start) * bpe;
+        const std::size_t n = static_cast<std::size_t>(p.size()) * bpe;
+        std::vector<unsigned char> out(s + off, s + off + n);
+        const std::vector<unsigned char> in = parallel::swap<unsigned char>(p.neighbProcNo, 7303, out, n);
+        std::copy(in.begin(), in.end(), r + off);
+    }
+}
+
+std::vector<double> FaMesh::neighbourValues(const std::vector<double>& faceValues) const {
+    std::vector<double> send(edges.size(), 0.0), recv(edges.size(), 0.0);
+    if (!hasProc_) return recv;
+    for (std::size_t e = static_cast<std::size_t>(nInternalEdges_); e < edges.size(); ++e)
+        if (procEdge[e]) send[e] = faceValues[static_cast<std::size_t>(owner[e])];
+    exchangeBytes(send.data(), recv.data(), sizeof(double));
+    return recv;
+}
+
+std::vector<P3> FaMesh::neighbourValues(const std::vector<P3>& faceValues) const {
+    std::vector<P3> send(edges.size(), P3{0, 0, 0}), recv(edges.size(), P3{0, 0, 0});
+    if (!hasProc_) return recv;
+    for (std::size_t e = static_cast<std::size_t>(nInternalEdges_); e < edges.size(); ++e)
+        if (procEdge[e]) send[e] = faceValues[static_cast<std::size_t>(owner[e])];
+    exchangeBytes(send.data(), recv.data(), sizeof(P3));
+    return recv;
+}
+
+std::vector<P3> FaMesh::neighbourEdgeValues(const std::vector<P3>& edgeValues) const {
+    std::vector<P3> recv(edges.size(), P3{0, 0, 0});
+    if (!hasProc_) return recv;
+    exchangeBytes(edgeValues.data(), recv.data(), sizeof(P3));
+    return recv;
 }
 
 void FaMesh::calcGeometry() {
@@ -185,8 +302,20 @@ void FaMesh::calcGeometry() {
         Le[e] = l;
     }
 
+    // Processor edges: the neighbour's edge centre, length vector and edge
+    // face centre and normal (processorFaPatch::initGeometry, and the
+    // processor values of the area centres and face normals).
+    std::vector<P3> nbrCe, nbrLe;
+    if (hasProc_) {
+        nbrCe = neighbourEdgeValues(Ce);
+        nbrLe = neighbourEdgeValues(Le);
+        nbrCf = neighbourValues(Cf);
+        nbrNf = neighbourValues(Nf);
+    }
+
     // Skew correction vectors (v1912 edgeInterpolation; kept only when the
-    // largest |skewCorr|/lPN reaches 0.1).
+    // largest |skewCorr|/lPN of this processor's internal edges reaches 0.1,
+    // a per-processor decision in v1912).
     {
         std::vector<P3> sc(ne, P3{0, 0, 0});
         double skewCoeff = 0;
@@ -206,7 +335,19 @@ void FaMesh::calcGeometry() {
             const double r = mag(sc[e]) / mag(dPN);
             if (e == 0 || r > skewCoeff) skewCoeff = r;
         }
-        if (ni > 0 && skewCoeff >= 0.1) skewCorr = std::move(sc);
+        if (ni > 0 && skewCoeff >= 0.1) {
+            for (std::size_t e = ni; e < ne; ++e) {
+                if (!coupled(e)) continue;
+                const P3& P = Cf[static_cast<std::size_t>(owner[e])];
+                const P3& N = nbrCf[e];
+                const P3& Sp = points[static_cast<std::size_t>(edges[e][0])];
+                const P3 ev = vec(e);
+                const double alpha =
+                    -(dot(cross(N - P, Sp - P), cross(N - P, ev))) / dot(cross(N - P, ev), cross(N - P, ev));
+                sc[e] = Ce[e] - (Sp + alpha * ev);
+            }
+            skewCorr = std::move(sc);
+        }
     }
     auto skewVec = [&](std::size_t e) { return skew() ? skewCorr[e] : P3{0, 0, 0}; };
 
@@ -232,9 +373,19 @@ void FaMesh::calcGeometry() {
         edgeNormal = normalised(Le[e]);
         deltaCoeffs[e] = 1.0 / std::max(dPN * dot(unitDelta, edgeNormal), 0.05 * dPN);
     }
+    if (hasProc_) procLPN.assign(ne, 0.0);
     for (std::size_t e = ni; e < ne; ++e) {
         const P3 eN = Le[e] / magLe[e];
         const P3 delta = eN * dot(eN, Ce[e] - Cf[static_cast<std::size_t>(owner[e])]);
+        if (coupled(e)) {
+            // processorFaPatch::makeWeights/makeDeltaCoeffs (both with the
+            // plain faPatch::delta()); lPN = 1/deltaCoeffs.
+            const double nCn = dot(nbrLe[e] / mag(nbrLe[e]), nbrCe[e] - nbrCf[e]);
+            weights[e] = nCn / (dot(eN, delta) + nCn);
+            deltaCoeffs[e] = (1.0 - weights[e]) / dot(eN, delta);
+            procLPN[e] = 1.0 / deltaCoeffs[e];
+            continue;
+        }
         deltaCoeffs[e] = 1.0 / dot(eN, delta);
     }
 
@@ -256,7 +407,10 @@ void FaMesh::calcGeometry() {
             const double a = std::asin(sinAlpha) * 180.0 / M_PI;
             if (e == 0 || a > nonOrth) nonOrth = a;
         }
-        if (ni > 0 && !(nonOrth < 0.1)) corrVecs = std::move(cv);
+        // The coefficient is reduced over the processors (corrVecs stay zero
+        // on processor edges, as on every boundary edge).
+        nonOrth = reduceMax(nonOrth);
+        if ((ni > 0 || parallel::active()) && !(nonOrth < 0.1)) corrVecs = std::move(cv);
     }
 
     transforms.assign(ne, {identity(), identity(), identity()});
@@ -268,6 +422,8 @@ void FaMesh::calcGeometry() {
         if (e < ni) {
             const std::size_t N = static_cast<std::size_t>(neighbour[e]);
             transforms[e][2] = frame(E, Cf[N], Nf[N], false);
+        } else if (coupled(e)) {
+            transforms[e][2] = frame(E, nbrCf[e], nbrNf[e], false);
         }
     }
 }
@@ -282,6 +438,10 @@ std::vector<FaPatch> readFaBoundary(const std::string& path) {
         p.type = d.get<std::string>("type");
         p.edgeLabels = d.get<std::vector<label>>("edgeLabels");
         p.ngbPolyPatchIndex = d.get<label>("ngbPolyPatchIndex");
+        if (p.processor()) {
+            p.myProcNo = d.get<int>("myProcNo");
+            p.neighbProcNo = d.get<int>("neighbProcNo");
+        }
         out.push_back(std::move(p));
     }
     return out;
@@ -331,7 +491,29 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
 
 FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
     const std::string polyDir = io::polyMeshDir(caseDir);
-    const PolyMesh mesh = io::readPolyMesh(polyDir, nullptr, false);
+    io::MeshExtras extras;
+    const PolyMesh mesh = io::readPolyMesh(polyDir, &extras, false);
+    // Decomposed runs: volume mesh points on processor patches towards two
+    // or more other processors (globalMeshData's shared points).
+    std::vector<char> shared;
+    if (parallel::active()) {
+        std::vector<int> firstNbr(static_cast<std::size_t>(mesh.nPoints()), -1);
+        shared.assign(static_cast<std::size_t>(mesh.nPoints()), 0);
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            const Patch& pp = mesh.patches[pi];
+            if (pp.type != "processor" && pp.type != "processorCyclic") continue;
+            const int nbr = extras.patches[pi].dict.get<int>("neighbProcNo");
+            for (label f = pp.start; f < pp.start + pp.size; ++f) {
+                for (const label* q = mesh.face(f); q != mesh.face(f) + mesh.faceSize(f); ++q) {
+                    int& fn = firstNbr[static_cast<std::size_t>(*q)];
+                    if (fn == -1)
+                        fn = nbr;
+                    else if (fn != nbr)
+                        shared[static_cast<std::size_t>(*q)] = 1;
+                }
+            }
+        }
+    }
     const auto pts = utilities::readMeshPointsDouble(polyDir);
     const fs::path faDir = fs::path(caseDir) / "constant" / "faMesh";
     if (!fs::exists(faDir / "faceLabels"))
@@ -346,7 +528,26 @@ FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
         faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
     }
     std::vector<P3> p3(pts.begin(), pts.end());
-    return FaMesh(p3, faces, std::move(labels), std::move(patches), emptyEdges);
+    return FaMesh(p3, faces, std::move(labels), std::move(patches), emptyEdges, shared.empty() ? nullptr : &shared);
+}
+
+double reduceSum(double local) {
+    if (!parallel::active()) return local;
+    double sum = 0;
+    for (double v : parallel::allGathervOf(std::vector<double>{local})) sum += v;
+    return sum;
+}
+
+double reduceMax(double local) {
+    if (!parallel::active()) return local;
+    const std::vector<double> all = parallel::allGathervOf(std::vector<double>{local});
+    return *std::max_element(all.begin(), all.end());
+}
+
+double reduceMin(double local) {
+    if (!parallel::active()) return local;
+    const std::vector<double> all = parallel::allGathervOf(std::vector<double>{local});
+    return *std::min_element(all.begin(), all.end());
 }
 
 }  // namespace vela::fa

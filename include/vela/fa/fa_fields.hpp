@@ -9,7 +9,9 @@
 // functions (valueInternalCoeffs, gradientBoundaryCoeffs, ...) follow the
 // v1912 faPatchField classes operation for operation, quirks included: a
 // scalar symmetry patch has valueInternalCoeffs 0 (it acts as a fixed
-// value at its last evaluated value in convection terms).
+// value at its last evaluated value in convection terms). Processor patches
+// (decomposed runs) hold the neighbouring processor's face values, refreshed
+// by evaluate() (v1912 processorFaPatchField; collective).
 #pragma once
 
 #include <functional>
@@ -23,7 +25,7 @@
 
 namespace vela::fa {
 
-enum class BcKind { Calculated, FixedValue, ZeroGradient, Mixed, InletOutlet, Symmetry, Empty };
+enum class BcKind { Calculated, FixedValue, ZeroGradient, Mixed, InletOutlet, Symmetry, Empty, Processor };
 
 template <class T>
 struct PatchField {
@@ -49,9 +51,13 @@ public:
         : mesh(&m), name(std::move(n)), dims(d), internal(static_cast<std::size_t>(m.nFaces()), v) {
         for (const FaPatch& p : m.patches) {
             PatchField<T> pf;
-            pf.kind = p.type == "empty" ? BcKind::Empty : (p.type == "symmetry" ? BcKind::Symmetry : kind);
+            pf.kind = p.type == "empty"       ? BcKind::Empty
+                      : p.type == "symmetry"  ? BcKind::Symmetry
+                      : p.type == "processor" ? BcKind::Processor
+                                              : kind;
             pf.type = pf.kind == BcKind::Symmetry       ? "symmetry"
                       : pf.kind == BcKind::Empty        ? "empty"
+                      : pf.kind == BcKind::Processor    ? "processor"
                       : pf.kind == BcKind::ZeroGradient ? "zeroGradient"
                                                         : "calculated";
             pf.value.assign(static_cast<std::size_t>(p.size()), v);
@@ -94,10 +100,22 @@ public:
         for (std::size_t p = 0; p < bf.size(); ++p) updateCoeffs(p);
     }
 
-    // correctBoundaryConditions(): each patch's evaluate().
+    // correctBoundaryConditions(): each patch's evaluate() (processor
+    // patches receive the neighbours' face values; collective).
     void evaluate() {
+        exchangeProcessor();
         for (std::size_t p = 0; p < bf.size(); ++p) evaluatePatch(p);
     }
+    void exchangeProcessor() {
+        if (!mesh->hasProcessorPatches()) return;
+        const std::vector<T> nbr = mesh->neighbourValues(internal);
+        for (std::size_t p = 0; p < bf.size(); ++p) {
+            if (bf[p].kind != BcKind::Processor) continue;
+            for (std::size_t i = 0; i < bf[p].value.size(); ++i) bf[p].value[i] = nbr[edgeOf(p, i)];
+        }
+    }
+    bool coupled(std::size_t p) const { return bf[p].kind == BcKind::Processor; }
+    double w(std::size_t p, std::size_t i) const { return mesh->weights[edgeOf(p, i)]; }
     void evaluatePatch(std::size_t p) {
         {
             if (!bf[p].updated) updateCoeffs(p);
@@ -143,6 +161,9 @@ public:
                 case BcKind::Symmetry:
                     r[i] = minus(one(), transformDiag(p, i));
                     break;
+                case BcKind::Processor:
+                    r[i] = one() * w(p, i);
+                    break;
                 default:
                     notCoeffs(p);
             }
@@ -169,6 +190,9 @@ public:
                 case BcKind::Symmetry:
                     r[i] = minus(pf.value[i], cmptMultiply(minus(one(), transformDiag(p, i)), pif(p, i)));
                     break;
+                case BcKind::Processor:
+                    r[i] = one() * (1.0 - w(p, i));
+                    break;
                 default:
                     notCoeffs(p);
             }
@@ -192,6 +216,9 @@ public:
                     break;
                 case BcKind::Symmetry:
                     r[i] = symmetryGradInternal(p, i);
+                    break;
+                case BcKind::Processor:
+                    r[i] = -one() * dc(p, i);
                     break;
                 default:
                     notCoeffs(p);
@@ -218,6 +245,9 @@ public:
                 }
                 case BcKind::Symmetry:
                     r[i] = minus(snGrad(p, i), cmptMultiply(symmetryGradInternal(p, i), pif(p, i)));
+                    break;
+                case BcKind::Processor:
+                    r[i] = -(-one() * dc(p, i));
                     break;
                 default:
                     notCoeffs(p);

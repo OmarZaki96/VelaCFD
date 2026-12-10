@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <sstream>
 #include <string>
 
@@ -37,6 +38,7 @@ AreaField<P3> gaussGrad(const AreaField<double>& f) {
     g.internal = edgeIntegrate(m, s);
     g.evaluate();
     for (std::size_t p = 0; p < f.bf.size(); ++p) {
+        if (f.coupled(p)) continue;
         for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) {
             const P3 n = f.nHat(p, i);
             P3& gb = g.bf[p].value[i];
@@ -139,6 +141,36 @@ namespace {
 
 double stabilise(double s, double small) { return s >= 0 ? s + small : s - small; }
 
+// The scheme's weight of one edge (GammaWeight / linearUpwindWeight).
+double nvdWeight(const ConvectionScheme& s, double cdW, double flux, double phiP, double phiN, const P3& gradcP,
+                 const P3& gradcN, const P3& d) {
+    if (s.kind == ConvectionScheme::Kind::Gamma) {
+        const double magd = mag(d);
+        const P3 dHat = d / mag(d);
+        const double gradf = (phiN - phiP) / magd;
+        double gradcf, udW;
+        if (flux > 0) {
+            gradcf = dot(dHat, gradcP);
+            udW = 1;
+        } else {
+            gradcf = dot(dHat, gradcN);
+            udW = 0;
+        }
+        gradcf = stabilise(gradcf, kSmall);
+        const double phict = 1 - 0.5 * gradf / gradcf;
+        const double limiter = std::min(std::max(phict / s.k, 0.0), 1.0);
+        return limiter * cdW + (1 - limiter) * udW;
+    }
+    double phif;
+    if (flux > 0)
+        phif = phiP + (1 - cdW) * dot(d, gradcP);
+    else
+        phif = phiN - cdW * dot(d, gradcN);
+    phif = std::min(phif, std::max(phiN, phiP));
+    phif = std::max(phif, std::min(phiN, phiP));
+    return (phif - phiN) / stabilise(phiP - phiN, kSmall);
+}
+
 // faNVDscheme::weights with `vf` the limited scalar (psi or magSqr(psi)).
 std::vector<double> nvdWeights(const ConvectionScheme& s, const EdgeField<double>& flux, const AreaField<double>& vf) {
     const FaMesh& m = *vf.mesh;
@@ -151,33 +183,22 @@ std::vector<double> nvdWeights(const ConvectionScheme& s, const EdgeField<double
         P3 d = m.Cf[N] - m.Cf[P];
         d = d - n * dot(n, d);
         d = d / (mag(d) / m.lPN[e]);
-        const double cdW = w[e];
-        const double phiP = vf.internal[P], phiN = vf.internal[N];
-        if (s.kind == ConvectionScheme::Kind::Gamma) {
-            const double magd = mag(d);
-            const P3 dHat = d / mag(d);
-            const double gradf = (phiN - phiP) / magd;
-            double gradcf, udW;
-            if (flux[e] > 0) {
-                gradcf = dot(dHat, gradc[P]);
-                udW = 1;
-            } else {
-                gradcf = dot(dHat, gradc[N]);
-                udW = 0;
-            }
-            gradcf = stabilise(gradcf, kSmall);
-            const double phict = 1 - 0.5 * gradf / gradcf;
-            const double limiter = std::min(std::max(phict / s.k, 0.0), 1.0);
-            w[e] = limiter * cdW + (1 - limiter) * udW;
-        } else {
-            double phif;
-            if (flux[e] > 0)
-                phif = phiP + (1 - cdW) * dot(d, gradc[P]);
-            else
-                phif = phiN - cdW * dot(d, gradc[N]);
-            phif = std::min(phif, std::max(phiN, phiP));
-            phif = std::max(phif, std::min(phiN, phiP));
-            w[e] = (phif - phiN) / stabilise(phiP - phiN, kSmall);
+        w[e] = nvdWeight(s, w[e], flux[e], vf.internal[P], vf.internal[N], gradc[P], gradc[N], d);
+    }
+    if (!m.hasProcessorPatches()) return w;
+    // Coupled patches (faNVDscheme): the same with the neighbour's centre,
+    // normal, value and gradient, and the patch's lPN.
+    const std::vector<P3> gradcN = m.neighbourValues(gradc);
+    for (std::size_t p = 0; p < vf.bf.size(); ++p) {
+        if (!vf.coupled(p)) continue;
+        for (std::size_t i = 0; i < vf.bf[p].value.size(); ++i) {
+            const std::size_t e = vf.edgeOf(p, i);
+            const std::size_t P = static_cast<std::size_t>(m.owner[e]);
+            const P3& n = flux[e] > 0 ? m.Nf[P] : m.nbrNf[e];
+            P3 d = m.nbrCf[e] - m.Cf[P];
+            d = d - n * dot(n, d);
+            d = d / (mag(d) / m.procLPN[e]);
+            w[e] = nvdWeight(s, w[e], flux[e], vf.pif(p, i), vf.bf[p].value[i], gradc[P], gradcN[e], d);
         }
     }
     return w;
@@ -232,8 +253,15 @@ void addConvectionCorrection(FaMatrix<P3>& a, const EdgeField<double>& phi, Area
                       (1 - w[e]) * psi.internal[static_cast<std::size_t>(m.neighbour[e])];
         corr[e] = phi[e] * rot[e] - phi[e] * eu;
     }
-    for (std::size_t e = static_cast<std::size_t>(m.nInternalEdges()); e < rot.size(); ++e)
-        corr[e] = phi[e] * rot[e] - phi[e] * rot[e];
+    for (std::size_t p = 0; p < psi.bf.size(); ++p) {
+        for (std::size_t i = 0; i < psi.bf[p].value.size(); ++i) {
+            const std::size_t e = psi.edgeOf(p, i);
+            // euclidianInterpolate: coupled patches w P + (1-w) N, others
+            // the patch values (= the rotated interpolate's).
+            const P3 eu = psi.coupled(p) ? w[e] * psi.pif(p, i) + (1.0 - w[e]) * psi.bf[p].value[i] : rot[e];
+            corr[e] = phi[e] * rot[e] - phi[e] * eu;
+        }
+    }
     a.addSu(edgeIntegrate(m, corr));
 }
 
@@ -270,22 +298,82 @@ FaMatrix<double> famLaplacian(const EdgeField<double>& gamma, AreaField<double>&
 
 namespace {
 
+// Halo of the area matrices of a decomposed run: slot k holds the
+// neighbouring processor's value across the k-th processor edge.
+class FaProcessorHalo : public linalg::HaloExchange {
+public:
+    explicit FaProcessorHalo(const FaMesh& m) : m_(m) {
+        for (std::size_t e = static_cast<std::size_t>(m.nInternalEdges()); e < static_cast<std::size_t>(m.nEdges());
+             ++e)
+            if (m.coupled(e)) edges_.push_back(e);
+    }
+    void update(const scalar* x, scalar* halo) const override {
+        std::vector<scalar> xs(static_cast<std::size_t>(m_.nFaces()));
+        if (!xs.empty()) mem::copyBackendToHost(xs.data(), x, xs.size() * sizeof(scalar));
+        const std::vector<double> nbr = m_.neighbourValues(std::vector<double>(xs.begin(), xs.end()));
+        std::vector<scalar> h(edges_.size());
+        for (std::size_t k = 0; k < edges_.size(); ++k) h[k] = static_cast<scalar>(nbr[edges_[k]]);
+        if (!h.empty()) mem::copyHostToBackend(halo, h.data(), h.size() * sizeof(scalar));
+    }
+    const std::vector<std::size_t>& edges() const { return edges_; }
+
+private:
+    const FaMesh& m_;
+    std::vector<std::size_t> edges_;
+};
+
+// `iface`: per processor edge (in edge order), the coefficient of the
+// neighbour's value in the owner face's row.
 linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& diag, const std::vector<double>& upper,
                                    const std::vector<double>& lower, std::vector<double>& x,
                                    const std::vector<double>& b, const linalg::SolverControls& controls,
-                                   const std::string& name) {
-    linalg::LduAddressing addr(m.nFaces(), std::vector<label>(m.owner.begin(), m.owner.begin() + m.nInternalEdges()),
-                               m.neighbour);
+                                   const std::string& name, const std::vector<double>& iface = {},
+                                   bool sumAMinusInterfaces = false) {
+    const std::vector<label> own(m.owner.begin(), m.owner.begin() + m.nInternalEdges());
+    std::unique_ptr<linalg::LduAddressing> addrPtr;
+    std::shared_ptr<FaProcessorHalo> halo;
+    if (m.hasProcessorPatches()) {
+        halo = std::make_shared<FaProcessorHalo>(m);
+        linalg::InterfaceAddressing ia;
+        ia.nCoeffs = static_cast<label>(halo->edges().size());
+        for (std::size_t k = 0; k < halo->edges().size(); ++k) {
+            ia.coeff.push_back(static_cast<label>(k));
+            ia.row.push_back(m.owner[halo->edges()[k]]);
+            ia.col.push_back(m.nFaces() + static_cast<label>(k));
+        }
+        addrPtr = std::make_unique<linalg::LduAddressing>(m.nFaces(), own, m.neighbour, std::move(ia));
+        addrPtr->setHaloExchange(halo);
+    } else {
+        addrPtr = std::make_unique<linalg::LduAddressing>(m.nFaces(), own, m.neighbour);
+    }
+    const linalg::LduAddressing& addr = *addrPtr;
     linalg::LduMatrix A(addr);
     auto put = [](Span<scalar> dst, const std::vector<double>& src) {
         std::vector<scalar> s(src.begin(), src.end());
         if (!s.empty()) mem::copyHostToBackend(dst.data(), s.data(), s.size() * sizeof(scalar));
     };
     put(A.diag(), diag);
-    put(A.upper(), upper);
-    if (lower != upper) put(A.lower(), lower);
+    std::vector<double> up = upper, lo = lower;
+    if (halo) {
+        for (std::size_t k = 0; k < halo->edges().size(); ++k) {
+            up.push_back(iface[k]);
+            lo.push_back(iface[k]);
+        }
+    }
+    put(A.upper(), up);
+    if (lower != upper) put(A.lower(), lo);
     Array<scalar> xs(std::vector<scalar>(x.begin(), x.end()));
     Array<scalar> bs(std::vector<scalar>(b.begin(), b.end()));
+    // lduMatrix::sumA: diag + internal coefficients - interface coefficients
+    // (here +iface in the row products).
+    Array<scalar> sumAIface;
+    if (sumAMinusInterfaces && halo) {
+        std::vector<scalar> sh(static_cast<std::size_t>(m.nFaces()), 0);
+        for (std::size_t k = 0; k < halo->edges().size(); ++k)
+            sh[static_cast<std::size_t>(m.owner[halo->edges()[k]])] -= static_cast<scalar>(iface[k]);
+        sumAIface = Array<scalar>(sh);
+        A.setSumAInterfaces(sumAIface.data());
+    }
     auto solver = linalg::makeSolver(controls);
     linalg::SolverPerformance perf = solver->solve(A, xs.span(), bs.cspan());
     perf.fieldName = name;
@@ -296,42 +384,65 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
 
 }  // namespace
 
+// v1912 faMatrix<scalar>::solve: the boundary sources of the non-coupled
+// patches; processor patches couple implicitly (processorFaPatchScalarField
+// subtracts coeffs*neighbour in the row products, so the neighbour's
+// coefficient is -boundaryCoeffs).
 template <>
 std::vector<linalg::SolverPerformance> FaMatrix<double>::solve(const linalg::SolverControls& controls) {
     const FaMesh& m = *psi->mesh;
     const std::size_t ni = static_cast<std::size_t>(m.nInternalEdges());
     std::vector<double> d = diag;
     std::vector<double> b = source;
+    std::vector<double> iface;
     for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
         d[static_cast<std::size_t>(m.owner[e])] += internalCoeffs[e - ni];
-    for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
-        b[static_cast<std::size_t>(m.owner[e])] += boundaryCoeffs[e - ni];
+    for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e) {
+        if (m.coupled(e))
+            iface.push_back(-boundaryCoeffs[e - ni]);
+        else
+            b[static_cast<std::size_t>(m.owner[e])] += boundaryCoeffs[e - ni];
+    }
     std::vector<double> x = psi->internal;
-    std::vector<linalg::SolverPerformance> perfs{solveOne(m, d, upper, lower, x, b, controls, psi->name)};
+    std::vector<linalg::SolverPerformance> perfs{solveOne(m, d, upper, lower, x, b, controls, psi->name, iface)};
     psi->internal = x;
     psi->evaluate();
     return perfs;
 }
 
+// v1912 faMatrix<Type>::solve (vectors): addBoundarySource with couples
+// (coupled patches add boundaryCoeffs times their stored neighbour values),
+// then per component the interfaces add boundaryCoeffs times the
+// neighbours' current values to the source once more, and the generic
+// processorFaPatchField adds coeffs*neighbour in the row products (the
+// neighbour's coefficient is +boundaryCoeffs).
 template <>
 std::vector<linalg::SolverPerformance> FaMatrix<P3>::solve(const linalg::SolverControls& controls) {
     const FaMesh& m = *psi->mesh;
     const std::size_t ni = static_cast<std::size_t>(m.nInternalEdges());
     std::vector<P3> src = source;
     for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
-        src[static_cast<std::size_t>(m.owner[e])] += boundaryCoeffs[e - ni];
+        src[static_cast<std::size_t>(m.owner[e])] +=
+            m.coupled(e) ? cmptMultiply(boundaryCoeffs[e - ni], psi->boundaryValue(e)) : boundaryCoeffs[e - ni];
+    std::vector<P3> fresh;
+    if (m.hasProcessorPatches()) fresh = m.neighbourValues(psi->internal);
     std::vector<linalg::SolverPerformance> perfs;
     static const char* names[] = {"x", "y", "z"};
     for (std::size_t c = 0; c < 3; ++c) {
         std::vector<double> d = diag;
         for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
             d[static_cast<std::size_t>(m.owner[e])] += internalCoeffs[e - ni][c];
-        std::vector<double> b(src.size()), x(src.size());
+        std::vector<double> b(src.size()), x(src.size()), iface;
         for (std::size_t i = 0; i < src.size(); ++i) {
             b[i] = src[i][c];
             x[i] = psi->internal[i][c];
         }
-        perfs.push_back(solveOne(m, d, upper, lower, x, b, controls, psi->name + names[c]));
+        for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e) {
+            if (!m.coupled(e)) continue;
+            b[static_cast<std::size_t>(m.owner[e])] += boundaryCoeffs[e - ni][c] * fresh[e][c];
+            iface.push_back(boundaryCoeffs[e - ni][c]);
+        }
+        perfs.push_back(solveOne(m, d, upper, lower, x, b, controls, psi->name + names[c], iface, true));
         for (std::size_t i = 0; i < src.size(); ++i) psi->internal[i][c] = x[i];
     }
     psi->evaluate();

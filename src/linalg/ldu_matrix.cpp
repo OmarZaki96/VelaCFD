@@ -196,6 +196,16 @@ void LduMatrix::residual(Span<scalar> r, Span<const scalar> x, Span<const scalar
 void LduMatrix::sumA(Span<scalar> s) const {
     const LduMatrixView A = view();
     scalar* ps = s.data();
+    if (const scalar* iface = sumAInterfaces_) {
+        parallel_for(
+            A.addr.nCells, VELA_LAMBDA(label c) {
+                scalar t = A.diag[c];
+                for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k)
+                    if (!A.addr.isInterfaceEntry(A.addr.rowEntries[k])) t += A.rowCoeff(k);
+                ps[c] = t + iface[c];
+            });
+        return;
+    }
     parallel_for(
         A.addr.nCells, VELA_LAMBDA(label c) {
             scalar t = A.diag[c];

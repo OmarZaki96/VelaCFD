@@ -27,6 +27,10 @@
 #     cylinder, each output file compared (floats to 2e-5, as printed) and
 #     the functionObjectProperties; a cylinder run restarted half way
 #     against v1912's restart.
+#   - decomposed runs (mpirun -parallel) against v1912's decomposed runs:
+#     planeTransport on 2 processors, sphereTransport on 8 (points shared
+#     by more than two processors) and 10 cylinder steps on 2, every
+#     processor's internal and patch values (processor patches included).
 # VelaCFD runs with -strict, so the entries OpenFOAM does not read either
 # (faSchemes snGradSchemes, faSolution PISO/SIMPLE, unused grad entries)
 # are removed from the cases.
@@ -294,6 +298,81 @@ for entry in "${cases[@]}"; do
         fi
     fi
 done
+
+# --- decomposed runs -------------------------------------------------------------
+# decomposePar (method simple), then OpenFOAM and VelaCFD each with
+# mpirun -np N -parallel; every processor's area fields (internal values
+# and patch values, processor patches included) compared. sphereTransport
+# on 8 processors (2 2 2) has points shared by more than two processors.
+# The cylinder runs 10 steps (the film's round-off floor grows quickly, see
+# above). Controls as for the serial cases (scaled mesh before
+# decomposition, rhol). Skipped when mpirun is missing or VelaCFD was built
+# without MPI. (areaWrite is not supported in decomposed runs: the
+# function objects are removed.)
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+parCases=("planeTransport 2 2_1_1 3,6 Cs 1e-10 scale 1.001"
+    "sphereTransport 8 2_2_2 3,6 Cs 1e-10 scale 1.001"
+    "cylinder 2 2_1_1 0.002 h,Us,ps,phis 1e-5 constant/transportProperties rhol")
+if ! command -v mpirun > /dev/null || ! command -v decomposePar > /dev/null; then
+    echo "== decomposed runs: SKIPPED (mpirun or decomposePar not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== decomposed runs: SKIPPED (VelaCFD built without MPI)"
+else
+    for entry in "${parCases[@]}"; do
+        read -r name n split times fields tol cfile ckey <<<"$entry"
+        if [ -n "${VELA_CASES:-}" ] && ! [[ parallel_$name =~ $VELA_CASES ]]; then continue; fi
+        o="$WORK/${name}_par"
+        a=$(app "$WORK/$name")
+        for k in "" _vela _control; do
+            rm -rf "${o:?}$k" && cp -r "$WORK/$name" "$o$k"
+            rm -rf "$o$k"/[1-9]* "$o$k"/0.[0-9]* "$o$k"/postProcessing "$o$k"/log.* "$o$k"/processor*
+            fdRemove "$o$k/system/controlDict" functions
+            if [ "$name" = cylinder ]; then
+                fd -entry endTime -set 0.002 "$o$k/system/controlDict"
+                fd -entry writeInterval -set 10 "$o$k/system/controlDict"
+            fi
+            cat > "$o$k/system/decomposeParDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $n;
+method simple;
+simpleCoeffs { n (${split//_/ }); delta 0.001; }
+EOF
+        done
+        if [ "$cfile" = scale ]; then
+            (cd "${o}_control" && transformPoints -scale "($ckey $ckey $ckey)" > log.transformPoints 2>&1) ||
+                { echo "${name}_par: transformPoints failed"; fail=1; continue; }
+        else
+            perturb "${o}_control/$cfile" "$ckey" 1.001 > /dev/null
+        fi
+        for k in "" _vela _control; do
+            (cd "$o$k" && decomposePar > log.decomposePar 2>&1) || { echo "${name}_par: decomposePar failed"; fail=1; continue 2; }
+        done
+        (cd "$o" && $MPIRUN -np "$n" "$a" -parallel > "log.$a" 2>&1 < /dev/null) ||
+            { echo "${name}_par: OpenFOAM decomposed run failed"; tail "$o/log.$a"; fail=1; continue; }
+        echo "== ${name}_par ($n processors, vela -parallel as $a, t = $times)"
+        for k in _vela _control; do
+            (cd "$o$k" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null) ||
+                { echo "${name}_par: vela decomposed run ($k) failed"; tail -3 "$o$k/log.vela"; fail=1; continue 2; }
+        done
+        grep -q "^VelaCFD .* vela ($a)" "${o}_vela/log.vela" || { echo "  vela did not run $a"; fail=1; }
+        crc=0
+        for t in ${times//,/ }; do
+            # shellcheck disable=SC2086
+            python3 "$HERE/compare_decomposed.py" "${o}_vela" "$o" "$t" "$tol" ${fields//,/ } || fail=1
+            # shellcheck disable=SC2086
+            python3 "$HERE/compare_decomposed.py" "${o}_control" "$o" "$t" "$tol" ${fields//,/ } \
+                > "${o}_control/compare_$t.txt" || crc=1
+        done
+        if [ "$crc" -eq 0 ]; then
+            echo "  must-fail control (${cfile##*/} $ckey): PASSED the comparison, so the gate cannot see the change"; fail=1
+        else
+            echo "  must-fail control (${cfile##*/} $ckey): detected (as required)"
+        fi
+    done
+fi
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

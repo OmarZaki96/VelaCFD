@@ -77,6 +77,17 @@ template <>
 constexpr int nComponents<P3>() {
     return 3;
 }
+// Type(pTraits<Type>::one): 1, or (1 1 1).
+template <class T>
+T unitValue();
+template <>
+inline double unitValue<double>() {
+    return 1.0;
+}
+template <>
+inline P3 unitValue<P3>() {
+    return {1.0, 1.0, 1.0};
+}
 inline double& component(double& v, int) { return v; }
 inline double component(const double& v, int) { return v; }
 inline double& component(P3& v, int d) { return v[static_cast<std::size_t>(d)]; }

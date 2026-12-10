@@ -25,8 +25,9 @@ byte as v1912 does: a boundary edge goes to the first entry whose two
 volume patches are the patches of the faces that meet at the edge, edges
 that match no entry go to a patch `undefined`, and entries that get no edge
 are dropped. Area patch types `patch`, `symmetry` and `empty` are
-supported; processor, cyclic and wedge area patches are refused, as are
-edges shared by more than two area faces.
+supported, and processor patches in decomposed runs (below); cyclic and
+wedge area patches are refused, as are edges shared by more than two area
+faces.
 
 `vela checkFaMesh [-case <dir>]` prints v1912's report (from `Time = ` on,
 the same lines and numbers).
@@ -102,6 +103,37 @@ normals; the loop's `convergence` dictionary never ends the loop (it looks
 at the volume mesh's solver performance, which finite-area solves never
 fill).
 
+## Decomposed runs
+
+`decomposePar` (v1912) decomposes the area mesh with the volume mesh:
+`processorN/constant/faMesh` holds each processor's faces and
+`processor` area patches (`myProcNo`, `neighbProcNo`; edge i of a patch
+meets edge i of its neighbour's). `mpirun -np N vela -parallel` runs
+surfactantFoam, sphereSurfactantFoam and liquidFilmFoam on them as v1912
+does:
+
+- geometry: the interpolation weight and delta coefficient of a processor
+  edge follow v1912's `processorFaPatch` (from the neighbour face centre
+  projected on the edge normal); processor edges have no non-orthogonal
+  correction vectors; the neighbour's face frame transforms vectors across
+  the edge. Point normals add the neighbour's partial sums on processor
+  points, and a point shared by more than two processors sums over all of
+  them;
+- area fields read their processor values as written (`decomposePar`
+  writes `uniform 0`, and v1912 does not evaluate them on reading), so the
+  first step sees the same stale neighbour values as v1912 (in
+  sphereSurfactantFoam the initial `Us` keeps zero processor values while
+  `Cs` gets its neighbour values);
+- matrices: scalar equations couple like a finite-volume processor patch;
+  vector equations (liquidFilmFoam's `Us`) follow v1912's generic
+  processor patch field, which adds the coupling coefficients and puts the
+  neighbour's stored and fresh values into the source (a lagged coupling).
+  Normalised residuals match v1912's decomposed run to about 1e-13;
+- printed sums over internal edges (mean Courant number) leave out the
+  processor edges, as v1912 does.
+
+`areaWrite` is refused in decomposed runs.
+
 ## Function objects: areaWrite
 
 The finite-area solvers run v1912's `areaWrite` function object (any other
@@ -170,6 +202,13 @@ OpenFOAM v1912 and VelaCFD on the three finiteArea tutorials:
   (all 15 liquidFilmFoam fields), every file compared with v1912's (the
   float values to 2e-5, as printed), plus the functionObjectProperties;
   and a cylinder run restarted half way, compared with v1912's restart.
+
+- decomposed runs against v1912's decomposed runs, every processor's
+  internal and patch values (processor patches included): planeTransport
+  on 2 processors and sphereTransport on 8 (2x2x2, points shared by more
+  than two processors) at 1e-10 (they agree to about 1e-13), and 10
+  cylinder steps on 2 at 1e-5 (they agree to 4e-7, the same as the serial
+  runs after 10 steps).
 
 Each comparison has a must-fail control (a property changed by 0.1%, or the
 mesh scaled by 1.001), a determinism check (binary output, identical bytes

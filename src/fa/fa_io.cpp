@@ -80,7 +80,7 @@ std::vector<io::PatchInfo> patchInfos(const FaMesh& mesh) {
         io::PatchInfo pi;
         pi.name = p.name;
         pi.type = p.type;
-        if (p.type == "symmetry" || p.type == "empty") pi.groups.push_back(p.type);
+        if (p.type == "symmetry" || p.type == "empty" || p.type == "processor") pi.groups.push_back(p.type);
         infos.push_back(std::move(pi));
     }
     return infos;
@@ -149,6 +149,13 @@ AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, 
             pf.writeDict.set("refValue", pd.dict.lookupStream("refValue"));
             pf.writeDict.set("refGradient", pd.dict.lookupStream("refGradient"));
             pf.writeDict.set("valueFraction", pd.dict.lookupStream("valueFraction"));
+        } else if (patch.processor()) {
+            if (pd.type != "processor")
+                throw std::runtime_error(path + ": patch " + patch.name +
+                                         " is a processor patch but its field type is " + pd.type);
+            // The values as written (not evaluated on reading, as v1912).
+            pf.kind = BcKind::Processor;
+            pf.value = entry("value");
         } else if (pd.type == "symmetry" || pd.type == "slip") {
             pf.kind = BcKind::Symmetry;
             pf.value.assign(n, zeroValue<T>());
@@ -180,7 +187,7 @@ io::FieldData areaFieldData(const AreaField<T>& f) {
         pd.type = pf.type;
         pd.dict = pf.writeDict;
         pd.hasValue = pf.kind == BcKind::FixedValue || pf.kind == BcKind::Calculated || pf.kind == BcKind::Mixed ||
-                      pf.kind == BcKind::InletOutlet;
+                      pf.kind == BcKind::InletOutlet || pf.kind == BcKind::Processor;
         if (pd.hasValue) pd.value = flatten(pf.value, pd.valueUniform);
         fd.patches.push_back(std::move(pd));
     }
@@ -201,8 +208,8 @@ io::FieldData edgeFieldData(const FaMesh& mesh, const std::string& name, const i
         pd.name = p.name;
         // Constraint patches (symmetry, empty) take their own type and
         // write no value.
-        pd.type = p.type == "empty" || p.type == "symmetry" ? p.type : "calculated";
-        pd.hasValue = pd.type == "calculated";
+        pd.type = p.type == "empty" || p.type == "symmetry" || p.type == "processor" ? p.type : "calculated";
+        pd.hasValue = pd.type == "calculated" || pd.type == "processor";
         std::vector<double> v(values.begin() + p.start, values.begin() + p.start + p.size());
         if (pd.hasValue) pd.value = flatten(v, pd.valueUniform);
         fd.patches.push_back(std::move(pd));
@@ -226,7 +233,7 @@ bool readEdgeScalarField(const std::string& dataDir, const std::string& time, co
         const FaPatch& patch = mesh.patches[p];
         const io::PatchFieldData& pd = fd.patches[p];
         const std::size_t n = static_cast<std::size_t>(patch.size());
-        if (pd.type != "calculated" && pd.type != "symmetry" && pd.type != "empty")
+        if (pd.type != "calculated" && pd.type != "symmetry" && pd.type != "empty" && pd.type != "processor")
             io::refuse("finiteArea", path + ": patch " + patch.name + ": faePatchField type " + pd.type);
         // faePatchField dictionary constructor: value if present, else zero.
         if (pd.type != "empty" && pd.dict.found("value")) {
@@ -259,7 +266,12 @@ io::FieldData volFieldFromArea(const PolyMesh& mesh, const FaMesh& fa, const std
         io::PatchFieldData pd;
         pd.name = mesh.patches[p].name;
         const std::string& t = mesh.patches[p].type;
-        if (io::isConstraintPatchType(t)) {
+        if (t == "processor") {
+            // Created as dimensioned(Zero) and never evaluated.
+            pd.type = t;
+            pd.hasValue = true;
+            pd.value = flatten(bvals[p], pd.valueUniform);
+        } else if (io::isConstraintPatchType(t)) {
             if (t != "empty" && t != "symmetry" && t != "symmetryPlane" && t != "wedge")
                 io::refuse("finiteArea", "volume field " + name + " on " + t + " patch " + pd.name);
             pd.type = t;

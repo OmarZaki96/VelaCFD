@@ -15,6 +15,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::solvers {
 
@@ -139,12 +140,24 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
     };
     Cs_ = fa::readAreaField<double>(case_.dataDir(), t0.name, "Cs", m, lookup);
     if (sphere_) {
-        if (m.nBoundaryEdges() > 0)
-            io::refuse(app, "an area mesh with boundary edges (the tutorial's sphere is closed)");
+        label nb = 0;
+        for (const fa::FaPatch& p : m.patches) nb += p.processor() ? 0 : p.size();
+        if (nb > 0) io::refuse(app, "an area mesh with boundary edges (the tutorial's sphere is closed)");
         // Cs = Cs0*(1 + x/|R|), Ds = 1, Us from the potential flow round a sphere.
         for (std::size_t i = 0; i < Cs_.internal.size(); ++i) {
             const fa::P3& R = m.Cf[i];
             Cs_.internal[i] = 1.0 * (1.0 + R[0] / fa::mag(R));
+        }
+        // The expression sets the processor patches too (from the area
+        // centres' processor values, the neighbours' centres). Us below is
+        // set face by face only: its processor values stay zero, also in
+        // phis = interpolate(Us) & Le (as v1912).
+        for (std::size_t p = 0; p < Cs_.bf.size(); ++p) {
+            if (!Cs_.coupled(p)) continue;
+            for (std::size_t i = 0; i < Cs_.bf[p].value.size(); ++i) {
+                const fa::P3& R = m.nbrCf[Cs_.edgeOf(p, i)];
+                Cs_.bf[p].value[i] = 1.0 * (1.0 + R[0] / fa::mag(R));
+            }
         }
         Ds_ = 1.0;
         Us_ = fa::AreaField<fa::P3>(m, "Us", dimsOf({0, 1, -1}), fa::P3{0, 0, 0});
@@ -195,6 +208,7 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
 void SurfactantSolver::logMass() {
     double sum = 0;
     for (std::size_t i = 0; i < Cs_.internal.size(); ++i) sum += Cs_.internal[i] * mesh_->S[i];
+    sum = fa::reduceSum(sum);
     io::DimensionSet d = Cs_.dims;
     d.exponents[1] += 2;
     log_ << "Total mass of surfactant: sum((Cs*S)) " << d.toString() << " " << num(sum, precision_) << "\n";
@@ -402,9 +416,11 @@ LiquidFilmSolver::LiquidFilmSolver(const std::string& caseDir, std::ostream& log
         Gs_[i] = g_ - n * fa::dot(n, g_);
         Gn_.internal[i] = fa::mag(g_ - Gs_[i]);
     }
+    // (Processor patches of faceAreaNormals hold the neighbours' normals.)
     for (std::size_t p = 0; p < Gn_.bf.size(); ++p)
         for (std::size_t i = 0; i < Gn_.bf[p].value.size(); ++i) {
-            const fa::P3& n = m.Ne[Gn_.edgeOf(p, i)];
+            const std::size_t e = Gn_.edgeOf(p, i);
+            const fa::P3& n = Gn_.coupled(p) ? m.nbrNf[e] : m.Ne[e];
             const fa::P3 gs = g_ - n * fa::dot(n, g_);
             Gn_.bf[p].value[i] = fa::mag(g_ - gs);
         }
@@ -412,12 +428,14 @@ LiquidFilmSolver::LiquidFilmSolver(const std::string& caseDir, std::ostream& log
     computePs(false);
     {
         const fa::P3 gHat = g_ / fa::mag(g_);
-        double vmin = 0, vmax = 0;
+        double vmin = 1e300, vmax = -1e300;
         for (std::size_t i = 0; i < m.Nf.size(); ++i) {
             const double v = fa::dot(m.Nf[i], gHat);
-            if (i == 0 || v < vmin) vmin = v;
-            if (i == 0 || v > vmax) vmax = v;
+            vmin = std::min(vmin, v);
+            vmax = std::max(vmax, v);
         }
+        vmin = fa::reduceMin(vmin);
+        vmax = fa::reduceMax(vmax);
         log_ << "View factor: min = min((faceAreaNormals&(g|mag(g)))) [0 0 0 0 0 0 0] " << num(vmin, precision_)
              << " max = max((faceAreaNormals&(g|mag(g)))) [0 0 0 0 0 0 0] " << num(vmax, precision_) << "\n";
     }
@@ -459,12 +477,16 @@ void LiquidFilmSolver::computePs(bool correct) {
     // zeroGradient); correctBoundaryConditions only inside the loop.
     const fa::FaMesh& m = *mesh_;
     const std::vector<double> lap = fa::facLaplacian(h_, laplacianCorrected_);
+    // The laplacian's processor patches hold the neighbours' values.
+    const std::vector<double> lapN = m.neighbourValues(lap);
     for (std::size_t i = 0; i < ps_.internal.size(); ++i)
         ps_.internal[i] = rhol_ * Gn_.internal[i] * h_.internal[i] - sigma_ * lap[i];
     for (std::size_t p = 0; p < ps_.bf.size(); ++p)
-        for (std::size_t i = 0; i < ps_.bf[p].value.size(); ++i)
+        for (std::size_t i = 0; i < ps_.bf[p].value.size(); ++i) {
+            const std::size_t e = ps_.edgeOf(p, i);
             ps_.bf[p].value[i] = rhol_ * Gn_.bf[p].value[i] * h_.bf[p].value[i] -
-                                 sigma_ * lap[static_cast<std::size_t>(m.owner[ps_.edgeOf(p, i)])];
+                                 sigma_ * (ps_.coupled(p) ? lapN[e] : lap[static_cast<std::size_t>(m.owner[e])]);
+        }
     if (correct) ps_.evaluate();
 }
 
@@ -507,19 +529,23 @@ int LiquidFilmSolver::run() {
         const int nIter = loopIterations(faSolution_, time_->value(), time_->deltaT());
         // surfaceCourantNo.H (max over boundary edges too, sums internal).
         double coNum = 0, meanCoNum = 0, velMag = 0;
-        if (ni > 0) {
-            double mx = 0, sumF = 0, sumL = 0, vm = 0;
+        if (ni > 0 || parallel::active()) {
+            double mx = -1e300, sumF = 0, sumL = 0, vm = -1e300;
             for (std::size_t e = 0; e < ne; ++e) {
                 const double f = m.deltaCoeffs[e] * std::fabs(phis_[e]);
                 const double c = f / m.magLe[e];
                 const double v = std::fabs(phis_[e]) / m.magLe[e];
-                if (e == 0 || c > mx) mx = c;
-                if (e == 0 || v > vm) vm = v;
+                mx = std::max(mx, c);
+                vm = std::max(vm, v);
                 if (e < ni) {
                     sumF += f;
                     sumL += m.magLe[e];
                 }
             }
+            mx = fa::reduceMax(mx);
+            vm = fa::reduceMax(vm);
+            sumF = fa::reduceSum(sumF);
+            sumL = fa::reduceSum(sumL);
             coNum = mx * time_->deltaT();
             meanCoNum = (sumF / sumL) * time_->deltaT();
             velMag = vm;
@@ -528,12 +554,13 @@ int LiquidFilmSolver::run() {
              << " velocity magnitude: " << num(velMag, precision_) << "\n";
         // capillaryCourantNo.H
         {
-            double mx = 0;
+            double mx = -1e300;
             for (std::size_t e = 0; e < ne; ++e) {
                 const double dc = m.deltaCoeffs[e];
                 const double v = std::sqrt(2 * M_PI * sigma_ * (dc * dc) * dc / rhol_);
-                if (e == 0 || v > mx) mx = v;
+                mx = std::max(mx, v);
             }
+            mx = fa::reduceMax(mx);
             log_ << "Max Capillary Courant Number = " << num(mx * time_->deltaT(), precision_) << "\n\n";
         }
         // setDeltaT.H
@@ -596,9 +623,10 @@ int LiquidFilmSolver::run() {
                 rA.internal[i] = 1.0 / (rhol_ * UsA[i]);
                 psRA.internal[i] = ps_.internal[i] / (rhol_ * UsA[i]);
             }
+            const std::vector<double> UsAN = m.neighbourValues(UsA);
             for (std::size_t p = 0; p < rA.bf.size(); ++p)
                 for (std::size_t i = 0; i < rA.bf[p].value.size(); ++i) {
-                    const double a = UsA[rA.edgeFace(p, i)];
+                    const double a = rA.coupled(p) ? UsAN[rA.edgeOf(p, i)] : UsA[rA.edgeFace(p, i)];
                     rA.bf[p].value[i] = 1.0 / (rhol_ * a);
                     psRA.bf[p].value[i] = ps_.bf[p].value[i] / (rhol_ * a);
                 }

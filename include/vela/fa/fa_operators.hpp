@@ -95,6 +95,17 @@ struct FaMatrix {
         }
         for (std::size_t p = 0; p < psi->bf.size(); ++p) {
             if (psi->bf[p].kind == BcKind::Empty) continue;
+            if (psi->coupled(p)) {
+                // Coupled: diagonal and off-diagonal contributions (first
+                // component), the diagonal part removed again below.
+                for (std::size_t i = 0; i < psi->bf[p].value.size(); ++i) {
+                    const std::size_t e = psi->edgeOf(p, i);
+                    const std::size_t c = static_cast<std::size_t>(m.owner[e]);
+                    diag[c] += component(internalCoeffs[e - ni], 0);
+                    sumOff[c] += std::fabs(component(boundaryCoeffs[e - ni], 0));
+                }
+                continue;
+            }
             for (std::size_t i = 0; i < psi->bf[p].value.size(); ++i) {
                 const std::size_t e = psi->edgeOf(p, i);
                 const std::size_t c = static_cast<std::size_t>(m.owner[e]);
@@ -109,6 +120,13 @@ struct FaMatrix {
         for (std::size_t i = 0; i < diag.size(); ++i) {
             diag[i] = diag[i] > sumOff[i] ? diag[i] : sumOff[i];
             diag[i] /= alpha;
+        }
+        for (std::size_t p = 0; p < psi->bf.size(); ++p) {
+            if (!psi->coupled(p)) continue;
+            for (std::size_t i = 0; i < psi->bf[p].value.size(); ++i) {
+                const std::size_t e = psi->edgeOf(p, i);
+                diag[static_cast<std::size_t>(m.owner[e])] -= component(internalCoeffs[e - ni], 0);
+            }
         }
         for (std::size_t i = 0; i < diag.size(); ++i) source[i] = source[i] + (diag[i] - D0[i]) * psi->internal[i];
     }
@@ -145,9 +163,11 @@ struct FaMatrix {
             lh[l] = lh[l] - upper[e] * psi->internal[u];
         }
         for (std::size_t i = 0; i < h.size(); ++i) h[i] = h[i] + (lh[i] + source[i]);
+        // addBoundarySource: coupled patches times the neighbour values.
         for (std::size_t e = ni; e < ne; ++e) {
             const std::size_t c = static_cast<std::size_t>(m.owner[e]);
-            h[c] = h[c] + boundaryCoeffs[e - ni];
+            h[c] = h[c] + (m.coupled(e) ? cmptMultiply(boundaryCoeffs[e - ni], psi->boundaryValue(e))
+                                        : boundaryCoeffs[e - ni]);
         }
         for (std::size_t i = 0; i < h.size(); ++i) h[i] = h[i] / m.S[i];
         return h;
@@ -165,7 +185,9 @@ struct FaMatrix {
             if (psi->bf[p].kind == BcKind::Empty) continue;
             for (std::size_t i = 0; i < psi->bf[p].value.size(); ++i) {
                 const std::size_t e = psi->edgeOf(p, i);
-                f[e] = cmptMultiply(internalCoeffs[e - ni], psi->pif(p, i)) - boundaryCoeffs[e - ni];
+                f[e] = cmptMultiply(internalCoeffs[e - ni], psi->pif(p, i)) -
+                       (psi->coupled(p) ? cmptMultiply(boundaryCoeffs[e - ni], psi->bf[p].value[i])
+                                        : boundaryCoeffs[e - ni]);
             }
         }
         return f;
@@ -200,8 +222,20 @@ EdgeField<T> interpolate(const AreaField<T>& f, const std::vector<double>& w) {
                          w[e] * transform(tt[1], f.internal[static_cast<std::size_t>(m.owner[e])]) +
                              (1 - w[e]) * transform(tt[2], f.internal[static_cast<std::size_t>(m.neighbour[e])]));
     }
-    for (std::size_t p = 0; p < f.bf.size(); ++p)
-        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) r[f.edgeOf(p, i)] = f.bf[p].value[i];
+    for (std::size_t p = 0; p < f.bf.size(); ++p) {
+        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) {
+            const std::size_t e = f.edgeOf(p, i);
+            if (f.coupled(p)) {
+                // Coupled patches: the internal-edge formula with the
+                // neighbour's value (processor patch values).
+                const auto& tt = m.transforms[e];
+                r[e] = transform(transposed(tt[0]), w[e] * transform(tt[1], f.pif(p, i)) +
+                                                        (1 - w[e]) * transform(tt[2], f.bf[p].value[i]));
+            } else {
+                r[e] = f.bf[p].value[i];
+            }
+        }
+    }
     return r;
 }
 template <class T>
@@ -300,6 +334,15 @@ FaMatrix<T> famDiv(const EdgeField<double>& phi, AreaField<T>& psi, const std::v
     const std::size_t ni = static_cast<std::size_t>(m.nInternalEdges());
     for (std::size_t p = 0; p < psi.bf.size(); ++p) {
         if (psi.bf[p].kind == BcKind::Empty) continue;
+        if (psi.coupled(p)) {
+            // coupledFaPatchField value coefficients with the scheme's weights.
+            for (std::size_t i = 0; i < psi.bf[p].value.size(); ++i) {
+                const std::size_t e = psi.edgeOf(p, i);
+                a.internalCoeffs[e - ni] = phi[e] * (unitValue<T>() * w[e]);
+                a.boundaryCoeffs[e - ni] = -phi[e] * (unitValue<T>() * (1.0 - w[e]));
+            }
+            continue;
+        }
         const std::vector<T> vic = psi.valueInternalCoeffs(p);
         const std::vector<T> vbc = psi.valueBoundaryCoeffs(p);
         for (std::size_t i = 0; i < vic.size(); ++i) {
