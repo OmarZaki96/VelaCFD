@@ -75,6 +75,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela equilibriumCO` | equilibriumCO | done |
 | `vela ansysToFoam` | ansysToFoam | done (not over an existing mesh) |
 | `vela kivaToFoam` | kivaToFoam | done (no collocated points, no cyclic wedge) |
+| `vela writeMorpherCPs`, `vela writeActiveDesignVariables`, `vela computeSensitivities` | writeMorpherCPs, writeActiveDesignVariables, computeSensitivities | done (volumetricBSplines); see [below](#adjoint-optimisation-utilities) |
 
 ## setFields
 
@@ -2616,3 +2617,50 @@ synthetic grids (`tests/utilities/make_kiva_grid.py`) with every bc kind,
 KIVA-3 files, `-zHeadMin`, a 2-D wedge and the cellZoning file. A must-fail
 control gives VelaCFD alone `-zHeadMin`; unpaired wedge faces must be
 refused.
+
+## Adjoint optimisation utilities
+
+The pre- and post-processing tools of v1912's adjoint optimisation library
+(see [adjointOptimisationFoam](solvers.md#adjointoptimisationfoam)):
+
+- `vela writeMorpherCPs [-case <dir>]` builds each morphing box of
+  `constant/dynamicMeshDict` (`volumetricBSplinesMotionSolverCoeffs`, boxes
+  in keyword order) without mapping the mesh, which writes its control
+  points at the start time: `constant/controlPoints/<box>cpsBsplines<time>`
+  (compressed with `writeCompression`) and
+  `optimisation/controlPoints/<box>cpsBsplines<time>.csv`.
+- `vela writeActiveDesignVariables [-case <dir>]` keeps
+  `system/optimisationDict` as `optimisationDict.org` (comments are lost in
+  the rewrite), builds the `meshMovement` boxes as above plus their
+  parametric coordinates (`<time>/parametricCoordinates<box>`, read back
+  from that file when present and `readStoredData` is on) and writes the
+  active design variables (three per control point, boxes in order; the
+  confined ones left out) as `activeDesignVariables` in
+  `optimisation/updateMethod/<method>`. The coefficient dictionary is added
+  at the end when missing and the entry replaced in place when present.
+  The dictionary is rewritten in OpenFOAM's layout, uncompressed ASCII,
+  and `optimisation/correction/` is created. Only the `volumetricBSplines`
+  mesh movement is supported (`Bezier` is refused).
+- `vela computeSensitivities [-case <dir>] [-strict]` runs the end of an
+  `adjointOptimisationFoam` single run on the fields of the start time: for
+  each adjoint solver it evaluates and writes the objectives (log line,
+  `optimisation/objective/<time>/<name><solver>`,
+  `<time>/uniform/objectiveDict<name>` with `JMean 0`), then the
+  sensitivities (adjoint mesh movement `ma` and the surface-point or
+  volumetric B-spline sensitivities), with the same support and refusals as
+  the solver.
+
+### Validation
+
+`tests/adjoint/adjoint_utilities_validation.sh` compares with OpenFOAM
+v1912: writeMorpherCPs on the turbulent sbend tutorial that runs it and
+with a second box (files identical); writeActiveDesignVariables on the
+laminar BFGS sbend tutorial, with steepestDescent and SQP, and again on its
+own output (dictionary, back-up and control points identical, parametric
+coordinates exact); computeSensitivities on the state 40 primal and 40
+adjoint iterations of the laminar sbend sensitivity-map tutorial leave
+(tight linear solvers), with surfacePoints and volumetricBSplines
+sensitivities (objective files identical, `ma` and the sensitivities to
+6e-13). Must-fail controls (a moved box corner, a freed direction, nu
+changed by 1e-6), a determinism check and the refusals are part of the
+gate.

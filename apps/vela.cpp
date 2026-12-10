@@ -98,6 +98,7 @@
 #include "vela/utilities/foam_to_fire_mesh.hpp"
 #include "vela/utilities/foam_to_star_mesh.hpp"
 #include "vela/utilities/apply_boundary_layer.hpp"
+#include "vela/utilities/adjoint_preprocessing.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/wall_function_table.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
@@ -527,6 +528,27 @@ int main(int argc, char** argv) {
         return utilities::runMapFieldsPar(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "makeFaMesh")
         return utilities::runMakeFaMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && (std::string(argv[1]) == "writeMorpherCPs" || std::string(argv[1]) == "writeActiveDesignVariables"))
+        return utilities::runAdjointPreProcessing(argv[1], std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "computeSensitivities") {
+        apps::Options o;
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "-case" && i + 1 < argc) {
+                o.caseDir = argv[++i];
+            } else if (a == "-strict") {
+                o.strict = true;
+            } else if (a == "-help" || a == "--help") {
+                std::cout << "Usage: vela computeSensitivities [-case dir] [-strict]\n";
+                return 0;
+            } else {
+                std::cerr << "--> VelaCFD FATAL ERROR (vela computeSensitivities):\nunsupported: option " << a << "\n";
+                return 2;
+            }
+        }
+        solvers::AdjointOptimisationSolver::setSensitivitiesOnly(true);
+        return apps::runSolver<solvers::AdjointOptimisationSolver>(o, "computeSensitivities");
+    }
     if (argc > 1 && std::string(argv[1]) == "checkFaMesh")
         return utilities::runCheckFaMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "writeMeshObj")

@@ -22,6 +22,11 @@ public:
     AdjointOptimisationSolver(const std::string& caseDir, std::ostream& log);
     ~AdjointOptimisationSolver() override;
     int run() override;
+    // `vela computeSensitivities`: run() only evaluates the objectives and
+    // the sensitivities from the fields of the start time (v1912's
+    // computeSensitivities utility), solving nothing but the adjoint mesh
+    // movement.
+    static void setSensitivitiesOnly(bool on) { sensitivitiesOnly_ = on; }
 
     // One adjointSimple iteration.
     void adjointIterate();
@@ -266,6 +271,9 @@ private:
     void writeObjectiveFile(double t) const;
     fv::fvVectorMatrix adjointMomentum();
     void computeSensitivities();
+    int runSensitivitiesOnly();
+    void writeObjectiveMeanValues() const;
+    static inline bool sensitivitiesOnly_ = false;
     void readSensitivitySpec(const io::Dictionary& d, const std::string& name,
                              const std::vector<std::string>& parentPatches, SensitivitySpec& s);
     void readVolBSplines();

@@ -1256,6 +1256,10 @@ an Armijo line search (bisection, and quadratic steps with rejected trials). Wit
 solver settings the converged sensitivity map agrees to 1.4e-5 (the linear
 solvers differ, see [Linear solvers](numerics.md#linear-solvers-fvsolution)).
 
+The library's utilities (`vela writeMorpherCPs`, `vela
+writeActiveDesignVariables`, `vela computeSensitivities`) are described in
+[utilities.md](utilities.md#adjoint-optimisation-utilities).
+
 ## nonNewtonianIcoFoam
 
 As OpenFOAM v1912's solver: each time step updates the viscosity of

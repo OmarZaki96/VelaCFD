@@ -817,19 +817,8 @@ void AdjointOptimisationSolver::readVolBSplines() {
 
 void AdjointOptimisationSolver::writeControlPoints(const adjoint::VolBSplinesBox& box,
                                                    const std::string& timeName) const {
-    if (!parallel::master()) return;
-    const std::string cpsDir = case_.dir() + "/constant/controlPoints";
-    std::filesystem::create_directories(case_.dir() + "/optimisation/controlPoints");
-    std::filesystem::create_directories(cpsDir);
-    const auto numf = [this](double x) { return num(x); };
-    io::writeFileContents(case_.dir() + "/optimisation/controlPoints/" + box.name() + "cpsBsplines" + timeName + ".csv",
-                          box.cpsCsv(numf), false);
-    const io::WriteOptions o = case_.control().writeOptions();
-    std::string out = io::fileHeader("dictionary", "constant/controlPoints", box.name() + "cpsBsplines" + timeName, o);
-    out += "controlPoints   " + std::to_string(box.nCPs()) + " (";
-    for (const Vec3& c : box.controlPoints()) out += " ( " + num(c.x) + " " + num(c.y) + " " + num(c.z) + " )";
-    out += " );\n" + io::fileFooter();
-    io::writeFileContents(cpsDir + "/" + box.name() + "cpsBsplines" + timeName, out, o.compress);
+    adjoint::writeControlPoints(
+        case_.dir(), box, timeName, [this](double x) { return num(x); }, case_.control().writeOptions());
 }
 
 void AdjointOptimisationSolver::readAdjointFields() {
@@ -863,16 +852,21 @@ void AdjointOptimisationSolver::readAdjointFields() {
             pd.type == "adjointZeroInlet")
             io::refuse(pd.type, "patch " + pd.name + ": Ua condition " + pd.type + " is not implemented yet");
         AdjointVelocityPatchField::Kind k;
-        if (pd.type == "adjointWallVelocity")
+        if (pd.type == "adjointWallVelocity") {
+            // kappa and E are read by the condition (OpenFOAM writes them
+            // back) but act only on wall-function walls.
+            for (const char* key : {"kappa", "E"})
+                if (pd.dict.found(key)) (void)pd.dict.get<double>(key);
             k = AdjointVelocityPatchField::Kind::wall;
-        else if (pd.type == "adjointInletVelocity")
+        } else if (pd.type == "adjointInletVelocity") {
             k = AdjointVelocityPatchField::Kind::inlet;
-        else if (pd.type == "adjointOutletVelocity")
+        } else if (pd.type == "adjointOutletVelocity") {
             k = AdjointVelocityPatchField::Kind::outlet;
-        else if (pd.type == "adjointFarFieldVelocity")
+        } else if (pd.type == "adjointFarFieldVelocity") {
             k = AdjointVelocityPatchField::Kind::farField;
-        else
+        } else {
             continue;
+        }
         fv::PatchFieldSpec<Vec3> spec;
         spec.type = "fixedValue";
         spec.fieldName = "Ua" + fieldSuffix_;
@@ -1500,7 +1494,53 @@ void AdjointOptimisationSolver::adjointIterate() {
 
 // ---- run -------------------------------------------------------------------------------
 
+// computeSensitivities (v1912 utility): for each adjoint solver,
+// objectiveManager::updateAndWrite (objective file row and
+// <time>/uniform/objectiveDict<name>), then the sensitivities, all at the
+// start time.
+int AdjointOptimisationSolver::runSensitivitiesOnly() {
+    objectiveDir_ = case_.dir() + "/optimisation/objective/" + startTimeName_;
+    if (parallel::master()) std::filesystem::create_directories(objectiveDir_);
+    for (label k = 0; k < nAdjointSolvers(); ++k) {
+        activateAdjoint(k);
+        computeObjectives(true);
+        scalar total = 0;
+        for (const Objective& o : objectives_) {
+            log_ << o.type << " : " << num(o.J) << "\n";
+            total += o.weight * o.J;
+        }
+        log_ << "Objective function manager\n    Weighted Lagrangian  : " << num(total) << "\n\n";
+        writeObjectiveFile(time_->value());
+        writeObjectiveMeanValues();
+        computeSensitivities();
+    }
+    activateAdjoint(0);
+    logExecutionTime();
+    reportNotices(true);
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+// objective::writeMeanValue: JMean (0 unless averaged) in
+// <time>/uniform/objectiveDict<objective name>.
+void AdjointOptimisationSolver::writeObjectiveMeanValues() const {
+    if (!parallel::master()) return;
+    const std::string dir = case_.dataDir() + "/" + time_->timeName() + "/uniform";
+    std::filesystem::create_directories(dir);
+    io::WriteOptions o = case_.control().writeOptions();
+    o.binary = false;
+    for (const Objective& obj : objectives_) {
+        const std::string name = "objectiveDict" + obj.name;
+        io::writeFileContents(dir + "/" + name,
+                              io::fileHeader("dictionary", time_->timeName() + "/uniform", name, o) +
+                                  "JMean           0;\n" + io::fileFooter(),
+                              o.compress);
+    }
+}
+
 int AdjointOptimisationSolver::run() {
+    if (sensitivitiesOnly_) return runSensitivitiesOnly();
     if (steadyOpt_) return runOptimisation();
     log_ << "\nStarting time loop\n\n" << std::flush;
     objectiveDir_ = case_.dir() + "/optimisation/objective/" + startTimeName_;
@@ -3013,19 +3053,10 @@ void AdjointOptimisationSolver::writeExtraFiles(const std::string& timeDir) cons
     const io::WriteOptions o = case_.control().writeOptions();
     // sensitivitySurfacePoints writes point fields with the values in the
     // internal field and calculated (empty) boundaries.
+    std::vector<std::pair<std::string, std::string>> patches;
+    for (const auto& p : ctx_->patches()) patches.emplace_back(p.name, p.type);
     auto writePointField = [&](const std::string& name, const std::vector<double>& v, int nc) {
-        const bool vec = nc == 3;
-        std::string out = io::fileHeader(vec ? "pointVectorField" : "pointScalarField", time_->timeName(), name, o);
-        out += std::string("dimensions      [0 0 0 0 0 0 0];\n\n\ninternalField   nonuniform List<") +
-               (vec ? "vector" : "scalar") + "> \n";
-        io::appendScalarList(out, v.data(), v.size() / static_cast<std::size_t>(nc), nc, o);
-        out += ";\n\nboundaryField\n{\n";
-        for (const auto& p : ctx_->patches()) {
-            out += "    " + p.name + "\n    {\n        type            " +
-                   std::string(p.type == "empty" ? "empty" : "calculated") + ";\n    }\n";
-        }
-        out += "}\n\n\n" + io::fileFooter();
-        io::writeFileContents(timeDir + "/" + name, out, o.compress);
+        adjoint::writePointField(timeDir, time_->timeName(), name, v, nc, patches, o);
     };
     auto flatten = [](const std::vector<Vec3>& a) {
         std::vector<double> v;

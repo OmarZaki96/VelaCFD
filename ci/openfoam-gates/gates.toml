@@ -427,3 +427,10 @@ title = "Finite-area mesh tools and solvers (surfactantFoam, liquidFilmFoam) aga
 shard = "solvers-2"
 script = "tests/finiteArea/finite_area_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "adjointUtilities"
+title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVariables, computeSensitivities) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/adjoint/adjoint_utilities_validation.sh"
+estimate = 90
