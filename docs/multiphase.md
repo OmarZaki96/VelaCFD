@@ -1416,8 +1416,11 @@ differs in these places:
   `orientedType` check aborts in `phaseSystem::calcPhi`), so the gate runs
   OpenFOAM with that flag-only check disabled. The anisothermal
   `pureStationaryPhaseModel` is refused: v1912's energy equation reads its
-  velocity through a reference to a destroyed temporary. Not with
-  faceMomentum yet.
+  velocity through a reference to a destroyed temporary. With
+  faceMomentum the stationary phase has no face momentum equation (its
+  `rAUf` and `phiHbyA` are zero); a virtual mass model between a
+  stationary and a moving phase is refused there, because v1912 aborts on
+  it (it reads the stationary phase's unset `UgradU` matrix).
 
 Refused in this mode: `phaseTransfer` models other than `deposition`, the two-phase turbulence models (mixtureKEpsilon,
 continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
@@ -1444,6 +1447,7 @@ tutorials, linear solvers at 1e-13:
 | bubbleColumnDispersionGosman | bubbleColumnKEpsilon with Gosman (air in water) and constantCoefficient (water in air) | ~8e-10 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
 | column3PhaseStationary(PE) | column3Phase with the oil stationary (pureStationaryIsothermalPhaseModel), and with partialElimination | ~3e-8 |
+| column3PhaseStationary(PE)Face | the same with faceMomentum (air-water virtual mass only), 10 steps of 1e-3 s | ~5e-11 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseAttou | column3Phase with AttouFerschneider drag on four ordered pairs (all three pair forms), 0.02 s | ~7e-9 |
 | bubbleColumnDragA, B, D, F | the two-phase column with the interfacial_variant.py variants, 0.02 s (F 0.01 s: OpenFOAM's own velocities move 2e-6 with a tighter p_rgh tolerance by 0.02 s) | ~1e-8 |

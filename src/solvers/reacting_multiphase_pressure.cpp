@@ -245,6 +245,11 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             }
             for (int i = 0; i < np; ++i) {
                 const Phase& ph = phases_[I(i)];
+                if (ph.stationary) {
+                    // fillFields: phiHbyA zero.
+                    phiHbyAi[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "phiHbyA." + ph.name, scalar(0));
+                    continue;
+                }
                 const Array<Vec3> H = UEqn_[I(i)]->H();
                 fv::volVectorField Hv = calculatedV(ctx, "H");
                 {
@@ -268,6 +273,8 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     });
             }
             for (int i = 0; i < np; ++i) {
+                // Stationary phases: rAUf is zero, so is their phiKdPhif.
+                if (phases_[I(i)].stationary) continue;
                 bool first = true;
                 fv::surfaceScalarField kdPhi(ctx, "phiKdPhif", scalar(0));
                 for (std::size_t q = 0; q < mpairs_.size(); ++q) {
@@ -637,6 +644,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             // faceMomentum: U_i = reconstruct(MRF.absolute(phi_i)).
             for (int i = 0; i < np && face; ++i) {
                 Phase& ph = phases_[I(i)];
+                if (ph.stationary) continue;
                 fv::surfaceScalarField q(ctx, ph.phi->name(), scalar(0));
                 q.values() = ph.phi->values().clone();
                 if (mrf) mrf_->makeAbsolute(q);

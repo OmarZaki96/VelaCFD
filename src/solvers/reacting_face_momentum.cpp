@@ -61,6 +61,14 @@ void TwoPhaseEulerSolver::refuseFaceMomentum() const {
         io::refuse("twoPhaseEulerFoamFaceMomentum", "PIMPLE faceMomentum yes " + what + " is not implemented yet");
     };
     if (!reacting_) no("in twoPhaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
+    // v1912's momentumTransferf() builds UgradU only for moving phases and
+    // reads the stationary partner's in a virtual mass pair (no reference).
+    for (const MPair& pr : mpairs_)
+        if ((pr.vm[0] || pr.vm[1]) && (phases_[I(pr.a)].stationary || phases_[I(pr.b)].stationary))
+            io::refuse("twoPhaseEulerFoamFaceMomentum",
+                       "PIMPLE faceMomentum yes with a virtual mass model between a stationary and a moving phase "
+                       "has no reference behaviour (OpenFOAM v1912 aborts: it reads the stationary phase's "
+                       "unset UgradU matrix)");
 }
 
 void TwoPhaseEulerSolver::faceDragCoefficient(fv::surfaceScalarField& Kdf) const {

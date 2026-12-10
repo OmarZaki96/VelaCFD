@@ -37,7 +37,7 @@
 #                           column3Phase with partialElimination yes
 #   column3PhaseStationary(PE)  column3Phase with a stationary oil bed
 #                     (pureStationaryIsothermalPhaseModel), and with
-#                     partialElimination
+#                     partialElimination; (PE)Face: with faceMomentum
 #   column3PhaseDeposition  column3Phase with deposition of the oil onto
 #                           the water (phaseTransfer)
 #   column3PhaseLift        column3Phase with lift and wall lubrication on
@@ -431,6 +431,34 @@ ofpre[column3PhaseStationaryPE]=$ORIENTED_PRELOAD
 cases+=("column3PhaseStationaryPE 0.02")
 gate[column3PhaseStationaryPE]=3e-7
 fieldsOf[column3PhaseStationaryPE]=${fieldsOf[column3PhaseStationary]}
+# ... with faceMomentum (pUf): the stationary oil has no face momentum
+# equation (rAUf and phiHbyA zero). v1912's momentumTransferf() reads an
+# unset UgradU for a stationary phase in a virtual mass pair, so this variant
+# keeps only the air-water virtual mass (Vela refuses the others: v1912
+# aborts on them). Ten steps of 1e-3 s, as the other
+# faceMomentum columns.
+c="$WORK/column3PhaseStationaryFace"
+rm -rf "$c"
+cp -r "$WORK/column3PhaseStationary" "$c"
+python3 -c 'import re,sys; f=sys.argv[1]; s=open(f).read(); i=s.index("\nvirtualMass"); j=s.index("\n);", i); b=re.sub(r"\n *\((air in oil|oil in water)\)\s*\{[^}]*\}(?=\n|\Z)", "", s[i:j]); assert b.count("{")==1, b; open(f,"w").write(s[:i]+b+s[j:])' "$c/constant/phaseProperties"
+fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+ofpre[column3PhaseStationaryFace]=$ORIENTED_PRELOAD
+cases+=("column3PhaseStationaryFace 0.01")
+gate[column3PhaseStationaryFace]=3e-7
+fieldsOf[column3PhaseStationaryFace]=${fieldsOf[column3PhaseStationary]}
+# ... and with partialElimination (partialEliminationf skips the stationary rows).
+c="$WORK/column3PhaseStationaryPEFace"
+rm -rf "$c"
+cp -r "$WORK/column3PhaseStationaryFace" "$c"
+fd -entry PIMPLE/partialElimination -set yes "$c/system/fvSolution"
+ofpre[column3PhaseStationaryPEFace]=$ORIENTED_PRELOAD
+cases+=("column3PhaseStationaryPEFace 0.01")
+gate[column3PhaseStationaryPEFace]=3e-7
+fieldsOf[column3PhaseStationaryPEFace]=${fieldsOf[column3PhaseStationary]}
 
 # column3Phase with deposition of the oil onto the water (phaseTransfer;
 # PhaseTransferPhaseSystem). The table names the pair (oil and water) while

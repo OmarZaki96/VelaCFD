@@ -247,6 +247,9 @@ void TwoPhaseEulerSolver::multiphaseFaceCoefficients(std::vector<std::unique_ptr
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = maxS(a0(k, b), ra) * r0(k, b); });
             alphaRho0f[I(i)] = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(x));
         }
+        rAUf[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "rAUf." + ph.name, scalar(0));
+        // Stationary phases: fillFields, rAUf zero.
+        if (ph.stationary) continue;
         fv::volScalarField Af = calculated(ctx, "A");
         {
             const Array<scalar> A = UEqn_[I(i)]->A();
@@ -255,7 +258,6 @@ void TwoPhaseEulerSolver::multiphaseFaceCoefficients(std::vector<std::unique_ptr
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = pa[b ? own[ni + k] : k]; });
         }
         const fv::surfaceScalarField Aff = fv::fvc::interpolate(Af);
-        rAUf[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "rAUf." + ph.name, scalar(0));
         scalar* o = rAUf[I(i)]->values().data();
         const scalar* ar = alphaRho0f[I(i)]->values().data();
         const scalar* aa = Aff.values().data();
@@ -385,7 +387,8 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
     solvePopulationBalance(final);
     correctDiameters();
     if (!mrf_->empty())
-        for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
+        for (Phase& ph : phases_)
+            if (!ph.stationary) mrf_->correctBoundaryVelocity(*ph.U);
     for (int i = 0; i < np; ++i) continuityErrors(i);
     // PhaseTransferPhaseSystem::correct(): the phase transfer rates.
     correctPhaseTransfer();
@@ -419,6 +422,8 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
     // U_i) + MRF.DDt(U_i).
     for (int i = 0; i < np; ++i) {
         Phase& ph = phases_[I(i)];
+        // Stationary phases have no UgradU (pairs with virtual mass are refused).
+        if (ph.stationary) continue;
         fv::volVectorField& U = *ph.U;
         const std::string un = U.name();
         fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, schemes_.div("div(" + ph.phi->name() + "," + un + ")"),
@@ -464,7 +469,8 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
     }
     Array<scalar> noDrag;
     zeroedArrayS(noDrag, nc);
-    for (int i = 0; i < np; ++i) assembleMomentum(i, noDrag, Vm[I(i)], final, &vmOther[I(i)], nullptr);
+    for (int i = 0; i < np; ++i)
+        if (!phases_[I(i)].stationary) assembleMomentum(i, noDrag, Vm[I(i)], final, &vmOther[I(i)], nullptr);
     profileMark("momentum");
     const label nE = std::max<label>(1, d->getOrDefault<label>("nEnergyCorrectors", 1));
     for (label e = 0; e < nE; ++e) {

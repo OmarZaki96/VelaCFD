@@ -439,9 +439,6 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
             io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
                                                  " needs a reactingMultiphaseEulerFoam case (v1912's two-phase "
                                                  "solver builds a momentum equation for every phase)");
-        if (ph.stationary && faceMomentum_)
-            io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
-                                                 " with PIMPLE faceMomentum is not implemented yet");
         ph.isothermalPhase = t == "pureIsothermalPhaseModel" || t == "multiComponentIsothermalPhaseModel" ||
                              t == "pureStationaryIsothermalPhaseModel";
         ph.multiComponent = mc;
