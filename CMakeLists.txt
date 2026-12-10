@@ -300,6 +300,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/particle_tracks.cpp
   src/utilities/split_mesh.cpp
   src/utilities/attach_mesh.cpp
+  src/utilities/remove_faces.cpp
   src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp

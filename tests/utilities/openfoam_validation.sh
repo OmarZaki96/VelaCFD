@@ -154,6 +154,8 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   removeFaces  `vela removeFaces <faceSet>` vs v1912 removeFaces (cavity and
+#            graded box sets, mapped fields, binary, both-stop cases, control).
 #   attachMesh  `vela attachMesh` vs v1912 attachMesh on splitMesh outputs
 #            (full/3-D/constant/manual trigger, OpenFOAM aborts, control).
 #   splitMesh  `vela splitMesh <faceSet> <master> <slave>` vs v1912 splitMesh
@@ -4022,6 +4024,116 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected removeFaces; then
+    S=$WORK/remove-faces-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cav"
+    (cd "$S/cav" && blockMesh >/dev/null 2>&1)
+    # Nonuniform fields: two icoFoam steps (phi removed: surface fields are
+    # refused), restarted from the latest time.
+    cp -r "$S/cav" "$S/ico"
+    sed -i 's/^endTime .*/endTime 0.01;/; s/^writeInterval .*/writeInterval 2;/' "$S/ico/system/controlDict"
+    (cd "$S/ico" && icoFoam >/dev/null 2>&1)
+    rm -rf "$S/ico/0.01/phi" "$S/ico/0.01/uniform"
+    sed -i 's/^startFrom .*/startFrom latestTime;/' "$S/ico/system/controlDict"
+    # A graded, skewed 6x5x4 box (volume-weighted cell merges) with
+    # nonuniform T (fixedValue list on walls) and U.
+    mkdir -p "$S/box/system" "$S/box/constant" "$S/box/0"
+    cp "$S/cav/system/controlDict" "$S/cav/system/fvSchemes" "$S/cav/system/fvSolution" "$S/box/system/"
+    cat >"$S/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0)(1 0 0)(1 1.1 0)(0 1 0)(0 0 1)(1 0 1)(1 1 1.2)(0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (2 0.7 1.5));
+boundary (
+ walls { type wall; faces ((0 4 7 3)(2 6 5 1)(1 5 4 0)(3 7 6 2)); }
+ ends { type patch; faces ((0 3 2 1)(4 5 6 7)); }
+);
+EOF
+    (cd "$S/box" && blockMesh >/dev/null 2>&1)
+    python3 - "$S/box" <<'EOF'
+import math, re, sys
+d = sys.argv[1]
+nc = 120
+nw = int(re.search(r'walls\s*\{[^}]*nFaces\s+(\d+)', open(d + '/constant/polyMesh/boundary').read()).group(1))
+def hdr(cls, name):
+    return 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n    object %s;\n}\n' % (cls, name)
+T = hdr('volScalarField', 'T') + 'dimensions [0 0 0 1 0 0 0];\ninternalField nonuniform List<scalar> %d(%s);\n' % (
+    nc, ' '.join('%.6g' % (300 + math.sin(i * 0.7) * 10) for i in range(nc)))
+T += 'boundaryField\n{\n walls { type fixedValue; value nonuniform List<scalar> %d(%s); }\n ends { type zeroGradient; }\n}\n' % (
+    nw, ' '.join('%.6g' % (310 + math.cos(i * 1.3)) for i in range(nw)))
+open(d + '/0/T', 'w').write(T)
+U = hdr('volVectorField', 'U') + 'dimensions [0 1 -1 0 0 0 0];\ninternalField nonuniform List<vector> %d(%s);\n' % (
+    nc, ' '.join('(%.6g %.6g 0)' % (math.cos(i), i * 0.01) for i in range(nc)))
+U += 'boundaryField\n{\n walls { type noSlip; }\n ends { type fixedValue; value uniform (0.3 0 0); }\n}\n'
+open(d + '/0/U', 'w').write(U)
+EOF
+    cp -r "$S/box" "$S/boxBin"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/boxBin/system/controlDict"
+    rfset() {  # new-case base topoSet-actions
+        cp -r "$S/$2" "$S/$1"
+        cat >"$S/$1/system/topoSetDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( $3 );
+EOF
+        (cd "$S/$1" && topoSet >/dev/null 2>&1)
+    }
+    B='{ name fs; type faceSet; action new; source boxToFace; box'
+    SUB='{ name fs; type faceSet; action subset; source boxToFace; box'
+    rfset line cav "$B (0.049 0.02 -1) (0.051 0.07 1); }"
+    rfset cross ico "$B (0.049 0.02 -1) (0.051 0.07 1); } $SUB (-1 -1 0.004) (1 1 0.006); }
+        { name fs; type faceSet; action add; source boxToFace; box (0.02 0.049 0.004) (0.08 0.051 0.006); }"
+    rfset corner ico "$B (0.001 0.001 0.004) (0.012 0.012 0.006); }"
+    rfset topWall ico "$B (0.02 0.08 0.004) (0.06 0.0999 0.006); }"
+    rfset boundaryFace cav "$B (0.001 0.001 -1) (0.012 0.012 1); }"
+    rfset boxInner box "$B (0.3 0.2 0.2) (0.7 0.6 0.6); }"
+    rfset boxWall box "$B (-0.1 0.2 0.2) (0.7 0.6 0.6); } $SUB (0.001 -1 -1) (2 2 2); }"
+    rfset boxEnds box "$B (0.3 0.2 -0.1) (0.7 0.6 0.6); } $SUB (-1 -1 0.001) (2 2 2); }"
+    rfset boxBinary boxBin "$B (-0.1 0.2 0.2) (0.7 0.6 0.6); } $SUB (0.001 -1 -1) (2 2 2); }"
+    # Control: VelaCFD's copy has one T value changed.
+    cp -r "$S/boxWall" "$S/boxWallChanged"
+    sed -i 's/List<scalar> 120(300 /List<scalar> 120(300.001 /' "$S/boxWallChanged/0/T"
+    rfc() {  # name case vela-case expect(pass|fail) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0 orc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" removeFaces fs "$@" >../$n.log 2>&1) || rc=$?
+        { (cd "$S/of/$n" && removeFaces fs "$@" >../$n.log 2>&1); } 2>/dev/null || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   removeFaces_$n (both stop: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL removeFaces_$n: exit codes OpenFOAM $orc, vela $rc (both should fail)"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL removeFaces_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused removeFaces_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL removeFaces_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   removeFaces_$n (must-fail control failed as it should)"
+            else echo "FAIL removeFaces_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   removeFaces_$n"
+        else echo "$res" | head -5; echo "FAIL removeFaces_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    rfc line line line pass
+    rfc lineOverwrite line line pass -overwrite
+    rfc cross cross cross pass
+    rfc corner corner corner pass
+    rfc boxInner boxInner boxInner pass
+    rfc boxWall boxWall boxWall pass
+    rfc boxEnds boxEnds boxEnds pass -overwrite
+    rfc boxBinary boxBinary boxBinary pass
+    # A 2-D wall face would keep two points; a boundary face in the set.
+    rfc topWall topWall topWall fail
+    rfc boundaryFace boundaryFace boundaryFace fail
+    rfc control boxWall boxWallChanged pass
     rm -rf "${S:?}"
 fi
 

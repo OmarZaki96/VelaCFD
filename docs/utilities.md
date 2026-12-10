@@ -563,6 +563,20 @@ the tutorial Allruns (39 calls, each Allrun replayed with OpenFOAM's mesh
 tools). Every file of the case must hold the same tokens. A must-fail
 control drops the patch groups on one side.
 
+## removeFaces
+
+`vela removeFaces [-case <dir>] [-overwrite] <faceSet>` removes the internal
+faces of a faceSet by merging the cells on both sides, like OpenFOAM v1912's
+removeFaces. Every face between cells that end up in one merged cell goes
+(the faceSet `compatibleRemoves` lists them), faces that become coplanar
+neighbours across removed edges are merged into one face, and points left
+on two edges are removed. Volume fields of the start time are mapped as
+OpenFOAM maps them: a merged cell takes the volume-weighted average of its
+cells, a merged patch face the plain average of its faces. Where OpenFOAM
+stops (a boundary face in the set, a face left with two points) VelaCFD
+stops too. Surface fields, face or point zones, coupled patches and merges
+across an edge between two patches are refused.
+
 ## attachMesh
 
 `vela attachMesh [-case <dir>] [-overwrite]` runs the polyMesh's

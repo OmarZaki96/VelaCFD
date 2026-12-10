@@ -92,6 +92,7 @@
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/refine_wall_layer.hpp"
 #include "vela/utilities/refinement_level.hpp"
+#include "vela/utilities/remove_faces.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
 #include "vela/utilities/set_fields.hpp"
@@ -398,6 +399,7 @@ void printHelp() {
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
+              << "  removeFaces      remove the faces of a faceSet by merging the cells on both sides\n"
               << "  attachMesh       re-attach a detached interface from polyMesh/meshModifiers\n"
               << "  splitMesh        detach a faceSet into a master/slave patch pair (attachDetach)\n"
               << "  particleTracks   write the tracks of a cloud's parcels to VTK/particleTracks.vtk\n"
@@ -621,6 +623,8 @@ int main(int argc, char** argv) {
         return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "steadyParticleTracks")
         return utilities::runSteadyParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "removeFaces")
+        return utilities::runRemoveFaces(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "attachMesh")
         return utilities::runAttachMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "splitMesh")
