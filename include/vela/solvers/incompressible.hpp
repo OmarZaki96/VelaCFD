@@ -141,6 +141,9 @@ struct PressureCorrectorOptions {
     // limits applied after the continuity equation.
     bool parcelPRgh = false;
     const scalar* Srho = nullptr;
+    // rhoReactingBuoyantFoam's p_rgh corrector: no reference level, and
+    // correctRho, dpdt and the continuity equation after the solution.
+    bool reactingBuoyant = false;
     // sprayFoam's pEqn.H (with the legacy reactingFoam corrector): rho =
     // thermo.rho() clipped to rhoMin / rhoMax and relaxed before and after
     // the pressure solution, Srho added after the laplacian, no pressure
@@ -433,6 +436,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // An engine mesh (coldEngineFoam, XiEngineFoam): the motion of
+        // constant/engineGeometry instead of a dynamicMeshDict.
+        bool engineMesh = false;
         // The velocity and flux of one phase of a multiphase solver
         // (DPMFoam's continuous phase): U.<phase> and phi.<phase>.
         std::string phase = {};
