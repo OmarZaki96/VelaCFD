@@ -113,6 +113,7 @@
 #include "vela/utilities/refinement_level.hpp"
 #include "vela/utilities/remove_faces.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
+#include "vela/utilities/select_cells.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
 #include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
@@ -428,7 +429,8 @@ void printHelp() {
               << "  surfaceAdd       add two surfaces, merging common points\n"
               << "  surfacePatch     split surface regions at feature edges (surfacePatchDict)\n"
               << "  surfaceHookUp    stitch surfaces along close open edges (surfaceHookUpDict)\n"
-              << "  modifyMesh       split cells into pyramids at given points (modifyMeshDict)\n"
+              << "  modifyMesh       move, split or collapse mesh elements (modifyMeshDict)\n"
+              << "  selectCells      cellSets of cells cut by, inside or outside a surface (selectCellsDict)\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -621,6 +623,8 @@ int main(int argc, char** argv) {
         return utilities::runZipUpMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceLambdaMuSmooth")
         return utilities::runSurfaceLambdaMuSmooth(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "selectCells")
+        return utilities::runSelectCells(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "modifyMesh")
         return utilities::runModifyMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")

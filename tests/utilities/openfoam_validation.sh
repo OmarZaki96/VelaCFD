@@ -154,6 +154,11 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   selectCells  `vela selectCells` vs v1912 selectCells: a sphere and a
+#            tetrahedron in fine and coarse boxes, every combination of cut,
+#            inside and outside, nearDistance, several outside points; cellSets
+#            inside/outside/cutCells/selected; motionProperties refused; an
+#            outside point outside the mesh stops both; control.
 #   modifyMesh  `vela modifyMesh` vs v1912 modifyMesh: cells split into
 #            pyramids on a graded box (neighbouring cells, -overwrite, binary,
 #            a second pass on the polyhedral result), failed lookups of all
@@ -4037,6 +4042,110 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected selectCells; then
+    S=$WORK/select-cells-cases
+    rm -rf "${S:?}" && mkdir -p "$S/fine/system" "$S/fine/constant/triSurface"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/fine/system/"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }' 'scale 1;' \
+        'vertices ((0 0 0) (1 0 0) (1 0.8 0) (0 0.8 0) (0 0 0.6) (1 0 0.6) (1 0.8 0.6) (0 0.8 0.6));' \
+        'blocks (hex (0 1 2 3 4 5 6 7) (12 10 8) simpleGrading (1 1 1));' \
+        'boundary ( walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); } );' \
+        >"$S/fine/system/blockMeshDict"
+    # A twice-subdivided octahedron projected on a sphere (rotated off the
+    # mesh axes) and a tetrahedron larger than the coarse cells.
+    python3 - "$S/fine/constant/triSurface" <<'EOF'
+import sys, math
+d = sys.argv[1]
+c = (0.4713, 0.4087, 0.2931); r = 0.2317
+V = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+F = [(0, 2, 4), (2, 1, 4), (1, 3, 4), (3, 0, 4), (2, 0, 5), (1, 2, 5), (3, 1, 5), (0, 3, 5)]
+def norm(v):
+    l = math.sqrt(sum(x * x for x in v)); return tuple(x / l for x in v)
+for it in range(2):
+    mid = {}; NF = []
+    def m(a, b):
+        k = (min(a, b), max(a, b))
+        if k not in mid:
+            V.append(norm(tuple((V[a][i] + V[b][i]) / 2 for i in range(3)))); mid[k] = len(V) - 1
+        return mid[k]
+    for a, b, cc in F:
+        ab, bc, ca = m(a, b), m(b, cc), m(cc, a)
+        NF += [(a, ab, ca), (ab, b, bc), (ca, bc, cc), (ab, bc, ca)]
+    F = NF
+with open(d + '/ball.obj', 'w') as f:
+    for x, y, z in V:
+        a = 0.3; x, y = x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)
+        f.write('v %.10g %.10g %.10g\n' % (c[0] + r * x, c[1] + r * y, c[2] + r * z))
+    for t in F: f.write('f %d %d %d\n' % tuple(i + 1 for i in t))
+with open(d + '/tet.obj', 'w') as f:
+    for p in [(0.13, 0.11, 0.07), (0.91, 0.23, 0.12), (0.41, 0.73, 0.17), (0.47, 0.39, 0.55)]:
+        f.write('v %g %g %g\n' % p)
+    for t in [(1, 3, 2), (1, 2, 4), (2, 3, 4), (3, 1, 4)]: f.write('f %d %d %d\n' % t)
+EOF
+    (cd "$S/fine" && blockMesh >../blockMesh.log 2>&1) || { echo "FAIL selectCells: blockMesh failed"; fail=1; }
+    cp -r "$S/fine" "$S/coarse" && rm -rf "$S/coarse/constant/polyMesh"
+    sed -i 's/(12 10 8)/(3 3 2)/' "$S/coarse/system/blockMeshDict"
+    (cd "$S/coarse" && blockMesh >../blockMesh.log 2>&1) || { echo "FAIL selectCells: blockMesh failed"; fail=1; }
+    cp -r "$S/fine" "$S/twoD" && printf 'FoamFile { version 2.0; format ascii; class dictionary; object motionProperties; }\ntwoDMotion true;\n' \
+        >"$S/twoD/constant/motionProperties"
+    sco_ok=0
+    sco() {  # expect(pass|fail|refuse|control) name base dict-body
+        local expect=$1 n=$2 base=$3 body=$4 rc=0 orc=0
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/$base" "$S/of_$n"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object selectCellsDict; }\n%s\n' "$body" \
+            >"$S/of_$n/system/selectCellsDict"
+        cp -r "$S/of_$n" "$S/vela_$n"
+        [ "$expect" = control ] && sed -i 's/nearDistance 0.0617/nearDistance 0.0717/' "$S/vela_$n/system/selectCellsDict"
+        (cd "$S/vela_$n" && "$BUILD/vela" selectCells >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   selectCells_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL selectCells_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && selectCells >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   selectCells_$n (both stop)"
+            else echo "FAIL selectCells_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL selectCells_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL selectCells_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log") "$S/vela_$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   selectCells_$n (must-fail control failed as it should)"
+            else echo "FAIL selectCells_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then sco_ok=$((sco_ok + 1))
+        else echo "$res" | head -5; echo "FAIL selectCells_$n differs"; fail=1; fi
+    }
+    B='surface "constant/triSurface/ball.obj"; outsidePoints ((0.05 0.05 0.05)); useSurface true;'
+    T='surface "constant/triSurface/tet.obj"; outsidePoints ((0.95 0.75 0.55)); useSurface true;'
+    sco pass outside fine "$B selectCut false; selectInside false; selectOutside true; nearDistance -1;"
+    sco pass inside fine "$B selectCut false; selectInside true; selectOutside false; nearDistance -1;"
+    sco pass cutInside fine "$B selectCut true; selectInside true; selectOutside false; nearDistance -1;"
+    sco pass cutOnly fine "$B selectCut true; selectInside false; selectOutside false; nearDistance -1;"
+    sco pass cutOutside fine "$B selectCut true; selectInside false; selectOutside true; nearDistance -1;"
+    sco pass near fine "$B selectCut false; selectInside false; selectOutside true; nearDistance 0.0617;"
+    sco pass nearBig fine "$B selectCut false; selectInside false; selectOutside true; nearDistance 0.1317;"
+    sco pass nearInside fine "$B selectCut true; selectInside true; selectOutside false; nearDistance 0.0417;"
+    sco pass noSurface fine 'surface "none.obj"; outsidePoints ((0.05 0.05 0.05)); useSurface false;
+        selectCut false; selectInside false; selectOutside true; nearDistance -1;'
+    sco pass coarseBall coarse 'surface "constant/triSurface/ball.obj"; outsidePoints ((0.95 0.75 0.55)); useSurface true;
+        selectCut true; selectInside true; selectOutside false; nearDistance -1;'
+    sco pass coarseTet coarse "$T selectCut false; selectInside false; selectOutside true; nearDistance -1;"
+    sco pass fineTet fine "$T selectCut true; selectInside false; selectOutside true; nearDistance -1;"
+    sco pass threePoints fine 'surface "constant/triSurface/ball.obj"; outsidePoints ((0.95 0.75 0.55) (0.05 0.05 0.05)
+        (0.47 0.41 0.29)); useSurface true; selectCut false; selectInside false; selectOutside true; nearDistance -1;'
+    echo "ok   selectCells: $sco_ok selections identical"
+    sco refuse twoD twoD "$B selectCut false; selectInside false; selectOutside true; nearDistance -1;"
+    sco fail pointOutside fine 'surface "constant/triSurface/ball.obj"; outsidePoints ((1.5 0.5 0.5)); useSurface true;
+        selectCut false; selectInside false; selectOutside true; nearDistance -1;'
+    sco control control fine "$B selectCut false; selectInside false; selectOutside true; nearDistance 0.0617;"
     rm -rf "${S:?}"
 fi
 

@@ -669,6 +669,26 @@ the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
 `-overwrite`) with at least 10 digits. Sliding-interface matches
 (`integral`, the command-line default, and `partial`) are refused.
 
+## selectCells
+
+```bash
+vela selectCells [-case <dir>]
+```
+
+Runs OpenFOAM's selectCells on `system/selectCellsDict` (`surface`,
+`outsidePoints`, `useSurface`, `selectCut`, `selectInside`,
+`selectOutside`, `nearDistance`). Cells are classified against the
+surface as OpenFOAM's cellClassification does (cut by the surface,
+reachable from the outside points without crossing it, or inside), the
+cellSets `inside`, `outside` and `cutCells` are written, and the selected
+kinds, less cells too near the surface and the cells OpenFOAM's hanging
+cell, multiply connected edge and point rules remove, are written as the
+cellSet `selected` (in OpenFOAM's hash order). Locations on a cell face,
+surface edges meeting a mesh face at one of its edges (to round-off),
+mesh points at `nearDistance` from the surface to round-off and
+`constant/motionProperties` are refused. Validated in the `selectCells`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## modifyMesh
 
 ```bash
