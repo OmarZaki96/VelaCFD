@@ -647,6 +647,21 @@ c="$WORK/cavityStretchedNoCorrectPhi"
 newCase "$WORK/cavityStretched" "$c"
 fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
 cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# Crank-Nicolson (ocCoeff 0.9) on the deforming mesh: every ddt term, the
+# mesh flux (fvc::meshPhi, advanced at each use), the movingWallVelocity
+# walls and the face-momentum flux correction; in enthalpy and in internal
+# energy.
+for n in cavityStretched cavityEStretched; do
+    c="$WORK/${n}CN"
+    newCase "$WORK/$n" "$c"
+    fd -entry ddtSchemes/default -set 'CrankNicolson 0.9' "$c/system/fvSchemes"
+    # An accelerating wall (a constant mesh flux is its own average).
+    fd -entry boundaryField/rightWall/uniformValue \
+        -set 'table ((0 (0 0 0)) (0.02 (0.0005 0 0)) (0.04 (0.002 0 0)) (0.06 (0.0045 0 0)) (0.08 (0.008 0 0)) (0.1 (0.0125 0 0)))' \
+        "$c/0/pointDisplacement"
+done
+cases+=("cavityStretchedCN rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+cases+=("cavityEStretchedCN rhoPimpleFoam 0.05 U p T rho phi meshPhi rhoUf cellDisplacement")
 # cavityStretchedMRF: the stretched cavity with an MRF zone (20 rad/s)
 # over its middle cells.
 c="$WORK/cavityStretchedMRF"
@@ -756,6 +771,15 @@ fd -entry writeControl -set timeStep "$c/system/controlDict"
 fd -entry writeInterval -set 30 "$c/system/controlDict"
 tolerance[boxFastWall]=1e-9
 cases+=("boxFastWall rhoPimpleFoam 0.0003 U p T rho phi meshPhi rhoUf dpdt")
+# The same with Crank-Nicolson, the wall accelerating (dpdt includes the
+# off-centred mesh flux).
+c="$WORK/boxFastWallCN"
+newCase "$WORK/boxFastWall" "$c"
+fd -entry ddtSchemes/default -set 'CrankNicolson 0.9' "$c/system/fvSchemes"
+fd -entry boundaryField/right/uniformValue \
+    -set 'table ((0 (0 0 0)) (0.0001 (0.0005 0 0)) (0.0002 (0.0015 0 0)) (0.0003 (0.003 0 0)))' "$c/0/pointDisplacement"
+tolerance[boxFastWallCN]=1e-8
+cases+=("boxFastWallCN rhoPimpleFoam 0.0003 U p T rho phi meshPhi rhoUf dpdt")
 # The same restarted from 1.5e-4 (the state written there, dpdt included).
 c="$WORK/boxFastWallRestart"
 newCase "$WORK/boxFastWall" "$c"

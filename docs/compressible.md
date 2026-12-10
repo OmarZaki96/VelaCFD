@@ -171,11 +171,26 @@ see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
   wall distances follow the mesh; `moveMeshOuterCorrectors` and
   `checkMeshCourantNo` are read.
 
+`CrankNicolson <ocCoeff>` works on these moving meshes too (not with
+adaptive refinement). As in v1912, every term's `ddt0` field is advanced
+with the old and old-old cell volumes (`V00` starts as a copy of `V0` when
+the scheme is first built on the moving mesh); the mesh flux of
+`fvc::meshPhi(rho, U)` (the relative flux, `divrhoU`, `correctRhoUf`,
+`dpdt`) and of the movingWallVelocity walls is off-centred through one
+shared `meshPhiCN_0`, advanced at every one of those uses; the flux
+correction keeps the face momentum's own time derivative
+(`ddtCorrDdt0(rhoUf)`); and `ddt(psi,pcorr)` takes the coefficient
+`1 + ocCoeff` after its first step. `ddt(rho,U)` and `ddt(U)` must then be
+the same scheme (they share the mesh-flux state). `divrhoU` is evaluated
+before the time is incremented, so its mesh flux is that of the previous
+step's time index.
+
 ## Not yet supported
 
 Refused by name until implemented: local time stepping in decomposed runs
 or with coupled patches (`localEulerCoupled`). On moving meshes: other
-than Euler time schemes, local time stepping, the transonic pressure
+than Euler time schemes (CrankNicolson in rhoPimpleFoam without refinement
+is supported), local time stepping, the transonic pressure
 equation and `compressible::alphatJayatillekeWallFunction`;
 rhoSimpleFoam and the buoyant solvers refuse moving meshes.
 
@@ -222,6 +237,8 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityRotating | rhoPimpleFoam | solidBody rotatingMotion of the whole cavity (PBiCGStab for U and h) |
 | cavityFastWall | rhoPimpleFoam | the right wall recedes at 10 m/s (dt 2.5e-5, correctPhi); h convected linearly, since h is uniform to round-off after the first step and a TVD limiter would be picked by round-off (~1e-11) |
 | boxFastWall, -Restart | rhoPimpleFoam | a 70 x 35 mm box of 1 mm cells, symmetry planes, a wall receding at 10 m/s, 2 outer correctors; -Restart continues from a written time, reading dpdt (~2e-11) |
+| cavityStretchedCN, cavityEStretchedCN | rhoPimpleFoam | `CrankNicolson 0.9` on the deforming cavity, the right wall accelerating; h and e (~4e-9; without the off-centred mesh flux the results move by 6%) |
+| boxFastWallCN | rhoPimpleFoam | boxFastWall with `CrankNicolson 0.9`, the wall accelerating to 15 m/s (~1e-9) |
 | sixDoFRho, rigidBodyRho | rhoPimpleFoam | a light body (0.5 kg) on a spring in air on the floatingObject mesh, moved by sixDoFRigidBodyMotion (Newmark, line and axis constraints) or rigidBodyMotion (symplectic, Pa/Ra/Rz joints); fields and body state (~5e-11) |
 
 Each comparison has a must-fail control (viscosity x 1.001 must fail the

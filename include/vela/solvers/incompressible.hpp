@@ -361,7 +361,12 @@ public:
     // fvc::meshPhi(U): the mesh flux, or with a Crank-Nicolson ddt(U) its
     // off-centred average, which changes on every call (OpenFOAM evaluates
     // the scheme's stored average again on each use).
-    const Array<scalar>& ddtMeshPhi();
+    // timeIndex >= 0: evaluated as in that time step (rhoPimpleFoam asks
+    // for divrhoU before the time is incremented).
+    const Array<scalar>& ddtMeshPhi(long long timeIndex = -1);
+    // OpenFOAM's mesh.moving() with a Crank-Nicolson mesh flux: true once
+    // the mesh flux has been asked for after a move.
+    bool ddtMeshPhiStarted() const { return meshPhiCNStart_ >= 0; }
     bool crankNicolsonMeshPhi() const { return meshPhiPsi_ >= 0; }
     // movingWallVelocity's updateCoeffs on every such U patch (each calls
     // fvc::meshPhi(U) once). With a Crank-Nicolson ddt(U) the solvers call it

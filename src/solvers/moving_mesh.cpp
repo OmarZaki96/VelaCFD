@@ -139,10 +139,10 @@ void IncompressibleSolver::setupMeshMotion() {
     UfOld_ = Uf_.clone();
 }
 
-const Array<scalar>& IncompressibleSolver::ddtMeshPhi() {
+const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
     if (!crankNicolsonMeshPhi()) return meshPhi_;
     const label nf = ctx_->nFaces();
-    const long long ti = time_->timeIndex();
+    const long long ti = timeIndex >= 0 ? timeIndex : time_->timeIndex();
     const scalar oc = meshPhiPsi_;
     if (meshPhiCNStart_ < 0 || meshPhiCN0_.size() != nf) {
         // Created now (zero, stamped with this time index): not evaluated

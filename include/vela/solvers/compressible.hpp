@@ -85,6 +85,9 @@ struct CnDdt0 {
 struct CnStep {
     scalar rDtCoef = 0, rDtCoef0 = 0, oc = 0;
     bool evaluate = false;
+    // Moving mesh: the old and old-old cell volumes (null on a static mesh).
+    const scalar* V0 = nullptr;
+    const scalar* V00 = nullptr;
 };
 
 class CompressibleSolver : public IncompressibleSolver {
@@ -97,7 +100,8 @@ public:
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
-                       bool premixed = false, bool overset = false, bool engineMesh = false);
+                       bool premixed = false, bool overset = false, bool engineMesh = false,
+                       bool crankNicolsonMotion = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -306,6 +310,10 @@ protected:
 
     bool transient_ = false;
     bool buoyant_ = false;
+    // Crank-Nicolson time derivatives allowed on a moving mesh (the solvers
+    // validated with them pass it to the constructor).
+    bool cnMotion_ = false;
+    bool crankNicolsonOnMovingMesh() const override { return cnMotion_; }
     bool rhoIO_ = true;
     // thermoFoam: the energy equation in its transient form (ddt terms only
     // when transient), always with the iteration's own solver and
@@ -364,6 +372,9 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
+    // Crank-Nicolson flux correction on a moving mesh: OpenFOAM's
+    // ddtCorrDdt0(rhoUf) (the face momentum's own time derivative).
+    Array<Vec3> cnRhoUf_;
     Array<scalar> divRhoU_;  // moving mesh with correctPhi
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).

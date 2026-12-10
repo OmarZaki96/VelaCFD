@@ -1,0 +1,1 @@
+- rhoPimpleFoam accepts `CrankNicolson` on moving meshes (not with adaptive refinement), following OpenFOAM v1912: volume-weighted `ddt0` fields, the off-centred mesh flux shared with movingWallVelocity walls, and the face-momentum flux correction. Validated by cavityStretchedCN, cavityEStretchedCN and boxFastWallCN.
