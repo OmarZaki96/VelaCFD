@@ -27,7 +27,9 @@ public:
     // -cloud <name> (set by the app before construction).
     static std::string& cloudName();
 
-    IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: icoUncoupledKinematicParcelDyMFoam (the mesh of a
+    // dynamicMeshDict moves each step before the cloud evolves).
+    IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~IcoUncoupledKinematicParcelSolver() override;
     int run() override;
 
@@ -44,6 +46,16 @@ private:
     std::unique_ptr<fv::volScalarField> rho_, mu_;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
+    // KinematicCloud::patchData: U's boundary values and fixesValue flags.
+    void updateWallVelocity();
+    void moveMeshAndCloudGeometry();
+};
+
+// icoUncoupledKinematicParcelDyMFoam.
+class IcoUncoupledKinematicParcelDyMSolver : public IcoUncoupledKinematicParcelSolver {
+public:
+    IcoUncoupledKinematicParcelDyMSolver(const std::string& caseDir, std::ostream& log)
+        : IcoUncoupledKinematicParcelSolver(caseDir, log, true) {}
 };
 
 class UncoupledKinematicParcelSolver : public IncompressibleSolver {

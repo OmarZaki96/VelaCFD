@@ -398,6 +398,13 @@ script = "tests/lagrangian/uncoupled_kinematic_validation.sh"
 estimate = 80
 
 [[gate]]
+name = "kinematicDyM"
+title = "Kinematic cloud on a moving mesh (icoUncoupledKinematicParcelDyMFoam) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/kinematic_dym_validation.sh"
+estimate = 330
+
+[[gate]]
 name = "heterogeneous"
 title = "Heterogeneous reacting cloud (reactingHeterogenousParcelFoam) validation against OpenFOAM"
 shard = "multiphase-a"

@@ -54,7 +54,21 @@ public:
     // True if p is inside one of the tets of cell c (findTetFacePt).
     bool insideCellTets(label c, const Vec3& p) const;
 
+    // The mesh moved (polyMesh::movePoints): the solver has already moved
+    // the PolyMesh's points and recomputed the geometry this TrackMesh was
+    // made with; oldPoints are the points at the start of the time step.
+    // From now on the tracking moves the tets from the old to the new
+    // geometry across the step. The tet base points are kept (as v1912).
+    void movePoints(const std::vector<Vec3>& oldPoints);
+    bool moving() const { return moving_; }
+    // cell::centre of cell c with the points p.
+    Vec3 cellCentreOF(label c, const std::vector<Vec3>& p) const;
+
 private:
+    void buildSearch();
+    bool moving_ = false;
+    std::vector<Vec3> oldPointsHost_, ccOldHost_, ccNewHost_;
+    Array<Vec3> oldPoints_, ccOld_, ccNew_;
     const PolyMesh& mesh_;
     const MeshGeometry& geometry_;
     std::vector<label> cellOffsetsHost_, cellFacesHost_, tetBaseHost_, facePatchHost_;

@@ -2831,6 +2831,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         throw std::logic_error("cloud " + name_ + ": spray parcel data missing");
     const scalar* L = mesh_.cellLengthScale().data();
     const PatchRule* rules = rules_.data();
+    const bool wallVel = wallVel_;
+    const Vec3* wU1 = wallVel ? wallU1_.data() : nullptr;
+    const Vec3* wU0 = wallVel ? wallU0_.data() : nullptr;
+    const char* wFix = wallVel ? wallFix_.data() : nullptr;
+    label* wHit = wallVel ? wallHit_.data() : nullptr;
+    const scalar meshDt = static_cast<scalar>(meshDeltaT_);
     const scalar* rc = rho_->data();
     const Vec3* uc = U_->data();
     const scalar* mc = mu_->data();
@@ -3300,13 +3306,32 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                 Up = Vec3{};
                                 fate[i] = 1 + 2 * r.group + 1;
                             } else {
+                                // KinematicCloud::patchData: the wall's
+                                // normal and velocity (its motion on a
+                                // moving mesh; tangentially the fixed
+                                // boundary velocity of the carrier).
                                 const Vec3 nw = faceTriUnitNormal(m, s);
-                                Vec3 Ut = Up;
+                                Vec3 Uw = m.moving ? patchVelocity(m, s, meshDt) : Vec3{};
+                                if (wallVel && r.wall && wFix[s.face - m.nInternalFaces]) {
+                                    const label bf = s.face - m.nInternalFaces;
+                                    wHit[0] = 1;
+                                    const Vec3 w1 = wU1[bf], w0 = wU0[bf];
+                                    const Vec3 Ub = lerpOF(w0, w1, s.stepFraction);
+                                    auto nn = [&nw](const Vec3& v) {
+                                        return Vec3{nw.x * nw.x * v.x + nw.x * nw.y * v.y + nw.x * nw.z * v.z,
+                                                    nw.y * nw.x * v.x + nw.y * nw.y * v.y + nw.y * nw.z * v.z,
+                                                    nw.z * nw.x * v.x + nw.z * nw.y * v.y + nw.z * nw.z * v.z};
+                                    };
+                                    Uw = (nn(Uw) + Ub) - nn(Ub);
+                                }
+                                // StandardWallInteraction rebound, relative to
+                                // the wall.
+                                Vec3 Ut = Up - Uw;
                                 const scalar Un = dotOF(Ut, nw);
                                 const Vec3 Utan = Ut - Un * nw;
                                 if (Un > 0) Ut = Ut - (scalar(1) + r.e) * Un * nw;
                                 Ut = Ut - r.mu * Utan;
-                                Up = Ut;
+                                Up = Ut + Uw;
                             }
                         }
                     }
@@ -3771,6 +3796,22 @@ TimeFunction readTimeFunction(const io::Dictionary& d, const std::string& key, c
 }
 
 }  // namespace
+
+void KinematicCloud::setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld) {
+    // Called before each evolve. The old level: the previous call's values
+    // once U.oldTime() exists (lazy: only after a wall hit asked for it).
+    if (wallVel_ && wallHit_.size() && wallHit_.toHost()[0] != 0) wallOldCreated_ = true;
+    wallLazy_ = lazyOld;
+    std::vector<Vec3> w0 = Uw1;
+    if (wallPrevSet_ && (!wallLazy_ || wallOldCreated_)) w0 = wallUPrev_;
+    wallU1_.assign(Uw1);
+    wallU0_.assign(w0);
+    wallFix_.assign(fixesValue);
+    wallHit_.assign(std::vector<label>{0});
+    wallUPrev_ = Uw1;
+    wallPrevSet_ = true;
+    wallVel_ = true;
+}
 
 label KinematicCloud::findCellAtPosition(Vec3& p) const {
     label c = mesh_.findCell(p);
@@ -4938,6 +4979,9 @@ void KinematicCloud::info() const {
          << "   |Linear momentum|                = " << num(magMom) << "\n"
          << "    Linear kinetic energy           = " << num(ke) << "\n"
          << "    Average particle per parcel     = " << num(nP.empty() ? 0.0 : nSum / double(nP.size())) << "\n";
+    // No injection model: OpenFOAM's list holds one unnamed NoInjection.
+    if (injectors_.empty())
+        log_ << "    Injector :\n      - parcels added               = 0\n      - mass introduced             = 0\n";
     for (const Injector& in : injectors_)
         log_ << "    Injector " << in.name << ":\n"
              << "      - parcels added               = " << in.parcelsAddedTotal << "\n"
@@ -5089,7 +5133,18 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         // positions need the Cartesian position: computed on the host.
         std::vector<std::string> pos;
         const PolyMesh& pm = tm.mesh();
+        // On a moving mesh: particle::position() in the tet at the particle's
+        // step fraction between the old and new points. A colliding cloud's
+        // last move (the velocity half step) leaves every step fraction 0,
+        // so its positions are written in the old geometry.
+        const TrackMeshView hv = tm.moving() ? tm.hostView() : TrackMeshView{};
         for (const TrackState& s : st) {
+            if (tm.moving()) {
+                TrackState s1 = s;
+                if (colliding_) s1.stepFraction = 0;
+                pos.push_back(vec(position(hv, s1)) + " " + std::to_string(s.cell));
+                continue;
+            }
             const label* f = pm.face(s.tetFace);
             const label nfv = pm.faceSize(s.tetFace);
             label base = tm.tetBasePtIs()[static_cast<std::size_t>(s.tetFace)];
@@ -5276,15 +5331,20 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         // Steady clouds write the sub-model state of the restored copy
         // (empty: storeState/restoreState discard what the evolve recorded).
         if (transient_) {
-            if (!injectors_.empty()) {
+            if (!injectors_.empty() || !staleInjectors_.empty()) {
                 os << "injectionModel\n{\n";
-                for (std::size_t k = 0; k < injectors_.size(); ++k) {
-                    const Injector& in = injectors_[k];
-                    os << "    " << in.name << "\n    {\n        volumeTotal     " << fmt(in.volumeTotal, prec)
-                       << ";\n        massInjected    " << fmt(in.massInjected, prec) << ";\n        nInjections     "
-                       << in.nInjections << ";\n        parcelsAddedTotal " << in.parcelsAddedTotal
-                       << ";\n        timeStep0       " << fmt(in.timeStep0, prec) << ";\n    }\n";
-                }
+                auto entry = [&](const std::string& name, double vol, double mass, label nInj, label added,
+                                 double ts0) {
+                    os << "    " << name << "\n    {\n        volumeTotal     " << fmt(vol, prec)
+                       << ";\n        massInjected    " << fmt(mass, prec) << ";\n        nInjections     " << nInj
+                       << ";\n        parcelsAddedTotal " << added << ";\n        timeStep0       " << fmt(ts0, prec)
+                       << ";\n    }\n";
+                };
+                // The restored entries first (dictionary order), then new ones.
+                for (const StaleInjector& si : staleInjectors_)
+                    entry(si.name, si.volumeTotal, si.massInjected, si.nInjections, si.parcelsAddedTotal, si.timeStep0);
+                for (const Injector& in : injectors_)
+                    entry(in.name, in.volumeTotal, in.massInjected, in.nInjections, in.parcelsAddedTotal, in.timeStep0);
                 os << "}\n\n";
             }
             os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
@@ -5589,6 +5649,24 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     }
     if (std::filesystem::exists(udir + "/" + name_ + "OutputProperties")) {
         const io::Dictionary op = io::readDictionary(udir + "/" + name_ + "OutputProperties", po);
+        if (const io::Dictionary* im = op.findDict("injectionModel")) {
+            staleInjectors_.clear();
+            for (const std::string& key : im->keys()) {
+                const io::Dictionary* m = im->findDict(key);
+                if (!m) continue;
+                bool configured = false;
+                for (const Injector& in : injectors_) configured = configured || in.name == key;
+                if (configured) continue;
+                StaleInjector si;
+                si.name = key;
+                si.volumeTotal = m->getOrDefault<double>("volumeTotal", 0.0);
+                si.massInjected = m->getOrDefault<double>("massInjected", 0.0);
+                si.nInjections = static_cast<label>(m->getOrDefault<double>("nInjections", 0.0));
+                si.parcelsAddedTotal = static_cast<label>(m->getOrDefault<double>("parcelsAddedTotal", 0.0));
+                si.timeStep0 = m->getOrDefault<double>("timeStep0", 0.0);
+                staleInjectors_.push_back(si);
+            }
+        }
         if (const io::Dictionary* im = op.findDict("injectionModel"))
             for (Injector& in : injectors_)
                 if (const io::Dictionary* m = im->findDict(in.name)) {

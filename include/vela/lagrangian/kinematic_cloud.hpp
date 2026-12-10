@@ -198,6 +198,19 @@ public:
         mu_ = mu;
         Ub_ = Ub;
     }
+    // KinematicCloud::patchData's wall velocity: per boundary face, the
+    // carrier velocity's boundary value now and whether its condition fixes
+    // the value (fixesValue). A particle rebounding from a wall face that
+    // fixes U moves relative to Uw0 + f (Uw1 - Uw0) tangentially (f the
+    // particle's time fraction), plus the wall's own motion on a moving
+    // mesh. lazyOld: U.oldTime() only exists once the first such wall hit
+    // asked for it (Uw0 = Uw1 in that step), as in a solver that never
+    // otherwise uses U's old time level; else Uw0 is the previous call's
+    // Uw1. deltaT: the time step (the mesh motion's velocity).
+    void setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld);
+    void setMeshDeltaT(double deltaT) { meshDeltaT_ = deltaT; }
+    // pairCollision is active (a colliding cloud with a pair collision model).
+    bool pairCollisions() const { return collision_ != nullptr; }
     bool needsPointValues(const std::string& field) const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
     // thermal conductivity and pressure (cell values), and the carrier
@@ -422,6 +435,13 @@ private:
     std::string interactionModel_;
     std::vector<PatchRule> rulesHost_;
     Array<PatchRule> rules_;
+    // setWallVelocity
+    Array<Vec3> wallU1_, wallU0_;
+    Array<char> wallFix_;
+    Array<label> wallHit_;
+    std::vector<Vec3> wallUPrev_;
+    bool wallVel_ = false, wallLazy_ = true, wallOldCreated_ = false, wallPrevSet_ = false;
+    double meshDeltaT_ = 0;
     std::vector<std::string> groupNames_;
     mutable std::vector<WriteSum> stickMass_, escapeMass_;
     std::vector<label> stickN_, escapeN_;
@@ -489,6 +509,14 @@ private:
     };
     std::unique_ptr<SteadyState> steadyCopy_;
     std::vector<Injector> injectors_;
+    // Injection models of the restart's OutputProperties that are no longer
+    // configured: OpenFOAM keeps the restored entries and writes them back.
+    struct StaleInjector {
+        std::string name;
+        double volumeTotal = 0, massInjected = 0, timeStep0 = 0;
+        label nInjections = 0, parcelsAddedTotal = 0;
+    };
+    std::vector<StaleInjector> staleInjectors_;
     // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the
     // injection and MPPIC isotropy models draw from it.
     CloudRandom rnd_;

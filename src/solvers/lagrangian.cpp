@@ -24,10 +24,13 @@ std::string& IcoUncoupledKinematicParcelSolver::cloudName() {
     return name;
 }
 
-IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
+IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log,
+                                                                     bool movingMesh)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [movingMesh] {
           Setup s;
           s.passive = true;
+          s.movingMesh = movingMesh;
+          s.writeUf = false;
           return s;
       }()) {
     const fv::FvContext& ctx = *ctx_;
@@ -83,7 +86,49 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
         cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr,
                                muP_.size() ? &muP_ : nullptr);
     }
+    if (motion_) {
+        if (cloud_->pairCollisions())
+            io::refuse("dynamicMesh", "constant/" + cloudName() +
+                                          "Properties: pair collisions on a moving mesh are not supported yet");
+        bool coupled = false;
+        for (const auto& pt : polyMesh_->patches)
+            if (pt.type.find("cyclic") != std::string::npos) coupled = true;
+        if (coupled)
+            io::refuse("dynamicMesh", "particle tracking on a moving mesh with coupled (cyclic, AMI) patches is "
+                                      "not supported yet");
+        setupMeshMotion();
+    }
+    updateWallVelocity();
     reportNotices(false);
+}
+
+void IcoUncoupledKinematicParcelSolver::updateWallVelocity() {
+    // Per PolyMesh boundary face (the boundary arrays share its numbering).
+    const std::vector<Vec3> Ub = U_->boundary().toHost();
+    std::vector<char> fix(Ub.size(), 0);
+    for (label i = 0; i < U_->nPatches(); ++i) {
+        const auto& pf = U_->patchField(i);
+        if (!pf.fixesValue()) continue;
+        for (label k = 0; k < pf.size(); ++k) fix[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
+    }
+    cloud_->setWallVelocity(Ub, fix, true);
+}
+
+// mesh.update(); U.correctBoundaryConditions(): the points move to the new
+// time; the particles keep their barycentric coordinates and are tracked
+// through tets that move from the old to the new points across the step.
+void IcoUncoupledKinematicParcelSolver::moveMeshAndCloudGeometry() {
+    const std::vector<Vec3> oldPoints = polyMesh_->points;
+    moveMesh(false, true);
+    U_->correctBoundaryConditions();
+    polyGeometry_ = computeGeometry(*polyMesh_);
+    trackMesh_->movePoints(oldPoints);
+    if (pointInterp_) {
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        if (rhoP_.size()) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
+        if (UP_.size()) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
+        if (muP_.size()) pointInterp_->interpolate(mu_->internal(), mu_->boundary(), muP_);
+    }
 }
 
 IcoUncoupledKinematicParcelSolver::~IcoUncoupledKinematicParcelSolver() = default;
@@ -113,6 +158,11 @@ int IcoUncoupledKinematicParcelSolver::run() {
         log_ << "Time = " << time_->timeName() << "\n\n";
         mem::orderFreeBlocks();
         clearSolverRecords();
+        if (motion_) {
+            moveMeshAndCloudGeometry();
+            updateWallVelocity();
+        }
+        cloud_->setMeshDeltaT(time_->deltaT());
         log_ << "Evolving " << cloud_->name() << "\n";
         cloud_->evolve(time_->value(), time_->deltaT());
         profileMark("cloud");

@@ -438,6 +438,8 @@ protected:
         bool readP = true;
         // phi is written with U (boundaryFoam's phi is never written).
         bool writePhi = true;
+        // Moving meshes: write Uf (solvers without a mesh-face velocity do not).
+        bool writeUf = true;
         // The solved velocity field (SRF solvers: Urel).
         std::string velocityName = "U";
         // The derived solver creates the momentum transport model itself

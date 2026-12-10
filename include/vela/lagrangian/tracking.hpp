@@ -61,6 +61,16 @@ struct TrackMeshView {
     const label* facePatch = nullptr;  // patch of each boundary face (index face - nInternalFaces)
     label nInternalFaces = 0;
     label nFaces = 0;
+    // A moving mesh (polyMesh::moving()): the points at the start of the
+    // step and the cells' centres (cell::centre, not the mesh's cell
+    // centres) of the old and the new points. The tets then move linearly
+    // from the old to the new geometry across the step (particle::
+    // movingTetGeometry), and positions are taken at the particle's step
+    // fraction.
+    bool moving = false;
+    const Vec3* oldPoints = nullptr;
+    const Vec3* cellCentresOld = nullptr;
+    const Vec3* cellCentresNew = nullptr;
 };
 
 // Particle position state: barycentric coordinates in the tet (cell,
@@ -97,8 +107,40 @@ VELA_HD inline void faceTriIs(const TrackMeshView& m, label cell, label tetFace,
     tri[2] = f[otherPt];
 }
 
+// x0 + f*(x1 - x0), as OpenFOAM's vector arithmetic.
+VELA_HD inline Vec3 lerpOF(const Vec3& x0, const Vec3& x1, scalar f) {
+    return {x0.x + f * (x1.x - x0.x), x0.y + f * (x1.y - x0.y), x0.z + f * (x1.z - x0.z)};
+}
+
+// particle::movingTetGeometry: the tet at the particle's step fraction
+// (c0, b0, v10, v20) and its motion over `fraction` of the step (c1, b1,
+// v11, v21).
+VELA_HD inline void movingTetGeometry(const TrackMeshView& m, const TrackState& s, scalar fraction, Vec3 g0[4],
+                                      Vec3 g1[4]) {
+    label tri[3];
+    faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
+    const scalar f0 = s.stepFraction, f1 = fraction;
+    const Vec3 cO = m.cellCentresOld[s.cell], cN = m.cellCentresNew[s.cell];
+    g0[0] = lerpOF(cO, cN, f0);
+    g1[0] = f1 * (cN - cO);
+    for (int k = 0; k < 3; ++k) {
+        const Vec3 pO = m.oldPoints[tri[k]], pN = m.points[tri[k]];
+        g0[k + 1] = lerpOF(pO, pN, f0);
+        g1[k + 1] = f1 * (pN - pO);
+    }
+}
+
 VELA_HD inline void tetGeometry(const TrackMeshView& m, const TrackState& s, Vec3& centre, Vec3& base, Vec3& v1,
                                 Vec3& v2) {
+    if (m.moving) {
+        Vec3 g0[4], g1[4];
+        movingTetGeometry(m, s, 0, g0, g1);
+        centre = g0[0];
+        base = g0[1];
+        v1 = g0[2];
+        v2 = g0[3];
+        return;
+    }
     label tri[3];
     faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
     centre = m.cellCentres[s.cell];
@@ -143,7 +185,8 @@ VELA_HD inline Vec3 faceTriUnitNormal(const TrackMeshView& m, const TrackState& 
 
 // trackToStationaryTri: moves along x1 until a tet face is hit; returns the
 // fraction of the displacement not done (0 if the end is inside the tet).
-VELA_HD inline scalar trackToTri(const TrackMeshView& m, TrackState& s, const Vec3& x1, scalar fraction, int& tetTri) {
+VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s, const Vec3& x1, scalar fraction,
+                                           int& tetTri) {
     const Bary y0 = s.y;
     Vec3 A_a, A_b, A_c, A_d;
     tetGeometry(m, s, A_a, A_b, A_c, A_d);
@@ -196,6 +239,217 @@ VELA_HD inline scalar trackToTri(const TrackMeshView& m, TrackState& s, const Ve
     tetTri = iH;
     s.stepFraction += fraction * muH * detA;
     return iH != -1 ? scalar(1) - muH * detA : scalar(0);
+}
+
+// Roots of polynomials as OpenFOAM's linearEqn, quadraticEqn and cubicEqn
+// (the same formulas and evaluation order, so that the roots agree to the
+// bit): each root has a type (real, complex, +inf, -inf, nan).
+enum RootType : int { kRootReal = 0, kRootComplex = 1, kRootPosInf = 2, kRootNegInf = 3, kRootNan = 4 };
+struct Roots3 {
+    scalar v[3] = {0, 0, 0};
+    int t[3] = {kRootNan, kRootNan, kRootNan};
+};
+struct Root1 {
+    scalar v = 0;
+    int t = kRootNan;
+};
+VELA_HD inline scalar signOF(scalar x) { return x >= 0 ? scalar(1) : scalar(-1); }
+VELA_HD inline Root1 linearRoot(scalar a, scalar b) {
+    if (a == 0) return {0, kRootNan};
+    const scalar ab = b / kTrackVGreat;
+    if ((ab < 0 ? -ab : ab) >= (a < 0 ? -a : a)) return {0, signOF(a) == signOF(b) ? kRootNegInf : kRootPosInf};
+    return {-b / a, kRootReal};
+}
+VELA_HD inline void quadraticRoots(scalar a, scalar b, scalar c, Root1 r[2]) {
+    if (a == 0) {
+        r[0] = linearRoot(b, c);
+        r[1] = {0, kRootNan};
+        return;
+    }
+    const scalar disc = b * b / 4 - a * c;
+    if (disc == 0) {
+        r[0] = r[1] = linearRoot(a, b / 2);
+    } else if (disc > 0) {
+        const scalar x = -b / 2 - signOF(b) * std::sqrt(disc);
+        r[0] = linearRoot(-a, x);
+        r[1] = linearRoot(-x, c);
+    } else {
+        r[0] = r[1] = {0, kRootComplex};
+    }
+}
+VELA_HD inline Roots3 cubicRoots(scalar a, scalar b, scalar c, scalar d) {
+    Roots3 out;
+    auto set = [&out](int i, Root1 r) {
+        out.v[i] = r.v;
+        out.t[i] = r.t;
+    };
+    if (a == 0) {
+        Root1 r[2];
+        quadraticRoots(b, c, d, r);
+        set(0, r[0]);
+        set(1, r[1]);
+        set(2, {0, kRootNan});
+        return out;
+    }
+    const scalar p = c * a - b * b / 3;
+    const scalar q = b * b * b * scalar(2) / 27 - b * c * a / 3 + d * a * a;
+    const scalar disc = p * p * p / 27 + q * q / 4;
+    const scalar sqrt3 = std::sqrt(scalar(3));
+    scalar x;
+    if (disc == 0 && p == 0) {
+        const Root1 r = linearRoot(a, b / 3);
+        set(0, r);
+        set(1, r);
+        set(2, r);
+        return out;
+    } else if (disc == 0) {
+        if (q * b > 0) {
+            x = -2 * std::cbrt(q / 2) - b / 3;
+        } else {
+            x = std::cbrt(q / 2) - b / 3;
+            const Root1 r = linearRoot(-a, x);
+            set(0, r);
+            set(1, r);
+            set(2, linearRoot(x * x, a * d));
+            return out;
+        }
+    } else if (disc < 0) {
+        const scalar wCbRe = -q / 2, wCbIm = std::sqrt(-disc);
+        const scalar wAbs = std::cbrt(std::hypot(wCbRe, wCbIm));
+        const scalar wArg = std::atan2(wCbIm, wCbRe) / 3;
+        const scalar wRe = wAbs * std::cos(wArg), wIm = wAbs * std::sin(wArg);
+        if (b > 0)
+            x = -wRe - (wIm < 0 ? -wIm : wIm) * sqrt3 - b / 3;
+        else
+            x = 2 * wRe - b / 3;
+    } else {
+        const scalar wCb = -q / 2 - signOF(q) * std::sqrt(disc);
+        const scalar w = std::cbrt(wCb);
+        const scalar t = w - p / (3 * w);
+        if (p + t * b < 0) {
+            x = t - b / 3;
+        } else {
+            const scalar xRe = -t / 2 - b / 3, xIm = sqrt3 / 2 * (w + p / 3 / w);
+            x = -a * a * d / (xRe * xRe + xIm * xIm);
+            set(0, linearRoot(-a, x));
+            Root1 r[2];
+            quadraticRoots(a * x, x * x + b * x, -a * d, r);
+            set(1, r[0]);
+            set(2, r[1]);
+            return out;
+        }
+    }
+    set(0, linearRoot(-a, x));
+    Root1 r[2];
+    quadraticRoots(-x * x, c * x + a * d, d * x, r);
+    set(1, r[0]);
+    set(2, r[1]);
+    return out;
+}
+// cubicEqn::value and cubicEqn::derivative
+VELA_HD inline scalar cubicValue(scalar a, scalar b, scalar c, scalar d, scalar x) {
+    return x * (x * (x * a + b) + c) + d;
+}
+VELA_HD inline scalar cubicDerivative(scalar a, scalar b, scalar c, scalar x) { return x * (x * 3 * a + 2 * b) + c; }
+
+// trackToMovingTri: the tet's vertices move linearly over the track, so the
+// barycentric coordinates along the track are cubic polynomials of the
+// track parameter (divided by the cubic of the tet's volume); the first
+// root where a coordinate falls through zero is the hit. Returns the
+// fraction of the displacement not done; `ok` turns false if the tet
+// collapses onto the particle (OpenFOAM fails too).
+VELA_HD inline scalar trackToMovingTri(const TrackMeshView& m, TrackState& s, const Vec3& x1, scalar fraction,
+                                       int& tetTri, bool& ok) {
+    const Vec3 x0 = position(m, s);
+    const Bary y0 = s.y;
+    Vec3 A0[4], A1[4];
+    movingTetGeometry(m, s, fraction, A0, A1);
+    const Vec3 ab0 = A0[1] - A0[0], ab1 = A1[1] - A1[0];
+    const Vec3 ac0 = A0[2] - A0[0], ac1 = A1[2] - A1[0];
+    const Vec3 ad0 = A0[3] - A0[0], ad1 = A1[3] - A1[0];
+    const Vec3 bc0 = A0[2] - A0[1], bc1 = A1[2] - A1[1];
+    const Vec3 bd0 = A0[3] - A0[1], bd1 = A1[3] - A1[1];
+    scalar detA[4];
+    detA[0] = dotOF(ab0, crossOF(ac0, ad0));
+    detA[1] = dotOF(ab1, crossOF(ac0, ad0)) + dotOF(ab0, crossOF(ac1, ad0)) + dotOF(ab0, crossOF(ac0, ad1));
+    detA[2] = dotOF(ab0, crossOF(ac1, ad1)) + dotOF(ab1, crossOF(ac0, ad1)) + dotOF(ab1, crossOF(ac1, ad0));
+    detA[3] = dotOF(ab1, crossOF(ac1, ad1));
+    // T[k] columns (the a, b, c, d components)
+    const Vec3 T0[4] = {crossOF(bd0, bc0), crossOF(ac0, ad0), crossOF(ad0, ab0), crossOF(ab0, ac0)};
+    const Vec3 T1[4] = {crossOF(bd0, bc1) + crossOF(bd1, bc0), crossOF(ac0, ad1) + crossOF(ac1, ad0),
+                        crossOF(ad0, ab1) + crossOF(ad1, ab0), crossOF(ab0, ac1) + crossOF(ab1, ac0)};
+    const Vec3 T2[4] = {crossOF(bd1, bc1), crossOF(ac1, ad1), crossOF(ad1, ab1), crossOF(ab1, ac1)};
+    const scalar f = detA[0] >= 0 ? scalar(1) : kNegativeSpaceDisplacementFactor;
+    const Vec3 x0Rel = x0 - A0[0];
+    const Vec3 x1Rel = f * x1 - A1[0];
+    const scalar sqrDet0 = detA[0] * detA[0];
+    scalar hA[4], hB[4], hC[4], hD[4];
+    for (int i = 0; i < 4; ++i) {
+        const scalar yC = i == 0 ? scalar(1) : scalar(0);
+        hA[i] = (dotOF(x1Rel, T2[i]) + detA[3] * yC) * sqrDet0;
+        hB[i] = (dotOF(x1Rel, T1[i]) + dotOF(x0Rel, T2[i]) + detA[2] * yC) * detA[0];
+        hC[i] = dotOF(x1Rel, T0[i]) + dotOF(x0Rel, T1[i]) + detA[1] * yC;
+        hD[i] = y0[i];
+    }
+    int iH = -1;
+    scalar muH = (std::isnormal(detA[0]) && detA[0] <= 0) ? kTrackVGreat : scalar(1) / detA[0];
+    for (int i = 0; i < 4; ++i) {
+        const Roots3 mu = cubicRoots(hA[i], hB[i], hC[i], hD[i]);
+        for (int j = 0; j < 3; ++j) {
+            if (mu.t[j] == kRootReal && cubicDerivative(hA[i], hB[i], hC[i], mu.v[j]) < 0) {
+                if (0 <= mu.v[j] && mu.v[j] < muH) {
+                    iH = i;
+                    muH = mu.v[j];
+                }
+            }
+        }
+    }
+    Bary yH;
+    for (int i = 0; i < 4; ++i) yH.set(i, cubicValue(hA[i], hB[i], hC[i], hD[i], muH));
+    const scalar detAH = cubicValue(sqrDet0 * detA[3], detA[0] * detA[2], detA[1], 1, muH);
+    if (!std::isnormal(detAH)) {
+        ok = false;  // a moving tet collapsed onto the particle
+        return 0;
+    }
+    yH.a /= detAH;
+    yH.b /= detAH;
+    yH.c /= detAH;
+    yH.d /= detAH;
+    for (int i = 0; i < 4; ++i) {
+        const scalar v = yH[i];
+        yH.set(i, i == iH ? scalar(0) : (v > 0 ? v : scalar(0)));
+    }
+    if (iH == -1) {
+        scalar sum = yH.a;
+        sum += yH.b;
+        sum += yH.c;
+        sum += yH.d;
+        yH.a /= sum;
+        yH.b /= sum;
+        yH.c /= sum;
+        yH.d /= sum;
+    }
+    s.y = yH;
+    tetTri = iH;
+    s.stepFraction += fraction * muH * detA[0];
+    return iH != -1 ? scalar(1) - muH * detA[0] : scalar(0);
+}
+
+VELA_HD inline scalar trackToTri(const TrackMeshView& m, TrackState& s, const Vec3& x1, scalar fraction, int& tetTri,
+                                 bool& ok) {
+    return m.moving ? trackToMovingTri(m, s, x1, fraction, tetTri, ok) : trackToStationaryTri(m, s, x1, fraction, tetTri);
+}
+
+// particle::patchData on a moving mesh: the velocity of the wall at the
+// particle's position (the motion of the face triangle's vertices over the
+// step, divided by the time step). Zero on a static mesh.
+VELA_HD inline Vec3 patchVelocity(const TrackMeshView& m, const TrackState& s, scalar deltaT) {
+    if (!m.moving) return Vec3{};
+    Vec3 g0[4], g1[4];
+    movingTetGeometry(m, s, 1, g0, g1);
+    Vec3 U = s.y.b * g1[1] + s.y.c * g1[2];
+    U = U + s.y.d * g1[3];
+    return U / deltaT;
 }
 
 VELA_HD inline void reflect(TrackState& s) {
@@ -312,7 +566,8 @@ VELA_HD inline scalar trackToFace(const TrackMeshView& m, TrackState& s, const V
     int tetTri = onFace(s) ? 0 : -1;
     s.face = -1;
     for (int iter = 0; iter < 100000; ++iter) {
-        f *= trackToTri(m, s, f * displacement, f * fraction, tetTri);
+        f *= trackToTri(m, s, f * displacement, f * fraction, tetTri, ok);
+        if (!ok) return 0;
         if (tetTri == -1) return 0;
         if (tetTri == 0) {
             s.face = s.tetFace;
