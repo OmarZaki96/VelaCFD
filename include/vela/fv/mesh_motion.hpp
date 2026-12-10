@@ -67,6 +67,10 @@ public:
     // Refuses (io::refuse) motions VelaCFD cannot do.
     static std::unique_ptr<MeshMotion> New(const std::string& caseDir, const PolyMesh& mesh,
                                            const io::MeshExtras& extras);
+    // The engine solvers' mesh (coldEngineFoam, XiEngineFoam):
+    // constant/engineGeometry, solver() "engine", coeffs() the dictionary
+    // (moved by solvers::LaplacianMotion's engine implementation).
+    static std::unique_ptr<MeshMotion> Engine(const std::string& caseDir);
 
     // Solid-body motion (also under solidBodyDisplacementLaplacian): the
     // points at time t.
