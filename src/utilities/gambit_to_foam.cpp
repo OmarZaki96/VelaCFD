@@ -182,7 +182,7 @@ int runGambitToFoam(const std::vector<std::string>& argv) {
                     if (c.empty()) continue;
                     if (c.size() != 4) refuse("a nodal coordinate line without 3 coordinates (2-D files)");
                     pointLabel.push_back(toLabel(c[0], i + 1));
-                    points.push_back({toScalar(c[1], i + 1), toScalar(c[2], i + 1), toScalar(c[3], i + 1)});
+                    points.push_back(Vec3(toScalar(c[1], i + 1), toScalar(c[2], i + 1), toScalar(c[3], i + 1)));
                 }
             } else if (startsSection(t, "ELEMENTS/CELLS")) {
                 if (nCells < 0) refuse("ELEMENTS/CELLS before the mesh counts");
@@ -316,7 +316,7 @@ int runGambitToFoam(const std::vector<std::string>& argv) {
             patches.push_back(std::move(p));
         }
 
-        for (Vec3& p : points) p = Vec3{p.x * scale, p.y * scale, p.z * scale};
+        for (Vec3& p : points) p = Vec3(p.x * scale, p.y * scale, p.z * scale);
         const std::string outDir = io::polyMeshDir(caseDir);
         if (fs::exists(fs::path(outDir) / "boundary"))
             refuse("an existing constant/polyMesh/boundary (v1912 keeps its patch types; remove the old mesh first)");

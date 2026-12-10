@@ -782,9 +782,12 @@ if selected kivaToFoam; then
     CONV_BASE=$K/box conv_pair kivaToFoam_zHeadMin pass kivaToFoam -zHeadMin 0.0145
     CONV_BASE=$K/kiva3 conv_pair kivaToFoam_kiva3 pass kivaToFoam -version kiva3
     CONV_BASE=$K/wedge conv_pair kivaToFoam_wedge pass kivaToFoam
-    mkdir -p "$K/box/constant/region0"
+    # The placeholder file keeps CI's OpenFOAM result cache (keyed on the
+    # case's files, so blind to an empty directory) from replaying the
+    # kivaToFoam_box run, which wrote no cellZoning.
+    mkdir -p "$K/box/constant/region0" && echo keep >"$K/box/constant/region0/placeholder"
     CONV_BASE=$K/box conv_pair kivaToFoam_cellZoning pass kivaToFoam
-    rmdir "$K/box/constant/region0"
+    rm -r "${K:?}/box/constant/region0"
     CONV_BASE=$K/box VELA_EXTRA="-zHeadMin 0.0145" conv_pair kivaToFoam_control fail kivaToFoam
     CONV_BASE=$K/cyclic refused kivaToFoam_cyclic kivaToFoam
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${K:?}"

@@ -52,10 +52,10 @@ std::vector<Vec3> turbulentVelocity(const solvers::WaveNumberMesh& K, double Ea,
     for (std::size_t i = 0; i < N; ++i) {
         Vec3 v = cross(K.K[i], s[i]);
         const double m = mag(v) + 1.0e-20;
-        v = Vec3{v.x / m, v.y / m, v.z / m};
+        v = Vec3(v.x / m, v.y / m, v.z / m);
         const double r = mag(K.K[i]) / k0;
         const double e = Ea * std::pow(r, 4.0) * std::exp(-2.0 * (r * r));
-        s[i] = Vec3{e * v.x, e * v.y, e * v.z};
+        s[i] = Vec3(e * v.x, e * v.y, e * v.z);
     }
     long ntot = 1;
     for (int d = 0; d < 3; ++d) ntot *= K.nn[d];

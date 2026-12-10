@@ -14,11 +14,9 @@
 // valve<idface> (KIVA-3V); 2 = liner, cylinderHead when a point has fv 6,
 // symmetryPlane when all its points have |y| < SMALL; 3 = axis; 5 = wedge
 // (region 1), 6 = wedge (region 2); 7..10 = inflow, outflow, presin,
-// presout. A bc with several regions names them <name>1, <name>2, ... Liner faces above the lowest cylinder-head point go to the
-// cylinder head, cylinder-head faces below -zHeadMin go back to the liner.
-// A wedge with one face pair per cell is opened to +/-2.5 degrees.
-// Points no cell uses are dropped; faces in no patch go to defaultFaces
-// (empty).
+// presout. A bc with several regions names them <name>1, <name>2, ... Liner faces above the lowest cylinder-head point
+// go to the cylinder head, cylinder-head faces below -zHeadMin go back to the liner. A wedge with one face pair per
+// cell is opened to +/-2.5 degrees. Points no cell uses are dropped; faces in no patch go to defaultFaces (empty).
 //
 // Refused: degenerate cells (collocated points; v1912 collapses them with
 // its shape matchers), wedge faces not one pair per cell (v1912 makes an
@@ -125,7 +123,7 @@ int runKivaToFoam(const std::vector<std::string>& argv) {
             p.z = readValue<double>(in, "a point");
             const double ffv = readValue<double>(in, "fv");
             if (kiva3v) idface[i] = readValue<label>(in, "idface");
-            points[i] = {p.x * 0.01, p.y * 0.01, p.z * 0.01};
+            points[i] = Vec3(p.x * 0.01, p.y * 0.01, p.z * 0.01);
             fv[i] = static_cast<label>(ffv);
         }
         for (std::size_t i = 0; i < np; ++i) {
@@ -220,7 +218,7 @@ int runKivaToFoam(const std::vector<std::string>& argv) {
 
         auto minZ = [&](const Face& q) {
             double m = std::numeric_limits<double>::max();
-            for (label v : q) m = std::min(m, points[static_cast<std::size_t>(v)].z);
+            for (label v : q) m = std::min<double>(m, points[static_cast<std::size_t>(v)].z);
             return m;
         };
         auto& liner = pFaces[LINER];

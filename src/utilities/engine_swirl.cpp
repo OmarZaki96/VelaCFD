@@ -78,7 +78,7 @@ double dotp(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z *
 Vec3 normalised(const Vec3& v) {
     const double s = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     if (s < 1e-150) return Vec3{0, 0, 0};
-    return Vec3{v.x / s, v.y / s, v.z / s};
+    return Vec3(v.x / s, v.y / s, v.z / s);
 }
 
 }  // namespace

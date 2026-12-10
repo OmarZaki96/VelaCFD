@@ -133,7 +133,7 @@ void readPoints(Scanner& sc, Fluent& m) {
         const auto w = words(l);
         if (static_cast<label>(w.size()) < (nd == 2 ? 2 : 3)) sc.error("short point line '" + l + "'");
         if (i < 0 || i >= static_cast<label>(m.points.size())) sc.error("point index beyond the declared count");
-        Vec3 p{std::strtod(w[0].c_str(), nullptr), std::strtod(w[1].c_str(), nullptr), 0.0};
+        Vec3 p(std::strtod(w[0].c_str(), nullptr), std::strtod(w[1].c_str(), nullptr), 0.0);
         if (nd != 2) p.z = std::strtod(w[2].c_str(), nullptr);
         m.points[static_cast<std::size_t>(i++)] = p;
     }

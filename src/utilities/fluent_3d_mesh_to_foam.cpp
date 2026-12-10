@@ -136,7 +136,7 @@ int runFluent3DMeshToFoam(const std::vector<std::string>& argv) {
         fluent::Fluent m = fluent::readFluent(mshFile, ro);
         if (m.dim != 3) fail("Mesh is not 3D, dimension of grid: " + std::to_string(m.dim));
         const label nCells = static_cast<label>(m.cellType.size());
-        for (Vec3& p : m.points) p = Vec3{scale * p.x, scale * p.y, scale * p.z};
+        for (Vec3& p : m.points) p = Vec3(scale * p.x, scale * p.y, scale * p.z);
         const std::size_t nF = m.faces.size();
         for (std::size_t f = 0; f < nF; ++f)
             if (m.faces[f].empty()) fail("face " + std::to_string(f + 1) + " was declared but not read");

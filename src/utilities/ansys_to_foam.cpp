@@ -113,7 +113,7 @@ int runAnsysToFoam(const std::vector<std::string>& argv) {
                 const label id = lbl(m[1]);
                 maxNode = std::max(maxNode, id);
                 pointIds.push_back(id);
-                points.push_back({num(m[2]), num(m[3]), num(m[4])});
+                points.push_back(Vec3(num(m[2]), num(m[3]), num(m[4])));
             } else if (std::regex_match(line, m, reElem)) {
                 Element e{lbl(m[1]), {}, currentType};
                 for (int k = 0; k < 8; ++k) e.n[static_cast<std::size_t>(k)] = lbl(m[static_cast<std::size_t>(k + 2)]);
@@ -138,7 +138,7 @@ int runAnsysToFoam(const std::vector<std::string>& argv) {
         if (elems.empty()) fail("no elements read from " + file);
 
         std::cout << "Creating points\n";
-        for (Vec3& p : points) p = {scale * p.x, scale * p.y, scale * p.z};
+        for (Vec3& p : points) p = Vec3(scale * p.x, scale * p.y, scale * p.z);
         std::vector<label> pointMap(static_cast<std::size_t>(maxNode + 1), -1);
         for (std::size_t i = 0; i < pointIds.size(); ++i)
             pointMap[static_cast<std::size_t>(pointIds[i])] = static_cast<label>(i);

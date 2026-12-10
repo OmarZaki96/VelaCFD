@@ -271,7 +271,7 @@ int runPlot3dToFoam(const std::vector<std::string>& argv) {
         std::cout << "Merged points within " << kSmall << " distance. Merged from " << n << " down to " << points.size()
                   << " points.\n";
         if (scale > 1.0 + kSmall || scale < 1.0 - kSmall)
-            for (Vec3& p : points) p = Vec3{p.x * scale, p.y * scale, p.z * scale};
+            for (Vec3& p : points) p = Vec3(p.x * scale, p.y * scale, p.z * scale);
 
         std::vector<CellShape> cells;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
@@ -561,7 +561,7 @@ int runCfx4ToFoam(const std::vector<std::string>& argv) {
             for (std::size_t p = 0; p < blocks[bi].points.size(); ++p)
                 points[static_cast<std::size_t>(at(static_cast<label>(p) + offset[bi]))] = blocks[bi].points[p];
         if (scale > 1.0 + kSmall || scale < 1.0 - kSmall)
-            for (Vec3& p : points) p = Vec3{p.x * scale, p.y * scale, p.z * scale};
+            for (Vec3& p : points) p = Vec3(p.x * scale, p.y * scale, p.z * scale);
 
         std::vector<CellShape> cells;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {

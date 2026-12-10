@@ -226,8 +226,8 @@ int runIdeasUnvToFoam(const std::vector<std::string>& argv) {
                     const label id = toLabel(field(line, 0, 10, r), r);
                     if (id == -1) break;
                     r.getLine(line);
-                    points.push_back(Vec3{unvScalar(field(line, 0, 25, r), r), unvScalar(field(line, 25, 25, r), r),
-                                          unvScalar(field(line, 50, 25, r), r)});
+                    points.push_back(Vec3(unvScalar(field(line, 0, 25, r), r), unvScalar(field(line, 25, 25, r), r),
+                                          unvScalar(field(line, 50, 25, r), r)));
                     unvPointID.push_back(id);
                 }
                 std::cout << "Read " << points.size() << " points.\n";
@@ -437,7 +437,7 @@ int runIdeasUnvToFoam(const std::vector<std::string>& argv) {
             }
         }
 
-        for (Vec3& p : points) p = Vec3{p.x / lengthScale, p.y / lengthScale, p.z / lengthScale};
+        for (Vec3& p : points) p = Vec3(p.x / lengthScale, p.y / lengthScale, p.z / lengthScale);
 
         std::cout << "\nConstructing mesh with non-default patches of size:\n";
         for (const auto& p : patches) std::cout << "    " << p.name << '\t' << p.faces.size() << "\n";

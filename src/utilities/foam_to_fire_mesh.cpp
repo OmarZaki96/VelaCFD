@@ -143,7 +143,7 @@ int runFoamToFireMesh(const std::vector<std::string>& argv) {
         std::cout << "points: " << mesh.points.size() << "\n";
         os.label1(static_cast<long long>(mesh.points.size()));
         os.newline();
-        for (const Vec3& p : mesh.points) os.point(Vec3{scale * p.x, scale * p.y, scale * p.z});
+        for (const Vec3& p : mesh.points) os.point(Vec3(scale * p.x, scale * p.y, scale * p.z));
         os.newline();
         const label nFaces = mesh.nFaces();
         std::cout << "faces:  " << nFaces << "\n";

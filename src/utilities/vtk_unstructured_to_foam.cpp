@@ -342,17 +342,20 @@ int runVtkUnstructuredToFoam(const std::vector<std::string>& argv) {
         }
 
         // Prisms upside down (top centre behind the bottom normal) are flipped.
+        struct DVec {
+            double x, y, z;
+        };
         label nSwapped = 0;
         for (CellShape& c : cells) {
             if (c.model != CellModel::prism) continue;
             auto P = [&](int k) { return points[static_cast<std::size_t>(c.v[static_cast<std::size_t>(k)])]; };
             const Vec3 a = P(0), b = P(1), cc = P(2), d = P(3), e = P(4), f = P(5);
-            const Vec3 bc{(1.0 / 3.0) * (a.x + b.x + cc.x), (1.0 / 3.0) * (a.y + b.y + cc.y),
+            const DVec bc{(1.0 / 3.0) * (a.x + b.x + cc.x), (1.0 / 3.0) * (a.y + b.y + cc.y),
                           (1.0 / 3.0) * (a.z + b.z + cc.z)};
-            const Vec3 tc{(1.0 / 3.0) * (d.x + e.x + f.x), (1.0 / 3.0) * (d.y + e.y + f.y),
+            const DVec tc{(1.0 / 3.0) * (d.x + e.x + f.x), (1.0 / 3.0) * (d.y + e.y + f.y),
                           (1.0 / 3.0) * (d.z + e.z + f.z)};
-            const Vec3 u{b.x - a.x, b.y - a.y, b.z - a.z}, w{cc.x - a.x, cc.y - a.y, cc.z - a.z};
-            const Vec3 nrm{0.5 * (u.y * w.z - u.z * w.y), 0.5 * (u.z * w.x - u.x * w.z), 0.5 * (u.x * w.y - u.y * w.x)};
+            const DVec u{b.x - a.x, b.y - a.y, b.z - a.z}, w{cc.x - a.x, cc.y - a.y, cc.z - a.z};
+            const DVec nrm{0.5 * (u.y * w.z - u.z * w.y), 0.5 * (u.z * w.x - u.x * w.z), 0.5 * (u.x * w.y - u.y * w.x)};
             const double dot = (tc.x - bc.x) * nrm.x + (tc.y - bc.y) * nrm.y + (tc.z - bc.z) * nrm.z;
             if (dot < 0) {
                 std::swap(c.v[0], c.v[3]);

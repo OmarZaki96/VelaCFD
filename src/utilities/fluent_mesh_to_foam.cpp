@@ -48,11 +48,11 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "fluent_reader.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
-#include "fluent_reader.hpp"
 #include "vela/utilities/shape_mesh.hpp"
 
 namespace fs = std::filesystem;
@@ -66,7 +66,6 @@ using fluent::Fluent;
 using fluent::Group;
 
 [[noreturn]] void fail(const std::string& msg) { throw std::runtime_error("fluentMeshToFoam: " + msg); }
-
 
 Face reversed(const Face& f) { return Face(f.rbegin(), f.rend()); }
 
@@ -269,8 +268,8 @@ int runFluentMeshToFoam(const std::vector<std::string>& argv) {
             const auto off = static_cast<label>(m.points.size());
             std::vector<Vec3> pts;
             pts.reserve(2 * m.points.size());
-            for (const Vec3& p : m.points) pts.push_back({p.x, p.y, z});
-            for (const Vec3& p : m.points) pts.push_back({p.x, p.y, -z});
+            for (const Vec3& p : m.points) pts.push_back(Vec3(p.x, p.y, z));
+            for (const Vec3& p : m.points) pts.push_back(Vec3(p.x, p.y, -z));
             frontAndBack.assign(2 * static_cast<std::size_t>(nCells), Face());
             for (label c = 0; c < nCells; ++c) {
                 const label t = m.cellType[static_cast<std::size_t>(c)];
@@ -292,7 +291,7 @@ int runFluentMeshToFoam(const std::vector<std::string>& argv) {
         }
         for (std::size_t f = 0; f < m.faces.size(); ++f)
             if (m.owner[f] == -1) std::reverse(m.faces[f].begin(), m.faces[f].end());
-        for (Vec3& p : m.points) p = {p.x * scale, p.y * scale, p.z * scale};
+        for (Vec3& p : m.points) p = Vec3(p.x * scale, p.y * scale, p.z * scale);
 
         PolyMesh mesh = shapeMesh(m.points, shapes, {}, "defaultFaces", "empty", nullptr);
         const label nInt = mesh.nInternalFaces(), nFaces = mesh.nFaces();

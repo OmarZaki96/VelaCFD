@@ -1045,7 +1045,7 @@ int runFireToFoam(const std::vector<std::string>& argv) {
         }
         std::cout << "Number of points = " << nPoints << "\n";
         if (scale > 1.0 + 1e-15 || scale < 1.0 - 1e-15)
-            for (Vec3& p : points) p = Vec3{p.x * scale, p.y * scale, p.z * scale};
+            for (Vec3& p : points) p = Vec3(p.x * scale, p.y * scale, p.z * scale);
         const label nFacesIn = in.lab();
         std::cout << "Number of faces  = " << nFacesIn << "\n";
         if (nFacesIn <= 0) throw std::runtime_error("fireToFoam: no faces in file " + file);
