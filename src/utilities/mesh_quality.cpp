@@ -452,6 +452,54 @@ std::vector<label> faceBasePoints(const PolyMesh& m, const MeshGeometry& g) {
     return base;
 }
 
+bool pointInCell(const PolyMesh& m, const std::vector<std::vector<label>>& cells, const std::vector<label>& basePts,
+                 label cell, const Vec3& p0) {
+    const V p = v3(p0);
+    for (label f : cells[static_cast<std::size_t>(cell)]) {
+        const label n = m.faceSize(f);
+        const label* v = m.face(f);
+        label b = basePts[static_cast<std::size_t>(f)];
+        if (b < 0) b = 0;
+        for (label t = 1; t < n - 1; ++t) {
+            label a = (t + b) % n, o = (a + 1) % n;
+            if (m.owner[static_cast<std::size_t>(f)] != cell) std::swap(a, o);
+            const V A = v3(m.points[static_cast<std::size_t>(v[b])]);
+            const V B = v3(m.points[static_cast<std::size_t>(v[a])]);
+            const V C = v3(m.points[static_cast<std::size_t>(v[o])]);
+            if (dot(triAreaNormal(A, B, C), p - triCentre(A, B, C)) > 0) return false;
+        }
+    }
+    return true;
+}
+
+bool pointInCellTets(const PolyMesh& m, const MeshGeometry& g, const std::vector<std::vector<label>>& cells,
+                     const std::vector<label>& basePts, label cell, const Vec3& p0) {
+    const V pt = v3(p0);
+    const V a = v3(g.cellCentres[static_cast<std::size_t>(cell)]);
+    auto outside = [&](const V& base, const V& x, const V& y, const V& z) {
+        V n = triAreaNormal(x, y, z);
+        n = n / (std::sqrt(dot(n, n)) + 1e-300);
+        return dot(pt - base, n) > 1e-15;
+    };
+    for (label f : cells[static_cast<std::size_t>(cell)]) {
+        const label n = m.faceSize(f);
+        const label* v = m.face(f);
+        label base = basePts[static_cast<std::size_t>(f)];
+        if (base < 0) base = 0;
+        for (label t = 1; t < n - 1; ++t) {
+            label fp = (t + base) % n, op = (fp + 1) % n;
+            if (m.owner[static_cast<std::size_t>(f)] != cell) std::swap(fp, op);
+            const V b = v3(m.points[static_cast<std::size_t>(v[base])]);
+            const V c = v3(m.points[static_cast<std::size_t>(v[fp])]);
+            const V d = v3(m.points[static_cast<std::size_t>(v[op])]);
+            // tetrahedron::inside: Sa(b,c,d)@b, Sb(a,d,c)@c, Sc(a,b,d)@b, Sd(a,c,b)@b
+            if (outside(b, b, c, d) || outside(c, a, d, c) || outside(b, a, b, d) || outside(b, a, c, b)) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 label findCell(const PolyMesh& m, const MeshGeometry& g, const std::vector<std::vector<label>>& cells,
                const std::vector<label>& basePts, const Vec3& p0) {
     if (m.nCells == 0) return -1;

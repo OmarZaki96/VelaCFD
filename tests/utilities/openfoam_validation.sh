@@ -4513,6 +4513,30 @@ if selected snappyHexMesh; then
         (cd "$S/flange" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
         shm_pair snappyHexMesh_flange "$S/flange" -overwrite
     fi
+    # gap_detection (run serially): shell gapLevel with gapMode outside,
+    # surface-only refinement at gaps, small-feature and big-gap
+    # refinement; plus a gapMode mixed variant.
+    GD=$TUT/mesh/snappyHexMesh/gap_detection
+    if [ -d "$GD" ]; then
+        cp -r "$GD" "$S/gapdet" && chmod -R u+w "$S/gapdet"
+        (cd "$S/gapdet" && blockMesh >log.blockMesh 2>&1)
+        cp -r "$S/gapdet" "$S/gapdetmixed"
+        sed -i 's/gapMode     outside;/gapMode     mixed;/' "$S/gapdetmixed/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_gap_detection "$S/gapdet" -overwrite
+        shm_pair snappyHexMesh_gap_detection_mixed "$S/gapdetmixed" -overwrite
+    fi
+    # opposite_walls: blockLevel gap blocking (cells removed between
+    # opposite walls), shell gapLevel inside, snapped; plus a surface
+    # gapLevel variant.
+    OW=$TUT/mesh/snappyHexMesh/opposite_walls
+    if [ -d "$OW" ]; then
+        cp -r "$OW" "$S/oppwalls" && chmod -R u+w "$S/oppwalls"
+        (cd "$S/oppwalls" && blockMesh >log.blockMesh 2>&1)
+        cp -r "$S/oppwalls" "$S/oppwallsgap"
+        sed -i 's/^\( *\)blockLevel  2;/&\n\1gapLevel (2 0 3);\n\1gapMode outside;/' "$S/oppwallsgap/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_opposite_walls "$S/oppwalls" -overwrite
+        shm_pair snappyHexMesh_opposite_walls_surfgap "$S/oppwallsgap" -overwrite
+    fi
     # membrane (reactingFoam): a named surface with cellZoneInside
     # insidePoint, regions renamed with patchInfo groups, snapped.
     MB=$TUT/combustion/reactingFoam/RAS/membrane

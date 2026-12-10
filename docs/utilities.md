@@ -1570,9 +1570,8 @@ identical. A must-fail control refines another level.
 vela snappyHexMesh [-case <dir>] [-dict <file>] [-overwrite]
 ```
 
-Castellated and snapped meshes (the first two stages of snappyHexMesh).
-Reads `system/snappyHexMeshDict` with `castellatedMesh true` and
-`addLayers false`, and refines the hexahedra of the background mesh as
+Castellated, snapped and layered meshes (all three stages of
+snappyHexMesh). Reads `system/snappyHexMeshDict` and refines the hexahedra of the background mesh as
 OpenFOAM v1912 does:
 
 - `refinementSurfaces` (analytic spheres, `searchableSphere`, and
@@ -1685,16 +1684,26 @@ moved back along the plane normal, then aligned across each normal edge).
 faces after castellation and nothing after snapping. The snapped mesh is
 written as a further time unless `-overwrite`.
 
+Gap refinement follows v1912: `gapLevel (nRays minLevel maxLevel)` and
+`gapMode` (`inside`, `outside`, `mixed`) on refinement surfaces, regions
+and shells refine cells in narrow gaps (surface-only refinement at gaps,
+small-feature refinement from triangle-centre rays, big-gap refinement by
+a wave from the surface), and `blockLevel` removes cells between opposite
+walls that are too close for that level (gap blocking). The gap_detection
+(run serially) and opposite_walls tutorials and gapMode and surface-gap
+variants are identical.
+
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): open triangulated shells, `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, gap and directional refinement,
+Refused (not approximated): open triangulated shells, `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, `gapLevelIncrement`, directional refinement,
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
 with faceZones that have no master/slave patches (zones already in the mesh), or with constraint patches other than symmetry and
-symmetryPlane, layers, meshes
+symmetryPlane, layers on coupled patches or with a shrinker other than
+the medial-axis one, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsOutsideMesh`,
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
@@ -1755,7 +1764,7 @@ two regions, a finer region with non-manifold points, curvature refinement
 to level 3, with a box shell for face merging, merge
 undo and transition refinement): mesh, zones, level files, `surfaceIndex`,
 `wrongFaces` and log all identical. A must-fail control changes a
-sphere's radius; a dict with `addLayers true` must be refused.
+sphere's radius; iglooWithFridges (displacementMotionSolver shrinker) must be refused.
 
 ## createBoxTurb
 

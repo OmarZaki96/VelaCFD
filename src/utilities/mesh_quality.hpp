@@ -44,6 +44,14 @@ label checkMesh(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector
 // mesh without coupled patches (-1 where no base point gives valid tets).
 std::vector<label> faceBasePoints(const PolyMesh& mesh, const MeshGeometry& geo);
 
+// polyMesh::pointInCell(p, cell, CELL_TETS) (tetrahedron::inside, SMALL).
+bool pointInCellTets(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,
+                     const std::vector<label>& basePts, label cell, const Vec3& p);
+
+// polyMesh::pointInCell(p, cell, FACE_DIAG_TRIS).
+bool pointInCell(const PolyMesh& mesh, const std::vector<std::vector<label>>& cells, const std::vector<label>& basePts,
+                 label cell, const Vec3& p);
+
 // polyMesh::findCell(p, FACE_DIAG_TRIS): the nearest cell centre if p is
 // inside it, else the first cell holding p; -1 if none.
 label findCell(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<std::vector<label>>& cells,

@@ -657,10 +657,16 @@ Vec3 readVec(const io::Dictionary& d, const char* key) {
     return {v[0], v[1], v[2]};
 }
 
+// volumeType for gapMode.
+enum GapMode : int { GAP_UNKNOWN = 0, GAP_MIXED = 1, GAP_INSIDE = 2, GAP_OUTSIDE = 3 };
+using GapInfo = std::array<label, 3>;  // (nGapCells minLevel maxLevel)
+
 struct Shell {
     label geom = -1;
     bool inside = true;
     label level = 0;
+    GapInfo gap{0, 0, 0};  // gapLevel (region 0)
+    int gapMode = GAP_MIXED;
 };
 
 // A region of a refinementSurfaces entry (analytic surfaces: one).
@@ -671,7 +677,21 @@ struct RefRegion {
     io::Dictionary patchInfo;  // refinementSurfaces patchInfo (empty: type wall)
     label patch = -1;
     label slavePatch = -1;  // zoned surfaces: the "_slave" patch
+    GapInfo gap{0, 0, 0};    // extendedGapLevel
+    int gapMode = GAP_MIXED;  // extendedGapMode
+    label blockLevel = std::numeric_limits<label>::max();
 };
+
+// volumeType("gapMode", dict, MIXED).
+int readGapMode(const io::Dictionary& d) {
+    if (!d.found("gapMode")) return GAP_MIXED;
+    const std::string m = d.get<std::string>("gapMode");
+    if (m == "unknown") return GAP_UNKNOWN;
+    if (m == "mixed") return GAP_MIXED;
+    if (m == "inside") return GAP_INSIDE;
+    if (m == "outside") return GAP_OUTSIDE;
+    fatal(m + " is not in enumeration: 4 ( unknown mixed inside outside )");
+}
 
 // surfaceZonesInfo: a named surface (faceZone given) and how its cells
 // are found.
@@ -1028,6 +1048,62 @@ struct DistData {
         return false;
     }
 };
+
+// FaceCellWave (no coupled patches): seeds copied in, then faceToCell /
+// cellToFace sweeps in list order until either sweep changes nothing.
+// updCell(cell, face, nbrInfo, info) / updFace(face, cell, nbrInfo, info)
+// return whether to propagate; eq(info, nbrInfo) skips the update.
+template <class T, class UC, class UF, class EQ>
+label faceCellWave(const PolyMesh& m, const std::vector<std::vector<label>>& cells, const std::vector<label>& seeds,
+                   const std::vector<T>& seedInfo, std::vector<T>& faceInfo, std::vector<T>& cellInfo, label maxIter,
+                   UC updCell, UF updFace, EQ eq) {
+    const label nInt = m.nInternalFaces();
+    std::vector<char> changedFace(static_cast<std::size_t>(m.nFaces()), 0), changedCell(static_cast<std::size_t>(m.nCells), 0);
+    std::vector<label> changedFaces, changedCells;
+    for (std::size_t i = 0; i < seeds.size(); ++i) {
+        faceInfo[static_cast<std::size_t>(seeds[i])] = seedInfo[i];
+        changedFace[static_cast<std::size_t>(seeds[i])] = 1;
+        changedFaces.push_back(seeds[i]);
+    }
+    label iter = 0;
+    for (; iter < maxIter; ++iter) {
+        for (label f : changedFaces) {
+            const T& info = faceInfo[static_cast<std::size_t>(f)];
+            const label o = m.owner[static_cast<std::size_t>(f)];
+            if (!eq(cellInfo[static_cast<std::size_t>(o)], info) && updCell(o, f, info, cellInfo[static_cast<std::size_t>(o)]) &&
+                !changedCell[static_cast<std::size_t>(o)]) {
+                changedCell[static_cast<std::size_t>(o)] = 1;
+                changedCells.push_back(o);
+            }
+            if (f < nInt) {
+                const label n = m.neighbour[static_cast<std::size_t>(f)];
+                if (!eq(cellInfo[static_cast<std::size_t>(n)], info) &&
+                    updCell(n, f, info, cellInfo[static_cast<std::size_t>(n)]) && !changedCell[static_cast<std::size_t>(n)]) {
+                    changedCell[static_cast<std::size_t>(n)] = 1;
+                    changedCells.push_back(n);
+                }
+            }
+            changedFace[static_cast<std::size_t>(f)] = 0;
+        }
+        changedFaces.clear();
+        const std::size_t nC = changedCells.size();
+        if (nC == 0) break;
+        for (label c : changedCells) {
+            const T& info = cellInfo[static_cast<std::size_t>(c)];
+            for (label f : cells[static_cast<std::size_t>(c)]) {
+                if (!eq(faceInfo[static_cast<std::size_t>(f)], info) &&
+                    updFace(f, c, info, faceInfo[static_cast<std::size_t>(f)]) && !changedFace[static_cast<std::size_t>(f)]) {
+                    changedFace[static_cast<std::size_t>(f)] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+            changedCell[static_cast<std::size_t>(c)] = 0;
+        }
+        changedCells.clear();
+        if (changedFaces.empty()) break;
+    }
+    return iter;
+}
 
 std::vector<label> consistentSlowRefinement2(const PolyMesh& m, const std::vector<std::vector<label>>& cells,
                                              const std::vector<label>& cellLevel, double level0Edge,
@@ -3982,7 +4058,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const io::Dictionary& d = e->dict();
                 static const std::set<std::string> kSurfKeys = {"level", "patchInfo", "regions", "faceZone",
                                                                  "cellZone", "cellZoneInside", "insidePoint",
-                                                                 "zoneInside", "faceType",
+                                                                 "zoneInside", "faceType", "gapLevel", "gapMode",
+                                                                 "blockLevel", "gapLevelIncrement",
                                                                  "inGroups"};  // inGroups: not read by v1912
                 for (const io::Entry* k : d.entries())
                     if (!kSurfKeys.count(k->keyword()))
@@ -4003,9 +4080,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     r.patchType = pi.get<std::string>("type");
                     r.patchInfo = pi;
                 };
+                // gapLevel/gapMode (refinementSurfaces: extendedGapLevel).
+                auto readGap = [&](const io::Dictionary& gd, const std::string& what, RefRegion& r) {
+                    r.gap = {0, 0, 0};
+                    if (gd.found("gapLevel")) {
+                        const std::vector<double> gl = gd.get<std::vector<double>>("gapLevel");
+                        if (gl.size() != 3) fatal("gapLevel of refinement surface " + what + " should be (n min max)");
+                        r.gap = {static_cast<label>(gl[0]), static_cast<label>(gl[1]), static_cast<label>(gl[2])};
+                    }
+                    r.gapMode = readGapMode(gd);
+                    if (r.gapMode == GAP_UNKNOWN || r.gap[0] < 0 || r.gap[1] < 0 || r.gap[2] < 0 || r.gap[1] > r.gap[2])
+                        fatal("Illegal gapLevel specification for surface " + what);
+                    if (gd.getOrDefault<label>("gapLevelIncrement", 0) != 0)
+                        io::refuse(kTool, "refinementSurfaces with gapLevelIncrement");
+                };
                 RefRegion base;
                 readLevel(d, rs.name, base);
                 readPatchInfo(d, base);
+                readGap(d, rs.name, base);
+                if (d.found("blockLevel")) base.blockLevel = d.get<label>("blockLevel");
                 // surfaceZonesInfo(surface, dict)
                 if (d.found("faceZone")) {
                     rs.faceZone = d.get<std::string>("faceZone");
@@ -4049,10 +4142,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         const io::Dictionary& rd = regDict->subDict(rname);
                         for (const io::Entry* k : rd.entries())
                             if (k->keyword() != "level" && k->keyword() != "patchInfo" &&
+                                k->keyword() != "gapLevel" && k->keyword() != "gapMode" &&
+                                k->keyword() != "blockLevel" && k->keyword() != "gapLevelIncrement" &&
                                 k->keyword() != "status")  // not read by v1912
                                 io::refuse(kTool, "refinementSurfaces region entries with " + k->keyword());
                         if (rd.found("level")) readLevel(rd, rs.name + " " + rname, rr);
                         readPatchInfo(rd, rr);
+                        readGap(rd, rs.name + " " + rname, rr);
+                        if (rd.found("blockLevel")) rr.blockLevel = rd.get<label>("blockLevel");
                     }
                     rs.regions.push_back(rr);
                 }
@@ -4150,7 +4247,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const std::string mode = d.get<std::string>("mode");
             if (mode == "distance") io::refuse(kTool, "refinement regions of mode distance");
             if (mode != "inside" && mode != "outside") fatal("Unknown refinement mode " + mode);
-            for (const char* k : {"levelIncrement", "smoothDirection", "gapLevel", "regions"})
+            for (const char* k : {"levelIncrement", "smoothDirection", "regions"})
                 if (d.found(k)) io::refuse(kTool, std::string("refinement regions with ") + k);
             // levels ((distance level) ...): one pair for inside/outside.
             const io::TokenList& toks = d.lookupStream("levels");
@@ -4167,8 +4264,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (sh.level < -1)
                 fatal("Shell " + shapes[g].name + " has illegal refinement level " + std::to_string(sh.level));
             if (sh.level == -1) io::refuse(kTool, "refinement level -1 (cell removal)");
+            if (d.found("gapLevel")) {
+                const std::vector<double> gl = d.get<std::vector<double>>("gapLevel");
+                if (gl.size() != 3) fatal("gapLevel of shell " + shapes[g].name + " should be (n min max)");
+                sh.gap = {static_cast<label>(gl[0]), static_cast<label>(gl[1]), static_cast<label>(gl[2])};
+            }
+            sh.gapMode = readGapMode(d);
             shells.push_back(sh);
             std::cout << "Refinement level " << sh.level << " for all cells " << mode << " " << shapes[g].ioName << "\n";
+            // shellSurfaces::checkGapLevels (region 0)
+            if (sh.gap[0] > 0)
+                std::cout << "Refinement level up to " << sh.gap[2] << " for all cells in gaps for shell "
+                          << shapes[g].ioName << "\n";
         }
         if (!unmatched.empty()) io::refuse(kTool, "refinementRegions entries that name no geometry");
         // shellSurfaces::orient: triangulated shells flipped so a point
@@ -5060,6 +5167,510 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             return false;
         };
 
+        // ------------------------------------------------ gap refinement
+        // (meshRefinementGapRefine): shells and surfaces with gapLevel
+        // (nGapCells minLevel maxLevel) and gapMode.
+        const label kLabelMin = std::numeric_limits<label>::min();
+        // max(shells.maxGapLevel()) / max(surfaces.maxGapLevel()) (labelMin
+        // for an empty list).
+        label shellMaxGap = kLabelMin, surfMaxGap = kLabelMin;
+        for (const Shell& sh : shells) shellMaxGap = std::max(shellMaxGap, sh.gap[2]);
+        for (const RefSurface& rs : surfaces) {
+            label m = 0;
+            for (const RefRegion& rr : rs.regions) m = std::max(m, rr.gap[2]);
+            surfMaxGap = std::max(surfMaxGap, m);
+        }
+        const double gapPlanarCos = std::cos(planarAngle * 3.14159265358979323846 / 180.0);
+        auto globalRegionOf = [&](label si, const LineHit& h) {
+            const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+            return rs.firstRegion + hitRegion(shapes[static_cast<std::size_t>(rs.geom)], h);
+        };
+        auto regionAt = [&](label gr) -> const RefRegion& {
+            for (const RefSurface& rs : surfaces)
+                if (gr >= rs.firstRegion && gr < rs.firstRegion + static_cast<label>(rs.regions.size()))
+                    return rs.regions[static_cast<std::size_t>(gr - rs.firstRegion)];
+            fatal("internal: global region out of range");
+        };
+        // shellSurfaces::findHigherGapLevel (region 0 of each shell).
+        auto findHigherGapLevel = [&](const std::vector<Vec3>& pts, const std::vector<label>& ptLevel,
+                                      std::vector<GapInfo>& info, std::vector<int>& mode) {
+            info.assign(pts.size(), GapInfo{0, 0, 0});
+            mode.assign(pts.size(), GAP_MIXED);
+            for (const Shell& sh : shells) {
+                if (sh.gap[2] == 0) continue;
+                const Shape& shape = shapes[static_cast<std::size_t>(sh.geom)];
+                for (std::size_t i = 0; i < pts.size(); ++i) {
+                    if (!(ptLevel[i] >= sh.gap[1] && ptLevel[i] < sh.gap[2])) continue;
+                    const bool isInside = shape.inside(pts[i]);
+                    if (((sh.inside && isInside) || (!sh.inside && !isInside)) && sh.gap[2] > info[i][2]) {
+                        info[i] = sh.gap;
+                        mode[i] = sh.gapMode;
+                    }
+                }
+            }
+        };
+        // meshRefinement::mergeGapInfo
+        auto mergeGapInfo = [](const GapInfo& shellInfo, int shellMode, const GapInfo& surfInfo, int surfMode,
+                               GapInfo& info, int& mode) {
+            if (surfInfo[0] == 0) {
+                info = shellInfo;
+                mode = shellMode;
+            } else {
+                info = surfInfo;
+                mode = surfMode;
+            }
+        };
+        struct Rays {
+            std::vector<Vec3> start, end, start2, end2;
+            std::vector<double> gapSize, gapSize2;
+        };
+        // meshRefinement::generateRays (surface-normal rays only).
+        auto generateRays1 = [&](const Vec3& nearPoint, const Vec3& n, const GapInfo& gi, int mode, label cLevel,
+                                 std::vector<Vec3>& start, std::vector<Vec3>& end) {
+            const std::size_t nOld = start.size();
+            if (cLevel >= gi[1] && cLevel < gi[2] && gi[0] > 0) {
+                const double cellSize = hex.level0Edge() / std::pow(2.0, cLevel);
+                const double nearGap = gi[0] * cellSize;
+                if (mode == GAP_OUTSIDE) {
+                    start.push_back(nearPoint + 1e-6 * n);
+                    end.push_back(nearPoint + nearGap * n);
+                } else if (mode == GAP_INSIDE) {
+                    start.push_back(nearPoint - 1e-6 * n);
+                    end.push_back(nearPoint - nearGap * n);
+                } else if (mode == GAP_MIXED) {
+                    start.push_back(nearPoint + 1e-6 * n);
+                    end.push_back(nearPoint + nearGap * n);
+                    start.push_back(nearPoint - 1e-6 * n);
+                    end.push_back(nearPoint - nearGap * n);
+                }
+            }
+            return static_cast<label>(start.size() - nOld);
+        };
+        // meshRefinement::generateRays (pairs of opposite rays).
+        auto generateRays2 = [&](bool useSurfaceNormal, const Vec3& nearPoint, const Vec3& nearNormal, const GapInfo& gi,
+                                 int mode, const Vec3& cc, label cLevel, Rays& r) {
+            const std::size_t nOld = r.start.size();
+            if (cLevel >= gi[1] && cLevel < gi[2] && gi[0] > 0) {
+                const double cellSize = hex.level0Edge() / std::pow(2.0, cLevel);
+                const double nearGap = gi[0] * cellSize;
+                const Vec3 v = cc - nearPoint;
+                const double magV = std::sqrt(dotV(v, v));
+                auto add = [&](const Vec3& s1, const Vec3& e1, double g1, const Vec3& s2, const Vec3& e2, double g2) {
+                    r.start.push_back(s1);
+                    r.end.push_back(e1);
+                    r.gapSize.push_back(g1);
+                    r.start2.push_back(s2);
+                    r.end2.push_back(e2);
+                    r.gapSize2.push_back(g2);
+                };
+                if (useSurfaceNormal || magV < 0.5 * cellSize) {
+                    const Vec3& n = nearNormal;
+                    if (mode == GAP_OUTSIDE) {
+                        add(nearPoint + 1e-6 * n, nearPoint + nearGap * n, nearGap, nearPoint + 1e-6 * n,
+                            nearPoint - 1e-6 * n, nearGap);
+                    } else if (mode == GAP_INSIDE) {
+                        add(nearPoint - 1e-6 * n, nearPoint - nearGap * n, nearGap, nearPoint - 1e-6 * n,
+                            nearPoint + 1e-6 * n, nearGap);
+                    } else if (mode == GAP_MIXED) {
+                        add(nearPoint + 1e-6 * n, nearPoint + nearGap * n, nearGap, nearPoint + 1e-6 * n,
+                            nearPoint - 1e-6 * n, nearGap);
+                        add(nearPoint - 1e-6 * n, nearPoint - nearGap * n, nearGap, nearPoint - 1e-6 * n,
+                            nearPoint + 1e-6 * n, nearGap);
+                    }
+                } else {
+                    const double s0 = dotV(v, nearNormal);
+                    const double kSmall = 1e-15;
+                    if (mode == GAP_MIXED || (mode == GAP_OUTSIDE && s0 > kSmall) || (mode == GAP_INSIDE && s0 < -kSmall)) {
+                        const Vec3 n = v / (magV + 1e-150);
+                        Vec3 e2{1, 0, 0};
+                        const double s = dotV(e2, n);
+                        if (std::abs(s) < 0.9) {
+                            e2 = e2 - s * n;
+                        } else {
+                            e2 = Vec3{0, 1, 0};
+                            e2 = e2 - dotV(e2, n) * n;
+                        }
+                        e2 = e2 / std::sqrt(dotV(e2, e2));
+                        const Vec3 e3 = crossV(n, e2);
+                        add(cc, cc + nearGap * n, nearGap, cc, cc - nearGap * n, nearGap);
+                        add(cc, cc + nearGap * e2, nearGap, cc, cc - nearGap * e2, nearGap);
+                        add(cc, cc + nearGap * e3, nearGap, cc, cc - nearGap * e3, nearGap);
+                    }
+                }
+            }
+            return static_cast<label>(r.start.size() - nOld);
+        };
+        // refinementSurfaces::findNearestIntersection(start, end, surface,
+        // hit, normal): every surface in turn on the segment shortened to
+        // the nearest hit so far.
+        struct GapHit {
+            label surf = -1;
+            LineHit hit;
+            Vec3 normal{0, 0, 0};
+        };
+        auto nearestSurfaceHit = [&](const Vec3& start, const Vec3& end) {
+            GapHit out;
+            Vec3 nearest = end;
+            for (std::size_t si = 0; si < surfaces.size(); ++si) {
+                const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
+                const LineHit h = lineAny(sh, start, nearest);
+                if (!h.hit) continue;
+                out.surf = static_cast<label>(si);
+                out.hit = h;
+                out.normal = hitNormal(sh, h);
+                nearest = h.p;
+            }
+            return out;
+        };
+        // meshRefinement::markSurfaceGapRefinement: surface-intersected
+        // cells inside gap shells whose rays find an opposite surface.
+        auto markSurfaceGapRefinement = [&](const MeshGeometry& g, const std::vector<label>& neiLevel,
+                                            const std::vector<Vec3>& neiCc, std::vector<char>& refine) {
+            label nNew = 0;
+            if (shellMaxGap <= 0) return nNew;
+            const auto& cl = curCellLevel();
+            const label nInt = mesh.nInternalFaces();
+            std::vector<label> testFaces;  // getRefineCandidateFaces
+            for (label f = 0; f < mesh.nFaces(); ++f) {
+                if (surfaceIndex[static_cast<std::size_t>(f)] == -1) continue;
+                const label own = mesh.owner[static_cast<std::size_t>(f)];
+                if (f < nInt) {
+                    const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
+                    if (!refine[static_cast<std::size_t>(own)] || !refine[static_cast<std::size_t>(nei)]) testFaces.push_back(f);
+                } else if (!refine[static_cast<std::size_t>(own)]) {
+                    testFaces.push_back(f);
+                }
+            }
+            std::vector<Vec3> start, end;
+            std::vector<label> minLevel;
+            cellCellRays(g, neiLevel, neiCc, testFaces, start, end, minLevel);
+            std::vector<label> cellToCompact(static_cast<std::size_t>(mesh.nCells), -1),
+                bFaceToCompact(static_cast<std::size_t>(mesh.nFaces() - nInt), -1);
+            std::vector<Vec3> compactCc;
+            std::vector<label> compactLevel;
+            for (label f : testFaces) {
+                const label own = mesh.owner[static_cast<std::size_t>(f)];
+                if (cellToCompact[static_cast<std::size_t>(own)] == -1) {
+                    cellToCompact[static_cast<std::size_t>(own)] = static_cast<label>(compactCc.size());
+                    compactCc.push_back(g.cellCentres[static_cast<std::size_t>(own)]);
+                    compactLevel.push_back(cl[static_cast<std::size_t>(own)]);
+                }
+                if (f < nInt) {
+                    const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
+                    if (cellToCompact[static_cast<std::size_t>(nei)] == -1) {
+                        cellToCompact[static_cast<std::size_t>(nei)] = static_cast<label>(compactCc.size());
+                        compactCc.push_back(g.cellCentres[static_cast<std::size_t>(nei)]);
+                        compactLevel.push_back(cl[static_cast<std::size_t>(nei)]);
+                    }
+                } else {
+                    const std::size_t b = static_cast<std::size_t>(f - nInt);
+                    if (bFaceToCompact[b] == -1) {
+                        bFaceToCompact[b] = static_cast<label>(compactCc.size());
+                        compactCc.push_back(neiCc[b]);
+                        compactLevel.push_back(neiLevel[b]);
+                    }
+                }
+            }
+            std::vector<GapInfo> shellInfo;
+            std::vector<int> shellMode;
+            findHigherGapLevel(compactCc, compactLevel, shellInfo, shellMode);
+            Rays r;
+            std::vector<label> cellMap;
+            for (std::size_t i = 0; i < testFaces.size(); ++i) {
+                const GapHit h1 = nearestSurfaceHit(start[i], end[i]);
+                if (h1.surf == -1) continue;
+                const RefRegion& reg = regionAt(globalRegionOf(h1.surf, h1.hit));
+                const label f = testFaces[i];
+                const Vec3& surfPt = h1.hit.p;
+                auto tryCell = [&](label compactI, const Vec3& cc, label cLevel, label mapCell) {
+                    if (compactI == -1 || shellInfo[static_cast<std::size_t>(compactI)][2] <= 0) return;
+                    GapInfo gi;
+                    int gm;
+                    mergeGapInfo(shellInfo[static_cast<std::size_t>(compactI)], shellMode[static_cast<std::size_t>(compactI)],
+                                 reg.gap, reg.gapMode, gi, gm);
+                    const label nRays = generateRays2(false, surfPt, h1.normal, gi, gm,
+                                                      surfPt + dotV(cc - surfPt, h1.normal) * h1.normal, cLevel, r);
+                    for (label j = 0; j < nRays; ++j) cellMap.push_back(mapCell);
+                };
+                const label own = mesh.owner[static_cast<std::size_t>(f)];
+                tryCell(cellToCompact[static_cast<std::size_t>(own)], g.cellCentres[static_cast<std::size_t>(own)],
+                        cl[static_cast<std::size_t>(own)], own);
+                if (f < nInt) {
+                    const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
+                    tryCell(cellToCompact[static_cast<std::size_t>(nei)], g.cellCentres[static_cast<std::size_t>(nei)],
+                            cl[static_cast<std::size_t>(nei)], nei);
+                } else {
+                    const std::size_t b = static_cast<std::size_t>(f - nInt);
+                    tryCell(bFaceToCompact[b], neiCc[b], neiLevel[b], -1);
+                }
+            }
+            std::cout << "Shooting " << r.start.size() << " rays from " << testFaces.size() << " intersected faces\n";
+            for (std::size_t i = 0; i < r.start.size(); ++i) {
+                const GapHit a = nearestSurfaceHit(r.start[i], r.end[i]);
+                const GapHit b = nearestSurfaceHit(r.start2[i], r.end2[i]);
+                if (a.surf == -1 || b.surf == -1) continue;
+                const label c = cellMap[i];
+                const Vec3 d = a.hit.p - b.hit.p;
+                if (c != -1 && std::abs(dotV(a.normal, b.normal)) > gapPlanarCos && dotV(d, d) < r.gapSize[i] * r.gapSize[i]) {
+                    if (!refine[static_cast<std::size_t>(c)]) {
+                        refine[static_cast<std::size_t>(c)] = 1;
+                        ++nNew;
+                    }
+                }
+            }
+            return nNew;
+        };
+        // treeDataCell findInside: the lowest-numbered cell holding p.
+        auto findInsideCell = [&](const MeshGeometry& g, const std::vector<std::vector<label>>& cellsF,
+                                  const std::vector<label>& basePts, const Vec3& p) {
+            for (label c = 0; c < mesh.nCells; ++c) {
+                // bounding box prefilter
+                bool inBb = true;
+                Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                for (label f : cellsF[static_cast<std::size_t>(c)])
+                    for (label k = 0; k < mesh.faceSize(f); ++k) {
+                        const Vec3& q = mesh.points[static_cast<std::size_t>(mesh.face(f)[k])];
+                        lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                        hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                    }
+                inBb = p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z && p.z <= hi.z;
+                if (inBb && quality::pointInCellTets(mesh, g, cellsF, basePts, c, p)) return c;
+            }
+            return label(-1);
+        };
+        // meshRefinement::markSmallFeatureRefinement: cells holding a
+        // triangle centre whose rays along the normal find a surface.
+        auto markSmallFeatureRefinement = [&](std::vector<char>& refine) {
+            label nRefine = 0;
+            if (shellMaxGap <= 0) return nRefine;
+            const MeshGeometry g = computeGeometry(mesh);
+            const auto cellsF = quality::cellFaces(mesh);
+            const auto basePts = quality::faceBasePoints(mesh, g);
+            const auto& cl = curCellLevel();
+            for (std::size_t si = 0; si < surfaces.size(); ++si) {
+                const RefSurface& rs = surfaces[si];
+                const Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
+                if (sh.type != "triSurface") io::refuse(kTool, "gap refinement with analytic refinement surfaces");
+                const std::size_t nT = sh.tf.size();
+                std::vector<Vec3> ctrs(nT), normal(nT);
+                std::vector<label> region(nT);
+                for (std::size_t t = 0; t < nT; ++t) {
+                    const Vec3& a = sh.tp[static_cast<std::size_t>(sh.tf[t][0])];
+                    const Vec3& b = sh.tp[static_cast<std::size_t>(sh.tf[t][1])];
+                    const Vec3& c = sh.tp[static_cast<std::size_t>(sh.tf[t][2])];
+                    ctrs[t] = (1.0 / 3.0) * (a + b + c);
+                    double r2 = 0;
+                    for (const Vec3* q : {&a, &b, &c}) {
+                        const Vec3 d = ctrs[t] - *q;
+                        r2 = std::max(r2, dotV(d, d));
+                    }
+                    r2 += 1e-15 * 1e-15;
+                    const LineHit h = nearestOnShape(sh, ctrs[t], r2);
+                    if (!h.hit) fatal("markSmallFeatureRefinement: no nearest for a triangle centre");
+                    region[t] = hitRegion(sh, h);
+                    normal[t] = hitNormal(sh, h);
+                }
+                std::vector<GapInfo> shellInfo;
+                std::vector<int> shellMode;
+                findHigherGapLevel(ctrs, std::vector<label>(nT, 0), shellInfo, shellMode);
+                std::vector<label> map, cellMap;
+                std::vector<Vec3> rayStart, rayEnd;
+                label nTestCells = 0;
+                for (std::size_t t = 0; t < nT; ++t) {
+                    if (shellInfo[t][2] <= 0) continue;
+                    const RefRegion& reg = rs.regions[static_cast<std::size_t>(region[t])];
+                    GapInfo gi;
+                    int gm;
+                    mergeGapInfo(shellInfo[t], shellMode[t], reg.gap, reg.gapMode, gi, gm);
+                    const label c = findInsideCell(g, cellsF, basePts, ctrs[t]);
+                    if (c == -1 || refine[static_cast<std::size_t>(c)]) continue;
+                    const label nRays = generateRays1(ctrs[t], normal[t], gi, gm, cl[static_cast<std::size_t>(c)], rayStart, rayEnd);
+                    if (nRays > 0) {
+                        ++nTestCells;
+                        for (label j = 0; j < nRays; ++j) {
+                            cellMap.push_back(c);
+                            map.push_back(static_cast<label>(t));
+                        }
+                    }
+                }
+                std::cout << "Selected " << nTestCells << " cells containing triangle centres out of " << mesh.nCells << "\n";
+                for (std::size_t i = 0; i < rayStart.size(); ++i) {
+                    const GapHit h = nearestSurfaceHit(rayStart[i], rayEnd[i]);
+                    if (h.surf == -1) continue;
+                    if (std::abs(dotV(normal[static_cast<std::size_t>(map[i])], h.normal)) > gapPlanarCos) {
+                        const label c = cellMap[i];
+                        if (!refine[static_cast<std::size_t>(c)]) {
+                            refine[static_cast<std::size_t>(c)] = 1;
+                            ++nRefine;
+                        }
+                    }
+                }
+                std::cout << "For surface " << sh.ioName << " found " << nRefine << " cells in small gaps\n";
+            }
+            return nRefine;
+        };
+
+        // meshRefinement::markInternalGapRefinement: unmarked cells in gap
+        // shells, rays from the nearest surface; the detected gap size
+        // (optionally spread by a transportData wave) against the wanted
+        // number of cells across.
+        auto markInternalGapRefinement = [&](bool spreadGapSize, std::vector<char>& refine) {
+            label nNew = 0;
+            if (shellMaxGap <= 0) return nNew;
+            const MeshGeometry g = computeGeometry(mesh);
+            const auto& cl = curCellLevel();
+            const double edge0Len = hex.level0Edge();
+            // selectGapCandidates
+            std::vector<label> cellMap;
+            for (label c = 0; c < mesh.nCells; ++c)
+                if (!refine[static_cast<std::size_t>(c)]) cellMap.push_back(c);
+            std::cout << "Selected " << cellMap.size() << " unmarked cells out of " << mesh.nCells << "\n";
+            std::vector<GapInfo> shellInfo;
+            std::vector<int> shellMode;
+            {
+                std::vector<Vec3> pts;
+                std::vector<label> lv;
+                for (label c : cellMap) {
+                    pts.push_back(g.cellCentres[static_cast<std::size_t>(c)]);
+                    lv.push_back(cl[static_cast<std::size_t>(c)]);
+                }
+                findHigherGapLevel(pts, lv, shellInfo, shellMode);
+                std::vector<label> cm;
+                std::vector<GapInfo> si;
+                std::vector<int> sm;
+                for (std::size_t i = 0; i < shellInfo.size(); ++i) {
+                    if (shellInfo[i][2] <= 0) continue;
+                    cm.push_back(cellMap[i]);
+                    si.push_back(shellInfo[i]);
+                    sm.push_back(shellMode[i]);
+                }
+                std::cout << "Selected " << cm.size() << " cells inside gap shells out of " << mesh.nCells << "\n";
+                cellMap = std::move(cm);
+                shellInfo = std::move(si);
+                shellMode = std::move(sm);
+            }
+            std::vector<label> numGapCells(static_cast<std::size_t>(mesh.nCells), -1);
+            std::vector<double> detected(static_cast<std::size_t>(mesh.nCells), 1e15);
+            Rays r;
+            std::vector<label> rayCell;
+            label nTestCells = 0;
+            for (std::size_t i = 0; i < cellMap.size(); ++i) {
+                const label c = cellMap[i];
+                const Vec3& cc = g.cellCentres[static_cast<std::size_t>(c)];
+                const double cellSize = edge0Len / std::pow(2.0, cl[static_cast<std::size_t>(c)]);
+                const double gs = shellInfo[i][0] * cellSize;
+                // refinementSurfaces::findNearestRegion over all surfaces
+                double minDistSqr = gs * gs;
+                label nearSurf = -1;
+                LineHit nearHit;
+                for (std::size_t si = 0; si < surfaces.size(); ++si) {
+                    const LineHit h = nearestOnShape(shapes[static_cast<std::size_t>(surfaces[si].geom)], cc, minDistSqr);
+                    if (!h.hit) continue;
+                    nearSurf = static_cast<label>(si);
+                    nearHit = h;
+                    const Vec3 d = h.p - cc;
+                    minDistSqr = dotV(d, d);
+                }
+                if (nearSurf == -1) continue;
+                const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(nearSurf)].geom)];
+                const RefRegion& reg = regionAt(globalRegionOf(nearSurf, nearHit));
+                GapInfo gi;
+                int gm;
+                mergeGapInfo(shellInfo[i], shellMode[i], reg.gap, reg.gapMode, gi, gm);
+                const label cLevel = cl[static_cast<std::size_t>(c)];
+                if (cLevel >= gi[1] && cLevel < gi[2])
+                    numGapCells[static_cast<std::size_t>(c)] = std::max(numGapCells[static_cast<std::size_t>(c)], gi[0]);
+                const label nRays = generateRays2(false, nearHit.p, hitNormal(sh, nearHit), gi, gm, cc, cLevel, r);
+                if (nRays > 0) {
+                    ++nTestCells;
+                    for (label j = 0; j < nRays; ++j) rayCell.push_back(c);
+                }
+            }
+            std::cout << "Selected " << nTestCells << " cells for testing out of " << mesh.nCells << "\n";
+            for (std::size_t i = 0; i < r.start.size(); ++i) {
+                const GapHit a = nearestSurfaceHit(r.start[i], r.end[i]);
+                const GapHit b = nearestSurfaceHit(r.start2[i], r.end2[i]);
+                if (a.surf == -1 || b.surf == -1) continue;
+                const label c = rayCell[i];
+                const Vec3 d = a.hit.p - b.hit.p;
+                const double d2 = dotV(d, d);
+                if (std::abs(dotV(a.normal, b.normal)) > gapPlanarCos && d2 < r.gapSize[i] * r.gapSize[i])
+                    detected[static_cast<std::size_t>(c)] = std::min(detected[static_cast<std::size_t>(c)], std::sqrt(d2));
+            }
+            if (spreadGapSize) {
+                // FaceCellWave<transportData>: (origin, gapSize, distSqr),
+                // blocked at surface-intersected faces.
+                struct TD {
+                    Vec3 origin{1e300, 1e300, 1e300};
+                    double data = 0, distSqr = 0;
+                    bool valid() const { return !(origin.x == 1e300 && origin.y == 1e300 && origin.z == 1e300); }
+                };
+                const label nInt = mesh.nInternalFaces();
+                std::vector<label> seeds;
+                std::vector<TD> seedInfo;
+                for (label f = 0; f < nInt; ++f) {
+                    const double m = std::min(detected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])],
+                                              detected[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]);
+                    if (m < 1e15) {
+                        seeds.push_back(f);
+                        seedInfo.push_back(TD{g.faceCentres[static_cast<std::size_t>(f)], m, 0.0});
+                    }
+                }
+                for (label f = nInt; f < mesh.nFaces(); ++f) {
+                    const double m = detected[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    if (m < 1e15) {
+                        seeds.push_back(f);
+                        seedInfo.push_back(TD{g.faceCentres[static_cast<std::size_t>(f)], m, 0.0});
+                    }
+                }
+                std::cout << "Selected " << seeds.size() << " faces for spreading gap size out of " << mesh.nFaces() << "\n";
+                auto update = [](const Vec3& pt, const TD& w2, TD& info) {
+                    const Vec3 dd = pt - w2.origin;
+                    const double dist2 = dotV(dd, dd);
+                    if (info.valid()) {
+                        const double diff = info.distSqr - dist2;
+                        if (diff < 0) return false;
+                        if (diff < 1e-15 || (info.distSqr > 1e-15 && diff / info.distSqr < 0.01)) return false;
+                    }
+                    info.distSqr = dist2;
+                    info.origin = w2.origin;
+                    info.data = w2.data;
+                    if (info.distSqr > (0.25 * info.data) * (0.25 * info.data)) return false;
+                    return true;
+                };
+                std::vector<TD> faceData(static_cast<std::size_t>(mesh.nFaces())), cellData(static_cast<std::size_t>(mesh.nCells));
+                const auto cellsF = quality::cellFaces(mesh);
+                faceCellWave(
+                    mesh, cellsF, seeds, seedInfo, faceData, cellData, mesh.nCells + 1,
+                    [&](label c, label f, const TD& nb, TD& info) {
+                        if (surfaceIndex[static_cast<std::size_t>(f)] != -1) return false;
+                        return update(g.cellCentres[static_cast<std::size_t>(c)], nb, info);
+                    },
+                    [&](label f, label, const TD& nb, TD& info) {
+                        if (surfaceIndex[static_cast<std::size_t>(f)] != -1) return false;
+                        return update(g.faceCentres[static_cast<std::size_t>(f)], nb, info);
+                    },
+                    [](const TD& a, const TD& b) {
+                        return a.origin.x == b.origin.x && a.origin.y == b.origin.y && a.origin.z == b.origin.z;
+                    });
+                for (label c : rayCell) {
+                    const TD& cd = cellData[static_cast<std::size_t>(c)];
+                    if (cd.valid() && numGapCells[static_cast<std::size_t>(c)] != -1)
+                        detected[static_cast<std::size_t>(c)] = std::min(detected[static_cast<std::size_t>(c)], cd.data);
+                }
+            }
+            for (label c : rayCell) {
+                if (numGapCells[static_cast<std::size_t>(c)] == -1) continue;
+                const double cellSize = edge0Len / std::pow(2.0, cl[static_cast<std::size_t>(c)]);
+                const double needed = numGapCells[static_cast<std::size_t>(c)] * cellSize;
+                if (needed > detected[static_cast<std::size_t>(c)] && !refine[static_cast<std::size_t>(c)]) {
+                    refine[static_cast<std::size_t>(c)] = 1;
+                    ++nNew;
+                }
+            }
+            return nNew;
+        };
+
         // Feature refinement (snappyRefineDriver::featureEdgeRefine,
         // meshRefinement::markFeatureCellLevel): particles tracked from
         // locationInMesh to the feature points with other than two edges
@@ -5226,7 +5837,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         }
 
         // Surface refinement (snappyRefineDriver::surfaceOnlyRefine).
-        {
+        auto surfaceOnlyRefine = [&](label maxIter) {
             bool curvatureOn = false;
             for (const RefSurface& rs : surfaces)
                 for (const RefRegion& rr : rs.regions) curvatureOn = curvatureOn || rr.minLevel != rr.maxLevel;
@@ -5236,7 +5847,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             label overallMaxLevel = 0;
             for (const RefSurface& rs : surfaces)
                 for (const RefRegion& rr : rs.regions) overallMaxLevel = std::max(overallMaxLevel, rr.maxLevel);
-            for (label iter = 0; iter < 100; ++iter) {
+            for (label iter = 0; iter < maxIter; ++iter) {
                 std::cout << "\nSurface refinement iteration " << iter << "\n------------------------------\n\n";
                 std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
                 if (mesh.nCells >= maxGlobalCells) {
@@ -5273,6 +5884,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     std::cout << "Marked for refinement due to surface intersection          : " << nSurf
                               << " cells.\n";
+                    // Intersected cells only inside gaps.
+                    if (gapPlanarCos >= -1 && gapPlanarCos <= 1 && shellMaxGap > 0) {
+                        const label nGapSurf = markSurfaceGapRefinement(g, neiLevel, neiCc, flags);
+                        std::cout << "Marked for refinement due to surface intersection (at gaps): " << nGapSurf
+                                  << " cells.\n";
+                    }
                     if (curvatureOn) {
                         // meshRefinement::markSurfaceCurvatureRefinement
                         std::vector<label> cTest;
@@ -5372,7 +5989,36 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (refineStop(n, n == 0 || (iter >= overallMaxLevel && n <= minRefineCells), "refinement")) break;
                 refineCells(toRefine, "surface refinement iteration " + std::to_string(iter));
             }
+        };
+        // snappyRefineDriver::smallFeatureRefine
+        auto smallFeatureRefine = [&](label maxIter) {
+            if (std::max(surfMaxGap, shellMaxGap) <= 0 && !(surfMaxGap > 0 || shellMaxGap > 0)) return;
+            for (label iter = 0; iter < maxIter; ++iter) {
+                std::cout << "\nSmall surface feature refinement iteration " << iter
+                          << "\n--------------------------------------------\n\n";
+                std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
+                if (mesh.nCells >= maxGlobalCells) {
+                    std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
+                } else if (gapPlanarCos >= -1 && gapPlanarCos <= 1 && shellMaxGap > 0) {
+                    const label nGap = markSmallFeatureRefinement(flags);
+                    std::cout << "Marked for refinement due to close opposite surfaces       : " << nGap << " cells.\n";
+                }
+                hex.consistentRefinement(flags);
+                std::vector<label> toRefine;
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
+                const label n = static_cast<label>(toRefine.size());
+                if (refineStop(n, n == 0, "refinement")) break;
+                refineCells(toRefine, "small feature refinement iteration " + std::to_string(iter));
+            }
+        };
+        // Initial automatic gap-level refinement (gaps smaller than the
+        // cell size).
+        if (surfMaxGap > 0 || shellMaxGap > 0) {
+            surfaceOnlyRefine(20);
+            smallFeatureRefine(100);
         }
+        surfaceOnlyRefine(100);
         }  // wantRefine
 
         // ------------------------------------------------------------ removal
@@ -5746,6 +6392,56 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         };
         // meshRefinement::splitMesh: removes the cells of region -1 after
         // walking nBufferLayers back from them.
+        // removeCells::getExposedFaces / setRefinement + doRemoveCells:
+        // exposed faces go to facePatch (defaultPatch with a warning if -1).
+        auto removeCellsExposed = [&](const std::vector<char>& removed, const std::vector<label>& ownPatch) {
+            const label nInt = mesh.nInternalFaces();
+            std::vector<TopoFace> faces = topoFaces(mesh);
+            std::vector<label> exposed;
+            const MeshGeometry g = computeGeometry(mesh);
+            for (label f = 0; f < nInt; ++f) {
+                TopoFace& t = faces[static_cast<std::size_t>(f)];
+                const bool ro = removed[static_cast<std::size_t>(t.own)], rn = removed[static_cast<std::size_t>(t.nei)];
+                if (ro && rn) {
+                    t.removed = true;
+                } else if (ro || rn) {
+                    exposed.push_back(f);
+                    label patch = ownPatch[static_cast<std::size_t>(f)];
+                    if (patch == -1) {
+                        std::cerr << "--> FOAM Warning : \n";
+                        std::cout << "    For exposed face " << f
+                                  << " fc:" << out.vec(g.faceCentres[static_cast<std::size_t>(f)])
+                                  << " found no patch.\n    Taking patch " << defaultPatch << " instead.\n";
+                        patch = defaultPatch;
+                    }
+                    if (ro) {
+                        t.v = reverseFace(t.v);
+                        t.own = t.nei;
+                    }
+                    t.nei = -1;
+                    t.patch = patch;
+                }
+            }
+            for (label f = nInt; f < mesh.nFaces(); ++f)
+                if (removed[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])
+                    faces[static_cast<std::size_t>(f)].removed = true;
+            std::vector<label> nUsing(static_cast<std::size_t>(mesh.nPoints()), 0);
+            for (const TopoFace& t : faces)
+                if (!t.removed)
+                    for (label p : t.v) ++nUsing[static_cast<std::size_t>(p)];
+            std::vector<char> pointRemoved(static_cast<std::size_t>(mesh.nPoints()), 0);
+            for (std::size_t p = 0; p < pointRemoved.size(); ++p) pointRemoved[p] = nUsing[p] == 0;
+            if (std::count(nUsing.begin(), nUsing.end(), 1) > 0)
+                io::refuse(kTool, "removing cells that leaves points on one face");
+            if (std::count(removed.begin(), removed.end(), 1) == 0) {
+                updateIntersections({});
+                return;
+            }
+            const TopoResult r = changeMesh(mesh, faces, removed, pointRemoved);
+            std::vector<label> changed;
+            for (label f : exposed) changed.push_back(r.reverseFaceMap[static_cast<std::size_t>(f)]);
+            applyChange(r, changed, engineOn);
+        };
         auto splitMesh = [&](label nLayers, std::vector<label>& cellRegion, std::vector<label>& ownPatch,
                              const std::vector<label>& neiPatch) {
             const label nInt = mesh.nInternalFaces();
@@ -5808,53 +6504,320 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (!removed[static_cast<std::size_t>(c)]) ++nKeep;
             }
             std::cout << "Keeping all cells containing inside points\nSelected for keeping : " << nKeep << " cells.\n";
-            // removeCells::getExposedFaces / setRefinement.
-            std::vector<TopoFace> faces = topoFaces(mesh);
-            std::vector<label> exposed;
+            removeCellsExposed(removed, ownPatch);
+        };
+        // snappyRefineDriver::surfaceProximityBlock (one iteration) ->
+        // meshRefinement::removeGapCells: cells between close opposite
+        // surfaces with blockLevel are removed.
+        auto removeGapCells = [&]() {
+            const label labelMaxV = std::numeric_limits<label>::max();
+            std::vector<label> blockedSurfaces;
+            for (std::size_t si = 0; si < surfaces.size(); ++si) {
+                label m = labelMaxV;
+                for (const RefRegion& rr : surfaces[si].regions) m = std::min(m, rr.blockLevel);
+                if (m < labelMaxV) blockedSurfaces.push_back(static_cast<label>(si));
+            }
             const MeshGeometry g = computeGeometry(mesh);
-            for (label f = 0; f < nInt; ++f) {
-                TopoFace& t = faces[static_cast<std::size_t>(f)];
-                const bool ro = removed[static_cast<std::size_t>(t.own)], rn = removed[static_cast<std::size_t>(t.nei)];
-                if (ro && rn) {
-                    t.removed = true;
-                } else if (ro || rn) {
-                    exposed.push_back(f);
-                    label patch = ownPatch[static_cast<std::size_t>(f)];
-                    if (patch == -1) {
-                        std::cerr << "--> FOAM Warning : \n";
-                        std::cout << "    For exposed face " << f
-                                  << " fc:" << out.vec(g.faceCentres[static_cast<std::size_t>(f)])
-                                  << " found no patch.\n    Taking patch " << defaultPatch << " instead.\n";
-                        patch = defaultPatch;
+            const auto cellsF = quality::cellFaces(mesh);
+            const label nInt = mesh.nInternalFaces();
+            std::vector<char> refine(static_cast<std::size_t>(mesh.nCells), 0);
+            label nRefine = 0;
+            // markProximityRefinementWave
+            {
+                // Zones of open triSurfaces split by their open edges.
+                std::vector<std::vector<label>> faceZones(surfaces.size());
+                for (label si : blockedSurfaces) {
+                    Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
+                    if (sh.type != "triSurface") continue;
+                    buildSideAddressing(sh);
+                    std::vector<label> zone(sh.tf.size(), -1);
+                    label nZones = 0;
+                    for (std::size_t f0 = 0; f0 < sh.tf.size(); ++f0) {
+                        if (zone[f0] != -1) continue;
+                        std::vector<label> front{static_cast<label>(f0)};
+                        zone[f0] = nZones;
+                        while (!front.empty()) {
+                            std::vector<label> next;
+                            for (label f : front)
+                                for (label e : sh.faceEdges[static_cast<std::size_t>(f)]) {
+                                    const auto& ef = sh.edgeFaces[static_cast<std::size_t>(e)];
+                                    if (ef.size() == 1) continue;  // open edge: border
+                                    for (label nf : ef)
+                                        if (zone[static_cast<std::size_t>(nf)] == -1) {
+                                            zone[static_cast<std::size_t>(nf)] = nZones;
+                                            next.push_back(nf);
+                                        }
+                                }
+                            front = std::move(next);
+                        }
+                        ++nZones;
                     }
-                    if (ro) {
-                        t.v = reverseFace(t.v);
-                        t.own = t.nei;
+                    if (nZones > 1) faceZones[static_cast<std::size_t>(si)] = std::move(zone);
+                }
+                std::vector<double> regionToBlockSize(static_cast<std::size_t>(nGlobalRegions), 0.0);
+                for (label si : blockedSurfaces) {
+                    const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+                    for (std::size_t r = 0; r < rs.regions.size(); ++r)
+                        regionToBlockSize[static_cast<std::size_t>(rs.firstRegion) + r] =
+                            hex.level0Edge() / std::pow(2.0, double(rs.regions[r].blockLevel));
+                }
+                std::vector<label> testFaces;
+                for (label f = 0; f < mesh.nFaces(); ++f)
+                    if (surfaceIndex[static_cast<std::size_t>(f)] != -1) testFaces.push_back(f);
+                std::vector<label> neiLevel, minLevel;
+                std::vector<Vec3> neiCc, start, end;
+                calcNeighbourData(g, neiLevel, neiCc);
+                cellCellRays(g, neiLevel, neiCc, testFaces, start, end, minLevel);
+                struct WP {
+                    std::vector<Vec3> origin;
+                    std::vector<double> distSqr;
+                    std::vector<std::array<label, 3>> surface;
+                };
+                std::vector<label> seeds;
+                std::vector<WP> seedInfo;
+                for (std::size_t i = 0; i < testFaces.size(); ++i) {
+                    // findNearestIntersection over blockedSurfaces, both ways
+                    label s1 = -1, s2 = -1;
+                    LineHit h1, h2;
+                    Vec3 nearest = end[i];
+                    for (label si : blockedSurfaces) {
+                        const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)], start[i], nearest);
+                        if (h.hit) {
+                            s1 = si;
+                            h1 = h;
+                            nearest = h.p;
+                        }
                     }
-                    t.nei = -1;
-                    t.patch = patch;
+                    if (s1 == -1) continue;
+                    s2 = s1;
+                    h2 = h1;
+                    nearest = h1.p;
+                    for (label si : blockedSurfaces) {
+                        const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)], end[i], nearest);
+                        if (h.hit) {
+                            s2 = si;
+                            h2 = h;
+                            nearest = h.p;
+                        }
+                    }
+                    const label f = testFaces[i];
+                    const Vec3& fc = g.faceCentres[static_cast<std::size_t>(f)];
+                    WP w;
+                    auto add = [&](label si, const LineHit& h) {
+                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
+                        const label reg = hitRegion(sh, h);
+                        const auto& fz = faceZones[static_cast<std::size_t>(si)];
+                        w.origin.push_back(h.p);
+                        const Vec3 d = fc - h.p;
+                        w.distSqr.push_back(dotV(d, d));
+                        w.surface.push_back({si, reg, fz.empty() ? reg : fz[static_cast<std::size_t>(h.index)]});
+                    };
+                    add(s1, h1);
+                    const bool same = h1.index == h2.index && h1.p.x == h2.p.x && h1.p.y == h2.p.y && h1.p.z == h2.p.z;
+                    if (h2.hit && !same) add(s2, h2);
+                    seeds.push_back(f);
+                    seedInfo.push_back(std::move(w));
+                }
+                auto upd = [](const Vec3& pt, WP& info, const WP& nb) {
+                    bool changed = false;
+                    for (std::size_t i = 0; i < nb.surface.size(); ++i) {
+                        const auto it = std::find(info.surface.begin(), info.surface.end(), nb.surface[i]);
+                        const Vec3 d = pt - nb.origin[i];
+                        const double dist2 = dotV(d, d);
+                        if (it == info.surface.end()) {
+                            info.origin.push_back(nb.origin[i]);
+                            info.distSqr.push_back(dist2);
+                            info.surface.push_back(nb.surface[i]);
+                            changed = true;
+                            continue;
+                        }
+                        const std::size_t idx = static_cast<std::size_t>(it - info.surface.begin());
+                        const double diff = info.distSqr[idx] - dist2;
+                        if (diff < 0) continue;
+                        if (diff < 1e-15 || (info.distSqr[idx] > 1e-15 && diff / info.distSqr[idx] < 0.01)) continue;
+                        info.distSqr[idx] = dist2;
+                        info.origin[idx] = nb.origin[i];
+                        info.surface[idx] = nb.surface[i];
+                        changed = true;
+                    }
+                    return changed;
+                };
+                std::vector<WP> faceInfo(static_cast<std::size_t>(mesh.nFaces())), cellInfo(static_cast<std::size_t>(mesh.nCells));
+                faceCellWave(
+                    mesh, cellsF, seeds, seedInfo, faceInfo, cellInfo, mesh.nCells,
+                    [&](label c, label, const WP& nb, WP& info) { return upd(g.cellCentres[static_cast<std::size_t>(c)], info, nb); },
+                    [&](label f, label, const WP& nb, WP& info) { return upd(g.faceCentres[static_cast<std::size_t>(f)], info, nb); },
+                    [](const WP& a, const WP& b) {
+                        if (a.surface != b.surface || a.distSqr != b.distSqr || a.origin.size() != b.origin.size()) return false;
+                        for (std::size_t i = 0; i < a.origin.size(); ++i)
+                            if (!(a.origin[i].x == b.origin[i].x && a.origin[i].y == b.origin[i].y && a.origin[i].z == b.origin[i].z))
+                                return false;
+                        return true;
+                    });
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    const WP& w = cellInfo[static_cast<std::size_t>(c)];
+                    if (w.origin.empty()) continue;
+                    const Vec3& cc = g.cellCentres[static_cast<std::size_t>(c)];
+                    double smallGap = 0;
+                    for (std::size_t i = 0; i < w.origin.size(); ++i)
+                        for (std::size_t j = i + 1; j < w.origin.size(); ++j) {
+                            const Vec3 di = cc - w.origin[i], dj = cc - w.origin[j];
+                            const double maxDist = std::max(std::sqrt(dotV(di, di)), std::sqrt(dotV(dj, dj)));
+                            if (dotV(di, dj) < 0) {
+                                const label gi = surfaces[static_cast<std::size_t>(w.surface[i][0])].firstRegion + w.surface[i][1];
+                                const label gj = surfaces[static_cast<std::size_t>(w.surface[j][0])].firstRegion + w.surface[j][1];
+                                const double maxSize = std::max(regionToBlockSize[static_cast<std::size_t>(gi)],
+                                                                regionToBlockSize[static_cast<std::size_t>(gj)]);
+                                const Vec3 dij = w.origin[i] - w.origin[j];
+                                if (dotV(dij, dij) < (2 * maxSize) * (2 * maxSize)) smallGap = std::max(smallGap, maxDist);
+                            }
+                        }
+                    if (smallGap > 1e-15 && !refine[static_cast<std::size_t>(c)]) {
+                        refine[static_cast<std::size_t>(c)] = 1;
+                        ++nRefine;
+                    }
                 }
             }
-            for (label f = nInt; f < mesh.nFaces(); ++f)
-                if (removed[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])
-                    faces[static_cast<std::size_t>(f)].removed = true;
-            std::vector<label> nUsing(static_cast<std::size_t>(mesh.nPoints()), 0);
-            for (const TopoFace& t : faces)
-                if (!t.removed)
-                    for (label p : t.v) ++nUsing[static_cast<std::size_t>(p)];
-            std::vector<char> pointRemoved(static_cast<std::size_t>(mesh.nPoints()), 0);
-            for (std::size_t p = 0; p < pointRemoved.size(); ++p) pointRemoved[p] = nUsing[p] == 0;
-            if (std::count(nUsing.begin(), nUsing.end(), 1) > 0)
-                io::refuse(kTool, "removing cells that leaves points on one face");
-            if (std::count(removed.begin(), removed.end(), 1) == 0) {
-                updateIntersections({});
-                return;
+            std::cout << "Marked for blocking due to close opposite surfaces         : " << nRefine << " cells.\n";
+            const label growIter = refineDict.getOrDefault<label>("nFilterIter", 2);
+            if (growIter) {
+                const auto& cl = curCellLevel();
+                const std::vector<char> oldRefine = refine;
+                auto markOutsideFaces = [&](bool useLevels, std::vector<char>& isOutside) {
+                    isOutside.assign(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (label f = 0; f < nInt; ++f) {
+                        const label o = mesh.owner[static_cast<std::size_t>(f)], n = mesh.neighbour[static_cast<std::size_t>(f)];
+                        const bool sameLevel = !useLevels || cl[static_cast<std::size_t>(o)] == cl[static_cast<std::size_t>(n)];
+                        if (sameLevel && (refine[static_cast<std::size_t>(o)] != refine[static_cast<std::size_t>(n)])) isOutside[static_cast<std::size_t>(f)] = 1;
+                    }
+                    // Boundary faces: the swapped neighbour value of an
+                    // uncoupled face is the owner's own, so never outside.
+                };
+                auto countFaceDirs = [&](const std::vector<char>& isOutside, label c) {
+                    bool have[3] = {false, false, false};
+                    for (label f : cellsF[static_cast<std::size_t>(c)]) {
+                        if (!isOutside[static_cast<std::size_t>(f)]) continue;
+                        const Vec3& n = g.faceAreas[static_cast<std::size_t>(f)];
+                        const double m2 = dotV(n, n);
+                        if (m2 <= 1e-150) continue;  // ROOTVSMALL
+                        const double comp[3] = {n.x, n.y, n.z};
+                        for (int d = 0; d < 3; ++d)
+                            if (comp[d] * comp[d] > 0.99 * m2) {
+                                have[d] = true;
+                                break;
+                            }
+                    }
+                    return label(have[0]) + label(have[1]) + label(have[2]);
+                };
+                std::vector<char> isOutside;
+                for (label it = 0; it < growIter; ++it) {
+                    markOutsideFaces(true, isOutside);
+                    for (label c = 0; c < mesh.nCells; ++c)
+                        if (!refine[static_cast<std::size_t>(c)] && countFaceDirs(isOutside, c) == 3) {
+                            refine[static_cast<std::size_t>(c)] = 1;
+                            ++nRefine;
+                        }
+                }
+                for (label it = 0; it < growIter; ++it) {
+                    markOutsideFaces(false, isOutside);
+                    for (label c = 0; c < mesh.nCells; ++c)
+                        if (refine[static_cast<std::size_t>(c)] && !oldRefine[static_cast<std::size_t>(c)] &&
+                            countFaceDirs(isOutside, c) >= 3) {
+                            refine[static_cast<std::size_t>(c)] = 0;
+                            --nRefine;
+                        }
+                }
+                std::cout << "Marked for blocking after filtering                        : " << nRefine << " cells.\n";
             }
-            const TopoResult r = changeMesh(mesh, faces, removed, pointRemoved);
-            std::vector<label> changed;
-            for (label f : exposed) changed.push_back(r.reverseFaceMap[static_cast<std::size_t>(f)]);
-            applyChange(r, changed, engineOn);
+            // nearestIntersection(unnamedSurfaces, defaultRegion): per face
+            // the region reached first by a topological wave from the
+            // intersected faces.
+            if (unnamedSurfaces.empty()) io::refuse(kTool, "blockLevel without unnamed surfaces");
+            const label defaultRegion = surfaces[static_cast<std::size_t>(unnamedSurfaces[0])].firstRegion;
+            std::vector<label> nearestRegion(static_cast<std::size_t>(mesh.nFaces()), defaultRegion);
+            {
+                std::vector<label> testFaces;
+                for (label f = 0; f < mesh.nFaces(); ++f)
+                    if (surfaceIndex[static_cast<std::size_t>(f)] != -1) testFaces.push_back(f);
+                std::vector<label> neiLevel, minLevel;
+                std::vector<Vec3> neiCc, start, end;
+                calcNeighbourData(g, neiLevel, neiCc);
+                cellCellRays(g, neiLevel, neiCc, testFaces, start, end, minLevel);
+                struct TopoD {
+                    label data = -1, distance = -1;
+                };
+                std::vector<label> seeds;
+                std::vector<TopoD> seedInfo;
+                for (std::size_t i = 0; i < testFaces.size(); ++i) {
+                    label s1 = -1, s2 = -1;
+                    LineHit h1, h2;
+                    Vec3 nearest = end[i];
+                    for (label si : unnamedSurfaces) {
+                        const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)], start[i], nearest);
+                        if (h.hit) {
+                            s1 = si;
+                            h1 = h;
+                            nearest = h.p;
+                        }
+                    }
+                    s2 = s1;
+                    h2 = h1;
+                    nearest = s1 != -1 ? h1.p : end[i];
+                    for (label si : unnamedSurfaces) {
+                        const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)], end[i], nearest);
+                        if (h.hit) {
+                            s2 = si;
+                            h2 = h;
+                            nearest = h.p;
+                        }
+                    }
+                    if (s1 != -1) {
+                        seeds.push_back(testFaces[i]);
+                        seedInfo.push_back(TopoD{globalRegionOf(s1, h1), 0});
+                    } else if (s2 != -1) {
+                        seeds.push_back(testFaces[i]);
+                        seedInfo.push_back(TopoD{globalRegionOf(s2, h2), 0});
+                    }
+                }
+                std::vector<TopoD> faceData(static_cast<std::size_t>(mesh.nFaces())), cellData(static_cast<std::size_t>(mesh.nCells));
+                faceCellWave(
+                    mesh, cellsF, seeds, seedInfo, faceData, cellData, mesh.nCells + 1,
+                    [](label, label, const TopoD& nb, TopoD& info) {
+                        if (info.distance != -1) return false;
+                        info = nb;
+                        ++info.distance;
+                        return true;
+                    },
+                    [](label, label, const TopoD& nb, TopoD& info) {
+                        if (info.distance != -1) return false;
+                        info = nb;
+                        return true;
+                    },
+                    [](const TopoD& a, const TopoD& b) { return a.data == b.data && a.distance == b.distance; });
+                bool warned = false;
+                for (label f = 0; f < mesh.nFaces(); ++f) {
+                    if (faceData[static_cast<std::size_t>(f)].distance == -1) {
+                        if (!warned) io::refuse(kTool, "gap blocking where the region wave misses faces (v1912 warning)");
+                        warned = true;
+                    } else {
+                        nearestRegion[static_cast<std::size_t>(f)] = faceData[static_cast<std::size_t>(f)].data;
+                    }
+                }
+            }
+            std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+            for (label f = 0; f < mesh.nFaces(); ++f)
+                facePatch[static_cast<std::size_t>(f)] = globalToPatch[static_cast<std::size_t>(nearestRegion[static_cast<std::size_t>(f)])];
+            removeCellsExposed(refine, facePatch);
         };
+        if (wantRefine && minRefineCells != -1) {
+            label minBlock = std::numeric_limits<label>::max();
+            for (const RefSurface& rs : surfaces)
+                for (const RefRegion& rr : rs.regions) minBlock = std::min(minBlock, rr.blockLevel);
+            if (minBlock != std::numeric_limits<label>::max()) {
+                std::cout << "\nGap blocking iteration 0\n------------------------\n\n";
+                removeGapCells();
+            }
+        }
         if (wantRefine) {
         std::cout << "\nRemoving mesh beyond surface intersections\n------------------------------------------\n\n";
         {
@@ -5879,12 +6842,29 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             splitMesh(1, cellRegion, ownPatch, neiPatch);
         }
 
-        // bigGapOnlyRefine runs only when there are neither surfaces nor
-        // shells (the maximum of two empty gap-level lists is labelMin, not
-        // 0); nothing is ever selected then.
-        if (surfaces.empty() && shells.empty()) {
-            std::cout << "\nBig gap refinement iteration 0\n------------------------------\n\n";
-            refineStop(0, true, "refinement");
+        // snappyRefineDriver::bigGapOnlyRefine (spreadGapSize): skipped when
+        // the overall maximum gap level is 0 (the maximum of two empty
+        // gap-level lists is labelMin, so it runs without surfaces and
+        // shells and selects nothing).
+        if (std::max(surfMaxGap, shellMaxGap) != 0) {
+            const label overallMaxGap = std::max(surfMaxGap, shellMaxGap);
+            for (label iter = 0; iter < 100; ++iter) {
+                std::cout << "\nBig gap refinement iteration " << iter << "\n------------------------------\n\n";
+                std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
+                if (mesh.nCells >= maxGlobalCells) {
+                    std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
+                } else if (gapPlanarCos >= -1 && gapPlanarCos <= 1 && shellMaxGap > 0) {
+                    const label nGap = markInternalGapRefinement(true, flags);
+                    std::cout << "Marked for refinement due to opposite surfaces             : " << nGap << " cells.\n";
+                }
+                hex.consistentRefinement(flags);
+                std::vector<label> toRefine;
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (flags[static_cast<std::size_t>(c)]) toRefine.push_back(c);
+                const label n = static_cast<label>(toRefine.size());
+                if (refineStop(n, n == 0 || (iter >= overallMaxGap && n <= minRefineCells), "refinement")) break;
+                refineCells(toRefine, "big gap refinement iteration " + std::to_string(iter));
+            }
         }
 
         // Shell refinement.
@@ -8289,7 +9269,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         snapSurf[ui] = si;
                     }
                 }
-                label nWarn = 0;
+                static label nWarn = 0;  // v1912: one counter for the whole run
                 for (std::size_t i = 0; i < nPP; ++i)
                     if (snapSurf[i] == -1 && nWarn < 100) {
                         std::cerr << "--> FOAM Warning : \n";
