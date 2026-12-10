@@ -349,6 +349,13 @@ script = "tests/multiphase/compressible_multiphase_openfoam_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "overInter"
+title = "Overset VOF (overInterDyMFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/over_inter_openfoam_validation.sh"
+estimate = 400
+
+[[gate]]
 name = "engine"
 title = "Engine (coldEngineFoam) validation against OpenFOAM"
 shard = "heat-a"
