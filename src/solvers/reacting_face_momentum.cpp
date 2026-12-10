@@ -285,6 +285,7 @@ void TwoPhaseEulerSolver::stepFaceMomentum(bool final, const io::Dictionary& pim
         // continuity errors.
         for (int i = 0; i < 2; ++i)
             if (phases_[static_cast<std::size_t>(i)].iate) correctIATEReacting(i, final);
+        correctLinearTsubDiameters();
         for (int i = 0; i < 2; ++i) continuityErrors(i);
         correctPhaseTransfer();
     }

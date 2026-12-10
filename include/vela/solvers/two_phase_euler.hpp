@@ -86,6 +86,12 @@ public:
         // it (the pressure at the start of the outer corrector).
         std::unique_ptr<fv::volScalarField> dStored;
         scalar d = 0, d0 = 0, p0 = 0;
+        // linearTsub: d linear in the liquid's subcooling Tsub = T_liquid -
+        // Tsat(p) between (Tsub1, d1) and (Tsub2, d2), clipped to [d1, d2];
+        // d1 without a saturation model.
+        bool linearTsub = false;
+        std::string tsubLiquid;
+        scalar tsubD1 = 0, tsubD2 = 0, tsubT1 = 0, tsubT2 = 0;
         scalar dMax = 0, dMin = 0, iateResidualAlpha = 0;
         bool iateWake = false;
         scalar Cwe = 0;
@@ -534,6 +540,8 @@ public:
     void resolveCompositionSpecies();
     void updateDpdt();
     void correctDiameters();
+    void correctLinearTsubDiameter(int i);
+    void correctLinearTsubDiameters();
     void createPhaseAlphat(int i);
     void correctEnergyTransport(int i);
     void readPhaseChangeWall(int i, label patch, const io::Dictionary& d, bool boiling);

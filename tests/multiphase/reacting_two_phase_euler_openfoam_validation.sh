@@ -60,7 +60,7 @@
 #   bubbleColumnPolydisperseFace
 #                           a population balance of air size groups (see
 #                           below)
-#   wallBoiling, wallBoiling1D
+#   wallBoiling, wallBoiling1D, wallBoiling1DLinearTsub
 #                           the RAS wallBoiling tutorials with the heat flux
 #                           of their second stage from time 0 (wall boiling,
 #                           see below), 50 steps
@@ -1138,6 +1138,12 @@ wallBoilingCase wallBoiling wallBoiling wall2 1e5 \
 # The 1D tutorial: both walls heated (q 5e5, its second stage), laminar
 # steam and kEpsilon water, no turbulent dispersion.
 wallBoilingCase wallBoiling1D wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.liquid nut.liquid alphat.liquid"
+# ... with the steam's diameter from the water's subcooling (linearTsub:
+# d1 0.1 mm at Tsub -10 K, d2 1 mm at Tsub 0, the water starts at -5 K).
+wallBoilingCase wallBoiling1DLinearTsub wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.liquid nut.liquid alphat.liquid d.gas"
+fd -entry gas/diameterModel -set linearTsub "$(pp "$WORK/wallBoiling1DLinearTsub")"
+fd -entry gas/constantCoeffs -remove "$(pp "$WORK/wallBoiling1DLinearTsub")"
+fd -entry gas/linearTsubCoeffs -set '{ liquidPhase liquid; d1 1e-4; Tsub1 -10; d2 1e-3; Tsub2 0; }' "$(pp "$WORK/wallBoiling1DLinearTsub")"
 # Polydisperse wall boiling (thermalPhaseChangePopulationBalanceTwoPhaseSystem):
 # wallBoiling1D with the steam as a velocityGroup of ten size groups that
 # grow and shrink with the interfacial phase change (phaseChange drift) and

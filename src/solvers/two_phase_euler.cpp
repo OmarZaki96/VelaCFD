@@ -463,6 +463,22 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         ph.isothermal = true;
         ph.d0 = entryValue(*c, "d0");
         ph.p0 = entryValue(*c, "p0");
+    } else if (dm == "linearTsub" && reacting_) {
+        // diameterModel::New: the linearTsubCoeffs sub-dictionary, if any.
+        const io::Dictionary* c = d.findDict("linearTsubCoeffs");
+        const io::Dictionary& cd = c ? *c : d;
+        ph.linearTsub = true;
+        ph.tsubLiquid = cd.get<std::string>("liquidPhase");
+        const auto opt = [&](const char* k, scalar def) { return cd.findEntry(k) ? entryValue(cd, k) : def; };
+        ph.tsubD2 = opt("d2", scalar(0.0015));
+        ph.tsubT2 = opt("Tsub2", scalar(0));
+        ph.tsubD1 = opt("d1", scalar(0.00015));
+        ph.tsubT1 = opt("Tsub1", scalar(13.5));
+        if (interfaceComposition_)
+            io::refuse("diameterModel", d.sourceName() + ": " + ph.name +
+                                            ": diameterModel linearTsub with interface composition phase change is "
+                                            "not implemented (v1912 takes Tsat from whichever species saturation "
+                                            "model registered first)");
     } else if (dm == "IATE" && !multiphaseSystem_) {
         const io::Dictionary* c = d.findDict("IATECoeffs");
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": IATECoeffs not found");
@@ -551,7 +567,7 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     } else {
         io::refuse("diameterModel", d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
                                         (reacting_ ? " in reactingTwoPhaseEulerFoam cases is not implemented yet "
-                                                     "(constant, isothermal, IATE; velocityGroup in "
+                                                     "(constant, isothermal, linearTsub, IATE; velocityGroup in "
                                                      "populationBalanceTwoPhaseSystem)"
                                                    : " is not implemented (constant, isothermal, IATE)"));
     }
@@ -1179,6 +1195,17 @@ void TwoPhaseEulerSolver::phaseDiameter(int i, fv::volScalarField& d) const {
     if (ph.iate || ph.velocityGroup) {
         const SP x = rd(*ph.dIate);
         cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = x(k, b); });
+        return;
+    }
+    if (ph.linearTsub && ph.dStored) {
+        const SP x = rd(*ph.dStored);
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = x(k, b); });
+        return;
+    }
+    if (ph.linearTsub) {
+        // d_ starts at d1.
+        const scalar dc = ph.tsubD1;
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = dc; });
         return;
     }
     if (!ph.isothermal) {
@@ -5844,6 +5871,7 @@ void TwoPhaseEulerSolver::step() {
                 // continuity errors.
                 for (int i = 0; i < 2; ++i)
                     if (phases_[static_cast<std::size_t>(i)].iate) correctIATEReacting(i, final);
+                correctLinearTsubDiameters();
                 for (int i = 0; i < 2; ++i) continuityErrors(i);
                 correctPhaseTransfer();
             }
@@ -5904,12 +5932,57 @@ void TwoPhaseEulerSolver::correctDiameters() {
     // fluid.correct(): isothermal d = d0 (p0/p)^(1/3), kept until the next
     // outer corrector (the turbulence after the pressure corrector sees it).
     for (Phase& ph : phases_) {
+        if (ph.linearTsub) {
+            correctLinearTsubDiameter(static_cast<int>(&ph - phases_.data()));
+            continue;
+        }
         if (!ph.isothermal || ph.iate) continue;
         ph.dStored.reset();
         auto d = std::make_unique<fv::volScalarField>(calculated(*ctx_, "d." + ph.name));
         phaseDiameter(static_cast<int>(&ph - phases_.data()), *d);
         ph.dStored = std::move(d);
     }
+}
+
+void TwoPhaseEulerSolver::correctLinearTsubDiameters() {
+    for (std::size_t i = 0; i < phases_.size(); ++i)
+        if (phases_[i].linearTsub) correctLinearTsubDiameter(static_cast<int>(i));
+}
+
+void TwoPhaseEulerSolver::correctLinearTsubDiameter(int i) {
+    // linearTsub::correct(): with a saturation model (thermal phase change),
+    // Tsub = T_liquid - Tsat(p) and d = max(d1, min(d2, (d1 (Tsub - Tsub2)
+    // + d2 (Tsub - Tsub1))/(Tsub2 - Tsub1))), cells and boundary faces;
+    // without one d keeps d1.
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    if (!ph.dStored) {
+        auto d = std::make_unique<fv::volScalarField>(calculated(*ctx_, "d." + ph.name));
+        const SW o = wr(*d);
+        const scalar d1 = ph.tsubD1;
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = d1; });
+        ph.dStored = std::move(d);
+    }
+    if (!thermalPhaseChange_) return;
+    int l = -1;
+    for (std::size_t j = 0; j < phases_.size(); ++j)
+        if (phases_[j].name == ph.tsubLiquid) l = static_cast<int>(j);
+    if (l < 0) throw std::runtime_error(ph.name + ": linearTsub: liquidPhase " + ph.tsubLiquid + " not found");
+    const Phase& liq = phases_[static_cast<std::size_t>(l)];
+    const fv::volScalarField& p = liq.thermo->p();
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    Array<scalar> tsI(nc), tsB(nb);
+    saturationTemperature(p.internal().data(), nc, tsI.data());
+    if (nb > 0) saturationTemperature(p.boundary().data(), nb, tsB.data());
+    const SP T = rd(liq.thermo->T());
+    const scalar* si = tsI.data();
+    const scalar* sb = tsB.data();
+    const scalar d1 = ph.tsubD1, d2 = ph.tsubD2, T1 = ph.tsubT1, T2 = ph.tsubT2;
+    const SW o = wr(*ph.dStored);
+    cellsAndFaces(
+        *ctx_, VELA_LAMBDA(label k, bool b) {
+            const scalar Tsub = T(k, b) - (b ? sb[k] : si[k]);
+            o(k, b) = maxS(d1, minS(d2, (d1 * (Tsub - T2) + d2 * (Tsub - T1)) / (T2 - T1)));
+        });
 }
 
 void TwoPhaseEulerSolver::createPhaseAlphat(int i) {

@@ -578,6 +578,8 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     const label nE = std::max<label>(1, d->getOrDefault<label>("nEnergyCorrectors", 1));
     for (label e = 0; e < nE; ++e) {
         solveEnergy(final);
+        // fluid.correct() at the end of EEqns.H: the diameters again.
+        correctLinearTsubDiameters();
         for (int i = 0; i < np; ++i) continuityErrors(i);
         correctPhaseTransfer();
     }

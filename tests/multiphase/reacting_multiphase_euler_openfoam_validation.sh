@@ -51,7 +51,7 @@
 #   column3PhaseCompression column3Phase with interface compression
 #   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
 #                           middle of the column; 0.06 s
-#   wallBoiling1D_2phase, wallBoiling1D_3phase
+#   wallBoiling1D_2phase, wallBoiling1D_3phase, wallBoiling1D_2phaseLinearTsub
 #                           the RAS wall-boiling tutorials
 #                           (thermalPhaseChangeMultiphaseSystem; one and two
 #                           boiling pairs), both walls heated, 4 ms (see
@@ -698,6 +698,17 @@ nphaseBoilingCase wallBoiling1D_2phase wallBoiling1D_2phase gas \
     "alpha.gas alpha.liquid p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid
     k.liquid epsilon.liquid nut.liquid alphat.liquid
     iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
+# ... with the steam's diameter from the water's subcooling (linearTsub,
+# d1 0.1 mm at Tsub 2 K and d2 1 mm at -2 K: 0.45 mm at saturation),
+# recomputed after every energy corrector (fluid.correct() in EEqns.H).
+nphaseBoilingCase wallBoiling1D_2phaseLinearTsub wallBoiling1D_2phase gas \
+    "alpha.gas alpha.liquid p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid
+    k.liquid epsilon.liquid nut.liquid alphat.liquid d.gas
+    iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
+fd -entry gas/diameterModel -set linearTsub "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
+fd -entry gas/constantCoeffs -remove "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
+fd -entry gas/linearTsubCoeffs -set '{ liquidPhase liquid; d1 1e-4; Tsub1 2; d2 1e-3; Tsub2 -2; }' \
+    "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
 # ... with a population balance of the steam
 # (thermalPhaseChangePopulationBalanceMultiphaseSystem: phaseChange drift,
 # wallBoiling nucleation; tests/multiphase/wallboiling_polydisperse.py).
