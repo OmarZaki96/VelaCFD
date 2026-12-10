@@ -313,6 +313,71 @@ void ParcelArrays::upload(const HostParcels& h) {
     wallData.assign(h.wallData);
 }
 
+namespace {
+
+// dst becomes dst followed by the records idx[k] (stride values each) of src.
+template <class T>
+void appendRecords(Array<T>& dst, const Array<T>& src, const Array<label>& idx, label m, label stride) {
+    const label n = dst.size();
+    const label add = m * stride;
+    if (add == 0) return;
+    Array<T> out(n + add);
+    if (n > 0) mem::copyBackendToBackend(out.data(), dst.data(), sizeof(T) * static_cast<std::size_t>(n));
+    T* po = out.data() + n;
+    const T* ps = src.data();
+    const label* pi = idx.data();
+    parallel_for(
+        add, VELA_LAMBDA(label e) {
+            const label k = e / stride, j = e - k * stride;
+            po[e] = ps[pi[k] * stride + j];
+        });
+    dst = std::move(out);
+}
+
+}  // namespace
+
+void ParcelArrays::appendKept(const ParcelArrays& o, const std::vector<label>& keepHost) {
+    std::vector<label> sel;
+    for (std::size_t k = 0; k < keepHost.size(); ++k)
+        if (keepHost[k]) sel.push_back(static_cast<label>(k));
+    const label m = static_cast<label>(sel.size());
+    const label total = size() + m;
+    if (m > 0) {
+        if (size() == 0) {
+            nY = o.nY;
+            nSpray = o.nSpray;
+        }
+        const Array<label> idx(sel);
+        appendRecords(state, o.state, idx, m, 1);
+        appendRecords(U, o.U, idx, m, 1);
+        appendRecords(f, o.f, idx, m, 1);
+        appendRecords(angularMomentum, o.angularMomentum, idx, m, 1);
+        appendRecords(torque, o.torque, idx, m, 1);
+        appendRecords(UCorrect, o.UCorrect, idx, m, 1);
+        appendRecords(d, o.d, idx, m, 1);
+        appendRecords(rho, o.rho, idx, m, 1);
+        appendRecords(nParticle, o.nParticle, idx, m, 1);
+        appendRecords(age, o.age, idx, m, 1);
+        appendRecords(T, o.T, idx, m, 1);
+        appendRecords(Cp, o.Cp, idx, m, 1);
+        appendRecords(mass0, o.mass0, idx, m, 1);
+        appendRecords(Y, o.Y, idx, m, o.nY);
+        appendRecords(spray, o.spray, idx, m, o.nSpray);
+        appendRecords(origId, o.origId, idx, m, 1);
+        appendRecords(typeId, o.typeId, idx, m, 1);
+        appendRecords(active, o.active, idx, m, 1);
+        appendRecords(nPair, o.nPair, idx, m, 1);
+        appendRecords(pairId, o.pairId, idx, m, kPairRecords);
+        appendRecords(pairData, o.pairData, idx, m, kPairRecords);
+        appendRecords(nWall, o.nWall, idx, m, 1);
+        appendRecords(wallPRel, o.wallPRel, idx, m, kWallRecords);
+        appendRecords(wallData, o.wallData, idx, m, kWallRecords);
+    }
+    if (keep.size() != total) keep.resize(total);
+    label* pk = keep.data();
+    parallel_for(total, VELA_LAMBDA(label i) { pk[i] = 1; });
+}
+
 // A new parcel's host data (no collision state).
 namespace {
 
@@ -342,16 +407,13 @@ VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scala
     } else if (dragModel >= 2) {
         scalar f;
         if (dragModel == 2 && ac < scalar(0.8)) {
-            f = (mass / rhoP) * (scalar(150) * (scalar(1) - ac) / ac + scalar(1.75) * Re) * muc /
-                (ac * (d * d));
+            f = (mass / rhoP) * (scalar(150) * (scalar(1) - ac) / ac + scalar(1.75) * Re) * muc / (ac * (d * d));
         } else if (dragModel <= 3) {
-            f = (mass / rhoP) * scalar(0.75) * CdReWenYu(ac * Re) * muc *
-                std::pow(ac, scalar(-2.65)) / (ac * (d * d));
+            f = (mass / rhoP) * scalar(0.75) * CdReWenYu(ac * Re) * muc * std::pow(ac, scalar(-2.65)) / (ac * (d * d));
         } else {
             const scalar cb = std::cbrt(scalar(1) - ac);
             const scalar c2 = cb * cb, q = scalar(1) - c2;
-            const scalar A =
-                scalar(26.8) * (ac * ac * ac) / (c2 * (scalar(1) - cb) * (q * q) + scalar(1e-15));
+            const scalar A = scalar(26.8) * (ac * ac * ac) / (c2 * (scalar(1) - cb) * (q * q) + scalar(1e-15));
             const scalar B = (ac * ac) / (q * q);
             f = (mass / rhoP) * (A * (scalar(1) - ac) / ac + B * Re) * muc / (ac * (d * d));
         }
@@ -373,7 +435,6 @@ VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scala
     const Vec3 deltaU = ((acp + ancp) - bcp * Up) * dtEff;
     return VelocityUpdate{deltaU, ancp, Sp};
 }
-
 
 // Everything the reacting sub-step reads besides the parcel (captured by
 // value in the move kernel; the liquids live in device memory).
@@ -624,8 +685,8 @@ VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label ce
     }
     Res = parcelRe(scalar(sv.rhos), U0, Uc, d, scalar(sv.mus));
     const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, NCpW, K.bird) : 0.0;
-    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin,
-                                               K.TMax, K.integT, K.heatTransfer);
+    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
+                                               K.integT, K.heatTransfer);
     T = scalar(ht.T);
     if (multi) {
         // CpEff(pc, new T): the liquid phase only (gas and solid components
@@ -833,7 +894,8 @@ void KinematicCloud::setParcelThermo(HostParcels& h, std::size_t k) const {
         for (int ph = 0; ph < 3; ++ph) {
             const CompositionPhase& p = r.phases[static_cast<std::size_t>(ph)];
             const int o = r.phaseOffset(ph);
-            for (std::size_t i = 0; i < p.Y0.size(); ++i) Y[static_cast<std::size_t>(o) + i] = static_cast<scalar>(p.Y0[i]);
+            for (std::size_t i = 0; i < p.Y0.size(); ++i)
+                Y[static_cast<std::size_t>(o) + i] = static_cast<scalar>(p.Y0[i]);
         }
     }
     const double d = h.d[k];
@@ -899,8 +961,7 @@ void KinematicCloud::readProperties() {
             if (scheme != "semiImplicit" && scheme != "explicit")
                 throw std::runtime_error(rel + ": sourceTerms schemes " + k + ": semiImplicit or explicit expected");
             const bool semi = scheme == "semiImplicit";
-            const double coeff =
-                t.size() > 1 ? std::stod(io::toString(io::TokenList(t.begin() + 1, t.end()))) : 1.0;
+            const double coeff = t.size() > 1 ? std::stod(io::toString(io::TokenList(t.begin() + 1, t.end()))) : 1.0;
             if (k == "U") {
                 semiImplicitU_ = semi;
                 sourceCoeffU_ = coeff;
@@ -916,8 +977,7 @@ void KinematicCloud::readProperties() {
         }
     }
     if (reacting_.kind != CloudKind::kinematic) {
-        const io::Dictionary thermoDict =
-            io::readDictionary(case_.constantDir() + "/thermophysicalProperties", po);
+        const io::Dictionary thermoDict = io::readDictionary(case_.constantDir() + "/thermophysicalProperties", po);
         reacting_ = readReactingSettings(reacting_.kind, dict, thermoDict, rel, reacting_.spray);
     }
     transient_ = sol.getOrDefault<bool>("transient", true);
@@ -934,8 +994,8 @@ void KinematicCloud::readProperties() {
         if (reacting_.kind != CloudKind::kinematic) {
             for (const char* f : {"T", "Cp", "kappa", "p"})
                 if (interpolationKind(is, f, rel) != 0)
-                    refuse("interpolationSchemes", rel + ": thermo clouds support cell interpolation of " +
-                                                       std::string(f) + " only (for now)");
+                    refuse("interpolationSchemes",
+                           rel + ": thermo clouds support cell interpolation of " + std::string(f) + " only (for now)");
             if (interpRho_ != 0 || interpMu_ != 0)
                 refuse("interpolationSchemes", rel + ": thermo clouds support cell interpolation of rho and mu only");
         }
@@ -1191,7 +1251,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                 for (int k = 0; k < nn; ++k) {
                     const int gid = c.carrierIds[static_cast<std::size_t>(k)];
                     if (gid < 0)
-                        refuse("coupled", "cloud " + name_ + ": parcel component " + c.names[static_cast<std::size_t>(k)] +
+                        refuse("coupled", "cloud " + name_ + ": parcel component " +
+                                              c.names[static_cast<std::size_t>(k)] +
                                               " is not a carrier specie (a coupled cloud gives its mass to the "
                                               "carrier)");
                     out[k] = gid;
@@ -1431,38 +1492,38 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                                 isActive = false;
                             }
                         } else {
-                        // calc: calcVelocity
-                        const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
-                        const VelocityUpdate vu =
-                            calcVelocity(Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt, dragModel,
-                                         alc ? alc[s.cell] : scalar(1), grav, g, integ);
-                        const Vec3 deltaU = vu.deltaU;
-                        const Vec3 ancp = vu.ancp;
-                        const scalar Sp = vu.Sp;
-                        const scalar massEff = mass;
-                        Up = Up + deltaU;
-                        // constrainDirection: empty directions
-                        if (gd0 == -1 && nGD < 3) Up.x = 0;
-                        if (gd1 == -1 && nGD < 3) Up.y = 0;
-                        if (gd2 == -1 && nGD < 3) Up.z = 0;
-                        if (coupled) {
-                            // Momentum transfer to the carrier (calc).
-                            const Vec3 deltaUcp = deltaU - ancp * dt;
-                            Vec3 dUTrans = Vec3{} - massEff * deltaUcp;
-                            if (gd0 == -1 && nGD < 3) dUTrans.x = 0;
-                            if (gd1 == -1 && nGD < 3) dUTrans.y = 0;
-                            if (gd2 == -1 && nGD < 3) dUTrans.z = 0;
-                            if (seq) {
-                                utS[s.cell] += np0 * dUTrans;
-                                ucS[s.cell] += np0 * (dt * Sp);
-                            } else if (nSrc < kSourceSlots) {
-                                const label at = i * kSourceSlots + nSrc;
-                                srcCell[at] = s.cell;
-                                srcU[at] = np0 * dUTrans;
-                                srcSp[at] = np0 * (dt * Sp);
+                            // calc: calcVelocity
+                            const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
+                            const VelocityUpdate vu =
+                                calcVelocity(Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt,
+                                             dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ);
+                            const Vec3 deltaU = vu.deltaU;
+                            const Vec3 ancp = vu.ancp;
+                            const scalar Sp = vu.Sp;
+                            const scalar massEff = mass;
+                            Up = Up + deltaU;
+                            // constrainDirection: empty directions
+                            if (gd0 == -1 && nGD < 3) Up.x = 0;
+                            if (gd1 == -1 && nGD < 3) Up.y = 0;
+                            if (gd2 == -1 && nGD < 3) Up.z = 0;
+                            if (coupled) {
+                                // Momentum transfer to the carrier (calc).
+                                const Vec3 deltaUcp = deltaU - ancp * dt;
+                                Vec3 dUTrans = Vec3{} - massEff * deltaUcp;
+                                if (gd0 == -1 && nGD < 3) dUTrans.x = 0;
+                                if (gd1 == -1 && nGD < 3) dUTrans.y = 0;
+                                if (gd2 == -1 && nGD < 3) dUTrans.z = 0;
+                                if (seq) {
+                                    utS[s.cell] += np0 * dUTrans;
+                                    ucS[s.cell] += np0 * (dt * Sp);
+                                } else if (nSrc < kSourceSlots) {
+                                    const label at = i * kSourceSlots + nSrc;
+                                    srcCell[at] = s.cell;
+                                    srcU[at] = np0 * dUTrans;
+                                    srcSp[at] = np0 * (dt * Sp);
+                                }
+                                ++nSrc;
                             }
-                            ++nSrc;
-                        }
                         }  // kinematic parcel
                     }
                     if (!correct) age[i] += dt;  // tpCorrectTrack restores the age
@@ -1660,8 +1721,7 @@ void KinematicCloud::resetThermoSources() {
             hs[c] = 0;
             hc[c] = 0;
         });
-    parallel_for(
-        nr, VELA_LAMBDA(label c) { rt[c] = 0; });
+    parallel_for(nr, VELA_LAMBDA(label c) { rt[c] = 0; });
 }
 
 void KinematicCloud::theta(const Array<scalar>& V, Array<scalar>& out) const {
@@ -2393,12 +2453,9 @@ void KinematicCloud::inject(double time, double deltaT) {
         Array<scalar> tt(lagDt);
         move(np, 0, true, false, &tt);
         // Kept parcels join the cloud (typeId = injector id).
-        const HostParcels moved = np.download();
-        const auto kp = np.keep.toHost();
-        HostParcels all = parcels_.download();
-        for (std::size_t k = 0; k < moved.size(); ++k)
-            if (kp[k]) all.append(moved, k);
-        parcels_.upload(all);
+        // Kept parcels are appended on the device (no round trip of the
+        // whole cloud).
+        parcels_.appendKept(np, np.keep.toHost());
     }
     for (std::size_t ii = 0; ii < injectors_.size(); ++ii)
         if (injAdded[ii] > 0)
@@ -2464,8 +2521,7 @@ void KinematicCloud::evolve(double time, double deltaT) {
                     hs[c] *= ch;
                     hc[c] *= ch;
                 });
-            parallel_for(
-                nr, VELA_LAMBDA(label c) { rt[c] *= cr; });
+            parallel_for(nr, VELA_LAMBDA(label c) { rt[c] *= cr; });
         }
     }
     info();
@@ -3104,7 +3160,8 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         for (std::size_t ph = 0; ph < reacting_.phases.size(); ++ph) {
             const CompositionPhase& p = reacting_.phases[ph];
             const int o = reacting_.phaseOffset(static_cast<int>(ph));
-            if (reacting_.kind == CloudKind::reactingMultiphase) setColumn(ph, need(std::string("Y") + typeNames[p.type]));
+            if (reacting_.kind == CloudKind::reactingMultiphase)
+                setColumn(ph, need(std::string("Y") + typeNames[p.type]));
             for (std::size_t i = 0; i < p.names.size(); ++i)
                 setColumn(static_cast<std::size_t>(o) + i, need("Y" + p.names[i] + p.stateLabel()));
         }
