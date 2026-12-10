@@ -267,6 +267,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_transform_points.cpp
   src/utilities/meshed_surface_io.cpp
   src/utilities/surface_lambda_mu_smooth.cpp
+  src/utilities/auto_patch.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp

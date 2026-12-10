@@ -855,6 +855,21 @@ OBJ polygons are split into a fan of triangles as triSurface does. Both
 are validated in the `surfaceConvert` section of
 `tests/utilities/openfoam_validation.sh` (log and every file written).
 
+## autoPatch
+
+```bash
+vela autoPatch [-case <dir>] [-overwrite] <featureAngle>
+```
+
+Divides the boundary into patches at feature edges, as OpenFOAM's autoPatch
+does: an edge is a feature where the face normals differ by more than
+`featureAngle` degrees (or where it has other than two boundary faces), and
+each region of boundary faces reachable without crossing one becomes a patch
+`auto<i>` of type patch. The old patches stay, empty, before the new ones.
+The mesh is written to the next time (start time + deltaT), or over the old
+mesh with `-overwrite`. Meshes with coupled patches are refused. Validated
+in the `autoPatch` section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

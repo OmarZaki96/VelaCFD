@@ -130,6 +130,10 @@
 #                 log and surface (OBJ, STL) for laplacian and lambda/mu
 #                 smoothing, -featureFile (moved and unmatched points),
 #                 zero iterations, polygon OBJ input; control
+#   autoPatch     `vela autoPatch` against autoPatch: log and mesh for
+#                 cavity, pitzDaily (ascii, binary, existing auto<i> names,
+#                 a faceZone), sphere and pipe at several angles, -overwrite;
+#                 control
 #   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
 #                 hanging vertices (make_hanging_points.py) on cavity blocks
 #                 and pitzDaily (sparse, dense, binary), zones, -region, a
@@ -3317,6 +3321,66 @@ PY
             echo "ok   surfaceLambdaMuSmooth_control (must-fail control failed as it should)"
         else echo "FAIL surfaceLambdaMuSmooth_control: must-fail control passed"; fail=1; fi
     fi
+    rm -rf "${S:?}"
+fi
+if selected autoPatch; then
+    S=$WORK/ap-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Base meshes (no fields): cavity, pitzDaily and the curved blockMesh
+    # tutorials sphere and pipe.
+    for c in incompressible/icoFoam/cavity/cavity incompressible/simpleFoam/pitzDaily mesh/blockMesh/sphere \
+        mesh/blockMesh/pipe; do
+        b=$(basename "$c")
+        [ -d "$TUT/$c" ] || continue
+        cp -r "$TUT/$c" "$S/$b" && rm -rf "$S/$b/0"
+        (cd "$S/$b" && blockMesh >/dev/null 2>&1)
+    done
+    # pitzDaily with patches named auto0/auto1 and a faceZone with boundary
+    # faces; pitzDaily in binary.
+    if [ -d "$S/pitzDaily" ]; then
+        cp -r "$S/pitzDaily" "$S/named"
+        sed -i 's/^    inlet$/    auto1/; s/^    outlet$/    auto0/' "$S/named/constant/polyMesh/boundary"
+        printf 'FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       regIOobject;\n    location    "constant/polyMesh";\n    object      faceZones;\n}\n\n1\n(\nfz1\n{\n    type faceZone;\nfaceLabels      List<label> 6(5 17 24173 24210 24270 36670);\nflipMap         List<bool> 6(0 1 0 1 0 1);\n}\n)\n' \
+            >"$S/named/constant/polyMesh/faceZones"
+        cp -r "$S/pitzDaily" "$S/binary"
+        (cd "$S/binary" && foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null &&
+            foamFormatConvert -constant >/dev/null 2>&1)
+    fi
+    ap() {  # name base expect(pass|control) args...
+        local n=$1 b=$2 expect=$3
+        shift 3
+        [ -d "$S/$b" ] || return 0
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/$b" "$S/$n.of" && cp -r "$S/$b" "$S/$n.vela"
+        local vargs=("$@")
+        [ "$expect" = control ] && vargs=(45)
+        (cd "$S/$n.of" && autoPatch "$@" >log.autoPatch 2>&1) || { echo "FAIL autoPatch_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" autoPatch "${vargs[@]}" >log.autoPatch 2>&1) ||
+            { echo "FAIL autoPatch_$n: vela failed"; tail -3 "$S/$n.vela/log.autoPatch"; fail=1; return; }
+        local ok=1
+        diff <(sed -n '/^Create time/,$p' "$S/$n.of/log.autoPatch" | grep -v '^Mesh read in') \
+            <(grep -v '^Mesh read in' "$S/$n.vela/log.autoPatch") >/dev/null || ok=0
+        python3 "$HERE/compare_trees.py" "$S/$n.of" "$S/$n.vela" log.autoPatch >/dev/null || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   autoPatch_$n (must-fail control failed as it should)"
+            else echo "FAIL autoPatch_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   autoPatch_$n ($(grep -c '^Assigned' "$S/$n.vela/log.autoPatch") patches)"
+        else echo "FAIL autoPatch_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+    }
+    ap cavity45 cavity pass 45
+    ap cavity90 cavity pass 90
+    ap cavityAll cavity pass 0
+    ap cavityOverwrite cavity pass -overwrite 30
+    ap pitzDaily10 pitzDaily pass 10
+    ap pitzDaily180 pitzDaily pass 180
+    ap sphere5 sphere pass 5
+    ap sphere45 sphere pass 45
+    ap pipe20 pipe pass 20
+    ap named named pass 30
+    ap binary binary pass 30
+    # Must-fail control: VelaCFD splits pitzDaily at 45 degrees, OpenFOAM at 10.
+    ap control pitzDaily control 10
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
