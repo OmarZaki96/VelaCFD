@@ -2317,6 +2317,14 @@ void KinematicCloud::readProperties() {
     const std::string rel = "constant/" + name_ + "Properties";
     const io::Dictionary& sol = dict.subDict("solution");
     active_ = sol.getOrDefault<bool>("active", true);
+    if (!active_) {
+        // cloudSolution: an inactive cloud reads nothing more (not coupled,
+        // steady flags off, no submodels).
+        if (const io::Dictionary* st = sol.findDict("sourceTerms")) st->findEntry("resetOnStartup");
+        coupled_ = false;
+        transient_ = false;
+        return;
+    }
     coupled_ = sol.get<bool>("coupled");
     if (coupled_) {
         // sourceTerms schemes: U semiImplicit|explicit <relaxation>.

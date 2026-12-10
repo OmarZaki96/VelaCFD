@@ -17,7 +17,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `DPMDyMFoam` | done (laminar continuous phase): DPMFoam on a moving mesh (`dynamicMeshDict`), with the face velocity `Ucf`, CorrectPhi and the mesh-relative flux; validated on the Goldschmidt bed translating (with and without pair collisions) and rotating |
 | `vela` | `MPPICDyMFoam` | done (laminar): MPPICFoam on a moving mesh with averaging and isotropy models; packing and damping models are refused on moving meshes, as in OpenFOAM v1912; validated on the MPPICFoam Goldschmidt tutorial translating |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
-| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
+| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial; local time stepping (counterFlowFlame2DLTS) |
 | `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with a heterogeneous reacting cloud: solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`, e.g. magnetite to hematite); validated on the rectangularDuct tutorial |
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `simpleSprayFoam` | simpleReactingParcelFoam with a steady spray cloud (`sprayCloud1`: patch or manual injection, evaporation, ReitzDiwakar breakup); validated on the verticalChannel tutorial's physics (v1912 has no tutorial for it) |
@@ -321,6 +321,14 @@ step, then `rhoEqn` (one outer corrector), the PIMPLE outer correctors and
 `rho = thermo.rho()`. The p_rgh equation sets no reference level (closed
 boxes are singular, as in OpenFOAM) and applies the pressure limits after
 the continuity equation.
+
+Local time stepping (`ddtSchemes { default localEuler; }`, the
+counterFlowFlame2DLTS tutorial) follows v1912's reactingParcelFoam
+`setRDeltaT.H`: the flow scale from `maxCo` and `maxDeltaT`, the temperature
+scale `|hsTrans/(V deltaT) + Qdot| / (alphaTemp rho Cp T)` (`alphaTemp`
+default 0.05), smoothing 0.1 and damping 0.2 by default; the cloud then
+tracks as a steady cloud, and an inactive cloud (`solution { active no; }`)
+is skipped. Validated in `tests/combustion/reacting_validation.sh`.
 
 The cloud (`reactingCloud1`, or `-cloud <name>`) is a
 `ReactingMultiphaseCloud`:

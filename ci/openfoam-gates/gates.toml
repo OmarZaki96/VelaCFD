@@ -91,7 +91,7 @@ name = "reacting"
 title = "Multi-species solver (reactingFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/combustion/reacting_validation.sh"
-estimate = 226
+estimate = 300
 
 [[gate]]
 name = "xi"

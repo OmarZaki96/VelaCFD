@@ -48,6 +48,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                             : heterogeneous() ? "reactingHeterogenousParcelFoam"
                                           : "reactingParcelFoam";
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
+    if (lts_ && (!parcelFoam || heterogeneous()))
+        io::refuse("ddtSchemes", app + ": local time stepping (localEuler) is not supported yet");
     if (parallel::active())
         io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     if (movingMesh && refinement_)
@@ -111,7 +113,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     }
     for (lagrangian::KinematicCloud* c : {cloud_.get(), limestone_.get()}) {
         if (!c) continue;
-        if (!simple && !c->transient())
+        if (!simple && !lts_ && c->active() && !c->transient())
             io::refuse("solution",
                        app + ": steady-state cloud tracking (solution transient false) is not supported yet");
         if (!coal && !simpleCoal_ && (c->reactingSettings().radiation || c->reactingSettings().coal.devol != 0 ||
@@ -556,7 +558,7 @@ void ReactingParcelSolver::step() {
     o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
     if (nOuter <= 1) solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
-        if (nOuter > 1) log_ << "PIMPLE: iteration " << outer << "\n";
+        log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
@@ -779,9 +781,11 @@ int ReactingParcelSolver::run() {
         return 0;
     }
     scalar mean = 0, co = 0;
-    courantNumberRho(mean, co);
-    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    adjustDeltaT(true, co);
+    if (!lts_) {
+        courantNumberRho(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        adjustDeltaT(true, co);
+    }
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     const auto write = [this] {
@@ -791,9 +795,16 @@ int ReactingParcelSolver::run() {
         if (limestone_) limestone_->write(dir, case_.control().writePrecision);
     };
     while (time_->running()) {
-        courantNumberRho(mean, co);
-        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        adjustDeltaT(false, co);
+        if (lts_) {
+            // reactingParcelFoam's setRDeltaT.H (the cloud's enthalpy source
+            // of its last evolve).
+            const Array<scalar>& hs = cloud_->hsTrans();
+            setRDeltaTReacting(true, hs.size() == ctx_->nCells() ? hs.data() : nullptr);
+        } else {
+            courantNumberRho(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            adjustDeltaT(false, co);
+        }
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());

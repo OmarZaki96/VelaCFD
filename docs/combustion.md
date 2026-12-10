@@ -24,7 +24,24 @@ p_rgh)` without a pressure reference, pressure limits or `rhoMin`/`rhoMax`
 (as in v1912). The energy equation is reactingFoam's (no `rho U.g` term).
 v1912 marks `p` rather than `p_rgh` as flux-required, so OpenFOAM itself
 needs `fluxRequired { p_rgh; }` in `system/fvSchemes`; VelaCFD accepts the
-case either way. Local time stepping is refused.
+case either way.
+
+## Local time stepping
+
+With `ddtSchemes { default localEuler; }` (the counterFlowFlame2DLTS
+tutorial) the three solvers follow v1912's reactingFoam `setRDeltaT.H`:
+each cell's reciprocal time step is the flow scale
+`sum|phi| / (2 maxCo V rho)` (`maxCo` required), at least `1/maxDeltaT`;
+with `alphaTemp` below 1 also the temperature scale
+`|Qdot| / (alphaTemp rho Cp T)`, and with `alphaY` below 1 the composition
+scale `|R(Yi)| / (Yref_i alphaY rho V)` over the species named in the
+`Yref` subdictionary of PIMPLE. It is then smoothed
+(`rDeltaTSmoothingCoeff`, default 1) and damped from the third iteration
+(`rDeltaTDampingCoeff`, default 1). The `laminar` and `PaSR` models
+integrate each cell's chemistry over its own time step, capped by
+`<model>Coeffs/maxIntegrationTime`. The log prints the time scales as
+OpenFOAM does, and `rDeltaT` is written with the results. Not with
+decomposed runs or coupled patches (as rhoPimpleFoam).
 
 ## Thermophysical models
 
@@ -155,7 +172,7 @@ energy, face by face, and blends linear and upwind weights.
 Refused by name until implemented: other reaction rates (SRI fall-off,
 chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
 (rodas23, Rosenbrock23, SIBS, ...), TDAC, the other combustion models
-(infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, local time stepping, and
+(infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, and
 `ddt(psi,p)` schemes other than Euler.
 
 ## Validation
@@ -184,7 +201,17 @@ stated):
   the ODE solvers' absolute tolerance is 1e-12 kmol/m^3;
 - the upwind case with RAS kEpsilon, to 1 ms, at 1e-8;
 - that case with the chemistry and PaSR, EDC v2005 or EDC v2016, to
-  20 ms, at 1e-7 (in practice about 1e-9), kappa included.
+  20 ms, at 1e-7 (in practice about 1e-9), kappa included;
+- the local time stepping tutorial counterFlowFlame2DLTS (reactingFoam,
+  rhoReactingFoam and rhoReactingBuoyantFoam, and reactingFoam with
+  alphaY, Yref, smoothing, damping and maxIntegrationTime) and
+  reactingParcelFoam's counterFlowFlame2DLTS, 40 iterations with upwind
+  species, at 1e-6 (in practice about 1e-8), rDeltaT and the logged flow
+  and overall time scales included. With the tutorials' limitedLinear
+  species scheme and large time steps the multivariate limiter is decided
+  by species at solver-noise level far from the flame, so the two codes
+  part at about 1e-2 from the second step (without local time stepping
+  too).
 
 Each comparison has a must-fail control (the molecular weight of CH4
 changed by 0.1%), and a determinism gate requires identical bytes from

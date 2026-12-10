@@ -270,6 +270,7 @@ public:
     // those of the last evolve and then removes them again.
     void evolve(double time, double deltaT, long long timeIndex = -1, bool writeTime = false);
     bool transient() const { return transient_; }
+    bool active() const { return active_; }
     // stochasticDispersionRAS: the carrier turbulence (cell values of k and
     // epsilon, as the solver's turbulence model gives them).
     // gradientDispersionRAS also needs grad(k) (cell values).

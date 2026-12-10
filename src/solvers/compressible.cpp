@@ -171,7 +171,7 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                        bool buoyant, const std::string& region, bool rhoIO, bool movingMesh,
-                                       bool premixed, bool overset, bool engineMesh)
+                                       bool premixed, bool overset, bool engineMesh, bool buoyantLts)
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
           s.movingMesh = movingMesh || engineMesh;
@@ -326,7 +326,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
              {"ddt(rho,U)", "ddt(rho,h)", "ddt(rho,e)", "ddt(rho,K)", "ddt(rho)", "ddt(p)", "ddt(p_rgh)"}) {
             const fv::DdtScheme s = schemes_.ddt(term);
             // The buoyant solvers: Euler and backward.
-            if (buoyant_ && s.kind != fv::DdtScheme::Kind::Euler && s.kind != fv::DdtScheme::Kind::backward)
+            if (buoyant_ && !(buoyantLts && lts_) && s.kind != fv::DdtScheme::Kind::Euler &&
+                s.kind != fv::DdtScheme::Kind::backward)
                 io::refuse("ddtSchemes", std::string("buoyantPimpleFoam cases support Euler and backward time "
                                                      "derivatives (") +
                                              term + ")");
@@ -1691,8 +1692,8 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
     psi0_.ensure0(psi.internal(), psi.boundary());
     p0_.ensure0(p_->internal(), p_->boundary());
     const DdtCoeffs k = ddtCoeffs("ddt(psi," + p_->name() + ")");
-    if (k.backward || k.rDtCells || crankNicolson("ddt(psi," + p_->name() + ")"))
-        io::refuse("ddtSchemes", "reactingFoam: only the Euler scheme is supported for ddt(psi,p) yet");
+    if (k.backward || crankNicolson("ddt(psi," + p_->name() + ")"))
+        io::refuse("ddtSchemes", "reactingFoam: only the Euler and localEuler schemes are supported for ddt(psi,p) yet");
     ddtRho = Array<scalar>(nc);
     diag = Array<scalar>(nc);
     source = Array<scalar>(nc);
@@ -1702,9 +1703,9 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
     const scalar* ps = psi.internal().data();
     const scalar* ps0 = psi0_.c0.data();
     const scalar* p0 = p0_.c0.data();
-    const scalar rDt = k.rDt;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
+            const scalar rDt = k.cell(c);  // localEuler: the cell's
             dr[c] = 0;
             D[c] = rDt * ps[c] * m.V[c];
             S[c] = rDt * ps0[c] * p0[c] * m.V0[c];
@@ -2272,17 +2273,22 @@ void CompressibleSolver::setRDeltaT() {
         parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = r0[c] * maxS(rd[c] / r0[c], k); });
         logScale("Damped flow time scale min/max");
     }
+    publishRDeltaT();
+}
+
+void CompressibleSolver::publishRDeltaT() {
     // The registered field (boundary = owner value, extrapolatedCalculated)
     // and its face interpolate for ddtCorr.
-    {
-        scalar* o = rDeltaTField_->internal().data();
-        scalar* ob = rDeltaTField_->boundary().data();
-        const scalar* r = rDeltaT_.data();
-        const label nInt = v.m.nInternalFaces;
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
-        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
-        rDeltaTf_ = fv::fvc::interpolate(*rDeltaTField_).values().clone();
-    }
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells();
+    scalar* o = rDeltaTField_->internal().data();
+    scalar* ob = rDeltaTField_->boundary().data();
+    const scalar* r = rDeltaT_.data();
+    const label nInt = v.m.nInternalFaces;
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
+    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
+    rDeltaTf_ = fv::fvc::interpolate(*rDeltaTField_).values().clone();
 }
 
 namespace {

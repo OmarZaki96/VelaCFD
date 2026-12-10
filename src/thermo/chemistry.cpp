@@ -36,6 +36,8 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
     if (model != "EDC" && !coeffs.getOrDefault<bool>("integrateReactionRate", true))
         io::refuse("combustionModel", cp + ": " + model + " integrateReactionRate false is not supported yet");
     if (model == "PaSR") s.Cmix = static_cast<scalar>(coeffs.get<double>("Cmix"));
+    if (model != "EDC" && coeffs.found("maxIntegrationTime"))
+        s.maxIntegrationTime = static_cast<scalar>(coeffs.get<double>("maxIntegrationTime"));
     if (model == "EDC") {
         const std::string v = coeffs.getOrDefault<std::string>("version", "v2005");
         const char* names[] = {"v1981", "v1996", "v2005", "v2016"};

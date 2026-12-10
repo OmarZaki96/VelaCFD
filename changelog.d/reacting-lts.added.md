@@ -1,0 +1,2 @@
+- Local time stepping (`localEuler`) for reactingFoam, rhoReactingFoam, rhoReactingBuoyantFoam and reactingParcelFoam, following v1912's `setRDeltaT.H` (flow, temperature and composition time scales, smoothing, damping, per-cell chemistry integration with `maxIntegrationTime`); validated on the counterFlowFlame2DLTS tutorials.
+- reactingParcelFoam skips inactive clouds (`solution { active no; }`) as OpenFOAM does, and prints `PIMPLE: iteration 1` with one outer corrector, as v1912's log.
