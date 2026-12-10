@@ -678,6 +678,17 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         oe->markUsed();
         od = &oe->dict();
     }
+    build(*od, where);
+}
+
+FvOptions::FvOptions(const OptionsHost& host, const io::Dictionary& options, const std::string& where)
+    : host_(host) {
+    if (!host_.extraOptions) host_.extraOptions = scopedFactory;
+    build(options, where);
+}
+
+void FvOptions::build(const io::Dictionary& options, const std::string& where) {
+    const io::Dictionary* od = &options;
     for (const io::Entry* e : od->entries()) {
         if (!e->isDict()) continue;
         e->markUsed();

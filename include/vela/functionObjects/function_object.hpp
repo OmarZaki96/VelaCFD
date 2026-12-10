@@ -36,6 +36,9 @@ namespace vela::thermo {
 class FluidThermo;
 class Chemistry;
 }  // namespace vela::thermo
+namespace vela::fv {
+struct OptionsHost;
+}  // namespace vela::fv
 
 namespace vela::lagrangian {
 class KinematicCloud;
@@ -120,6 +123,15 @@ public:
     // rigidBody), or null (none, or not created yet).
     virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // What the solver's fvOptions read from it, for options a function
+    // object reads itself (scalarTransport's fvOptions); null when none.
+    virtual const fv::OptionsHost* optionsHost() const { return nullptr; }
+    // Two-phase solvers: the mixture's laminar kinematic viscosity field
+    // (the incompressible mixture turbulence model's nu()); null otherwise.
+    virtual const fv::volScalarField* mixtureNu() const { return nullptr; }
+    // A face-flux field the solver registers but never sets (v1912
+    // interFoam's alphaPhiUn, created zero for scalarTransport).
+    virtual bool zeroFluxField(const std::string& /*name*/) const { return false; }
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function

@@ -229,6 +229,9 @@ public:
     const fv::volScalarField* rho() const override { return s().densityField(); }
     const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
+    const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
+    const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
+    bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s().linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).

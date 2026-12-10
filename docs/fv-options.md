@@ -39,8 +39,9 @@ density-weighted forms, as `fvOptions(rho, psi)` in OpenFOAM v1912:
   `velocityDampingConstraint`, the mean-velocity forces and the coded
   sources are unchanged (OpenFOAM adds them without the density).
 
-Options are not applied to the pressure equation (OpenFOAM does not either)
-or to `scalarTransport` function objects (refused there).
+Options are not applied to the pressure equation (OpenFOAM does not either).
+A `scalarTransport` function object takes the options of its own
+`fvOptions` entry (incompressible solvers and interFoam).
 
 ## Common keywords
 
