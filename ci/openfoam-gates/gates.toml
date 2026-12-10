@@ -118,6 +118,13 @@ script = "tests/combustion/fire_validation.sh"
 estimate = 71
 
 [[gate]]
+name = "pyrolysis"
+title = "Pyrolysis region (fireFoam reactingOneDim) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/combustion/pyrolysis_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -434,3 +441,10 @@ title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVaria
 shard = "solvers-2"
 script = "tests/adjoint/adjoint_utilities_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "cavitating"
+title = "Cavitation (cavitatingFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/cavitating_openfoam_validation.sh"
+estimate = 60

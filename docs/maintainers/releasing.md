@@ -18,7 +18,11 @@ fixes only.
      bullets grouped by area: solvers, turbulence, multiphase, ...; the
      GitHub Release opens with it), adds a fresh empty `## [Unreleased]`
      above it, and updates the compare
-     links at the bottom.
+     links at the bottom;
+   - regenerates the supported-features matrix with
+     `python3 ci/docs/features.py build/vela` (from a build of the release
+     commit) so `docs/features.md` matches the release. CI warns on every
+     run where the committed page is out of date.
 3. Merge the release PR (squash).
 4. Tag the merge commit and push the tag:
 
