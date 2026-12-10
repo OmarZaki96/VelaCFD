@@ -64,10 +64,11 @@ struct Out {
     }
 };
 
-std::vector<double> gridControl(const io::Dictionary& dict, int cmpt, double scale, const Out& out) {
+std::vector<double> gridControl(const io::Dictionary& dict, int cmpt, double scale, const Out& out,
+                                bool verbose = true) {
     static const char* const names[] = {"x", "y", "z"};
     const std::string where = std::string(names[cmpt]) + " direction";
-    std::cout << "Reading grid control for " << names[cmpt] << " direction\n";
+    if (verbose) std::cout << "Reading grid control for " << names[cmpt] << " direction\n";
     std::vector<double> knots = dict.get<std::vector<double>>("points");
     if (knots.size() < 2) fatal("Must define at least two control points: in " + where);
     if (scale > 0)
@@ -76,7 +77,7 @@ std::vector<double> gridControl(const io::Dictionary& dict, int cmpt, double sca
         if (knots[i] <= knots[0])
             fatal("Points in " + std::string(names[cmpt]) + " direction do not increase monotonically\n" +
                   out.flat(knots));
-    std::cout << "    points : " << out.flat(knots) << "\n";
+    if (verbose) std::cout << "    points : " << out.flat(knots) << "\n";
     const std::vector<label> divisions = dict.get<std::vector<label>>("nCells");
     label total = 0;
     for (label n : divisions) {
@@ -85,7 +86,7 @@ std::vector<double> gridControl(const io::Dictionary& dict, int cmpt, double sca
     }
     const std::size_t nSegments = knots.size() - 1;
     if (divisions.size() != nSegments) fatal("Mismatch in number of divisions and number of points: in " + where);
-    std::cout << "    nCells : " << out.flat(divisions) << "\n";
+    if (verbose) std::cout << "    nCells : " << out.flat(divisions) << "\n";
     std::vector<double> ratios;
     if (dict.found("ratios")) ratios = dict.get<std::vector<double>>("ratios");
     for (double& r : ratios)
@@ -94,8 +95,8 @@ std::vector<double> gridControl(const io::Dictionary& dict, int cmpt, double sca
         fatal("Mismatch in number of expansion ratios and divisions: in " + where);
     if (ratios.empty()) {
         ratios.assign(nSegments, 1.0);
-        std::cout << "Warning: 'ratios' not specified, using constant spacing\n";
-    } else {
+        if (verbose) std::cout << "Warning: 'ratios' not specified, using constant spacing\n";
+    } else if (verbose) {
         std::cout << "    ratios : " << out.flat(ratios) << "\n";
     }
     std::vector<double> grid(static_cast<std::size_t>(total) + 1);
@@ -125,6 +126,19 @@ struct BoundaryEntry {
 };
 
 }  // namespace
+
+std::array<std::vector<double>, 3> readPDRblockGrid(const io::Dictionary& dict, int precision) {
+    Out out;
+    out.precision = precision;
+    const double scale = dict.getOrDefault<double>("scale", -1.0);
+    std::array<std::vector<double>, 3> grid;
+    for (int c = 0; c < 3; ++c)
+        grid[static_cast<std::size_t>(c)] = gridControl(dict.subDict(c == 0   ? "x"
+                                                                     : c == 1 ? "y"
+                                                                              : "z"),
+                                                        c, scale, out, false);
+    return grid;
+}
 
 int runPDRblockMesh(const std::vector<std::string>& argv) {
     try {

@@ -32,6 +32,30 @@
 
 namespace vela::fv::mules {
 
+// OpenFOAM's fvMesh::Vsc()/Vsc0() inside a sub-cycle on a moving mesh:
+// while an object of this class lives (on this thread), the MULES limiter
+// and the old-time term of the explicit update use the cell volumes
+// interpolated linearly between V0 and V to the sub-cycle's end (tFrac)
+// and start (t0Frac), as fractions of the main time step. A fraction
+// within SMALL of 1 (end) or 0 (start) takes V or V0 itself. Nothing
+// changes on a static mesh.
+class SubCycleVolumes {
+public:
+    SubCycleVolumes(const FvContext& ctx, double tFrac, double t0Frac);
+    ~SubCycleVolumes();
+    SubCycleVolumes(const SubCycleVolumes&) = delete;
+    SubCycleVolumes& operator=(const SubCycleVolumes&) = delete;
+
+private:
+    Array<scalar> V_, V0_;
+    const scalar* prevV_;
+    const scalar* prevV0_;
+};
+
+// The cell volumes OpenFOAM's fvMesh::Vsc() gives now: the sub-cycle's
+// (SubCycleVolumes) or the mesh's own.
+const scalar* Vsc(const FvContext& ctx);
+
 // fvSolution/solvers/<field> settings of the limiter.
 struct Controls {
     label nLimiterIter = 3;
