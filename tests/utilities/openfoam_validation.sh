@@ -157,9 +157,10 @@
 #   modifyMesh  `vela modifyMesh` vs v1912 modifyMesh: cells split into
 #            pyramids on a graded box (neighbouring cells, -overwrite, binary,
 #            a second pass on the polyhedral result), failed lookups of all
-#            kinds, an empty dictionary, edge collapses (chains, lid, overwrite);
-#            boundary cutting and face locations refused; two modules stop
-#            both; control.
+#            kinds, an empty dictionary, edge collapses (chains, lid, overwrite),
+#            boundary cutting (moved points, split edges, triangulated and
+#            split faces); face locations refused; two modules stop both;
+#            control.
 #   surfaceHookUp  `vela surfaceHookUp <distance>` vs v1912 surfaceHookUp on
 #            flat and jittered OBJ/STL strips, three surfaces and a surface
 #            with a slit (up to the 100-iteration cap); refusals; missing
@@ -4119,9 +4120,18 @@ EOF
         cellsToSplit ();"
     mmo pass collapseLid box "$C edgesToCollapse ( ((0.4 0.4001 0.6) (0.52 0 0)) ); cellsToSplit ();"
     mmo pass collapseOverwrite box "$C edgesToCollapse ( ((0.5 0.0001 0.0001) (0.52 0 0)) ); cellsToSplit ();" -overwrite
+    N='edgesToCollapse (); cellsToSplit ();'
+    mmo pass splitEdge box "pointsToMove (); edgesToSplit ( ((0.5 0.0001 0.0001) (0.52 0 0)) ); facesToTriangulate (); $N"
+    mmo pass movePoint box "pointsToMove ( ((0.001 0.002 0.6) (0.01 0.01 0.61)) ); edgesToSplit (); facesToTriangulate (); $N"
+    mmo pass triangulate boxBin "pointsToMove (); edgesToSplit (); facesToTriangulate ( ((0.33 0.37 0.6001) (0.33 0.37 0.62)) ); $N"
+    mmo pass boundaryMixed box "pointsToMove ( ((0.4946 0.0001 0.0001) (0.49 0.0 0.0)) );
+        edgesToSplit ( ((0.6 0.0001 0.0001) (0.61 0 0)) ((0.0001 0.3 0.6) (0 0.3 0.6)) ((0.0001 0.0001 0.1) (0 0 0.1)) );
+        facesToTriangulate ( ((0.33 0.37 0.6001) (0.33 0.37 0.62)) ((0.8 0.3 0.0001) (0.8 0.3 -0.01)) ); $N"
+    mmo pass triangulateCut box "pointsToMove (); edgesToSplit ( ((0.6 0.4 0.6001) (0.61 0.4 0.6)) );
+        facesToTriangulate ( ((0.6 0.5 0.6001) (0.6 0.5 0.62)) ); $N"
+    mmo pass threeCuts box "pointsToMove (); edgesToSplit ( ((0.4 0.2001 0.6) (0.41 0.2 0.6)) ((0.4 0.3999 0.6) (0.39 0.4 0.6))
+        ((0.3006 0.3 0.6) (0.3005 0.31 0.6)) ); facesToTriangulate (); $N" -overwrite
     echo "ok   modifyMesh: $mmo_ok modifications identical"
-    mmo refuse moveBoundary box "pointsToMove ( ((0.001 0.002 0.6) (0 0 0.61)) ); edgesToSplit (); facesToTriangulate ();
-        edgesToCollapse (); cellsToSplit ();"
     mmo refuse onFace box "$E cellsToSplit ( ((0.3005000625765882 0.3 0.37) (0.3 0.3 0.37)) );"
     mmo fail twoModules box "pointsToMove ( ((0.001 0.002 0.6) (0 0 0.61)) ); edgesToSplit (); facesToTriangulate ();
         edgesToCollapse (); $SPLIT"

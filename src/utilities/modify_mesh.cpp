@@ -23,8 +23,10 @@
 // edgesToCollapse collapses each edge as edgeCollapser does (its end point
 // to its start's old location, the start first moved to the new position,
 // so the new position is lost when the collapse keeps the start).
-// Refused: boundary cutting that would change the mesh, collapses OpenFOAM
-// warns about,
+// Boundary cutting (boundaryCutter) moves points, adds a point per split
+// edge and a centre point per triangulated face, and splits or extends the
+// faces around them.
+// Refused: collapses OpenFOAM warns about,
 // locations on a cell face (OpenFOAM's octree picks the cell), meshes with
 // zones or coupled patches, -dict.
 #include "vela/utilities/modify_mesh.hpp"
@@ -126,6 +128,131 @@ bool faceNearest(const std::vector<label>& f, const std::vector<PPoint>& pts, co
     }
     dist = best;
     return hit;
+}
+
+// boundaryCutter::setRefinement (no diagonal splits) on the face list of a
+// polyTopoChange: moved points, one added point per cut edge (in Map
+// order), a centre point per triangulated face; faces next to cut edges
+// split (splitFace) or extended with the edge points.
+void boundaryCut(const PolyMesh& mesh, PolyMesh& ext, std::vector<TopoFace>& faces, const std::vector<label>& moved,
+                 const std::vector<Vec3>& movedPos, std::size_t nMoveEntries, const std::vector<label>& cutEdges,
+                 const std::vector<Vec3>& cutPos, std::size_t nCutEntries, const std::vector<label>& triFaces,
+                 const std::vector<Vec3>& triPos, std::size_t nTriEntries, std::ostream& os) {
+    const label nP = mesh.nPoints(), nIF = mesh.nInternalFaces();
+    const MeshEdges me = meshEdges(mesh);
+    std::map<label, Vec3> pointToPos;
+    for (std::size_t i = 0; i < moved.size(); ++i) pointToPos[moved[i]] = movedPos[i];
+    for (label p : labelHashSetOrder(moved, static_cast<label>(nMoveEntries)))
+        ext.points[static_cast<std::size_t>(p)] = pointToPos.at(p);
+    std::map<label, std::vector<label> > edgeToAdded;
+    const std::vector<label> edgeOrder = labelHashSetOrder(cutEdges, static_cast<label>(nCutEntries));
+    for (label e : edgeOrder) {
+        const std::size_t i =
+            static_cast<std::size_t>(std::find(cutEdges.begin(), cutEdges.end(), e) - cutEdges.begin());
+        edgeToAdded[e].push_back(ext.nPoints());
+        ext.points.push_back(cutPos[i]);
+    }
+    const std::vector<label> addedEdgeOrder = labelHashSetOrder(edgeOrder, static_cast<label>(nCutEntries));
+    const std::vector<label> faceOrder = labelHashSetOrder(triFaces, static_cast<label>(nTriEntries));
+    std::map<label, label> faceAdded;
+    for (label f : faceOrder) {
+        const std::size_t i =
+            static_cast<std::size_t>(std::find(triFaces.begin(), triFaces.end(), f) - triFaces.begin());
+        if (f < nIF)
+            throw std::runtime_error("Face " + std::to_string(f) + " is not an external face. Cannot split it");
+        faceAdded[f] = ext.nPoints();
+        ext.points.push_back(triPos[i]);
+    }
+    auto faceOf = [&](label f) {
+        std::vector<label> v(static_cast<std::size_t>(mesh.faceSize(f)));
+        for (label i = 0; i < mesh.faceSize(f); ++i) v[static_cast<std::size_t>(i)] = mesh.face(f)[i];
+        return v;
+    };
+    auto addEdgeCuts = [&](label f) {
+        const std::vector<label> fv = faceOf(f);
+        std::vector<label> out;
+        for (std::size_t fp = 0; fp < fv.size(); ++fp) {
+            out.push_back(fv[fp]);
+            const label e = me.faceEdges[static_cast<std::size_t>(f)][fp];
+            const auto it = edgeToAdded.find(e);
+            if (it == edgeToAdded.end()) continue;
+            if (me.edges[static_cast<std::size_t>(e)][0] == fv[fp])
+                out.insert(out.end(), it->second.begin(), it->second.end());
+            else
+                out.insert(out.end(), it->second.rbegin(), it->second.rend());
+        }
+        return out;
+    };
+    auto addFace = [&](label f, const std::vector<label>& v, bool& modified) {
+        if (!modified) {
+            faces[static_cast<std::size_t>(f)].v = v;
+            modified = true;
+        } else {
+            TopoFace t;
+            t.v = v;
+            t.own = mesh.owner[static_cast<std::size_t>(f)];
+            t.patch = faces[static_cast<std::size_t>(f)].patch;
+            t.master = -1;
+            faces.push_back(t);
+        }
+    };
+    std::vector<char> upToDate(static_cast<std::size_t>(mesh.nFaces()), 0);
+    for (label f : labelHashSetOrder(faceOrder, static_cast<label>(nTriEntries))) {
+        const label added = faceAdded.at(f);
+        const std::vector<label> nf = addEdgeCuts(f);
+        bool modified = false;
+        for (std::size_t fp = 0; fp < nf.size(); ++fp) addFace(f, {nf[fp], nf[(fp + 1) % nf.size()], added}, modified);
+        upToDate[static_cast<std::size_t>(f)] = 1;
+    }
+    std::vector<std::vector<label> > edgeFaces(me.edges.size());
+    for (label f = 0; f < mesh.nFaces(); ++f)
+        for (label e : me.faceEdges[static_cast<std::size_t>(f)]) edgeFaces[static_cast<std::size_t>(e)].push_back(f);
+    auto splitFace = [&](label f) {
+        const std::vector<label> fv = faceOf(f);
+        label nSplitEdges = 0, nModPoints = 0;
+        for (std::size_t fp = 0; fp < fv.size(); ++fp) {
+            if (pointToPos.count(fv[fp])) ++nModPoints;
+            if (edgeToAdded.count(me.faceEdges[static_cast<std::size_t>(f)][fp])) ++nSplitEdges;
+        }
+        if (nSplitEdges == 0 && nModPoints == 0) throw std::runtime_error("internal: face without cuts");
+        if (nSplitEdges + nModPoints == 1) {
+            os << "--> FOAM Warning : Face " << f << " has only one edge cut \n";
+            return false;
+        }
+        const std::vector<label> ext2 = addEdgeCuts(f);
+        std::size_t startFp = ext2.size();
+        for (std::size_t fp = 0; fp < ext2.size() && startFp == ext2.size(); ++fp)
+            if (ext2[fp] >= nP) startFp = fp;
+        for (std::size_t fp = 0; fp < ext2.size() && startFp == ext2.size(); ++fp)
+            if (pointToPos.count(ext2[fp])) startFp = fp;
+        if (startFp == ext2.size()) throw std::runtime_error("internal: splitFace without a start");
+        bool modified = false;
+        std::vector<label> nf;
+        std::size_t fp = startFp;
+        for (std::size_t i = 0; i < ext2.size(); ++i) {
+            const label p = ext2[fp];
+            nf.push_back(p);
+            if (nf.size() > 2 && (p >= nP || pointToPos.count(p))) {
+                addFace(f, nf, modified);
+                nf.clear();
+                nf.push_back(ext2[startFp]);
+                nf.push_back(ext2[fp]);
+            }
+            fp = (fp + 1) % ext2.size();
+        }
+        if (nf.size() > 2) addFace(f, nf, modified);
+        return true;
+    };
+    for (label e : addedEdgeOrder)
+        for (label f : edgeFaces[static_cast<std::size_t>(e)])
+            if (!upToDate[static_cast<std::size_t>(f)] && f >= nIF && splitFace(f))
+                upToDate[static_cast<std::size_t>(f)] = 1;
+    for (label e : addedEdgeOrder)
+        for (label f : edgeFaces[static_cast<std::size_t>(e)])
+            if (!upToDate[static_cast<std::size_t>(f)]) {
+                faces[static_cast<std::size_t>(f)].v = addEdgeCuts(f);
+                upToDate[static_cast<std::size_t>(f)] = 1;
+            }
 }
 
 }  // namespace
@@ -387,6 +514,7 @@ int runModifyMesh(const std::vector<std::string>& argv) {
         bool validInputs = true;
         os << "\nLooking up points to move ...\n\n";
         std::vector<label> movedPoints;
+        std::vector<Vec3> movedPos;
         for (const Pair& pr : pointsToMove) {
             const label p = findPoint(pr[0]);
             if (p == -1 || std::find(movedPoints.begin(), movedPoints.end(), p) != movedPoints.end()) {
@@ -395,10 +523,12 @@ int runModifyMesh(const std::vector<std::string>& argv) {
                 validInputs = false;
             } else {
                 movedPoints.push_back(p);
+                movedPos.push_back(pr[1]);
             }
         }
         os << "\nLooking up edges to split ...\n\n";
         std::vector<label> cutEdges;
+        std::vector<Vec3> cutPos;
         for (const Pair& pr : edgesToSplit) {
             const label e = findEdge(pr[0]);
             if (e == -1 || std::find(cutEdges.begin(), cutEdges.end(), e) != cutEdges.end()) {
@@ -407,10 +537,12 @@ int runModifyMesh(const std::vector<std::string>& argv) {
                 validInputs = false;
             } else {
                 cutEdges.push_back(e);
+                cutPos.push_back(pr[1]);
             }
         }
         os << "\nLooking up faces to triangulate ...\n\n";
         std::vector<label> triFaces;
+        std::vector<Vec3> triPos;
         for (const Pair& pr : facesToTriangulate) {
             const label f = findFace(pr[0]);
             if (f == -1 || std::find(triFaces.begin(), triFaces.end(), f) != triFaces.end()) {
@@ -419,6 +551,7 @@ int runModifyMesh(const std::vector<std::string>& argv) {
                 validInputs = false;
             } else {
                 triFaces.push_back(f);
+                triPos.push_back(pr[1]);
             }
         }
         os << "\nLooking up cells to convert to pyramids around cell centre ...\n\n";
@@ -453,8 +586,6 @@ int runModifyMesh(const std::vector<std::string>& argv) {
             os << "\nEnd\n\n";
             return 0;
         }
-        if (!movedPoints.empty() || !cutEdges.empty() || !triFaces.empty())
-            io::refuse(kTool, "boundary cutting (pointsToMove, edgesToSplit, facesToTriangulate) is not supported yet");
 
         // ---- topology change --------------------------------------------------
         std::vector<TopoFace> faces(static_cast<std::size_t>(nF));
@@ -590,6 +721,8 @@ int runModifyMesh(const std::vector<std::string>& argv) {
             }
         } else {
             os << "\nAll input points located. Modifying mesh.\n";
+            boundaryCut(mesh, ext, faces, movedPoints, movedPos, pointsToMove.size(), cutEdges, cutPos,
+                        edgesToSplit.size(), triFaces, triPos, facesToTriangulate.size(), os);
         }
         if (collapseEdges.empty()) {
             const std::vector<char> cellRemoved(static_cast<std::size_t>(ext.nCells), 0);
