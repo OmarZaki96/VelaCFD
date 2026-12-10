@@ -176,7 +176,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [utilities, solvers-1, solvers-2, compressible, heat-a, heat-b, multiphase-a, multiphase-b]
+        shard: [utilities, solvers-1, solvers-2, compressible-1, compressible-2, heat-a, heat-b, multiphase-a, multiphase-b]
     steps:
       - uses: actions/checkout@v7
       - name: Install OpenFOAM
