@@ -48,6 +48,11 @@
 #                 two curved blocks sharing a face (merged points), one
 #                 left-handed, comments and blanking values, -scale,
 #                 -singleBlock -noBlank, -2D; collapsed cells refused
+#   gambitToFoam  a synthetic neutral file (tests/utilities/make_gambit_mesh.py)
+#                 with bricks, wedges, pyramids and tetrahedra, shuffled
+#                 elements, an element group, boundary sets with values and
+#                 unlisted faces (defaultFaces, empty), -scale; other
+#                 element types and 2-D coordinates refused
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -377,6 +382,20 @@ if selected plot3dToFoam; then
     VELA_EXTRA="-scale 1.001" conv_pair plot3dToFoam_control fail plot3dToFoam "$P/two.xyz"
     refused plot3dToFoam_collapsed plot3dToFoam "$P/collapsed.xyz"
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${P:?}"
+fi
+
+if selected gambitToFoam; then
+    B=$WORK/gambit
+    rm -rf "${B:?}" && mkdir -p "$B"
+    python3 "$HERE/make_gambit_mesh.py" "$B/box.neu"
+    conv_pair gambitToFoam_mixed pass gambitToFoam "$B/box.neu"
+    conv_pair gambitToFoam_scaled pass gambitToFoam "$B/box.neu" -scale 1000
+    VELA_EXTRA="-scale 1.001" conv_pair gambitToFoam_control fail gambitToFoam "$B/box.neu"
+    awk '/ELEMENTS\/CELLS/ { e = 1 } e && $2 == 6 { $2 = 3; e = 0 } { print }' "$B/box.neu" >"$B/tri.neu"
+    refused gambitToFoam_otherElement gambitToFoam "$B/tri.neu"
+    sed 's/^\( *[0-9]*\)\(   *[-0-9.e+]*\)\(   *[-0-9.e+]*\)   *[-0-9.e+]*$/\1\2\3/' "$B/box.neu" >"$B/twoD.neu"
+    refused gambitToFoam_2Dcoordinates gambitToFoam "$B/twoD.neu"
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${B:?}"
 fi
 
 if selected ansysToFoam; then

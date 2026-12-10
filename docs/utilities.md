@@ -51,6 +51,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela tetgenToFoam` | tetgenToFoam | done |
 | `vela mshToFoam` | mshToFoam | done |
 | `vela plot3dToFoam` | plot3dToFoam | done (no collapsed cells) |
+| `vela gambitToFoam` | gambitToFoam | done (3-D linear elements) |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1824,6 +1825,39 @@ compares the whole `constant/` tree with OpenFOAM's for grids written by
 one left-handed, with `-scale`; `-singleBlock -noBlank`; `-2D`). A
 must-fail control scales VelaCFD's copy, and a grid with collapsed cells
 must be refused.
+
+## gambitToFoam
+
+```bash
+vela gambitToFoam [-case <dir>] [-scale <f>] <file.neu>
+```
+
+Converts a GAMBIT neutral file to the same `constant/polyMesh` as OpenFOAM
+v1912's gambitToFoam:
+
+- the mesh counts come from CONTROL INFO, the points from NODAL
+  COORDINATES (kept in file order), the cells from ELEMENTS/CELLS: bricks
+  (type 4), wedges (5), tetrahedra (6) and pyramids (7), renumbered to
+  OpenFOAM's models as v1912 does;
+- each BOUNDARY CONDITIONS set becomes a patch of type `patch`; its faces
+  are given as cell and GAMBIT face number (mapped through v1912's face
+  table), and their values are ignored, as are element groups;
+- points are multiplied by `-scale`; faces in no set go to `defaultFaces`
+  of type `empty`.
+
+Refused: other element types or higher-order elements, 2-D coordinates,
+vertex-based boundary conditions, counts that do not match the header,
+lines OpenFOAM's scanner would misread, and an existing
+`constant/polyMesh/boundary` (v1912 then keeps its patch types).
+
+### Validation
+
+The `gambitToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares the whole `constant/` tree with OpenFOAM's for a neutral file
+written by `tests/utilities/make_gambit_mesh.py` (bricks, wedges, pyramids
+and tetrahedra, shuffled elements, boundary sets with values, unlisted
+faces), also with `-scale`. A must-fail control scales VelaCFD's copy; a
+triangle element and 2-D coordinates must be refused.
 
 ## foamMeshToFluent
 

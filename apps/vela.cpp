@@ -66,6 +66,7 @@
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/face_agglomerate.hpp"
+#include "vela/utilities/gambit_to_foam.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
 #include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/fluent_mesh_to_foam.hpp"
@@ -341,6 +342,7 @@ void printHelp() {
               << "  tetgenToFoam        convert TetGen .node/.ele/.face files to polyMesh\n"
               << "  mshToFoam           convert an Adventure .msh mesh to polyMesh\n"
               << "  plot3dToFoam        convert an ASCII PLOT3D grid to polyMesh\n"
+              << "  gambitToFoam        convert a GAMBIT neutral file to polyMesh\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
@@ -466,6 +468,8 @@ int main(int argc, char** argv) {
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "netgenNeutralToFoam")
         return utilities::runNetgenNeutralToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "gambitToFoam")
+        return utilities::runGambitToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "plot3dToFoam")
         return utilities::runPlot3dToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mshToFoam")
