@@ -37,6 +37,9 @@
 #   rhoMrfPimple  rhoPimpleFoam with an MRF zone, non-rotating walls and
 #                 fixedFluxPressure
 #   rhoMixer      rhoPimpleFoam/RAS/mixerVessel2D (MRF, porosity, k-epsilon)
+#   directionalGradient  directionalPressureGradientExplicitSource in pimpleFoam
+#                 (DarcyForchheimer, nu)
+#   rhoDirectionalGradient  the same in rhoPimpleFoam (volumetricFlowRateTable)
 #
 # Must-fail control: each case runs again with one parameter of its option
 # changed by 0.1%, and that comparison must FAIL.
@@ -578,6 +581,40 @@ done
 for k in h k epsilon; do fd -entry "divSchemes/div(phi,$k)" -set "Gauss upwind" "$c/system/fvSchemes"; done
 cases+=("rhoMixer|0.0002|constant/MRFProperties|s/1047.2/1048.2/|U p T rho phi k epsilon nut alphat")
 
+# --- directionalPressureGradientExplicitSource -------------------------------------
+# Face zone: the cross-section at x = 0.5 (normal +x, so the zone cells are
+# the neighbours); the source turns the flow towards flowDir and adds a
+# pressure drop (pimpleFoam: Darcy-Forchheimer with nu; rhoPimpleFoam: a
+# table of the volumetric flow rate through the face zone).
+dirZone=('{ name f1; type faceSet; action new; source boxToFace; sourceInfo { box (0.49 -1 -1) (0.51 1 1); } }'
+    '{ name f1Zone; type faceZoneSet; action new; source setAndNormalToFaceZone; sourceInfo { faceSet f1; normal (1 0 0); } }'
+    '{ name c1; type cellSet; action new; source faceToCell; sourceInfo { set f1; option neighbour; } }'
+    '{ name c1Zone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set c1; } }')
+c="$WORK/directionalGradient"
+rm -rf "$c" && cp -r "$WORK/meanVelocity" "$c"
+topo "$c" "${dirZone[@]}"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+deflect { type directionalPressureGradientExplicitSource; active true;
+    directionalPressureGradientExplicitSourceCoeffs { selectionMode cellZone; cellZone c1Zone; fields (U);
+        flowDir (1 0.6 0.2); relaxationFactor 0.3; faceZone f1Zone; model DarcyForchheimer;
+        D 5e4; I 2; length 0.05; } }
+EOF
+cases+=("directionalGradient|0.05|constant/fvOptions|s/D 5e4;/D 5.005e4;/|U p phi")
+
+c="$WORK/rhoDirectionalGradient"
+rhoChannel "$c" rhoPimpleFoam
+topo "$c" "${dirZone[@]}"
+echo '( (0 0) (0.03 20) (0.1 80) )' > "$c/constant/flowRateTable"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+deflect { type directionalPressureGradientExplicitSource; active true;
+    directionalPressureGradientExplicitSourceCoeffs { selectionMode cellZone; cellZone c1Zone; fields (U);
+        flowDir (1 -0.5 0); relaxationFactor 0.5; faceZone f1Zone; model volumetricFlowRateTable;
+        outOfBounds clamp; file "\$FOAM_CASE/constant/flowRateTable"; } }
+EOF
+cases+=("rhoDirectionalGradient|0.05|constant/flowRateTable|s/(0.1 80)/(0.1 80.08)/|U p T rho phi")
+
 # --- run and compare -----------------------------------------------------------------
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
@@ -629,6 +666,37 @@ if [ -z "${VELA_CASES:-}" ] || [[ meanVelocity =~ $VELA_CASES ]]; then
     (cd "$r" && pimpleFoam > log.pimpleFoam 2>&1) || { echo "restart: pimpleFoam failed"; exit 1; }
     vela "${r}_vela" "${r}_vela/log.vela" || { echo "restart: vela failed"; tail "${r}_vela/log.vela"; fail=1; }
     grep -q "Initial pressure gradient" "${r}_vela/log.vela" || { echo "  restart did not read the gradient"; fail=1; }
+    python3 "$COMPARE" "${r}_vela/0.07" "$r/0.07" 1e-6 U p phi || fail=1
+fi
+
+# directionalPressureGradientExplicitSource state: the written per-cell
+# gradient agrees, and a run restarted from OpenFOAM's file continues alike.
+if [ -z "${VELA_CASES:-}" ] || [[ directionalGradient =~ $VELA_CASES ]]; then
+    c="$WORK/directionalGradient"
+    v="$WORK/directionalGradient_vela"
+    echo "== directionalGradient: uniform/deflectProperties and restart"
+    python3 - "$v/0.05/uniform/deflectProperties" "$c/0.05/uniform/deflectProperties" <<'PY' || fail=1
+import re, sys
+def read(p):
+    t = open(p).read()
+    t = t[t.index("gradient"):]
+    num = r"([-+\d.eE]+)"
+    return [tuple(map(float, m)) for m in re.findall(r"\(\s*" + r"\s+".join([num] * 3) + r"\s*\)", t)]
+a, b = read(sys.argv[1]), read(sys.argv[2])
+ref = max(abs(x) for v in b for x in v)
+d = max(abs(x - y) for u, v in zip(a, b) for x, y in zip(u, v)) if len(a) == len(b) and a else float("inf")
+print(f"  gradient: {len(a)} cells, max |diff| = {d:.3e} (max |ref| = {ref:.3e})")
+sys.exit(0 if d <= 1e-9 * ref else 1)
+PY
+    r="$WORK/directionalGradientRestart"
+    rm -rf "$r" "${r}_vela"
+    mkdir -p "$r" && cp -r "$c/constant" "$c/system" "$r/" && cp -r "$c/0.05" "$r/"
+    fd -entry endTime -set 0.07 "$r/system/controlDict"
+    fd -entry writeInterval -set 1 "$r/system/controlDict"
+    cp -r "$r" "${r}_vela"
+    (cd "$r" && pimpleFoam > log.pimpleFoam 2>&1) || { echo "restart: pimpleFoam failed"; exit 1; }
+    vela "${r}_vela" "${r}_vela/log.vela" || { echo "restart: vela failed"; tail "${r}_vela/log.vela"; fail=1; }
+    grep -q "Reading pressure gradient from file" "${r}_vela/log.vela" || { echo "  restart did not read the gradient"; fail=1; }
     python3 "$COMPARE" "${r}_vela/0.07" "$r/0.07" 1e-6 U p phi || fail=1
 fi
 
