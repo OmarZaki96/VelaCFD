@@ -400,7 +400,8 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 }
 
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c) {
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp,
+               const scalar* Su) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     psi.updateGhosts();
@@ -433,8 +434,8 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
                   psiMax,
                   psiMin,
                   nullptr,
-                  nullptr,
-                  nullptr};
+                  Sp,
+                  Su};
     Array<scalar> lambda;
     limiter(ctx, a, c, lambda);
     scalar* pp = phiPsi.values().data();

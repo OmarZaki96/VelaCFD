@@ -270,8 +270,10 @@ public:
     void updateStaticPressure(bool setReferenceLevel);
     // Value of cell `cell` of the global mesh (-1: not on this rank).
     scalar cellValue(const fv::volScalarField& f, label cell) const;
-    // Logs the continuity errors of phi (continuityErrs.H).
+    // Logs the continuity errors of phi (continuityErrs.H), unless
+    // logContinuityErrors_ is off (solvers whose pEqn.H does not include it).
     void continuityErrors();
+    bool logContinuityErrors_ = true;
 
     void storeOldTimes();
     // Crank-Nicolson history of the pressure equation's flux correction

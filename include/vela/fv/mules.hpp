@@ -67,7 +67,8 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 // lambda (phiPsi - phiBD), phiBD the upwind flux of psi on internal faces
 // and phiPsi itself on boundary faces (where the correction is zero).
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c);
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
+               const scalar* Sp = nullptr, const scalar* Su = nullptr);
 
 // OpenFOAM's MULES::limiter (rho = 1, Sp = Su = 0) with a given bounded
 // flux phiBD (all faces, boundary ones included) and correction phiCorr,

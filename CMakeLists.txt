@@ -177,6 +177,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible_inter.cpp
   src/solvers/cavitating.cpp
   src/solvers/compressible_multiphase_inter.cpp
+  src/solvers/ico_reacting_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/inter_condensating_evaporating.cpp
   src/solvers/multiphase_inter.cpp
