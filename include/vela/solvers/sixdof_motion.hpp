@@ -44,6 +44,7 @@ public:
     // Writes <timeDir>/uniform/sixDoFRigidBodyMotionState.
     void writeState(const std::string& timeDir, const std::string& location) const override;
     std::string description() const override;
+    bool sixDoFState(SixDoFState& out) const override;
 
 private:
     struct Impl;
