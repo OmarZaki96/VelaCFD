@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <ostream>
@@ -169,6 +170,345 @@ std::vector<SpecieCoeff> parseSide(const std::string& side, const std::vector<st
     return out;
 }
 
+// The stiff extrapolation ODE integrator of the solid chemistry
+// (useChemistrySolvers true, chemistrySolver ode, solver seulex): linearly
+// implicit Euler steps on the sequence 2, 3, 4, 6, 8, ... with polynomial
+// extrapolation and order/step control, in double precision on the host,
+// following OpenFOAM v1912's ODESolver::solve and seulex step by step so the
+// solid concentrations match it to round-off. The integrator keeps its state
+// (theta, target order) from call to call as OpenFOAM's one solver object does.
+class SolidSeulex {
+public:
+    using Derivs = std::function<void(const std::vector<double>&, std::vector<double>&)>;
+    using Jacobian = std::function<void(const std::vector<double>&, std::vector<double>&)>;  // row-major n*n
+
+    void init(int n, double absTol, double relTol, int maxSteps) {
+        n_ = n;
+        absTol_ = absTol;
+        relTol_ = relTol;
+        maxSteps_ = maxSteps;
+        jacRedo_ = std::min(1e-4, relTol);
+        theta_ = 2 * jacRedo_;
+        nSeq_[0] = 2;
+        nSeq_[1] = 3;
+        for (int i = 2; i < iMaxx; ++i) nSeq_[i] = 2 * nSeq_[i - 2];
+        const double cpuFunc = 1, cpuJac = 5, cpuLU = 1, cpuSolve = 1;
+        cpu_[0] = cpuJac + cpuLU + nSeq_[0] * (cpuFunc + cpuSolve);
+        for (int k = 0; k < kMaxx; ++k) cpu_[k + 1] = cpu_[k] + (nSeq_[k + 1] - 1) * (cpuFunc + cpuSolve) + cpuLU;
+        for (int k = 0; k < iMaxx; ++k)
+            for (int l = 0; l < k; ++l) coeff_[k][l] = 1 / (double(nSeq_[k]) / nSeq_[l] - 1);
+        const std::size_t un = static_cast<std::size_t>(n);
+        table_.assign(static_cast<std::size_t>(kMaxx) * un, 0.0);
+        dfdy_.assign(un * un, 0.0);
+        a_.assign(un * un, 0.0);
+        vv_.assign(un, 0.0);
+        piv_.assign(un, 0);
+        y0_.assign(un, 0.0);
+        ySeq_.assign(un, 0.0);
+        scale_.assign(un, 0.0);
+        dy_.assign(un, 0.0);
+        yTemp_.assign(un, 0.0);
+        dydx_.assign(un, 0.0);
+    }
+
+    // ODESolver::solve(xStart, xEnd, y, dxTry).
+    void solve(double xStart, double xEnd, std::vector<double>& y, double& dxTry, const Derivs& f,
+               const Jacobian& jac) {
+        Step step(dxTry);
+        double x = xStart;
+        for (int nStep = 0; nStep < maxSteps_; ++nStep) {
+            const double dxTry0 = step.dxTry;
+            step.reject = false;
+            if ((x + step.dxTry - xEnd) * (x + step.dxTry - xStart) > 0) {
+                step.last = true;
+                step.dxTry = xEnd - x;
+            }
+            const double xOld = x;
+            stepOnce(x, y, step, f, jac);
+            step.dxDid = x - xOld;
+            if ((x - xEnd) * (xEnd - xStart) >= 0) {
+                if (nStep > 0 && step.last) step.dxTry = dxTry0;
+                dxTry = step.dxTry;
+                return;
+            }
+            step.first = false;
+            if (step.reject) step.prevReject = true;
+        }
+        throw std::runtime_error("pyrolysis solid chemistry: ODE integration steps greater than maximum " +
+                                 std::to_string(maxSteps_));
+    }
+
+private:
+    static constexpr int kMaxx = 12, iMaxx = kMaxx + 1;
+    static constexpr double SMALL = 1e-15, GREAT = 1e15;
+    static constexpr double stepFactor1 = 0.6, stepFactor2 = 0.93, stepFactor3 = 0.1, stepFactor4 = 4,
+                            stepFactor5 = 0.5, kFactor1 = 0.7, kFactor2 = 0.9;
+    struct Step {
+        bool forward;
+        double dxTry, dxDid = 0;
+        bool first = true, last = false, reject = false, prevReject = false;
+        explicit Step(double dx) : forward(dx > 0), dxTry(dx) {}
+    };
+
+    int n_ = 0, maxSteps_ = 10000, kTarg_ = 1;
+    double absTol_ = 0, relTol_ = 0, jacRedo_ = 0, theta_ = 0;
+    int nSeq_[iMaxx] = {};
+    double cpu_[iMaxx] = {}, coeff_[iMaxx][iMaxx] = {}, dxOpt_[iMaxx] = {}, temp_[iMaxx] = {};
+    std::vector<double> table_, dfdy_, a_, vv_, y0_, ySeq_, scale_, dy_, yTemp_, dydx_;
+    std::vector<int> piv_;
+
+    double& tab(int k, int i) { return table_[static_cast<std::size_t>(k * n_ + i)]; }
+    double& A(int i, int j) { return a_[static_cast<std::size_t>(i * n_ + j)]; }
+
+    // LU decomposition with implicit (row-scaled) partial pivoting (Crout).
+    void luDecompose() {
+        const int m = n_;
+        for (int i = 0; i < m; ++i) {
+            double big = 0;
+            for (int j = 0; j < m; ++j)
+                if (std::abs(A(i, j)) > big) big = std::abs(A(i, j));
+            if (big == 0) throw std::runtime_error("pyrolysis solid chemistry: singular matrix");
+            vv_[static_cast<std::size_t>(i)] = 1.0 / big;
+        }
+        for (int j = 0; j < m; ++j) {
+            for (int i = 0; i < j; ++i) {
+                double sum = A(i, j);
+                for (int k = 0; k < i; ++k) sum -= A(i, k) * A(k, j);
+                A(i, j) = sum;
+            }
+            int iMax = 0;
+            double big = 0;
+            for (int i = j; i < m; ++i) {
+                double sum = A(i, j);
+                for (int k = 0; k < j; ++k) sum -= A(i, k) * A(k, j);
+                A(i, j) = sum;
+                const double t = vv_[static_cast<std::size_t>(i)] * std::abs(sum);
+                if (t >= big) {
+                    big = t;
+                    iMax = i;
+                }
+            }
+            piv_[static_cast<std::size_t>(j)] = iMax;
+            if (j != iMax) {
+                for (int k = 0; k < m; ++k) std::swap(A(j, k), A(iMax, k));
+                vv_[static_cast<std::size_t>(iMax)] = vv_[static_cast<std::size_t>(j)];
+            }
+            if (A(j, j) == 0) A(j, j) = SMALL;
+            if (j != m - 1) {
+                const double r = 1.0 / A(j, j);
+                for (int i = j + 1; i < m; ++i) A(i, j) *= r;
+            }
+        }
+    }
+
+    void luBacksubstitute(std::vector<double>& b) {
+        const int m = n_;
+        int ii = 0;
+        for (int i = 0; i < m; ++i) {
+            const std::size_t ip = static_cast<std::size_t>(piv_[static_cast<std::size_t>(i)]);
+            double sum = b[ip];
+            b[ip] = b[static_cast<std::size_t>(i)];
+            if (ii != 0) {
+                for (int j = ii - 1; j < i; ++j) sum -= A(i, j) * b[static_cast<std::size_t>(j)];
+            } else if (sum != 0) {
+                ii = i + 1;
+            }
+            b[static_cast<std::size_t>(i)] = sum;
+        }
+        for (int i = m - 1; i >= 0; --i) {
+            double sum = b[static_cast<std::size_t>(i)];
+            for (int j = i + 1; j < m; ++j) sum -= A(i, j) * b[static_cast<std::size_t>(j)];
+            b[static_cast<std::size_t>(i)] = sum / A(i, i);
+        }
+    }
+
+    // seulex::seul: nSeq[k] linearly implicit Euler steps over dxTot.
+    bool seul(const std::vector<double>& y0, double dxTot, int k, std::vector<double>& y,
+              const std::vector<double>& scale, const Derivs& f) {
+        const int nSteps = nSeq_[k];
+        const double dx = dxTot / nSteps;
+        const std::size_t un = static_cast<std::size_t>(n_);
+        for (int i = 0; i < n_; ++i) {
+            for (int j = 0; j < n_; ++j) A(i, j) = -dfdy_[static_cast<std::size_t>(i * n_ + j)];
+            A(i, i) += 1 / dx;
+        }
+        luDecompose();
+        f(y0, dy_);
+        luBacksubstitute(dy_);
+        yTemp_ = y0;
+        for (int nn = 1; nn < nSteps; ++nn) {
+            for (std::size_t i = 0; i < un; ++i) yTemp_[i] += dy_[i];
+            if (nn == 1 && k <= 1) {
+                double dy1 = 0;
+                for (std::size_t i = 0; i < un; ++i) dy1 += (dy_[i] / scale[i]) * (dy_[i] / scale[i]);
+                dy1 = std::sqrt(dy1);
+                f(yTemp_, dydx_);
+                for (std::size_t i = 0; i < un; ++i) dy_[i] = dydx_[i] - dy_[i] / dx;
+                luBacksubstitute(dy_);
+                const double denom = std::min(1.0, dy1 + SMALL);
+                double dy2 = 0;
+                for (std::size_t i = 0; i < un; ++i) {
+                    if (std::abs(dy_[i]) > scale[i] * denom) {
+                        theta_ = 1;
+                        return false;
+                    }
+                    dy2 += (dy_[i] / scale[i]) * (dy_[i] / scale[i]);
+                }
+                dy2 = std::sqrt(dy2);
+                theta_ = dy2 / denom;
+                if (theta_ > 1) return false;
+            }
+            f(yTemp_, dy_);
+            luBacksubstitute(dy_);
+        }
+        for (std::size_t i = 0; i < un; ++i) y[i] = yTemp_[i] + dy_[i];
+        return true;
+    }
+
+    void extrapolate(int k, std::vector<double>& y) {
+        for (int j = k - 1; j > 0; --j)
+            for (int i = 0; i < n_; ++i) tab(j - 1, i) = tab(j, i) + coeff_[k][j] * (tab(j, i) - tab(j - 1, i));
+        for (int i = 0; i < n_; ++i)
+            y[static_cast<std::size_t>(i)] = tab(0, i) + coeff_[k][0] * (tab(0, i) - y[static_cast<std::size_t>(i)]);
+    }
+
+    // seulex::solve(x, y, step): one step with order and step-size control.
+    void stepOnce(double& x, std::vector<double>& y, Step& step, const Derivs& f, const Jacobian& jac) {
+        const std::size_t un = static_cast<std::size_t>(n_);
+        temp_[0] = GREAT;
+        double dx = step.dxTry;
+        y0_ = y;
+        dxOpt_[0] = std::abs(0.1 * dx);
+        if (step.first || step.prevReject) theta_ = 2 * jacRedo_;
+        if (step.first) {
+            const double logTol = -std::log10(relTol_ + absTol_) * 0.6 + 0.5;
+            kTarg_ = std::max(1, std::min(kMaxx - 1, int(logTol)));
+        }
+        for (std::size_t i = 0; i < un; ++i) scale_[i] = absTol_ + relTol_ * std::abs(y[i]);
+        bool jacUpdated = false;
+        if (theta_ > jacRedo_) {
+            jac(y, dfdy_);
+            jacUpdated = true;
+        }
+        int k = 0;
+        double dxNew = std::abs(dx);
+        bool firstk = true;
+        while (firstk || step.reject) {
+            dx = step.forward ? dxNew : -dxNew;
+            firstk = false;
+            step.reject = false;
+            double errOld = 0;
+            for (k = 0; k <= kTarg_ + 1; ++k) {
+                if (!seul(y0_, dx, k, ySeq_, scale_, f)) {
+                    step.reject = true;
+                    dxNew = std::abs(dx) * stepFactor5;
+                    break;
+                }
+                if (k == 0)
+                    y = ySeq_;
+                else
+                    for (int i = 0; i < n_; ++i) tab(k - 1, i) = ySeq_[static_cast<std::size_t>(i)];
+                if (k != 0) {
+                    extrapolate(k, y);
+                    double err = 0;
+                    for (int i = 0; i < n_; ++i) {
+                        const std::size_t ui = static_cast<std::size_t>(i);
+                        scale_[ui] = absTol_ + relTol_ * std::abs(y0_[ui]);
+                        const double e = (y[ui] - tab(0, i)) / scale_[ui];
+                        err += e * e;
+                    }
+                    err = std::sqrt(err / n_);
+                    if (err > 1 / SMALL || (k > 1 && err >= errOld)) {
+                        step.reject = true;
+                        dxNew = std::abs(dx) * stepFactor5;
+                        break;
+                    }
+                    errOld = std::min(4 * err, 1.0);
+                    const double expo = 1.0 / (k + 1);
+                    const double facmin = std::pow(stepFactor3, expo);
+                    double fac;
+                    if (err == 0) {
+                        fac = 1 / facmin;
+                    } else {
+                        fac = stepFactor2 / std::pow(err / stepFactor1, expo);
+                        fac = std::max(facmin / stepFactor4, std::min(1 / facmin, fac));
+                    }
+                    dxOpt_[k] = std::abs(dx * fac);
+                    temp_[k] = cpu_[k] / dxOpt_[k];
+                    if ((step.first || step.last) && err <= 1) break;
+                    if (k == kTarg_ - 1 && !step.prevReject && !step.first && !step.last) {
+                        if (err <= 1) break;
+                        if (err > nSeq_[kTarg_] * nSeq_[kTarg_ + 1] * 4) {
+                            step.reject = true;
+                            kTarg_ = k;
+                            if (kTarg_ > 1 && temp_[k - 1] < kFactor1 * temp_[k]) --kTarg_;
+                            dxNew = dxOpt_[kTarg_];
+                            break;
+                        }
+                    }
+                    if (k == kTarg_) {
+                        if (err <= 1) break;
+                        if (err > nSeq_[k + 1] * 2) {
+                            step.reject = true;
+                            if (kTarg_ > 1 && temp_[k - 1] < kFactor1 * temp_[k]) --kTarg_;
+                            dxNew = dxOpt_[kTarg_];
+                            break;
+                        }
+                    }
+                    if (k == kTarg_ + 1) {
+                        if (err > 1) {
+                            step.reject = true;
+                            if (kTarg_ > 1 && temp_[kTarg_ - 1] < kFactor1 * temp_[kTarg_]) --kTarg_;
+                            dxNew = dxOpt_[kTarg_];
+                        }
+                        break;
+                    }
+                }
+            }
+            if (step.reject) {
+                step.prevReject = true;
+                if (!jacUpdated) {
+                    theta_ = 2 * jacRedo_;
+                    jac(y, dfdy_);
+                    jacUpdated = true;
+                }
+            }
+        }
+        step.dxDid = dx;
+        x += dx;
+        int kopt;
+        if (k == 1) {
+            kopt = 2;
+        } else if (k <= kTarg_) {
+            kopt = k;
+            if (temp_[k - 1] < kFactor1 * temp_[k])
+                kopt = k - 1;
+            else if (temp_[k] < kFactor2 * temp_[k - 1])
+                kopt = std::min(k + 1, kMaxx - 1);
+        } else {
+            kopt = k - 1;
+            if (k > 2 && temp_[k - 2] < kFactor1 * temp_[k - 1]) kopt = k - 2;
+            if (temp_[k] < kFactor2 * temp_[kopt]) kopt = std::min(k, kMaxx - 1);
+        }
+        if (step.prevReject) {
+            kTarg_ = std::min(kopt, k);
+            dxNew = std::min(std::abs(dx), dxOpt_[kTarg_]);
+            step.prevReject = false;
+        } else {
+            if (kopt <= k) {
+                dxNew = dxOpt_[kopt];
+            } else {
+                if (k < kTarg_ && temp_[k] < kFactor2 * temp_[k - 1])
+                    dxNew = dxOpt_[k] * cpu_[kopt + 1] / cpu_[k];
+                else
+                    dxNew = dxOpt_[k] * cpu_[kopt] / cpu_[k];
+            }
+            kTarg_ = kopt;
+        }
+        step.dxTry = step.forward ? dxNew : -dxNew;
+    }
+};
+
 void markAll(const io::Dictionary& d) {
     for (const io::Entry* e : d.entries()) {
         e->markUsed();
@@ -222,6 +562,12 @@ struct Pyrolysis::Impl {
     std::vector<std::vector<double>> RRs, RRg;
     std::vector<double> Qdot;  // chemistryQdot
     std::vector<char> reacting;
+    // useChemistrySolvers true: the ODE solution of the solid chemistry.
+    bool useOde = false;
+    double deltaTChemIni = 0, odeAbsTol = 1e-15, odeRelTol = 1e-4;
+    int odeMaxSteps = 10000;
+    std::vector<double> deltaTChem;  // per cell, the integrator's last step
+    SolidSeulex ode;
     enum TKinds : int { tOther = 0, tFixed = 1, tZeroGradient = 2, tIncident = 3, tCoupled = 4 };
     std::vector<int> TKind;                       // per patch
     std::vector<std::vector<double>> qrIncident;  // per patch (fixedIncidentRadiation)
@@ -290,6 +636,8 @@ struct Pyrolysis::Impl {
     void initColumns();
     void calculateThermo();
     void chemistryCalculate();
+    void chemistrySolve(double deltaT);
+    std::vector<double> omega(const std::vector<double>& c, double T, std::size_t cell, bool updateC0);
     std::vector<label> moveMeshColumns(const std::vector<double>& deltaV, double deltaT);
     void updateqr();
     void solveContinuity(double deltaT);
@@ -510,53 +858,152 @@ void Pyrolysis::Impl::calculateThermo() {
     }
 }
 
-// pyrolysisChemistryModel::calculate.
+// pyrolysisChemistryModel::omega: the net rates (kg/s) of the solids and the
+// gases (then zeros for T and p) for the concentrations c (kg per cell),
+// each reaction's rate normalised by the cell's Ys0; updateC0 adds the
+// produced solids to Ys0.
+std::vector<double> Pyrolysis::Impl::omega(const std::vector<double>& c, double T, std::size_t ck, bool updateC0) {
+    const std::size_t nS = solids.size(), nG = gases.size();
+    std::vector<double> om(nS + nG + 2, 0.0);
+    for (const SolidReaction& R : reactions) {
+        double kf = R.A;
+        if (T < R.Tcrit)
+            kf *= 0.0;
+        else
+            kf *= std::exp(-R.Ta / T);
+        for (const SpecieCoeff& s : R.lhs) {
+            const double Y0 = Ys0[static_cast<std::size_t>(s.index)][ck];
+            kf *= std::pow(std::max(0.0, c[static_cast<std::size_t>(s.index)]) / Y0, s.exponent) * Y0;
+        }
+        const double omegai = kf;
+        double rhoL = 0;
+        for (const SpecieCoeff& s : R.lhs) {
+            om[static_cast<std::size_t>(s.index)] -= omegai;
+            rhoL = solids[static_cast<std::size_t>(s.index)].rho;
+        }
+        double sr = 0;
+        for (const SpecieCoeff& s : R.rhs) {
+            if (s.gas) continue;
+            const double rhoR = solids[static_cast<std::size_t>(s.index)].rho;
+            sr = rhoR / rhoL;
+            om[static_cast<std::size_t>(s.index)] += sr * omegai;
+            if (updateC0) Ys0[static_cast<std::size_t>(s.index)][ck] += sr * omegai;
+        }
+        for (const SpecieCoeff& s : R.rhs) {
+            if (!s.gas) continue;
+            om[nS + static_cast<std::size_t>(s.index)] += (1.0 - sr) * omegai;
+        }
+    }
+    return om;
+}
+
+// pyrolysisChemistryModel::calculate (useChemistrySolvers false): the rates
+// of the current state.
 void Pyrolysis::Impl::chemistryCalculate() {
     const std::size_t nS = solids.size(), nG = gases.size();
     for (auto& r : RRs) std::fill(r.begin(), r.end(), 0.0);
     for (auto& r : RRg) std::fill(r.begin(), r.end(), 0.0);
     if (!chemistry) return;
-    std::vector<double> c(nS + nG), c1(nS + nG), om(nS + nG);
+    std::vector<double> c(nS + nG);
     for (label cell = 0; cell < nc(); ++cell) {
         const std::size_t ck = static_cast<std::size_t>(cell);
         if (!reacting[ck]) continue;
         const double delta = V[ck];
-        const double rhoi = rhoTC[ck], Ti = TC[ck];
         std::fill(c.begin(), c.end(), 0.0);
-        for (std::size_t i = 0; i < nS; ++i) c[i] = rhoi * YC[i][ck] * delta;
-        std::fill(om.begin(), om.end(), 0.0);
-        for (const SolidReaction& R : reactions) {
-            for (std::size_t i = 0; i < c.size(); ++i) c1[i] = std::max(0.0, c[i]);
-            double kf = R.A;
-            if (Ti < R.Tcrit)
-                kf *= 0.0;
-            else
-                kf *= std::exp(-R.Ta / Ti);
-            for (const SpecieCoeff& s : R.lhs) {
-                const double Y0 = Ys0[static_cast<std::size_t>(s.index)][ck];
-                kf *= std::pow(c1[static_cast<std::size_t>(s.index)] / Y0, s.exponent) * Y0;
-            }
-            const double omegai = kf;
-            double rhoL = 0;
-            for (const SpecieCoeff& s : R.lhs) {
-                om[static_cast<std::size_t>(s.index)] -= omegai;
-                rhoL = solids[static_cast<std::size_t>(s.index)].rho;
-            }
-            double sr = 0;
-            for (const SpecieCoeff& s : R.rhs) {
-                if (s.gas) continue;
-                const double rhoR = solids[static_cast<std::size_t>(s.index)].rho;
-                sr = rhoR / rhoL;
-                om[static_cast<std::size_t>(s.index)] += sr * omegai;
-                Ys0[static_cast<std::size_t>(s.index)][ck] += sr * omegai;
-            }
-            for (const SpecieCoeff& s : R.rhs) {
-                if (!s.gas) continue;
-                om[nS + static_cast<std::size_t>(s.index)] += (1.0 - sr) * omegai;
-            }
-        }
+        for (std::size_t i = 0; i < nS; ++i) c[i] = rhoTC[ck] * YC[i][ck] * delta;
+        const std::vector<double> om = omega(c, TC[ck], ck, true);
         for (std::size_t i = 0; i < nS; ++i) RRs[i][ck] = om[i] / delta;
         for (std::size_t g = 0; g < nG; ++g) RRg[g][ck] = om[nS + g] / delta;
+    }
+}
+
+// pyrolysisChemistryModel::solve(deltaT) with the ode chemistry solver: each
+// reacting cell's concentrations (and a temperature that follows the heat of
+// reaction, clipped to 500 K/s) are integrated over the step; the rates are
+// the change over the step. As in OpenFOAM the gas entries of the state are
+// not reset from cell to cell (they only enter the error scaling), and Ys0
+// is updated with the rates of the initial concentrations at the final
+// temperature.
+void Pyrolysis::Impl::chemistrySolve(double deltaT) {
+    const std::size_t nS = solids.size(), nG = gases.size(), nSp = nS + nG, nE = nSp + 2;
+    for (auto& r : RRs) std::fill(r.begin(), r.end(), 0.0);
+    for (auto& r : RRg) std::fill(r.begin(), r.end(), 0.0);
+    if (!chemistry) return;
+    std::vector<double> c(nSp, 0.0), c0(nSp, 0.0), cTp(nE, 0.0);
+    std::size_t ck = 0;
+    const SolidSeulex::Derivs f = [&](const std::vector<double>& y, std::vector<double>& dydt) {
+        const double T = y[nSp];
+        dydt = omega(y, T, ck, false);
+        double cTot = 0;
+        for (std::size_t i = 0; i < nS; ++i) cTot += y[i];
+        double newCp = 0, newhi = 0;
+        for (std::size_t i = 0; i < nS; ++i) {
+            const double dYidt = dydt[i] / cTot;
+            const double Yi = y[i] / cTot;
+            newCp += Yi * solids[i].Cp;
+            newhi -= dYidt * solids[i].Hf;
+        }
+        const double dTdt = newhi / newCp;
+        const double dtMag = std::min(500.0, std::abs(dTdt));
+        dydt[nSp] = dTdt * dtMag / (std::abs(dTdt) + 1.0e-10);
+        dydt[nSp + 1] = 0.0;
+    };
+    const SolidSeulex::Jacobian jac = [&](const std::vector<double>& y, std::vector<double>& dfdc) {
+        const double T = y[nSp];
+        std::vector<double> c2(nSp, 0.0);
+        for (std::size_t i = 0; i < nS; ++i) c2[i] = std::max(y[i], 0.0);
+        std::fill(dfdc.begin(), dfdc.end(), 0.0);
+        auto at = [&](std::size_t i, std::size_t j) -> double& { return dfdc[i * nE + j]; };
+        for (const SolidReaction& R : reactions) {
+            double kf0 = R.A;
+            if (T < R.Tcrit)
+                kf0 *= 0.0;
+            else
+                kf0 *= std::exp(-R.Ta / T);
+            // Single-specie left-hand sides (checked when reading).
+            const SpecieCoeff& l = R.lhs.front();
+            const std::size_t sj = static_cast<std::size_t>(l.index);
+            double kf = kf0;
+            if (l.exponent < 1.0) {
+                if (c2[sj] > 1e-15)
+                    kf *= l.exponent * std::pow(c2[sj], l.exponent - 1.0);
+                else
+                    kf = 0.0;
+            } else {
+                kf *= l.exponent * std::pow(c2[sj], l.exponent - 1.0);
+            }
+            at(sj, sj) -= kf;
+            for (const SpecieCoeff& s : R.rhs)
+                if (!s.gas) at(static_cast<std::size_t>(s.index), sj) += kf;
+        }
+        const double delta = 1.0e-8;
+        const std::vector<double> dcdT0 = omega(c2, T - delta, ck, false);
+        const std::vector<double> dcdT1 = omega(c2, T + delta, ck, false);
+        for (std::size_t i = 0; i < nE; ++i) at(i, nSp) = 0.5 * (dcdT1[i] - dcdT0[i]) / delta;
+    };
+    for (label cell = 0; cell < nc(); ++cell) {
+        ck = static_cast<std::size_t>(cell);
+        if (!reacting[ck]) continue;
+        const double delta = V[ck];
+        double Ti = TC[ck], pi = pC[ck];
+        for (std::size_t i = 0; i < nS; ++i) c[i] = rhoTC[ck] * YC[i][ck] * delta;
+        c0 = c;
+        double timeLeft = deltaT;
+        while (timeLeft > 1e-15) {
+            const double dt = timeLeft;
+            // ode::solve
+            for (std::size_t i = 0; i < nSp; ++i) cTp[i] = c[i];
+            cTp[nSp] = Ti;
+            cTp[nSp + 1] = pi;
+            ode.solve(0, dt, cTp, deltaTChem[ck], f, jac);
+            for (std::size_t i = 0; i < nSp; ++i) c[i] = std::max(0.0, cTp[i]);
+            Ti = cTp[nSp];
+            pi = cTp[nSp + 1];
+            timeLeft -= dt;
+        }
+        for (std::size_t i = 0; i < nS; ++i) RRs[i][ck] = (c[i] - c0[i]) / (deltaT * delta);
+        for (std::size_t g = 0; g < nG; ++g) RRg[g][ck] = (c[nS + g] - c0[nS + g]) / (deltaT * delta);
+        omega(c0, Ti, ck, true);
     }
 }
 
@@ -985,9 +1432,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.minimumDelta = coeffs.get<double>("minimumDelta");
     im.qrHSource = coeffs.get<bool>("qrHSource");
     im.moveMesh = coeffs.getOrDefault<bool>("moveMesh", false);
-    if (coeffs.getOrDefault<bool>("useChemistrySolvers", true))
-        io::refuse("pyrolysisZones", where + "useChemistrySolvers true (the ODE solution of the solid chemistry) "
-                                             "is not supported yet; set useChemistrySolvers false");
+    im.useOde = coeffs.getOrDefault<bool>("useChemistrySolvers", true);
     im.maxDi = primary.control().dict.get<double>("maxDi");
 
     // Region mesh (moved points of the start time if written).
@@ -1097,6 +1542,29 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
         if (th != "pyrolysis")
             io::refuse("chemistryProperties", "region " + im.region + ": chemistryThermo " + th +
                                                   " (pyrolysis is supported)");
+        const std::string solver = cp.subDict("chemistryType").get<std::string>("chemistrySolver");
+        if (im.useOde && solver != "ode")
+            io::refuse("chemistryProperties",
+                       "region " + im.region + ": chemistrySolver " + solver + " (ode is supported)");
+        const io::Dictionary* ocp = cp.findDict("odeCoeffs");
+        const io::Dictionary& oc = ocp ? *ocp : cp;
+        const std::string odeSolver = oc.getOrDefault<std::string>("solver", "");
+        if (im.useOde && odeSolver != "seulex")
+            io::refuse("chemistryProperties",
+                       "region " + im.region + ": odeCoeffs solver " + odeSolver + " (seulex is supported)");
+        im.odeAbsTol = oc.getOrDefault<double>("absTol", 1e-15);
+        im.odeRelTol = oc.getOrDefault<double>("relTol", 1e-4);
+        im.odeMaxSteps = static_cast<int>(oc.getOrDefault<double>("maxSteps", 10000));
+        im.deltaTChemIni = cp.get<double>("initialChemicalTimeStep");
+        if (im.useOde)
+            for (const SolidReaction& R : im.reactions)
+                if (R.lhs.size() != 1)
+                    io::refuse("reactions", "region " + im.region + ": reaction " + R.text +
+                                                " has several left-hand-side species (OpenFOAM's solid chemistry "
+                                                "Jacobian drops them; only single-specie reactions are supported "
+                                                "with useChemistrySolvers true)");
+        im.ode.init(static_cast<int>(im.solids.size() + im.gases.size() + 2), im.odeAbsTol, im.odeRelTol,
+                    im.odeMaxSteps);
     }
     // radiationProperties: opaqueSolid with greyMeanSolidAbsorptionEmission.
     {
@@ -1354,6 +1822,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
         }
     }
     im.RRs.assign(im.solids.size(), std::vector<double>(n, 0.0));
+    im.deltaTChem.assign(n, im.deltaTChemIni);
     im.RRg.assign(im.gases.size(), std::vector<double>(n, 0.0));
     im.Qdot.assign(n, 0.0);
     im.reacting.assign(n, 1);
@@ -1391,7 +1860,10 @@ void Pyrolysis::evolve(double deltaT) {
     // Old-time values of the step.
     const std::vector<double> rho0 = im.rhoC, h0 = im.hC;
     const std::vector<std::vector<double>> Y0 = im.YC;
-    im.chemistryCalculate();
+    if (im.useOde)
+        im.chemistrySolve(deltaT);
+    else
+        im.chemistryCalculate();
     const std::vector<double> V0 = im.V;
     im.solveContinuity(deltaT);
     // chemistryQdot = -sum_i Hf_i RRs_i

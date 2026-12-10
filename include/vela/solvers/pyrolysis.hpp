@@ -20,8 +20,11 @@
 // its emissivity (the gas walls' solidAbsorption) and the gas flux phiGas
 // (zero: v1912's reactingOneDim does not update it).
 //
-// Not supported yet: the ODE chemistry solvers (useChemistrySolvers true),
-// the surface film coupling, several zones, decomposed runs.
+// The solid chemistry is explicit (useChemistrySolvers false) or integrated
+// over each step with v1912's ode/seulex (useChemistrySolvers true).
+//
+// Not supported yet: other ODE solvers, the surface film coupling, several
+// zones, decomposed runs.
 
 #include <functional>
 #include <iosfwd>

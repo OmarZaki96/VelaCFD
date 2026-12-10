@@ -1,4 +1,5 @@
-- fireFoam `reactingOneDim` pyrolysis regions: explicit solid reactions,
+- fireFoam `reactingOneDim` pyrolysis regions: solid reactions (explicit
+  or integrated with the `ode` chemistry solver's `seulex`),
   column mesh motion (`moveMesh`), in-depth radiation and the
   `fixedIncidentRadiation` temperature condition, with the gas frozen or
   coupled to the solved gas through `compressible::turbulentTemperatureRadCoupledMixed`,

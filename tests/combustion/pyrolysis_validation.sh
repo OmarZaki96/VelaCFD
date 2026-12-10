@@ -19,8 +19,8 @@
 #     turbulentTemperatureRadCoupledMixed on both sides of the panels'
 #     walls (the gas's qr into the panel), the gas walls' emissivity from
 #     the panel's solid (opaqueDiffusive solidAbsorption), mappedFlowRate
-#     and totalFlowRateAdvectiveDiffusive on the gas side; the explicit
-#     solid chemistry (useChemistrySolvers false), 20 steps of 0.01 s with
+#     and totalFlowRateAdvectiveDiffusive on the gas side; the tutorial's
+#     ODE solid chemistry (seulex), 20 steps of 0.01 s with
 #     the fire gate's settings (upwind scalars, solvers to 1e-13). The gas
 #     fields are compared too; the control changes the wood's conductivity;
 #   - woodChar: the panel with oppositeBurningPanels' wood/char solid
@@ -28,9 +28,19 @@
 #     density equation, moveMesh false), 500 steps of 0.2 s. The explicit
 #     chemistry of this case amplifies round-off (OpenFOAM against itself
 #     with A changed by 1e-14 differs by 3e-7 at 200 s), so it stops at
-#     100 s.
+#     100 s;
+#   - woodCharOde: woodChar with the ODE solid chemistry
+#     (useChemistrySolvers true, oppositeBurningPanels' seulex settings),
+#     the panel starting at a uniform 600 K so that it reacts from the
+#     first step, 50 steps of 0.2 s. The first step's chemistry starts from
+#     the same state in both codes and is compared at 1e-12. Later steps
+#     are compared at 1e-6: the rates are the change of the integrated
+#     concentrations over the step, a small difference of large numbers,
+#     so the 1e-15 differences of T that the conduction solve leaves grow
+#     to ~3e-7 in chemistryQdot (OpenFOAM against itself with A changed by
+#     1e-14 shows the same spread).
 # Every case writes at writePrecision 15 and solves h (and the wood/char
-# species) to 1e-14. Compared at 1e-9: the panel's fields, the moved points
+# species) to 1e-14. Compared at 1e-9 (unless stated above): the panel's fields, the moved points
 # and the pyrolysis lines of the log (min/max T, the volume change and the
 # mass and heat totals). VelaCFD runs with -strict, so every setting of
 # these cases must be honoured.
@@ -109,7 +119,8 @@ PY
 }
 
 # --- cases -------------------------------------------------------------------
-# name: times to compare, fields, whether the points move.
+# name: times to compare (t or t@tolerance; the log is compared at the
+# largest tolerance), whether the points move, fields.
 cases=()
 PMMA="T PMMA PMMA0 rho chemistryQdot qr meshPhi"
 WOOD="T wood char wood0 char0 rho chemistryQdot qr"
@@ -136,6 +147,17 @@ for e in "deltaT 0.2" "maxDeltaT 0.2"; do fd -entry "${e% *}" -set "${e#* }" "$c
 S="$c/system/panelRegion/fvSolution"
 fd -entry solvers/Yi -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }' "$S"
 cases+=("woodChar 50,100 fixed $WOOD")
+
+c="$WORK/woodCharOde"
+rm -rf "$c"
+cp -r "$WORK/woodChar" "$c"
+fd -entry pyrolysis/reactingOneDimCoeffs/useChemistrySolvers -set true "$c/constant/pyrolysisZones"
+cp "$OBP/constant/panelRegion/chemistryProperties" "$c/constant/panelRegion/chemistryProperties"
+fd -entry internalField -set 'uniform 600' "$c/0/panelRegion/T"
+for e in "endTime 10" "writeControl timeStep" "writeInterval 1"; do
+    fd -entry "${e% *}" -set "${e#* }" "$c/system/controlDict"
+done
+cases+=("woodCharOde 0.2@1e-12,5@1e-6,10@1e-6 fixed $WOOD")
 
 # The gas-coupled case (oppositeBurningPanels, meshed as its Allrun but
 # coarser and serial).
@@ -166,7 +188,6 @@ fd -entry 'divSchemes/div(phi,Yi_h)' -set 'Gauss upwind' "$c/system/fvSchemes"
 fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
 fd -entry solvers/h -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' \
     "$c/system/panelRegion/fvSolution"
-fd -entry pyrolysis/reactingOneDimCoeffs/useChemistrySolvers -add false "$c/constant/pyrolysisZones"
 GAS="U p p_rgh T@298.15 C3H8 O2 H2O CO2 N2 k nut alphat rho Qdot G ILambda_0_0 ILambda_40_0"
 PANEL="T@298.15 wood char wood0 char0 rho chemistryQdot"
 
@@ -176,16 +197,20 @@ vela() {  # case-dir log-file
     "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 compareRun() {  # vela-case of-case times moving fields... (exit status: 0 = all agree)
-    local v=$1 o=$2 times=$3 moving=$4 rc=0 t
+    local v=$1 o=$2 times=$3 moving=$4 rc=0 e t tol logTol=1e-9
     shift 4
-    for t in ${times//,/ }; do
+    for e in ${times//,/ }; do
+        t=${e%@*}
+        tol=1e-9
+        [ "$t" = "$e" ] || tol=${e#*@}
+        logTol=$(python3 -c "print(max($logTol, $tol))")
         echo "  t = $t"
-        python3 "$COMPARE" "$v/$t/panelRegion" "$o/$t/panelRegion" 1e-9 "$@" || rc=1
+        python3 "$COMPARE" "$v/$t/panelRegion" "$o/$t/panelRegion" "$tol" "$@" || rc=1
         if [ "$moving" = moving ]; then
-            pointsDiff "$v/$t/panelRegion/polyMesh/points" "$o/$t/panelRegion/polyMesh/points" 1e-9 || rc=1
+            pointsDiff "$v/$t/panelRegion/polyMesh/points" "$o/$t/panelRegion/polyMesh/points" "$tol" || rc=1
         fi
     done
-    python3 "$COMPARE_LOG" "$v/log.vela" "$o/log.fireFoam" 1e-9 || rc=1
+    python3 "$COMPARE_LOG" "$v/log.vela" "$o/log.fireFoam" "$logTol" || rc=1
     return $rc
 }
 for entry in "${cases[@]}"; do

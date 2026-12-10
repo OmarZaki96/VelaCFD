@@ -99,7 +99,12 @@ solid region it names (`constant/<region>/polyMesh`, as
 extrudeToRegionMesh writes it, coupled to the gas through `mappedWall` or
 `mappedPatch` patches). Each step, before the gas, the region evolves as
 OpenFOAM v1912's: the solid reactions (`irreversibleArrheniusSolidReaction`
-with `Tcrit`, explicit, `useChemistrySolvers false`), the mass loss
+with `Tcrit`; `useChemistrySolvers false` takes the rates of the current
+state, `useChemistrySolvers true`, the default, integrates each cell's
+solid and gas masses and a temperature that follows the heat of reaction
+over the step with the `ode` chemistry solver's `seulex` as v1912 does,
+from `initialChemicalTimeStep`, `absTol` and `relTol` in
+`chemistryProperties`), the mass loss
 (`moveMesh true` shrinks each one-dimensional column along the coupled
 face normal and writes `meshPhi` and the moved points; `moveMesh false`
 solves the solid density), the in-depth radiation (`qrHSource`, with
@@ -131,7 +136,9 @@ panel keeps its file value (v1912 only evaluates it with `qrHSource`).
 Refused with an `unsupported [...]` error: active Lagrangian clouds
 (`reactingCloud1Properties`), a surface film model, an active pyrolysis
 region coupled to a surface film (`filmPyrolysisRadiativeCoupledMixed`),
-`useChemistrySolvers true`, more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
+other ODE solvers than `seulex` (with `useChemistrySolvers true`), solid
+reactions with several left-hand-side species (with `useChemistrySolvers
+true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
 `consistent`, local time stepping and MRF zones.
 
 ## Validation
@@ -148,8 +155,14 @@ and a determinism gate.
 `tests/combustion/pyrolysis_validation.sh` runs the tutorial
 simplePMMApanel (3000 s, the columns shrinking), a restart of it from
 OpenFOAM's 1000 s, and the panel with oppositeBurningPanels' wood/char
-solid (`moveMesh false`, 100 s), and the oppositeBurningPanels tutorial
-on a coarser mesh with the panels coupled to the gas (20 steps). The
-panel's and the gas's fields, the moved points and the log's pyrolysis
-lines agree to about 1e-12; the gate compares at 1e-9, with must-fail
-controls (Arrhenius A +0.1%, the wood's conductivity +0.1%).
+solid (`moveMesh false`, 100 s), the same panel with the ODE chemistry
+starting at 600 K (10 s), and the oppositeBurningPanels tutorial on a
+coarser mesh with the panels coupled to the gas (20 steps, the tutorial's
+ODE chemistry). The panel's and the gas's fields, the moved points and
+the log's pyrolysis lines agree to about 1e-12; the gate compares at
+1e-9, with must-fail controls (Arrhenius A +0.1%, the wood's conductivity
++0.1%). With the ODE chemistry the first step agrees exactly; after it
+the rates, the change of the integrated masses over the step, turn the
+1e-15 differences of T the conduction solve leaves into about 3e-7 (as
+OpenFOAM does against itself with A changed by 1e-14), so that case
+compares its later times at 1e-6.
