@@ -399,11 +399,20 @@ void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io:
 
 std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string& key, int nc, const char* tool,
                                       const std::string& where) {
-    if (std::isnan(gFunction1Time)) io::refuse(tool, where + ": " + key + " evaluated at an unknown time");
+    // Constants need no time; anything else is evaluated at the field's.
+    auto at = [&](bool constant) {
+        if (constant) return 0.0;
+        if (std::isnan(gFunction1Time)) io::refuse(tool, where + ": " + key + " evaluated at an unknown time");
+        return gFunction1Time;
+    };
     try {
-        if (nc == 1) return {static_cast<double>(fv::Function1<scalar>::New(key, d)->value(gFunction1Time))};
+        if (nc == 1) {
+            const auto f = fv::Function1<scalar>::New(key, d);
+            return {static_cast<double>(f->value(at(f->isConstant())))};
+        }
         if (nc == 3) {
-            const Vec3 v = fv::Function1<Vec3>::New(key, d)->value(gFunction1Time);
+            const auto f = fv::Function1<Vec3>::New(key, d);
+            const Vec3 v = f->value(at(f->isConstant()));
             return {static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)};
         }
     } catch (const io::UnsupportedError&) {
@@ -565,6 +574,9 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     auto applyForm = [&](const Form& form) {
         io::Dictionary out;
         out.setText("type", t);
+        // fvPatchField::write: the patchType (overset, ...) right after the type.
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
         std::vector<double> f1Value;  // the valueFrom Function1, evaluated on the entries as read
         for (const Key& k : form.keys) {
             const io::Entry* e = d.findEntry(k.key, false, false);

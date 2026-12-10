@@ -244,12 +244,16 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
     pd.dict = std::move(out);
 }
 
-// uniformFixedValue with a constant uniformValue (PatchFunction1
-// ConstantField): read on a patch without faces, as the fields of every
+// Patch fields as read on a patch without faces, as the fields of every
 // processor but the master are first constructed (and the reconstructed
-// field on the master), its value is Zero, and that is what is written:
+// field on the master), then given their faces by rmap.
+// uniformFixedValue with a constant uniformValue (PatchFunction1
+// ConstantField): its value is Zero, and that is what is written:
 // `constant 0`, value 0 on every face.
 void zeroConstantUniformValue(io::PatchFieldData& pd, label size) {
+    // pressureInletOutletVelocity: tangentialVelocity read with no faces is
+    // empty, rmap skips an empty one, and write() leaves it out.
+    if (pd.type == "pressureInletOutletVelocity") pd.dict.remove("tangentialVelocity");
     if (pd.type != "uniformFixedValue") return;
     const io::Entry* e = pd.dict.findEntry("uniformValue", false, false);
     if (!e || !e->isStream() || e->stream().empty() || !e->stream()[0].isWord("constant")) return;
@@ -295,6 +299,11 @@ void marshakOnProc(io::PatchFieldData& pd, const io::PatchFieldData& src, int pr
 void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const PolyMesh& mesh,
               const io::WriteOptions& wo) {
     if (kind == FieldKind::other) io::refuse(kTool, path + ": field class " + f.className);
+    // AMI patches: their values are interpolated across the AMI when the
+    // processor fields are built (round-off of the weights included).
+    for (const io::PatchFieldData& pd : f.patches)
+        if (pd.type == "cyclicAMI" || pd.type == "cyclicACMI" || pd.type == "cyclicPeriodicAMI")
+            io::refuse(kTool, path + ": patch " + pd.name + ": " + pd.type + " values (AMI-interpolated)");
     // Only dimensions, internalField and boundaryField are written back.
     f.extra = io::Dictionary();
     if (kind != FieldKind::vol) {
