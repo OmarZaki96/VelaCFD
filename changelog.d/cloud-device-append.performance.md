@@ -1,0 +1,1 @@
+- Lagrangian clouds: injected parcels are appended to the cloud on the GPU instead of copying the whole cloud to the host and back every step (Goldschmidt DPMFoam: ~110 MB of transfers per step removed). Results are unchanged.

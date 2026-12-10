@@ -333,6 +333,8 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
         }
         return t;
     }
+    // compressibleInterFoam: a model per phase (turbulenceProperties.<phase>).
+    if (t.simulationType == "twoPhaseTransport") return t;
     if (t.simulationType != "RAS" && t.simulationType != "LES")
         throw ParseError(t.file + ": unknown simulationType '" + t.simulationType + "'");
     const Dictionary& sub = t.dict.subDict(t.simulationType);

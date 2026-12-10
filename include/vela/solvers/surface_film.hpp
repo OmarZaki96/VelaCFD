@@ -1,0 +1,69 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Liquid film on walls (OpenFOAM v1912 regionModels::surfaceFilmModels,
+// constant/surfaceFilmProperties): a single layer of cells extruded from
+// the wall patches of the primary region (extrudeToRegionMesh), each cell
+// coupled to one primary face through a mappedWall patch. The film model
+// kinematicSingleLayer solves, once per time step after the parcels move:
+//   continuity  ddt(delta rho) + div(phi) = 0
+//   momentum    ddt(delta rho, U) + div(phi, U)
+//                 = forces + shear (laminar: Cs (Up - U) + Cw (Uw - U))
+//               with the pressure terms of the film's own pressure pu
+//               (primary p - surface tension laplacian(sigma, delta)) and
+//               hydrostatic pressure pp = -rho min(g.n, 0) reconstructed
+//               from face fluxes
+//   thickness   ddt(rho, delta) + div(phid, delta)
+//                 - laplacian(delta rUA rho pp, delta) = 0
+// with the velocity projected onto the wall plane, constant film
+// properties (filmThermoModel constant), the forces thermocapillary,
+// contactAngle and distributionContactAngle, and no injection or transfer
+// models. The film samples the primary U, p and rho next to the wall and
+// returns nothing to it (without parcels hitting it, a kinematic film has
+// no sources). Behaviour derived by experiment against OpenFOAM v1912.
+
+#include <memory>
+#include <ostream>
+#include <string>
+
+#include "vela/core/tensor.hpp"
+#include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
+
+namespace vela::solvers {
+
+class SurfaceFilm {
+public:
+    // The primary fields the film samples next to the wall.
+    struct Primary {
+        const fv::volVectorField* U = nullptr;
+        const fv::volScalarField* p = nullptr;
+        const fv::volScalarField* rho = nullptr;
+    };
+
+    // The film of constant/surfaceFilmProperties, or null when the file is
+    // absent, its model is none or it is not active.
+    static std::unique_ptr<SurfaceFilm> New(const io::Case& primary, const fv::FvContext& ctx, const Vec3& g,
+                                            const Primary& fields, const std::string& startTime, std::ostream& log);
+    SurfaceFilm(const io::Case& primary, const fv::FvContext& ctx, const Vec3& g, const Primary& fields,
+                const std::string& startTime, std::ostream& log);
+    ~SurfaceFilm();
+
+    // The film's Courant number for time step deltaT (logged as OpenFOAM's
+    // "Film max Courant number").
+    double courantNumber(double deltaT);
+    // One film time step (preEvolve, evolve, info), with the primary
+    // fields as they are now.
+    void evolve(double deltaT, bool writeTime);
+    // Writes the film fields into <time>/<region>/ and the region's output
+    // properties.
+    void write(double time, long long timeIndex, double deltaT);
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace vela::solvers

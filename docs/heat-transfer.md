@@ -319,17 +319,41 @@ The pressure equation follows buoyantPimpleFoam with an interpolated
 old face mask, no pressure reference cell, `U = cellMask (HbyA + ...)`
 and `phi *= faceMask` at the end; dpdt includes `-div(meshPhi, p)`. On a
 dynamic mesh dpdt is written, and read at a restart, as OpenFOAM does.
-The energy keeps the overset patch type of T. Laminar flow and kEpsilon
-(the turbulence models validated on overset meshes) are supported; other
-turbulence models, `correctPhi`, `moveMeshOuterCorrectors`, radiation, MRF
-and internal energy are refused by name.
+The energy keeps the overset patch type of T. Laminar flow, kEpsilon,
+realizableKE and kOmegaSST (the turbulence models validated on overset
+meshes) are supported; kOmegaSST's wall distance is recomputed after each
+motion and then interpolated in the interpolated cells like every other
+registered field, as OpenFOAM does. Other turbulence models, `correctPhi`,
+`moveMeshOuterCorrectors`, radiation, MRF and internal energy are refused
+by name.
+
+## Inlet heat addition
+
+`outletMappedUniformInletHeatAddition` (temperature, compressible
+solvers) recirculates an outlet's temperature to an inlet with a heat
+input: a uniform fixed value `Tout + Q/(sum(phi) Cp)` clipped to
+`[TMin, TMax]` (defaults 0 and 5000 K), where `Tout` is the flux-weighted
+mean temperature of `outletPatch`, `sum(phi)` its mass flow and `Cp` the
+plain mean of the thermo's Cp over its faces. While the outlet flux is
+not positive the inlet takes the area-weighted outlet mean. As in
+OpenFOAM v1912 it is updated when the energy equation is assembled.
+
+## Wall heat transfer coefficient
+
+`wallHeatTransfer` (temperature, compressible solvers) couples a wall to
+an ambient temperature `Tinf` through a heat transfer coefficient
+`alphaWall` (W/m^2/K): a mixed condition with refValue `Tinf`, zero
+refGradient and valueFraction `1/(1 + kappaEff deltaCoeffs/alphaWall)`,
+where `kappaEff = Cp (alpha + alphat)` on the wall face. Give a `value`
+entry: OpenFOAM v1912 aborts without one (it evaluates the condition before
+the turbulence model exists); Vela starts from the cell values then.
 
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
-  [above](#radiation)); the simpleCarSolarPanel tutorial needs a
-  supported roof pressure condition instead of `prghTotalPressure`.
-- `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
+  [above](#radiation)).
+- `lumpedMassWallTemperature` outside multi-region cases (see
+  [multi-region.md](multi-region.md)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
 ## Validation
@@ -364,8 +388,19 @@ steps of 2 ms with every solver to 1e-12: identical cell types, U, phi,
 rhoUf and dpdt to ~5e-8, T and p to ~1e-10; its control scales the
 Sutherland coefficient by 0.1%. movingBoxKEpsilon runs the same with the
 tutorial's kEpsilon model switched on (k, epsilon, nut, alphat to ~3e-8,
-U ~1e-7). Run with the tutorial's adjustable time
+U ~1e-7); movingBoxKOmegaSST (omega from the tutorial's epsilon, meshWave
+wall distance) and movingBoxRealizableKE do the same for those models
+(~1e-8). Run with the tutorial's adjustable time
 step for 20 steps the time steps agree to ~1e-9 and U to 3e-7.
+TJunctionHeat runs the rhoPimpleFoam/RAS/TJunction tutorial (kEpsilon,
+totalPressure inlet ramp, viscous dissipation) with its
+`outletMappedUniformInletHeatAddition` inlet for 40 steps of 0.25 ms: all
+fields agree to ~1e-11 and the inlet temperature (304.07 K at the end) to
+1e-14; its control scales Q by 0.1%. h, k and epsilon use upwind there:
+limitedLinear on their nearly uniform fields amplifies round-off.
+hotRoomWallHeatTransfer is hotRoomCompressible with a `wallHeatTransfer`
+ceiling (Tinf 280 K, alphaWall 5): all fields agree to ~2e-8 of their
+largest value; its control scales alphaWall by 0.1%.
 
 `tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
 both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,
@@ -379,7 +414,10 @@ factor instead).
 `tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
 fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree
 to ~1e-14): the simpleCarSolarPanel tutorial with and without reflected
-rays (`qreflective_<band>` compared too), the
+rays (`qreflective_<band>` compared too) and as shipped (its
+`prghTotalPressure` roof, U, p_rgh and T agree to ~6e-10 once the Debian
+v1912 build's reconstruct aliasing is reproduced with
+`VELA_EMULATE_V1912_ALIASING=tensor`), the
 tutorial's block mesh with three corners moved (warped faces) under sun
 tracking over 800 s and under the theoretical-maximum load, a fin whose
 shadow edge sits within the rays' start distance, and a block topped by
@@ -400,6 +438,7 @@ fluxes are pure round-off.
 | hotRoomPimpleOuter | the same with the momentum predictor, 2 outer correctors, relaxation | ~1e-10 |
 | hotRoomPimpleRefined | hotRoomPimple with the cells around the heater refined 2:1 (non-orthogonal faces up to 25 degrees, corrected schemes) | ~2e-10 |
 | BenardCells | buoyantBoussinesqPimpleFoam BenardCells, laminar, 40 steps | ~2e-10 |
+| iglooWithFridges | buoyantBoussinesqSimpleFoam iglooWithFridges (snappyHexMesh, kEpsilon), 3 iterations with the Debian v1912 reconstruct aliasing reproduced (`VELA_EMULATE_V1912_ALIASING=tensor`; that build diverges on this case, Vela without the emulation does not) | ~3e-11 |
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |

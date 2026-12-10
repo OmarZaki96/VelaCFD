@@ -10,6 +10,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "buckets.hpp"
 
 namespace vela::lagrangian {
 
@@ -472,18 +473,22 @@ label PairCollision::nSubCycles(const ParcelArrays& P, double deltaT) const {
     return nSub;
 }
 
+namespace {
+
+// Parcels by cell, each cell in parcel order (a free function: extended
+// device lambdas cannot sit in a private member function).
+void occupancyLists(const ParcelArrays& P, label nCells, Array<label>& off, Array<label>& list, Array<label>& fill,
+                    Array<label>& tot) {
+    const TrackState* st = P.state.data();
+    detail::deviceBuckets(P.size(), nCells, VELA_LAMBDA(label k) { return st[k].cell; }, off, list, fill, tot);
+}
+
+}  // namespace
+
 void PairCollision::cellOccupancy(const ParcelArrays& P) {
-    // Parcels by cell, each cell in parcel order (Cloud::cellOccupancy).
-    const auto st = P.state.toHost();
-    const label nc = mesh_.mesh().nCells;
-    std::vector<label> off(static_cast<std::size_t>(nc) + 1, 0), list(st.size());
-    for (const TrackState& s : st) ++off[static_cast<std::size_t>(s.cell) + 1];
-    for (label c = 0; c < nc; ++c) off[static_cast<std::size_t>(c) + 1] += off[static_cast<std::size_t>(c)];
-    std::vector<label> fill(off.begin(), off.end() - 1);
-    for (std::size_t k = 0; k < st.size(); ++k)
-        list[static_cast<std::size_t>(fill[static_cast<std::size_t>(st[k].cell)]++)] = static_cast<label>(k);
-    occOffsets_.assign(off);
-    occ_.assign(list);
+    // Parcels by cell, each cell in parcel order (Cloud::cellOccupancy),
+    // built on the device.
+    occupancyLists(P, mesh_.mesh().nCells, occOffsets_, occ_, occFill_, occTot_);
 }
 
 void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& wallU) {

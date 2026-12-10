@@ -329,6 +329,16 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
                 nb, VELA_LAMBDA(label b) {
                     if (u[b] != 0) xb[b] *= scalar(1) / sb[b];
                 });
+        // A calculated patch keeps the value it was given (OpenFOAM's
+        // calculated evaluate changes nothing): store it as the patch's
+        // value, which the next evaluation would otherwise restore.
+        for (label pi = 0; pi < a.nPatches(); ++pi) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&a.patchField(pi));
+            if (!mp || mp->kind() != fv::MixedPatchField<scalar>::Kind::calculated || mp->size() == 0) continue;
+            scalar* rv = mp->refValue().data();
+            const label b0 = mp->boundaryStart();
+            parallel_for(mp->size(), VELA_LAMBDA(label k) { rv[k] = xb[b0 + k]; });
+        }
     }
 }
 
