@@ -44,6 +44,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "edge_collapse.hpp"
 #include "field_files.hpp"
 #include "mesh_cutter.hpp"
 #include "topo_change.hpp"
@@ -185,6 +186,18 @@ public:
           wo_(wo) {}
 
     PolyMesh& mesh() { return m_; }
+
+    // edgeCollapser::consistentCollapse + setRefinement of given edges and
+    // collapse locations (modifyMesh), logged at the given indent level.
+    void collapseGiven(const std::map<label, Vec3>& loc, std::vector<char> collapse, int indent, const char* tool) {
+        indent_ = indent;
+        tool_ = tool;
+        filterMode_ = false;
+        const Topo t(m_);
+        std::vector<PointInfo> info;
+        consistentCollapse(t, loc, collapse, info);
+        apply(t, info);
+    }
     const std::vector<label>& priority() const { return prio_; }
 
     // One filterEdges pass; returns the number of edges collapsed.
@@ -355,7 +368,7 @@ private:
             } else if (info[p].index == it->second.index && info[p].priority == it->second.priority) {
                 const Vec3 d = info[p].point - it->second.point;
                 if (d.x != 0 || d.y != 0 || d.z != 0)
-                    io::refuse(kTool, "collapse strings with one master and two locations");
+                    io::refuse(tool_, "collapse strings with one master and two locations");
             }
         }
         for (std::size_t p = 0; p < nP; ++p)
@@ -459,10 +472,10 @@ private:
                 strings[k].push_back(static_cast<label>(p));
             }
         }
-        std::cout << spaces(3) << "Number of points : " << nP << "\n"
-                  << spaces(3) << "Not visited      : 0\n"
-                  << spaces(3) << "Not collapsed    : " << nUncollapsed << "\n"
-                  << spaces(3) << "Collapsed        : " << nCollapsed << "\n\n";
+        std::cout << spaces(indent_ + 1) << "Number of points : " << nP << "\n"
+                  << spaces(indent_ + 1) << "Not visited      : 0\n"
+                  << spaces(indent_ + 1) << "Not collapsed    : " << nUncollapsed << "\n"
+                  << spaces(indent_ + 1) << "Collapsed        : " << nCollapsed << "\n\n";
 
         std::vector<TopoFace> tf = facesOf(m_);
         std::vector<std::vector<label>> newFaces(static_cast<std::size_t>(nF));
@@ -483,7 +496,7 @@ private:
             for (std::size_t i = 2; i < g.size(); ++i)
                 for (std::size_t j = 0; j < i; ++j)
                     if (g[j] == g[i])
-                        io::refuse(kTool, "collapses that pinch face " + std::to_string(f) +
+                        io::refuse(tool_, "collapses that pinch face " + std::to_string(f) +
                                               " (OpenFOAM warns and repairs it)");
             newFaces[static_cast<std::size_t>(f)] = std::move(g);
         }
@@ -493,10 +506,10 @@ private:
             for (label f : cf)
                 if (newFaces[static_cast<std::size_t>(f)].size() < 3) --nFaces;
             if (nFaces < 4)
-                io::refuse(kTool,
+                io::refuse(tool_,
                            "collapses that remove cell " + std::to_string(c) + " (OpenFOAM reports and removes it)");
         }
-        std::cout << spaces(2) << "Collapsing 0 cells\n";
+        std::cout << spaces(indent_) << "Collapsing 0 cells\n";
 
         std::vector<char> usedPoint(nP, 0), removedPoint(nP, 0), doneFace(static_cast<std::size_t>(nF), 0);
         for (label f = 0; f < nF; ++f) {
@@ -521,7 +534,7 @@ private:
                 tf[static_cast<std::size_t>(f)].v = newFaces[static_cast<std::size_t>(f)];
             }
         }
-        std::cout << spaces(2) << "Apply changes to the current mesh\n";
+        if (filterMode_) std::cout << spaces(2) << "Apply changes to the current mesh\n";
         TopoResult r = changeMesh(ext, tf, std::vector<char>(static_cast<std::size_t>(ext.nCells), 0), removedPoint);
         // modifyPoint(..., inCell = false) retires the moved points:
         // polyTopoChange puts them after the others, in the iteration
@@ -563,9 +576,10 @@ private:
         for (std::size_t c = 0; c < r.cellMap.size(); ++c)
             reverseCellMap[static_cast<std::size_t>(r.cellMap[c])] = static_cast<label>(c);
         // mapOldMeshEdgeFieldToNewMesh reads the edge field at point labels.
-        for (label p : r.pointMap)
-            if (p >= static_cast<label>(t.edges.size()))
-                io::refuse(kTool, "a mesh with more points than edges (OpenFOAM reads past its edge list)");
+        if (filterMode_)
+            for (label p : r.pointMap)
+                if (p >= static_cast<label>(t.edges.size()))
+                    io::refuse(tool_, "a mesh with more points than edges (OpenFOAM reads past its edge list)");
         auto mapOne = [&](SetFile& s) {
             if (s.cls == "faceSet")
                 mapSet(s, r.reverseFaceMap);
@@ -583,6 +597,9 @@ private:
         prio_ = std::move(newPrio);
     }
 
+    const char* tool_ = kTool;
+    int indent_ = 2;
+    bool filterMode_ = true;
     PolyMesh m_;
     std::vector<label> prio_;
     Settings s_;
@@ -591,6 +608,20 @@ private:
     fs::path setsDir_;
     io::WriteOptions wo_;
 };
+
+}  // namespace
+
+PolyMesh collapseGivenEdges(const PolyMesh& mesh, const std::map<label, Vec3>& collapsePointToLocation,
+                            const std::vector<char>& collapseEdge, int indent, const char* tool) {
+    std::vector<SetFile> noSets;
+    SetFile noIndirect;
+    Filter flt(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0), Settings{}, noSets, noIndirect,
+               fs::path(), io::WriteOptions{});
+    flt.collapseGiven(collapsePointToLocation, collapseEdge, indent, tool);
+    return flt.mesh();
+}
+
+namespace {
 
 double lookupScalar(const io::Dictionary& d, const std::string& key) {
     const io::Entry* e = d.findEntry(key, false, false);

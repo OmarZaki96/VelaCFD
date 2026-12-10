@@ -157,8 +157,9 @@
 #   modifyMesh  `vela modifyMesh` vs v1912 modifyMesh: cells split into
 #            pyramids on a graded box (neighbouring cells, -overwrite, binary,
 #            a second pass on the polyhedral result), failed lookups of all
-#            kinds, an empty dictionary; boundary cutting / collapsing and
-#            face locations refused; two modules stop both; control.
+#            kinds, an empty dictionary, edge collapses (chains, lid, overwrite);
+#            boundary cutting and face locations refused; two modules stop
+#            both; control.
 #   surfaceHookUp  `vela surfaceHookUp <distance>` vs v1912 surfaceHookUp on
 #            flat and jittered OBJ/STL strips, three surfaces and a surface
 #            with a slit (up to the 100-iteration cap); refusals; missing
@@ -4110,11 +4111,17 @@ EOF
         edgesToCollapse (); cellsToSplit ();"
     mmo pass collapseLookups box "pointsToMove (); edgesToSplit (); facesToTriangulate ();
         edgesToCollapse ( ((0.5 0.0001 0.0001) (0.5 0 0)) ((0.5 0.0001 0.0001) (0.5 0 0)) ); cellsToSplit ();"
+    C='pointsToMove (); edgesToSplit (); facesToTriangulate ();'
+    mmo pass collapse box "$C edgesToCollapse ( ((0.5 0.0001 0.0001) (0.52 0 0)) ); cellsToSplit ();"
+    mmo pass collapseTwo box "$C edgesToCollapse ( ((0.5 0.0001 0.0001) (0.52 0 0)) ((0.0001 0.3 0.6) (0 0.3 0.6)) );
+        cellsToSplit ();"
+    mmo pass collapseChain box "$C edgesToCollapse ( ((0.4 0.0001 0.0001) (0.52 0 0)) ((0.6 0.0001 0.0001) (0 0.3 0.6)) );
+        cellsToSplit ();"
+    mmo pass collapseLid box "$C edgesToCollapse ( ((0.4 0.4001 0.6) (0.52 0 0)) ); cellsToSplit ();"
+    mmo pass collapseOverwrite box "$C edgesToCollapse ( ((0.5 0.0001 0.0001) (0.52 0 0)) ); cellsToSplit ();" -overwrite
     echo "ok   modifyMesh: $mmo_ok modifications identical"
     mmo refuse moveBoundary box "pointsToMove ( ((0.001 0.002 0.6) (0 0 0.61)) ); edgesToSplit (); facesToTriangulate ();
         edgesToCollapse (); cellsToSplit ();"
-    mmo refuse collapse box "pointsToMove (); edgesToSplit (); facesToTriangulate ();
-        edgesToCollapse ( ((0.5 0.0001 0.0001) (0.5 0 0)) ); cellsToSplit ();"
     mmo refuse onFace box "$E cellsToSplit ( ((0.3005000625765882 0.3 0.37) (0.3 0.3 0.37)) );"
     mmo fail twoModules box "pointsToMove ( ((0.001 0.002 0.6) (0 0 0.61)) ); edgesToSplit (); facesToTriangulate ();
         edgesToCollapse (); $SPLIT"

@@ -20,7 +20,11 @@
 // per face, the first keeping the old label, new faces through every cell
 // edge) and the mesh is written to the next time (or over itself with
 // -overwrite). With no entries at all the mesh is rewritten unchanged.
-// Refused: boundary cutting and edge collapsing that would change the mesh,
+// edgesToCollapse collapses each edge as edgeCollapser does (its end point
+// to its start's old location, the start first moved to the new position,
+// so the new position is lost when the collapse keeps the start).
+// Refused: boundary cutting that would change the mesh, collapses OpenFOAM
+// warns about,
 // locations on a cell face (OpenFOAM's octree picks the cell), meshes with
 // zones or coupled patches, -dict.
 #include "vela/utilities/modify_mesh.hpp"
@@ -38,6 +42,7 @@
 #include <vector>
 
 #ifndef VELA_SINGLE_PRECISION
+#include "edge_collapse.hpp"
 #include "field_files.hpp"
 #include "foam_tri_geometry.hpp"
 #include "mesh_edges.hpp"
@@ -448,7 +453,6 @@ int runModifyMesh(const std::vector<std::string>& argv) {
             os << "\nEnd\n\n";
             return 0;
         }
-        if (!collapseEdges.empty()) io::refuse(kTool, "edgesToCollapse (edgeCollapser) is not supported yet");
         if (!movedPoints.empty() || !cutEdges.empty() || !triFaces.empty())
             io::refuse(kTool, "boundary cutting (pointsToMove, edgesToSplit, facesToTriangulate) is not supported yet");
 
@@ -467,7 +471,27 @@ int runModifyMesh(const std::vector<std::string>& argv) {
             t.master = f;
         }
         PolyMesh ext = mesh;
-        if (!cellToPyr.empty()) {
+        TopoResult r;
+        if (!collapseEdges.empty()) {
+            os << "\nAll input edges located. Modifying mesh.\n";
+            if (!haveEdges) {
+                medges = meshEdges(mesh);
+                haveEdges = true;
+            }
+            std::vector<char> collapse(medges.edges.size(), 0);
+            std::map<label, Vec3> loc;
+            std::map<label, Vec3> target;
+            for (std::size_t i = 0; i < edgesToCollapse.size(); ++i)
+                if (!target.count(collapseEdges[i])) target[collapseEdges[i]] = edgesToCollapse[i][1];
+            // Map<point> iteration order.
+            for (label e : labelHashSetOrder(collapseEdges, static_cast<label>(edgesToCollapse.size()))) {
+                const auto& ed = medges.edges[static_cast<std::size_t>(e)];
+                collapse[static_cast<std::size_t>(e)] = 1;
+                loc[ed[1]] = mesh.points[static_cast<std::size_t>(ed[0])];
+                ext.points[static_cast<std::size_t>(ed[0])] = target.at(e);
+            }
+            r.mesh = collapseGivenEdges(ext, loc, collapse, 0, kTool);
+        } else if (!cellToPyr.empty()) {
             os << "\nAll input cells located. Modifying mesh.\n";
             // Map<point> iteration order (HashTable sized for the entries).
             const std::vector<label> order =
@@ -567,9 +591,11 @@ int runModifyMesh(const std::vector<std::string>& argv) {
         } else {
             os << "\nAll input points located. Modifying mesh.\n";
         }
-        const std::vector<char> cellRemoved(static_cast<std::size_t>(ext.nCells), 0);
-        const std::vector<char> pointRemoved(ext.points.size(), 0);
-        const TopoResult r = changeMesh(ext, faces, cellRemoved, pointRemoved);
+        if (collapseEdges.empty()) {
+            const std::vector<char> cellRemoved(static_cast<std::size_t>(ext.nCells), 0);
+            const std::vector<char> pointRemoved(ext.points.size(), 0);
+            r = changeMesh(ext, faces, cellRemoved, pointRemoved);
+        }
 
         const std::string timeName = overwrite ? start.name : io::timeName(start.value + control.deltaT, control);
         const std::string meshInst = overwrite ? inst : timeName;

@@ -1,1 +1,1 @@
-- `vela modifyMesh`: OpenFOAM's modifyMesh lookups and cell-to-pyramid splitting (`cellsToSplit`), matching v1912's log and mesh; boundary cutting and edge collapsing are refused for now.
+- `vela modifyMesh`: OpenFOAM's modifyMesh lookups, cell-to-pyramid splitting (`cellsToSplit`) and edge collapsing (`edgesToCollapse`), matching v1912's log and mesh; boundary cutting is refused for now.
