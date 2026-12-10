@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <iostream>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -24,6 +25,7 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
+#include "vela/solvers/lumped_point_movement.hpp"
 #include "vela/solvers/wave_maker.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/parser.hpp"
@@ -396,7 +398,10 @@ private:
     // The point field is a displacement from points0 (else a velocity that
     // moves the current points by deltaT times it).
     bool displacement_ = false;
-    void updatePointBoundary(double t, const PolyMesh& mesh);
+    // exchange (once per solve, as v1912's updateCoeffs before the motion
+    // equation): also exchange with the lumped point motion's program.
+    void updatePointBoundary(double t, const PolyMesh& mesh, bool exchange = false,
+                             functionObjects::Host* host = nullptr);
     // pg: the geometry in PolyMesh face numbering (computeGeometry(mesh)).
     void correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh, const MeshGeometry& pg) const;
     std::vector<scalar> diffusivityValues(const Diffusivity& d, const PolyMesh& mesh, const MeshGeometry& pg) const;
@@ -424,11 +429,13 @@ private:
         std::shared_ptr<WaveMaker> waveMaker;
         bool fixed() const {
             return type == "fixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement" ||
-                   type == "waveMaker";
+                   type == "waveMaker" || type == "lumpedPointDisplacement";
         }
         bool slipLike() const { return type == "slip" || type == "fixedNormalSlip"; }
     };
     std::vector<PointPatch> pointPatches_;
+    // lumpedPointDisplacement patches: the shared lumped point motion.
+    std::unique_ptr<LumpedPointMovement> lumped_;
     std::vector<T> pointValues_;  // one per point
     std::unique_ptr<fv::VolField<T>> cellMotion_;
     Diffusivity diffusivity_;
@@ -643,16 +650,30 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             const std::vector<double> n = pd.dict.get<std::vector<double>>("n");
             if (n.size() != 3) throw std::runtime_error(path + ": patch " + patches[i].name + ": n must be a vector");
             pp.normal = Vec3{static_cast<scalar>(n[0]), static_cast<scalar>(n[1]), static_cast<scalar>(n[2])};
+        } else if (pp.type == "lumpedPointDisplacement") {
+            if (!kVector || !displacement_)
+                io::refuse("dynamicMesh", path + ": patch " + patches[i].name +
+                                              ": lumpedPointDisplacement (displacementLaplacian is supported)");
+            const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
+            pp.value.assign(pp.points.size(), T{});
+            for (std::size_t k = 0; k < v.size() / (kVector ? 3 : 1) && k < pp.value.size(); ++k)
+                pp.value[k] = fromDoubles<T>(v, k);
         } else if (pp.type != "slip" && pp.type != "zeroGradient") {
             io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": point condition " + pp.type +
                                           " is not supported yet (fixedValue, uniformFixedValue, "
-                                          "oscillatingDisplacement, waveMaker, slip, fixedNormalSlip and "
-                                          "zeroGradient are)");
+                                          "oscillatingDisplacement, waveMaker, lumpedPointDisplacement, slip, "
+                                          "fixedNormalSlip and zeroGradient are)");
         }
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
         // fv fixedNormalSlip (constructed without n) acts as slip.
         specs[i].type = pp.fixed() ? "fixedValue" : pp.slipLike() ? "slip" : "zeroGradient";
         if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(patches[i].size), T{});
+    }
+    if constexpr (kVector) {
+        std::vector<label> lumped;
+        for (std::size_t i = 0; i < pointPatches_.size(); ++i)
+            if (pointPatches_[i].type == "lumpedPointDisplacement") lumped.push_back(static_cast<label>(i));
+        if (!lumped.empty()) lumped_ = std::make_unique<LumpedPointMovement>(c, mesh, lumped, points0_, std::cerr);
     }
     // The cell field: its values at the start time if written (the solver's
     // initial guess), else zero.
@@ -678,6 +699,7 @@ std::string LaplacianMotionImpl<T>::description() const {
     std::string d = solverName_ + " (";
     if constexpr (!kVector) d += std::string(kCmptNames[cmpt_]) + ", ";
     if (solidBody_) d += solidBody_->description() + ", ";
+    if (lumped_) d += lumped_->description() + ", ";
     return d + "diffusivity " + diffusivity_.description() + ")" + twoD_.description();
 }
 
@@ -893,7 +915,15 @@ void LaplacianMotionImpl<T>::buildCoupledPoints(const PolyMesh& mesh) {
 }
 
 template <class T>
-void LaplacianMotionImpl<T>::updatePointBoundary(double t, const PolyMesh& mesh) {
+void LaplacianMotionImpl<T>::updatePointBoundary(double t, const PolyMesh& mesh, bool exchange,
+                                                functionObjects::Host* host) {
+    if constexpr (kVector) {
+        if (lumped_) {
+            if (exchange) lumped_->exchange(mesh, host);
+            for (PointPatch& pp : pointPatches_)
+                if (pp.type == "lumpedPointDisplacement") pp.value = lumped_->displacements(points0_, pp.points);
+        }
+    }
     for (PointPatch& pp : pointPatches_) {
         if constexpr (kVector) {
             if (pp.waveMaker) {
@@ -1376,7 +1406,7 @@ template <class T>
 std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double t, double deltaT,
                                                     const fv::FvSchemes& schemes, bool finalIter,
                                                     const MotionSolveServices& services) {
-    updatePointBoundary(t, mesh);
+    updatePointBoundary(t, mesh, true, services.host);
     // displacementSBRStress: the gradient of the cell displacement with the
     // boundary values of the previous solve (v1912 takes it before the
     // cellMotion conditions update).
@@ -1506,7 +1536,7 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
             }
         }
         if (pointPatches_[i].type == "fixedValue" || pointPatches_[i].type == "oscillatingDisplacement" ||
-            pointPatches_[i].waveMaker) {
+            pointPatches_[i].waveMaker || pointPatches_[i].type == "lumpedPointDisplacement") {
             p.patches[i].hasValue = true;
             p.patches[i].valueUniform = false;
             p.patches[i].value.clear();
