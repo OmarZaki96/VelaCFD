@@ -1647,7 +1647,10 @@ is. `writeFlags (scalarLevels)` also writes the `cellLevel` and
 `pointLevel` fields into the time directory. `patchInfo` entries other
 than `type` (such as `inGroups`) are passed to the patch. `OptimisationSwitches`
 in `system/controlDict` are reported as v1912 does, and binary
-`writeFormat` gives binary level files. An unnamed ASCII STL `solid` is the region `solid`. The snapped mesh is written as a further time unless
+`writeFormat` gives binary level files. On `symmetryPlane` patches the
+points slide along the plane normal (the average face normal of the mesh
+as read), and a geometry file named with its `.gz` (`propellerTip.obj.gz`)
+is read unzipped. An unnamed ASCII STL `solid` is the region `solid`. The snapped mesh is written as a further time unless
 `-overwrite`.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
@@ -1659,7 +1662,8 @@ zones, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, ga
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
-with faceZones or constraint patches other than symmetry, layers, meshes
+with faceZones or constraint patches other than symmetry and
+symmetryPlane, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
@@ -1686,7 +1690,10 @@ with snapping and explicit feature attraction (layers off; a 400k-triangle `buil
 eMesh, `nCellsBetweenLevels 3`; 220k points), the injectorPipe tutorial
 (layers off; `patchInfo` groups, `OptimisationSwitches`, binary output),
 the simpleFoam motorBike tutorial in serial (layers off; 70 regions with
-coincident shadow surfaces; 381k points), the MPPICFoam cyclone tutorial, 9 shell variants on a plain and
+coincident shadow surfaces; 381k points), the MPPICFoam cyclone tutorial,
+the overSimpleFoam aeroFoil background and aeroFoil meshes and the
+wingMotion mesh (symmetryPlane patches; wingMotion's surface renamed to an
+explicit `.obj.gz`), 9 shell variants on a plain and
 a sheared, graded block (box, sphere, cylinder, `outside` mode, levels up
 to 3, `nCellsBetweenLevels` 2 and 3, two shells, output to a new time) and 10
 sphere-surface variants (the mesh kept outside or inside the sphere,

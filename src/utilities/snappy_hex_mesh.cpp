@@ -1839,6 +1839,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         std::cout << "Read mesh in = " << timer.increment() << " s\n";
         if (fs::exists(meshDir / "cellLevel") || fs::exists(meshDir / "pointLevel"))
             io::refuse(kTool, "meshes that are already refined (cellLevel/pointLevel)");
+        // symmetryPlanePolyPatch::calcGeometry: the plane normal is the
+        // average unit face normal of the mesh as read, kept through all
+        // later topology changes.
+        std::map<std::string, Vec3> symPlaneN;
+        for (const auto& p : st.mesh.patches) {
+            if (p.type != "symmetryPlane" || p.size == 0) continue;
+            Vec3 sum{0, 0, 0};
+            std::vector<Vec3> nf;
+            for (label i = 0; i < p.size; ++i) {
+                const label f = p.start + i;
+                const Vec3 a = ofFaceAreaNormal(st.mesh.points, st.mesh.face(f), st.mesh.faceSize(f));
+                const double m = magV(a);
+                nf.push_back(m < 1e-150 ? Vec3{0, 0, 0} : a / m);
+                sum = sum + nf.back();
+            }
+            const Vec3 n = sum / static_cast<double>(p.size);
+            for (const Vec3& v : nf) {
+                const Vec3 d = n - v;
+                if (dotV(d, d) > 1e-15) fatal("Symmetry plane '" + p.name + "' is not planar.");
+            }
+            symPlaneN[p.name] = n;
+        }
         for (const auto& p : st.mesh.patches)
             if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor" || p.type == "cyclicSlip" ||
                 p.type == "processorCyclic" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI")
@@ -1935,6 +1957,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const fs::path file = root / "constant" / "triSurface" / fileName;
                 std::string ext = file.extension().string();
                 for (char& ch : ext) ch = static_cast<char>(std::tolower(ch));
+                // triSurface::read: "<name>.<ext>.gz" is read as <ext>, unzipped.
+                if (ext == ".gz") {
+                    ext = file.stem().extension().string();
+                    for (char& ch : ext) ch = static_cast<char>(std::tolower(ch));
+                }
                 std::error_code ec;
                 if (!io::fileExists(file.string())) fatal("Cannot find triSurfaceMesh file " + file.string());
                 TriSurfaceData d;
@@ -4935,7 +4962,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 "empty", "symmetry", "symmetryPlane", "wedge", "cyclic", "cyclicAMI", "cyclicACMI",
                 "cyclicSlip", "processor", "processorCyclic", "nonuniformTransformCyclic"};
             for (const Patch& pt : mesh.patches)
-                if (kConstraint.count(pt.type) && pt.type != "symmetry" && pt.size > 0)
+                if (kConstraint.count(pt.type) && pt.type != "symmetry" && pt.type != "symmetryPlane" && pt.size > 0)
                     io::refuse(kTool, "snapping meshes with " + pt.type + " patches");
             if (!st.extras.faceZones.empty()) io::refuse(kTool, "snapping meshes with faceZones");
 
@@ -5049,8 +5076,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             onEdge[static_cast<std::size_t>(wp.pointMap[static_cast<std::size_t>(e.first)])] = 1;
                             onEdge[static_cast<std::size_t>(wp.pointMap[static_cast<std::size_t>(e.second)])] = 1;
                         }
-                    const bool sym = mesh.patches[pi].type == "symmetry";
-                    const std::vector<Vec3> nrm = sym ? patchPointNormals(mesh, wp) : std::vector<Vec3>{};
+                    const bool symPlane = mesh.patches[pi].type == "symmetryPlane";
+                    const bool sym = mesh.patches[pi].type == "symmetry" || symPlane;
+                    const std::vector<Vec3> nrm =
+                        symPlane ? std::vector<Vec3>(wp.meshPoints.size(), symPlaneN.at(mesh.patches[pi].name))
+                                 : (sym ? patchPointNormals(mesh, wp) : std::vector<Vec3>{});
                     for (std::size_t i = 0; i < wp.meshPoints.size(); ++i) {
                         if (!onEdge[i]) continue;
                         const label q = wp.meshPoints[i];
@@ -5121,7 +5151,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
                     const SnapPatch& wp = wallPatches[pi];
                     if (wp.faces.empty()) continue;
-                    if (onlySymmetry && mesh.patches[pi].type != "symmetry") continue;
+                    if (onlySymmetry && mesh.patches[pi].type != "symmetry" && mesh.patches[pi].type != "symmetryPlane")
+                        continue;
                     if (isAdapt[pi]) {
                         if (restoreAdapt)
                             for (label q : wp.meshPoints)
@@ -5129,7 +5160,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     fixedVals[static_cast<std::size_t>(pp.pointMap[static_cast<std::size_t>(q)])];
                         continue;
                     }
-                    const std::vector<Vec3> nrm = patchPointNormals(mesh, wp);
+                    // symmetryPlanePointPatchField: the plane's fixed normal.
+                    const bool symPlane = mesh.patches[pi].type == "symmetryPlane";
+                    const std::vector<Vec3> nrm =
+                        symPlane ? std::vector<Vec3>(wp.meshPoints.size(), symPlaneN.at(mesh.patches[pi].name))
+                                 : patchPointNormals(mesh, wp);
                     for (std::size_t i = 0; i < wp.meshPoints.size(); ++i) {
                         Vec3& v = fld[static_cast<std::size_t>(wp.meshPoints[i])];
                         v = slipProject(v, nrm[i]);

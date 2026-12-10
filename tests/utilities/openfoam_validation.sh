@@ -4392,6 +4392,28 @@ if selected snappyHexMesh; then
         (cd "$S/cyclone" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_cyclone "$S/cyclone" -overwrite
     fi
+    # symmetryPlane patches (snapping slides along the plane's normal):
+    # the overSimpleFoam aeroFoil background and aeroFoil meshes, and
+    # wingMotion with its surface given as an explicit .obj.gz (as
+    # propeller names propellerTip.obj.gz); layers off.
+    AF=$TUT/incompressible/overSimpleFoam/aeroFoil
+    if [ -d "$AF/background_snappyHexMesh" ] && [ -d "$AF/aeroFoil_snappyHexMesh" ]; then
+        for c in background_snappyHexMesh aeroFoil_snappyHexMesh; do
+            cp -r "$AF/$c" "$S/$c" && chmod -R u+w "$S/$c"
+            sed -i 's/^addLayers .*/addLayers false;/' "$S/$c/system/snappyHexMeshDict"
+            (cd "$S/$c" && blockMesh >log.blockMesh 2>&1)
+            shm_pair "snappyHexMesh_aeroFoil_$c" "$S/$c" -overwrite
+        done
+    fi
+    WM=$TUT/incompressible/pimpleFoam/RAS/wingMotion/wingMotion_snappyHexMesh
+    if [ -d "$WM" ]; then
+        cp -r "$WM" "$S/wingmotion" && chmod -R u+w "$S/wingmotion"
+        sed -i 's/^addLayers .*/addLayers false;/; s/wing_5degrees\.obj/wing_5degrees.obj.gz/' \
+            "$S/wingmotion/system/snappyHexMeshDict"
+        gzip "$S/wingmotion/constant/triSurface/wing_5degrees.obj"
+        (cd "$S/wingmotion" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_wingMotion "$S/wingmotion" -overwrite
+    fi
     # cavitatingBullet: castellation and snapping (symmetry patches, region
     # renaming, gzipped STL); layer addition switched off.
     CB=$TUT/multiphase/interPhaseChangeFoam/cavitatingBullet
