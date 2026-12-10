@@ -154,6 +154,8 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   stitchMesh  `vela stitchMesh -perfect` / stitchMeshDict perfect matches vs
+#            v1912 on createBaffles pairs (fields, binary, refusals, control).
 #   removeFaces  `vela removeFaces <faceSet>` vs v1912 removeFaces (cavity and
 #            graded box sets, mapped fields, binary, both-stop cases, control).
 #   attachMesh  `vela attachMesh` vs v1912 attachMesh on splitMesh outputs
@@ -4024,6 +4026,125 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected stitchMesh; then
+    S=$WORK/stitch-mesh-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Inputs: OpenFOAM createBaffles splits faceZones into coincident patch
+    # pairs, which stitchMesh -perfect joins again.
+    stbaffles() {  # new-case base topoSet-actions createBaffles-entries
+        cp -r "$S/$2" "$S/$1"
+        cat >"$S/$1/system/topoSetDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( $3 );
+EOF
+        cat >"$S/$1/system/createBafflesDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object createBafflesDict; }
+internalFacesOnly true;
+baffles { $4 }
+EOF
+        (cd "$S/$1" && topoSet >/dev/null 2>&1 && createBaffles -overwrite >/dev/null 2>&1)
+        rm -rf "$S/$1/constant/polyMesh/sets"
+    }
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cav"
+    (cd "$S/cav" && blockMesh >/dev/null 2>&1)
+    # A graded, skewed box with nonuniform T and U.
+    mkdir -p "$S/box/system" "$S/box/constant" "$S/box/0"
+    cp "$S/cav/system/controlDict" "$S/cav/system/fvSchemes" "$S/cav/system/fvSolution" "$S/box/system/"
+    cat >"$S/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0)(1 0 0)(1 1.1 0)(0 1 0)(0 0 1)(1 0 1)(1 1 1.2)(0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (2 0.7 1.5));
+boundary (
+ walls { type wall; faces ((0 4 7 3)(2 6 5 1)(1 5 4 0)(3 7 6 2)); }
+ ends { type patch; faces ((0 3 2 1)(4 5 6 7)); }
+);
+EOF
+    (cd "$S/box" && blockMesh >/dev/null 2>&1)
+    python3 - "$S/box" <<'EOF'
+import math, re, sys
+d = sys.argv[1]
+nc = 120
+nw = int(re.search(r'walls\s*\{[^}]*nFaces\s+(\d+)', open(d + '/constant/polyMesh/boundary').read()).group(1))
+def hdr(cls, name):
+    return 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n    object %s;\n}\n' % (cls, name)
+T = hdr('volScalarField', 'T') + 'dimensions [0 0 0 1 0 0 0];\ninternalField nonuniform List<scalar> %d(%s);\n' % (
+    nc, ' '.join('%.6g' % (300 + math.sin(i * 0.7) * 10) for i in range(nc)))
+T += 'boundaryField\n{\n walls { type fixedValue; value nonuniform List<scalar> %d(%s); }\n ends { type zeroGradient; }\n}\n' % (
+    nw, ' '.join('%.6g' % (310 + math.cos(i * 1.3)) for i in range(nw)))
+open(d + '/0/T', 'w').write(T)
+U = hdr('volVectorField', 'U') + 'dimensions [0 1 -1 0 0 0 0];\ninternalField nonuniform List<vector> %d(%s);\n' % (
+    nc, ' '.join('(%.6g %.6g 0)' % (math.cos(i), i * 0.01) for i in range(nc)))
+U += 'boundaryField\n{\n walls { type noSlip; }\n ends { type fixedValue; value uniform (0.3 0 0); }\n}\n'
+open(d + '/0/U', 'w').write(U)
+EOF
+    B='{ name fs; type faceSet; action new; source boxToFace; box'
+    stbaffles cavPair cav "$B (0.049 -1 0.004) (0.051 1 0.006); }
+        { name fz; type faceZoneSet; action new; source setToFaceZone; faceSet fs; }" \
+        "b { type faceZone; zoneName fz; patches { master { name left; type patch; } slave { name right; type patch; } } }"
+    stbaffles boxPairs box "$B (0.3 -1 -1) (0.5 2 2); }
+        { name fs; type faceSet; action subset; source normalToFace; normal (1 0 0); cos 0.01; }
+        { name fz; type faceZoneSet; action new; source setToFaceZone; faceSet fs; }
+        { name fs2; type faceSet; action new; source boxToFace; box (-1 0.55 -1) (2 0.7 2); }
+        { name fs2; type faceSet; action subset; source normalToFace; normal (0 1 0); cos 0.01; }
+        { name fz2; type faceZoneSet; action new; source setToFaceZone; faceSet fs2; }" \
+        "b { type faceZone; zoneName fz; patches { master { name m1; type patch; } slave { name s1; type wall; } } }
+         c { type faceZone; zoneName fz2; patches { master { name m2; type patch; } slave { name s2; type patch; } } }"
+    cat >"$S/boxPairs/system/stitchMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object stitchMeshDict; }
+one { match perfect; master m1; slave s1; }
+two { match perfect; master s2; slave m2; }
+EOF
+    cp -r "$S/cavPair" "$S/cavBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/cavBinary/system/controlDict"
+    # Control: VelaCFD's copy has one T value changed.
+    cp -r "$S/boxPairs" "$S/boxPairsChanged"
+    sed -i '0,/^306.442$/{/^306.442$/s//306.443/}' "$S/boxPairsChanged/0/T"
+    stc() {  # name case vela-case expect(pass|fail|refuse) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0 orc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" stitchMesh "$@" >../$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   stitchMesh_$n (refused: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL stitchMesh_$n: expected a refusal, got exit $rc"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        { (cd "$S/of/$n" && stitchMesh "$@" >../$n.log 2>&1); } 2>/dev/null || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   stitchMesh_$n (both stop: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL stitchMesh_$n: exit codes OpenFOAM $orc, vela $rc (both should fail)"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL stitchMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused stitchMesh_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL stitchMesh_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   stitchMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL stitchMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   stitchMesh_$n"
+        else echo "$res" | head -5; echo "FAIL stitchMesh_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    stc cavity cavPair cavPair pass -perfect left right
+    stc cavityOverwrite cavPair cavPair pass -perfect left right -overwrite
+    stc cavityBinary cavBinary cavBinary pass -perfect left right
+    stc boxDict boxPairs boxPairs pass
+    stc boxDictOverwrite boxPairs boxPairs pass -overwrite
+    stc boxOnePair boxPairs boxPairs pass -perfect m1 s1
+    stc noSuchPatch cavPair cavPair fail -perfect left nowhere
+    stc partial cavPair cavPair refuse -partial left right
+    stc integral cavPair cavPair refuse left right
+    stc control boxPairs boxPairsChanged pass
     rm -rf "${S:?}"
 fi
 

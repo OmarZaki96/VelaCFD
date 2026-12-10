@@ -563,6 +563,20 @@ the tutorial Allruns (39 calls, each Allrun replayed with OpenFOAM's mesh
 tools). Every file of the case must hold the same tokens. A must-fail
 control drops the patch groups on one side.
 
+## stitchMesh
+
+`vela stitchMesh [-case <dir>] [-overwrite] -perfect <master> <slave>`, or
+without patch names with `system/stitchMeshDict` (`-dict` for another file)
+entries `{ match perfect; master <m>; slave <s>; }`, joins perfectly aligned
+patch pairs into internal faces like OpenFOAM v1912's stitchMesh with
+perfectInterface. Slave points and face centres must match master ones
+within 1e-3 of the shortest master edge. The joined faces go into the face
+zone `<master><slave>CutFaceZone`, the two patches stay with no faces, and
+the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
+`meshPhi` are written at the next time (over the original with
+`-overwrite`) with at least 10 digits. Sliding-interface matches
+(`integral`, the command-line default, and `partial`) are refused.
+
 ## removeFaces
 
 `vela removeFaces [-case <dir>] [-overwrite] <faceSet>` removes the internal

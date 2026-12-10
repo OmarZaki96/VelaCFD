@@ -1,0 +1,1 @@
+- `vela stitchMesh` joins perfectly aligned patch pairs (`-perfect` or stitchMeshDict `match perfect`), matching OpenFOAM v1912's stitchMesh with perfectInterface; sliding-interface matches are refused.

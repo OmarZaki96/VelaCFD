@@ -101,6 +101,7 @@
 #include "vela/utilities/snappy_hex_mesh.hpp"
 #include "vela/utilities/split_mesh.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
+#include "vela/utilities/stitch_mesh.hpp"
 #include "vela/utilities/subset_mesh.hpp"
 #include "vela/utilities/surface_check.hpp"
 #include "vela/utilities/surface_convert.hpp"
@@ -399,6 +400,7 @@ void printHelp() {
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
+              << "  stitchMesh       merge perfectly aligned patch pairs into internal faces\n"
               << "  removeFaces      remove the faces of a faceSet by merging the cells on both sides\n"
               << "  attachMesh       re-attach a detached interface from polyMesh/meshModifiers\n"
               << "  splitMesh        detach a faceSet into a master/slave patch pair (attachDetach)\n"
@@ -623,6 +625,8 @@ int main(int argc, char** argv) {
         return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "steadyParticleTracks")
         return utilities::runSteadyParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "stitchMesh")
+        return utilities::runStitchMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "removeFaces")
         return utilities::runRemoveFaces(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "attachMesh")
