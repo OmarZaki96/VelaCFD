@@ -301,6 +301,9 @@ was extruded from. Supported so far:
   cell and boundary face with OpenFOAM's random sequence);
 - `snGrad` and laplacian schemes `orthogonal` or `uncorrected`, `Euler`
   time derivatives, `linear` interpolation;
+- `Tf` `inletOutlet` on the film's open patches, and `mappedField` from a
+  fireFoam pyrolysis region's `T` on the coupled patch (see
+  [fireFoam](fire.md#surface-film-on-the-panel));
 - restart from a written time (`deltaf`, `Uf` and the flux `phi`).
 
 The film writes `deltaf`, `Uf`, `phi`, `alpha`, `rhof`, `muf`, `sigmaf`,

@@ -131,12 +131,27 @@ v1912's reactingOneDim never updates: it stays zero) and
 `totalFlowRateAdvectiveDiffusive` on the fuel. A `mappedField` qr in the
 panel keeps its file value (v1912 only evaluates it with `qrHSource`).
 
+## Surface film on the panel
+
+With `constant/surfaceFilmProperties` active (the thermo film of
+[Surface films](lagrangian.md#surface-films), with the gas solved), the film
+evolves after the cloud and before the pyrolysis region in each step, its
+evaporated mass enters the gas continuity, pressure, vapour and energy
+equations, and the time step also follows the film Courant number. The
+wall between the gas, the film and the panel uses
+`filmPyrolysisRadiativeCoupledMixed` on both sides of the panel's coupled
+patch (`filmDeltaDry`, `filmDeltaWet`, `convectiveScaling`, `qr`): with
+`ratio` the film's wetness between the dry and wet thicknesses, the wall
+takes the film temperature by convection (the film's wall heat transfer
+coefficient, `ratio`) and the gas radiation (`1 - ratio`) as v1912 does. The
+film temperature `Tf` may be `mappedField` from the panel's `T` on that patch
+(`nearestPatchFace`), and `inletOutlet` on the film's other patches.
+
 ## Not yet supported
 
 Refused with an `unsupported [...]` error: active Lagrangian clouds
-(`reactingCloud1Properties`), a surface film model, an active pyrolysis
-region coupled to a surface film (`filmPyrolysisRadiativeCoupledMixed`),
-other ODE solvers than `seulex` (with `useChemistrySolvers true`), solid
+(`reactingCloud1Properties`), a surface film with the gas frozen
+(`solvePrimaryRegion false`), other ODE solvers than `seulex` (with `useChemistrySolvers true`), solid
 reactions with several left-hand-side species (with `useChemistrySolvers
 true`), more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
 `consistent`, local time stepping and MRF zones.
@@ -158,10 +173,11 @@ OpenFOAM's 1000 s, and the panel with oppositeBurningPanels' wood/char
 solid (`moveMesh false`, 100 s), the same panel with the ODE chemistry
 starting at 600 K (10 s), and the oppositeBurningPanels tutorial on a
 coarser mesh with the panels coupled to the gas (20 steps, the tutorial's
-ODE chemistry). The panel's and the gas's fields, the moved points and
+ODE chemistry), and the flameSpreadWaterSuppressionPanel tutorial (the
+film on the panel, 0.75 s at a fixed step). The panel's, the film's and the gas's fields, the moved points and
 the log's pyrolysis lines agree to about 1e-12; the gate compares at
 1e-9, with must-fail controls (Arrhenius A +0.1%, the wood's conductivity
-+0.1%). With the ODE chemistry the first step agrees exactly; after it
++0.1%, the film's wet thickness +0.1%). With the ODE chemistry the first step agrees exactly; after it
 the rates, the change of the integrated masses over the step, turn the
 1e-15 differences of T the conduction solve leaves into about 3e-7 (as
 OpenFOAM does against itself with A changed by 1e-14), so that case

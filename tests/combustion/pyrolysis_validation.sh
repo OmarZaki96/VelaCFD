@@ -189,6 +189,7 @@ fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
 fd -entry solvers/h -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' \
     "$c/system/panelRegion/fvSolution"
 GAS="U p p_rgh T@298.15 C3H8 O2 H2O CO2 N2 k nut alphat rho Qdot G ILambda_0_0 ILambda_40_0"
+GASFS="U p p_rgh T@298.15 C3H8 O2 H2O CO2 N2 k nut alphat rho Qdot G ILambda_0_0 ILambda_9_0"
 PANEL="T@298.15 wood char wood0 char0 rho chemistryQdot"
 
 # --- run and compare -----------------------------------------------------------
@@ -332,7 +333,7 @@ compareFilm() {  # vela-case of-case (exit status: 0 = all agree)
     for t in 0.5 0.75; do
         echo "  t = $t"
         # shellcheck disable=SC2086
-        python3 "$COMPARE" "$1/$t" "$2/$t" 1e-9 $GAS || rc=1
+        python3 "$COMPARE" "$1/$t" "$2/$t" 1e-9 $GASFS || rc=1
         # shellcheck disable=SC2086
         python3 "$COMPARE" "$1/$t/pyrolysisRegion" "$2/$t/pyrolysisRegion" 1e-9 $PANEL || rc=1
         python3 "$COMPARE" "$1/$t/filmRegion" "$2/$t/filmRegion" 1e-9 deltaf Uf Tf@298 Cp kappa muf rhof sigmaf \

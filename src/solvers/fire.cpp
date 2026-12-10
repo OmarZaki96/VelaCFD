@@ -992,7 +992,10 @@ int FireSolver::run() {
             double diNum = pyrolysis_ ? pyrolysis_->solidRegionDiffNo(dt0) : -1e300;
             if (diNum == -1e300) diNum = 1e-15;
             const double fluid = maxCo / (static_cast<double>(co) + 1e-15);
-            const double solid = (pyrolysis_ ? pyrolysis_->maxDiff() : 0.0) / (diNum + 1e-15);
+            // maxDi: the pyrolysis region's (read from controlDict), else
+            // controlDict's own (TFactorSolid is then huge: no limit).
+            const double maxDi = pyrolysis_ ? pyrolysis_->maxDiff() : c.dict.getOrDefault<double>("maxDi", 10.0);
+            const double solid = maxDi / (diNum + 1e-15);
             const double filmF = maxCo / ((film_ ? film_->courantNumber(dt0) : 0.0) + 1e-15);
             time_->setDeltaT(std::min(dt0 * std::min(std::min(fluid, std::min(filmF, solid)), 1.2), maxDeltaT));
         }
