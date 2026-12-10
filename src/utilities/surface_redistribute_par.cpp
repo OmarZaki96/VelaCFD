@@ -30,7 +30,9 @@
 #include <limits>
 #include <stdexcept>
 
+#ifndef VELA_SINGLE_PRECISION
 #include "foam_tri_geometry.hpp"
+#endif
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -43,6 +45,14 @@
 namespace vela::utilities {
 
 namespace fs = std::filesystem;
+
+#ifdef VELA_SINGLE_PRECISION
+int runSurfaceRedistributePar(const std::vector<std::string>& /*args*/) {
+    std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceRedistributePar):\nunsupported [surfaceRedistributePar]: "
+                 "single-precision builds (VELA_SINGLE_PRECISION)\n";
+    return 2;
+}
+#else
 
 namespace {
 
@@ -238,7 +248,7 @@ int runSurfaceRedistributePar(const std::vector<std::string>& args) {
         writeStats(surfs, follow ? &meshBb : nullptr);
         std::cout << "Redistributing surface\n\n";
         if (follow) {
-            std::vector<std::vector<char>> send(nProcs);
+            std::vector<std::vector<char> > send(nProcs);
             for (std::size_t p = 0; p < nProcs; ++p) send[p] = overlapping(master, meshBb[p]);
             if (keepNonMapped) {
                 std::vector<char> inc(master.faces.size(), 1);
@@ -277,5 +287,7 @@ int runSurfaceRedistributePar(const std::vector<std::string>& args) {
     }
     return 0;
 }
+
+#endif  // VELA_SINGLE_PRECISION
 
 }  // namespace vela::utilities
