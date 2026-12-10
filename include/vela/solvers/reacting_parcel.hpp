@@ -10,8 +10,9 @@
 // corrector), the PIMPLE outer correctors (momentum, species, energy,
 // p_rgh correctors, turbulence) and rho = thermo.rho().
 //
-// The cloud is one-way yet (solution { coupled false; }): its sources
-// SU, SYi, Sh and Srho are zero. Surface films are refused.
+// A surface film (vela/solvers/surface_film.hpp) evolves after the cloud;
+// without parcels reaching it, it does not act on the gas. With PIMPLE
+// solvePrimaryRegion false only the cloud and the film are solved.
 
 #include <memory>
 #include <string>
@@ -21,6 +22,7 @@
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/solvers/reacting.hpp"
+#include "vela/solvers/surface_film.hpp"
 
 namespace vela::solvers {
 
@@ -96,6 +98,8 @@ private:
     long long gradkStamp_ = -1;
     const Array<Vec3>* gradk(const fv::volScalarField& k);
     bool pointConstraintsMade_ = false;
+    // Surface film (constant/surfaceFilmProperties), null without one.
+    std::unique_ptr<SurfaceFilm> film_;
 };
 
 // sprayFoam (OpenFOAM v1912): transient compressible reacting flow

@@ -111,6 +111,9 @@ public:
     // Called before the energy equation is assembled (multi-region
     // coupled temperature conditions).
     void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
+    // Extra fields written with the region's fields (multi-region: the
+    // water film thickness of humidityTemperatureCoupledMixed walls).
+    void setExtraWriteData(std::function<void(std::vector<io::FieldData>&)> f) { extraWrite_ = std::move(f); }
     // The thermodynamic pressure p (the solved pressure, except for the
     // buoyant solvers, which solve for p_rgh).
     const fv::volScalarField& thermoPressure() const { return *pt_; }
@@ -393,6 +396,7 @@ protected:
     io::FieldData alphatData_;
     std::unique_ptr<fv::volScalarField> alphat_;
     std::function<void()> beforeEnergy_;
+    std::function<void(std::vector<io::FieldData>&)> extraWrite_;
     // thermalBaffle1D patches of T (null when there are none).
     std::unique_ptr<ThermalBaffles1D> baffles_;
     // The thermalBaffle region model on T (null when there is none).

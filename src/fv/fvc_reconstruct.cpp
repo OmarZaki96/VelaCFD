@@ -7,6 +7,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/overset.hpp"
 
 namespace vela::fv::fvc {
 
@@ -59,19 +60,54 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing, bo
     // updated x in odd cells; z uses the updated x in odd cells and the
     // updated x and y in even cells.
     const bool alias3d = aliasEnv && std::string(aliasEnv) == "3d";
+    // Overset (overInterDyMFoam): the two surfaceSum fields interpolate their
+    // interpolated cells (correctBoundaryConditions). v1912 also logs an
+    // interpolation of the result, but the result it returns is the
+    // uninterpolated inv(T) & b (seen where acceptors are each other's donors).
+    const Overset* ov = ctx.overset();
+    const bool overset = ov && !ov->solving();
+    Array<Tensor> sumT(overset ? v.m.nCells : 0);
+    Array<Vec3> sumB(overset ? v.m.nCells : 0);
+    Tensor* sT = sumT.data();
+    Vec3* sB = sumB.data();
+    if (overset) {
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label c) {
+                Tensor T;
+                Vec3 b{};
+                for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                    const label f = v.m.cellFaces[k];
+                    if (v.active(f) == 0) continue;
+                    const Vec3 S = v.m.Sf[f];
+                    const Vec3 n = S / v.m.magSf[f];
+                    T += Tensor(n.x * S.x, n.x * S.y, n.x * S.z, n.y * S.x, n.y * S.y, n.y * S.z, n.z * S.x, n.z * S.y,
+                                n.z * S.z);
+                    b += n * phi[f];
+                }
+                sT[c] = T;
+                sB[c] = b;
+            });
+        ov->interpolate(sT);
+        ov->interpolate(sB);
+    }
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             Tensor T;
             Vec3 b{};
-            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
-                const scalar a = v.active(f);
-                if (a == 0) continue;
-                const Vec3 S = v.m.Sf[f];
-                const Vec3 n = S / v.m.magSf[f];
-                T += Tensor(n.x * S.x, n.x * S.y, n.x * S.z, n.y * S.x, n.y * S.y, n.y * S.z, n.z * S.x, n.z * S.y,
-                            n.z * S.z);
-                b += n * phi[f];
+            if (overset) {
+                T = sT[c];
+                b = sB[c];
+            } else {
+                for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                    const label f = v.m.cellFaces[k];
+                    const scalar a = v.active(f);
+                    if (a == 0) continue;
+                    const Vec3 S = v.m.Sf[f];
+                    const Vec3 n = S / v.m.magSf[f];
+                    T += Tensor(n.x * S.x, n.x * S.y, n.x * S.z, n.y * S.x, n.y * S.y, n.y * S.z, n.z * S.x, n.z * S.y,
+                                n.z * S.z);
+                    b += n * phi[f];
+                }
             }
             // Directions without faces (2D/1D cases): invert with a unit
             // diagonal entry there and remove it again, as OpenFOAM's

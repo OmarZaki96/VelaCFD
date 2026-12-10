@@ -102,16 +102,26 @@ mesh motion, and the case-setup utilities (`vela blockMesh`, `checkMesh`,
 `decomposePar`, `reconstructPar`, `topoSet`, `mapFields` and more). The full
 list is in [CHANGELOG.md](../CHANGELOG.md#040---2026-12-08).
 
+## 0.5: optimisation, sprays, overset multiphase and parallel refinement (released 2026-12-10)
+
+adjointOptimisationFoam, reactingParcelFoam, sprayFoam, potentialFreeSurfaceFoam
+(also on moving meshes), compressibleMultiphaseInterFoam, overInterDyMFoam,
+overBuoyantPimpleDyMFoam, rhoReactingBuoyantFoam, coldEngineFoam, mdFoam,
+magneticFoam and mhdFoam; wall boiling and population balance in the reacting
+Euler solvers; adaptive refinement in decomposed runs; more utilities
+(reconstructParMesh, createZeroDirectory, chemkinToFoam, ...). The full list
+is in [CHANGELOG.md](../CHANGELOG.md#050---2026-12-10).
+
 ## Toward full OpenFOAM v1912 coverage
 
-The 57 v1912 applications that `vela` runs (as of 0.4.0): simpleFoam, pimpleFoam,
+The 69 v1912 applications that `vela` runs (as of 0.5.0): simpleFoam, pimpleFoam,
 pisoFoam, boundaryFoam, shallowWaterFoam, dnsFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam,
 SRFPimpleFoam, adjointShapeOptimizationFoam, overSimpleFoam,
 overPimpleDyMFoam, scalarTransportFoam, potentialFoam, laplacianFoam,
 financialFoam, solidDisplacementFoam, solidEquilibriumDisplacementFoam,
 rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam,
 sonicFoam, rhoPimpleAdiabaticFoam, sonicLiquidFoam, thermoFoam, buoyantSimpleFoam, buoyantPimpleFoam,
-overBuoyantPimpleDyMFoam,
+overBuoyantPimpleDyMFoam, overInterDyMFoam,
 buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
 chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
@@ -120,15 +130,16 @@ twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
 reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
 rhoReactingFoam, rhoReactingBuoyantFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
 coldEngineFoam,
-icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, dsmcFoam, mdFoam,
+icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam,
+sprayFoam, dsmcFoam, mdFoam,
 mdEquilibrationFoam, electrostaticFoam, mhdFoam and magneticFoam.
 
 Still to do, roughly in the order they are planned:
 
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
-| Lagrangian particles | moving-mesh variants (DPMDyMFoam, MPPICDyMFoam, sprayDyMFoam, uncoupledKinematicParcelDyMFoam), engineFoam (simpleSprayFoam, uncoupledKinematicParcelFoam, reactingHeterogenousParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam, MPPICInterFoam done) | in progress |
-| Multiphase | cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam (MPPICInterFoam done) | in progress |
+| Lagrangian particles | engineFoam (simpleSprayFoam, uncoupledKinematicParcelFoam, reactingHeterogenousParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam, MPPICInterFoam, and the moving-mesh variants DPMDyMFoam, MPPICDyMFoam, sprayDyMFoam, icoUncoupledKinematicParcelDyMFoam, uncoupledKinematicParcelDyMFoam done) | in progress |
+| Multiphase | cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam (MPPICInterFoam done) | in progress |
 | Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
 | Combustion | PDRFoam, XiEngineFoam (rhoReactingBuoyantFoam, coldEngineFoam done) | in progress |
 | Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |

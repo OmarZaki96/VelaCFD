@@ -237,6 +237,9 @@ public:
     }
     // controlDict function objects (null before run() starts them).
     const functionObjects::FunctionObjectList* functionObjects() const { return functionObjects_.get(); }
+    // A scalar field a function object made (scalarTransport's field), or
+    // null.
+    fv::volScalarField* functionObjectScalar(const std::string& name);
 
     // Algorithm building blocks. Public because nvcc does not allow device
     // lambdas inside private or protected member functions.
@@ -313,6 +316,9 @@ public:
     // every completed time step (after the field write), ended after the
     // last one, as OpenFOAM's Time::run().
     void startFunctionObjects();
+    // The same from another dictionary's `functions` (the entries of one
+    // region of a multi-region case).
+    void startFunctionObjects(const io::Dictionary& controlDict);
     void executeFunctionObjects();
     // Adaptive refinement: hands the function objects (released from this
     // mesh, their fields mapped by `map`) to the rebuilt solver, which
