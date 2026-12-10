@@ -56,7 +56,7 @@ title = "Solver validation against OpenFOAM (part 2)"
 shard = "solvers-2"
 script = "tests/solvers/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
-estimate = 1010
+estimate = 1020
 
 [[gate]]
 name = "compressible"
@@ -206,7 +206,7 @@ name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/openfoam_validation.sh"
-estimate = 603
+estimate = 700
 
 [[gate]]
 name = "compressibleMultiphase"
