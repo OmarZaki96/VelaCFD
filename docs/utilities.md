@@ -54,6 +54,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela gambitToFoam` | gambitToFoam | done (3-D linear elements) |
 | `vela cfx4ToFoam` | cfx4ToFoam | done |
 | `vela star4ToFoam` | star4ToFoam | done |
+| `vela vtkUnstructuredToFoam` | vtkUnstructuredToFoam | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1896,6 +1897,38 @@ a monitoring zone, an empty region; also `-solids`); the binary nacaAirfoil
 meshes must give the same checkMesh report, a must-fail control moves one
 vertex in VelaCFD's copy, cyclic regions and an existing cellTable must be
 refused, and two runs must write the same bytes.
+
+## vtkUnstructuredToFoam
+
+```bash
+vela vtkUnstructuredToFoam [-case <dir>] <file.vtk>
+```
+
+Converts a legacy ASCII VTK unstructured grid to the same
+`constant/polyMesh` as OpenFOAM v1912's vtkUnstructuredToFoam:
+
+- tetrahedra, pyramids, wedges and hexahedra become cells, renumbered as
+  OpenFOAM's shape matcher does (a wedge's two triangles swap when its top
+  lies behind its bottom); vertices, lines, faces, polyhedra and other
+  types are skipped;
+- several CELLS/CELL_TYPES pairs append; point and cell data (SCALARS,
+  VECTORS, NORMALS, FIELD, TEXTURE_COORDINATES, METADATA) are read and
+  dropped, with v1912's size checks (CELL_DATA counts volume cells, faces
+  and lines);
+- all points are kept and every boundary face goes to `defaultFaces`
+  (type `patch`).
+
+Refused: string data arrays, cells with repeated points (v1912 collapses
+them to other shapes), point labels out of range and data arrays outside
+POINT_DATA/CELL_DATA. BINARY files fail, as in v1912.
+
+The `vtkUnstructuredToFoam` section of
+`tests/utilities/mesh_conversion_validation.sh` compares `constant/` with
+OpenFOAM's for grids written by `tests/utilities/make_vtk_mesh.py` (every
+volume type, an upside-down wedge, skipped elements, all data kinds,
+split CELLS blocks); a must-fail control moves one point in VelaCFD's
+copy, string arrays and repeated points must be refused, and two runs
+must write the same bytes.
 
 ## gambitToFoam
 

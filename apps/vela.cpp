@@ -91,6 +91,7 @@
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/star4_to_foam.hpp"
+#include "vela/utilities/vtk_unstructured_to_foam.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/topo_set.hpp"
@@ -346,6 +347,7 @@ void printHelp() {
               << "  gambitToFoam        convert a GAMBIT neutral file to polyMesh\n"
               << "  cfx4ToFoam          convert a CFX-4 geometry file to polyMesh\n"
               << "  star4ToFoam         convert a STAR-CD/PROSTAR v4 mesh to polyMesh\n"
+              << "  vtkUnstructuredToFoam convert a legacy ASCII VTK unstructured grid to polyMesh\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
@@ -473,6 +475,8 @@ int main(int argc, char** argv) {
         return utilities::runNetgenNeutralToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "star4ToFoam")
         return utilities::runStar4ToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "vtkUnstructuredToFoam")
+        return utilities::runVtkUnstructuredToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "cfx4ToFoam")
         return utilities::runCfx4ToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "gambitToFoam")

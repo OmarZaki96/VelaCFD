@@ -64,6 +64,12 @@
 #                 (-solids), a shell, baffles, a monitoring faceZone, an
 #                 empty region; cyclic regions and existing cellTable files
 #                 refused
+#   vtkUnstructuredToFoam  synthetic legacy VTK grids
+#                 (tests/utilities/make_vtk_mesh.py): hexahedra, wedges (one
+#                 upside down), pyramids, tetrahedra, skipped vertices,
+#                 lines, faces and polyhedra, point/cell data of every kind,
+#                 split CELLS blocks; string arrays and repeated points
+#                 refused
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -462,6 +468,24 @@ if selected star4ToFoam; then
     (cd "$S/d2" && "$BUILD/vela" star4ToFoam "$S/box" >log 2>&1)
     if diff -r "$S/d1/constant" "$S/d2/constant" >/dev/null; then echo "ok   star4ToFoam_determinism"; else echo "FAIL star4ToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
+fi
+
+if selected vtkUnstructuredToFoam; then
+    V=$WORK/vtk
+    rm -rf "${V:?}" && mkdir -p "$V"
+    for o in default nodata split string degenerate; do python3 "$HERE/make_vtk_mesh.py" "$V/$o.vtk" "$o"; done
+    conv_pair vtkUnstructuredToFoam_mixed pass vtkUnstructuredToFoam "$V/default.vtk"
+    conv_pair vtkUnstructuredToFoam_nodata pass vtkUnstructuredToFoam "$V/nodata.vtk"
+    conv_pair vtkUnstructuredToFoam_split pass vtkUnstructuredToFoam "$V/split.vtk"
+    awk '/^POINTS/ { n = NR } n && NR == n + 3 { $2 = $2 + 0.001 } { print }' "$V/default.vtk" >"$V/ctl.vtk"
+    VELA_FILE=$V/ctl.vtk conv_pair vtkUnstructuredToFoam_control fail vtkUnstructuredToFoam "$V/default.vtk"
+    refused vtkUnstructuredToFoam_stringArray vtkUnstructuredToFoam "$V/string.vtk"
+    refused vtkUnstructuredToFoam_repeatedPoints vtkUnstructuredToFoam "$V/degenerate.vtk"
+    rm -rf "$V/d1" "$V/d2" && cp -r "$BASE" "$V/d1" && cp -r "$BASE" "$V/d2"
+    (cd "$V/d1" && "$BUILD/vela" vtkUnstructuredToFoam "$V/default.vtk" >log 2>&1)
+    (cd "$V/d2" && "$BUILD/vela" vtkUnstructuredToFoam "$V/default.vtk" >log 2>&1)
+    if diff -r "$V/d1/constant" "$V/d2/constant" >/dev/null; then echo "ok   vtkUnstructuredToFoam_determinism"; else echo "FAIL vtkUnstructuredToFoam_determinism"; fail=1; fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${V:?}"
 fi
 
 if selected ansysToFoam; then
