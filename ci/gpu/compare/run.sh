@@ -133,6 +133,20 @@ source /opt/spuma/etc/bashrc > /dev/null  # its errors go to the run's log
 app=$(sed -nE 's/^[[:space:]]*application[[:space:]]+([A-Za-z0-9_]+)[[:space:]]*;.*/\1/p' "$1/system/controlDict" | head -1)
 [ -n "$app" ] || { echo "ERROR: no application in $1/system/controlDict"; exit 2; }
 command -v "$app" > /dev/null || { echo "SPUMA_NOT_AVAILABLE: SPUMA has no $app"; exit 3; }
+# SPUMA runs the classic smoothers and preconditioners (GaussSeidel,
+# symGaussSeidel, DICGaussSeidel, DIC, DILU) on the CPU through unified
+# memory, which made run 10 25-100x slower than serial OpenFOAM. Its GPU
+# versions, used by its own tutorials, are twoStageGaussSeidel,
+# twoStageSymGaussSeidel, aDIC and aDILU (DICGaussSeidel has none: it gets
+# twoStageGaussSeidel). Swap them in on the run's copy of the case unless
+# SPUMA_STOCK=1.
+if [ "${SPUMA_STOCK:-0}" != 1 ]; then
+  perl -pi -e 's/\b(smoother\s+)(?:GaussSeidel|DICGaussSeidel)\s*;/${1}twoStageGaussSeidel;/;
+    s/\b(smoother\s+)symGaussSeidel\s*;/${1}twoStageSymGaussSeidel;/;
+    s/\b(smoother|preconditioner)(\s+)(DIC|DILU)\s*;/$1$2a$3;/' "$1/system/fvSolution"
+  echo "SPUMA solver settings (GPU-ported equivalents):"
+  grep -nE '^\s*(solver|smoother|preconditioner)\s' "$1/system/fvSolution"
+fi
 exec "$app" -case "$1" -pool fixedSizeMemoryPool -poolSize "${SPUMA_POOL_GB:-40}"
 SH
 cat > /tmp/openfoam-run.sh <<'SH'
