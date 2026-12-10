@@ -563,6 +563,20 @@ the tutorial Allruns (39 calls, each Allrun replayed with OpenFOAM's mesh
 tools). Every file of the case must hold the same tokens. A must-fail
 control drops the patch groups on one side.
 
+## splitMesh
+
+`vela splitMesh [-case <dir>] [-overwrite] <faceSet> <masterPatch> <slavePatch>`
+detaches the internal faces of a faceSet into two patches, like OpenFOAM
+v1912's splitMesh. Both patches must already exist with no faces. The faces
+become the `membraneFaces` face zone and `polyMesh/meshModifiers` records the
+attachDetach modifier. Points inside the set are duplicated; points on its
+open edges stay shared. The mesh goes to start + deltaT, or over the original
+with `-overwrite` (the modifier file then goes to `<startTime>/polyMesh`).
+Where the set turns a corner, OpenFOAM re-attaches the zone faces of the
+corner cells and keeps their slave copies as duplicate baffle faces; VelaCFD
+does the same. A boundary face in the set stops both tools. Meshes with zones
+or coupled patches are refused.
+
 ## splitMeshRegions
 
 ```bash

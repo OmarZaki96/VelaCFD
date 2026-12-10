@@ -154,6 +154,8 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   splitMesh  `vela splitMesh <faceSet> <master> <slave>` vs v1912 splitMesh
+#            (cavity and 3-D box faceSets, corners, binary, -overwrite).
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
 #                 log and every part file for the mixerVessel stirrer
 #                 (tutorial call), baffles, vessel and a cube with a fin
@@ -4018,6 +4020,112 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected splitMesh; then
+    S=$WORK/split-mesh-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # cavity with empty master/slave patches before frontAndBack.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cav"
+    (cd "$S/cav" && blockMesh >/dev/null 2>&1)
+    python3 - "$S/cav/constant/polyMesh/boundary" <<'EOF'
+import re, sys
+fn = sys.argv[1]
+s = open(fn).read()
+start = re.search(r'frontAndBack\s*\{[^}]*startFace\s+(\d+);', s).group(1)
+add = ''.join('    %s\n    {\n        type patch;\n        nFaces 0;\n        startFace %s;\n    }\n' % (n, start)
+              for n in ('master', 'slave'))
+s = re.sub(r'\n(\d+)\n\(', lambda m: '\n%d\n(' % (int(m.group(1)) + 2), s, count=1)
+s = s.replace('    frontAndBack\n', add + '    frontAndBack\n', 1)
+open(fn, 'w').write(s)
+EOF
+    # A 6x5x4 box with walls and two empty patches (3-D: interior points).
+    mkdir -p "$S/box/system" "$S/box/constant"
+    cp "$S/cav/system/controlDict" "$S/cav/system/fvSchemes" "$S/cav/system/fvSolution" "$S/box/system/"
+    cat >"$S/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0)(1 0 0)(1 1 0)(0 1 0)(0 0 1)(1 0 1)(1 1 1)(0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (1 1 1));
+boundary (
+ walls { type wall; faces ((0 4 7 3)(2 6 5 1)(1 5 4 0)(3 7 6 2)); }
+ master { type patch; faces (); }
+ slave { type patch; faces (); }
+ ends { type patch; faces ((0 3 2 1)(4 5 6 7)); }
+);
+EOF
+    (cd "$S/box" && blockMesh >/dev/null 2>&1)
+    cp -r "$S/cav" "$S/cavBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/cavBinary/system/controlDict"
+    smset() {  # new-case base topoSet-actions
+        cp -r "$S/$2" "$S/$1"
+        cat >"$S/$1/system/topoSetDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( $3 );
+EOF
+        (cd "$S/$1" && topoSet >/dev/null 2>&1)
+    }
+    B='{ name fs; type faceSet; action new; source boxToFace; box'
+    A='{ name fs; type faceSet; action add; source boxToFace; box'
+    smset partial cav "$B (0.049 0.02 -1) (0.051 0.07 1); }"
+    smset full cav "$B (0.049 -1 -1) (0.051 1 1); }"
+    smset wall cav "$B (0.049 -1 -1) (0.051 0.05 1); }"
+    smset L cav "$B (0.049 0.02 -1) (0.051 0.07 1); } $A (0.05 0.069 -1) (0.08 0.071 1); }"
+    smset binary cavBinary "$B (0.029 -1 -1) (0.031 0.05 1); }"
+    smset boundaryFace cav "$B (0.049 0.02 -1) (0.051 0.07 1); } $A (0.04 0.0995 -1) (0.06 0.1005 1); }"
+    smset zoned cav "$B (0.049 0.02 -1) (0.051 0.07 1); } { name fz; type faceZoneSet; action new; source setToFaceZone; faceSet fs; }"
+    smset box3 box "$B (0.49 0.15 0.2) (0.51 0.65 1.1); }"
+    # Corners: zone faces of corner cells are re-attached (baffle faces).
+    smset boxL box "$B (0.3 0.39 0.2) (0.51 0.41 0.8); } $A (0.49 0.15 0.2) (0.51 0.65 1.1); }"
+    smset boxT box "$B (0.49 -1 -1) (0.51 0.65 0.8); } $A (0.1 0.39 -1) (0.51 0.41 0.8); }"
+    # Control: VelaCFD's copy has one point moved.
+    cp -r "$S/partial" "$S/partialChanged"
+    sed -i '0,/^(0.05 0.05 0)$/{/^(0.05 0.05 0)$/s//(0.05 0.05 0.0001)/}' "$S/partialChanged/constant/polyMesh/points"
+    smc() {  # name case vela-case expect(pass|refuse|fail) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0 orc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" splitMesh fs master slave "$@" >../$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   splitMesh_$n (refused: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL splitMesh_$n: expected a refusal, got exit $rc"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        (cd "$S/of/$n" && splitMesh fs master slave "$@" >../$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   splitMesh_$n (both stop: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL splitMesh_$n: exit codes OpenFOAM $orc, vela $rc (both should fail)"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL splitMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused splitMesh_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL splitMesh_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   splitMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL splitMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   splitMesh_$n"
+        else echo "$res" | head -5; echo "FAIL splitMesh_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    smc partial partial partial pass
+    smc partialOverwrite partial partial pass -overwrite
+    smc full full full pass
+    smc wall wall wall pass
+    smc L L L pass
+    smc binary binary binary pass
+    smc box3 box3 box3 pass
+    smc boxL boxL boxL pass
+    smc boxT boxT boxT pass -overwrite
+    smc boundaryFace boundaryFace boundaryFace fail
+    smc zoned zoned zoned refuse
+    smc control partial partialChanged pass
     rm -rf "${S:?}"
 fi
 
