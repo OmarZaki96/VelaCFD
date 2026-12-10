@@ -1,0 +1,58 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Two incompressible, isothermal, immiscible fluids with a geometric VOF
+// interface (OpenFOAM interIsoFoam), on a static mesh: interFoam's mixture,
+// momentum and p_rgh equations, with the phase fraction advected by the
+// isoAdvector method (vela/fv/iso_advection.hpp) instead of MULES:
+//
+//  * alpha1 moves by the fluid volumes dVf through the faces, rhoPhi =
+//    (rho1 - rho2) dVf/dt + rho2 phi;
+//  * with several outer correctors, alpha1 is advected again from the step
+//    start in each, with the mean of the start and latest U and phi;
+//  * optional sub-cycles (rhoPhi is their time-weighted mean).
+//
+// The advection runs on the host; see docs/multiphase.md for the mapping to
+// OpenFOAM and the settings that are refused.
+
+#include <memory>
+#include <string>
+
+#include "vela/fv/iso_advection.hpp"
+#include "vela/solvers/inter.hpp"
+
+namespace vela::solvers {
+
+class InterIsoSolver : public InterSolver {
+public:
+    InterIsoSolver(const std::string& caseDir, std::ostream& log);
+    ~InterIsoSolver() override;
+
+    void step() override;
+
+    // Building blocks (public for nvcc's device lambdas).
+
+    // alphaEqnSubCycle.H: the outer-corrector averaging of U and phi, the
+    // advection (with sub-cycles) and rho.
+    void solveIsoAlpha(bool firstIter, bool multipleOuter);
+    // alphaEqn.H: one advection of length dt, rhoPhi, alpha2, the mixture.
+    void isoAlphaEqn(scalar dt);
+    // U = 0.5 U_prev + 0.5 U (average) or U = 2 U - U_prev (restore), on
+    // cells and patches (with OpenFOAM's assignment semantics), and the
+    // same for phi.
+    void blendFlow(bool average);
+
+protected:
+    void readAlphaControls() override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    fv::IsoAdvection::Controls isoControls_;
+    std::unique_ptr<fv::IsoAdvection> iso_;
+    // Outer-corrector start values (prevIter).
+    Array<scalar> alphaPrev_, alphaPrevB_, phiPrev_;
+    Array<Vec3> UPrev_, UPrevB_;
+};
+
+}  // namespace vela::solvers

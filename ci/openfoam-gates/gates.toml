@@ -375,3 +375,10 @@ title = "Three-phase mixing (interMixingFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_mixing_openfoam_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "interIso"
+title = "Geometric VOF (interIsoFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_iso_openfoam_validation.sh"
+estimate = 400

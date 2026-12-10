@@ -1575,3 +1575,50 @@ the second step OpenFOAM itself moves by 4e-7 when the pressure tolerance
 changes. Each comparison is repeated with rho of phase 2 raised by 0.1% in the
 VelaCFD copy and must fail, and a determinism gate requires identical bytes
 from two runs (and different bytes after a one-ULP change of rho).
+
+## interIsoFoam cases
+
+A case whose `system/controlDict` names `application interIsoFoam;` runs
+OpenFOAM's (v1912) geometric VOF solver (`src/solvers/inter_iso.cpp`,
+`src/fv/iso_advection.cpp`): interFoam's mixture, momentum and p_rgh
+equations, with the phase fraction moved by the isoAdvector method instead of
+MULES.
+
+- **Advection.** alpha is interpolated to the mesh points (inverse distance);
+  in each interface cell (`surfCellTol` < alpha < 1 - `surfCellTol`) the
+  isovalue whose isosurface cuts the cell into the right fluid volume is
+  found to `isoFaceTol`; the isoface moves with the velocity interpolated to
+  its centre (cellPoint), and the fluid volume through each downwind face is
+  the time integral of its submerged area over the step. Other faces take the
+  upwind volume. Cells that over- or undershoot pass the surplus on through
+  their downwind faces (`nAlphaBounds` passes), then alpha is snapped
+  (`snapTol`) and clipped (`clip`). rhoPhi = (rho1 - rho2) dVf/dt + rho2 phi.
+- **Controls** (fvSolution `alpha.<phase1>`): `nAlphaSubCycles` (required),
+  `cAlpha` (required, unused, as in OpenFOAM), `isoFaceTol` and
+  `surfCellTol` (1e-8), `nAlphaBounds` (3), `snapTol` (0), `clip` (true).
+  `frozenFlow` in PIMPLE skips the flow solution (prescribed velocity).
+- **Outer correctors.** With `nOuterCorrectors` > 1, alpha is advected again
+  from the step start in every corrector with the mean of the step-start and
+  latest U and phi, as OpenFOAM's.
+- **Not yet:** `gradAlphaNormal`, `writeIsoFaces` / `writeSurfCells` /
+  `writeBoundedCells`, moving or refining meshes, decomposed runs and coupled
+  (cyclic) patches, LTS and ddt schemes other than Euler are refused. The
+  advection runs on the host (the interface cells are few and irregular); the
+  flow solution stays on the device.
+
+`tests/multiphase/inter_iso_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `interIsoFoam` and `vela -strict` with the linear solvers
+converged to round-off and compares U, p_rgh, p, phi and alpha (and k,
+epsilon, nut) to 1e-9: the damBreak tutorial to 0.15 s, with 3 sub-cycles,
+with 2 outer correctors and the momentum predictor, without snapping and
+clipping, with kEpsilon, and restarted from OpenFOAM's own output; the
+frozen-flow discInConstantFlow tutorial to 4 s; and a sphere carried by a
+uniform flow through a 3-D box whose interior points are moved at random
+(non-planar faces). They agree to 1e-10 or better, with identical time steps.
+The damBreak cases stop before the splash on the right wall, which amplifies
+round-off in OpenFOAM itself, and the skewed case stops after 4 steps: the
+isoAdvector is discontinuous in alpha, and there one ULP of U moves single
+cells of OpenFOAM's own alpha by 1e-5 at the fifth step. Each comparison is
+repeated with rho of water (frozen flow: the velocity) raised by 0.1% in the
+VelaCFD copy and must fail, and a determinism gate requires identical bytes
+from two runs (and different bytes after a one-ULP change of rho).

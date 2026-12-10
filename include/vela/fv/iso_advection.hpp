@@ -1,0 +1,97 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Geometric VOF advection with isosurfaces (the isoAdvector method of
+// Roenby, Bredmose and Jasak 2016, as in OpenFOAM v1912's isoAdvection):
+//
+//  * the phase fraction is interpolated to the mesh points (inverse
+//    distance); in each interface cell (surfCellTol < alpha < 1 -
+//    surfCellTol) the isovalue of that point field whose isosurface cuts
+//    the cell into the right fluid volume is found (bracketing over the
+//    cell's point values, a cubic fit through four cuts, Newton, then
+//    secant iterations);
+//  * the isoface (centre, unit normal) moves with the velocity interpolated
+//    to its centre; across each downwind face the fluid volume of the time
+//    step is the time integral of the submerged face area swept by the
+//    moving face-interface line;
+//  * other faces take the upwind volume phi alpha_upwind dt; cells that
+//    over- or undershoot pass the surplus on through their downwind faces
+//    (nAlphaBounds passes), then alpha is optionally snapped and clipped.
+//
+// Everything here is host code on PolyMesh numbering: the interface cells
+// are few and irregular. Floating-point operations follow OpenFOAM's order
+// where it matters for agreement to round-off.
+
+#include <memory>
+#include <vector>
+
+#include "vela/core/config.hpp"
+#include "vela/core/vector.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela::functionObjects {
+class CellPointInterpolation;
+}
+
+namespace vela::fv {
+
+class IsoAdvection {
+public:
+    struct Controls {
+        label nAlphaBounds = 3;
+        scalar isoFaceTol = scalar(1e-8);
+        scalar surfCellTol = scalar(1e-8);
+        scalar snapTol = 0;
+        bool clip = true;
+    };
+
+    IsoAdvection(const PolyMesh& mesh, const Controls& controls);
+    ~IsoAdvection();
+
+    // One advection step of length dt. alpha: cell values (updated in
+    // place, before any boundary evaluation); alphaB, UB: boundary-face
+    // values (index f - nInternalFaces); phi: volumetric flux of every face
+    // (empty faces ignored). dVf receives the fluid volume through each face
+    // (zero on empty faces).
+    struct Stats {
+        label nSurfaceCells = 0;
+        scalar minBefore = 0, maxBefore = 0;  // alpha before / after the
+        scalar minAfter = 0, maxAfter = 0;    // conservative bounding
+    };
+    Stats advect(std::vector<scalar>& alpha, const std::vector<scalar>& alphaB, const std::vector<Vec3>& U,
+                 const std::vector<Vec3>& UB, const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf);
+
+    // fvc::surfaceIntegrate in OpenFOAM's summation order (internal faces,
+    // then the non-empty boundary faces), divided by the cell volumes.
+    std::vector<scalar> surfaceIntegrate(const std::vector<scalar>& faceValues) const;
+
+private:
+    struct Cutter;
+
+    label timeIntegratedFlux(const std::vector<scalar>& alpha, const std::vector<Vec3>& U,
+                            const std::vector<Vec3>& UB, const std::vector<scalar>& phi, scalar dt,
+                            std::vector<scalar>& dVf, std::vector<char>& checkBounding);
+    void limitFluxes(const std::vector<scalar>& alpha, const std::vector<scalar>& phi, scalar dt,
+                     std::vector<scalar>& dVf, const std::vector<char>& checkBounding, Stats& stats) const;
+    void boundFromAbove(const std::vector<scalar>& a, const std::vector<scalar>& phi, scalar dt,
+                        std::vector<scalar>& dVf, const std::vector<char>& checkBounding,
+                        std::vector<label>& correctedFaces) const;
+    scalar netFlux(const std::vector<scalar>& dVf, label cell) const;
+    bool emptyFace(label f) const { return f >= nInternal_ && faceEmpty_[static_cast<std::size_t>(f - nInternal_)]; }
+
+    const PolyMesh& mesh_;
+    Controls controls_;
+    MeshGeometry geo_;
+    std::vector<scalar> magSf_;
+    label nInternal_ = 0;
+    std::vector<char> faceEmpty_;                  // per boundary face
+    std::vector<label> cellFaceOffsets_, cellFaces_;  // OpenFOAM cells() order
+    std::vector<label> cellPointOffsets_, cellPoints_;
+    std::vector<label> cellCellOffsets_, cellCells_;
+    std::unique_ptr<functionObjects::CellPointInterpolation> interp_;
+    std::unique_ptr<Cutter> cutter_;
+};
+
+}  // namespace vela::fv

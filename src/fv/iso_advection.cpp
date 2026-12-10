@@ -1,0 +1,888 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/fv/iso_advection.hpp"
+
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <cmath>
+#include <numeric>
+#include <stdexcept>
+
+#include "../functionObjects/point_interpolation.hpp"
+
+namespace vela::fv {
+
+namespace {
+
+#ifdef VELA_SINGLE_PRECISION
+constexpr scalar kSmall = 1e-6f;
+constexpr scalar kVSmall = 1e-37f;
+constexpr scalar kRootVSmall = 1e-18f;
+#else
+constexpr scalar kSmall = 1e-15;
+constexpr scalar kVSmall = 1e-300;
+constexpr scalar kRootVSmall = 1e-150;
+#endif
+
+inline std::size_t sz(label i) { return static_cast<std::size_t>(i); }
+// OpenFOAM's sign (sign(0) = 1), pos0 and neg0.
+inline scalar sgn(scalar x) { return x >= 0 ? scalar(1) : scalar(-1); }
+inline scalar pos0(scalar x) { return x >= 0 ? scalar(1) : scalar(0); }
+inline scalar neg0(scalar x) { return x <= 0 ? scalar(1) : scalar(0); }
+
+// Stable sort permutation (OpenFOAM's sortedOrder).
+std::vector<label> sortedOrder(const std::vector<scalar>& v) {
+    std::vector<label> o(v.size());
+    std::iota(o.begin(), o.end(), label(0));
+    std::stable_sort(o.begin(), o.end(), [&](label a, label b) { return v[sz(a)] < v[sz(b)]; });
+    return o;
+}
+
+// v / |v|, or zero for a vanishing vector.
+Vec3 normalised(const Vec3& v) {
+    const scalar s = mag(v);
+    return s < kRootVSmall ? Vec3{} : v / s;
+}
+
+// Sum of points in order, from zero.
+Vec3 sumOf(const std::vector<Vec3>& p) {
+    Vec3 s{};
+    for (const Vec3& x : p) s = s + x;
+    return s;
+}
+
+// Centre and area vector of a polygon (a sub-face): a triangle directly,
+// else a fan of triangles about the vertex average weighted by the squared
+// triangle areas.
+void polygonCentreAndArea(const std::vector<Vec3>& p, Vec3& centre, Vec3& area) {
+    const std::size_t n = p.size();
+    centre = Vec3{};
+    area = Vec3{};
+    if (n == 3) {
+        centre = sumOf(p) / scalar(3);
+        area = scalar(0.5) * cross(p[1] - p[0], p[2] - p[0]);
+    } else if (n > 0) {
+        const Vec3 fc = sumOf(p) / static_cast<scalar>(n);
+        Vec3 sumN{}, sumAc{};
+        scalar sumA = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Vec3& next = p[(i + 1) % n];
+            const Vec3 c = p[i] + next + fc;
+            const Vec3 nv = cross(next - p[i], fc - p[i]);
+            const scalar a = magSqr(nv);
+            sumN = sumN + nv;
+            sumA += a;
+            sumAc = sumAc + a * c;
+        }
+        if (sumA < kRootVSmall) {
+            centre = fc;
+        } else {
+            centre = (scalar(1.0 / 3.0) * sumAc) / sumA;
+            area = scalar(0.5) * sumN;
+        }
+    }
+}
+
+// A face cut by an isovalue of point values: -1 fully submerged (values
+// above the isovalue), 0 cut, 1 fully above the surface (dry).
+struct FaceCut {
+    int status = 1;
+    Vec3 surface[2];          // the face-interface line (cut faces)
+    std::vector<Vec3> points;  // the submerged sub-face (cut faces)
+
+    // n points P(i) with values F(i).
+    template <class PointAt, class ValueAt>
+    int cut(label n, PointAt P, ValueAt F, scalar iso) {
+        points.clear();
+        scalar firstEdgeCut = -1, lastEdgeCut = -1;
+        label firstSub = -1, nSub = 0;
+        // Values within 10 SMALL of the isovalue are lifted off it.
+        const auto lifted = [&](scalar f) { return std::abs(f - iso) < 10 * kSmall ? f + sgn(f - iso) * 10 * kSmall : f; };
+        scalar f1 = lifted(F(0));
+        for (label i = 0; i < n; ++i) {
+            const label i2 = (i + 1) % n;
+            const scalar f2 = lifted(F(i2));
+            if (f1 > iso) {
+                ++nSub;
+                if (f2 < iso) lastEdgeCut = (iso - f1) / (f2 - f1);
+            } else if (f1 < iso && f2 > iso) {
+                if (firstSub == -1) {
+                    firstSub = i2;
+                    firstEdgeCut = (iso - f1) / (f2 - f1);
+                }
+            }
+            f1 = f2;
+        }
+        if (firstSub != -1) {
+            status = 0;
+            const label e = firstSub + nSub;
+            label a = (e - 1) % n, b = e % n;
+            surface[0] = P(a) + lastEdgeCut * (P(b) - P(a));
+            a = (firstSub - 1 + n) % n;
+            b = firstSub;
+            surface[1] = P(a) + firstEdgeCut * (P(b) - P(a));
+            points.push_back(surface[0]);
+            points.push_back(surface[1]);
+            for (label k = 0; k < nSub; ++k) points.push_back(P((firstSub + k) % n));
+        } else if (f1 < iso) {
+            status = 1;
+        } else {
+            status = -1;
+        }
+        return status;
+    }
+
+    // Area vector of the submerged sub-face (zero unless cut).
+    Vec3 subArea() const {
+        Vec3 c, a;
+        polygonCentreAndArea(points, c, a);
+        return a;
+    }
+};
+
+// Points where the line of value f0 crosses the polygon edges (a vertex at
+// f0 counts once).
+void cutPoints(const std::vector<Vec3>& pts, const std::vector<scalar>& f, scalar f0, std::vector<Vec3>& out) {
+    out.clear();
+    const std::size_t n = pts.size();
+    const auto snapped = [&](scalar v) { return std::abs(v - f0) < 10 * kSmall ? f0 : v; };
+    scalar f1 = snapped(f[0]);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t i2 = (i + 1) % n;
+        const scalar f2 = snapped(f[i2]);
+        if ((f1 < f0 && f2 > f0) || (f1 > f0 && f2 < f0)) {
+            const scalar s = (f0 - f1) / (f2 - f1);
+            out.push_back(pts[i] + s * (pts[i2] - pts[i]));
+        } else if (f1 == f0) {
+            out.push_back(pts[i]);
+        }
+        f1 = f2;
+    }
+}
+
+// Area of the quadrilateral swept between two face-interface lines, as
+// area(t) = alpha t^2 + beta t over the normalised interval.
+void quadAreaCoeffs(const std::vector<Vec3>& p0, const std::vector<Vec3>& p1, scalar& alpha, scalar& beta) {
+    alpha = 0;
+    beta = 0;
+    if (p0.empty() || p1.empty()) return;
+    const Vec3 A = p0[0];
+    Vec3 B = p0[0], C = p1[0], D = p1[0];
+    if (p0.size() == 2) B = p0[1];
+    if (p1.size() == 2) D = p1[1];
+    if (dot(B - A, D - C) > 0) std::swap(C, D);
+    const scalar Bx = mag(B - A);
+    Vec3 xhat;
+    if (Bx > 10 * kSmall) {
+        xhat = normalised(B - A);
+    } else if (mag(C - D) > 10 * kSmall) {
+        xhat = normalised(C - D);
+    } else {
+        return;
+    }
+    Vec3 yhat = D - A;
+    yhat = yhat - dot(yhat, xhat) * xhat;
+    if (mag(yhat) > 10 * kSmall) {
+        yhat = yhat / mag(yhat);
+        const scalar Cx = dot(C - A, xhat);
+        const scalar Cy = std::abs(dot(C - A, yhat));
+        const scalar Dx = dot(D - A, xhat);
+        const scalar Dy = std::abs(dot(D - A, yhat));
+        alpha = scalar(0.5) * ((Cx - Bx) * Dy - Dx * Cy);
+        beta = scalar(0.5) * Bx * (Dy + Cy);
+    }
+}
+
+// The time integral over [0, dt] of the submerged area of a polygon whose
+// points the interface reaches at pTimes.
+scalar timeIntegratedArea(const std::vector<Vec3>& pts, const std::vector<scalar>& pTimes, scalar dt, scalar magSf,
+                          scalar Un0) {
+    const std::vector<label> order = sortedOrder(pTimes);
+    const scalar firstTime = pTimes[sz(order.front())];
+    const scalar lastTime = pTimes[sz(order.back())];
+    // Swept before the step: full if the cell fills, else empty.
+    if (lastTime <= 0) return magSf * dt * pos0(Un0);
+    // Not reached within the step: empty if the cell fills, else full.
+    if (firstTime >= dt) return magSf * dt * (1 - pos0(Un0));
+
+    std::vector<Vec3> line, newLine;
+    scalar initialArea = 0, time = 0, tIntArea = 0;
+    if (firstTime > 0) {
+        time = firstTime;
+        initialArea = magSf * (scalar(1.0) - pos0(Un0));
+        tIntArea = initialArea * time;
+        cutPoints(pts, pTimes, time, line);
+    } else {
+        // Cut at the start: the submerged part is where -sign(Un0) pTimes
+        // lies above zero.
+        std::vector<scalar> g(pTimes.size());
+        const scalar s = -sgn(Un0);
+        for (std::size_t i = 0; i < g.size(); ++i) g[i] = s * pTimes[i];
+        FaceCut fc;
+        fc.cut(
+            static_cast<label>(pts.size()), [&](label i) { return pts[sz(i)]; }, [&](label i) { return g[sz(i)]; },
+            scalar(0));
+        initialArea = mag(fc.subArea());
+        cutPoints(pts, pTimes, time, line);
+    }
+
+    std::vector<scalar> sortedTimes;
+    {
+        scalar prev = time;
+        const scalar tSmall = std::max(scalar(1e-6) * dt, 10 * kSmall);
+        for (label o : order) {
+            const scalar t = pTimes[sz(o)];
+            if (t > prev + tSmall && t <= dt) {
+                sortedTimes.push_back(t);
+                prev = t;
+            }
+        }
+    }
+    const scalar sU = sgn(Un0);
+    for (scalar newTime : sortedTimes) {
+        cutPoints(pts, pTimes, newTime, newLine);
+        scalar alpha = 0, beta = 0;
+        quadAreaCoeffs(line, newLine, alpha, beta);
+        tIntArea += (newTime - time) * (initialArea + sU * (alpha / scalar(3.0) + scalar(0.5) * beta));
+        initialArea += sU * (alpha + beta);
+        line = newLine;
+        time = newTime;
+    }
+    if (lastTime > dt) {
+        cutPoints(pts, pTimes, dt, newLine);
+        scalar alpha = 0, beta = 0;
+        quadAreaCoeffs(line, newLine, alpha, beta);
+        tIntArea += (dt - time) * (initialArea + sU * (alpha / scalar(3.0) + scalar(0.5) * beta));
+    } else {
+        tIntArea += magSf * (dt - lastTime) * pos0(Un0);
+    }
+    return tIntArea;
+}
+
+// Gaussian elimination with implicitly scaled partial pivoting (Crout LU),
+// for the 4x4 Vandermonde system of the cubic fit.
+void luSolve4(scalar M[4][4], scalar b[4]) {
+    constexpr int m = 4;
+    scalar vv[m];
+    int pivot[m];
+    for (int i = 0; i < m; ++i) {
+        scalar largest = 0;
+        for (int j = 0; j < m; ++j) {
+            const scalar t = std::abs(M[i][j]);
+            if (t > largest) largest = t;
+        }
+        if (largest == 0) throw std::runtime_error("isoAdvection: singular cubic fit");
+        vv[i] = scalar(1.0) / largest;
+    }
+    for (int j = 0; j < m; ++j) {
+        for (int i = 0; i < j; ++i) {
+            scalar s = M[i][j];
+            for (int k = 0; k < i; ++k) s -= M[i][k] * M[k][j];
+            M[i][j] = s;
+        }
+        int iMax = 0;
+        scalar largest = 0;
+        for (int i = j; i < m; ++i) {
+            scalar s = M[i][j];
+            for (int k = 0; k < j; ++k) s -= M[i][k] * M[k][j];
+            M[i][j] = s;
+            const scalar t = vv[i] * std::abs(s);
+            if (t >= largest) {
+                largest = t;
+                iMax = i;
+            }
+        }
+        pivot[j] = iMax;
+        if (j != iMax) {
+            for (int k = 0; k < m; ++k) std::swap(M[j][k], M[iMax][k]);
+            vv[iMax] = vv[j];
+        }
+        if (M[j][j] == 0) M[j][j] = kSmall;
+        if (j != m - 1) {
+            const scalar rDiag = scalar(1.0) / M[j][j];
+            for (int i = j + 1; i < m; ++i) M[i][j] *= rDiag;
+        }
+    }
+    int ii = 0;
+    for (int i = 0; i < m; ++i) {
+        const int ip = pivot[i];
+        scalar s = b[ip];
+        b[ip] = b[i];
+        if (ii != 0) {
+            for (int j = ii - 1; j < i; ++j) s -= M[i][j] * b[j];
+        } else if (s != 0) {
+            ii = i + 1;
+        }
+        b[i] = s;
+    }
+    for (int i = m - 1; i >= 0; --i) {
+        scalar s = b[i];
+        for (int j = i + 1; j < m; ++j) s -= M[i][j] * b[j];
+        b[i] = s / M[i][i];
+    }
+}
+
+}  // namespace
+
+// ============================================================== cell cutting
+
+// A cell cut by an isovalue of the point field: the isoface, the
+// submerged sub-cell and its volume fraction.
+struct IsoAdvection::Cutter {
+    const PolyMesh& mesh;
+    const MeshGeometry& geo;
+    const std::vector<label>& cellFaceOffsets;
+    const std::vector<label>& cellFaces;
+    const std::vector<label>& cellPointOffsets;
+    const std::vector<label>& cellPoints;
+    std::vector<scalar> ap;  // point values
+
+    label cell = -1;
+    scalar isoValue = 0;
+    int status = -1;
+    std::vector<Vec3> cutCentres, cutAreas;
+    std::vector<std::array<Vec3, 2>> edges;
+    std::vector<label> fullySub;
+    Vec3 isoCentre{}, isoArea{}, subCentre{};
+    scalar subVolume = 0, vof = 0;
+    bool vofDone = false;
+    FaceCut fc;
+
+    Cutter(const PolyMesh& m, const MeshGeometry& g, const std::vector<label>& cfo, const std::vector<label>& cf,
+           const std::vector<label>& cpo, const std::vector<label>& cp)
+        : mesh(m), geo(g), cellFaceOffsets(cfo), cellFaces(cf), cellPointOffsets(cpo), cellPoints(cp) {}
+
+    int cutMeshFace(label f, scalar iso) {
+        const label* v = mesh.face(f);
+        return fc.cut(
+            mesh.faceSize(f), [&](label i) { return mesh.points[sz(v[i])]; }, [&](label i) { return ap[sz(v[i])]; },
+            iso);
+    }
+
+    void subCellCentreAndVolume() {
+        vofDone = true;
+        if (status == 0) {
+            subCentre = Vec3{};
+            subVolume = 0;
+            const label nCellFaces = 1 + static_cast<label>(cutCentres.size() + fullySub.size());
+            Vec3 cEst = isoCentre + sumOf(cutCentres);
+            for (label f : fullySub) cEst = cEst + geo.faceCentres[sz(f)];
+            cEst = cEst / static_cast<scalar>(nCellFaces);
+            const auto add = [&](const Vec3& fCentre, const Vec3& fArea) {
+                const scalar pyr3Vol = std::max(std::abs(dot(fArea, fCentre - cEst)), kVSmall);
+                const Vec3 pc = scalar(0.75) * fCentre + scalar(0.25) * cEst;
+                subCentre = subCentre + pyr3Vol * pc;
+                subVolume += pyr3Vol;
+            };
+            add(isoCentre, isoArea);
+            for (std::size_t i = 0; i < cutCentres.size(); ++i) add(cutCentres[i], cutAreas[i]);
+            for (label f : fullySub) add(geo.faceCentres[sz(f)], geo.faceAreas[sz(f)]);
+            subCentre = subCentre / subVolume;
+            subVolume /= scalar(3);
+            vof = subVolume / geo.cellVolumes[sz(cell)];
+        } else if (status == 1) {
+            subCentre = Vec3{};
+            subVolume = 0;
+            vof = 0;
+        } else {
+            subCentre = geo.cellCentres[sz(cell)];
+            subVolume = geo.cellVolumes[sz(cell)];
+            vof = 1;
+        }
+    }
+
+    void isoFaceCentreAndArea() {
+        Vec3 fCentre{};
+        label nEdgePoints = 0;
+        for (const auto& e : edges) {
+            fCentre = fCentre + e[0];
+            fCentre = fCentre + e[1];
+            nEdgePoints += 2;
+        }
+        if (nEdgePoints > 0) fCentre = fCentre / static_cast<scalar>(nEdgePoints);
+        Vec3 sumN{}, sumAc{};
+        scalar sumA = 0;
+        for (const auto& e : edges) {
+            const Vec3 c = e[0] + e[1] + fCentre;
+            const Vec3 n = cross(e[1] - e[0], fCentre - e[0]);
+            const scalar a = mag(n);
+            // Edges may be oriented either way.
+            sumN = sumN + sgn(dot(n, sumN)) * n;
+            sumA += a;
+            sumAc = sumAc + a * c;
+        }
+        if (sumA < kRootVSmall) {
+            isoCentre = fCentre;
+            isoArea = Vec3{};
+        } else {
+            isoCentre = sumAc / sumA / scalar(3);
+            isoArea = scalar(0.5) * sumN;
+        }
+        // Point out of the submerged sub-cell (its centre is evaluated now,
+        // with this isoface, and kept).
+        if (!vofDone) subCellCentreAndVolume();
+        if (dot(isoArea, isoCentre - subCentre) < 0) isoArea = scalar(-1) * isoArea;
+    }
+
+    int calcSubCell(label c, scalar iso) {
+        cell = c;
+        isoValue = iso;
+        cutCentres.clear();
+        cutAreas.clear();
+        edges.clear();
+        fullySub.clear();
+        isoCentre = isoArea = subCentre = Vec3{};
+        subVolume = vof = 0;
+        vofDone = false;
+        status = -1;
+        for (label i = cellFaceOffsets[sz(c)]; i < cellFaceOffsets[sz(c) + 1]; ++i) {
+            const label f = cellFaces[sz(i)];
+            const int st = cutMeshFace(f, iso);
+            if (st == 0) {
+                Vec3 ctr, area;
+                polygonCentreAndArea(fc.points, ctr, area);
+                cutCentres.push_back(ctr);
+                cutAreas.push_back(area);
+                edges.push_back({fc.surface[0], fc.surface[1]});
+            } else if (st == -1) {
+                fullySub.push_back(f);
+            }
+        }
+        if (!cutCentres.empty()) {
+            status = 0;
+            isoFaceCentreAndArea();
+            // Touched only at a point or along a line: empty or full.
+            if (mag(isoArea) < 10 * kSmall) status = fullySub.empty() ? 1 : -1;
+        } else {
+            status = fullySub.empty() ? 1 : -1;
+        }
+        return status;
+    }
+
+    scalar volumeOfFluid() {
+        if (!vofDone) subCellCentreAndVolume();
+        return vof;
+    }
+
+    // Finds the isovalue that cuts cell c into the volume fraction alpha1.
+    int vofCutCell(label c, scalar alpha1, scalar tol, label maxIter) {
+        std::vector<scalar> fvert;
+        for (label i = cellPointOffsets[sz(c)]; i < cellPointOffsets[sz(c) + 1]; ++i)
+            fvert.push_back(ap[sz(cellPoints[sz(i)])]);
+        const std::vector<label> order = sortedOrder(fvert);
+        scalar f1 = fvert[sz(order.front())];
+        scalar f2 = fvert[sz(order.back())];
+        if (alpha1 < tol) return calcSubCell(c, f2);
+        if (1 - alpha1 < tol) return calcSubCell(c, f1);
+
+        // Bracket the isovalue between two point values.
+        label L1 = 0, L2 = static_cast<label>(fvert.size()) - 1;
+        scalar a1 = 1, a2 = 0;
+        while (L2 - L1 > 1) {
+            const label L3 = static_cast<label>(std::round(0.5 * static_cast<double>(L1 + L2)));
+            const scalar f3 = fvert[sz(order[sz(L3)])];
+            calcSubCell(c, f3);
+            const scalar a3 = volumeOfFluid();
+            if (a3 > alpha1) {
+                L1 = L3;
+                f1 = f3;
+                a1 = a3;
+            } else if (a3 < alpha1) {
+                L2 = L3;
+                f2 = f3;
+                a2 = a3;
+            } else {
+                // An exact hit (OpenFOAM would not leave this loop).
+                return calcSubCell(c, f3);
+            }
+        }
+        if (std::abs(f1 - f2) < 10 * kSmall) return calcSubCell(c, f1);
+        if (std::abs(a1 - a2) < tol) return calcSubCell(c, scalar(0.5) * (f1 + f2));
+
+        // Cubic alpha(f) through four cuts on the normalised interval.
+        scalar f3 = f1 + (f2 - f1) / scalar(3);
+        calcSubCell(c, f3);
+        scalar a3 = volumeOfFluid();
+        const scalar f4 = f1 + (f2 - f1) * scalar(2) / scalar(3);
+        calcSubCell(c, f4);
+        const scalar a4 = volumeOfFluid();
+        const scalar a[4] = {a1, a3, a4, a2};
+        const scalar f[4] = {0, (f3 - f1) / (f2 - f1), (f4 - f1) / (f2 - f1), 1};
+        scalar M[4][4];
+        scalar C[4];
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 4; ++j) M[i][j] = std::pow(f[i], static_cast<scalar>(3 - j));
+            C[i] = a[i];
+        }
+        luSolve4(M, C);
+
+        // Newton on the cubic.
+        f3 = f[1];
+        a3 = a[1];
+        label nIter = 0;
+        scalar res = std::abs(a3 - alpha1);
+        while (res > tol && nIter < 10 * maxIter) {
+            const scalar s = f3 * f3;
+            f3 -= (C[0] * (s * f3) + C[1] * s + C[2] * f3 + C[3] - alpha1) / (3 * C[0] * s + 2 * C[1] * f3 + C[2]);
+            const scalar s2 = f3 * f3;
+            a3 = C[0] * (s2 * f3) + C[1] * s2 + C[2] * f3 + C[3];
+            res = std::abs(a3 - alpha1);
+            ++nIter;
+        }
+        f3 = f3 * (f2 - f1) + f1;
+        calcSubCell(c, f3);
+        const scalar VOF = volumeOfFluid();
+        res = std::abs(VOF - alpha1);
+        if (!(res > tol)) return status;
+
+        // Secant iterations from the Newton estimate.
+        scalar x2 = f3, g2 = VOF - alpha1;
+        scalar x1 = std::max(scalar(1e-3) * (f2 - f1), 100 * kSmall);
+        x1 = std::min(std::max(x1, f1), f2);
+        calcSubCell(c, x1);
+        scalar g1 = volumeOfFluid() - alpha1;
+        nIter = 0;
+        while (res > tol && nIter < maxIter && g1 != g2) {
+            const scalar x0 = (x2 * g1 - x1 * g2) / (g1 - g2);
+            calcSubCell(c, x0);
+            const scalar g0 = volumeOfFluid() - alpha1;
+            res = std::abs(g0);
+            x2 = x1;
+            g2 = g1;
+            x1 = x0;
+            g1 = g0;
+            ++nIter;
+        }
+        return status;
+    }
+
+    // Fluid volume through face f over dt for an isoface at x0 with unit
+    // normal n0 moving at Un0 along it.
+    scalar timeIntegratedFaceFlux(label f, const Vec3& x0, const Vec3& n0, scalar Un0, scalar f0, scalar dt,
+                                  scalar phi, scalar magSf) {
+        const label n = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        std::vector<Vec3> pts(sz(n));
+        for (label i = 0; i < n; ++i) pts[sz(i)] = mesh.points[sz(v[i])];
+        if (std::abs(Un0) > 10 * kSmall) {
+            // Arrival times of the isoface at the face points.
+            std::vector<scalar> pTimes(sz(n));
+            for (label i = 0; i < n; ++i) pTimes[sz(i)] = dot(pts[sz(i)] - x0, n0) / Un0;
+            scalar dVf = 0;
+            label nShifts = 0;
+            for (label i = 0; i < n; ++i) {
+                const scalar oldSign = sgn(pTimes[sz((i + 1) % n)] - pTimes[sz(i)]);
+                const scalar newSign = sgn(pTimes[sz((i + 2) % n)] - pTimes[sz((i + 1) % n)]);
+                if (newSign != oldSign) ++nShifts;
+            }
+            if (nShifts == 2) {
+                dVf = phi / magSf * timeIntegratedArea(pts, pTimes, dt, magSf, Un0);
+            } else if (nShifts > 2) {
+                // A non-convex arrival pattern: triangles about the face
+                // centre.
+                std::vector<Vec3> tri(3);
+                std::vector<scalar> triTimes(3);
+                tri[0] = geo.faceCentres[sz(f)];
+                triTimes[0] = dot(tri[0] - x0, n0) / Un0;
+                for (label i = 0; i < n; ++i) {
+                    tri[1] = pts[sz(i)];
+                    triTimes[1] = pTimes[sz(i)];
+                    tri[2] = pts[sz((i + 1) % n)];
+                    triTimes[2] = pTimes[sz((i + 1) % n)];
+                    const scalar magSfTri = mag(cross(scalar(0.5) * (tri[2] - tri[0]), tri[1] - tri[0]));
+                    const scalar phiTri = phi * magSfTri / magSf;
+                    dVf += phiTri / magSfTri * timeIntegratedArea(tri, triTimes, dt, magSfTri, Un0);
+                }
+            }
+            return dVf;
+        }
+        // A still isoface: the submerged fraction of the face.
+        cutMeshFace(f, f0);
+        const scalar alphaf = mag(fc.subArea() / magSf);
+        return phi * dt * alphaf;
+    }
+};
+
+// ============================================================== IsoAdvection
+
+IsoAdvection::IsoAdvection(const PolyMesh& mesh, const Controls& controls)
+    : mesh_(mesh), controls_(controls), geo_(computeGeometry(mesh)) {
+    const label nFaces = mesh.nFaces(), nCells = mesh.nCells, nPoints = mesh.nPoints();
+    nInternal_ = mesh.nInternalFaces();
+    magSf_.resize(sz(nFaces));
+    for (label f = 0; f < nFaces; ++f) magSf_[sz(f)] = mag(geo_.faceAreas[sz(f)]);
+    faceEmpty_.assign(sz(nFaces - nInternal_), 0);
+    for (const Patch& p : mesh.patches) {
+        if (p.type != "empty" && p.size > 0) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) faceEmpty_[sz(f - nInternal_)] = 1;
+    }
+
+    // Cell faces: owned faces in order, then neighbour faces in order.
+    cellFaceOffsets_.assign(sz(nCells) + 1, 0);
+    for (label f = 0; f < nFaces; ++f) ++cellFaceOffsets_[sz(mesh.owner[sz(f)]) + 1];
+    for (label f = 0; f < nInternal_; ++f) ++cellFaceOffsets_[sz(mesh.neighbour[sz(f)]) + 1];
+    for (label c = 0; c < nCells; ++c) cellFaceOffsets_[sz(c) + 1] += cellFaceOffsets_[sz(c)];
+    cellFaces_.resize(sz(cellFaceOffsets_.back()));
+    {
+        std::vector<label> fill(cellFaceOffsets_.begin(), cellFaceOffsets_.end() - 1);
+        for (label f = 0; f < nFaces; ++f) cellFaces_[sz(fill[sz(mesh.owner[sz(f)])]++)] = f;
+        for (label f = 0; f < nInternal_; ++f) cellFaces_[sz(fill[sz(mesh.neighbour[sz(f)])]++)] = f;
+    }
+    // Cell points (ascending) and the cells sharing an internal face.
+    cellPointOffsets_.assign(sz(nCells) + 1, 0);
+    {
+        std::vector<label> mark(sz(nPoints), -1), pts;
+        for (label c = 0; c < nCells; ++c) {
+            pts.clear();
+            for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) {
+                const label f = cellFaces_[sz(i)];
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                    if (mark[sz(v[k])] == c) continue;
+                    mark[sz(v[k])] = c;
+                    pts.push_back(v[k]);
+                }
+            }
+            std::sort(pts.begin(), pts.end());
+            cellPoints_.insert(cellPoints_.end(), pts.begin(), pts.end());
+            cellPointOffsets_[sz(c) + 1] = static_cast<label>(cellPoints_.size());
+        }
+    }
+    cellCellOffsets_.assign(sz(nCells) + 1, 0);
+    for (label f = 0; f < nInternal_; ++f) {
+        ++cellCellOffsets_[sz(mesh.owner[sz(f)]) + 1];
+        ++cellCellOffsets_[sz(mesh.neighbour[sz(f)]) + 1];
+    }
+    for (label c = 0; c < nCells; ++c) cellCellOffsets_[sz(c) + 1] += cellCellOffsets_[sz(c)];
+    cellCells_.resize(sz(cellCellOffsets_.back()));
+    {
+        std::vector<label> fill(cellCellOffsets_.begin(), cellCellOffsets_.end() - 1);
+        for (label f = 0; f < nInternal_; ++f) {
+            const label o = mesh.owner[sz(f)], n = mesh.neighbour[sz(f)];
+            cellCells_[sz(fill[sz(o)]++)] = n;
+            cellCells_[sz(fill[sz(n)]++)] = o;
+        }
+    }
+
+    interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh);
+    cutter_ = std::make_unique<Cutter>(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
+}
+
+IsoAdvection::~IsoAdvection() = default;
+
+std::vector<scalar> IsoAdvection::surfaceIntegrate(const std::vector<scalar>& s) const {
+    const label nCells = mesh_.nCells, nFaces = mesh_.nFaces();
+    std::vector<scalar> out(sz(nCells), 0);
+    for (label f = 0; f < nInternal_; ++f) {
+        out[sz(mesh_.owner[sz(f)])] += s[sz(f)];
+        out[sz(mesh_.neighbour[sz(f)])] -= s[sz(f)];
+    }
+    for (label f = nInternal_; f < nFaces; ++f) {
+        if (emptyFace(f)) continue;
+        out[sz(mesh_.owner[sz(f)])] += s[sz(f)];
+    }
+    for (label c = 0; c < nCells; ++c) out[sz(c)] /= geo_.cellVolumes[sz(c)];
+    return out;
+}
+
+scalar IsoAdvection::netFlux(const std::vector<scalar>& dVf, label cell) const {
+    scalar dV = 0;
+    for (label i = cellFaceOffsets_[sz(cell)]; i < cellFaceOffsets_[sz(cell) + 1]; ++i) {
+        const label f = cellFaces_[sz(i)];
+        const scalar v = emptyFace(f) ? scalar(0) : dVf[sz(f)];
+        if (mesh_.owner[sz(f)] == cell) {
+            dV += v;
+        } else {
+            dV -= v;
+        }
+    }
+    return dV;
+}
+
+label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const std::vector<Vec3>& U,
+                                       const std::vector<Vec3>& UB, const std::vector<scalar>& phi, scalar dt,
+                                       std::vector<scalar>& dVf, std::vector<char>& checkBounding) {
+    Cutter& cut = *cutter_;
+    const std::vector<Vec3> Up = interp_->pointValues(U, UB);
+    const scalar tol = controls_.surfCellTol;
+    constexpr label maxIter = 100;
+    label nSurfaceCells = 0;
+    struct BoundaryFace {
+        label f;
+        Vec3 x0, n0;
+        scalar Un0, f0;
+    };
+    std::vector<BoundaryFace> bsFaces;
+    for (label c = 0; c < mesh_.nCells; ++c) {
+        if (!(tol < alpha[sz(c)] && alpha[sz(c)] < 1 - tol)) continue;
+        ++nSurfaceCells;
+        checkBounding[sz(c)] = 1;
+        if (cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
+        const scalar f0 = cut.isoValue;
+        const Vec3 x0 = cut.isoCentre;
+        Vec3 n0 = cut.isoArea;
+        n0 = n0 / mag(n0);
+        // Isoface speed: the velocity interpolated to its centre, along n0.
+        const auto w = interp_->weights(x0, c);
+        const scalar Un0 = dot(functionObjects::CellPointInterpolation::interpolate(w, U, Up), n0);
+        for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) {
+            const label f = cellFaces_[sz(i)];
+            if (f < nInternal_) {
+                const bool own = mesh_.owner[sz(f)] == c;
+                const scalar ph = phi[sz(f)];
+                const bool downwind = own ? ph > 10 * kSmall : ph < -10 * kSmall;
+                const label other = own ? mesh_.neighbour[sz(f)] : mesh_.owner[sz(f)];
+                if (downwind) dVf[sz(f)] = cut.timeIntegratedFaceFlux(f, x0, n0, Un0, f0, dt, ph, magSf_[sz(f)]);
+                // Neighbours and their neighbours may need bounding too.
+                checkBounding[sz(other)] = 1;
+                for (label k = cellCellOffsets_[sz(other)]; k < cellCellOffsets_[sz(other) + 1]; ++k)
+                    checkBounding[sz(cellCells_[sz(k)])] = 1;
+            } else {
+                bsFaces.push_back({f, x0, n0, Un0, f0});
+            }
+        }
+    }
+    for (const BoundaryFace& b : bsFaces) {
+        if (emptyFace(b.f)) continue;
+        const scalar ph = phi[sz(b.f)];
+        if (ph > 10 * kSmall) dVf[sz(b.f)] = cut.timeIntegratedFaceFlux(b.f, b.x0, b.n0, b.Un0, b.f0, dt, ph, magSf_[sz(b.f)]);
+    }
+    return nSurfaceCells;
+}
+
+void IsoAdvection::boundFromAbove(const std::vector<scalar>& a, const std::vector<scalar>& phi, scalar dt,
+                                  std::vector<scalar>& dVf, const std::vector<char>& checkBounding,
+                                  std::vector<label>& correctedFaces) const {
+    correctedFaces.clear();
+    const scalar aTol = 10 * kSmall;
+    std::vector<label> faces;
+    std::vector<scalar> dVfmax, phis;
+    for (label c = 0; c < mesh_.nCells; ++c) {
+        if (!checkBounding[sz(c)]) continue;
+        const scalar Vi = geo_.cellVolumes[sz(c)];
+        scalar alphaOvershoot = (a[sz(c)] - netFlux(dVf, c) / Vi) - scalar(1.0);
+        scalar fluidToPassOn = alphaOvershoot * Vi;
+        label nFacesToPass = 1;
+        bool firstLoop = true;
+        // Pass the surplus on through downwind faces that can take more.
+        while (alphaOvershoot > aTol && nFacesToPass > 0) {
+            faces.clear();
+            dVfmax.clear();
+            phis.clear();
+            scalar dVftot = 0;
+            nFacesToPass = 0;
+            for (label i = cellFaceOffsets_[sz(c)]; i < cellFaceOffsets_[sz(c) + 1]; ++i) {
+                const label f = cellFaces_[sz(i)];
+                const scalar ph = emptyFace(f) ? scalar(0) : phi[sz(f)];
+                const bool downwind = mesh_.owner[sz(f)] == c ? ph > 10 * kSmall : ph < -10 * kSmall;
+                if (!downwind) continue;
+                const scalar dVff = emptyFace(f) ? scalar(0) : dVf[sz(f)];
+                const scalar maxExtra = std::abs(ph * dt - dVff);
+                if (maxExtra / Vi > aTol) {
+                    faces.push_back(f);
+                    phis.push_back(ph);
+                    dVfmax.push_back(maxExtra);
+                    dVftot += std::abs(ph * dt);
+                }
+            }
+            for (std::size_t k = 0; k < faces.size(); ++k) {
+                const label f = faces[k];
+                scalar pass = fluidToPassOn * std::abs(phis[k] * dt) / dVftot;
+                nFacesToPass += static_cast<label>(pos0(dVfmax[k] - pass));
+                pass = std::min(pass, dVfmax[k]);
+                if (!emptyFace(f)) dVf[sz(f)] += sgn(phis[k]) * pass;
+                if (firstLoop) correctedFaces.push_back(f);
+            }
+            firstLoop = false;
+            alphaOvershoot = (a[sz(c)] - netFlux(dVf, c) / Vi) - scalar(1.0);
+            fluidToPassOn = alphaOvershoot * Vi;
+        }
+    }
+}
+
+void IsoAdvection::limitFluxes(const std::vector<scalar>& alpha, const std::vector<scalar>& phi, scalar dt,
+                               std::vector<scalar>& dVf, const std::vector<char>& checkBounding, Stats& stats) const {
+    const std::vector<scalar> div = surfaceIntegrate(dVf);
+    scalar mx = -std::numeric_limits<scalar>::max(), mn = std::numeric_limits<scalar>::max();
+    for (label c = 0; c < mesh_.nCells; ++c) {
+        const scalar an = alpha[sz(c)] - div[sz(c)];
+        mx = std::max(mx, an);
+        mn = std::min(mn, an);
+    }
+    const scalar maxAlphaMinus1 = mx - 1;
+    const scalar minAlpha = mn;
+    stats.minBefore = minAlpha;
+    stats.maxBefore = maxAlphaMinus1;
+    const scalar aTol = scalar(1.0e-12);
+    std::vector<label> corrected;
+    for (label n = 0; n < controls_.nAlphaBounds; ++n) {
+        if (maxAlphaMinus1 > aTol) {
+            std::vector<scalar> corr = dVf;
+            boundFromAbove(alpha, phi, dt, corr, checkBounding, corrected);
+            for (label f : corrected)
+                if (!emptyFace(f)) dVf[sz(f)] = corr[sz(f)];
+        }
+        if (minAlpha < -aTol) {
+            std::vector<scalar> alpha2(alpha.size());
+            for (std::size_t c = 0; c < alpha.size(); ++c) alpha2[c] = scalar(1.0) - alpha[c];
+            std::vector<scalar> corr(dVf.size());
+            for (std::size_t f = 0; f < dVf.size(); ++f) corr[f] = phi[f] * dt - dVf[f];
+            boundFromAbove(alpha2, phi, dt, corr, checkBounding, corrected);
+            for (label f : corrected)
+                if (!emptyFace(f)) dVf[sz(f)] = phi[sz(f)] * dt - corr[sz(f)];
+        }
+    }
+}
+
+IsoAdvection::Stats IsoAdvection::advect(std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                                         const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
+                                         const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf) {
+    const label nFaces = mesh_.nFaces(), nCells = mesh_.nCells;
+    Stats stats;
+    // Upwind volumes phi alpha_upwind dt (interpolated as OpenFOAM's
+    // upwind weights: w (aP - aN) + aN).
+    dVf.assign(sz(nFaces), 0);
+    for (label f = 0; f < nInternal_; ++f) {
+        const scalar ph = phi[sz(f)];
+        const scalar aP = alpha[sz(mesh_.owner[sz(f)])], aN = alpha[sz(mesh_.neighbour[sz(f)])];
+        const scalar w = pos0(ph);
+        dVf[sz(f)] = ph * (w * (aP - aN) + aN) * dt;
+    }
+    for (label f = nInternal_; f < nFaces; ++f) {
+        if (emptyFace(f)) continue;
+        dVf[sz(f)] = phi[sz(f)] * alphaB[sz(f - nInternal_)] * dt;
+    }
+
+    // The isosurface fluxes of the interface cells.
+    cutter_->ap = interp_->pointValues(alpha, alphaB);
+    std::vector<char> checkBounding(sz(nCells), 0);
+    stats.nSurfaceCells = timeIntegratedFlux(alpha, U, UB, phi, dt, dVf, checkBounding);
+
+    limitFluxes(alpha, phi, dt, dVf, checkBounding, stats);
+
+    const std::vector<scalar> div = surfaceIntegrate(dVf);
+    for (label c = 0; c < nCells; ++c) alpha[sz(c)] = alpha[sz(c)] - div[sz(c)];
+    scalar mx = -std::numeric_limits<scalar>::max(), mn = std::numeric_limits<scalar>::max();
+    for (label c = 0; c < nCells; ++c) {
+        mx = std::max(mx, alpha[sz(c)]);
+        mn = std::min(mn, alpha[sz(c)]);
+    }
+    stats.minAfter = mn;
+    stats.maxAfter = mx - 1;
+
+    // Non-conservative bounding: snapping and clipping.
+    const scalar snap = controls_.snapTol;
+    if (snap > 0) {
+        for (label c = 0; c < nCells; ++c) {
+            const scalar a = alpha[sz(c)];
+            alpha[sz(c)] = a * pos0(a - snap) * neg0(a - (scalar(1.0) - snap)) + pos0(a - (scalar(1.0) - snap));
+        }
+    }
+    if (controls_.clip) {
+        for (label c = 0; c < nCells; ++c) alpha[sz(c)] = std::min(scalar(1), std::max(scalar(0), alpha[sz(c)]));
+    }
+    return stats;
+}
+
+}  // namespace vela::fv

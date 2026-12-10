@@ -46,6 +46,7 @@
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
+#include "vela/solvers/inter_iso.hpp"
 #include "vela/solvers/inter_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
@@ -100,6 +101,7 @@ enum class Kind {
     driftFlux,
     twoLiquidMixing,
     interMixing,
+    interIso,
     twoPhaseEuler,
     multiphaseEuler,
     simple,
@@ -254,6 +256,8 @@ const std::vector<Application> applications = {
      "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
     {"interMixingFoam", Kind::interMixing,
      "three incompressible fluids, two of them miscible, VOF with MULES and phase-2/3 diffusion (laminar, RAS, LES)"},
+    {"interIsoFoam", Kind::interIso,
+     "two incompressible immiscible fluids, geometric VOF with isoAdvector (laminar, RAS, LES)"},
     {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
      "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
     {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
@@ -555,6 +559,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str());
             case Kind::interMixing:
                 return apps::runSolver<solvers::InterMixingSolver>(o, label.c_str());
+            case Kind::interIso:
+                return apps::runSolver<solvers::InterIsoSolver>(o, label.c_str());
             case Kind::twoPhaseEuler:
                 return apps::runSolver<solvers::TwoPhaseEulerSolver>(o, label.c_str());
             case Kind::multiphaseEuler:
