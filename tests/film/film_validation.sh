@@ -22,6 +22,11 @@
 #             to 1e-6
 #   restart   0.0025 -> 0.005 s from OpenFOAM's own 0.0025 output, compared
 #             the same way
+#   thermo    the same panel with a thermoSingleLayer film (liquid water
+#             properties, constant heat transfer coefficients to the gas
+#             and the wall) entering at 330 K over 300 K gas: also Tf, Cp,
+#             kappa and the film temperature summary
+#   thermoRestart  0.0025 -> 0.005 s of thermo from OpenFOAM's output
 #
 # Agreement is ~1e-8: the codes differ in round-off only (the linear
 # solver's multicolour Gauss-Seidel sweep), which cells at the contact line
@@ -33,7 +38,9 @@
 # film viscosity mu0 (the wall shear) by 0.1% (1e-3 -> 1.001e-3) in the
 # VelaCFD copy; both comparisons must FAIL. (The surface shear of the
 # laminar model, Cf rho_primary |Up - U|, is ~1e-5 of the wall shear here:
-# a 1% change of Cf moves the film by 1e-8 only.)
+# a 1% change of Cf moves the film by 1e-8 only.) A third control changes
+# the thermo film's gas-side heat transfer coefficient by 0.1% (100 ->
+# 100.1).
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/film/film_validation.sh <build-dir> [work-dir]
 
@@ -90,7 +97,7 @@ runVela() {
 compareSummary() {  # of-log vela-log tol
     python3 - "$1" "$2" "$3" <<'PY'
 import re, sys
-keys = ("current mass", "min/max(mag(U))", "min/max(delta)", "coverage")
+keys = ("current mass", "min/max(mag(U))", "min/max(delta)", "coverage", "min/mean/max(T)")
 def read(p):
     out = {k: [] for k in keys}
     for line in open(p):
@@ -101,6 +108,8 @@ def read(p):
 a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
 ok = True
 for k in keys:
+    if k == "min/mean/max(T)" and not a[k] and not b[k]:
+        continue  # kinematic film
     if len(a[k]) != len(b[k]) or not a[k]:
         print(f"  summary {k}: {len(a[k])} vs {len(b[k])} steps  FAILED")
         ok = False
@@ -131,11 +140,13 @@ compareTimes() {  # of-case vela-case
     echo "  time steps: $d1, identical times"
 }
 compareCase() {  # of-case vela-case times...
-    local a=$1 b=$2 ok=1
+    local a=$1 b=$2 ok=1 extra=""
     shift 2
+    grep -q "^surfaceFilmModel *thermoSingleLayer" "$a/constant/surfaceFilmProperties" && extra="Tf Cp kappa"
     for t in "$@"; do
+        # shellcheck disable=SC2086
         python3 "$FIELDS" "$b/$t/wallFilmRegion" "$a/$t/wallFilmRegion" 1e-6 \
-            Uf deltaf phi alpha contactAngle:contactForce rhof muf sigmaf || ok=0
+            Uf deltaf phi alpha contactAngle:contactForce rhof muf sigmaf $extra || ok=0
         python3 "$FIELDS" "$b/$t" "$a/$t" 1e-12 U p p_rgh T rho || ok=0
     done
     compareTimes "$a" "$b" || ok=0
@@ -196,9 +207,137 @@ if compareCase "$WORK/restart" "$WORK/restart_vela" 0.005; then echo "restart: P
     fail=1
 fi
 
-for c in ccf mu; do
+# The thermo film: the same panel with thermoSingleLayer (liquid water
+# properties, constant heat transfer coefficients 100 to the gas and 50 to
+# the wall) and water entering at 330 K over the 300 K gas.
+mk thermo
+python3 - "$WORK/thermo" <<'PY'
+import re, sys
+c = sys.argv[1]
+p = c + "/constant/surfaceFilmProperties"
+s = open(p).read()
+s = s[: s.index("surfaceFilmModel")] + """surfaceFilmModel thermoSingleLayer;
+
+region          wallFilmRegion;
+
+active          true;
+
+thermoSingleLayerCoeffs
+{
+    filmThermoModel liquid;
+    liquidCoeffs
+    {
+        useReferenceValues no;
+        liquid      H2O;
+    }
+
+    filmViscosityModel liquid;
+
+    deltaWet    1e-4;
+    hydrophilic no;
+
+    injectionModels ();
+
+    phaseChangeModel none;
+
+    radiationModel none;
+
+    upperSurfaceModels
+    {
+        heatTransferModel constant;
+        constantCoeffs
+        {
+            c0              100;
+        }
+    }
+
+    lowerSurfaceModels
+    {
+        heatTransferModel constant;
+        constantCoeffs
+        {
+            c0              50;
+        }
+    }
+
+    turbulence      laminar;
+    laminarCoeffs
+    {
+        Cf          0.001;
+    }
+
+    forces
+    (
+        thermocapillary
+        distributionContactAngle
+    );
+
+    distributionContactAngleCoeffs
+    {
+        Ccf             1;
+
+        distribution
+        {
+            type            normal;
+            normalDistribution
+            {
+                minValue        50;
+                maxValue        100;
+                expectation     75;
+                variance        100;
+            }
+        }
+
+        zeroForcePatches ();
+    }
+}
+"""
+open(p, "w").write(s)
+p = c + "/0/wallFilmRegion/Tf"
+s = open(p).read()
+s2 = re.sub(r"(inlet\s*\{\s*type\s+fixedValue;\s*value\s+uniform )300", r"\g<1>330", s)
+assert s2 != s
+open(p, "w").write(s2)
+PY
+setControl "$WORK/thermo" 0 0.005 0.0025
+runOF "$WORK/thermo"
+for c in thermo htc; do
+    rm -rf "$WORK/${c}_vela"
+    cp -r "$WORK/thermo" "$WORK/${c}_vela"
+    rm -rf "$WORK/${c}_vela"/0.0* "$WORK/${c}_vela/log.of"
+done
+edit "$WORK/htc_vela/constant/surfaceFilmProperties" "s.replace('c0              100;', 'c0              100.1;')"
+for c in thermo htc; do runVela "$WORK/${c}_vela"; done
+grep -q "^Evolving thermoSingleLayer for region wallFilmRegion" "$WORK/thermo_vela/log.vela" ||
+    { echo "vela did not evolve the thermo film"; fail=1; }
+echo "== thermo (0 -> 0.005 s)"
+if compareCase "$WORK/thermo" "$WORK/thermo_vela" 0.0025 0.005; then echo "thermo: PASS"; else
+    echo "thermo: FAIL"
+    fail=1
+fi
+
+# Restart of the thermo film from OpenFOAM's 0.0025 output (its written
+# inlet temperature has drifted from 330 K: hs keeps the fixed value it had
+# at the start, divided by the Cp of each step).
+rm -rf "$WORK/thermoRestart"
+cp -r "$WORK/thermo" "$WORK/thermoRestart"
+rm -rf "$WORK/thermoRestart/0" "$WORK/thermoRestart/0.005" "$WORK/thermoRestart/log.of"
+edit "$WORK/thermoRestart/system/controlDict" "re.sub(r'\nstartTime\s+[^;]*;', '\nstartTime 0.0025;', s)"
+rm -rf "$WORK/thermoRestart_vela"
+cp -r "$WORK/thermoRestart" "$WORK/thermoRestart_vela"
+runOF "$WORK/thermoRestart"
+runVela "$WORK/thermoRestart_vela"
+echo "== thermoRestart (0.0025 -> 0.005 s)"
+if compareCase "$WORK/thermoRestart" "$WORK/thermoRestart_vela" 0.005; then echo "thermoRestart: PASS"; else
+    echo "thermoRestart: FAIL"
+    fail=1
+fi
+
+for c in ccf mu htc; do
     echo "== must-fail control: $c"
-    if compareCase "$WORK/rivulet" "$WORK/${c}_vela" 0.0025 0.005 > "$WORK/$c.compare" 2>&1; then
+    ref=rivulet
+    [ $c = htc ] && ref=thermo
+    if compareCase "$WORK/$ref" "$WORK/${c}_vela" 0.0025 0.005 > "$WORK/$c.compare" 2>&1; then
         cat "$WORK/$c.compare"
         echo "control $c: the comparison passed (it must fail)  FAIL"
         fail=1
