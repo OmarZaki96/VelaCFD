@@ -2488,10 +2488,12 @@ void KinematicCloud::readProperties() {
                 if (film_.parcelsPerSplash < 1 || film_.parcelsPerSplash > kMaxSplash)
                     refuse("parcelsPerSplash", rel + ": parcelsPerSplash must be 1 to " + std::to_string(kMaxSplash));
                 if (reacting_.liquids.liquids.empty())
-                    throw std::runtime_error(rel + ": splashBai needs the carrier's liquids (thermophysicalProperties)");
+                    throw std::runtime_error(rel +
+                                             ": splashBai needs the carrier's liquids (thermophysicalProperties)");
             }
         } else if (fm != "none") {
-            refuse("surfaceFilmModel", rel + ": surfaceFilmModel " + fm + " is not supported yet (none, thermoSurfaceFilm)");
+            refuse("surfaceFilmModel",
+                   rel + ": surfaceFilmModel " + fm + " is not supported yet (none, thermoSurfaceFilm)");
         }
     }
     noneModel("stochasticCollisionModel");
@@ -2928,7 +2930,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const bool filmK = film_.interaction >= 0 && film_.patch >= 0 && !correct;
     const bool filmSplash = filmK && film_.interaction == 2;
     const bool kids =
-        (thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6) && !correct) || filmSplash;
+        (thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6) && !correct) ||
+        filmSplash;
     const label childCap = kids ? n * (filmSplash ? film_.parcelsPerSplash : 1) + 256 : 0;
     if (kids) {
         childCount_.assign(std::vector<label>{0});
@@ -3393,12 +3396,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     const double Wec = (dry ? fAdry : fAwet) * std::pow(La, -0.183);
                                     double mRatio = -1;
                                     if (dry) {
-                                        if (We < Wec)
-                                            {
+                                        if (We < Wec) {
                                             absorb = true;
                                             absorbM = scalar(mTot);
-                                        }
-                                        else
+                                        } else
                                             mRatio = 0.2 + 0.6 * rndD[0].sample01();
                                     } else if (We < 2) {
                                         {
@@ -3421,7 +3422,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     } else {
                                         mRatio = 0.2 + 0.9 * rndD[0].sample01();
                                     }
-                                                                        if (mRatio >= 0) {
+                                    if (mRatio >= 0) {
                                         // splashInteraction
                                         CloudRandom& rg = rndD[0];
                                         Vec3 t1{};
@@ -3460,9 +3461,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const double EKs = EKIn + ESigmaIn - ESigmaSec - Ed;
                                         if (EKs <= 0) {
                                             {
-                                            absorb = true;
-                                            absorbM = scalar(mTot);
-                                        }
+                                                absorb = true;
+                                                absorbM = scalar(mTot);
+                                            }
                                         } else {
                                             const double logD = std::log(double(d));
                                             const double coeff2 = std::log(dNew[0]) - logD + 1e-150;
@@ -3482,8 +3483,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                 const double thetaSi = (rg.sample01() * (50 - 5) + 5) * kPiD / 180;
                                                 const scalar al = scalar(std::sin(thetaSi));
                                                 const scalar dc = scalar(std::cos(thetaSi));
-                                                const Vec3 nrm = al * (t1 * scalar(std::cos(phiSi)) +
-                                                                       t2 * scalar(std::sin(phiSi)));
+                                                const Vec3 nrm =
+                                                    al * (t1 * scalar(std::cos(phiSi)) + t2 * scalar(std::sin(phiSi)));
                                                 Vec3 dir = dc * nfm;
                                                 dir += nrm;
                                                 dir = dir / std::sqrt(dotOF(dir, dir));
@@ -3492,8 +3493,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                 bool okc = true;
                                                 track(m, sc, fr * (posC - posCf), 0, okc);
                                                 if (!okc) ok = false;
-                                                Vec3 Uc2 = dir * scalar(magCfUt + magUns0 * (std::log(dNew[q]) - logD) /
-                                                                                       coeff2);
+                                                Vec3 Uc2 = dir * scalar(magCfUt +
+                                                                        magUns0 * (std::log(dNew[q]) - logD) / coeff2);
                                                 if (gd0 == -1 && nGD < 3) Uc2.x = 0;
                                                 if (gd1 == -1 && nGD < 3) Uc2.y = 0;
                                                 if (gd2 == -1 && nGD < 3) Uc2.z = 0;
@@ -4183,8 +4184,9 @@ void KinematicCloud::readLookupTable(Injector& in, const std::string& rel, const
         const auto phN = [&](int id) { return rs.phases[static_cast<std::size_t>(id)].Y0.size(); };
         if (r.Y.size() != 3 || r.YGas.size() != phN(rs.idGas) || r.YLiquid.size() != phN(rs.idLiquid) ||
             r.YSolid.size() != phN(rs.idSolid))
-            throw std::runtime_error(path + ": the mass fraction lists of an injector do not match the cloud's "
-                                            "composition phases");
+            throw std::runtime_error(path +
+                                     ": the mass fraction lists of an injector do not match the cloud's "
+                                     "composition phases");
         // updateMesh: findCellAtPosition (which may nudge the position).
         r.cell = findCellAtPosition(r.x);
         if (r.cell < 0)
@@ -4278,10 +4280,9 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     else if (type == "reactingMultiphaseLookupTableInjection" && reacting_.kind == CloudKind::reactingMultiphase)
         in.type = 3;
     else
-        refuse("injectionModels",
-               rel + ": injection model " + type +
-                   " is not supported yet (manualInjection, patchInjection, coneNozzleInjection; "
-                   "reactingMultiphaseLookupTableInjection in reacting multiphase clouds)");
+        refuse("injectionModels", rel + ": injection model " + type +
+                                      " is not supported yet (manualInjection, patchInjection, coneNozzleInjection; "
+                                      "reactingMultiphaseLookupTableInjection in reacting multiphase clouds)");
     in.minParticlesPerParcel = d.getOrDefault<double>("minParticlesPerParcel", 1.0);
     in.injectorId = d.getOrDefault<label>("injectorID", -1);
     if (!active_) {
@@ -4663,8 +4664,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // ReactingMultiphaseLookupTableInjection: parcelsPerSecond
                 // per injector, the injectors' volume flow rates
                 if (t0 >= 0.0 && t0 < in.duration) {
-                    newParcels = static_cast<label>(
-                        std::floor(double(in.table.size()) * (t1 - t0) * in.parcelsPerSecond));
+                    newParcels =
+                        static_cast<label>(std::floor(double(in.table.size()) * (t1 - t0) * in.parcelsPerSecond));
                     for (const Injector::TableRow& r : in.table) volume += r.mDot / r.rho * (t1 - t0);
                 }
             } else if (t0 >= 0.0 && t0 < in.duration) {
@@ -4735,9 +4736,9 @@ void KinematicCloud::inject(double time, double deltaT) {
                     if (!patchInjectionPosition(in, p, cell)) continue;
                 }
                 const Injector::TableRow* row =
-                    in.type == 3 ? &in.table[static_cast<std::size_t>(k * static_cast<label>(in.table.size()) /
-                                                                      newParcels)]
-                                 : nullptr;
+                    in.type == 3
+                        ? &in.table[static_cast<std::size_t>(k * static_cast<label>(in.table.size()) / newParcels)]
+                        : nullptr;
                 // constrainToMeshCentre (2-D)
                 if (nGD <= 2) {
                     if (gD[0] == -1) p.x = mid.x;
@@ -4996,9 +4997,10 @@ void KinematicCloud::injectSteady(double time) {
     for (Injector& in : injectors_) {
         if (time < in.SOI) continue;
         if (in.type == 2 || in.type == 3)
-            refuse("injectionModels", "cloud " + name_ + ": " +
-                                          (in.type == 2 ? "coneNozzleInjection" : "reactingMultiphaseLookupTableInjection") +
-                                          " in a steady cloud is not supported yet");
+            refuse("injectionModels",
+                   "cloud " + name_ + ": " +
+                       (in.type == 2 ? "coneNozzleInjection" : "reactingMultiphaseLookupTableInjection") +
+                       " in a steady cloud is not supported yet");
         in.massTotal = in.massFlowRate.value(time);
         in.time0 = 0;
         label added = 0;

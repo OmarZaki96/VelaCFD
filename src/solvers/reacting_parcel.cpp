@@ -258,8 +258,7 @@ void ReactingParcelSolver::evolveCloud() {
     if (!simple_ && !coal_) log_ << "Evolving " << cloud_->name() << "\n";
     const bool filmCloud = film_ && cloud_->surfaceFilmModel();
     const fv::FvContext& ctx = *ctx_;
-    const Patch* filmPatch =
-        filmCloud ? &ctx.patches()[static_cast<std::size_t>(film_->primaryPatch())] : nullptr;
+    const Patch* filmPatch = filmCloud ? &ctx.patches()[static_cast<std::size_t>(film_->primaryPatch())] : nullptr;
     if (filmCloud) {
         // ThermoSurfaceFilm: the film thickness (SurfaceFilmModel::inject
         // caches it before the injection) and the carrier velocity on the
