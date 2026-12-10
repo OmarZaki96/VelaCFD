@@ -85,27 +85,100 @@ void reorderPhase(CompositionPhase& ph, const std::vector<std::string>& names, c
 void readSolids(const io::Dictionary& sd, ReactingSettings& s, const std::string& rel) {
     for (const std::string& k : sd.keys()) {
         SolidProps p;
-        if (k == "C" || k == "ash")
-            p = SolidProps{2010, 710, 0.04, 0.0, 1.0, 12.011};
-        else if (k == "CaCO3")
-            p = SolidProps{2710, 850, 1.3, 0.0, 1.0, 100.086};
-        else
-            refuse("solids", rel + ": solid " + k + " (C, ash, CaCO3 are supported)");
+        auto builtInProps = [&]() {
+            if (k == "C" || k == "ash") return SolidProps{2010, 710, 0.04, 0.0, 1.0, 12.011};
+            if (k == "CaCO3") return SolidProps{2710, 850, 1.3, 0.0, 1.0, 100.086};
+            refuse("solids", rel + ": solid " + k + " (built-in: C, ash, CaCO3; others need defaultCoeffs no)");
+            return SolidProps{};
+        };
         if (const io::Dictionary* d = sd.findDict(k)) {
-            if (d->found("defaultCoeffs")) refuse("solids", rel + ": solid " + k + ": defaultCoeffs is not supported");
-            p.rho = d->getOrDefault<double>("rho", p.rho);
-            p.Cp = d->getOrDefault<double>("Cp", p.Cp);
-            p.kappa = d->getOrDefault<double>("kappa", d->getOrDefault<double>("K", p.kappa));
-            if (d->found("Hf")) d->findEntry("Hf")->markUsed();  // v1912 reads "Hf_"
-            p.emissivity = d->getOrDefault<double>("emissivity", p.emissivity);
-            p.W = d->getOrDefault<double>("W", p.W);
-        } else if (const io::Entry* e = sd.findEntry(k)) {
-            e->markUsed();
+            if (d->found("defaultCoeffs")) {
+                // solidProperties::New: defaultCoeffs yes, the built-in
+                // solid; no, every property from <name>Coeffs (or the
+                // dictionary itself), Hf included.
+                if (d->get<bool>("defaultCoeffs")) {
+                    p = builtInProps();
+                } else {
+                    const io::Dictionary* c = d->findDict(k + "Coeffs");
+                    const io::Dictionary& cd = c ? *c : *d;
+                    p.rho = cd.get<double>("rho");
+                    p.Cp = cd.get<double>("Cp");
+                    p.kappa = cd.found("kappa") ? cd.get<double>("kappa") : cd.get<double>("K");
+                    p.Hf = cd.get<double>("Hf");
+                    p.emissivity = cd.get<double>("emissivity");
+                    p.W = cd.get<double>("W");
+                }
+            } else {
+                p = builtInProps();
+                p.rho = d->getOrDefault<double>("rho", p.rho);
+                p.Cp = d->getOrDefault<double>("Cp", p.Cp);
+                p.kappa = d->getOrDefault<double>("kappa", d->getOrDefault<double>("K", p.kappa));
+                if (d->found("Hf")) d->findEntry("Hf")->markUsed();  // v1912 reads "Hf_"
+                p.emissivity = d->getOrDefault<double>("emissivity", p.emissivity);
+                p.W = d->getOrDefault<double>("W", p.W);
+            }
+        } else {
+            p = builtInProps();
+            if (const io::Entry* e = sd.findEntry(k)) e->markUsed();
         }
         if (s.solids.size() >= static_cast<std::size_t>(kMaxSolids)) refuse("solids", rel + ": too many solids");
         s.solidNames.push_back(k);
         s.solids.push_back(p);
     }
+}
+
+// ReactingHeterogeneousCloud: heterogeneousReactingModel (none or
+// MUCSheterogeneousRate) and the checks of ReactingHeterogeneousCloud::
+// checkParcelProperties (solid parcels only, no liquids).
+void readHeterogeneous(ReactingSettings& s, const io::Dictionary& sm, const io::Dictionary& cp,
+                       const CompositionPhase& sp, const std::string& rel) {
+    HeterogeneousSettings& h = s.hetero;
+    if (s.YMixture0[static_cast<std::size_t>(s.idSolid)] != 1.0 ||
+        s.YMixture0[static_cast<std::size_t>(s.idGas)] != 0.0 ||
+        s.YMixture0[static_cast<std::size_t>(s.idLiquid)] != 0.0)
+        refuse("compositionModel", rel + ": heterogeneous parcels must be all solid (YSolidTot0 1)");
+    if (!s.liquids.names.empty())
+        refuse("compositionModel", rel + ": heterogeneous clouds cannot have thermophysicalProperties liquids");
+    const std::string m = sm.getOrDefault<std::string>("heterogeneousReactingModel", "none");
+    if (m == "none") {
+        h.nF = 0;
+        if (cp.found("hRetentionCoeff")) cp.findEntry("hRetentionCoeff")->markUsed();
+        return;
+    }
+    if (m != "MUCSheterogeneousRate")
+        refuse("heterogeneousReactingModel",
+               rel + ": heterogeneous reacting model " + m + " (none, MUCSheterogeneousRate)");
+    h.model = 1;
+    // Demand-driven constants, read once the model runs.
+    h.hRetentionCoeff = cp.get<double>("hRetentionCoeff");
+    if (h.hRetentionCoeff < 0 || h.hRetentionCoeff > 1)
+        refuse("hRetentionCoeff", rel + ": hRetentionCoeff must be in the range 0 to 1");
+    const io::Dictionary& c = sm.subDict(m + "Coeffs");
+    h.nF = c.getOrDefault<int>("nF", 1);
+    h.D12 = c.get<double>("D12");
+    h.epsilon = c.get<double>("epsilon");
+    h.gamma = c.get<double>("gamma");
+    h.sigma = c.get<double>("sigma");
+    h.E = c.get<double>("E");
+    h.A = c.get<double>("A");
+    h.Aeff = c.get<double>("Aeff");
+    h.Ea = c.get<double>("Ea");
+    h.nuFuel = c.get<double>("nuFuel");
+    h.nuOx = c.get<double>("nuOx");
+    h.nuProd = c.get<double>("nuProd");
+    // The O2 entry is never read (the carrier specie is named O2).
+    if (c.found("O2")) c.findEntry("O2")->markUsed();
+    auto local = [&](const std::string& key) {
+        const std::string n = c.get<std::string>(key);
+        for (std::size_t i = 0; i < sp.names.size(); ++i)
+            if (sp.names[i] == n) return static_cast<int>(i);
+        refuse("heterogeneousReactingModel", rel + ": " + key + " " + n + " is not a solid parcel component");
+        return -1;
+    };
+    h.fuel = local("fuel");
+    h.prod = local("product");
+    if (h.nF < 1 || h.fuel >= h.nF)
+        refuse("heterogeneousReactingModel", rel + ": nF must be larger than the fuel's solid index");
 }
 
 bool switchOn(const std::string& v) { return v == "on" || v == "true" || v == "yes" || v == "y" || v == "1"; }
@@ -114,9 +187,10 @@ bool switchOn(const std::string& v) { return v == "on" || v == "true" || v == "y
 
 int ReactingSettings::nY() const {
     if (kind == CloudKind::reacting) return phases.empty() ? 0 : static_cast<int>(phases[0].names.size());
-    if (kind == CloudKind::reactingMultiphase) {
+    if (kind == CloudKind::reactingMultiphase || kind == CloudKind::heterogeneous) {
         int n = 3;
         for (const CompositionPhase& p : phases) n += static_cast<int>(p.names.size());
+        if (kind == CloudKind::heterogeneous) n += hetero.nF;
         return n;
     }
     return 0;
@@ -235,8 +309,10 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
             refuse("solids", rel + ": the parcels' solid components need thermophysicalProperties solids");
         reorderPhase(sp, s.solidNames, "solids", rel);
         const CompositionPhase& gp = s.phases[static_cast<std::size_t>(s.idGas)];
+        if (kind == CloudKind::heterogeneous) readHeterogeneous(s, sm, cp, sp, rel);
         CoalSettings& cs = s.coal;
-        // Devolatilisation.
+        // Devolatilisation (ReactingMultiphaseCloud only).
+        if (kind == CloudKind::reactingMultiphase) {
         const std::string dv = sm.getOrDefault<std::string>("devolatilisationModel", "none");
         if (dv == "constantRateDevolatilisation") {
             cs.devol = 1;
@@ -283,6 +359,7 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         } else if (sr != "none") {
             refuse("surfaceReactionModel",
                    rel + ": surface reaction model " + sr + " (none, COxidationKineticDiffusionLimitedRate)");
+        }
         }
     }
     // The liquid phase's components must be liquids of the thermo, in the
@@ -363,6 +440,13 @@ void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carr
         const std::string& n = s.liquids.names[static_cast<std::size_t>(p.liqId[k])];
         p.carrierId[k] = find(n);
         if (p.carrierId[k] < 0) refuse("activeLiquids", rel + ": active liquid " + n + " is not a carrier specie");
+    }
+    HeterogeneousSettings& h = s.hetero;
+    if (h.model != 0) {
+        h.O2 = find("O2");
+        if (h.O2 < 0) refuse("heterogeneousReactingModel", rel + ": MUCSheterogeneousRate needs a carrier O2");
+        if (!props) throw std::logic_error("mapCarrierSpecies: the heterogeneous reaction needs the carrier thermo");
+        h.WO2 = double((*props)[static_cast<std::size_t>(h.O2)].W);
     }
     CoalSettings& cs = s.coal;
     if (cs.surface) {

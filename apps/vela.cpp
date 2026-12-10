@@ -153,6 +153,7 @@ enum class Kind {
     dsmc,
     dsmcInitialise,
     reactingParcel,
+    reactingHeterogenousParcel,
     spray,
     simpleReactingParcel,
     coalChemistry,
@@ -231,6 +232,9 @@ const std::vector<Application> applications = {
     {"reactingParcelFoam", Kind::reactingParcel,
      "transient compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer and "
      "evaporation, one- or two-way coupled; -cloud <name>)"},
+    {"reactingHeterogenousParcelFoam", Kind::reactingHeterogenousParcel,
+     "reactingParcelFoam with a heterogeneous reacting cloud: solid parcels whose components react with the "
+     "carrier's O2 (MUCSheterogeneousRate, e.g. iron oxide reduction; -cloud <name>)"},
     {"simpleReactingParcelFoam", Kind::simpleReactingParcel,
      "steady compressible reacting flow (SIMPLE) with one reacting multiphase parcel cloud tracked in steady mode "
      "(stochastic turbulent dispersion, heat transfer and evaporation, two-way coupled)"},
@@ -642,6 +646,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::DPMSolver>(o, label.c_str());
             case Kind::reactingParcel:
                 if (!o.cloud.empty()) solvers::ReactingParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str());
+            case Kind::reactingHeterogenousParcel:
+                if (!o.cloud.empty()) solvers::ReactingParcelSolver::cloudName() = o.cloud;
+                solvers::ReactingParcelSolver::heterogeneous() = true;
                 return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str());
             case Kind::spray:
                 return apps::runSolver<solvers::SpraySolver>(o, label.c_str());

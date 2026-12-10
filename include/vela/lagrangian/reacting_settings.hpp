@@ -23,6 +23,7 @@ enum class CloudKind : int {
     reacting = 1,            // ReactingCloud (sprayFoam's parcels): one phase
     reactingMultiphase = 2,  // ReactingMultiphaseCloud (reactingParcelFoam)
     thermo = 3,              // ThermoCloud (coalChemistryFoam's limestone)
+    heterogeneous = 4,       // ReactingHeterogeneousCloud (reactingHeterogenousParcelFoam)
 };
 
 // solidProperties of the carrier thermo's solids (SLGThermo): rho, Cp,
@@ -47,6 +48,20 @@ struct CoalSettings {
     double hRetentionCoeff = 0, Sb = 0, C1 = 0, C2 = 0, E = 0;
     int CsLocal = -1, O2 = -1, CO2 = -1;  // solid C; carrier O2, CO2
     double WC = 0, WO2 = 0, HcCO2 = 0;      // set with the carrier species
+};
+
+// Heterogeneous reaction of ReactingHeterogeneous parcels
+// (MUCSheterogeneousRate): nuFuel fuel(s) + nuOx O2 -> nuProd product(s),
+// with nF progress variables per parcel.
+struct HeterogeneousSettings {
+    int model = 0;  // 0 none, 1 MUCSheterogeneousRate
+    int nF = 1;
+    double hRetentionCoeff = 0;
+    double D12 = 0, epsilon = 0, gamma = 0, sigma = 0, E = 0, A = 0, Aeff = 0, Ea = 0;
+    double nuFuel = 0, nuOx = 0, nuProd = 0;
+    int fuel = -1, prod = -1;  // local solid ids
+    int O2 = -1;               // carrier O2
+    double WO2 = 0;
 };
 
 // One phase of the composition model (phases list entry).
@@ -94,9 +109,11 @@ struct ReactingSettings {
     std::vector<std::string> solidNames;
     std::vector<SolidProps> solids;
     CoalSettings coal;
+    HeterogeneousSettings hetero;
     // Per parcel mass fractions: reacting: the phase's components;
     // multiphase: 3 phase fractions, then the gas, liquid and solid
-    // components.
+    // components; heterogeneous: as multiphase, then the nF progress
+    // variables F.
     int nY() const;
     // Offsets into a parcel's Y of the components of phase k (multiphase).
     int phaseOffset(int k) const;

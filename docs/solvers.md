@@ -49,6 +49,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaDPM`, `vela` | `DPMFoam` | a coupled kinematic cloud in a laminar incompressible continuous phase, with the parcels' volume fraction; see [lagrangian.md](lagrangian.md) | laminar |
 | `velaMPPIC`, `vela` | `MPPICFoam` | DPMFoam with an MPPIC cloud (packing, damping and isotropy models); see [lagrangian.md](lagrangian.md) | laminar |
 | `vela` | `reactingParcelFoam` | compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer, liquid evaporation; one- or two-way coupled); see [lagrangian.md](lagrangian.md) | laminar |
+| `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`); see [lagrangian.md](lagrangian.md) | laminar |
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting flow with a steady two-way coupled reacting parcel cloud (dispersion, evaporation); see [lagrangian.md](lagrangian.md) | `SIMPLE` |
 | `vela` | `coalChemistryFoam` | transonic compressible reacting flow with a coal cloud (devolatilisation, char burnout, radiation) and a limestone cloud, P1 radiation with cloud absorption; see [lagrangian.md](lagrangian.md) | `PIMPLE` |
 | `vela` | `simpleCoalParcelFoam` | steady compressible reacting flow with a steady coal cloud (devolatilisation, char burnout, radiation); see [lagrangian.md](lagrangian.md) | `SIMPLE` |

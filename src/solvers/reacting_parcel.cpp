@@ -24,6 +24,11 @@ std::string& ReactingParcelSolver::cloudName() {
     return name;
 }
 
+bool& ReactingParcelSolver::heterogeneous() {
+    static bool on = false;
+    return on;
+}
+
 ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple,
                                            bool coal, bool coalModels)
     : ReactingSolver(caseDir, log, !spray && !coal, false, !spray && !simple && !coal, simple, coal),
@@ -36,6 +41,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                             : simpleCoal_ ? "simpleCoalParcelFoam"
                             : simple      ? "simpleReactingParcelFoam"
                             : coal        ? "coalChemistryFoam"
+                            : heterogeneous() ? "reactingHeterogenousParcelFoam"
                                           : "reactingParcelFoam";
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
     if (parallel::active())
@@ -87,7 +93,10 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         : coal   ? std::string("coalCloud1")
                  : cloudName(),
         case_, *trackMesh_, g_, log_, "", false,
-        spray ? lagrangian::CloudKind::reacting : lagrangian::CloudKind::reactingMultiphase, spray);
+        spray                        ? lagrangian::CloudKind::reacting
+        : parcelFoam && heterogeneous() ? lagrangian::CloudKind::heterogeneous
+                                        : lagrangian::CloudKind::reactingMultiphase,
+        spray);
     if (coal) {
         log_ << "\nConstructing limestone cloud\n";
         limestone_ = std::make_unique<lagrangian::KinematicCloud>("limestoneCloud1", case_, *trackMesh_, g_, log_, "",

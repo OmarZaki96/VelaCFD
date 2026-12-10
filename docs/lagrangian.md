@@ -15,6 +15,7 @@ summary and patch statistics are copied back to the host.
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
 | `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
+| `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with a heterogeneous reacting cloud: solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`, e.g. magnetite to hematite); validated on the rectangularDuct tutorial |
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `sprayFoam` | two-way coupled spray (cone nozzle injection, evaporation, Bird correction, ReitzDiwakar breakup) with chemistry and PaSR combustion; validated on the aachenBomb tutorial |
 | `vela` | `coalChemistryFoam` | transonic compressible reacting carrier (PIMPLE, RAS, PaSR) with two clouds: coal (devolatilisation, char burnout, parcel radiation) and limestone (thermo-only), P1 radiation with cloud absorption and emission; validated on the simplifiedSiwek tutorial |
@@ -28,6 +29,7 @@ vela -case hopperAir                       # application uncoupledKinematicParce
 vela -case Goldschmidt                     # application DPMFoam
 vela -case column                          # application MPPICFoam
 vela -case parcelInBox                     # application reactingParcelFoam
+vela -case rectangularDuct                 # application reactingHeterogenousParcelFoam
 vela -case aachenBomb                      # application sprayFoam
 vela -case verticalChannel                 # application simpleReactingParcelFoam
 vela -case simplifiedSiwek                 # application coalChemistryFoam
@@ -115,6 +117,30 @@ is constructed but never solved; `stochasticDispersionRAS` and
 U) & Sf`) and the turbulence fields are written unchanged, as OpenFOAM
 does. Not supported: `rhoThermo`, multi-component mixtures, other
 dispersion models and `-parallel`.
+
+## reactingHeterogenousParcelFoam cases
+
+reactingParcelFoam's carrier with a `ReactingHeterogeneousCloud`: pure
+solid parcels (`singleMixtureFraction` with `YSolidTot0 1`; no
+thermophysical liquids) whose solids react with the carrier's O2. The
+reaction model is `MUCSheterogeneousRate` (`nuFuel fuel + nuOx O2 ->
+nuProd product`, a shrinking unreacted core with film diffusion
+`D12`, product-layer diffusion `D12 epsilon/gamma` and the surface rate
+`A exp(-Ea/(R T))`), or `none`. Each parcel carries `nF` progress
+variables `F` (only the fuel's is used); the reaction heat `Hf(product) -
+Hf(fuel)` goes to the parcel (fraction `hRetentionCoeff (1 - (T/TMax)^2)`)
+or the carrier, and the O2 taken leaves the carrier with its enthalpy.
+Parcels keep their volume (`constantVolume true`) or their density. The
+solids come from `thermophysicalProperties` `solids`, with
+`defaultCoeffs no` and a `<name>Coeffs` dictionary (`rho`, `Cp`, `kappa`,
+`Hf`, `emissivity`, `W`) or `defaultCoeffs yes` (C, ash, CaCO3).
+
+v1912 details reproduced: the `O2` coefficient is not read (the carrier
+specie must be named O2); each `F<i>` file holds the last parcel's value
+for every parcel; a restart reads `F0` only and every parcel burns again
+(`canCombust 1`); the reaction mass is written as
+`heterogeneousReactionModel { mass ...; }`. Not supported: other
+heterogeneous models, surface films and `-parallel`.
 
 ## Particle collisions (pairCollision)
 
@@ -456,6 +482,18 @@ all to 0.1 s, and a restart from OpenFOAM's
 0.05 s output match parcel by parcel bit for bit (the gate allows 1e-9),
 with the carrier fields and every step's cloud summary; a run with the
 Sutherland coefficient changed by 0.1% must fail.
+
+`tests/lagrangian/heterogeneous_validation.sh <build-dir>` (about 20 s)
+runs reactingHeterogenousParcelFoam on the rectangularDuct tutorial
+(magnetite parcels oxidising in hot air, kOmegaSST, `gradientDispersionRAS`,
+patch injection) with the mesh coarsened to 30x8x4 cells, a fixed 0.02 s
+step and linear solvers converged to 1e-14: the tutorial's cloud,
+shrinking parcels (`constantVolume false`, `hRetentionCoeff 0.5`), each
+for 50 steps, and a restart from OpenFOAM's 0.5 s output. Every parcel
+(temperature, Cp, `F0`, the solid fractions, density, position, velocity),
+the carrier fields, the cloud sources, the reaction mass and every step's
+cloud summary match OpenFOAM to 1e-13 (the gate allows 1e-9, sources
+1e-8). A run with `D12` changed by 0.1% must fail.
 
 `tests/lagrangian/collision_validation.sh <build-dir>` runs the tutorial
 as it is (pairCollision, 3300 glass beads falling into the hopper and

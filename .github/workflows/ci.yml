@@ -200,6 +200,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/lagrangian/uncoupled_kinematic_validation.sh build "$RUNNER_TEMP/uncoupled-kinematic"
+      - name: Heterogeneous reacting cloud (reactingHeterogenousParcelFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/heterogeneous_validation.sh build "$RUNNER_TEMP/heterogeneous"
       - name: Molecular dynamics (mdFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

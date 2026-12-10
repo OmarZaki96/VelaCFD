@@ -28,6 +28,9 @@ class ReactingParcelSolver : public ReactingSolver {
 public:
     // -cloud <name> (set by the app before construction).
     static std::string& cloudName();
+    // reactingHeterogenousParcelFoam: the cloud is a
+    // ReactingHeterogeneousCloud (set by the app before construction).
+    static bool& heterogeneous();
 
     ReactingParcelSolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, false) {}
     ~ReactingParcelSolver() override;

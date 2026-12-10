@@ -416,6 +416,10 @@ struct ReactingKernel {
     // and the devolatilisation and surface reaction models.
     SolidProps sol[kMaxSolids] = {};
     CoalSettings coal;
+    // ReactingHeterogeneousParcel: the heterogeneous reaction model and the
+    // offset of the progress variables F in Y.
+    HeterogeneousSettings het;
+    int offF = 0;
     // Cloud radiation: the parcels' emissivity, Stefan-Boltzmann and the
     // incident radiation G of the cells.
     bool radiation = false;
@@ -1091,6 +1095,160 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
     return res;
 }
 
+// ReactingHeterogeneousParcel::calc: the heterogeneous reaction
+// (MUCSheterogeneousRate) of a pure solid parcel, the solid mass and
+// diameter (or density) update, heat transfer, the solids' heat capacity,
+// then the velocity. A parcel below minParcelMass vanishes without
+// sources.
+VELA_HD inline ReactingStepResult heterogeneousStep(const ReactingKernel& K, label cell, scalar dt, scalar rhoc0,
+                                                    const Vec3& Uc, scalar muc, scalar np0, scalar& d, scalar& rhoP,
+                                                    scalar& T, scalar& Cp, scalar* Y, Vec3& Up, int dragModel,
+                                                    scalar ac, bool grav, const Vec3& g, int integ,
+                                                    ReactingSources* S, const int* geomD, label canCombust) {
+    const double pi = 3.14159265358979323846;
+    ReactingStepResult res{true, 0};
+    if (S) {
+        for (int k = 0; k < kMaxSrcM; ++k) S->m[k] = 0;
+        S->U = Vec3{0, 0, 0};
+        S->UCoeff = 0;
+        S->hs = 0;
+        S->hsCoeff = 0;
+        S->exact = true;
+        S->ev.n = 0;
+        S->ev.withU = true;
+        S->ev.absorbed = false;
+        S->ev.radA = S->ev.radT4 = S->ev.radAT4 = 0;
+        S->dU = Vec3{0, 0, 0};
+        S->dhs = 0;
+    }
+    const HeterogeneousSettings& hs = K.het;
+    double Tc = K.corrected ? K.TcCorr : double(K.Tc[cell]);
+    if (Tc < K.TMin) Tc = K.TMin;
+    const double Cpc = K.corrected ? K.CpcCorr : double(K.Cpc[cell]);
+    double pc = K.pc[cell];
+    if (pc < K.pMin) pc = K.pMin;
+    const double rhoc = rhoc0;
+    const double d0 = d, T0 = T;
+    const double mass0 = double(rhoP) * (pi / 6.0 * (d0 * d0 * d0));
+    const SurfaceValues sv = surfaceValues(T0, Tc, rhoc, muc, K.kappac[cell], Cpc, K.TMin);
+    double Res = parcelRe(scalar(sv.rhos), Up, Uc, scalar(d0), scalar(sv.mus));
+    scalar* YS = Y + K.offS;
+    scalar* F = Y + K.offF;
+    double Sh = 0, dhsTrans = 0;
+    double dMassSolid[kMaxSolids] = {};
+    double dmO2 = 0;
+    if (hs.model != 0 && canCombust == 1) {
+        double hReaction = 0;
+        const double fComb = double(YS[hs.fuel]);
+        const double Cb = fComb < kThermoSmall ? 0.0 : double(K.gas.Y[hs.O2][cell]) * rhoc / hs.WO2;
+        if (!(fComb < kThermoSmall) && !(Cb < kThermoSmall)) {
+            const double WFuel = K.sol[hs.fuel].W, WProd = K.sol[hs.prod].W;
+            const double k = hs.A * std::exp(-hs.Ea / (kThermoRR * T0));
+            const double Deff = hs.D12 * hs.epsilon / hs.gamma;
+            const double Sc = (sv.mus / sv.rhos) / (hs.D12 + kThermoRootVSmall);
+            const double alpha = (2.0 + 0.6 * std::sqrt(Res) * std::cbrt(Sc)) * hs.D12 / (d0 + kThermoRootVSmall);
+            const double r = d0 / 2;
+            const double f = F[hs.fuel];
+            const double rhof = K.sol[hs.fuel].rho;
+            const double deltaRho0 = (hs.nuOx / hs.nuFuel) * rhof / WFuel;
+            const double c1f = std::cbrt(1 - f);
+            const double dfdt = hs.Aeff * (Cb / deltaRho0) /
+                                ((r / 3 / alpha + (r * r) * (1 / c1f - 1) / 3 / Deff) -
+                                 (1 / (c1f * c1f)) * r / k / hs.sigma / hs.E / 3);
+            F[hs.fuel] = scalar(double(F[hs.fuel]) + dfdt * dt);
+            const double ri = r * c1f;
+            const double dridt = -dfdt * (((r * r) * r) / 3) / (ri * ri);
+            const double q02 = deltaRho0 * 4 * pi * (ri * ri) * dridt;
+            const double dOmega = q02 * dt;
+            const double Hc = K.sol[hs.prod].Hf - K.sol[hs.fuel].Hf;
+            const double sFuel = hs.nuFuel / hs.nuOx;
+            const double sProd = hs.nuProd / hs.nuOx;
+            dmO2 += dOmega * hs.WO2;
+            dMassSolid[hs.fuel] -= dOmega * WFuel * sFuel;
+            dMassSolid[hs.prod] += dOmega * WProd * sProd;
+            hReaction = -dOmega * WFuel * sFuel * Hc;
+        }
+        double sS = 0;
+        for (int i = 0; i < K.nS; ++i) sS += dMassSolid[i];
+        res.surfaceMass = double(np0) * sS;
+        double xsi = T0 / K.TMax;
+        if (xsi > 1.0) xsi = 1.0;
+        const double coeff = (1.0 - xsi * xsi) * hs.hRetentionCoeff;
+        Sh += coeff * hReaction / dt;
+        dhsTrans += (1.0 - coeff) * hReaction;
+    }
+    double sSol = 0;
+    for (int i = 0; i < K.nS; ++i) sSol += dMassSolid[i];
+    const double mass1 = mass0 - sSol;
+    if (double(np0) * mass1 < K.minParcelMass) {
+        res.keep = false;
+        return res;
+    }
+    if (mass1 > kThermoRootVSmall)
+        for (int i = 0; i < K.nS; ++i) YS[i] = scalar((double(YS[i]) * mass0 - dMassSolid[i]) / mass1);
+    if (K.constantVolume)
+        rhoP = scalar(mass1 / (pi / 6.0 * (double(d) * double(d) * double(d))));
+    else
+        d = scalar(std::cbrt(mass1 / double(rhoP) * 6.0 / pi));
+    Res = parcelRe(scalar(sv.rhos), Up, Uc, d, scalar(sv.mus));
+    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, 0.0, K.bird) : 0.0;
+    const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
+    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin,
+                                               K.TMax, K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
+    T = scalar(ht.T);
+    {
+        double csd = 0;
+        for (int i = 0; i < K.nS; ++i) csd += double(YS[i]) * K.sol[i].Cp;
+        Cp = scalar(csd);
+    }
+    const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass1), d, rhoP, scalar(rhoc), scalar(sv.mus), scalar(Res),
+                                           dt, dragModel, ac, grav, g, integ);
+    Up = Up + vu.deltaU;
+    if (geomD[3] < 3) {
+        if (geomD[0] == -1) Up.x = 0;
+        if (geomD[1] == -1) Up.y = 0;
+        if (geomD[2] == -1) Up.z = 0;
+    }
+    if (S) {
+        // The carrier's O2 (with the new velocity, U0 being a reference,
+        // and its enthalpy at T0), then the momentum and heat transfer.
+        SourceEvents& ev = S->ev;
+        Vec3 Ut{0, 0, 0};
+        double hsum = 0;
+        if (hs.model != 0) {
+            const double dm = double(np0) * dmO2;
+            const double h = dm * double(K.gas.sp[hs.O2].Hs(scalar(pc), scalar(T0)));
+            ev.gid[0] = hs.O2;
+            ev.dm[0] = dm;
+            ev.dmhs[0] = h;
+            ev.hasHs[0] = true;
+            ev.n = 1;
+            Ut = scalar(dm) * Up;
+            hsum = h;
+        }
+        Vec3 dUTrans = Vec3{} - scalar(mass1) * (vu.deltaU - vu.ancp * dt);
+        if (geomD[3] < 3) {
+            if (geomD[0] == -1) dUTrans.x = 0;
+            if (geomD[1] == -1) dUTrans.y = 0;
+            if (geomD[2] == -1) dUTrans.z = 0;
+        }
+        S->dU = np0 * dUTrans;
+        S->U = Ut + S->dU;
+        S->UCoeff = double(np0) * double(dt * vu.Sp);
+        S->dhs = double(np0) * (dhsTrans + ht.dhsTrans);
+        S->hs = hsum + S->dhs;
+        S->hsCoeff = double(np0) * ht.Sph;
+        if (K.radiation) {
+            const double ap = 0.25 * (pi * double(d) * double(d));
+            const double T2 = T0 * T0, T4 = T2 * T2;
+            ev.radA = dt * double(np0) * ap;
+            ev.radT4 = dt * double(np0) * T4;
+            ev.radAT4 = dt * double(np0) * ap * T4;
+        }
+    }
+    return res;
+}
+
 // ThermoParcel::calc: heat transfer (with cloud radiation) at constant Cp,
 // then the velocity.
 VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell, scalar dt, scalar rhoc,
@@ -1302,6 +1460,9 @@ void KinematicCloud::setParcelThermo(HostParcels& h, std::size_t k) const {
     if (r.kind == CloudKind::reacting) {
         for (std::size_t i = 0; i < r.phases[0].Y0.size(); ++i) Y[i] = static_cast<scalar>(r.phases[0].Y0[i]);
     } else {
+        // Heterogeneous: as multiphase (pure solid), progress variables F
+        // zero, canCombust 1.
+        if (r.kind == CloudKind::heterogeneous) h.canCombust[k] = 1;
         for (int j = 0; j < 3; ++j) Y[j] = static_cast<scalar>(r.YMixture0[static_cast<std::size_t>(j)]);
         for (int ph = 0; ph < 3; ++ph) {
             const CompositionPhase& p = r.phases[static_cast<std::size_t>(ph)];
@@ -1764,7 +1925,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
         RK.idG = r.idGas;
         RK.idL = r.idLiquid;
         RK.idS = r.idSolid;
-        if (r.kind == CloudKind::reactingMultiphase) {
+        const bool multiLayout = r.kind == CloudKind::reactingMultiphase || r.kind == CloudKind::heterogeneous;
+        if (multiLayout) {
             RK.offG = r.phaseOffset(r.idGas);
             RK.offL = r.phaseOffset(r.idLiquid);
             RK.offS = r.phaseOffset(r.idSolid);
@@ -1782,6 +1944,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
             }
             for (std::size_t k = 0; k < r.solids.size(); ++k) RK.sol[k] = r.solids[k];
             RK.coal = r.coal;
+            RK.het = r.hetero;
+            RK.offF = RK.offS + RK.nS;
         }
         RK.radiation = r.radiation;
         if (r.radiation) {
@@ -1825,7 +1989,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                 return nn;
             };
             const int ng = r.kind == CloudKind::reactingMultiphase ? gids(r.idGas, RK.gidG, kMaxSrcM) : 0;
-            const int nl = gids(r.kind == CloudKind::reactingMultiphase ? r.idLiquid : 0, RK.gidL, thermo::kMaxLiquids);
+            // Heterogeneous parcels give the carrier no components (only
+            // the reaction's O2, as source events).
+            const int nl = r.kind == CloudKind::heterogeneous
+                               ? 0
+                               : gids(r.kind == CloudKind::reactingMultiphase ? r.idLiquid : 0, RK.gidL,
+                                      thermo::kMaxLiquids);
             if (ng + nl > kMaxSrcM)
                 refuse("coupled", "cloud " + name_ + ": more than " + std::to_string(kMaxSrcM) +
                                       " gas and liquid parcel components");
@@ -1840,7 +2009,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
         Yp = P.Y.data();
         if (parcelPhaseChange_.size() != n) parcelPhaseChange_.resize(n);
         pcMass = parcelPhaseChange_.data();
-        if (r.kind == CloudKind::reactingMultiphase) {
+        if (multiLayout) {
             if (parcelDevol_.size() != n) parcelDevol_.resize(n);
             if (parcelSurface_.size() != n) parcelSurface_.resize(n);
             dvMass = parcelDevol_.data();
@@ -1924,6 +2093,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
     // order (exact sums): sequential too.
     const bool exactSrc = coupled && thermoCloud &&
                           (reacting_.radiation || reacting_.kind == CloudKind::thermo ||
+                           reacting_.kind == CloudKind::heterogeneous ||
                            (reacting_.kind == CloudKind::reactingMultiphase &&
                             (reacting_.coal.devol != 0 || reacting_.coal.surface != 0)));
     const bool seq = cvsc || disp || (coupled && !transient_ && !correct) || (exactSrc && !correct);
@@ -2136,6 +2306,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                                     ? thermoStep(KC, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar, Up,
                                                  dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ,
                                                  coupled ? &src : nullptr, geomD)
+                                : kindK == int(CloudKind::heterogeneous)
+                                    ? heterogeneousStep(KC, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar,
+                                                        Yp + static_cast<std::size_t>(i) * nYp, Up, dragModel,
+                                                        alc ? alc[s.cell] : scalar(1), grav, g, integ,
+                                                        coupled ? &src : nullptr, geomD, ccPar)
                                 : kindK == int(CloudKind::reactingMultiphase)
                                     ? multiphaseStep(KC, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar,
                                                      Yp + static_cast<std::size_t>(i) * nYp, Up, dragModel,
@@ -3830,8 +4005,9 @@ void KinematicCloud::info() const {
         if (reacting_.kind != CloudKind::thermo)
             log_ << "    Mass transfer phase change      = " << num(phaseChangeMass_.total()) << "\n";
         if (reacting_.kind == CloudKind::reactingMultiphase)
-            log_ << "    Mass transfer devolatilisation  = " << num(devolatilisationMass_.total()) << "\n"
-                 << "    Mass transfer surface reaction  = " << num(surfaceReactionMass_.total()) << "\n";
+            log_ << "    Mass transfer devolatilisation  = " << num(devolatilisationMass_.total()) << "\n";
+        if (reacting_.kind == CloudKind::reactingMultiphase || reacting_.kind == CloudKind::heterogeneous)
+            log_ << "    Mass transfer surface reaction  = " << num(surfaceReactionMass_.total()) << "\n";
     }
     if (reacting_.spray) {
         // SprayCloud::info: the mean diameters D10 and D32, the largest
@@ -4000,7 +4176,24 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             return v;
         };
         const char* typeNames[3] = {"gas", "liquid", "solid"};
-        for (std::size_t ph = 0; ph < reacting_.phases.size(); ++ph) {
+        if (reacting_.kind == CloudKind::heterogeneous) {
+            // ReactingHeterogeneousParcel: F<i> (v1912 fills each file with
+            // the last parcel's value), then Y<solid> (no state label).
+            const int oF = reacting_.phaseOffset(reacting_.idSolid) +
+                           static_cast<int>(reacting_.phases[static_cast<std::size_t>(reacting_.idSolid)].names.size());
+            for (int i = 0; i < reacting_.hetero.nF && np > 0; ++i) {
+                const std::string n = "F" + std::to_string(i);
+                const scalar last = column(static_cast<std::size_t>(oF + i)).back();
+                writeList(out + "/" + n, "scalarField", loc, n, std::vector<scalar>(np, last), sc);
+            }
+            const CompositionPhase& p = reacting_.phases[static_cast<std::size_t>(reacting_.idSolid)];
+            const int o = reacting_.phaseOffset(reacting_.idSolid);
+            for (std::size_t i = 0; i < p.names.size(); ++i) {
+                const std::string n = "Y" + p.names[i];
+                writeList(out + "/" + n, "scalarField", loc, n, column(static_cast<std::size_t>(o) + i), sc);
+            }
+        }
+        for (std::size_t ph = 0; reacting_.kind != CloudKind::heterogeneous && ph < reacting_.phases.size(); ++ph) {
             const CompositionPhase& p = reacting_.phases[ph];
             const int o = reacting_.phaseOffset(static_cast<int>(ph));
             if (reacting_.kind == CloudKind::reactingMultiphase) {
@@ -4150,7 +4343,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 os << "    }\n";
             }
             os << "}\n\n";
-            if (reacting_.kind != CloudKind::kinematic && reacting_.kind != CloudKind::thermo)
+            if (reacting_.kind != CloudKind::kinematic && reacting_.kind != CloudKind::thermo &&
+                !(reacting_.kind == CloudKind::heterogeneous && reacting_.phaseChange.model == 0))
                 os << "phaseChangeModel\n{\n    mass            " << fmt(phaseChangeMass_.total(), prec) << ";\n}\n\n";
             if (reacting_.kind == CloudKind::reactingMultiphase) {
                 if (reacting_.coal.devol != 0)
@@ -4160,6 +4354,9 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                     os << "surfaceReactionModel\n{\n    mass            " << fmt(surfaceReactionMass_.total(), prec)
                        << ";\n}\n\n";
             }
+            if (reacting_.kind == CloudKind::heterogeneous && reacting_.hetero.model != 0)
+                os << "heterogeneousReactionModel\n{\n    mass            "
+                   << fmt(surfaceReactionMass_.total(), prec) << ";\n}\n\n";
         }
         os << "\n// ************************************************************************* //\n";
         phaseChangeMass_.fold();
@@ -4328,7 +4525,22 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
             for (std::size_t k = 0; k < v.size(); ++k) h.Y[k * nY + j] = v[k];
         };
         const char* typeNames[3] = {"gas", "liquid", "solid"};
-        for (std::size_t ph = 0; ph < reacting_.phases.size(); ++ph) {
+        if (reacting_.kind == CloudKind::heterogeneous) {
+            // Pure solid parcels; v1912 reads F0 only (nF 1), and the
+            // parcels burn (canCombust 1).
+            const std::size_t np = h.T.size();
+            for (std::size_t k = 0; k < np; ++k) {
+                h.Y[k * nY + static_cast<std::size_t>(reacting_.idSolid)] = 1;
+                h.canCombust[k] = 1;
+            }
+            const CompositionPhase& p = reacting_.phases[static_cast<std::size_t>(reacting_.idSolid)];
+            const int o = reacting_.phaseOffset(reacting_.idSolid);
+            if (reacting_.hetero.nF > 0)
+                setColumn(static_cast<std::size_t>(o) + p.names.size(), need("F0"));
+            for (std::size_t i = 0; i < p.names.size(); ++i)
+                setColumn(static_cast<std::size_t>(o) + i, need("Y" + p.names[i]));
+        }
+        for (std::size_t ph = 0; reacting_.kind != CloudKind::heterogeneous && ph < reacting_.phases.size(); ++ph) {
             const CompositionPhase& p = reacting_.phases[ph];
             const int o = reacting_.phaseOffset(static_cast<int>(ph));
             if (reacting_.kind == CloudKind::reactingMultiphase)
@@ -4428,7 +4640,9 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
             phaseChangeMass_ = WriteSum{pc->getOrDefault<double>("mass", 0.0), 0.0};
         if (const io::Dictionary* dv = op.findDict("devolatilisationModel"))
             devolatilisationMass_ = WriteSum{dv->getOrDefault<double>("mass", 0.0), 0.0};
-        if (const io::Dictionary* sr = op.findDict("surfaceReactionModel"))
+        if (const io::Dictionary* sr = op.findDict(reacting_.kind == CloudKind::heterogeneous
+                                                       ? "heterogeneousReactionModel"
+                                                       : "surfaceReactionModel"))
             surfaceReactionMass_ = WriteSum{sr->getOrDefault<double>("mass", 0.0), 0.0};
         if (const io::Dictionary* pm = op.findDict("patchInteractionModel")) {
             escapedParcels_ = static_cast<label>(pm->getOrDefault<double>("escapedParcels", 0.0));
