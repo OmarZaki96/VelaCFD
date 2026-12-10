@@ -135,6 +135,7 @@
 #include "vela/utilities/surface_mesh_import.hpp"
 #include "vela/utilities/surface_patch.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
+#include "vela/utilities/surface_split_non_manifolds.hpp"
 #include "vela/utilities/surface_to_patch.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/temporal_interpolate.hpp"
@@ -433,6 +434,7 @@ void printHelp() {
               << "  modifyMesh       move, split or collapse mesh elements (modifyMeshDict)\n"
               << "  selectCells      cellSets of cells cut by, inside or outside a surface (selectCellsDict)\n"
               << "  surfaceInflate   push a surface out along its point normals without self-intersection\n"
+              << "  surfaceSplitNonManifolds  split edges with four faces by duplicating points\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -629,6 +631,8 @@ int main(int argc, char** argv) {
         return utilities::runSelectCells(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceInflate")
         return utilities::runSurfaceInflate(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceSplitNonManifolds")
+        return utilities::runSurfaceSplitNonManifolds(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "modifyMesh")
         return utilities::runModifyMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")

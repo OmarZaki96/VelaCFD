@@ -154,6 +154,12 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   surfaceSplitNonManifolds  `vela surfaceSplitNonManifolds <in> <out>` vs
+#            v1912 on cubes touching along edges (single edges split first,
+#            longer lines, partial overlap, three cubes, a 6x6 checkerboard
+#            past the 20-iteration write, STL), crossing sheets, a closed
+#            cube; stacked cubes and a missing file stop both; refusals;
+#            control.
 #   surfaceInflate  `vela surfaceInflate <surface> <distance> <factor>` vs
 #            v1912 surfaceInflate: icospheres, a pair of spheres (OBJ, STL
 #            with two solids), cube pairs with feature edges, an open channel
@@ -4048,6 +4054,148 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceSplitNonManifolds; then
+    S=$WORK/split-non-manifold-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base"
+    # Cubes sharing edges (merged points in OBJ, coordinates in STL),
+    # crossing open sheets and stacked cubes.
+    python3 - "$S/base" <<'EOF'
+import sys, math
+d = sys.argv[1]
+def cube(P, idx, F, R, lo, hi, n, reg, jit=0.0):
+    def pt(p):
+        k = tuple(round(x, 9) for x in p)
+        if k not in idx: idx[k] = len(P); P.append(p)
+        return idx[k]
+    for ax in range(3):
+        for s in (0, 1):
+            u, v = [a for a in range(3) if a != ax]
+            for i in range(n):
+                for j in range(n):
+                    q = []
+                    for di, dj in ((0,0),(1,0),(1,1),(0,1)):
+                        p = [0,0,0]; p[ax] = hi[ax] if s else lo[ax]
+                        p[u] = lo[u] + (hi[u]-lo[u])*(i+di)/n; p[v] = lo[v] + (hi[v]-lo[v])*(j+dj)/n
+                        q.append(pt(tuple(p)))
+                    if (s == 1) == (ax == 1): q = q[::-1]
+                    if (i + j) % 2: F += [(q[0],q[1],q[2]),(q[0],q[2],q[3])]
+                    else: F += [(q[0],q[1],q[3]),(q[1],q[2],q[3])]
+                    R += [reg, reg]
+def wobj(fn, P, F, R=None, names=None):
+    with open(d+'/'+fn,'w') as f:
+        for p in P: f.write('v %.10g %.10g %.10g\n' % p)
+        regs = sorted(set(R)) if R else [0]
+        for g in regs:
+            if names: f.write('g %s\n' % names[g])
+            for t, r in zip(F, R or [0]*len(F)):
+                if r == g: f.write('f %d %d %d\n' % tuple(x+1 for x in t))
+def wstl(fn, P, F, R, names):
+    with open(d+'/'+fn,'w') as f:
+        for g in sorted(set(R)):
+            f.write('solid %s\n' % names[g])
+            for t, r in zip(F, R):
+                if r != g: continue
+                f.write(' facet normal 0 0 0\n  outer loop\n')
+                for k in t: f.write('   vertex %.7g %.7g %.7g\n' % P[k])
+                f.write('  endloop\n endfacet\n')
+            f.write('endsolid %s\n' % names[g])
+for name, n1, n2 in (('edge1', 1, 1), ('edge3', 3, 3), ('edge34', 3, 6), ('edge4', 4, 4)):
+    P, idx, F, R = [], {}, [], []
+    cube(P, idx, F, R, (0,0,0), (1,1,1), n1, 0)
+    cube(P, idx, F, R, (1,1,0), (2,2.2,1), n2, 1)
+    wobj(name + '.obj', P, F, R, ['a', 'b'])
+    if name == 'edge3': wstl('edge3.stl', P, F, R, ['a', 'b'])
+# three cubes: two shared edges
+P, idx, F, R = [], {}, [], []
+cube(P, idx, F, R, (0,0,0), (1,1,1), 3, 0)
+cube(P, idx, F, R, (1,1,0), (2,2,1), 3, 1)
+cube(P, idx, F, R, (-1,1,0), (0,2,1), 3, 2)
+wobj('three.obj', P, F, R, ['a','b','c'])
+# partially shared edge: different z ranges
+P, idx, F, R = [], {}, [], []
+cube(P, idx, F, R, (0,0,0), (1,1,1), 4, 0)
+cube(P, idx, F, R, (1,1,0.5), (2,2,1.5), 2, 1)
+wobj('partial.obj', P, F, R, ['a','b'])
+# single cube: no border edges
+P, idx, F, R = [], {}, [], []
+cube(P, idx, F, R, (0,0,0), (1,1,1), 2, 0)
+wobj('cube.obj', P, F, R)
+# checkerboard of cubes touching along vertical edges (many separate lines)
+P, idx, F, R = [], {}, [], []
+for i in range(6):
+    for j in range(6):
+        if (i + j) % 2 == 0:
+            cube(P, idx, F, R, (i, j, 0), (i+1, j+1, 1), 2, 0)
+wobj('checker.obj', P, F, R)
+# two cubes stacked on a shared face
+P, idx, F, R = [], {}, [], []
+cube(P, idx, F, R, (0,0,0), (1,1,1), 2, 0)
+cube(P, idx, F, R, (0,0,1), (1,1,2), 2, 1)
+wobj('stacked.obj', P, F, R, ['a','b'])
+# two open sheets crossing along a shared line
+P, idx, F, R = [], {}, [], []
+def pt(p):
+    k = tuple(round(x, 9) for x in p)
+    if k not in idx: idx[k] = len(P); P.append(p)
+    return idx[k]
+n = 4
+for sheet in range(2):
+    for i in range(n):
+        for j in range(n):
+            def q(a, b):
+                x, z = -1 + 2*a/n, b/n
+                return pt((x, 0, z) if sheet == 0 else (0, x, z))
+            a, b, c, e = q(i, j), q(i+1, j), q(i+1, j+1), q(i, j+1)
+            F += [(a, b, c), (a, c, e)]; R += [sheet, sheet]
+wobj('cross.obj', P, F, R, ['s0', 's1'])
+EOF
+    ssn_ok=0
+    ssn() {  # expect(pass|fail|refuse|control) name input output [vela input]
+        local expect=$1 n=$2 in=$3 out=$4 vin=${5:-$3} rc=0 orc=0
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/base" "$S/of_$n"
+        cp -r "$S/base" "$S/vela_$n"
+        (cd "$S/vela_$n" && "$BUILD/vela" surfaceSplitNonManifolds "$vin" "$out" >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   surfaceSplitNonManifolds_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL surfaceSplitNonManifolds_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && surfaceSplitNonManifolds "$in" "$out" >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   surfaceSplitNonManifolds_$n (both stop)"
+            else echo "FAIL surfaceSplitNonManifolds_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL surfaceSplitNonManifolds_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL surfaceSplitNonManifolds_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Reading surface from/,$p' "$S/of_$n.log") "$S/vela_$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   surfaceSplitNonManifolds_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceSplitNonManifolds_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then ssn_ok=$((ssn_ok + 1))
+        else echo "$res" | head -5; echo "FAIL surfaceSplitNonManifolds_$n differs"; fail=1; fi
+    }
+    ssn pass cube cube.obj out.obj
+    ssn pass edge1 edge1.obj out.obj
+    ssn pass edge3 edge3.obj out.obj
+    ssn pass edge3Stl edge3.stl out.stl
+    ssn pass edge4 edge4.obj split.obj
+    ssn pass edge34 edge34.obj out.obj
+    ssn pass three three.obj out.obj
+    ssn pass partial partial.obj out.obj
+    ssn pass checker checker.obj out.obj
+    ssn pass cross cross.obj out.obj
+    echo "ok   surfaceSplitNonManifolds: $ssn_ok surfaces identical"
+    ssn fail stacked stacked.obj out.obj
+    ssn fail missing nothere.obj out.obj
+    ssn refuse ftr edge3.obj out.ftr
+    ssn control control edge3.obj out.obj edge4.obj
     rm -rf "${S:?}"
 fi
 

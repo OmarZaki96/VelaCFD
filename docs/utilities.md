@@ -669,6 +669,24 @@ the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
 `-overwrite`) with at least 10 digits. Sliding-interface matches
 (`integral`, the command-line default, and `partial`) are refused.
 
+## surfaceSplitNonManifolds
+
+```bash
+vela surfaceSplitNonManifolds <input> <output>
+```
+
+Runs OpenFOAM's surfaceSplitNonManifolds on a surface file (paths relative
+to the working directory; OBJ, STL or VTK). Edges with four faces are
+border edges and points with two border edges are duplicated: border
+edges without such a point are first split at their centre, then each
+iteration walks one line of border edges around its points, moves the
+duplicates a tenth of the shortest edge inwards and renumbers the faces
+on one side, as OpenFOAM does, until no border edges or points are left.
+The log and the written surface (also every 20 iterations) match
+OpenFOAM's. `-debug` is refused. Validated in the
+`surfaceSplitNonManifolds` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## surfaceInflate
 
 ```bash
