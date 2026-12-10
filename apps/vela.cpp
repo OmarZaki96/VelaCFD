@@ -92,6 +92,7 @@
 #include "vela/utilities/surface_convert.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_inertia.hpp"
+#include "vela/utilities/surface_mesh_extract.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/temporal_interpolate.hpp"
@@ -348,6 +349,7 @@ void printHelp() {
               << "  orientFaceZone    orient a faceZone so that a point lies outside it\n"
               << "  foamToEnsight     convert a case to EnSight Gold format\n"
               << "  insideCells       cellSet of the cells inside a closed surface\n"
+              << "  surfaceMeshExtract  write patches and faceZones as a surface file\n"
               << "  foamToEnsightParts  EnSight Gold with a part per cellZone and patch\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
@@ -460,6 +462,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceInertia(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamFormatConvert")
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceMeshExtract")
+        return utilities::runSurfaceMeshExtract(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "insideCells")
         return utilities::runInsideCells(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToEnsightParts")

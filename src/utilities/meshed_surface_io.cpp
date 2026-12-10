@@ -218,11 +218,11 @@ std::string dateTime() {
 
 }  // namespace
 
-void writeMeshedObj(const std::string& path, const MeshedSurface& s) {
+void writeMeshedObj(const std::string& path, const MeshedSurface& s, int precision) {
     std::vector<std::size_t> sizes(s.zoneNames.size(), 0);
     for (int z : s.zone) ++sizes[static_cast<std::size_t>(z)];
     std::ostringstream os;
-    os << std::setprecision(6);
+    os << std::setprecision(precision);
     os << "# Wavefront OBJ file written " << dateTime() << "\no " << stemOf(path)
        << "\n\n# points : " << s.points.size() << "\n# faces  : " << s.faces.size()
        << "\n# zones  : " << s.zoneNames.size() << "\n";
@@ -246,12 +246,12 @@ void writeMeshedObj(const std::string& path, const MeshedSurface& s) {
     out << os.str();
 }
 
-void writeMeshedStlAscii(const std::string& path, const MeshedSurface& s) {
+void writeMeshedStlAscii(const std::string& path, const MeshedSurface& s, int precision) {
     using P = std::array<double, 3>;
     std::vector<std::size_t> sizes(s.zoneNames.size(), 0);
     for (int z : s.zone) ++sizes[static_cast<std::size_t>(z)];
     std::ostringstream os;
-    os << std::setprecision(6);
+    os << std::setprecision(precision);
     std::size_t fi = 0;
     for (std::size_t z = 0; z < s.zoneNames.size(); ++z) {
         os << "solid " << s.zoneNames[z] << '\n';
@@ -262,7 +262,8 @@ void writeMeshedStlAscii(const std::string& path, const MeshedSurface& s) {
             const P& c = s.points[static_cast<std::size_t>(f[2])];
             // triangle::unitNormal: 0.5*((b - a) ^ (c - a)), zero below ROOTVSMALL.
             const P u{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
-            P n{0.5 * (u[1] * v[2] - u[2] * v[1]), 0.5 * (u[2] * v[0] - u[0] * v[2]), 0.5 * (u[0] * v[1] - u[1] * v[0])};
+            P n{0.5 * (u[1] * v[2] - u[2] * v[1]), 0.5 * (u[2] * v[0] - u[0] * v[2]),
+                0.5 * (u[0] * v[1] - u[1] * v[0])};
             const double m = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
             if (m < 1e-150)
                 n = {0, 0, 0};

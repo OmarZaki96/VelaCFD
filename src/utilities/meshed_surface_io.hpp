@@ -34,10 +34,11 @@ std::string extOf(std::string name);
 std::string stemOf(const std::string& path);
 MeshedSurface readMeshedObj(const std::string& text, const std::string& file, const char* tool);
 MeshedSurface readMeshedStl(const std::string& raw, const std::string& file, const char* tool);
-void writeMeshedObj(const std::string& path, const MeshedSurface& s);
+// precision: IOstream::defaultPrecision (Time sets it to writePrecision).
+void writeMeshedObj(const std::string& path, const MeshedSurface& s, int precision = 6);
 // STLsurfaceFormat::writeAscii: "solid <zone>" per zone (empty ones too),
 // polygons fanned about their first point, all with the normal of their
 // first three points.
-void writeMeshedStlAscii(const std::string& path, const MeshedSurface& s);
+void writeMeshedStlAscii(const std::string& path, const MeshedSurface& s, int precision = 6);
 
 }  // namespace vela::utilities::msurf

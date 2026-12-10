@@ -1148,6 +1148,25 @@ Surfaces that are not closed and meshes in time directories are refused.
 Validated in the `insideCells` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## surfaceMeshExtract
+
+```bash
+vela surfaceMeshExtract [-case <dir>] [-region <name>] [-patches '(names)']
+                        [-excludePatches '(names)'] [-faceZones '(names)']
+                        [-time <ranges>] [-latestTime] [-noZero] <output.obj|output.stl>
+```
+
+Writes boundary patches (all of them by default) and the selected faceZones
+of a mesh as one surface with a zone per patch or faceZone, as OpenFOAM's
+surfaceMeshExtract does: zones are numbered in OpenFOAM's hash-table order
+of their names, faces are sorted by zone, points come in order of first
+use, and coordinates are written at the controlDict writePrecision. With
+several selected times the file name gets `_<time>` and only the first
+time is written (the mesh is static). Output is OBJ or ASCII STL; other
+formats and moving meshes are refused. The log and the file match
+OpenFOAM's. Validated in the `surfaceMeshExtract` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

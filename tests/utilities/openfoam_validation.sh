@@ -235,6 +235,12 @@
 #                 binary, compressed, a short inline set, an empty set) and
 #                 the blob (STL.gz, reoriented OBJ) and flange surfaces on 3-D
 #                 meshes; control
+#   surfaceMeshExtract  `vela surfaceMeshExtract` against surfaceMeshExtract:
+#                 log and the surface (OBJ, ASCII STL; date lines dropped),
+#                 for pitzDaily (every time, -patches/-excludePatches with
+#                 regexes, -latestTime, -noZero, faceZones from topoSet,
+#                 -time) and a multiRegionHeater region (writePrecision 8);
+#                 control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4534,6 +4540,80 @@ PY
     ic blobObj blob blob blobOut.obj inBlob
     ic flange flange flange flange.stl.gz inFlange
     ic control cavity cavityChanged box.stl inBox
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceMeshExtract; then
+    S=$WORK/sme-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    python3 - "$S/pitzDaily/system/controlDict" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p).read()
+s = s[:s.index('functions')]
+s = re.sub(r'(?m)^endTime .*$', 'endTime 4;', s)
+s = re.sub(r'(?m)^writeInterval .*$', 'writeInterval 2;', s)
+open(p, 'w').write(s)
+PY
+    (cd "$S/pitzDaily" && blockMesh >/dev/null 2>&1 && mkdir -p 2 4 && cp 0/U 2/ && cp 0/U 4/)
+    cp -r "$S/pitzDaily" "$S/zones"
+    cat >"$S/zones/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name fA; type faceSet; action new; source boxToFace; sourceInfo { box (0 -1 -1) (0.0005 1 1); } }
+    { name zoneA; type faceZoneSet; action new; source setToFaceZone; sourceInfo { faceSet fA; } }
+    { name fB; type faceSet; action new; source boxToFace; sourceInfo { box (0.1 -1 -1) (0.1005 1 1); } }
+    { name zoneB; type faceZoneSet; action new; source setToFaceZone; sourceInfo { faceSet fB; } }
+);
+DICT
+    (cd "$S/zones" && topoSet >/dev/null 2>&1)
+    cp -r "$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater" "$S/regions"
+    (cd "$S/regions" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 &&
+        splitMeshRegions -cellZones -overwrite >/dev/null 2>&1)
+    # Control: VelaCFD's copy has a point moved.
+    cp -r "$S/pitzDaily" "$S/pitzDailyChanged"
+    python3 - "$S/pitzDailyChanged/constant/polyMesh/points" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index('(\n(', s.index('FoamFile')) + 3
+open(p, 'w').write(s[:i] + '0.5 ' + s[i:].split(' ', 1)[1])
+PY
+    sx() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && surfaceMeshExtract "$@" >../$n.log 2>&1) ||
+            { echo "FAIL surfaceMeshExtract_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" surfaceMeshExtract "$@" >../$n.log 2>&1) ||
+            { echo "FAIL surfaceMeshExtract_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1
+        norm() { sed -E 's#'"$S"'/(of|vela)/#CASE/#'; }
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log" | norm) <(norm <"$S/vela/$n.log") >/dev/null || ok=0
+        local f files
+        files=$(cd "$S/of/$n" && ls ./*.obj ./*.stl 2>/dev/null) || true
+        [ -n "$files" ] || ok=0
+        for f in $files; do
+            diff <(grep -v '^# Wavefront OBJ file written' "$S/of/$n/$f") \
+                <(grep -v '^# Wavefront OBJ file written' "$S/vela/$n/$f" 2>/dev/null) >/dev/null || ok=0
+        done
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   surfaceMeshExtract_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceMeshExtract_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   surfaceMeshExtract_$n"
+        else echo "FAIL surfaceMeshExtract_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    sx all pitzDaily pitzDaily out.obj
+    sx selected pitzDaily pitzDaily -patches '(inlet "out.*")' -excludePatches '(lowerWall)' -latestTime o.stl
+    sx exclude pitzDaily pitzDaily -excludePatches '(".*Wall")' -noZero e.obj
+    sx zones zones zones -faceZones '(zoneA "zone.*")' -patches '("(in|out)let")' -excludePatches outlet -time 4 z.obj
+    sx regionObj regions regions -region heater h.obj
+    sx regionStl regions regions -region topAir -time 0 t.stl
+    sx control pitzDaily pitzDailyChanged -time 0 c.obj
     rm -rf "${S:?}"
 fi
 
