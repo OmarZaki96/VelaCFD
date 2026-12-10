@@ -23,6 +23,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -58,8 +59,10 @@ class HexRefinement {
 public:
     // Starts from a mesh at level 0. Cells that are not hexahedra are
     // protected; throws std::runtime_error if one has a face of more than 4
-    // corners.
-    explicit HexRefinement(const PolyMesh& mesh);
+    // corners, unless `polyFaces` (refineMesh's hexRef8 path, which takes a
+    // refined mesh as level 0 everywhere): then protected cells may have
+    // faces of any number of points.
+    explicit HexRefinement(const PolyMesh& mesh, bool polyFaces = false);
 
     const PolyMesh& mesh() const { return mesh_; }
     const std::vector<label>& cellLevel() const { return cellLevel_; }
@@ -139,7 +142,11 @@ private:
     static std::uint64_t edgeKey(label a, label b);
     static Key faceKey(const std::array<label, 8>& anchors, int localFace);
     static Key sortedKey(label a, label b, label c, label d);
-    static Key polyKey(const std::vector<label>& corners);
+    // A face of 3 or 4 corners is keyed by its corners; a face of more
+    // corners (a protected cell of a mesh with hanging points) by a
+    // negative id registered in polyFaces_.
+    Key polyKey(const std::vector<label>& corners) const;
+    mutable std::map<std::vector<label>, label> polyFaces_;  // sorted corners -> id
     // Corners of a cell's local face, outward (hex: kFaceCorners).
     void faceCorners(label cell, int localFace, std::vector<label>& out) const;
     int nLocalFaces(label cell) const;

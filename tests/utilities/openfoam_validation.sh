@@ -2365,8 +2365,8 @@ SH
 
 # Runs both extrudeMesh on copies <name>.of / <name>.vela of <dir>, in its
 # subdirectory <sub>, and compares the whole copies (compare_trees.py).
-# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
-# must-fail control changes VelaCFD's dictionary with the sed expression
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails) |
+# refuse (VelaCFD must refuse, whatever OpenFOAM does). A must-fail control changes VelaCFD's dictionary with the sed expression
 # EX_EDIT.
 ex_pair() {  # name dir sub expect [extrudeMesh arguments...]
     local name=$1 dir=$2 sub=$3 expect=$4
@@ -2488,8 +2488,8 @@ fi
 
 # Runs both mergeMeshes with the given arguments, in subdirectory <sub> of
 # copies of <dir>, and compares the whole copies (compare_trees.py).
-# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
-# must-fail control gives VelaCFD the arguments in MM_VELA_ARGS instead.
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails) |
+# refuse (VelaCFD must refuse, whatever OpenFOAM does). A must-fail control gives VelaCFD the arguments in MM_VELA_ARGS instead.
 merge_pair() {  # name dir sub expect args...
     local name=$1 dir=$2 sub=$3 expect=$4
     shift 4
@@ -2601,8 +2601,8 @@ fi
 
 # Runs both renumberMesh with the given arguments, in subdirectory <sub> of
 # copies of <dir>, and compares the whole copies (compare_trees.py).
-# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
-# must-fail control gives VelaCFD another case (RN_VELA_DIR).
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails) |
+# refuse (VelaCFD must refuse, whatever OpenFOAM does). A must-fail control gives VelaCFD another case (RN_VELA_DIR).
 renumber_pair() {  # name dir sub expect args...
     local name=$1 dir=$2 sub=$3 expect=$4
     shift 4
@@ -2719,8 +2719,8 @@ fi
 
 # Runs both refineMesh with the given arguments, in subdirectory <sub> of
 # copies of <dir>, and compares the whole copies (compare_trees.py).
-# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
-# must-fail control gives VelaCFD another case (RF_VELA_DIR).
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails) |
+# refuse (VelaCFD must refuse, whatever OpenFOAM does). A must-fail control gives VelaCFD another case (RF_VELA_DIR).
 refine_pair() {  # name dir sub expect args...
     local name=$1 dir=$2 sub=$3 expect=$4
     shift 4
@@ -2729,9 +2729,10 @@ refine_pair() {  # name dir sub expect args...
     cp -r "${RF_VELA_DIR:-$dir}" "$WORK/$name.vela"
     (cd "$WORK/$name.of/$sub" && refineMesh "$@" >log.refineMesh 2>&1) || {
         if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM refineMesh failed"; return; fi
-        echo "FAIL $name: OpenFOAM refineMesh failed"; fail=1; return; }
+        if [ "$expect" != refuse ]; then echo "FAIL $name: OpenFOAM refineMesh failed"; fail=1; return; fi; }
     local rc=0
     (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" refineMesh "$@" >log.refineMesh 2>&1) || rc=$?
+    if [ "$expect" = refuse ] && [ $rc != 2 ]; then echo "FAIL $name: not refused (exit $rc)"; fail=1; return; fi
     if [ $rc = 2 ]; then
         echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.refineMesh")"
         rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
@@ -2853,7 +2854,58 @@ PY
     cp -r "$S/r2" "$S/nodict" && rm "$S/nodict/system/refineMeshDict"
     refine_pair refineMesh_noDict "$S/nodict" . pass -overwrite
     RF_VELA_DIR=$S/r3 refine_pair refineMesh_control "$S/r1" . fail -overwrite
+    # hexRef8 (three directions with useHexTopology, whatever geometricCut
+    # and the words say; no dictionary or -all on 3-D), zones included, then
+    # again on the refined mesh (hanging points, all taken as level 0) with
+    # a random set of its hexahedra.
+    n=0
+    for spec in "c3d|tan1 tan2 normal|$hexOpts" "graded|normal tan1 tan2|$hexOpts" \
+                "c3d|tan2 tan3 tan1|useHexTopology true; geometricCut true;"; do
+        n=$((n + 1))
+        IFS='|' read -r base dirs opts <<<"$spec"
+        cp -r "$S/$base" "$S/h$n"
+        [ $n = 2 ] && shuffle_cells "$S/h$n" "$((n + 30))"
+        rf_setup "$S/h$n" "$((n + 30))" "$dirs" "$opts"
+        refine_pair "refineMesh_hex8_${base}_$n" "$S/h$n" . pass -overwrite
+    done
+    cp -r "$S/h1" "$S/h1twice"
+    (cd "$S/h1twice" && refineMesh -overwrite >/dev/null 2>&1) || { echo "FAIL refineMesh: OpenFOAM refineMesh failed"; fail=1; }
+    python3 - "$S/h1twice" 41 <<'PY'
+import random, re, sys
+case, seed = sys.argv[1], int(sys.argv[2])
+d = case + '/constant/polyMesh/'
+def body(p):
+    s = open(p).read(); s = s[s.index('}', s.index('FoamFile')) + 1:]
+    return s[s.index('(') + 1:s.rindex(')')]
+F = [len(f.split()) for f in re.findall(r'\d+\(([^)]*)\)', body(d + 'faces'))]
+O = list(map(int, body(d + 'owner').split())); N = list(map(int, body(d + 'neighbour').split()))
+nc = max(O + N) + 1; nf = [0] * nc; quad = [True] * nc
+for f, c in list(enumerate(O)) + list(enumerate(N)):
+    nf[c] += 1; quad[c] = quad[c] and F[f] == 4
+hexes = [c for c in range(nc) if nf[c] == 6 and quad[c]]
+random.seed(seed); sel = random.sample(hexes, len(hexes) // 4)
+open(d + 'sets/c', 'w').write('FoamFile { version 2.0; format ascii; class cellSet; location "constant/polyMesh/sets"; object c; }\n%d(%s)\n' % (len(sel), ' '.join(map(str, sel))))
+PY
+    refine_pair refineMesh_hex8_twice "$S/h1twice" . pass -overwrite
+    refine_pair refineMesh_hex8_twiceNewTime "$S/h1twice" . pass
+    cp -r "$S/c3d" "$S/h3d" && rm -f "$S/h3d/system/refineMeshDict"
+    refine_pair refineMesh_hex8_noDict3D "$S/h3d" . pass -overwrite
+    refine_pair refineMesh_hex8_all3D "$S/h1" . pass -all
+    # Cells that are not hexahedra in the set: OpenFOAM cuts them with the
+    # cell loopers (refused).
+    cp -r "$S/h1twice" "$S/h1nonhex"
+    sed -i 's/^set c;/set all;/' "$S/h1nonhex/system/refineMeshDict"
+    python3 - "$S/h1nonhex" <<'PY'
+import re, sys
+d = sys.argv[1] + '/constant/polyMesh/'
+s = open(d + 'owner').read(); s = s[s.index('}', s.index('FoamFile')) + 1:]
+O = list(map(int, s[s.index('(') + 1:s.rindex(')')].split())); nc = max(O) + 1
+open(d + 'sets/all', 'w').write('FoamFile { version 2.0; format ascii; class cellSet; location "constant/polyMesh/sets"; object all; }\n%d(%s)\n' % (nc, ' '.join(map(str, range(nc)))))
+PY
+    refine_pair refineMesh_hex8_nonHex "$S/h1nonhex" . refuse -overwrite
+    RF_VELA_DIR=$S/h2 refine_pair refineMesh_hex8_control "$S/h1" . fail -overwrite
     rm -rf "${S:?}"/c2d "${S:?}"/c3d "${S:?}"/graded "${S:?}"/r[0-9]* "${S:?}"/rot "${S:?}"/exact "${S:?}"/nodict
+    rm -rf "${S:?}"/h[0-9]* "${S:?}"/h3d "${S:?}"/h1twice "${S:?}"/h1nonhex
     replay_calls refineMesh refine_pair "$S"
 fi
 

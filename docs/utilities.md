@@ -2367,9 +2367,14 @@ global`, `globalCoeffs`, `directions`, `useHexTopology`, `geometricCut`):
   `constant` with `-overwrite`, else to the start time plus deltaT.
 - Without a dictionary (or with `-all`) every cell of a 2-D mesh is split
   in its two directions.
+- Three directions with `useHexTopology true` (whatever `geometricCut` and
+  the direction words say), and no dictionary or `-all` on a 3-D mesh, split
+  every hexahedron of the set into 8 as OpenFOAM's hexRef8 does. Like
+  OpenFOAM, it takes every cell and point as level 0, so meshes refined
+  before (with hanging points) are refined again the same way.
 
-Refused: three directions with `useHexTopology true` and `-all` on 3-D
-meshes (OpenFOAM uses its hexRef8 refinement there), `patchLocal` and
+Refused: cells that are not hexahedra in a hexRef8 refinement (OpenFOAM
+cuts them with the cell loopers), `patchLocal` and
 `fieldBased` coordinate systems, `writeMesh true`, non-hexahedral cells
 for topological cuts, cuts OpenFOAM resolves in further iterations
 (neighbouring cells cutting a shared edge at different places, planes
@@ -2381,10 +2386,12 @@ The `refineMesh` section of `tests/utilities/openfoam_validation.sh`
 refines 2-D and 3-D cavities (some with shuffled cells, some graded) with
 random cellSets, zones and every looper and direction combination, a
 rotated coordinate system, a new time, 17-digit points, `-all` and no
-dictionary; then replays every tutorial Allrun that calls refineMesh
+dictionary; hexRef8 refinements of 3-D cavities (shuffled, graded, with
+zones, `tan3` and `geometricCut true`), the same again on the refined mesh,
+no dictionary and `-all` on 3-D, and a refused set with non-hexahedra; then replays every tutorial Allrun that calls refineMesh
 (34 calls identical, including DTCHull, boatAndPropeller, the throttles
-and discInReversedVortexFlow; the hexRef8, fieldBased, wedge and
-near-vertex calls are refused). Every file of the case must hold the same
+discInReversedVortexFlow and the three hexRef8 calls of throttle3D; the
+fieldBased, wedge and near-vertex calls are refused). Every file of the case must hold the same
 tokens. A must-fail control refines another cellSet.
 
 ## setAlphaField

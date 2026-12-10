@@ -56,11 +56,13 @@ HexRefinement::Key HexRefinement::sortedKey(label a, label b, label c, label d) 
     return k;
 }
 
-HexRefinement::Key HexRefinement::polyKey(const std::vector<label>& v) {
+HexRefinement::Key HexRefinement::polyKey(const std::vector<label>& v) const {
     if (v.size() == 4) return sortedKey(v[0], v[1], v[2], v[3]);
     if (v.size() == 3) return sortedKey(-1, v[0], v[1], v[2]);
-    throw std::runtime_error("hex refinement: a face of " + std::to_string(v.size()) +
-                             " corners (only faces of 3 or 4 corners are supported)");
+    std::vector<label> s = v;
+    std::sort(s.begin(), s.end());
+    const auto it = polyFaces_.emplace(std::move(s), static_cast<label>(polyFaces_.size())).first;
+    return Key{-3 - it->second, -2, -2, -2};
 }
 
 int HexRefinement::nLocalFaces(label cell) const {
@@ -84,7 +86,7 @@ HexRefinement::Key HexRefinement::faceKey(const std::array<label, 8>& anchors, i
                      anchors[kFaceCorners[lf][3]]);
 }
 
-HexRefinement::HexRefinement(const PolyMesh& mesh) {
+HexRefinement::HexRefinement(const PolyMesh& mesh, bool polyFaces) {
     const label nCells = mesh.nCells;
     const label nFaces = mesh.nFaces();
     std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(nCells));
@@ -118,7 +120,7 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
             std::vector<std::vector<label>> faces;
             for (label f : cf) {
                 const label n = mesh.faceSize(f);
-                if (n > 4) {
+                if (n > 4 && !polyFaces) {
                     throw std::runtime_error("cell " + std::to_string(c) + " has a face of " + std::to_string(n) +
                                              " points (only hexahedra, prisms, pyramids and tetrahedra are supported)");
                 }
@@ -1148,10 +1150,22 @@ void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<
         }
     }
     for (label& v : mesh_.faceVertices) v = newIndex[v];
+    {
+        std::map<std::vector<label>, label> m;
+        for (const auto& [corners, id] : polyFaces_) {
+            std::vector<label> nc;
+            for (label p : corners)
+                if (newIndex[p] >= 0) nc.push_back(newIndex[p]);
+            if (nc.size() != corners.size()) continue;
+            std::sort(nc.begin(), nc.end());
+            m.emplace(std::move(nc), id);
+        }
+        polyFaces_ = std::move(m);
+    }
     const auto mapKey = [&](const Key& k, Key& out) {
         for (int i = 0; i < 4; ++i) {
-            if (k[i] < 0) {  // triangle
-                out[i] = -1;
+            if (k[i] < 0) {  // triangle, or the id of a face of more corners
+                out[i] = k[i];
                 continue;
             }
             if (newIndex[k[i]] < 0) return false;
