@@ -1062,7 +1062,9 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   `compressible::alphatWallBoilingWallFunction`, the RPI heat flux
   partitioning: on the liquid side `Lavieville`, `phaseFraction`, `linear`
   or `cosine` partitioning, `LemmertChawla` nucleation sites,
-  `TolubinskiKostanchuk` departure diameter and `Cole` departure frequency
+  `TolubinskiKostanchuk` or `KocamustafaogullariIshii` (contact angle
+  `phi`, the pair's constant surface tension) departure diameter and `Cole`
+  departure frequency
   give the quenching heat flux and the evaporation rate `dmdt` per wall face
   (both relaxed by `relax`, a Function1 of time); on the vapour side the
   convective alphat weighted by `1 - fLiquid`. The transition and film
@@ -1326,6 +1328,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
 | wallBoiling1DLinearTsub | wallBoiling1D with the steam's linearTsub diameter | 0.005 | ~1e-13 |
+| wallBoiling1DKI | wallBoiling1D with the KocamustafaogullariIshii departure diameter (surface tension 0.07 N/m added) | 0.005 | ~1e-13 |
 | wallBoiling1DPolydisperse | wallBoiling1D with the steam a velocityGroup of 10 size groups (phaseChange drift, wallBoiling nucleation; `tests/multiphase/wallboiling_polydisperse.py`) | 0.005 | ~5e-13 |
 | wallBoiling1DPolydisperseNW | the same with the drift number weighted | 0.005 | ~5e-13 |
 | wallBoilingIATE | the wallBoilingIATE tutorial likewise (IATE steam diameter with all five sources, linear kappai convection), 20 steps (at this fixed step the run itself goes unstable after 0.0024 s in both codes) | 0.002 | ~6e-9 |
@@ -1474,6 +1477,7 @@ tutorials, linear solvers at 1e-13:
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 | wallBoiling1D_2phase | the tutorial with both walls heated from t = 0 (q = 5e5), vapour seeded at 0.01, every phase at the saturation temperature, linear convection, 40 steps of 1e-4 s | ~5e-9 |
 | wallBoiling1D_2phaseLinearTsub | the same with the steam's linearTsub diameter | ~1e-11 |
+| wallBoiling1D_2phaseKI | the same with the KocamustafaogullariIshii departure diameter | ~1e-10 |
 | wallBoiling1D_2phasePolydisperse | the same with a population balance of the steam (phaseChange drift, wallBoiling nucleation); the interface temperature's last-bit round-off grows with the boiling start | ~1e-7 (gate 3e-7) |
 | wallBoiling1D_3phasePolydisperse | wallBoiling1D_3phase with gas and gas2 as two velocity groups of one population balance (pDmdt between them), 3 steps; the same round-off grows ~30x per step | ~1e-7 (gate 3e-7) |
 | wallBoiling1D_3phase | the same with two vapour phases, each wall boiling into its own one (two phase-change pairs) | ~7e-10 |

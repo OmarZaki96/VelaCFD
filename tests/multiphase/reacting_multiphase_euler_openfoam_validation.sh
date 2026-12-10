@@ -51,7 +51,8 @@
 #   column3PhaseCompression column3Phase with interface compression
 #   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
 #                           middle of the column; 0.06 s
-#   wallBoiling1D_2phase, wallBoiling1D_3phase, wallBoiling1D_2phaseLinearTsub
+#   wallBoiling1D_2phase, wallBoiling1D_3phase, wallBoiling1D_2phaseLinearTsub,
+#   wallBoiling1D_2phaseKI
 #                           the RAS wall-boiling tutorials
 #                           (thermalPhaseChangeMultiphaseSystem; one and two
 #                           boiling pairs), both walls heated, 4 ms (see
@@ -709,6 +710,12 @@ fd -entry gas/diameterModel -set linearTsub "$WORK/wallBoiling1D_2phaseLinearTsu
 fd -entry gas/constantCoeffs -remove "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
 fd -entry gas/linearTsubCoeffs -set '{ liquidPhase liquid; d1 1e-4; Tsub1 2; d2 1e-3; Tsub2 -2; }' \
     "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
+# ... with the KocamustafaogullariIshii departure diameter (contact angle
+# 45 degrees, the pair's surface tension 0.07 N/m).
+nphaseBoilingCase wallBoiling1D_2phaseKI wallBoiling1D_2phase gas "${fieldsOf[wallBoiling1D_2phase]}"
+sed -i 's/type  *TolubinskiKostanchuk;/type KocamustafaogullariIshii; phi 45;/' "$WORK/wallBoiling1D_2phaseKI/0/alphat.liquid"
+[ "$(grep -c KocamustafaogullariIshii "$WORK/wallBoiling1D_2phaseKI/0/alphat.liquid")" = 2 ] ||
+    { echo "wallBoiling1D_2phaseKI: departure model edit failed"; exit 1; }
 # ... with a population balance of the steam
 # (thermalPhaseChangePopulationBalanceMultiphaseSystem: phaseChange drift,
 # wallBoiling nucleation; tests/multiphase/wallboiling_polydisperse.py).

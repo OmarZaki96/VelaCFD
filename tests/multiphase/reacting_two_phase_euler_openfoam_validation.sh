@@ -60,7 +60,7 @@
 #   bubbleColumnPolydisperseFace
 #                           a population balance of air size groups (see
 #                           below)
-#   wallBoiling, wallBoiling1D, wallBoiling1DLinearTsub
+#   wallBoiling, wallBoiling1D, wallBoiling1DLinearTsub, wallBoiling1DKI
 #                           the RAS wallBoiling tutorials with the heat flux
 #                           of their second stage from time 0 (wall boiling,
 #                           see below), 50 steps
@@ -1144,6 +1144,13 @@ wallBoilingCase wallBoiling1DLinearTsub wallBoiling1D "wall1 wall2" 5e5 "k.liqui
 fd -entry gas/diameterModel -set linearTsub "$(pp "$WORK/wallBoiling1DLinearTsub")"
 fd -entry gas/constantCoeffs -remove "$(pp "$WORK/wallBoiling1DLinearTsub")"
 fd -entry gas/linearTsubCoeffs -set '{ liquidPhase liquid; d1 1e-4; Tsub1 -10; d2 1e-3; Tsub2 0; }' "$(pp "$WORK/wallBoiling1DLinearTsub")"
+# ... with the KocamustafaogullariIshii departure diameter (contact angle
+# 45 degrees; the tutorial has no surface tension, so the pair gets 0.07 N/m).
+wallBoilingCase wallBoiling1DKI wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.liquid nut.liquid alphat.liquid"
+fd -entry surfaceTension -set '( (gas and liquid) { type constant; sigma 0.07; } )' "$(pp "$WORK/wallBoiling1DKI")"
+sed -i 's/type  *TolubinskiKostanchuk;/type KocamustafaogullariIshii; phi 45;/' "$WORK/wallBoiling1DKI/0/alphat.liquid"
+[ "$(grep -c KocamustafaogullariIshii "$WORK/wallBoiling1DKI/0/alphat.liquid")" = 2 ] ||
+    { echo "wallBoiling1DKI: departure model edit failed"; exit 1; }
 # Polydisperse wall boiling (thermalPhaseChangePopulationBalanceTwoPhaseSystem):
 # wallBoiling1D with the steam as a velocityGroup of ten size groups that
 # grow and shrink with the interfacial phase change (phaseChange drift) and

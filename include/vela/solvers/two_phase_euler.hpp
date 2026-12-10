@@ -70,6 +70,10 @@ public:
         int partitioning = 0;
         scalar alphaCrit = 0.2, alphaLiquid1 = 0, alphaLiquid0 = 0;
         scalar Cn = 1, dRef = 6e-4, dMax = 0.0014, dMin = 1e-6;
+        // Departure diameter: TolubinskiKostanchuk, or KocamustafaogullariIshii
+        // (its contact angle phi and the pair's surface tension).
+        bool departureKI = false;
+        scalar kiPhi = 0, kiSigma = 0;
         Array<scalar> dmdt, mDotL, alphatConv, dDep, qq, AbyV;
     };
     struct Phase {

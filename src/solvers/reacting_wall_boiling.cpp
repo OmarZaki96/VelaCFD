@@ -6,7 +6,8 @@
 // thermal wall law for the convective turbulent diffusivity) and
 // compressible::alphatWallBoilingWallFunction (the RPI wall boiling model:
 // Lavieville partitioning, LemmertChawla nucleation sites,
-// TolubinskiKostanchuk departure diameter, Cole departure frequency). The
+// TolubinskiKostanchuk or KocamustafaogullariIshii departure diameter, Cole
+// departure frequency). The
 // liquid's patches carry an evaporation rate dmdt and latent heat flux
 // mDotL per face, which the thermal phase change system adds to the pair's
 // mass transfer as wDmdt and to the liquid's energy as wMDotL.
@@ -202,10 +203,31 @@ void TwoPhaseEulerSolver::readPhaseChangeWall(int i, label patch, const io::Dict
                 return md;
             };
             w->Cn = static_cast<scalar>(model("nucleationSiteModel", "LemmertChawla").getOrDefault<double>("Cn", 1));
-            const io::Dictionary& dd = model("departureDiamModel", "TolubinskiKostanchuk");
-            w->dRef = static_cast<scalar>(dd.getOrDefault<double>("dRef", 6e-4));
-            w->dMax = static_cast<scalar>(dd.getOrDefault<double>("dMax", 0.0014));
-            w->dMin = static_cast<scalar>(dd.getOrDefault<double>("dMin", 1e-6));
+            const io::Dictionary& dd = d.subDict("departureDiamModel");
+            const std::string dt = dd.get<std::string>("type");
+            if (dt == "TolubinskiKostanchuk") {
+                w->dRef = static_cast<scalar>(dd.getOrDefault<double>("dRef", 6e-4));
+                w->dMax = static_cast<scalar>(dd.getOrDefault<double>("dMax", 0.0014));
+                w->dMin = static_cast<scalar>(dd.getOrDefault<double>("dMin", 1e-6));
+            } else if (dt == "KocamustafaogullariIshii") {
+                w->departureKI = true;
+                w->kiPhi = static_cast<scalar>(dd.get<double>("phi"));
+                // phaseSystem::sigma(liquid, vapour): the pair's constant
+                // surface tension (zero without one, which v1912 divides by).
+                if (multiphaseSystem_) {
+                    for (const MPair& pr : mpairs_)
+                        if ((pr.a == i && pr.b == w->other) || (pr.b == i && pr.a == w->other)) w->kiSigma = pr.sigma;
+                } else {
+                    w->kiSigma = sigma_;
+                }
+                if (!(w->kiSigma > 0))
+                    io::refuse("bc", where +
+                                         ": departureDiamModel KocamustafaogullariIshii needs a surfaceTension "
+                                         "model for the liquid-vapour pair");
+            } else {
+                io::refuse("bc", where + ": departureDiamModel " + dt +
+                                     " (TolubinskiKostanchuk and KocamustafaogullariIshii are implemented)");
+            }
             model("departureFreqModel", "Cole");
             for (const char* k :
                  {"LeidenfrostModel", "CHFModel", "CHFSubCoolModel", "MHFModel", "TDNBModel", "filmBoilingModel"})
@@ -337,6 +359,8 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
     scalar* qq = w.qq.data();
     const scalar* abv = w.AbyV.data();
     const scalar Cn = w.Cn, dRef = w.dRef, dMax = w.dMax, dMin = w.dMin, Prt = w.Prt;
+    const bool ki = w.departureKI;
+    const scalar kiPhi = w.kiPhi, kiSigma = w.kiSigma;
     const scalar magG = magV(g_);
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -357,9 +381,13 @@ void TwoPhaseEulerSolver::phaseChangeWallAlphat(int i, PhaseChangeWall& w) {
             const scalar Tl = maxS(Tcc - 40, Tw - (TplusY250 / Tplus) * (Tw - Tcc));
             const scalar Tsat = tsw[k];
             const scalar N = Cn * 9.922e5 * std::pow(maxS((Tw - Tsat) / 10, scalar(0)), scalar(1.805));
-            const scalar dDep = maxS(minS(dRef * std::exp(-(Tsat - Tl) / 45), dMax), dMin);
-            dd[k] = dDep;
             const scalar rhoL = rb[b], rhoV = rvb[b];
+            // KocamustafaogullariIshii: 0.0012 ((rhoL - rhoV)/rhoV)^0.9 0.0208
+            // phi sqrt(sigma/(|g| (rhoL - rhoV))).
+            const scalar dDep = ki ? scalar(0.0012) * powS((rhoL - rhoV) / rhoV, scalar(0.9)) * scalar(0.0208) * kiPhi *
+                                         sqrtS(kiSigma / (magG * (rhoL - rhoV)))
+                                   : maxS(minS(dRef * std::exp(-(Tsat - Tl) / 45), dMax), dMin);
+            dd[k] = dDep;
             const scalar fDep = sqrtS(4 * magG * maxS(rhoL - rhoV, scalar(0.1)) / (3 * dDep * rhoL));
             const scalar conv =
                 jayAlphat(jc, ac[k], aw[b], hs[k], rb[b], kb[b], yb[b], mub[b], magV(uc[c] - ub[b]), magV(ub[b]));
