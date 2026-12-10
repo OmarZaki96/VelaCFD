@@ -1848,7 +1848,9 @@ multi-component phases, Lee phase change and melting solids.
   `pRefCell`/`pRefPoint` and `pRefValue` (PIMPLE), as in interFoam cases.
 - **Not yet:** other mass transfer models, more than one model per specie,
   `nYiSubCycles` > 1, `nOuterCorrectors` > 1, fvOptions, LTS and ddt schemes
-  other than Euler, decomposed runs and coupled patches are refused.
+  other than Euler and coupled patches other than processor patches are
+  refused. Decomposed runs (`-parallel`) match OpenFOAM v1912's decomposed
+  runs.
 
 `tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `icoReactingMultiphaseInterFoam` and `vela -strict` with
@@ -1868,7 +1870,10 @@ from the first step. The melt convection grows OpenFOAM's own round-off
 tenfold per second, so that case stops at 2 s and is compared to 1e-6. Each
 comparison is repeated with the density of oil or the Lee coefficient raised
 by 0.1% and must fail, and a determinism gate requires identical bytes from
-two runs (and different bytes after a one-ULP change of a density).
+two runs (and different bytes after a one-ULP change of a density). The
+same script runs inert to 0.005 s on 4 processors and solidMelting2D to
+0.5 s on 2 against OpenFOAM's decomposed runs (reconstructed), with the
+same controls.
 ## overInterDyMFoam cases
 
 A case whose `system/controlDict` names `application overInterDyMFoam;`

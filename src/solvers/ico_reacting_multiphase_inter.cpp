@@ -30,6 +30,19 @@ namespace vela::solvers {
 
 namespace {
 
+// Sums v[0], v[1] and maxima v[2], v[3] over all processors.
+SumsMaxes<2> reduceStats(SumsMaxes<2> q) {
+    scalar sums[2] = {q.v[0], q.v[1]};
+    parallel::sum(sums, 2);
+    scalar maxes[2] = {q.v[2], q.v[3]};
+    parallel::max(maxes, 2);
+    q.v[0] = sums[0];
+    q.v[1] = sums[1];
+    q.v[2] = maxes[0];
+    q.v[3] = maxes[1];
+    return q;
+}
+
 VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
 VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 VELA_HD inline scalar absS(scalar a) { return a < 0 ? -a : a; }
@@ -149,10 +162,6 @@ IcoReactingMultiphaseInterSolver::IcoReactingMultiphaseInterSolver(const std::st
     if (!fvOptions_->empty())
         io::refuse("icoReactingMultiphaseInterFoamFvOptions",
                    "fvOptions in icoReactingMultiphaseInterFoam cases are not implemented yet");
-    if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
-        io::refuse("icoReactingMultiphaseInterFoamParallel",
-                   "decomposed runs and coupled patches in icoReactingMultiphaseInterFoam cases are not "
-                   "implemented yet");
     if (turbulenceProps_->simulationType == "twoPhaseTransport")
         io::refuse("icoReactingMultiphaseInterFoamTurbulence",
                    "simulationType twoPhaseTransport is not available in icoReactingMultiphaseInterFoam");
@@ -625,7 +634,7 @@ void IcoReactingMultiphaseInterSolver::phaseProperty(label i, Property q, Array<
         boundary = f.boundary().clone();
         return;
     }
-    cells = Array<scalar>(nc);
+    cells = Array<scalar>(ctx_->nCellsWithGhosts());
     boundary = Array<scalar>(nb);
     const thermo::FluidThermo::MixtureView mv = s.thermo->mixtureView();
     const scalar* pc = pStatic_->internal().data();
@@ -653,7 +662,7 @@ void IcoReactingMultiphaseInterSolver::phaseProperty(label i, Property q, Array<
 
 void IcoReactingMultiphaseInterSolver::mixtureSum(Property q, Array<scalar>& cells, Array<scalar>& boundary) const {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
-    cells = Array<scalar>(nc);
+    cells = Array<scalar>(ctx_->nCellsWithGhosts());
     boundary = Array<scalar>(nb);
     scalar* oc = cells.data();
     scalar* ob = boundary.data();
@@ -709,6 +718,10 @@ void IcoReactingMultiphaseInterSolver::correctThermo() {
                 rb[b] = tp.rho(pb[b], Tb[b]);
                 mb[b] = solid ? scalar(0) : tp.mu(pb[b], Tb[b]);
             });
+        if (ctx.nGhosts() > 0) {
+            s.rho->updateGhosts();
+            s.mu->updateGhosts();
+        }
     }
 }
 
@@ -717,6 +730,7 @@ void IcoReactingMultiphaseInterSolver::updateRho() {
     mixtureSum(Property::rho, c, b);
     rho_->internal() = std::move(c);
     rho_->boundary() = std::move(b);
+    if (ctx_->nGhosts() > 0) rho_->updateGhosts();
 }
 
 void IcoReactingMultiphaseInterSolver::updateViscosity() {
@@ -725,6 +739,7 @@ void IcoReactingMultiphaseInterSolver::updateViscosity() {
     mixtureSum(Property::mu, mc, mb);
     mu_->internal() = std::move(mc);
     mu_->boundary() = std::move(mb);
+    if (ctx_->nGhosts() > 0) mu_->updateGhosts();
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar* mi = mu_->internal().data();
     const scalar* mbv = mu_->boundary().data();
@@ -789,6 +804,8 @@ void IcoReactingMultiphaseInterSolver::logScalarRange(const std::string& what, c
                               nb, VELA_LAMBDA(label i) { return v.active(v.m.nInternalFaces + i) ? -b[i] : -big; },
                               -big));
     }
+    mx = parallel::max(mx);
+    mn = -parallel::max(-mn);
     log_ << what << num(mn) << sep << num(mx) << "\n";
 }
 
@@ -835,8 +852,8 @@ fv::surfaceScalarField IcoReactingMultiphaseInterSolver::alphaCorrection(label i
         // phic = min(cAlpha phic, max(phic)), cumulative over the pairs.
         {
             scalar* pc = phic.values().data();
-            const scalar mx = parallel_max<scalar>(
-                nf, VELA_LAMBDA(label f) { return v.active(f) != 0 ? pc[f] : scalar(0); }, scalar(0));
+            const scalar mx = parallel::max(parallel_max<scalar>(
+                nf, VELA_LAMBDA(label f) { return v.active(f) != 0 ? pc[f] : scalar(0); }, scalar(0)));
             parallel_for(nf, VELA_LAMBDA(label f) { pc[f] = minS(cAlpha * pc[f], mx); });
         }
         const auto nh = nHatf(i, j);
@@ -963,7 +980,7 @@ void IcoReactingMultiphaseInterSolver::calculateSuSp() {
         const scalar m2 = parallel_max<scalar>(
             nc, VELA_LAMBDA(label c) { return (d12 ? d12[c] : scalar(0)) * (scalar(1) / r2[c]); },
             -std::numeric_limits<scalar>::max());
-        ddtAlphaMax_ = std::max(ddtAlphaMax_, std::max(m1, m2));
+        ddtAlphaMax_ = std::max(ddtAlphaMax_, parallel::max(std::max(m1, m2)));
     }
 }
 
@@ -1111,7 +1128,7 @@ void IcoReactingMultiphaseInterSolver::solveFluid() {
         }
         {
             using Stats = SumsMaxes<2>;
-            const Stats q = parallel_sum<Stats>(
+            const Stats q = reduceStats(parallel_sum<Stats>(
                 nc, VELA_LAMBDA(label c) {
                     Stats e;
                     e.v[0] = sc[c] * v.m.V[c];
@@ -1119,7 +1136,7 @@ void IcoReactingMultiphaseInterSolver::solveFluid() {
                     e.v[2] = sc[c];
                     e.v[3] = -sc[c];
                     return e;
-                });
+                }));
             log_ << "Phase-sum volume fraction, min, max = " << num(q.v[0] / q.v[1]) << ' ' << num(-q.v[3]) << ' '
                  << num(q.v[2]) << "\n";
         }
@@ -1138,7 +1155,7 @@ void IcoReactingMultiphaseInterSolver::solveFluid() {
                     if (u[b] != 0) xb[b] += xb[b] * (scalar(1) - sb[b]);
                 });
             using Stats = SumsMaxes<2>;
-            const Stats q = parallel_sum<Stats>(
+            const Stats q = reduceStats(parallel_sum<Stats>(
                 nc, VELA_LAMBDA(label c) {
                     Stats e;
                     e.v[0] = x[c] * v.m.V[c];
@@ -1146,7 +1163,7 @@ void IcoReactingMultiphaseInterSolver::solveFluid() {
                     e.v[2] = x[c];
                     e.v[3] = -x[c];
                     return e;
-                });
+                }));
             log_ << a.name() << " volume fraction = " << num(q.v[0] / q.v[1]) << "  Min(alpha) = " << num(-q.v[3])
                  << "  Max(alpha) = " << num(q.v[2]) << "\n";
         }
@@ -1207,7 +1224,7 @@ void IcoReactingMultiphaseInterSolver::solvePhaseSpecies(label k) {
         scalar* pc = phicA.data();
         const scalar* ph = phi_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { pc[f] = v.active(f) != 0 ? absS(ph[f] / v.m.magSf[f]) : scalar(0); });
-        const scalar mx = parallel_max<scalar>(nf, VELA_LAMBDA(label f) { return pc[f]; }, scalar(0));
+        const scalar mx = parallel::max(parallel_max<scalar>(nf, VELA_LAMBDA(label f) { return pc[f]; }, scalar(0)));
         const scalar cY = s.cYi;
         parallel_for(nf, VELA_LAMBDA(label f) { pc[f] = minS(cY * pc[f], mx); });
         scalar* pr = phir.values().data();
@@ -1361,7 +1378,7 @@ void IcoReactingMultiphaseInterSolver::leeRate(std::size_t mi, Array<scalar>& ce
     const MassTransfer& m = massTransfer_[mi];
     const fv::volScalarField& af = *phases_[static_cast<std::size_t>(m.from)].alpha;
     const fv::volScalarField& rf = *states_[static_cast<std::size_t>(m.from)].rho;
-    cells = Array<scalar>(nc);
+    cells = Array<scalar>(ctx_->nCellsWithGhosts());
     boundary = Array<scalar>(nb);
     const scalar C = m.C, Ta = m.Tactivate, aMin = m.alphaMin;
     const bool positive = C > 0;
@@ -1416,6 +1433,7 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransfer() {
                     parallel_for(nc, VELA_LAMBDA(label c) { d[c] += x[c]; });
                 mt.dmdt->internal() = std::move(kc);
                 mt.dmdt->boundary() = std::move(kb);
+                if (ctx_->nGhosts() > 0) mt.dmdt->updateGhosts();
             }
             Array<scalar> cpi, cpib, cpk, cpkb;
             phaseProperty(i, Property::Cp, cpi, cpib);
@@ -1625,6 +1643,7 @@ scalar IcoReactingMultiphaseInterSolver::maxDiffusionNumber() const {
             fv::volScalarField kap = calculated(ctx, "kappa");
             kap.internal() = std::move(kc);
             kap.boundary() = std::move(kb);
+            if (ctx.nGhosts() > 0) kap.updateGhosts();
             fv::volScalarField cpr = calculated(ctx, "(Cp*rho)");
             {
                 scalar* oi = cpr.internal().data();
@@ -1636,6 +1655,7 @@ scalar IcoReactingMultiphaseInterSolver::maxDiffusionNumber() const {
                 parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oi[c] = ci[c] * ri[c]; });
                 parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = cbp[b] * rb[b]; });
             }
+            if (ctx.nGhosts() > 0) cpr.updateGhosts();
             const auto kf = fv::fvc::interpolate(kap);
             const auto cf = fv::fvc::interpolate(cpr);
             const scalar* kp = kf.values().data();
@@ -1652,7 +1672,7 @@ scalar IcoReactingMultiphaseInterSolver::maxDiffusionNumber() const {
         mx = first ? m : std::max(mx, m);
         first = false;
     }
-    return mx * static_cast<scalar>(time_->deltaT());
+    return parallel::max(mx) * static_cast<scalar>(time_->deltaT());
 }
 
 void IcoReactingMultiphaseInterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {
@@ -1679,7 +1699,7 @@ void IcoReactingMultiphaseInterSolver::alphaCourantNumber(scalar& meanCo, scalar
                     });
             }
         const scalar* phi = phi_->values().data();
-        const SumsMaxes<2> q = parallel_sum<SumsMaxes<2>>(
+        const SumsMaxes<2> q = reduceStats(parallel_sum<SumsMaxes<2>>(
             nc, VELA_LAMBDA(label c) {
                 scalar s = 0;
                 for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
@@ -1692,7 +1712,7 @@ void IcoReactingMultiphaseInterSolver::alphaCourantNumber(scalar& meanCo, scalar
                 e.v[1] = v.m.V[c];
                 e.v[2] = ns / v.m.V[c];
                 return e;
-            });
+            }));
         maxCo = scalar(0.5) * (q.v[2] > 0 ? q.v[2] : scalar(0)) * dt;
         meanCo = scalar(0.5) * (q.v[0] / q.v[1]) * dt;
         ddtAlphaNum_ = static_cast<double>(ddtAlphaMax_ * dt);
