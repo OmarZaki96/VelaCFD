@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -2473,8 +2475,39 @@ void KinematicCloud::readProperties() {
     }
     if (!transient_ && (collision_ || mppicCloud_))
         refuse("transient", rel + ": steady-state tracking of colliding or MPPIC clouds is not supported yet");
-    if (const io::Dictionary* cf = dict.findDict("cloudFunctions"); cf && !cf->keys().empty())
-        refuse("cloudFunctions", rel + ": cloud functions are not supported yet");
+    if (const io::Dictionary* cf = dict.findDict("cloudFunctions")) {
+        // CloudFunctionObjectList: one object per sub-dictionary, by type.
+        // The post-processing ones only write files (parcel samples, patch
+        // and face statistics, fields of their own) and do not change the
+        // solution: they are reported as ignored. particleTrap moves
+        // parcels and particleCollector can remove them: refused.
+        const std::function<void(const io::Entry&)> markAll = [&](const io::Entry& e) {
+            e.markUsed();
+            if (e.isDict())
+                for (const std::string& key : e.dict().keys())
+                    if (const io::Entry* c = e.dict().findEntry(key)) markAll(*c);
+        };
+        for (const std::string& name : cf->keys()) {
+            const io::Dictionary* fd = cf->findDict(name);
+            if (!fd) refuse("cloudFunctions", rel + ": cloudFunctions/" + name + " is not a dictionary");
+            const std::string type = fd->get<std::string>("type");
+            const bool removes =
+                type == "particleCollector" && fd->getOrDefault<bool>("removeCollected", false);
+            if (type == "particleTrap" || removes)
+                refuse("cloudFunctions", rel + ": cloud function " + type +
+                                             (removes ? " with removeCollected" : "") +
+                                             " changes the parcels and is not supported yet");
+            static const char* const kOutputOnly[] = {"patchPostProcessing", "particleTracks", "facePostProcessing",
+                                                      "particleCollector",   "particleErosion", "voidFraction",
+                                                      "patchCollisionDensity"};
+            if (std::find(std::begin(kOutputOnly), std::end(kOutputOnly), type) == std::end(kOutputOnly))
+                refuse("cloudFunctions", rel + ": unknown cloud function type " + type);
+            if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
+            io::notices().ignored(*cf, name,
+                                  "cloud function " + type +
+                                      " (post-processing output only, the solution is unchanged) is not written yet");
+        }
+    }
 
     // Patch interaction.
     const PolyMesh& pm = mesh_.mesh();

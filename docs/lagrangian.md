@@ -103,10 +103,17 @@ edges between those and other patches take the combined constraint.
 
 Refused by name (`unsupported [...]`): steady clouds,
 other forces, injection models, size distributions and interaction models,
-`cloudFunctions`, other collision models, clouds that reach
+the `particleTrap` cloud function and `particleCollector` with
+`removeCollected` (they change the parcels), other collision models, clouds that reach
 wedge or cyclic patches, cellPoint interpolation of `U` on meshes
 with wedge patches, the pre-v1706 `positions`-only cloud format and
 `-parallel`.
+
+The post-processing cloud functions (`patchPostProcessing`,
+`particleTracks`, `facePostProcessing`, `particleCollector`,
+`particleErosion`, `voidFraction`, `patchCollisionDensity`) do not change
+the solution: VelaCFD runs such cases and reports each as an ignored
+setting (their files are not written yet).
 
 ## uncoupledKinematicParcelFoam cases
 
