@@ -467,7 +467,7 @@ void InterSolver::correctInterface() {
     const std::string gName = "grad(" + alpha1_->name() + ")";
     const bool holdGrad = overset_ && !overset_->suppressed(gName);
     if (holdGrad) overset_->suppress(gName);
-    const auto gradAlpha = fv::fvc::grad(*alpha1_, schemes_.grad("nHat"));
+    const auto gradAlpha = fv::fvc::grad(*alpha1_, schemes_.grad(nHatGradName_));
     if (holdGrad) overset_->unsuppress(gName);
     const auto gradAlphaf = fv::fvc::interpolate(gradAlpha);
     {

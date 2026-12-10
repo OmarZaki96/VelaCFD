@@ -456,6 +456,29 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
     parallel_for(nf, VELA_LAMBDA(label f) { pp[f] *= lam[f]; });
 }
 
+Array<scalar> explicitLimiter(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT,
+                              const surfaceScalarField& phiBD, const surfaceScalarField& phiCorr, scalar psiMax,
+                              scalar psiMin, const Controls& c) {
+    psi.updateGhosts();
+    const Array<int> kinds = boundaryKinds(psi);
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  psi0.data(),
+                  phiBD.values().data(),
+                  nullptr,
+                  phiCorr.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  nullptr,
+                  nullptr,
+                  nullptr};
+    Array<scalar> lambda;
+    limiter(psi.context(), a, c, lambda);
+    return lambda;
+}
+
 namespace {
 constexpr int kMaxPhases = 16;
 struct CorrPtrs {

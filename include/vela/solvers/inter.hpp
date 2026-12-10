@@ -167,6 +167,10 @@ protected:
     // interFoam limits the time step by the interface Courant number too
     // (maxAlphaCo); interPhaseChangeFoam by maxCo alone.
     bool alphaCourantControl_ = true;
+    // Gradient scheme name of the interface normal: interfaceProperties'
+    // "nHat"; interMixingFoam's three-phase properties take the plain
+    // grad(alpha.<phase1>).
+    std::string nHatGradName_ = "nHat";
 
     // constant/transportProperties as read by readProperties().
     const io::Dictionary* transportDict_ = nullptr;

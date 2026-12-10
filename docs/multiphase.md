@@ -1569,6 +1569,48 @@ itself. Each comparison is repeated with pSat raised by 0.1% in the VelaCFD
 copy and must fail, and a determinism gate requires identical bytes from two
 runs (and different bytes after a one-ULP pSat change).
 
+## interMixingFoam cases
+
+A case whose `system/controlDict` names `application interMixingFoam;` runs
+OpenFOAM's (v1912) three-phase VOF solver (`src/solvers/inter_mixing.cpp`):
+three incompressible fluids, the first (alpha1, e.g. air) immiscible with the
+other two, and phases 2 and 3 miscible through a diffusivity.
+
+- **Files.** `constant/transportProperties` with `phases (<1> <2> <3>)`, one
+  Newtonian sub-dictionary per phase (`nu`, `rho`), `sigma12`, `sigma13` and
+  `D23`; `0/alpha.<1>`, `0/alpha.<2>`, `0/alpha.<3>` (all three are read;
+  alpha3 is reset to `1 - alpha1 - alpha2` at the start, its patches keep
+  their types), `p_rgh`, `U` and the turbulence fields.
+- **Fractions.** alpha1 is advected with MULES using the interface
+  compression flux of alpha2 and alpha3 (`cAlpha`), the bounded explicit
+  limiter (bounds 0 and 1) and a diagonal update; the phase-2 flux is limited
+  the same way, diffuses into phase 3 with `D23` (only where phase 3 is
+  present), and alpha2 is then solved implicitly with its diffusion term.
+  `nAlphaSubCycles`, `nAlphaCorr` and `cAlpha` come from the `alpha.<1>`
+  solver entry, and `alpha.<2>` is solved with its own configured solver.
+- **Mixture.** rho and mu are the fraction-weighted sums (unbounded
+  fractions), nu = mu/rho. The surface tension coefficient blends `sigma12` and
+  `sigma13` by the clipped fractions of phases 2 and 3; the curvature uses the
+  `grad(alpha.<1>)` scheme.
+- **Turbulence**: laminar, RAS or LES on the mixture (incompressible models).
+- LTS, ddt schemes other than Euler, fvOptions and contact-angle conditions
+  are refused.
+
+`tests/multiphase/inter_mixing_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `interMixingFoam` and `vela -strict` on the damBreak tutorial
+(blockMesh, setFields) with the linear solvers converged to round-off and
+compares U, p_rgh, p, phi, the three fractions and the turbulence fields to
+1e-9: the tutorial with surface tension for one step, without surface tension
+with the adjustable time step to 0.03 s, sub-cycles off with 2 alpha and 2
+outer correctors, strong diffusion with 3 sub-cycles, kEpsilon and a restart
+from OpenFOAM's own output. They agree to ~2e-10. Surface tension is only
+compared over one step: next to the interface, in cells of phase 1, alpha3 is
+a few units in the last place of 1 and the sigma blend follows it, so from
+the second step OpenFOAM itself moves by 4e-7 when the pressure tolerance
+changes. Each comparison is repeated with rho of phase 2 raised by 0.1% in the
+VelaCFD copy and must fail, and a determinism gate requires identical bytes
+from two runs (and different bytes after a one-ULP change of rho).
+
 ## overInterDyMFoam cases
 
 A case whose `system/controlDict` names `application overInterDyMFoam;`

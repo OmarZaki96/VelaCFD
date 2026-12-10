@@ -427,3 +427,10 @@ title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/cavitating_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "interMixing"
+title = "Three-phase mixing (interMixingFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_mixing_openfoam_validation.sh"
+estimate = 90
