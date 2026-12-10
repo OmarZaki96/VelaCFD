@@ -137,6 +137,9 @@ struct ParcelArrays {
     label size() const { return state.size(); }
     HostParcels download() const;
     void upload(const HostParcels& h);  // keep = 1
+    // Appends the parcels k of o with keepHost[k] != 0, in order, on the
+    // device (as download, HostParcels::append and upload; keep = 1).
+    void appendKept(const ParcelArrays& o, const std::vector<label>& keepHost);
 };
 
 // A Function1 of time as the injection models read it: constant, or a
