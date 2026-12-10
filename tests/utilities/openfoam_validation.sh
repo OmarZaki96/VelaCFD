@@ -867,6 +867,15 @@ EOF
     write_dpd "$D/oscillatingBox/system/decomposeParDict" simple "2 1 1"
     decompose_pair decompose_oscillatingBox "$D/oscillatingBox" pass
 
+    # cyclicPeriodicAMI patches without a value: evaluated from both sides,
+    # exact on an all-zero field (k/epsilon removed; VelaCFD refuses
+    # nonzero ones, whose AMI weights round differently).
+    cp -r "$TUT/incompressible/pimpleFoam/RAS/oscillatingInletPeriodicAMI2D" "$D/periodicAMI"
+    prepare "$D/periodicAMI"
+    rm -f "$D/periodicAMI/0/k" "$D/periodicAMI/0/epsilon"
+    write_dpd "$D/periodicAMI/system/decomposeParDict" simple "2 1 1"
+    decompose_pair decompose_periodicAMIZero "$D/periodicAMI" pass
+
     # controlDict libs: their patch types in their real form (freeSurface*
     # of interfaceTrackingFvMesh; kqRWallFunction and point
     # uniformFixedValue with fvMotionSolvers; a regex entry on an empty

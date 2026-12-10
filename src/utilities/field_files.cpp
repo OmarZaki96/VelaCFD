@@ -20,6 +20,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 
 namespace vela::utilities {
@@ -1339,10 +1340,19 @@ void refuseControlDictLibs(const std::string& caseDir, const char* tool, const i
     }
 }
 
+namespace {
+bool hasProcessorPatches(const PolyMesh& mesh) {
+    for (const Patch& p : mesh.patches)
+        if (p.type == "processor" || p.type == "processorCyclic") return true;
+    return false;
+}
+}  // namespace
+
 void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                           const io::WriteOptions& wo, const std::string& path, const char* tool,
                           const std::string& fieldName) {
     std::unique_ptr<MeshGeometry> geo;
+    std::unique_ptr<Couplings> couplings;
     for (std::size_t p = 0; p < f.patches.size(); ++p) {
         io::PatchFieldData& pd = f.patches[p];
         const Patch& mp = mesh.patches[p];
@@ -1385,6 +1395,62 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
                 pd.valueUniform = false;
                 pd.hasValue = true;
             }
+        }
+        if ((pd.type == "cyclicAMI" || pd.type == "cyclicPeriodicAMI") &&
+            (mp.type == "cyclicAMI" || mp.type == "cyclicPeriodicAMI") && mp.size > 0 &&
+            !pd.dict.findEntry("value", false, false) && !hasProcessorPatches(mesh)) {
+            // Without a value the constructor evaluates the coupled patch:
+            // w*patchInternal + (1-w)*neighbour, the neighbour side
+            // AMI-interpolated (low-weight faces: own cell) and transformed.
+            if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+            if (!couplings) couplings = std::make_unique<Couplings>(buildCouplings(mesh, *geo));
+            const Couplings& c = *couplings;
+            const label g0 = c.patchGhostStart[p];
+            if (g0 < 0) io::refuse(tool, path + ": patch " + mp.name + ": " + pd.type + " without a value");
+            std::vector<double> v(static_cast<std::size_t>(mp.size) * nc);
+            // The AMI weights (face-overlap areas) round differently from
+            // OpenFOAM's, so only an all-zero stencil is exact.
+            for (label i = 0; i < mp.size; ++i) {
+                const label g = g0 + i;
+                bool zero = true;
+                for (int j = 0; j < nc; ++j) zero = zero && pi[static_cast<std::size_t>(i) * nc + j] == 0;
+                for (label k = c.donorOffsets[g]; k < c.donorOffsets[g + 1]; ++k)
+                    for (int j = 0; j < nc; ++j)
+                        zero = zero && original[static_cast<std::size_t>(c.donorCells[k]) * nc + j] == 0;
+                if (!zero)
+                    io::refuse(tool, path + ": patch " + mp.name + ": " + pd.type +
+                                         " without a value on a nonzero field (OpenFOAM interpolates it from the other "
+                                         "side, rounding included)");
+            }
+            for (label i = 0; i < mp.size; ++i) {
+                const label g = g0 + i;
+                const label d0 = c.donorOffsets[g], d1 = c.donorOffsets[g + 1];
+                const int t = c.ghostTransform[g];
+                if (t >= 0 && nc != 1 && nc != 3)
+                    io::refuse(tool, path + ": patch " + mp.name + ": transformed " + pd.type + " without a value");
+                double s[9] = {};
+                for (label k = d0; k < d1; ++k) {
+                    const double w = double(c.donorWeights[k]);
+                    const double* x = &original[static_cast<std::size_t>(c.donorCells[k]) * nc];
+                    for (int j = 0; j < nc; ++j) s[j] = k == d0 ? w * x[j] : s[j] + w * x[j];
+                }
+                if (t >= 0 && nc == 3) {
+                    const Tensor& R = c.transforms[static_cast<std::size_t>(t)];
+                    const Vec3 r = transform(R, Vec3(s[0], s[1], s[2]));
+                    s[0] = double(r.x);
+                    s[1] = double(r.y);
+                    s[2] = double(r.z);
+                }
+                const double w = double(c.weight[g]);
+                for (int j = 0; j < nc; ++j)
+                    v[static_cast<std::size_t>(i) * nc + j] =
+                        w * pi[static_cast<std::size_t>(i) * nc + j] + (1.0 - w) * s[j];
+            }
+            static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
+            pd.dict.setText("value", entryText(v, nc, names[nc], wo));
+            pd.value = v;
+            pd.valueUniform = false;
+            pd.hasValue = true;
         }
         std::vector<double> dc;
         if (pd.type == "mixed") {
