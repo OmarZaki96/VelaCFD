@@ -621,6 +621,8 @@ std::vector<std::string> supportedFvOptionTypes() {
             "symmTensorPhaseLimitStabilization",
             "velocityDampingConstraint",
             "explicitPorositySource",
+            "multiphaseMangrovesSource",
+            "multiphaseMangrovesTurbulenceModel",
             "actuationDiskSource",
             "radialActuationDiskSource",
             "rotorDisk",
@@ -766,6 +768,9 @@ void FvOptions::addSup(fvScalarMatrix& eqn) {
         else
             o.addSup(eqn, fi);
     });
+}
+void FvOptions::addSupKinematic(fvScalarMatrix& eqn) {
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });
 }
 void FvOptions::constrain(fvVectorMatrix& eqn) {
     forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.constrain(eqn, fi); });
