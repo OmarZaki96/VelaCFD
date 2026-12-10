@@ -6,6 +6,8 @@
 // faces, cell results are gathers over the cell's faces.
 #include "vela/solvers/inter.hpp"
 
+#include <algorithm>
+#include <filesystem>
 #include <cmath>
 #include <optional>
 #include <ostream>
@@ -159,7 +161,18 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     if (!io::caseOverlay()) {
         // Overset: no stencil exists yet (OpenFOAM builds it at the first
         // mesh update), so pcorr is solved as on a plain mesh.
-        if (overset_) ctx_->setOverset(nullptr);
+        if (overset_) {
+            // A restart's flux makes the initial correction matter; v1912
+            // solves it differently (not reproduced yet).
+            if (std::filesystem::exists(std::filesystem::path(case_.dataDir()) / startTimeName_ / "phi")) {
+                const std::vector<scalar> ph = phi_->values().toHost();
+                if (std::any_of(ph.begin(), ph.end(), [](scalar f) { return f != 0; }))
+                    io::refuse("overset", "overInterDyMFoam: starting from a time with a written nonzero flux phi "
+                                          "(a restart) is not supported yet; its initial flux correction does not "
+                                          "match OpenFOAM v1912");
+            }
+            ctx_->setOverset(nullptr);
+        }
         correctPhiInitial();
         if (overset_) ctx_->setOverset(overset_);
     }

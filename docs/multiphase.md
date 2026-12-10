@@ -1520,7 +1520,9 @@ Refused by name: `correctPhi yes` (and a missing `correctPhi`, which
 defaults to yes), `massFluxInterpolation`, `moveMeshOuterCorrectors`, the
 momentum predictor, Crank-Nicolson alpha, MRF, turbulence models other than
 `kEpsilon`, `oversetAdjustPhi yes` (it matches v1912 on the first time
-step only), and the refusals of overPimpleDyMFoam. Overset zones may move
+step only), restarts from a time with a nonzero flux (v1912's initial
+flux correction on the overset mesh is not reproduced yet), and the
+refusals of overPimpleDyMFoam. Overset zones may move
 with `solidBody` or `sixDoFRigidBodyMotion` (floatingBody); as in
 OpenFOAM, a six-DoF body moves only the points that its patches reach
 through the mesh, so the other zones stay put. A `solvers` list in
