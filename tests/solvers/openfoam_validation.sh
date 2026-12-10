@@ -1287,6 +1287,25 @@ fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
     createBaffles -overwrite > log.createBaffles 2>&1) || { echo "TJunctionFan: setup failed"; exit 1; }
 cases+=("TJunctionFan pimpleFoam velaPimple 0.02 U p phi k epsilon nut")
 tolerance[TJunctionFan]=2e-8
+# TJunctionSwirlFan: the same with a swirlFanVelocity U on the fan's cyclic
+# pair: the velocity jumps by the tangential velocity |dp|/(rEff fanEff
+# omega) about the patch centre (the fan's 100 m2/s2 pressure jump,
+# rEff 5 mm, 200000 rpm: about 1 m/s of swirl).
+c="$WORK/TJunctionSwirlFan"
+newCase "$TUT/incompressible/pimpleFoam/RAS/TJunctionFan" "$c"
+sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry 'divSchemes/div(phi,U)' -set 'Gauss linearUpwind grad(U)' "$c/system/fvSchemes"
+fd -entry solvers -set '{ p { solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; } pFinal { $p; } "(U|k|epsilon)Final" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; } }' "$c/system/fvSolution"
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+fd -entry baffles/cyclicFaces/patchPairs/patchFields/U -set '{ type swirlFanVelocity; patchType cyclic; jump uniform (0 0 0); value uniform (0 0 0); rpm constant 200000; rEff 0.005; }' "$c/system/createBafflesDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && rm -rf 0 && cp -r 0.orig 0 &&
+    createBaffles -overwrite > log.createBaffles 2>&1) || { echo "TJunctionSwirlFan: setup failed"; exit 1; }
+cases+=("TJunctionSwirlFan pimpleFoam velaPimple 0.02 U p phi k epsilon nut")
+tolerance[TJunctionSwirlFan]=2e-8
 
 # Generalised-Newtonian fluids with turbulence models: a shear-thinning
 # CrossPowerLaw fluid (nu from 1e-4 down to 1e-5) in the k-epsilon, k-omega

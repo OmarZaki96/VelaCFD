@@ -148,6 +148,14 @@ public:
     }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
+    void addSources(fv::FvMatrix<SymmTensor>& eqn) override {
+        if (s_.densityField())
+            s_.fvOptions_->addSup(eqn);
+        else
+            s_.fvOptions_->addSupKinematic(eqn);
+    }
+    void constrain(fv::FvMatrix<SymmTensor>& eqn) override { s_.fvOptions_->constrain(eqn); }
+    void correctField(fv::VolField<SymmTensor>& psi) override { s_.fvOptions_->correct(psi); }
     const fv::volScalarField* rho() const override { return s_.densityField(); }
     const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
@@ -234,6 +242,9 @@ public:
     const fv::volScalarField* rho() const override { return s().densityField(); }
     const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
+    std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
+        return s().hydrostaticPressure(r);
+    }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s().linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).

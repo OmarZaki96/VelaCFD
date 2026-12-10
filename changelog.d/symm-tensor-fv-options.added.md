@@ -1,0 +1,1 @@
+- `symmTensorSemiImplicitSource` and `symmTensorFixedValueConstraint` fvOptions. The Reynolds-stress equation (LRR, SSG, DeardorffDiffStress) and the Maxwell viscoelastic stress equation now apply fvOptions sources, constraints and corrections, as OpenFOAM v1912 does. Validated against v1912 in the fvOptions gate (`reynoldsStress`, `maxwellSigma`, ~1e-11).

@@ -181,6 +181,13 @@ script = "tests/functionObjects/openfoam_validation.sh"
 estimate = 198
 
 [[gate]]
+name = "hydrostaticPressure"
+title = "hydrostaticPressure function object validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/functionObjects/hydrostatic_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "utilities-1"
 title = "Pre-processing utilities validation against OpenFOAM (part 1)"
 shard = "utilities"
@@ -370,7 +377,7 @@ name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_validation.sh"
-estimate = 200
+estimate = 450
 
 [[gate]]
 name = "spray"
@@ -429,11 +436,25 @@ script = "tests/compressible/overset_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "generalBC"
+title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/general_bc_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "cavitating"
 title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/cavitating_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "exprBC"
+title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/expr_bc_validation.sh"
+estimate = 3
 
 [[gate]]
 name = "ensemble"

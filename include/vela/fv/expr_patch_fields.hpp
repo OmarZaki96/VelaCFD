@@ -1,0 +1,38 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Expression boundary conditions of OpenFOAM v1912 (exprFixedValue,
+// exprMixed): patch expressions of the run's fields, evaluated on the host
+// at every update.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/patch_fields.hpp"
+
+namespace vela::fv {
+
+// exprFixedValue (fixed value = valueExpr) and exprMixed (refValue =
+// valueExpr, refGradient = gradientExpr, valueFraction = fractionExpr).
+// The `variables` are evaluated again before each update; field names give
+// the field's values on this patch (vol fields, and surface scalar fields
+// such as phi), "name{patch} = expr" the plain average of expr on another
+// patch (or on the cells with {internalField}).
+template <class T>
+class ExprPatchField : public MixedPatchField<T> {
+public:
+    ExprPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool mixed);
+    ~ExprPatchField() override;
+    bool initialValueFromFile() const override { return !mixed_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    struct Impl;
+
+private:
+    bool mixed_ = false;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace vela::fv

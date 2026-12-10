@@ -155,6 +155,15 @@ void readValue(TokenStream& ts, Vec3& v) {
     v = Vec3(static_cast<scalar>(x), static_cast<scalar>(y), static_cast<scalar>(z));
 }
 
+void readValue(TokenStream& ts, SymmTensor& v) {
+    ts.expectPunct('(');
+    double c[6] = {0, 0, 0, 0, 0, 0};
+    for (double& x : c) readValue(ts, x);
+    ts.expectPunct(')');
+    v = SymmTensor(static_cast<scalar>(c[0]), static_cast<scalar>(c[1]), static_cast<scalar>(c[2]),
+                   static_cast<scalar>(c[3]), static_cast<scalar>(c[4]), static_cast<scalar>(c[5]));
+}
+
 // ---- dimensions -------------------------------------------------------------------
 
 bool DimensionSet::dimensionless() const {
