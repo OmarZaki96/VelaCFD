@@ -102,6 +102,7 @@
 #include "vela/utilities/profiling_summary.hpp"
 #include "vela/utilities/foam_help.hpp"
 #include "vela/utilities/smap_to_foam.hpp"
+#include "vela/utilities/engine_comp_ratio.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
 #include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
@@ -385,6 +386,7 @@ void printHelp() {
               << "  profilingSummary    summarize processors' profiling as (max avg min) values\n"
               << "  foamHelp            list supported boundary conditions, function objects, solvers\n"
               << "  smapToFoam          read a STAR-CD SMAP data file into the start time's fields\n"
+              << "  engineCompRatio     geometric compression ratio of an engine case (Vmax/Vmin)\n"
               << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
               << "  setExprFields       set fields from expressions (setExprFieldsDict)\n"
               << "  setExprBoundaryFields  set patch entries from expressions (setExprBoundaryFieldsDict)\n"
@@ -527,6 +529,8 @@ int main(int argc, char** argv) {
         return utilities::runProfilingSummary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "smapToFoam")
         return utilities::runSmapToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "engineCompRatio")
+        return utilities::runEngineCompRatio(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamHelp") {
         std::vector<std::string> names;
         for (const auto& a : applications) names.push_back(a.name);

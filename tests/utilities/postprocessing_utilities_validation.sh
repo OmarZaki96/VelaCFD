@@ -26,6 +26,14 @@
 #                     (compare_set_fields.py: internal and patch values);
 #                     a case without U (SU columns skipped); a non-zero
 #                     dummy row and a file without CELL fail as v1912.
+#   engineCompRatio   kivaTest (crankConRod, layered) from -180 and from
+#                     -100 (two moves via 180 and 360 CAD), writePrecision
+#                     12 with pistonLayers, engineMesh static; the
+#                     coldEngineFoam freePiston case (pistonPositionTime
+#                     table); a missing liner patch fails as v1912. v1912's
+#                     mesh motion needs dictionary::digest(), which fails on
+#                     Ubuntu 24.04: a small LD_PRELOAD library returns a
+#                     fixed digest (as tests/functionObjects does).
 #
 # Must-fail controls: each section has one (named "*_control") that
 # changes the input for VelaCFD only and must FAIL. Determinism: two
@@ -252,6 +260,58 @@ if selected smapToFoam; then
     sm_pair smapToFoam_badDummy pass "$sm" "$WORK/bad_dummy.smap" "p"
     sm_pair smapToFoam_noCell pass "$sm" "$WORK/no_cell.smap" "U p"
     sm_pair smapToFoam_control fail "$sm" "$WORK/two.smap" "U p" "$WORK/two_b.smap"
+fi
+
+# ---------------------------------------------------------------- engineCompRatio
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        >"$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+ecr_pair() {  # name expect base ; ECR_PREP edits both copies, ECR_EDIT the VelaCFD one
+    local name=$1 expect=$2 base=$3
+    selected "$name" || return 0
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$base" "$WORK/$name.of"
+    [ -n "${ECR_PREP:-}" ] && (cd "$WORK/$name.of" && eval "$ECR_PREP")
+    cp -r "$WORK/$name.of" "$WORK/$name.vela"
+    [ -n "${ECR_EDIT:-}" ] && (cd "$WORK/$name.vela" && eval "$ECR_EDIT")
+    (cd "$WORK/$name.of" && LD_PRELOAD="$PRELOAD" engineCompRatio >log.ecr 2>&1) || true
+    (cd "$WORK/$name.vela" && "$BUILD/vela" engineCompRatio >log.ecr 2>&1) || true
+    local st=0 msg
+    msg=$($CMP log "$WORK/$name.vela/log.ecr" "$WORK/$name.of/log.ecr") || st=1
+    [ $st = 0 ] && msg="$msg: $(grep '^Vmax/Vmin' "$WORK/$name.of/log.ecr" || echo 'no ratio')"
+    result "$name" "$expect" $st "$msg"
+}
+if selected engineCompRatio; then
+    kiva=$WORK/ecr_kiva
+    if [ ! -d "$kiva" ]; then
+        cp -r "$TUT/combustion/XiEngineFoam/kivaTest" "$kiva"
+        (cd "$kiva" && kivaToFoam -file otape17 >log.kivaToFoam 2>&1 &&
+            foamDictionary -entry functions -remove system/controlDict >/dev/null)
+    fi
+    fp=$WORK/ecr_freePiston
+    if [ ! -d "$fp" ]; then
+        cp -r "$TUT/combustion/coldEngineFoam/freePiston" "$fp"
+        (cd "$fp" && blockMesh >log.blockMesh 2>&1)
+    fi
+    ECR_PREP='' ECR_EDIT='' ecr_pair engineCompRatio_kiva pass "$kiva"
+    ECR_PREP='cp -r -- -180 -100 && foamDictionary -entry startTime -set -100 system/controlDict >/dev/null' \
+        ecr_pair engineCompRatio_kiva100 pass "$kiva"
+    ECR_PREP='foamDictionary -entry writePrecision -set 12 system/controlDict >/dev/null;
+              foamDictionary -entry pistonLayers -add "pistonLayers [0 1 0 0 0 0 0] 0.004" constant/engineGeometry >/dev/null' \
+        ecr_pair engineCompRatio_layers pass "$kiva"
+    ECR_PREP='foamDictionary -entry engineMesh -set static constant/engineGeometry >/dev/null' \
+        ecr_pair engineCompRatio_static pass "$kiva"
+    ECR_PREP='' ecr_pair engineCompRatio_freePiston pass "$fp"
+    ECR_PREP='sed -i "s/^\( *\)liner$/\1sleeve/" constant/polyMesh/boundary' ecr_pair engineCompRatio_noLiner pass "$kiva"
+    ECR_PREP='' ECR_EDIT='foamDictionary -entry stroke -set "stroke [0 1 0 0 0 0 0] 0.0843" constant/engineGeometry >/dev/null' \
+        ecr_pair engineCompRatio_control fail "$kiva"
+    ECR_EDIT=''
 fi
 
 if [ $fail = 0 ]; then echo "== all post-processing utility checks passed"; else echo "== FAILED"; fi
