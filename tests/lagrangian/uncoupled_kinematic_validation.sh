@@ -17,6 +17,7 @@
 #   kEpsilon  stochasticDispersionRAS with nonuniform k and epsilon (random
 #             numbers: the cloud's Random), to 0.1 s
 #   kOmegaSST the same with k and omega (epsilon = betaStar k omega)
+#   gradient  kEpsilon with gradientDispersionRAS (along -grad(k))
 #   restart   kEpsilon restarted at 0.05 s from OpenFOAM's output, to 0.1 s
 #
 # Must-fail control: laminar with the Sutherland coefficient As changed by
@@ -62,9 +63,9 @@ open(p, "w").write(s2)
 PY
 }
 
-# makeCase <name> <turbulence: laminar|kEpsilon|kOmegaSST>
+# makeCase <name> <turbulence: laminar|kEpsilon|kOmegaSST> [dispersion model]
 makeCase() {
-    local d="$WORK/$1" turb=$2
+    local d="$WORK/$1" turb=$2 disp=${3:-stochasticDispersionRAS}
     rm -rf "${WORK:?}/${1:?}"
     cp -r "$TUT" "$d"
     chmod -R u+w "$d"
@@ -80,7 +81,9 @@ makeCase() {
         'patchInteractionModel standardWallInteraction;\\n    standardWallInteractionCoeffs { type rebound; e 0.97; mu 0.09; }', s)"
     # The carrier viscosity is the thermo's: thermo:mu.
     edit "$cp" "re.sub(r'\n(\s*)mu(\s+)cell;', r'\n\1thermo:mu\2cell;', s)"
-    [ "$turb" = laminar ] || edit "$cp" "re.sub(r'dispersionModel\s+none;', 'dispersionModel stochasticDispersionRAS;', s)"
+    [ "$turb" = laminar ] || edit "$cp" "re.sub(r'dispersionModel\s+none;', 'dispersionModel $disp;', s)"
+    # grad(k) of gradientDispersionRAS.
+    edit "$d/system/fvSchemes" "re.sub(r'(gradSchemes\s*\{\s*default\s+)none;', r'\g<1>Gauss linear;', s)"
     cat > "$d/constant/thermophysicalProperties" <<'TP'
 FoamFile { version 2.0; format ascii; class dictionary; object thermophysicalProperties; }
 thermoType
@@ -181,13 +184,14 @@ compareCase() {  # name times...
 makeCase laminar laminar
 makeCase kEpsilon kEpsilon
 makeCase kOmegaSST kOmegaSST
-for c in laminar kEpsilon kOmegaSST; do
+makeCase gradient kEpsilon gradientDispersionRAS
+for c in laminar kEpsilon kOmegaSST gradient; do
     copyCase "$c" "${c}_vela"
 done
 copyCase laminar control
 edit "$WORK/control/constant/thermophysicalProperties" "s.replace('As 1.4792e-06', 'As 1.48068e-06')"
 
-for c in laminar kEpsilon kOmegaSST; do
+for c in laminar kEpsilon kOmegaSST gradient; do
     runOF "$WORK/$c"
     runVela "$WORK/${c}_vela"
 done
@@ -200,6 +204,7 @@ runVela "$WORK/control"
 compareCase laminar 0.05 0.1
 compareCase kEpsilon 0.05 0.1
 compareCase kOmegaSST 0.05 0.1
+compareCase gradient 0.05 0.1
 
 # Restart from OpenFOAM's 0.05 s output.
 for c in restart restart_vela; do

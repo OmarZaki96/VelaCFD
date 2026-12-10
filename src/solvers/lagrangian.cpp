@@ -216,7 +216,10 @@ UncoupledKinematicParcelSolver::UncoupledKinematicParcelSolver(const std::string
     cloud_->setCarrier(&rho_->internal(), &U_->internal(), &mu.internal(), &U_->boundary());
     if (cloud_->dispersion()) {
         readTurbulenceFields(td);
-        cloud_->setTurbulence(&k_->internal(), epsilon_ ? &epsilon_->internal() : &epsilonC_);
+        // gradientDispersionRAS: fvc::grad(k) (cached once: k never changes).
+        if (cloud_->gradientDispersion()) gradk_ = fv::fvc::grad(*k_, schemes_.grad("grad(k)")).internal().clone();
+        cloud_->setTurbulence(&k_->internal(), epsilon_ ? &epsilon_->internal() : &epsilonC_,
+                              cloud_->gradientDispersion() ? &gradk_ : nullptr);
     } else {
         markAllUsed(td);
     }

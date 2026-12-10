@@ -1572,11 +1572,14 @@ void KinematicCloud::readProperties() {
     };
     {
         const std::string dm = sm.getOrDefault<std::string>("dispersionModel", "none");
-        if (dm == "stochasticDispersionRAS")
+        if (dm == "stochasticDispersionRAS" || dm == "gradientDispersionRAS") {
             dispersion_ = true;
-        else if (dm != "none")
+            gradientDispersion_ = dm == "gradientDispersionRAS";
+        } else if (dm != "none") {
             refuse("dispersionModel",
-                   rel + ": dispersionModel " + dm + " is not supported yet (none, stochasticDispersionRAS)");
+                   rel + ": dispersionModel " + dm +
+                       " is not supported yet (none, stochasticDispersionRAS, gradientDispersionRAS)");
+        }
     }
     noneModel("surfaceFilmModel");
     noneModel("stochasticCollisionModel");
@@ -1933,6 +1936,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
         throw std::logic_error("cloud " + name_ + ": the carrier turbulence (k, epsilon) is not set");
     const scalar* kcP = disp ? kc_->data() : nullptr;
     const scalar* epP = disp ? epsc_->data() : nullptr;
+    const bool gradDisp = disp && gradientDispersion_;
+    if (gradDisp && !gradkc_)
+        throw std::logic_error("cloud " + name_ + ": grad(k) of the carrier turbulence is not set");
+    const Vec3* gkP = gradDisp ? gradkc_->data() : nullptr;
+    const int nSolD = mesh_.nSolutionD();
     if (disp) {
         if (P.UTurb.size() != n || P.tTurb.size() != n)
             throw std::logic_error("cloud " + name_ + ": parcel dispersion state missing");
@@ -2041,12 +2049,25 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                                     tT = 0;
                                     const scalar sigma = std::sqrt(2 * kk / scalar(3.0));
                                     CloudRandom& rg = rndD[0];
-                                    const scalar theta = scalar(rg.sample01()) * scalar(2 * 3.14159265358979323846);
-                                    const scalar u = 2 * scalar(rg.sample01()) - 1;
-                                    const scalar a = std::sqrt(1 - u * u);
-                                    const Vec3 dir{a * std::cos(theta), a * std::sin(theta), u};
-                                    const scalar gn = scalar(rg.GaussNormal());
-                                    UT = (sigma * (gn < 0 ? -gn : gn)) * dir;
+                                    if (gradDisp) {
+                                        // GradientDispersionRAS: along -grad(k), a
+                                        // signed normal sample in 2-D (no 'hole'
+                                        // at the axis), its magnitude in 3-D.
+                                        const Vec3 gk = gkP[s.cell];
+                                        const scalar gm = std::sqrt(dotOF(gk, gk));
+                                        const scalar gd = gm + kTrackSmall;
+                                        const Vec3 dir{-gk.x / gd, -gk.y / gd, -gk.z / gd};
+                                        const scalar gn = scalar(rg.GaussNormal());
+                                        const scalar fac = nSolD == 2 ? gn : (gn < 0 ? -gn : gn);
+                                        UT = (sigma * fac) * dir;
+                                    } else {
+                                        const scalar theta = scalar(rg.sample01()) * scalar(2 * 3.14159265358979323846);
+                                        const scalar u = 2 * scalar(rg.sample01()) - 1;
+                                        const scalar a = std::sqrt(1 - u * u);
+                                        const Vec3 dir{a * std::cos(theta), a * std::sin(theta), u};
+                                        const scalar gn = scalar(rg.GaussNormal());
+                                        UT = (sigma * (gn < 0 ? -gn : gn)) * dir;
+                                    }
                                 }
                             } else {
                                 tT = static_cast<scalar>(std::numeric_limits<scalar>::digits > 30 ? 1e15 : 1e6);

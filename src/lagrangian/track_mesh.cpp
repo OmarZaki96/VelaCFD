@@ -157,6 +157,7 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
                 w = anyWedge && sw > 0 ? wedgeDir[d] / sw : 0;
             }
             if (e > 1e-6 || w > 1e-6) geometricD_[d] = -1;
+            if (e > 1e-6) --nSolutionD_;
         }
         nGeometricD_ = (geometricD_[0] > 0) + (geometricD_[1] > 0) + (geometricD_[2] > 0);
     }

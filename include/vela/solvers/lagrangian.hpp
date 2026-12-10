@@ -78,7 +78,7 @@ private:
     std::unique_ptr<fv::volScalarField> k_, epsilon_;
     io::FieldData kData_, epsilonData_;
     Array<scalar> rhoP_, muP_, epsilonC_;
-    Array<Vec3> UP_;
+    Array<Vec3> UP_, gradk_;
 };
 
 }  // namespace vela::solvers

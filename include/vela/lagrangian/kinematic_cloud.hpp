@@ -259,10 +259,13 @@ public:
     bool transient() const { return transient_; }
     // stochasticDispersionRAS: the carrier turbulence (cell values of k and
     // epsilon, as the solver's turbulence model gives them).
+    // gradientDispersionRAS also needs grad(k) (cell values).
     bool dispersion() const { return dispersion_; }
-    void setTurbulence(const Array<scalar>* k, const Array<scalar>* epsilon) {
+    bool gradientDispersion() const { return dispersion_ && gradientDispersion_; }
+    void setTurbulence(const Array<scalar>* k, const Array<scalar>* epsilon, const Array<Vec3>* gradk = nullptr) {
         kc_ = k;
         epsc_ = epsilon;
+        gradkc_ = gradk;
     }
     // Reads the cloud of time directory `timeDir` (lagrangian/<name>/ and
     // uniform/lagrangian/<name>/), if it has one.
@@ -510,6 +513,8 @@ private:
     bool dispersion_ = false;
     const Array<scalar>* kc_ = nullptr;
     const Array<scalar>* epsc_ = nullptr;
+    const Array<Vec3>* gradkc_ = nullptr;
+    bool gradientDispersion_ = false;
     Array<CloudRandom> rndDevice_;
 };
 

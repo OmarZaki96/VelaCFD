@@ -37,6 +37,9 @@ public:
     // without empty or wedge patches normal to them) and the mesh bounding
     // box centre.
     int nGeometricD() const { return nGeometricD_; }
+    // Number of solution directions (OpenFOAM nSolutionD: directions
+    // without empty patches normal to them; wedges count).
+    int nSolutionD() const { return nSolutionD_; }
     const int* geometricD() const { return geometricD_; }
     Vec3 boundsMidpoint() const { return mid_; }
 
@@ -58,7 +61,7 @@ private:
     Array<Vec3> points_, cellCentres_;
     Array<label> faceOffsets_, faceVertices_, owner_, neighbour_, cellOffsets_, cellFaces_, tetBase_, facePatch_;
     Array<scalar> cellLength_;
-    int nGeometricD_ = 3;
+    int nGeometricD_ = 3, nSolutionD_ = 3;
     int geometricD_[3] = {1, 1, 1};
     Vec3 mid_;
     // Uniform bins of cell centres for the nearest-cell search.

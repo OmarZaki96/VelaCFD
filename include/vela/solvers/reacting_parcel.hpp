@@ -85,6 +85,10 @@ private:
     Array<scalar> rhoSrc_, Srho_;
     Array<Vec3> UP_;
     Array<scalar> epsilonC_;  // kOmegaSST: epsilon = betaStar k omega
+    // gradientDispersionRAS: grad(k) of the current evolve.
+    Array<Vec3> gradk_;
+    long long gradkStamp_ = -1;
+    const Array<Vec3>* gradk(const fv::volScalarField& k);
 };
 
 // sprayFoam (OpenFOAM v1912): transient compressible reacting flow

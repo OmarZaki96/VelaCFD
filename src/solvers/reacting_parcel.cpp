@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/ras.hpp"
@@ -192,6 +193,16 @@ void ReactingParcelSolver::updateCloudCarrier() {
                               muP_.size() ? &muP_ : nullptr);
 }
 
+const Array<Vec3>* ReactingParcelSolver::gradk(const fv::volScalarField& k) {
+    // gradientDispersionRAS::cacheFields: fvc::grad(k), once per evolve.
+    if (!(cloud_->gradientDispersion() || (limestone_ && limestone_->gradientDispersion()))) return nullptr;
+    if (gradkStamp_ != time_->timeIndex()) {
+        gradk_ = fv::fvc::grad(k, schemes_.grad("grad(" + k.name() + ")")).internal().clone();
+        gradkStamp_ = time_->timeIndex();
+    }
+    return &gradk_;
+}
+
 void ReactingParcelSolver::updateCloudTurbulence() {
     // DispersionRASModel::cacheFields: the turbulence model's k and epsilon
     // (kOmegaSST: betaStar*k*omega).
@@ -213,12 +224,12 @@ void ReactingParcelSolver::updateCloudTurbulence() {
         const scalar* om = sst->omega().internal().data();
         scalar* e = epsilonC_.data();
         parallel_for(nc, VELA_LAMBDA(label c) { e[c] = bs * kc[c] * om[c]; });
-        cloud_->setTurbulence(&k->internal(), &epsilonC_);
-        if (limestone_) limestone_->setTurbulence(&k->internal(), &epsilonC_);
+        cloud_->setTurbulence(&k->internal(), &epsilonC_, gradk(*k));
+        if (limestone_) limestone_->setTurbulence(&k->internal(), &epsilonC_, gradk(*k));
         return;
     }
-    cloud_->setTurbulence(&k->internal(), &eps->internal());
-    if (limestone_) limestone_->setTurbulence(&k->internal(), &eps->internal());
+    cloud_->setTurbulence(&k->internal(), &eps->internal(), gradk(*k));
+    if (limestone_) limestone_->setTurbulence(&k->internal(), &eps->internal(), gradk(*k));
 }
 
 void ReactingParcelSolver::evolveCloud() {
