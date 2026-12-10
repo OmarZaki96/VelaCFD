@@ -1167,6 +1167,23 @@ formats and moving meshes are refused. The log and the file match
 OpenFOAM's. Validated in the `surfaceMeshExtract` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## foamToGMV
+
+```bash
+vela foamToGMV [-case <dir>]
+```
+
+Writes GMV input files `plotGMV.<nnn>` for every time after the
+`startTime` of `constant/conversionProperties`, as OpenFOAM's foamToGMV
+does (`nnn` is the time's index in the time list, `constant` being 0): the
+points, the cells as OpenFOAM's cell shapes (hexahedra, prisms and
+tetrahedra; other cells are counted but left out, as in OpenFOAM), the
+volScalarFields and the volVectorField named by `vector`, at the controlDict
+writePrecision. The `format` word (ascii or ieeei4r8) only goes into the
+header. Moving meshes and clouds are refused. The log and the files match
+OpenFOAM's byte for byte. Validated in the `foamToGMV` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

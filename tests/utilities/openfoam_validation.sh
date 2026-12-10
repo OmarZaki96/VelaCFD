@@ -241,6 +241,11 @@
 #                 regexes, -latestTime, -noZero, faceZones from topoSet,
 #                 -time) and a multiRegionHeater region (writePrecision 8);
 #                 control
+#   foamToGMV     `vela foamToGMV` against foamToGMV: log and every plotGMV
+#                 file byte for byte, for the solved cavity (startTime 0.2,
+#                 ascii and ieeei4r8), pitzDaily (wall-function types,
+#                 writePrecision 8), a refined cavity (polyhedra left out)
+#                 and blockMesh prisms, a tetrahedron and a pyramid; control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4614,6 +4619,104 @@ PY
     sx regionObj regions regions -region heater h.obj
     sx regionStl regions regions -region topAir -time 0 t.stl
     sx control pitzDaily pitzDailyChanged -time 0 c.obj
+    rm -rf "${S:?}"
+fi
+
+if selected foamToGMV; then
+    S=$WORK/gmv-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    conv() {  # case startTime format
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object conversionProperties; }\nstartTime %s;\nvector U;\nformat %s;\ncells hex;\n' \
+            "$2" "$3" >"$S/$1/constant/conversionProperties"
+    }
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1)
+    conv cavity 0.2 ascii
+    cp -r "$S/cavity" "$S/ieee" && conv ieee 0.2 ieeei4r8
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    (cd "$S/pitzDaily" && blockMesh >/dev/null 2>&1)
+    sed -i 's/^writePrecision .*/writePrecision 8;/' "$S/pitzDaily/system/controlDict"
+    conv pitzDaily -1 ascii
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/poly"
+    cat >"$S/poly/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name c0; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 -1) (0.05 0.05 1); } } );
+DICT
+    (cd "$S/poly" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 && refineHexMesh c0 -overwrite >/dev/null 2>&1)
+    conv poly -1 ascii
+    # Degenerate blocks: prisms + hexahedra, a tetrahedron, a pyramid + hexahedron.
+    for c in prisms tet pyramid; do
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/$c"
+        rm -rf "$S/$c/0" && mkdir -p "$S/$c/0"
+        for f in p U; do
+            [ $f = p ] && { cls=volScalarField; v=1.5; } || { cls=volVectorField; v='(1 2 3)'; }
+            printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\ndimensions [0 2 -2 0 0 0 0];\ninternalField uniform %s;\nboundaryField { walls { type zeroGradient; } }\n' \
+                $cls $f "$v" >"$S/$c/0/$f"
+        done
+        conv $c -1 ascii
+    done
+    cat >"$S/prisms/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices ( (0 0 0) (1 0 0) (0.5 1 0) (0 0 1) (1 0 1) (0.5 1 1) (2 0 0) (2 0 1) );
+blocks ( hex (0 1 2 2 3 4 5 5) (3 3 2) simpleGrading (1 1 1)
+         hex (1 6 2 2 4 7 5 5) (3 3 2) simpleGrading (1 1 1) );
+boundary ( walls { type wall; faces ( (0 1 4 3) (1 6 7 4) (6 2 5 7) (2 0 3 5) (0 2 2 1) (1 2 2 6) (3 4 5 5) (4 7 5 5) ); } );
+DICT
+    cat >"$S/tet/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices ( (0 0 0) (1 0 0) (0.5 1 0) (0.5 0.3 1) );
+blocks ( hex (0 1 2 2 3 3 3 3) (1 1 1) simpleGrading (1 1 1) );
+boundary ( walls { type wall; faces ( (0 1 3 3) (1 2 3 3) (2 0 3 3) (0 2 2 1) ); } );
+DICT
+    cat >"$S/pyramid/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices ( (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0.5 0.5 1) (0 0 -1) (1 0 -1) (1 1 -1) (0 1 -1) );
+blocks ( hex (0 1 2 3 4 4 4 4) (1 1 1) simpleGrading (1 1 1)
+         hex (5 6 7 8 0 1 2 3) (1 1 1) simpleGrading (1 1 1) );
+boundary ( walls { type wall; faces ( (0 1 4 4) (1 2 4 4) (2 3 4 4) (3 0 4 4) (5 8 7 6) (5 6 1 0) (6 7 2 1) (7 8 3 2) (8 5 0 3) ); } );
+DICT
+    for c in prisms tet pyramid; do (cd "$S/$c" && blockMesh >/dev/null 2>&1); done
+    # Control: VelaCFD's copy has another pressure at the last time.
+    cp -r "$S/cavity" "$S/cavityChanged"
+    python3 - "$S/cavityChanged/0.5/p" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index('(\n', s.index('internalField')) + 2
+open(p, 'w').write(s[:i] + '1' + s[i:])
+PY
+    gm() {  # name case vela-case
+        local n=$1 c=$2 vc=$3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && foamToGMV >../$n.log 2>&1) ||
+            { echo "FAIL foamToGMV_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" foamToGMV >../$n.log 2>&1) ||
+            { echo "FAIL foamToGMV_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1 f files
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        files=$(cd "$S/of/$n" && ls plotGMV.* 2>/dev/null) || true
+        [ -n "$files" ] || ok=0
+        [ "$(cd "$S/of/$n" && ls plotGMV.* 2>/dev/null)" = "$(cd "$S/vela/$n" && ls plotGMV.* 2>/dev/null)" ] || ok=0
+        for f in $files; do cmp -s "$S/of/$n/$f" "$S/vela/$n/$f" || ok=0; done
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   foamToGMV_$n (must-fail control failed as it should)"
+            else echo "FAIL foamToGMV_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   foamToGMV_$n"
+        else echo "FAIL foamToGMV_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    gm cavity cavity cavity
+    gm ieee ieee ieee
+    gm pitzDaily pitzDaily pitzDaily
+    gm poly poly poly
+    gm prisms prisms prisms
+    gm tet tet tet
+    gm pyramid pyramid pyramid
+    gm control cavity cavityChanged
     rm -rf "${S:?}"
 fi
 

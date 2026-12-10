@@ -68,6 +68,7 @@
 #include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/foam_restore_fields.hpp"
 #include "vela/utilities/foam_to_ensight.hpp"
+#include "vela/utilities/foam_to_gmv.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/inside_cells.hpp"
 #include "vela/utilities/map_fields.hpp"
@@ -351,6 +352,7 @@ void printHelp() {
               << "  insideCells       cellSet of the cells inside a closed surface\n"
               << "  surfaceMeshExtract  write patches and faceZones as a surface file\n"
               << "  foamToEnsightParts  EnSight Gold with a part per cellZone and patch\n"
+              << "  foamToGMV         write GMV input files\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -462,6 +464,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceInertia(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamFormatConvert")
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToGMV")
+        return utilities::runFoamToGMV(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshExtract")
         return utilities::runSurfaceMeshExtract(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "insideCells")
