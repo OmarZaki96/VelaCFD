@@ -343,6 +343,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/remove_faces.cpp
   src/utilities/stitch_mesh.cpp
   src/utilities/surface_hook_up.cpp
+  src/utilities/modify_mesh.cpp
   src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp

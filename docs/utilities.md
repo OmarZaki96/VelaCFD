@@ -669,6 +669,25 @@ the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
 `-overwrite`) with at least 10 digits. Sliding-interface matches
 (`integral`, the command-line default, and `partial`) are refused.
 
+## modifyMesh
+
+```bash
+vela modifyMesh [-case <dir>] [-overwrite]
+```
+
+Runs OpenFOAM's modifyMesh on `system/modifyMeshDict` (`pointsToMove`,
+`edgesToSplit`, `facesToTriangulate`, `edgesToCollapse` and `cellsToSplit`,
+each a list of `(location newPosition)` pairs). Every location is looked
+up and logged as OpenFOAM does (nearest boundary point, edge or face with
+its next nearest, or the cell holding the location), and a lookup that
+OpenFOAM rejects stops the change with its message. `cellsToSplit` turns
+each cell into pyramids around the new point, one per face, and writes the
+mesh to the next time (or over the old one with `-overwrite`); an empty
+dictionary rewrites the mesh unchanged. Boundary cutting and edge
+collapsing that would change the mesh, cell locations on a cell face,
+meshes with zones or coupled patches and `-dict` are refused. Validated in
+the `modifyMesh` section of `tests/utilities/openfoam_validation.sh`.
+
 ## removeFaces
 
 `vela removeFaces [-case <dir>] [-overwrite] <faceSet>` removes the internal

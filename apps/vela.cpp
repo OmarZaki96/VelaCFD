@@ -96,6 +96,7 @@
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
+#include "vela/utilities/modify_mesh.hpp"
 #include "vela/utilities/orient_face_zone.hpp"
 #include "vela/utilities/particle_tracks.hpp"
 #include "vela/utilities/pdf_plot.hpp"
@@ -427,6 +428,7 @@ void printHelp() {
               << "  surfaceAdd       add two surfaces, merging common points\n"
               << "  surfacePatch     split surface regions at feature edges (surfacePatchDict)\n"
               << "  surfaceHookUp    stitch surfaces along close open edges (surfaceHookUpDict)\n"
+              << "  modifyMesh       split cells into pyramids at given points (modifyMeshDict)\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -619,6 +621,8 @@ int main(int argc, char** argv) {
         return utilities::runZipUpMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceLambdaMuSmooth")
         return utilities::runSurfaceLambdaMuSmooth(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "modifyMesh")
+        return utilities::runModifyMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")
         return utilities::runSurfaceHookUp(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfacePatch")

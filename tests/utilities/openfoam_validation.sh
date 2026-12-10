@@ -154,6 +154,11 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   modifyMesh  `vela modifyMesh` vs v1912 modifyMesh: cells split into
+#            pyramids on a graded box (neighbouring cells, -overwrite, binary,
+#            a second pass on the polyhedral result), failed lookups of all
+#            kinds, an empty dictionary; boundary cutting / collapsing and
+#            face locations refused; two modules stop both; control.
 #   surfaceHookUp  `vela surfaceHookUp <distance>` vs v1912 surfaceHookUp on
 #            flat and jittered OBJ/STL strips, three surfaces and a surface
 #            with a slit (up to the 100-iteration cap); refusals; missing
@@ -4030,6 +4035,90 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected modifyMesh; then
+    S=$WORK/modify-mesh-cases
+    rm -rf "${S:?}" && mkdir -p "$S/box/system" "$S/box/constant"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/box/system/"
+    cat >"$S/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices ((0 0 0) (1 0 0) (1 0.8 0) (0 0.8 0) (0 0 0.6) (1 0 0.6) (1 0.8 0.6) (0 0.8 0.6));
+blocks (hex (0 1 2 3 4 5 6 7) (5 4 3) simpleGrading (2 1 0.5));
+boundary ( walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+           lid { type patch; faces ((0 3 2 1) (4 5 6 7)); } );
+EOF
+    (cd "$S/box" && blockMesh >../blockMesh.log 2>&1) || { echo "FAIL modifyMesh: blockMesh failed"; fail=1; }
+    cp -r "$S/box" "$S/boxBin" && foamDictionary -entry writeFormat -set binary "$S/boxBin/system/controlDict" >/dev/null
+    E='pointsToMove (); edgesToSplit (); facesToTriangulate (); edgesToCollapse ();'
+    # Cell centres of the box: x 0.0686 0.2189 0.3976 0.6100 0.8627,
+    # y 0.1 0.3 0.5 0.7, z 0.1359 0.3680 0.5320.
+    SPLIT='cellsToSplit ( ((0.22 0.31 0.37) (0.23 0.32 0.36)) ((0.40 0.29 0.37) (0.39 0.3 0.38))
+        ((0.40 0.5 0.36) (0.4 0.5 0.37)) ((0.86 0.71 0.13) (0.87 0.72 0.14)) ((0.07 0.1 0.53) (0.06 0.1 0.54)) );'
+    mmo_ok=0
+    mmo() {  # expect(pass|fail|refuse|control) name base dict-body [options]
+        local expect=$1 n=$2 base=$3 body=$4 rc=0 orc=0
+        shift 4
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/$base" "$S/of_$n"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object modifyMeshDict; }\n%s\n' "$body" \
+            >"$S/of_$n/system/modifyMeshDict"
+        cp -r "$S/of_$n" "$S/vela_$n"
+        [ "$expect" = control ] && sed -i 's/(0.23 0.32 0.36)/(0.23 0.32 0.361)/' "$S/vela_$n/system/modifyMeshDict"
+        (cd "$S/vela_$n" && "$BUILD/vela" modifyMesh "$@" >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   modifyMesh_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL modifyMesh_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && modifyMesh "$@" >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   modifyMesh_$n (both stop)"
+            else echo "FAIL modifyMesh_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL modifyMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL modifyMesh_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log") "$S/vela_$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   modifyMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL modifyMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then mmo_ok=$((mmo_ok + 1))
+        else echo "$res" | head -5; echo "FAIL modifyMesh_$n differs"; fail=1; fi
+    }
+    mmo pass split box "$E $SPLIT"
+    mmo pass splitOverwrite box "$E $SPLIT" -overwrite
+    mmo pass splitBinary boxBin "$E $SPLIT"
+    # A second pass on the split mesh: cells next to pyramids are polyhedra.
+    if [ -d "$S/of_split/0.005" ]; then
+        cp -r "$S/of_split" "$S/poly" && rm -rf "$S/poly/system/modifyMeshDict"
+        sed -i 's/^startTime .*/startTime 0.005;/' "$S/poly/system/controlDict"
+        mmo pass polyhedra poly "$E cellsToSplit ( ((0.61 0.3 0.37) (0.6 0.3 0.37)) ((0.22 0.5 0.37) (0.22 0.5 0.37))
+            ((0.40 0.3 0.53) (0.4 0.3 0.53)) );"
+    fi
+    mmo pass empty box "$E cellsToSplit ();"
+    mmo pass farFromCentre box "$E cellsToSplit ( ((0.31 0.29 0.33) (0.32 0.3 0.31)) ((0.86 0.71 0.13) (0.87 0.72 0.14)) );"
+    mmo pass twice box "$E cellsToSplit ( ((0.22 0.31 0.37) (0.23 0.32 0.36)) ((0.221 0.31 0.37) (0.23 0.32 0.36)) );"
+    mmo pass outside box "$E cellsToSplit ( ((1.5 0.31 0.37) (0.23 0.32 0.36)) );"
+    mmo pass lookups box "pointsToMove ( ((0.001 0.002 0.6) (0 0 0.61)) ((0.5 0.4 0.6) (0.5 0.4 0.6)) );
+        edgesToSplit ( ((0.5 0.0001 0.0001) (0.5 0 0)) ((0.31 0.8 0.3) (0.3 0.8 0.3)) ((3 3 3) (3 3 3)) );
+        facesToTriangulate ( ((0.33 0.37 0.6001) (0.33 0.37 0.6)) ((0.5 0.4 0.0) (0.5 0.4 0)) ((3 3 3) (3 3 3)) );
+        edgesToCollapse (); cellsToSplit ();"
+    mmo pass collapseLookups box "pointsToMove (); edgesToSplit (); facesToTriangulate ();
+        edgesToCollapse ( ((0.5 0.0001 0.0001) (0.5 0 0)) ((0.5 0.0001 0.0001) (0.5 0 0)) ); cellsToSplit ();"
+    echo "ok   modifyMesh: $mmo_ok modifications identical"
+    mmo refuse moveBoundary box "pointsToMove ( ((0.001 0.002 0.6) (0 0 0.61)) ); edgesToSplit (); facesToTriangulate ();
+        edgesToCollapse (); cellsToSplit ();"
+    mmo refuse collapse box "pointsToMove (); edgesToSplit (); facesToTriangulate ();
+        edgesToCollapse ( ((0.5 0.0001 0.0001) (0.5 0 0)) ); cellsToSplit ();"
+    mmo refuse onFace box "$E cellsToSplit ( ((0.3005000625765882 0.3 0.37) (0.3 0.3 0.37)) );"
+    mmo fail twoModules box "pointsToMove ( ((0.001 0.002 0.6) (0 0 0.61)) ); edgesToSplit (); facesToTriangulate ();
+        edgesToCollapse (); $SPLIT"
+    mmo control control box "$E $SPLIT"
     rm -rf "${S:?}"
 fi
 
