@@ -217,6 +217,41 @@ scalar invertDense(label n, std::vector<double>& a, std::vector<double>& inv) {
     return minPivot;
 }
 
+// The inverse of a dense coarsest-level matrix (row-major). A pivot below
+// singularPivotRatio of the largest diagonal marks the matrix as singular
+// (pure Neumann pressure), which is regularised by a rank-one shift that
+// removes the constant null space. Rows whose coefficients differ by many
+// orders of magnitude (a motion diffusivity of 1/SMALL next to a patch:
+// coarse diagonals from 1e2 to 1e20) give such pivots too without the
+// matrix being singular: when every diagonal has the same sign, the matrix
+// is first inverted with its diagonal scaled to one, and only shifted if
+// that is singular as well.
+void invertCoarsest(label n, const std::vector<double>& dense, double maxDiag, std::vector<double>& inv) {
+    std::vector<double> work = dense;
+    const double minPivot = invertDense(n, work, inv);
+    if (minPivot >= singularPivotRatio * maxDiag) return;
+    bool pos = true, neg = true;
+    for (label c = 0; c < n; ++c) pos = pos && dense[c * n + c] > 0, neg = neg && dense[c * n + c] < 0;
+    if (pos || neg) {
+        std::vector<double> sc(static_cast<std::size_t>(n));
+        for (label c = 0; c < n; ++c) sc[c] = 1 / std::sqrt(std::abs(dense[c * n + c]));
+        for (label i = 0; i < n; ++i)
+            for (label j = 0; j < n; ++j) work[i * n + j] = sc[i] * dense[i * n + j] * sc[j];
+        std::vector<double> invS;
+        if (invertDense(n, work, invS) >= singularPivotRatio) {
+            for (label i = 0; i < n; ++i)
+                for (label j = 0; j < n; ++j) inv[i * n + j] = sc[i] * invS[i * n + j] * sc[j];
+            return;
+        }
+    }
+    // Singular: for consistent right-hand sides the shift yields the
+    // zero-mean solution.
+    const double shift = maxDiag / n;
+    work = dense;
+    for (auto& v : work) v += shift;
+    invertDense(n, work, inv);
+}
+
 // Kernels used by the V-cycle (free functions: nvcc does not allow
 // extended lambdas inside private member functions). They are templates on
 // the cycle's value type V: scalar, or float for mixed-precision cycles
@@ -973,7 +1008,13 @@ struct PivotCand {
     label i;
 };
 
-VELA_HD inline void assembleAugmented(const BlockContext& ctx, const DeviceInverse& D, scalar shift) {
+// scaled: the matrix with its diagonal scaled to +-1 (|D|^-1/2 A |D|^-1/2).
+VELA_HD inline scalar diagScale(const LduMatrixView& A, label c, bool scaled) {
+    return scaled ? scalar(1) / std::sqrt(A.diag[c] < 0 ? -A.diag[c] : A.diag[c]) : scalar(1);
+}
+
+VELA_HD inline void assembleAugmented(const BlockContext& ctx, const DeviceInverse& D, scalar shift,
+                                      bool scaled = false) {
     const label n = D.A.addr.nCells;
     const label w = 2 * n;
     scalar* aug = D.aug;
@@ -982,17 +1023,24 @@ VELA_HD inline void assembleAugmented(const BlockContext& ctx, const DeviceInver
         aug[k] = j < n ? shift : (j - n == i ? scalar(1) : scalar(0));
     });
     const LduMatrixView& A = D.A;
-    ctx.forEach(n, [&](label c) { aug[c * w + c] += A.diag[c]; });
+    ctx.forEach(n, [&](label c) {
+        const scalar s = diagScale(A, c, scaled);
+        aug[c * w + c] += s * A.diag[c] * s;
+    });
     ctx.forEach(A.addr.nFaces, [&](label f) {
         const label l = A.addr.lowerAddr[f], u = A.addr.upperAddr[f];
-        aug[l * w + u] += A.upper[f];
-        aug[u * w + l] += A.lower[f];
+        const scalar s = diagScale(A, l, scaled) * diagScale(A, u, scaled);
+        aug[l * w + u] += s * A.upper[f];
+        aug[u * w + l] += s * A.lower[f];
     });
     if (A.addr.nCoeffs > A.addr.nFaces) {
         // Interface entries (only when the finest level is the coarsest).
         ctx.forEach(n, [&](label c) {
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
-                if (A.addr.isInterfaceEntry(A.addr.rowEntries[k])) aug[c * w + A.addr.rowCols[k]] += A.rowCoeff(k);
+                if (A.addr.isInterfaceEntry(A.addr.rowEntries[k])) {
+                    const label j = A.addr.rowCols[k];
+                    aug[c * w + j] += diagScale(A, c, scaled) * diagScale(A, j, scaled) * A.rowCoeff(k);
+                }
             }
         });
     }
@@ -1069,13 +1117,33 @@ void invertOnDevice(const DeviceInverse& Dg) {
         const scalar maxDiag = ctx.reduce(part, [](scalar a, scalar b) { return a < b ? b : a; });
         assembleAugmented(ctx, D, 0);
         const scalar minPivot = gaussJordan(ctx, D);
+        bool scaled = false;
         if (minPivot < scalar(singularPivotRatio) * maxDiag) {
-            assembleAugmented(ctx, D, maxDiag / n);
-            gaussJordan(ctx, D);
+            // As invertCoarsest: rows of very different scale (diagonals of
+            // one sign) first get their diagonal scaled to +-1; singular
+            // matrices the shift.
+            scalar partMin = 1e300, partMax = -1e300;
+            for (label c = ctx.thread(); c < n; c += ctx.nThreads()) {
+                partMin = A.diag[c] < partMin ? A.diag[c] : partMin;
+                partMax = A.diag[c] > partMax ? A.diag[c] : partMax;
+            }
+            const scalar minDiag = ctx.reduce(partMin, [](scalar a, scalar b) { return a < b ? a : b; });
+            const scalar maxDiagSigned = ctx.reduce(partMax, [](scalar a, scalar b) { return a < b ? b : a; });
+            if (minDiag > 0 || maxDiagSigned < 0) {
+                assembleAugmented(ctx, D, 0, true);
+                scaled = gaussJordan(ctx, D) >= scalar(singularPivotRatio);
+            }
+            if (!scaled) {
+                assembleAugmented(ctx, D, maxDiag / n);
+                gaussJordan(ctx, D);
+            }
         }
         scalar* inv = D.inv;
         const scalar* aug = D.aug;
-        ctx.forEach(n * n, [&](label k) { inv[k] = aug[(k / n) * 2 * n + n + k % n]; });
+        ctx.forEach(n * n, [&](label k) {
+            const label i = k / n, j = k % n;
+            inv[k] = diagScale(A, i, scaled) * aug[i * 2 * n + n + j] * diagScale(A, j, scaled);
+        });
     });
 }
 
@@ -1747,17 +1815,7 @@ void GAMGHierarchy::updateCoarsest() {
             }
         }
     }
-    std::vector<double> work = dense;
-    const double minPivot = invertDense(n, work, inv);
-    if (minPivot < singularPivotRatio * maxDiag) {
-        // Singular (e.g. pressure with only Neumann conditions): remove the
-        // constant null space with a rank-one shift. For consistent
-        // right-hand sides this yields the zero-mean solution.
-        const double shift = maxDiag / n;
-        work = dense;
-        for (auto& v : work) v += shift;
-        invertDense(n, work, inv);
-    }
+    invertCoarsest(n, dense, maxDiag, inv);
     std::vector<scalar> invS(inv.begin(), inv.end());
     if (prof::kernelTiming()) {
         // Host part only (the copies are timed separately).
@@ -1841,16 +1899,7 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
         dense[static_cast<std::size_t>(r) * N + c] += all[i + 2];
         if (r == c) maxDiag = std::max(maxDiag, std::abs(static_cast<double>(all[i + 2])));
     }
-    std::vector<double> work = dense;
-    const double minPivot = invertDense(N, work, inv);
-    if (minPivot < singularPivotRatio * maxDiag) {
-        // Singular (pressure with only Neumann conditions): rank-one shift,
-        // as for the single-process dense coarsest level.
-        const double shift = maxDiag / N;
-        work = dense;
-        for (auto& v : work) v += shift;
-        invertDense(N, work, inv);
-    }
+    invertCoarsest(N, dense, maxDiag, inv);  // as for the single-process dense level
     std::vector<scalar> rows(static_cast<std::size_t>(n) * N);
     for (label i = 0; i < n; ++i)
         for (label j = 0; j < N; ++j)

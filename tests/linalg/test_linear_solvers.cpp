@@ -150,6 +150,36 @@ void testSingularNeumann() {
     }
 }
 
+// Rows pinned by a 1e15 boundary coefficient (a motion diffusivity of
+// 1/SMALL at a patch) next to ordinary ones: the coarsest GAMG level then
+// has diagonals 15 orders of magnitude apart, which must not be taken for a
+// singular (pure Neumann) matrix and shifted (the shift wrecks the
+// correction of a negative definite matrix).
+void testGamgBadlyScaled() {
+    std::printf("GAMG on a badly scaled SPD matrix:\n");
+    auto p = makeProblem(16, true, 0);
+    for (label c = 0; c < p->h.n / 4; ++c) p->h.diag[c] += scalar(1e15);
+    // Negative definite, as fvm::laplacian assembles it.
+    for (auto* v : {&p->h.diag, &p->h.upper, &p->h.lower})
+        for (auto& a : *v) a = -a;
+    // A smooth solution, which only the coarse levels can correct.
+    std::fill(p->xExact.begin(), p->xExact.end(), scalar(1));
+    p->h.upload(p->A);
+    auto bd = p->h.mul(std::vector<double>(p->xExact.begin(), p->xExact.end()));
+    p->b.assign(bd.begin(), bd.end());
+    for (int sweeps : {1, 30}) {
+        SolverControls c;
+        c.solver = "GAMG";
+        c.smoother = "GaussSeidel";
+        c.tolerance = 0;
+        c.maxIter = sweeps;
+        SolverPerformance perf;
+        const double err = solveAndCheck(*p, c, false, perf);
+        // (The shifted coarsest level left 2.6e-3 after one cycle.)
+        CHECK(err < (sweeps == 1 ? test::tol(1e-8, 1e-3) : test::tol(1e-12, 1e-4)));
+    }
+}
+
 void testAsymmetric() {
     std::printf("Asymmetric convection-diffusion:\n");
     auto p = makeProblem(16, true, 0.6);
@@ -467,6 +497,7 @@ void run() {
     testKrylovAcceleration();
     testRelTolAndMaxIter();
     testSingularNeumann();
+    testGamgBadlyScaled();
     testAsymmetric();
     testGamgHierarchy();
     testGamgFused();
