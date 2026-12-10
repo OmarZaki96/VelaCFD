@@ -613,6 +613,112 @@ void TotalTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                            patchValues(psiName_), (gamma_ - 1) / gamma_, refValue().data());
 }
 
+// ------------------------------------ outletMappedUniformInletHeatAddition
+OutletMappedUniformInletHeatAdditionPatchField::OutletMappedUniformInletHeatAdditionPatchField(
+    const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, spec, "outletMappedUniformInletHeatAddition") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "outletMappedUniformInletHeatAddition");
+    const std::string outlet = d.get<std::string>("outletPatch");
+    outlet_ = ctx.patchIndex(outlet);
+    if (outlet_ < 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": unable to find outlet patch " + outlet);
+    Q_ = d.get<double>("Q");
+    TMin_ = d.getOrDefault<double>("TMin", 0.0);
+    TMax_ = d.getOrDefault<double>("TMax", 5000.0);
+    phiName_ = word(d, "phi", "phi");
+}
+
+void OutletMappedUniformInletHeatAdditionPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    // Host sums over the outlet faces (one small patch per update).
+    const Patch& op = ctx_.patches()[outlet_];
+    const label ob = op.start - ctx_.nInternalFaces();
+    const label n = op.size;
+    const SurfaceField<scalar>* phiF = ctx_.registry().surfaceScalar(phiName_);
+    if (!phiF)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": flux field '" + phiName_ +
+                                 "' is not available");
+    if (!args.boundary) throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": no boundary values");
+    std::vector<scalar> phiB(static_cast<std::size_t>(n)), Tb(static_cast<std::size_t>(n));
+    if (n > 0) {
+        mem::copyBackendToHost(phiB.data(), phiF->boundaryData() + ob, sizeof(scalar) * static_cast<std::size_t>(n));
+        mem::copyBackendToHost(Tb.data(), static_cast<const scalar*>(args.boundary) + ob,
+                               sizeof(scalar) * static_cast<std::size_t>(n));
+    }
+    scalar sumPhi = 0;
+    for (label i = 0; i < n; ++i) sumPhi += phiB[i];
+    sumPhi = parallel::sum(sumPhi);
+    double value = 0;
+    if (sumPhi > 1e-15) {
+        scalar sumPhiT = 0, sumCp = 0, count = static_cast<scalar>(n);
+        const auto& cpFn = ctx_.registry().boundaryCp();
+        if (!cpFn)
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": outletMappedUniformInletHeatAddition needs a thermophysical model");
+        const std::vector<scalar> Cp = cpFn().toHost();
+        for (label i = 0; i < n; ++i) {
+            sumPhiT += phiB[i] * Tb[i];
+            sumCp += Cp[ob + i];
+        }
+        sumPhiT = parallel::sum(sumPhiT);
+        sumCp = parallel::sum(sumCp);
+        count = parallel::sum(count);
+        const double average = sumPhiT / sumPhi;
+        const double totalPhiCp = sumPhi * (sumCp / count);
+        value = std::min(std::max(average + Q_ / totalPhiCp, TMin_), TMax_);
+    } else {
+        const MeshGeometry& g = ctx_.mesh().hostGeometry();
+        scalar sA = 0, sAT = 0;
+        for (label i = 0; i < n; ++i) {
+            const scalar a = mag(g.faceAreas[static_cast<std::size_t>(op.start + i)]);
+            sAT += a * Tb[i];
+            sA += a;
+        }
+        value = parallel::sum(sAT) / parallel::sum(sA);
+    }
+    fillArray(refValue(), size_, static_cast<scalar>(value));
+}
+
+// ------------------------------------------------------- wallHeatTransfer
+namespace {
+PatchFieldSpec<scalar> wallHeatTransferSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "wallHeatTransfer");
+    // As OpenFOAM's constructor: refValue = Tinf, refGrad 0, valueFraction
+    // 0 (so without a value entry the face takes the cell value).
+    s.refValue = readPatchValues<scalar>(d, "Tinf", ctx.patches()[patchi].size);
+    s.refGradient = {scalar(0)};
+    s.valueFraction = {scalar(0)};
+    for (const char* key : {"refValue", "refGradient", "valueFraction"})
+        if (const io::Entry* e = d.findEntry(key)) e->markUsed();
+    return s;
+}
+
+void wallHeatTransferKernel(const FvMeshView m, label n, label start, label bstart, const scalar* kappaEff,
+                            const scalar* alphaWall, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            vf[i] = scalar(1) / (scalar(1) + kappaEff[bstart + i] * m.deltaCoeffs[start + i] / alphaWall[i]);
+        });
+}
+}  // namespace
+
+WallHeatTransferPatchField::WallHeatTransferPatchField(const FvContext& ctx, label patchi,
+                                                       const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, wallHeatTransferSpec(ctx, patchi, spec), "wallHeatTransfer") {
+    valueGiven_ = !spec.value.empty();
+    toDevice(alphaWall_, readPatchValues<scalar>(*spec.dict, "alphaWall", size_), size_);
+}
+
+void WallHeatTransferPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    const auto& fn = ctx_.registry().boundaryKappaEff();
+    if (!fn)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": wallHeatTransfer needs a compressible thermophysical model");
+    if (size_ == 0) return;
+    const Array<scalar> ke = fn();
+    wallHeatTransferKernel(ctx_.mesh().view(), size_, start_, bstart_, ke.data(), alphaWall_.data(),
+                           valueFraction().data());
+}
+
 // ---------------------------------------------- constantAlphaContactAngle
 namespace {
 

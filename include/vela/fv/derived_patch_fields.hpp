@@ -167,6 +167,38 @@ private:
     scalar gamma_ = 1;
 };
 
+// outletMappedUniformInletHeatAddition (temperature): a fixed value equal
+// to the flux-weighted mean T of `outletPatch` plus Q/(sum(phi) <Cp>)
+// (<Cp> the plain mean over the outlet faces), clipped to [TMin, TMax];
+// the area-weighted outlet mean while the outlet flux is not positive.
+class OutletMappedUniformInletHeatAdditionPatchField : public MixedPatchField<scalar> {
+public:
+    OutletMappedUniformInletHeatAdditionPatchField(const FvContext& ctx, label patchi,
+                                                   const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    label outlet_ = -1;
+    std::string phiName_;
+    double Q_ = 0, TMin_ = 0, TMax_ = 0;
+};
+
+// wallHeatTransfer (temperature): a mixed condition towards the ambient
+// temperature Tinf through a wall heat transfer coefficient alphaWall:
+// refValue = Tinf, refGradient 0, valueFraction = 1/(1 + kappaEff
+// deltaCoeffs/alphaWall), kappaEff = Cp (alpha + alphat) on the face.
+class WallHeatTransferPatchField : public MixedPatchField<scalar> {
+public:
+    WallHeatTransferPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool valueGiven_ = false;
+    Array<scalar> alphaWall_;
+};
+
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
 // valueFraction)*(I - nn).U_P, a blend of a fixed value and slip; the
 // coefficients are those of OpenFOAM's transformFvPatchField with

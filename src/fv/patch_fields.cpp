@@ -660,6 +660,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "uniformTotalPressure",
             "prghTotalHydrostaticPressure (fireFoam)",
             "totalTemperature",
+            "outletMappedUniformInletHeatAddition",
+            "wallHeatTransfer",
             "copiedFixedValue (scalars)",
             "fixedMultiPhaseHeatFlux (reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam)",
             "partialSlip (vectors)",
@@ -692,6 +694,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "adjointOutletPressure, adjointOutletVelocity (adjointShapeOptimizationFoam)",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "compressible::turbulentTemperatureRadCoupledMixed (multi-region cases)",
+            "humidityTemperatureCoupledMixed (multi-region cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
             "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
@@ -921,6 +924,22 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
+    if (t == lumpedMassWallTemperatureType()) {
+        if (!regionCoupling)
+            io::refuse("lumpedMassWallTemperature",
+                       "patch " + p.name +
+                           ": supported in multi-region cases (chtMultiRegionSimpleFoam, chtMultiRegionFoam) only");
+        // As v1912: refValue and value from "value", refGrad 0, value
+        // fraction 1 (a restart's written coefficients are not read).
+        if (spec.value.empty()) throw std::runtime_error("patch " + p.name + ": missing entry 'value'");
+        spec.refValue = spec.value;
+        spec.refGradient = {FieldTraits<T>::uniform(0)};
+        spec.valueFraction = {scalar(1)};
+        if (spec.dict)
+            for (const char* k : {"Cp", "mass", "kappaMethod", "kappa", "refValue", "refGradient", "valueFraction"})
+                if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
+        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+    }
     if (t == "greyDiffusiveRadiationViewFactor") {
         // qr of the viewFactor radiation model, which sets the values.
         if (spec.dict)
@@ -977,6 +996,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "waveSurfacePressure") return std::make_unique<WaveSurfacePressurePatchField>(ctx, patchi, spec);
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
+        if (t == "outletMappedUniformInletHeatAddition")
+            return std::make_unique<OutletMappedUniformInletHeatAdditionPatchField>(ctx, patchi, spec);
+        if (t == "wallHeatTransfer") return std::make_unique<WallHeatTransferPatchField>(ctx, patchi, spec);
         if (t == "copiedFixedValue") return std::make_unique<CopiedFixedValuePatchField>(ctx, patchi, spec);
         if (t == "fixedMultiPhaseHeatFlux")
             return std::make_unique<FixedMultiPhaseHeatFluxPatchField>(ctx, patchi, spec);
@@ -1007,8 +1029,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
             t == "prghPressure" || t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" ||
             t == "totalTemperature" || t == "waveSurfacePressure" || t == "smoluchowskiJumpT" ||
-            t == "copiedFixedValue" || t == "fixedMultiPhaseHeatFlux" ||
-            t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
+            t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
+            t == "fixedMultiPhaseHeatFlux" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||

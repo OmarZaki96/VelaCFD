@@ -66,6 +66,8 @@ struct OptionsHost {
     // Compressible solvers: the density's old-time level on the cells (null
     // before it exists), for fvc::ddt(rho, f) in options.
     std::function<const scalar*()> rhoOld = {};
+    // The solver's flux phi (volumetric, or mass flux when rho is set).
+    std::function<const surfaceScalarField*()> phi = {};
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};

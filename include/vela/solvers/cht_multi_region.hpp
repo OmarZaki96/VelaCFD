@@ -29,6 +29,8 @@ namespace vela::solvers {
 
 namespace cht_detail {
 struct ExternalWall;
+struct LumpedMassWall;
+struct HumidityWall;
 }
 
 class ChtMultiRegionSolver {
@@ -51,6 +53,10 @@ public:
     void updateBoundaryKappa(Region& r);
     const scalar* wallDensity(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
+    cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);
+    std::shared_ptr<cht_detail::HumidityWall> parseHumidityWall(Region& r, label patchi, const io::Dictionary& pd,
+                                                                const std::string& where);
+    void updateHumidityWall(Region& r, Coupling& c);
     void solveSolid(Region& r, bool finalIter);
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);
