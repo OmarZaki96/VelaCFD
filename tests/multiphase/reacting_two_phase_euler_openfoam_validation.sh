@@ -61,7 +61,8 @@
 #   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace,
 #   fluidisedBedRASHrenyaSinclair
 #                           granular particle phases (see below)
-#   bubbleColumnEvaporatingReacting, bubbleColumnEvaporatingReactingLaminar
+#   bubbleColumnEvaporatingReacting, bubbleColumnEvaporatingReactingLaminar,
+#   bubbleColumnEvaporatingReactingEDC2005, bubbleColumnEvaporatingReactingEDC2016
 #                           a reacting gas phase (see below)
 #   LBend, LBendSeeded, LBendSeededPU, LBendFriction
 #                           kinetic theory with Johnson-Jackson walls and
@@ -920,6 +921,21 @@ fd -entry PaSRCoeffs -remove "$c/constant/combustionProperties.gas"
 cases+=("bubbleColumnEvaporatingReactingLaminar 0.005")
 base[bubbleColumnEvaporatingReactingLaminar]="$reactFields"
 tfile[bubbleColumnEvaporatingReactingLaminar]=constant/thermophysicalProperties.liquid
+# The same with the EDC combustion model (the gas's kEpsilon k and epsilon;
+# the chemistry integrates over the fine-structure residence time): v2005
+# and v2016 (Damkoehler and turbulence Reynolds number coefficients), 5 steps.
+for v in v2005 v2016; do
+    n=bubbleColumnEvaporatingReactingEDC${v#v}
+    c="$WORK/$n"
+    reactingCase "$c" 5 1
+    fd -entry combustionModel -set EDC "$c/constant/combustionProperties.gas"
+    fd -entry PaSRCoeffs -remove "$c/constant/combustionProperties.gas"
+    fd -entry EDCCoeffs -set "{ version $v; }" "$c/constant/combustionProperties.gas"
+    cases+=("$n 0.005")
+    base[$n]="$reactFields"
+    extra[$n]="EDC<rhoReactionThermo>:kappa.gas"
+    tfile[$n]=constant/thermophysicalProperties.liquid
+done
 
 # Population balance: the bubbleColumnPolydisperse tutorial
 # (populationBalanceTwoPhaseSystem, 22 air size groups, CoulaloglouTavlarides

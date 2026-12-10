@@ -561,6 +561,8 @@ public:
     void correctComposition(int i);
     // ReactingPhaseModel::correctThermo's reaction->correct().
     void correctPhaseReaction(int i);
+    // EDC::correct of a reacting phase (kappa, chemistry over tauStar).
+    void correctPhaseEDC(int i);
     void saturationTemperature(Array<scalar>& Tsat) const;
     void initInterfaceThermo();
     void correctInterfaceThermo();

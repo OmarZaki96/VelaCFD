@@ -1101,16 +1101,14 @@ void TwoPhaseEulerSolver::initFields() {
             // reactingPhaseModel: combustionModel::New(thermo, turbulence)
             // from combustionProperties.<phase> and chemistryProperties.<phase>.
             ph.chem = thermo::readChemistrySettings(case_, true, ph.name);
-            if (ph.chem.combustionModel == "EDC")
-                io::refuse("combustionModel", case_.constantDir() + "/combustionProperties." + ph.name +
-                                                  ": combustionModel EDC in a phase is not implemented yet "
-                                                  "(laminar, PaSR)");
             if (ph.chem.on) ph.chemistry = std::make_unique<thermo::Chemistry>(ctx, *ph.thermo, ph.chem);
-            if (ph.chem.combustionModel == "PaSR") {
+            const std::string& cm = ph.chem.combustionModel;
+            if (cm == "PaSR" || cm == "EDC") {
                 if (!ph.chemistry)
-                    io::refuse("combustionModel", "phase " + ph.name + ": combustionModel PaSR with the chemistry off");
+                    io::refuse("combustionModel",
+                               "phase " + ph.name + ": combustionModel " + cm + " with the chemistry off");
                 ph.combustionKappa = std::make_unique<fv::volScalarField>(
-                    ctx, "PaSR<rhoReactionThermo>:kappa." + ph.name, scalar(0), "calculated");
+                    ctx, cm + "<rhoReactionThermo>:kappa." + ph.name, scalar(0), "calculated");
             }
             zeroedArrayS(ph.Qdot, nc);
         }

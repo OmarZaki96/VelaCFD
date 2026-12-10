@@ -1,0 +1,1 @@
+- reactingTwoPhaseEulerFoam / reactingMultiphaseEulerFoam: the `EDC` combustion model (v1981, v1996, v2005, v2016) in reacting phases, with the phase's turbulence k and epsilon.

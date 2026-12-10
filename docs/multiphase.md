@@ -1187,14 +1187,17 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
 - **Reacting phases** (`reactingPhaseModel`): a
   multi-component phase with finite-rate chemistry from
   `chemistryProperties.<phase>` (the reactingFoam reactions, EulerImplicit
-  and ODE solvers) and the `laminar` or `PaSR` combustion model of
+  and ODE solvers) and the `laminar`, `PaSR` or `EDC` combustion model of
   `combustionProperties.<phase>` (PaSR's `kappa = tc/(tc + Cmix
   sqrt(muEff/rho/epsilon))` from the phase's kEpsilon-family turbulence,
   written as `PaSR<rhoReactionThermo>:kappa.<phase>`). The species gain
   `alpha R(Yi)` and the energy `alpha Qdot`. As in v1912, the reaction is
   corrected after the composition and before the thermo update, so the
   chemistry sees the temperature and density of the previous thermo
-  correction. `EDC` in a phase is refused.
+  correction. `EDC` (all four versions) takes k, epsilon from the phase's
+  turbulence and mu, rho from its thermo, integrates the chemistry over the
+  fine-structure residence time tauStar (also with local time stepping) and
+  writes `EDC<rhoReactionThermo>:kappa.<phase>`.
 - **Population balance** (`type populationBalanceTwoPhaseSystem`, the
   bubbleColumnPolydisperse tutorial): a phase with `diameterModel
   velocityGroup` carries size groups `f<i>.<phase>.<balance>` of volume
@@ -1377,6 +1380,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
 | bubbleColumnEvaporatingReacting | the RAS tutorial (reactingPhaseModel gas, reversible water-gas shift with fractional orders, EulerImplicit, PaSR, kEpsilon gas, water evaporation), upwind, 10 steps | 0.01 | ~5e-10 |
 | bubbleColumnEvaporatingReactingLaminar | the same with the laminar combustion model, 5 steps | 0.005 | ~1e-10 |
+| bubbleColumnEvaporatingReactingEDC2005, ...EDC2016 | the same with EDC v2005 / v2016, 5 steps | 0.005 | ~1e-10 |
 | bubbleColumnPolydisperse | the RAS tutorial (22 air size groups, CoulaloglouTavlarides, exponential/uniformBinary breakup, densityChange drift, mixtureKEpsilon), linear convection and multivariate upwind groups, 10 steps of 1e-3 s | 0.01 | ~5e-10 |
 | bubbleColumnPolydisperseRenorm | the same solving two sweeps every outer corrector, sources every second sweep, renormalized groups, 6 steps | 0.006 | ~5e-10 |
 | bubbleColumnPolydisperseFace | the same with faceMomentum yes, 5 steps | 0.005 | ~5e-10 |
