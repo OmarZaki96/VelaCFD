@@ -28,6 +28,12 @@ void computeCorrVecs(const FvMeshView m, Vec3* k) {
             }
         });
 }
+// Boundary faces with a given delta (FvMesh::boundaryCorrVecs).
+void copyBoundaryCorrVecs(const FvMesh& mesh, Array<Vec3>& k) {
+    const Array<Vec3>& b = mesh.boundaryCorrVecs();
+    if (b.size() == 0) return;
+    mem::copyBackendToBackend(k.data() + mesh.nInternalFaces(), b.data(), sizeof(Vec3) * b.size());
+}
 }  // namespace
 
 void FvContext::buildAddressing() {
@@ -144,6 +150,7 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
 
     corrVecs_ = Array<Vec3>(mesh.nFaces());
     computeCorrVecs(mesh.view(), corrVecs_.data());
+    copyBoundaryCorrVecs(mesh, corrVecs_);
 }
 
 void FvContext::meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo) {
@@ -156,6 +163,7 @@ void FvContext::meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo) {
     setLduHalo();
     corrVecs_ = Array<Vec3>(mesh_.nFaces());
     computeCorrVecs(mesh_.view(), corrVecs_.data());
+    copyBoundaryCorrVecs(mesh_, corrVecs_);
     lsInvDd_ = Array<scalar>();
     detail::invalidateGraphs();
     ++meshMoves_;

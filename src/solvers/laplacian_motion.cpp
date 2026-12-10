@@ -14,12 +14,14 @@
 
 #include "body_motion_detail.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -407,6 +409,12 @@ public:
             return true;
         }
     }
+    // The diffusivity from the mesh with its own couplings (this motion
+    // solved on a copy with some coupled patches made plain).
+    void setCoupledDiffusivityMesh(const FvMesh& fvMesh, const std::vector<Patch>& patches) {
+        diffFv_ = &fvMesh;
+        diffPatches_ = patches;
+    }
     void setSolidBody(const fv::MeshMotion& m) {
         solidBody_ = &m;
         solverName_ = "solidBodyDisplacementLaplacian";
@@ -426,6 +434,8 @@ private:
     void constrainPoints(const PolyMesh& mesh, const MeshGeometry& pg);
 
     const fv::FvContext& ctx_;
+    const FvMesh* diffFv_ = nullptr;
+    std::vector<Patch> diffPatches_;
     std::string solverName_;
     int cmpt_ = 0;
     std::string cellName_, pointName_, schemeField_;
@@ -441,12 +451,19 @@ private:
         // fixedNormalSlip: the given normal n (values projected by I - n n,
         // n as written).
         Vec3 normal{0, 0, 0};
+        // solidBodyMotionDisplacement: the displacement of the patch's
+        // initial points by this motion.
+        std::unique_ptr<fv::SolidBodyMotionFunction> sbmf;
         bool fixed() const {
-            return type == "fixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement";
+            return type == "fixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement" ||
+                   type == "solidBodyMotionDisplacement";
         }
         bool slipLike() const { return type == "slip" || type == "fixedNormalSlip"; }
     };
     std::vector<PointPatch> pointPatches_;
+    // Cell conditions read as uniformFixedValue (null elsewhere).
+    std::vector<std::unique_ptr<fv::Function1<T>>> cellUniform_;
+    std::vector<std::pair<std::size_t, io::Dictionary>> cellUniformDicts_;
     std::vector<T> pointValues_;  // one per point
     std::unique_ptr<fv::VolField<T>> cellMotion_;
     Diffusivity diffusivity_;
@@ -638,6 +655,11 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
                 throw std::runtime_error(path + ": patch " + patches[i].name + ": amplitude must be a vector");
             pp.amplitude = fromDoubles<T>(a, 0);
             pp.omega = static_cast<scalar>(pd.dict.get<double>("omega"));
+        } else if (kVector && displacement_ && pp.type == "solidBodyMotionDisplacement") {
+            pp.sbmf = fv::SolidBodyMotionFunction::New(pd.dict.get<std::string>("solidBodyMotionFunction"), pd.dict,
+                                                       c.dataDir());
+            pp.value.assign(pp.points.size(), T{});
+            if (const io::Entry* v = pd.dict.findEntry("value")) v->markUsed();
         } else if (kVector && pp.type == "fixedNormalSlip") {
             const std::vector<double> n = pd.dict.get<std::vector<double>>("n");
             if (n.size() != 3) throw std::runtime_error(path + ": patch " + patches[i].name + ": n must be a vector");
@@ -645,7 +667,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         } else if (pp.type != "slip" && pp.type != "zeroGradient") {
             io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": point condition " + pp.type +
                                           " is not supported yet (fixedValue, uniformFixedValue, "
-                                          "oscillatingDisplacement, slip, fixedNormalSlip and zeroGradient are)");
+                                          "oscillatingDisplacement, solidBodyMotionDisplacement, slip, "
+                                          "fixedNormalSlip and zeroGradient are)");
         }
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
         // fv fixedNormalSlip (constructed without n) acts as slip.
@@ -667,6 +690,16 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         // reads it back on a restart.
         for (const io::PatchFieldData& pd : cd.patches)
             if (pd.type == "fixedNormalSlip") pd.dict.findEntry("fixedValue");
+        // A uniformFixedValue cell condition where the points are fixed
+        // (OpenFOAM reads the cell field's own conditions when the file
+        // exists): its function, not the point values.
+        cellUniform_.resize(patches.size());
+        for (std::size_t i = 0; i < patches.size() && i < cd.patches.size(); ++i) {
+            const io::PatchFieldData& pd = cd.patches[i];
+            if (pd.type != "uniformFixedValue" || !pointPatches_[i].fixed()) continue;
+            cellUniform_[i] = fv::Function1<T>::New("uniformValue", pd.dict);
+            cellUniformDicts_.emplace_back(i, pd.dict);
+        }
     }
     cellMotion_ = std::make_unique<fv::VolField<T>>(ctx, cellName_, std::move(cells), specs);
 }
@@ -696,6 +729,9 @@ void LaplacianMotionImpl<T>::buildCoupledPoints(const PolyMesh& mesh) {
         const label g0 = cp.patchGhostStart[pi];
         if (g0 < 0) continue;
         if (p.type == "processor" || p.type == "processorCyclic") continue;
+        // cyclicAMI: points are not shared across (OpenFOAM's point
+        // interpolation does not synchronise them; matched on relativeMotion).
+        if (p.type == "cyclicAMI") continue;
         if (p.type != "cyclic") {
             io::refuse("dynamicMesh", "Laplacian mesh motion with " + p.type + " patches (" + p.name +
                                           ") is not supported yet (cyclic, processor and processorCyclic patches are)");
@@ -896,6 +932,15 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t) {
         if (pp.uniformValue) std::fill(pp.value.begin(), pp.value.end(), pp.uniformValue->value(t));
         if (pp.type == "oscillatingDisplacement")
             std::fill(pp.value.begin(), pp.value.end(), pp.amplitude * std::sin(pp.omega * static_cast<scalar>(t)));
+        if constexpr (kVector) {
+            if (pp.sbmf) {
+                const fv::RigidTransform tr = pp.sbmf->transformation(t);
+                for (std::size_t k = 0; k < pp.points.size(); ++k) {
+                    const Vec3& x0 = points0_[static_cast<std::size_t>(pp.points[k])];
+                    pp.value[k] = tr.apply(x0) - x0;
+                }
+            }
+        }
         if (!pp.fixed()) continue;
         for (std::size_t k = 0; k < pp.points.size(); ++k)
             pointValues_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
@@ -903,8 +948,14 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t) {
 }
 
 template <class T>
-std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity& d, const PolyMesh& mesh,
+std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity& d, const PolyMesh& meshIn,
                                                               const MeshGeometry& pg) const {
+    PolyMesh coupledCopy;
+    if (diffFv_) {
+        coupledCopy = meshIn;
+        coupledCopy.patches = diffPatches_;
+    }
+    const PolyMesh& mesh = diffFv_ ? coupledCopy : meshIn;
     const label nIn = mesh.nInternalFaces();
     const auto nF = static_cast<std::size_t>(mesh.nFaces());
     std::vector<scalar> v(nF, scalar(1));
@@ -921,7 +972,7 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
     // processor: the neighbouring process's cell), with the patch weights.
     // Calls every process (processor exchange). Returns false if there are
     // none.
-    const Couplings& cp = ctx_.mesh().couplings();
+    const Couplings& cp = diffFv_ ? diffFv_->couplings() : ctx_.mesh().couplings();
     const auto interpolateCoupled = [&](const std::vector<scalar>& cell, std::vector<scalar>& out) {
         std::vector<parallel::ProcessorPatch> procs;
         if (!cp.patchNeighbProc.empty()) {
@@ -956,11 +1007,19 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
                 if (procSlot[pi] >= 0) {
                     nb = recv[static_cast<std::size_t>(procSlot[pi] + k)].x;
                 } else {
-                    if (cp.donorOffsets[gi + 1] - cp.donorOffsets[gi] != 1) {
+                    if (p.type != "cyclicAMI" && cp.donorOffsets[gi + 1] - cp.donorOffsets[gi] != 1) {
                         io::refuse("dynamicMesh", "the " + d.type + " motion diffusivity with patch " + p.name + " (" +
                                                       p.type + ") is not supported yet");
                     }
-                    nb = cell[cp.donorCells[static_cast<std::size_t>(cp.donorOffsets[gi])]];
+                    if (p.type == "cyclicAMI") {
+                        // The AMI-weighted sum of the donor cells.
+                        nb = 0;
+                        for (label j = cp.donorOffsets[gi]; j < cp.donorOffsets[gi + 1]; ++j)
+                            nb += cp.donorWeights[static_cast<std::size_t>(j)] *
+                                  cell[cp.donorCells[static_cast<std::size_t>(j)]];
+                    } else {
+                        nb = cell[cp.donorCells[static_cast<std::size_t>(cp.donorOffsets[gi])]];
+                    }
                 }
                 out[static_cast<std::size_t>(p.start + k)] = w * cell[mesh.owner[p.start + k]] + (1 - w) * nb;
             }
@@ -1387,6 +1446,12 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
             if (!pointPatches_[i].fixed()) continue;
             const Patch& p = patches[i];
             std::vector<T> fv(static_cast<std::size_t>(p.size));
+            if (i < cellUniform_.size() && cellUniform_[i]) {
+                std::fill(fv.begin(), fv.end(), cellUniform_[i]->value(t));
+                auto* mp = dynamic_cast<fv::MixedPatchField<T>*>(&cellMotion_->patchField(static_cast<label>(i)));
+                if (mp) mp->refValue().assign(fv);
+                continue;
+            }
             for (label k = 0; k < p.size; ++k) {
                 const label f = p.start + k;
                 const label* v = mesh.face(f);
@@ -1470,7 +1535,14 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
     std::vector<io::FieldData> out;
     io::FieldData c = toFieldData(*cellMotion_, displacement_ ? dimensions(0, 1, 0) : dimensions(0, 1, -1));
     for (std::size_t i = 0; i < c.patches.size() && i < pointPatches_.size(); ++i) {
-        if (pointPatches_[i].fixed()) {
+        const auto u = std::find_if(cellUniformDicts_.begin(), cellUniformDicts_.end(),
+                                    [&](const auto& e) { return e.first == i; });
+        if (u != cellUniformDicts_.end()) {
+            c.patches[i].type = "uniformFixedValue";
+            io::Dictionary d = u->second;
+            d.remove("value");
+            c.patches[i].dict = d;
+        } else if (pointPatches_[i].fixed()) {
             c.patches[i].type = "cellMotion";
             c.patches[i].dict.setText("type", "cellMotion");
         } else if (pointPatches_[i].slipLike()) {
@@ -1490,7 +1562,8 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
     p.internal.clear();
     for (const T& v : pointValues_) appendTo(p.internal, v);
     for (std::size_t i = 0; i < p.patches.size() && i < pointPatches_.size(); ++i) {
-        if (pointPatches_[i].type == "fixedValue" || pointPatches_[i].type == "oscillatingDisplacement") {
+        if (pointPatches_[i].type == "fixedValue" || pointPatches_[i].type == "oscillatingDisplacement" ||
+            pointPatches_[i].type == "solidBodyMotionDisplacement") {
             p.patches[i].hasValue = true;
             p.patches[i].valueUniform = false;
             p.patches[i].value.clear();
@@ -1503,9 +1576,150 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
 
 }  // namespace
 
+namespace {
+
+// Coupled patches on which the motion's point field overrides the coupling
+// (`patchType cyclicAMI; type fixedValue;`, the relativeMotion tutorial):
+// OpenFOAM then builds that field's patch from the given type, so the motion
+// equation sees a plain boundary there. Empty if there are none.
+std::vector<std::size_t> overriddenCoupledPatches(const PolyMesh& mesh, const io::Case& c,
+                                                  const std::string& startTime, const std::string& pointName) {
+    std::vector<std::size_t> out;
+    const std::string path = c.dataDir() + "/" + startTime + "/" + pointName;
+    std::vector<label> sizes;
+    for (const Patch& p : mesh.patches) sizes.push_back(static_cast<label>(patchPoints(mesh, p).size()));
+    const io::FieldData f = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
+    for (std::size_t i = 0; i < mesh.patches.size() && i < f.patches.size(); ++i) {
+        const Patch& p = mesh.patches[i];
+        if (p.type != "cyclic" && p.type != "cyclicAMI") continue;
+        const io::PatchFieldData& pd = f.patches[i];
+        if (pd.type != p.type && pd.dict.getOrDefault<std::string>("patchType", "") == p.type) out.push_back(i);
+    }
+    return out;
+}
+
+// The motion solved on its own copy of the mesh, in which the overridden
+// coupled patches are plain patches; the copy follows the mesh's points.
+class DecoupledLaplacianMotion final : public LaplacianMotion {
+public:
+    // coupled: the mesh with its own couplings, kept moving with it.
+    DecoupledLaplacianMotion(const PolyMesh& mesh, const FvMesh& coupled, const std::vector<std::size_t>& decoupled)
+        : poly_(mesh), decoupled_(decoupled) {
+        for (const Patch& p : mesh.patches) types_.push_back(p.type);
+        for (std::size_t i : decoupled) {
+            poly_.patches[i].type = "patch";
+            poly_.patches[i].coupling = PatchCoupling{};
+        }
+        // The decoupled faces keep the coupled delta, weights and donors.
+        std::vector<std::pair<label, label>> ranges;  // [start, end) of each patch
+        std::vector<label> ghost0;
+        for (std::size_t i : decoupled) {
+            ranges.emplace_back(mesh.patches[i].start, mesh.patches[i].start + mesh.patches[i].size);
+            ghost0.push_back(coupled.couplings().patchGhostStart[i]);
+        }
+        const FvMesh* cm = &coupled;
+        fvMesh_ = std::make_unique<FvMesh>(poly_, [cm, ranges, ghost0](label f, BoundaryCoupledFace& b) {
+            for (std::size_t r = 0; r < ranges.size(); ++r) {
+                if (f < ranges[r].first || f >= ranges[r].second) continue;
+                const Couplings& cp = cm->couplings();
+                const auto gi = static_cast<std::size_t>(ghost0[r] + f - ranges[r].first);
+                b.delta = cp.delta[gi];
+                b.weight = cp.weight[gi];
+                for (label j = cp.donorOffsets[gi]; j < cp.donorOffsets[gi + 1]; ++j) {
+                    b.cells.push_back(cp.donorCells[static_cast<std::size_t>(j)]);
+                    b.weights.push_back(cp.donorWeights[static_cast<std::size_t>(j)]);
+                }
+                return true;
+            }
+            return false;
+        });
+        ctx_ = std::make_unique<fv::FvContext>(*fvMesh_);
+    }
+    const fv::FvContext& ctx() const { return *ctx_; }
+    const PolyMesh& poly() const { return poly_; }
+    void setInner(std::unique_ptr<LaplacianMotion> inner) { inner_ = std::move(inner); }
+
+    std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
+                                bool finalIter, const MotionSolveServices& services) override {
+        const bool moved = !std::equal(mesh.points.begin(), mesh.points.end(), poly_.points.begin(),
+                                       [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
+        if (moved) {
+            const std::vector<Vec3> old = poly_.points;
+            poly_.points = mesh.points;
+            fvMesh_->movePoints(poly_, old);
+            ctx_->meshMoved();
+        }
+        return inner_->newPoints(poly_, t, deltaT, schemes, finalIter, services);
+    }
+    bool setFixedPointValues(label patchi, const std::vector<label>& points,
+                             const std::vector<Vec3>& values) override {
+        return inner_->setFixedPointValues(patchi, points, values);
+    }
+    std::vector<io::FieldData> writeData() const override {
+        std::vector<io::FieldData> out = inner_->writeData();
+        // As OpenFOAM writes them: the coupled patch type kept as patchType.
+        for (io::FieldData& f : out) {
+            for (std::size_t i : decoupled_) {
+                if (i >= f.patches.size()) continue;
+                f.patches[i].dict.setText("patchType", types_[i]);
+            }
+        }
+        return out;
+    }
+    std::string description() const override {
+        std::string d = inner_->description() + " (decoupled:";
+        for (std::size_t i : decoupled_) d += " " + poly_.patches[i].name;
+        return d + ")";
+    }
+
+private:
+    std::vector<std::string> types_;  // the mesh's own patch types
+    PolyMesh poly_;
+    std::vector<std::size_t> decoupled_;
+    std::unique_ptr<FvMesh> fvMesh_;
+    std::unique_ptr<fv::FvContext> ctx_;
+    std::unique_ptr<LaplacianMotion> inner_;
+};
+
+std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                                    const std::vector<Vec3>& points0, const io::Case& c,
+                                                    const std::string& startTime, const fv::MeshMotion& motion);
+
+}  // namespace
+
 std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, const PolyMesh& mesh,
                                                       const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
+    const std::string& s = motion.solver();
+    if (s != "engine") {
+        const bool velocity = s == "velocityLaplacian" || s == "velocityComponentLaplacian";
+        const bool component = s == "displacementComponentLaplacian" || s == "velocityComponentLaplacian";
+        std::string pointName = velocity ? "pointMotionU" : "pointDisplacement";
+        if (component) pointName += kCmptNames[motion.component()];
+        const std::vector<std::size_t> dec = overriddenCoupledPatches(mesh, c, startTime, pointName);
+        if (!dec.empty()) {
+            if (parallel::active()) {
+                io::refuse("dynamicMesh", "Laplacian mesh motion whose point field overrides a coupled patch (" +
+                                              mesh.patches[dec.front()].name +
+                                              ") is not supported in decomposed runs yet");
+            }
+            auto d = std::make_unique<DecoupledLaplacianMotion>(mesh, ctx.mesh(), dec);
+            std::unique_ptr<LaplacianMotion> inner = newLaplacianMotion(d->ctx(), d->poly(), points0, c, startTime, motion);
+            if (auto* v = dynamic_cast<LaplacianMotionImpl<Vec3>*>(inner.get()))
+                v->setCoupledDiffusivityMesh(ctx.mesh(), mesh.patches);
+            else if (auto* sc = dynamic_cast<LaplacianMotionImpl<scalar>*>(inner.get()))
+                sc->setCoupledDiffusivityMesh(ctx.mesh(), mesh.patches);
+            d->setInner(std::move(inner));
+            return d;
+        }
+    }
+    return newLaplacianMotion(ctx, mesh, points0, c, startTime, motion);
+}
+
+namespace {
+std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                                    const std::vector<Vec3>& points0, const io::Case& c,
+                                                    const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
     if (s == "engine") return EngineMotion::New(mesh, motion);
     const bool sbd = s == "solidBodyDisplacementLaplacian";
@@ -1521,5 +1735,6 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, 
     return std::make_unique<LaplacianMotionImpl<scalar>>(ctx, mesh, points0, c, startTime, motion.coeffs(),
                                                          motion.component(), displacement);
 }
+}  // namespace
 
 }  // namespace vela::solvers

@@ -1856,6 +1856,40 @@ fd -entry application -set moveDynamicMesh "$c/system/controlDict"
 for k in p pFinal U UFinal '"pcorr.*"'; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
 cases+=("movingConeMoveDynamicMesh moveDynamicMesh velaPimple 0.0001 meshPhi cellMotionUx pointMotionUx")
 tolerance[movingConeMoveDynamicMesh]=1e-10
+# The relativeMotion tutorial (box2D, moveDynamicMesh): a solid-body rotor
+# zone and, inside it, a dualWing zone moved by solidBodyDisplacementLaplacian
+# (multiMotion) with the wing2 points turned by solidBodyMotionDisplacement.
+# The motion fields override the dualWing cyclicAMI pair with plain
+# conditions (patchType cyclicAMI): v1912 then solves across those faces
+# as a boundary that keeps the coupled delta, while the gradient in the
+# non-orthogonal correction and the diffusivity still interpolate across
+# the sliding interface. The tutorial's `inverseDistance (wing2)` puts
+# 1/SMALL on the wing2 faces, which leaves the solve ill-conditioned
+# (OpenFOAM's own PCG and PBiCGStab answers differ by 3e-7): the gate uses
+# inverseFaceDistance, which crosses the same interface. 5 steps.
+rmp="$WORK/relativeMotionPrep"
+rm -rf "$rmp"
+cp -r "$TUT/mesh/moveDynamicMesh/relativeMotion" "$rmp"
+chmod -R u+w "$rmp"
+(cd "$rmp/box_snappyHexMesh" && blockMesh > log.blockMesh 2>&1 && snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 &&
+    renumberMesh -overwrite > log.renumberMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1) &&
+    (cd "$rmp/box2D_moveDynamicMesh" && extrudeMesh > log.extrudeMesh 2>&1) ||
+    { echo "relativeMotion: mesh generation failed"; exit 1; }
+c=$WORK/relativeMotion
+newCase "$rmp/box2D_moveDynamicMesh" "$c"
+cp -r "$c/0.orig" "$c/0"
+sed -i 's/inverseDistance (wing2)/inverseFaceDistance (wing2)/' "$c/constant/dynamicMeshDict"
+# PCG to round-off: the tutorial's GAMG stops at its tolerance (1e-12
+# would leave 7e-9 of the displacement).
+fd -entry 'solvers/"cellDisplacement.*"' -set \
+    '{ solver PCG; preconditioner DIC; tolerance 1e-30; relTol 0; maxIter 4000; }' "$c/system/fvSolution"
+fd -entry writePrecision -set 16 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+cases+=("relativeMotion moveDynamicMesh velaPimple 0.01 meshPhi cellDisplacement pointDisplacement")
+tolerance[relativeMotion]=1e-12
 # Every turbulence model on a moving (deforming) mesh: a 2-D channel
 # (inlet 1 m/s, nu 1e-4) whose top wall moves down at 0.05 m/s, the points
 # moved by displacementLaplacian, with uniform turbulence start fields

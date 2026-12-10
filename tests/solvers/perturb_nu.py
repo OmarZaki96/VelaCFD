@@ -14,7 +14,8 @@
 # cases: the volatility sigma in constant/financialProperties. Maxwell
 # (viscoelastic) cases: the polymer viscosity nuM, which dominates nu.
 # moveDynamicMesh cases (no flow): the second coefficient of a
-# `directional (a b c)` motion diffusivity in constant/dynamicMeshDict.
+# `directional (a b c)` motion diffusivity in constant/dynamicMeshDict, else
+# its first `omega` (a rotating motion).
 import math
 import os
 import re
@@ -56,9 +57,12 @@ def main():
         with open(dm) as f:
             text = f.read()
         m = re.search(r"^(\s*diffusivity\s+directional\s*\(\s*[-+0-9.eE]+\s+)([-+0-9.eE]+)", text, re.M)
+        if m:
+            return scale(text, m, how, "directional diffusivity", dm)
+        m = re.search(r"^(\s*omega\s+)([-+0-9.eE]+)(\s*;)", text, re.M)
         if not m:
-            sys.exit(f"{dm}: no directional diffusivity to perturb")
-        return scale(text, m, how, "directional diffusivity", dm)
+            sys.exit(f"{dm}: no directional diffusivity or omega to perturb")
+        return scale(text, m, how, "omega", dm)
     if os.path.exists(os.path.join(case, "0", "DT")):
         return scale_field(os.path.join(case, "0", "DT"), how)
     fin = os.path.join(case, "constant", "financialProperties")

@@ -307,6 +307,20 @@ of its zone's cells, in order, so a point in two zones takes the later
 solver's position. A `libs ("libfvMotionSolvers.so")` entry in controlDict
 (which v1912 needs to find the Laplacian solvers there) is accepted.
 
+Laplacian motion on meshes with `cyclicAMI` patches: the cell equation is
+coupled across them as for any field, and their points are not shared
+(OpenFOAM's point interpolation does not synchronise them). A motion point
+field may override a `cyclic` or `cyclicAMI` patch with a plain condition
+(`patchType cyclicAMI; type fixedValue;`, as the relativeMotion tutorial
+does to keep a zone apart): as OpenFOAM v1912, the motion equation then
+sees a boundary there that keeps the coupled delta, while the gradient in
+its non-orthogonal correction and the distance diffusivities still
+interpolate across the interface. Not in decomposed runs yet. The point
+condition `solidBodyMotionDisplacement` (a `solidBodyMotionFunction` with
+its coefficients) moves the patch's initial points by that motion, and a
+`uniformFixedValue` condition in the cell field file (`0/cellDisplacement`)
+is used where the points are fixed, as v1912 reads it.
+
 Diffusivities: `uniform`, `directional (dx dy dz)` and
 `inverseDistance (patches)`, one over the meshWave distance to the listed
 patches (exact near the patches, interpolated linearly to the faces; the
@@ -548,8 +562,11 @@ solver's equations take their non-`Final` settings (the move happens
 outside the PIMPLE loop). Motions that need a flow (sixDoF and rigid
 bodies, lists of motion solvers, `interfaceTrackingFvMesh`) and adaptive
 refinement are refused. `-checkAMI` is accepted; the AMI weight files are
-not written. Validation: movingConeMoveDynamicMesh in
-tests/solvers/openfoam_validation.sh (2e-11).
+not written. Validation: movingConeMoveDynamicMesh and relativeMotion (the
+box2D tutorial with `inverseFaceDistance (wing2)`, 5 steps, ~1e-16; the
+tutorial's own `inverseDistance` puts 1/SMALL on the wing faces and leaves
+OpenFOAM's answer itself solver-dependent at 3e-7) in
+tests/solvers/openfoam_validation.sh.
 
 ## Adaptive mesh refinement
 
