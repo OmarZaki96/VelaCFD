@@ -154,6 +154,11 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   makeFaMesh  `vela makeFaMesh` + `vela checkFaMesh` vs v1912 on the six
+#            finite-area tutorials (planeTransport, sloshing2D,
+#            contaminatedDroplet2D, contactAngleCavity, cylinder,
+#            sphereTransport), binary output, undefined edges; missing
+#            faSchemes and unknown patches stop both; refusal; control.
 #   surfaceCoarsen  `vela surfaceCoarsen <in> <factor> <out>` vs v1912
 #            (bunnylod) on icospheres, a sphere pair STL, a cube, an open
 #            two-region sheet and the flange tutorial STL; factor 1, -scale,
@@ -4059,6 +4064,88 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected makeFaMesh; then
+    S=$WORK/fa-mesh-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    fam_prep() {  # name tutorial
+        cp -r "$TUT/$2" "$S/$1"
+        (cd "$S/$1" && {
+            [ ! -f system/blockMeshDict.m4 ] || m4 <system/blockMeshDict.m4 >system/blockMeshDict
+            [ ! -f system/blockMeshDict ] || blockMesh >/dev/null 2>&1
+        })
+    }
+    fam_prep pt finiteArea/surfactantFoam/planeTransport
+    fam_prep slosh incompressible/pimpleFoam/laminar/sloshing2D
+    fam_prep drop incompressible/pimpleFoam/laminar/contaminatedDroplet2D
+    fam_prep cav incompressible/pimpleFoam/laminar/contactAngleCavity
+    fam_prep cyl finiteArea/liquidFilmFoam/cylinder
+    fam_prep sph finiteArea/sphereSurfactantFoam/sphereTransport
+    cp -r "$S/pt" "$S/ptBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/ptBinary/system/controlDict"
+    cp -r "$S/pt" "$S/ptUndefined"
+    python3 - "$S/ptUndefined/constant/faMesh/faMeshDefinition" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+t = open(p).read()
+t = re.sub(r"\n    bound\n    \{[^}]*\}", "", t)
+open(p, "w").write(t)
+PYEOF
+    cp -r "$S/pt" "$S/ptNoSchemes" && rm "$S/ptNoSchemes/system/faSchemes"
+    cp -r "$S/pt" "$S/ptBadPatch"
+    sed -i 's/neighbourPolyPatch outlet;/neighbourPolyPatch nothere;/' "$S/ptBadPatch/constant/faMesh/faMeshDefinition"
+    cp -r "$S/pt" "$S/ptCyclic"
+    sed -i '0,/type patch;/s//type cyclic;/' "$S/ptCyclic/constant/faMesh/faMeshDefinition"
+    fam_ok=0
+    fam() {  # expect(pass|fail|refuse|control) name base
+        local expect=$1 n=$2 rc=0 orc=0 crc=0 ocrc=0
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/$3" "$S/of_$n"
+        cp -r "$S/$3" "$S/vela_$n"
+        [ "$expect" = control ] && sed -i 's/neighbourPolyPatch outlet;/neighbourPolyPatch inlet;/' \
+            "$S/vela_$n/constant/faMesh/faMeshDefinition"
+        (cd "$S/vela_$n" && "$BUILD/vela" makeFaMesh >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   makeFaMesh_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL makeFaMesh_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && makeFaMesh >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            # makeFaMesh's FatalErrors: compare that nothing was written.
+            if [ $rc = 1 ] && [ ! -f "$S/of_$n/constant/faMesh/faceLabels" ] &&
+                [ ! -f "$S/vela_$n/constant/faMesh/faceLabels" ]; then
+                echo "ok   makeFaMesh_$n (both stop)"
+            else echo "FAIL makeFaMesh_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL makeFaMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL makeFaMesh_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        (cd "$S/vela_$n" && "$BUILD/vela" checkFaMesh >../vela_check_$n.log 2>&1) || crc=$?
+        (cd "$S/of_$n" && checkFaMesh >../of_check_$n.log 2>&1) || ocrc=$?
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log") "$S/vela_$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if grep -q '^ *format *binary' "$S/of_$n/constant/faMesh/faBoundary"; then
+            [ $crc = 2 ] || ok=0  # checkFaMesh refuses binary faBoundary files
+        else
+            [ $crc = 0 ] && [ $ocrc = 0 ] || ok=0
+            diff <(sed -n '/^Create time/,$p' "$S/of_check_$n.log") "$S/vela_check_$n.log" >/dev/null || ok=0
+        fi
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   makeFaMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL makeFaMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then fam_ok=$((fam_ok + 1))
+        else echo "$res" | head -5; echo "FAIL makeFaMesh_$n differs"; fail=1; fi
+    }
+    for n in pt slosh drop cav cyl sph ptBinary ptUndefined; do fam pass "$n" "$n"; done
+    echo "ok   makeFaMesh: $fam_ok area meshes (and checkFaMesh logs) identical"
+    fam fail noSchemes ptNoSchemes
+    fam fail badPatch ptBadPatch
+    fam refuse cyclic ptCyclic
+    fam control control pt
     rm -rf "${S:?}"
 fi
 
