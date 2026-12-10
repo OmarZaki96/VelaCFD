@@ -886,6 +886,14 @@ thermophysical model, one dispersed in the other
     (`Ctd`), `Burns` (`sigma`, `residualAlpha`) and `Gosman` (`sigma`), from
     the continuous phase's `k` (and `nut`; Burns and Gosman also the pair's
     drag), so they need a RAS or LES model in that phase.
+- **`faceMomentum yes`** (v1912's pUf corrector): momentum equations
+  without time derivative or drag, face coefficients `rAUf` with the time
+  derivative, virtual mass (`Vmf`) and drag (`Kdf`) on the faces, lift and
+  wall lubrication as face fluxes, turbulent dispersion and phase pressure
+  through `interpolate(D + pPrime)`, partial elimination of the face drag in
+  the phase fluxes and velocities reconstructed from them. The outlet faces'
+  `alphaRhof0` uses alpha1's old boundary as v1912 creates it (evaluated
+  at the first phase-fraction solve, not the file's values).
 - **Sensible-enthalpy phases** (`energy sensibleEnthalpy`): `-alpha dpdt` in
   place of the pressure work. As in v1912 the two phases share one `dpdt`
   field, `fvc::ddt(p)` at the end of each pressure corrector when either
@@ -898,7 +906,7 @@ thermophysical model, one dispersed in the other
 
 Refused: other phase turbulence models (other LES models),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
-and diameter models, `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources,
+and diameter models, `transonic`, fvOptions other than the semi-implicit sources,
 ddt schemes other than Euler, and coupled patches other than `cyclic`
 (cyclicAMI and the like). Plain `cyclic` patches and decomposed runs
 (`mpirun -np N vela -parallel`, processor and processorCyclic patches) work
@@ -930,6 +938,8 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 |---|---|---|---|
 | bubbleColumn | tutorial (3 outer correctors, 2 alpha sub-cycles) | 0.1 | L2 ~6e-6 |
 | bubbleColumnLinear | as bubbleColumn, linear convection of e, K and the pressure work | 0.1 | ~8e-9 |
+| bubbleColumnFace, TomiyamaFace, BurnsFace, MRFFace | faceMomentum yes on bubbleColumnLinear (0.025 s), Tomiyama lift/wall lubrication (0.02), Burns dispersion with kEpsilon (0.01), MRF (0.01) | | ~1e-9..1e-8 |
+| fluidisedBedFace, fluidisedBedKineticTheoryFace | faceMomentum yes on the fluidised beds | 0.002, 0.001 | ~1e-7, ~2e-8 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hConst sensible-enthalpy air (dpdt) and water (dpdt no) | 0.1 | ~1e-11 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |

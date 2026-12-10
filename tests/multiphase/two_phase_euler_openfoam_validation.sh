@@ -575,6 +575,30 @@ extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} k
 extraFields[bubbleColumnLES]="k.air nut.air k.water nut.water"
 extraFields[bubbleColumnSmagorinskyZhang]="nut.air nut.water"
 extraFields[bubbleColumnIATE]="kappai.air d.air"
+# faceMomentum yes (v1912's pUf corrector; no tutorial uses it): face
+# variants of the column (the laminar settings to 0.025 s: round-off grows
+# ~10x per step after that in OpenFOAM itself), lift and wall lubrication,
+# turbulent dispersion with kEpsilon (seeded fractions: the face fluxes at
+# the outlet take alpha's old boundary values), MRF and the fluidised beds
+# (phase pressure, kinetic theory, implicitPhasePressure).
+for entry in bubbleColumnLinear:0.025 bubbleColumnTomiyama:0.02 bubbleColumnBurns:0.01 bubbleColumnMRF:0.01 \
+    fluidisedBed:0.002 fluidisedBedKineticTheory:0.001; do
+    base=${entry%%:*}
+    n=${base/Linear/}Face
+    c="$WORK/$n"
+    rm -rf "$c"
+    cp -r "$WORK/$base" "$c"
+    rm -rf "$c"/log.*
+    fd -entry PIMPLE/faceMomentum -add yes "$c/system/fvSolution"
+    fd -entry endTime -set "${entry#*:}" "$c/system/controlDict"
+    cases+=("$n ${entry#*:}")
+    [ -n "${gate[$base]:-}" ] && gate[$n]=${gate[$base]}
+    [ -n "${caseFields[$base]:-}" ] && caseFields[$n]=${caseFields[$base]}
+    [ -n "${extraFields[$base]:-}" ] && extraFields[$n]=${extraFields[$base]}
+    [ -n "${ctrlFile[$base]:-}" ] && ctrlFile[$n]=${ctrlFile[$base]}
+    [ -n "${ctrlSed[$base]:-}" ] && ctrlSed[$n]=${ctrlSed[$base]}
+done
+gate[bubbleColumnMRFFace]=1e-7
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
 fail=0
 vela() {  # case-dir log-file

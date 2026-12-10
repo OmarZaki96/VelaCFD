@@ -480,6 +480,13 @@ public:
     // EEqns.H, pUf/pEqn.H, correctKinematics, turbulence.
     void stepFaceMomentum(bool finalIter, const io::Dictionary& pimple);
     void faceDragCoefficient(fv::surfaceScalarField& Kdf) const;
+    // faceMomentum yes in twoPhaseEulerFoam cases (v1912 pUf): the outer
+    // corrector after the continuity errors, and its pressure corrector.
+    void stepFaceMomentumTwoPhase(bool finalIter);
+    void correctPressureFaceTwoPhase(bool finalIter);
+    // pUf/DDtU.H: (phi_i - phi_i.oldTime())/deltaT after each pressure
+    // corrector (zero before the first).
+    std::array<Array<scalar>, 2> ddtPhi_;
     void faceVirtualMassCoefficient(fv::surfaceScalarField& Vmf) const;
     // byDt(phi_i - phi_i.oldTime()), cached as MovingPhaseModel::DUDtf
     // (recomputed by correctKinematics once it exists).

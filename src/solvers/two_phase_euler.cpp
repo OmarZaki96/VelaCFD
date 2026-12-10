@@ -4085,7 +4085,7 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
     const scalar dt = static_cast<scalar>(time_->deltaT());
 
     alpha1.correctBoundaryConditions();
-    if (reacting_ && !alpha1OldEvaluated_) {
+    if (!alpha1OldEvaluated_) {
         // OpenFOAM creates alpha1's old level the first time it is asked
         // for, after this evaluation: its boundary values are the evaluated
         // ones, not the file's.
@@ -4479,11 +4479,12 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         const scalar* ce = ph.contErr.data();
         if (faceMomentum_) {
             // UfEqn: no ddt, - fvm::Sp(fvc::div(alphaRhoPhi), U) and
-            // fvm::SuSp(-continuityErrorSources, U).
+            // fvm::SuSp(-continuityErrorSources, U) (reactingEulerFoam; the
+            // twoPhaseEulerFoam pUf equations have no source term).
             const auto dv = fv::fvc::div(*ph.alphaRhoPhi);
             const scalar* d = dv.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { D[c] = D[c] - v.m.V[c] * d[c]; });
-            if (!ph.contErrSrc.empty()) {
+            if (reacting_ && !ph.contErrSrc.empty()) {
                 const scalar* cs = ph.contErrSrc.data();
                 const Vec3* u = U.internal().data();
                 parallel_for(
@@ -4721,7 +4722,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     const double relax = fv::relaxFactor(case_.fvSolution(), "equations", un, finalIter);
     if (relax > 0) M->relax(static_cast<scalar>(relax));
     if (faceMomentum_) U.correctBoundaryConditions();
-    if (!reacting_) {
+    if (!reacting_ && !faceMomentum_) {
         // += fvm::Sp(Kd, U)
         M->addSp(Kd);
         U.correctBoundaryConditions();
@@ -5889,6 +5890,10 @@ void TwoPhaseEulerSolver::step() {
         for (int i = 0; i < 2; ++i)
             if (phases_[static_cast<std::size_t>(i)].iate) correctIATE(i, final);
         for (int i = 0; i < 2; ++i) continuityErrors(i);
+        if (faceMomentum_) {
+            stepFaceMomentumTwoPhase(final);
+            continue;
+        }
         log_ << "Constructing momentum equations\n";
         for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
         // OpenFOAM constructs U1Eqn and U2Eqn before the drag: the matrix
