@@ -79,7 +79,8 @@ public:
     long long label() {
         std::string t;
         long long v = 0;
-        if (!next(t) || !isLabel(t, &v)) throw std::runtime_error("smapToFoam: expected a cell number, found '" + t + "'");
+        if (!next(t) || !isLabel(t, &v))
+            throw std::runtime_error("smapToFoam: expected a cell number, found '" + t + "'");
         return v;
     }
 
@@ -89,7 +90,8 @@ private:
 
 void fatal(const std::string& msg, int line) {
     std::cout.flush();
-    std::cerr << "\n\n--> FOAM FATAL ERROR: \n" << msg << "\n\n    From function int main(int, char**)\n"
+    std::cerr << "\n\n--> FOAM FATAL ERROR: \n"
+              << msg << "\n\n    From function int main(int, char**)\n"
               << "    in file smapToFoam.C at line " << line << ".\n\nFOAM exiting\n\n";
 }
 
@@ -203,7 +205,8 @@ int runSmapToFoam(const std::vector<std::string>& argv) {
                 for (std::size_t i = 0; i < nCols;) {
                     if (Target* tg = targets[i].get()) {
                         for (int k = 0; k < tg->nc; ++k)
-                            tg->values[cell * static_cast<std::size_t>(tg->nc) + static_cast<std::size_t>(k)] = r.scalar();
+                            tg->values[cell * static_cast<std::size_t>(tg->nc) + static_cast<std::size_t>(k)] =
+                                r.scalar();
                         i += static_cast<std::size_t>(tg->nc);
                     } else {
                         (void)r.scalar();

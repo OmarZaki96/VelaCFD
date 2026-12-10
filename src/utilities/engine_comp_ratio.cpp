@@ -25,9 +25,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
-#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 
@@ -127,14 +127,15 @@ struct EngineTime {
                 if (precision != oldPrecision) {
                     std::cout << "--> FOAM Warning : \n    From function virtual Foam::Time& Foam::Time::operator++()\n"
                                  "    in file db/Time/Time.C at line 1292\n    Increased the timePrecision from "
-                              << oldPrecision << " to " << precision
-                              << " to distinguish between timeNames at time " << name << "\n";
+                              << oldPrecision << " to " << precision << " to distinguish between timeNames at time "
+                              << name << "\n";
                     if (precision == 18)
-                        std::cout << "--> FOAM Warning : \n    From function virtual Foam::Time& Foam::Time::operator++()\n"
-                                     "    in file db/Time/Time.C at line 1302\n    Current time name "
-                                  << name
-                                  << "\n    The maximum time precision has been reached which might result in "
-                                     "overwriting previous results.\n";
+                        std::cout
+                            << "--> FOAM Warning : \n    From function virtual Foam::Time& Foam::Time::operator++()\n"
+                               "    in file db/Time/Time.C at line 1302\n    Current time name "
+                            << name
+                            << "\n    The maximum time precision has been reached which might result in "
+                               "overwriting previous results.\n";
                 }
             }
         }
@@ -277,8 +278,7 @@ int runEngineCompRatio(const std::vector<std::string>& argv) {
             }
             pistonPosition += deltaZ;
             const double pistonSpeed = deltaZ / rt.deltaT;
-            std::cout << "clearance: " << deckHeight - pistonPosition << "\nPiston speed = " << pistonSpeed
-                      << " m/s\n";
+            std::cout << "clearance: " << deckHeight - pistonPosition << "\nPiston speed = " << pistonSpeed << " m/s\n";
         };
         const double eps = 1.0e-10, fullCycle = 360.0;
         double ca0 = -180.0, ca1 = 0.0;

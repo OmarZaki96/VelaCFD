@@ -64,7 +64,8 @@ bool knownPatchType(const std::string& cls, const std::string& type) {
 
 void fatal(const std::string& msg, int line) {
     std::cout.flush();
-    std::cerr << "\n\n--> FOAM FATAL ERROR: \n" << msg << "\n\n    From function int main(int, char**)\n"
+    std::cerr << "\n\n--> FOAM FATAL ERROR: \n"
+              << msg << "\n\n    From function int main(int, char**)\n"
               << "    in file foamToTetDualMesh.C at line " << line << ".\n\nFOAM exiting\n\n";
 }
 
@@ -204,7 +205,8 @@ int runFoamToTetDualMesh(const std::vector<std::string>& argv) {
                     return 1;
                 }
                 if (facei >= mesh.nFaces()) io::refuse(kTool, "pointDualAddressing names a face past the mesh");
-                const Patch& p = mesh.patches[static_cast<std::size_t>(facePatch[static_cast<std::size_t>(facei - nInternal)])];
+                const Patch& p =
+                    mesh.patches[static_cast<std::size_t>(facePatch[static_cast<std::size_t>(facei - nInternal)])];
                 if (p.type == "empty")
                     io::refuse(kTool, "point mapped to face " + std::to_string(facei) + " of empty patch " + p.name +
                                           " (v1912 reads past the empty patch field)");
@@ -278,9 +280,9 @@ int runFoamToTetDualMesh(const std::vector<std::string>& argv) {
                     std::vector<double>& pv = patchValues[pi];
                     pv = f.patchValues(pi, static_cast<std::size_t>(mp.size));
                     if (!pv.empty() || mp.size == 0) continue;
-                    const bool copiesCells = type == "zeroGradient" ||
-                                             (kind.nc == 1 && (type == "slip" || type == "symmetry" ||
-                                                               type == "symmetryPlane" || type == "wedge"));
+                    const bool copiesCells =
+                        type == "zeroGradient" || (kind.nc == 1 && (type == "slip" || type == "symmetry" ||
+                                                                    type == "symmetryPlane" || type == "wedge"));
                     if (copiesCells) {
                         for (label i = 0; i < mp.size; ++i) {
                             const auto o = static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mp.start + i)]);

@@ -272,8 +272,7 @@ int runNoise(const std::vector<std::string>& argv) {
         const io::Dictionary dict = io::readDictionary(dictPath.string(), c.parseOptions());
         const std::string modelType = dict.get<std::string>("noiseModel");
         std::cout << "Selecting noiseModel " << modelType << "\n";
-        if (modelType != "pointNoise")
-            io::refuse(kTool, "noiseModel " + modelType + " (only pointNoise is supported)");
+        if (modelType != "pointNoise") io::refuse(kTool, "noiseModel " + modelType + " (only pointNoise is supported)");
         const io::Dictionary& cd = dict.subDict("pointNoiseCoeffs");
 
         const double rhoRef = scalarEntry(cd, "rhoRef", 1);
@@ -314,7 +313,8 @@ int runNoise(const std::vector<std::string>& argv) {
             const io::Dictionary& wd = cd.subDict(windowType + "Coeffs");
             win.wf.assign(static_cast<std::size_t>(N), 0.0);
             win.nWindow = static_cast<long>(scalarEntry(wd, "nWindow", -1));
-            win.nOverlap = static_cast<long>(std::floor(wd.get<double>("overlapPercent") / 100.0 * static_cast<double>(N)));
+            win.nOverlap =
+                static_cast<long>(std::floor(wd.get<double>("overlapPercent") / 100.0 * static_cast<double>(N)));
             if (windowType == "Hanning") {
                 const bool symmetric = wd.get<bool>("symmetric");
                 const bool extended = wd.get<bool>("extended");
@@ -404,7 +404,8 @@ int runNoise(const std::vector<std::string>& argv) {
                 for (std::size_t i = 1; i < t.size(); ++i) {
                     const double dT = t[i] - t[i - 1];
                     if (deltaT < 0) deltaT = dT;
-                    if (std::abs(dT / deltaT - 1) > 1e-8) fatal("Unable to process data with a variable time step",
+                    if (std::abs(dT / deltaT - 1) > 1e-8)
+                        fatal("Unable to process data with a variable time step",
                               "Foam::scalar Foam::noiseModel::checkUniformTimeStep(const Foam::scalarList&) const",
                               kNoiseModelC, 85);
                 }
@@ -434,17 +435,17 @@ int runNoise(const std::vector<std::string>& argv) {
             // windowModel::validate.
             const long nTotal = static_cast<long>(t.size());
             if (nTotal < N)
-                fatal("Block size N = " + std::to_string(N) + " is larger than total number of data points = " +
-                      std::to_string(nTotal),
+                fatal("Block size N = " + std::to_string(N) +
+                          " is larger than total number of data points = " + std::to_string(nTotal),
                       "Foam::label Foam::windowModel::validate(Foam::label)", kWindowModelC, 82);
             const long nAvail = win.nWindowsTotal(nTotal);
             if (win.nWindow == -1) win.nWindow = nAvail;
             if (win.nWindow > nAvail)
                 fatal("Number of data points calculated with " + std::to_string(win.nWindow) +
-                      " windows greater than the total number of data points\n    Block size, N = " +
-                      std::to_string(N) + "\n    Total number of data points = " + std::to_string(nTotal) +
-                      "\n    Maximum number of windows = " + std::to_string(nAvail) +
-                      "\n    Requested number of windows = " + std::to_string(win.nWindow),
+                          " windows greater than the total number of data points\n    Block size, N = " +
+                          std::to_string(N) + "\n    Total number of data points = " + std::to_string(nTotal) +
+                          "\n    Maximum number of windows = " + std::to_string(nAvail) +
+                          "\n    Requested number of windows = " + std::to_string(win.nWindow),
                       "Foam::label Foam::windowModel::validate(Foam::label)", kWindowModelC, 97);
             std::cout << "Windowing:\n    Total samples              : " << nTotal
                       << "\n    Samples per window         : " << N
@@ -471,7 +472,8 @@ int runNoise(const std::vector<std::string>& argv) {
                 for (std::size_t i = 0; i < nf; ++i) sq[i] += pf[i] * pf[i];
             }
             std::vector<double> freq(nf);
-            for (std::size_t i = 0; i < nf; ++i) freq[i] = static_cast<double>(i) * (1.0 / (static_cast<double>(N) * deltaT));
+            for (std::size_t i = 0; i < nf; ++i)
+                freq[i] = static_cast<double>(i) * (1.0 / (static_cast<double>(N) * deltaT));
 
             Graph Prmsf{"Prms(f)", freq, std::vector<double>(nf)};
             for (std::size_t i = 0; i < nf; ++i)
@@ -533,7 +535,8 @@ int runNoise(const std::vector<std::string>& argv) {
                 std::vector<double> octData;
                 if (bandIDs.size() < 2) {
                     std::cout << "--> FOAM Warning : \n    From function Foam::graph Foam::noiseFFT::octaves(const "
-                                 "Foam::graph&, const Foam::labelUList&) const\n    in file noise/noiseFFT/noiseFFT.C at line "
+                                 "Foam::graph&, const Foam::labelUList&) const\n    in file noise/noiseFFT/noiseFFT.C "
+                                 "at line "
                                  "452\n    Octave frequency bands are not defined - skipping octaves calculation\n";
                 } else {
                     octData.assign(bandIDs.size() - 1, 0.0);
@@ -544,7 +547,8 @@ int runNoise(const std::vector<std::string>& argv) {
                         for (long fi = fb0; fi < fb1; ++fi) {
                             const long f0 = static_cast<long>(static_cast<int>(fx[static_cast<std::size_t>(fi)]));
                             const long f1 = static_cast<long>(static_cast<int>(fx[static_cast<std::size_t>(fi + 1)]));
-                            const double ave = 0.5 * (data[static_cast<std::size_t>(fi)] + data[static_cast<std::size_t>(fi + 1)]);
+                            const double ave =
+                                0.5 * (data[static_cast<std::size_t>(fi)] + data[static_cast<std::size_t>(fi + 1)]);
                             octData[b] += ave * static_cast<double>(f1 - f0);
                         }
                     }

@@ -106,7 +106,8 @@ int runFoamHelp(const std::vector<std::string>& argv, const std::vector<std::str
         }
         const std::string tool = argv[0];
         if (tool != "boundary" && tool != "functionObject" && tool != "solver") {
-            fatal("Unknown helpType type " + tool + "\n\nValid helpType types :\n\n3\n(\nboundary\nfunctionObject\nsolver\n)\n");
+            fatal("Unknown helpType type " + tool +
+                  "\n\nValid helpType types :\n\n3\n(\nboundary\nfunctionObject\nsolver\n)\n");
             return 1;
         }
         std::string caseDir = ".";
@@ -138,9 +139,17 @@ int runFoamHelp(const std::vector<std::string>& argv, const std::vector<std::str
             if (constraint) {
                 // v1912's fvPatch::constraintTypes() in wordHashSet order;
                 // VelaCFD lacks processorCyclic and nonuniformTransformCyclic.
-                static const char* const order[] = {"cyclicAMI",       "cyclicSlip", "wedge",    "processorCyclic",
-                                                    "symmetry",        "processor",  "cyclicACMI", "symmetryPlane",
-                                                    "cyclic",          "empty",      "nonuniformTransformCyclic"};
+                static const char* const order[] = {"cyclicAMI",
+                                                    "cyclicSlip",
+                                                    "wedge",
+                                                    "processorCyclic",
+                                                    "symmetry",
+                                                    "processor",
+                                                    "cyclicACMI",
+                                                    "symmetryPlane",
+                                                    "cyclic",
+                                                    "empty",
+                                                    "nonuniformTransformCyclic"};
                 std::vector<std::string> supported = patchTypeNames();
                 supported.push_back("processor");  // decomposed runs (vela -parallel)
                 std::cout << "Constraint types:\n";
@@ -160,20 +169,22 @@ int runFoamHelp(const std::vector<std::string>& argv, const std::vector<std::str
                     }
                 }
                 static const std::map<std::string, std::string> types{{"volScalarField", "scalar"},
-                                                                       {"volVectorField", "vector"},
-                                                                       {"volSphericalTensorField", "sphericalTensor"},
-                                                                       {"volSymmTensorField", "symmTensor"},
-                                                                       {"volTensorField", "tensor"}};
+                                                                      {"volVectorField", "vector"},
+                                                                      {"volSphericalTensorField", "sphericalTensor"},
+                                                                      {"volSymmTensorField", "symmTensor"},
+                                                                      {"volTensorField", "tensor"}};
                 const auto it = types.find(cls);
                 if (it == types.end()) {
-                    fatal("Unable to read field " + *field,
-                          "    From function virtual void Foam::helpTypes::helpBoundary::execute(const "
-                          "Foam::argList&, const Foam::fvMesh&)\n    in file helpBoundary/helpBoundary.C at line 147.\n");
+                    fatal(
+                        "Unable to read field " + *field,
+                        "    From function virtual void Foam::helpTypes::helpBoundary::execute(const "
+                        "Foam::argList&, const Foam::fvMesh&)\n    in file helpBoundary/helpBoundary.C at line 147.\n");
                     return 1;
                 }
                 if (fixedValue)
-                    throw std::runtime_error("-fixedValue is not supported: VelaCFD does not list which boundary "
-                                             "conditions fix the value");
+                    throw std::runtime_error(
+                        "-fixedValue is not supported: VelaCFD does not list which boundary "
+                        "conditions fix the value");
                 const std::vector<std::string> names = patchTypeNames();
                 std::cout << "Available boundary conditions for " << it->second << " field: " << *field << "\n";
                 for (const auto& n : names) std::cout << "    " << n << "\n";

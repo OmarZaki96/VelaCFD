@@ -66,8 +66,7 @@ std::vector<Instant> findTimes(const fs::path& dir) {
         double v = 0;
         if (readNumber(name, v)) times.push_back({v, name});
     }
-    std::stable_sort(times.begin(), times.end(),
-                     [](const Instant& a, const Instant& b) { return a.value < b.value; });
+    std::stable_sort(times.begin(), times.end(), [](const Instant& a, const Instant& b) { return a.value < b.value; });
     if (fs::is_directory(dir / "constant", ec)) times.insert(times.begin(), Instant{0, "constant"});
     return times;
 }
@@ -125,7 +124,8 @@ std::vector<Instant> select(const std::vector<Instant>& times, bool latest, cons
     }
     if (latest && !times.empty() && static_cast<int>(times.size()) - 1 != constantIdx) sel.back() = true;
     if (constantIdx >= 0) sel[static_cast<std::size_t>(constantIdx)] = constant;
-    if (zeroIdx >= 0) sel[static_cast<std::size_t>(zeroIdx)] = sel[static_cast<std::size_t>(zeroIdx)] && withZero && !noZero;
+    if (zeroIdx >= 0)
+        sel[static_cast<std::size_t>(zeroIdx)] = sel[static_cast<std::size_t>(zeroIdx)] && withZero && !noZero;
     std::vector<Instant> out;
     for (std::size_t i = 0; i < times.size(); ++i)
         if (sel[i]) out.push_back(times[i]);
@@ -350,9 +350,9 @@ int runProfilingSummary(const std::vector<std::string>& argv) {
                         for (double v : lst) sum += v;
                         const double avg = sum / nProcs;
                         if (lst.front() != lst.back())
-                            out->set((*tags)[k], io::TokenList{io::Token::makePunct('('), scalarToken(lst.back()),
-                                                               scalarToken(avg), scalarToken(lst.front()),
-                                                               io::Token::makePunct(')')});
+                            out->set((*tags)[k],
+                                     io::TokenList{io::Token::makePunct('('), scalarToken(lst.back()), scalarToken(avg),
+                                                   scalarToken(lst.front()), io::Token::makePunct(')')});
                     }
                 }
             }
@@ -360,9 +360,9 @@ int runProfilingSummary(const std::vector<std::string>& argv) {
             const fs::path outDir = root / "postProcessing" / "profiling" / t.name;
             io::WriteOptions opts;
             opts.precision = precision;
-            std::string text = io::fileHeader("dictionary", outDir.string(), "profiling", opts,
-                                              "summarized (max avg min) values from " + std::to_string(nProcs) +
-                                                  " processors");
+            std::string text =
+                io::fileHeader("dictionary", outDir.string(), "profiling", opts,
+                               "summarized (max avg min) values from " + std::to_string(nProcs) + " processors");
             text += openfoamDictionaryText(summary, precision);
             text += io::fileFooter();
             io::writeFileContents((outDir / "profiling").string(), text, false);
