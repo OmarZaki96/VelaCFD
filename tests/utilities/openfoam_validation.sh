@@ -822,6 +822,78 @@ EOF
     write_dpd "$D/channel395/system/decomposeParDict" hierarchical "2 2 2"
     decompose_pair decompose_channel395Hierarchical "$D/channel395" pass
 
+    # Rotational cyclics (SRF mixer after 2 iterations, so vectors vary):
+    # processorCyclic patches take the cyclic's transform type and this
+    # side's cell values.
+    cp -r "$TUT/incompressible/SRFSimpleFoam/mixer" "$D/mixer" && prepare "$D/mixer"
+    (
+        cd "$D/mixer"
+        foamDictionary -entry functions -remove system/controlDict >/dev/null 2>&1 || true
+        foamDictionary -entry endTime -set 2 system/controlDict >/dev/null
+        foamDictionary -entry writeInterval -set 2 system/controlDict >/dev/null
+        SRFSimpleFoam >log.solver 2>&1
+    )
+    write_dpd "$D/mixer/system/decomposeParDict" simple "2 1 1"
+    decompose_pair decompose_mixerRotational "$D/mixer" pass -latestTime
+
+    # Field files as decomposePar reads them: extra top-level entries are
+    # dropped (planarContraction's Uinlet); library patch types (radiation
+    # here, no controlDict libs) keep their uniform entries on processors
+    # without faces (DLR_A_LTS MarshakRadiation); point fields: generic
+    # waveMaker keeps its entries (value in place), fixedValue without
+    # points is an empty list.
+    for fcase in incompressible/pimpleFoam/laminar/planarContraction combustion/reactingFoam/RAS/DLR_A_LTS \
+        multiphase/interFoam/laminar/waves/waveMakerPiston; do
+        fname=$(basename "$fcase")
+        cp -r "$TUT/$fcase" "$D/$fname" && prepare "$D/$fname"
+        write_dpd "$D/$fname/system/decomposeParDict" simple "2 1 1"
+        decompose_pair "decompose_$fname" "$D/$fname" pass
+    done
+
+    # controlDict libs: their patch types in their real form (freeSurface*
+    # of interfaceTrackingFvMesh; kqRWallFunction and point
+    # uniformFixedValue with fvMotionSolvers; a regex entry on an empty
+    # patch becomes the constraint type) and startFrom latestTime.
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/contactAngleCavity" "$D/contactAngleCavity"
+    prepare "$D/contactAngleCavity"
+    write_dpd "$D/contactAngleCavity/system/decomposeParDict" simple "1 2 1"
+    decompose_pair decompose_contactAngleCavity "$D/contactAngleCavity" pass
+    rm -rf "$D/pitzLibs" && cp -r "$D/pitzDaily" "$D/pitzLibs"
+    (
+        cd "$D/pitzLibs"
+        rm -rf processor*
+        foamDictionary -entry libs -set '(fvMotionSolvers)' system/controlDict >/dev/null
+        foamDictionary -entry startFrom -set latestTime system/controlDict >/dev/null
+        cp -r 0 0.25
+        cat >0.25/pointDisplacement <<'PDEOF'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    inlet { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0.2 0 0))); }
+    outlet { type fixedValue; value uniform (0 0 0); }
+    upperWall { type calculated; value uniform (1 0 0); }
+    ".*" { type uniformFixedValue; uniformValue (0 0 0); }
+}
+PDEOF
+        cat >0.25/k <<'KEOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object k; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0.375;
+boundaryField
+{
+    inlet { type fixedValue; value uniform 0.375; }
+    outlet { type inletOutlet; inletValue uniform 0.375; value uniform 0.375; }
+    upperWall { type kqRWallFunction; value uniform 7; }
+    lowerWall { type kqRWallFunction; value uniform 7; }
+    frontAndBack { type empty; }
+}
+KEOF
+    )
+    write_dpd "$D/pitzLibs/system/decomposeParDict" simple "2 1 1"
+    decompose_pair decompose_controlDictLibs "$D/pitzLibs" pass
+
     # Sheared, graded 3D box: no ties between cell centres, so every cell
     # of v1912's split is reproduced.
     cp -r "$D/cavity" "$D/box"

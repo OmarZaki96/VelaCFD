@@ -43,6 +43,11 @@ struct ParHooks {
         meshesWritten;
 };
 
+// decomposePar: volume patch field types a controlDict library defines,
+// in their written form (refused where it is not decoded).
+void decomposeLibraryForms(io::FieldData& f, const std::string& path, const PolyMesh& mesh, const io::WriteOptions& wo,
+                           const std::vector<std::string>& libs, const char* tool);
+
 int runDecomposeParWith(const std::vector<std::string>& args, const ParHooks* hooks);
 int runReconstructParWith(const std::vector<std::string>& args, const ParHooks* hooks);
 

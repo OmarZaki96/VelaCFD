@@ -338,6 +338,42 @@ bool knownPatchFieldType(int cls, const std::string& t, unsigned libs) {
 
 std::uint32_t hashString(const std::string& s) { return foamStringHash(s); }
 
+}  // namespace
+
+LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,
+                                  const std::vector<std::string>& libs) {
+    const int c = classIndex(cls);
+    if (c < 0) return LibraryPatchType::unknown;
+    if (knownPatchFieldType(c, type, 0)) return LibraryPatchType::builtIn;
+    // Libraries defining no patch fields.
+    static const std::set<std::string> none = {"sampling",
+                                               "forces",
+                                               "utilityFunctionObjects",
+                                               "solverFunctionObjects",
+                                               "randomProcessesFunctionObjects",
+                                               "meshTools",
+                                               "finiteVolume",
+                                               "sixDoFRigidBodyState",
+                                               "lagrangian",
+                                               "dynamicMesh"};
+    unsigned bits = 0;
+    bool unknownLib = false;
+    for (std::string lib : libs) {
+        if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
+        if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
+        bool found = none.count(lib) > 0;
+        for (std::size_t i = 0; i < std::size(kLibs); ++i)
+            if (lib == kLibs[i]) bits |= 1u << i, found = true;
+        for (const char* n : kNoBcLibs)
+            if (lib == n) found = true;
+        if (!found) unknownLib = true;
+    }
+    if (knownPatchFieldType(c, type, bits)) return LibraryPatchType::library;
+    return unknownLib ? LibraryPatchType::unknown : LibraryPatchType::generic;
+}
+
+namespace {
+
 // OpenFOAM's HashTable<labelList> of patch groups (polyBoundaryMesh::
 // groupPatchIDs): 16 buckets, doubled once more than 0.8 full, new keys at
 // the head of their bucket. Returns the groups in iteration order.

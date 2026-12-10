@@ -142,6 +142,9 @@ const std::map<std::string, LibForm>& libraryForms() {
         {"fWallFunction", {T, V}},
         {"overset", {T, V}},
         {"cellMotion", {T, V}},
+        // freeSurfaceVelocity: fixedGradient's null constructor, value = the cells' values.
+        {"freeSurfaceVelocity", {T, {"gradient", "@zero", true}, V}},
+        {"freeSurfacePressure", {T, {"pa"}, V}},
         {"v2WallFunction",
          {{"Cv2", "0.193", false, false, false, true}, {"Bv2", "-0.94", false, false, false, true}, T, V}},
         {"outletMappedUniformInletHeatAddition",
@@ -165,14 +168,14 @@ const std::map<std::string, LibForm>& libraryForms() {
 }
 
 void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<double>& full,
-                 const io::WriteOptions& wo, const std::string& where) {
+                 const io::WriteOptions& wo, const std::string& where, const char* tool = kTool) {
     const auto& forms = libraryForms();
     std::string formName = pd.type;
     if (pd.type == "MarshakRadiation" || pd.type == "greyDiffusiveRadiation") {
         // writeEntryIfDifferent("T") comes after the value.
         if (const io::Entry* t = pd.dict.findEntry("T", false, false);
             t && !(t->isStream() && t->stream().size() == 1 && t->stream()[0].text == "T"))
-            io::refuse(kTool, where + ": " + pd.type + " with T other than T");
+            io::refuse(tool, where + ": " + pd.type + " with T other than T");
         if (pd.type == "greyDiffusiveRadiation") {
             if (pd.dict.findEntry("refValue", false, false)) {
                 formName += "+ref";
@@ -184,7 +187,7 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
         }
     }
     const auto it = forms.find(formName);
-    if (it == forms.end()) io::refuse(kTool, where + ": patch type " + pd.type + " (written form not decoded)");
+    if (it == forms.end()) io::refuse(tool, where + ": patch type " + pd.type + " (written form not decoded)");
     const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
     auto uniformText = [&](double v, int n, const char* type) {
         std::vector<double> x(static_cast<std::size_t>(size) * n, 0.0);
@@ -202,7 +205,7 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
         }
         if (key == "value") {
             // Every form ends with the value, which the writer puts last.
-            if (!pd.hasValue) io::refuse(kTool, where + ": " + pd.type + " without a value");
+            if (!pd.hasValue) io::refuse(tool, where + ": " + pd.type + " without a value");
             value = true;
             continue;
         }
@@ -222,7 +225,7 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
         if (k.ifDifferent && e->isStream() && e->stream().size() == 1 && e->stream()[0].text == k.def) continue;
         if (k.scalar) {
             const io::TokenList& ts = e->stream();
-            if (ts.size() != 1 || !ts[0].isNumber()) io::refuse(kTool, where + ": " + key + " is not a number");
+            if (ts.size() != 1 || !ts[0].isNumber()) io::refuse(tool, where + ": " + key + " is not a number");
             std::string t;
             io::appendScalar(t, ts[0].number(), wo.precision);
             out.setText(key, t);
@@ -233,7 +236,7 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
             const std::string w = ts.size() == 1 ? ts[0].text : "";
             const bool on = w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
             const bool off = w == "false" || w == "off" || w == "no" || w == "n" || w == "0" || w == "none";
-            if (!on && !off) io::refuse(kTool, where + ": " + key + " is not a switch");
+            if (!on && !off) io::refuse(tool, where + ": " + key + " is not a switch");
             out.setText(key, on ? "1" : "0");
         } else {
             out.set(key, e->stream());
@@ -304,6 +307,12 @@ void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const P
     for (const io::PatchFieldData& pd : f.patches)
         if (pd.type == "cyclicAMI" || pd.type == "cyclicACMI" || pd.type == "cyclicPeriodicAMI")
             io::refuse(kTool, path + ": patch " + pd.name + ": " + pd.type + " values (AMI-interpolated)");
+    // processorCyclic values are the cells across the cyclic, transformed
+    // across a rotational one.
+    for (const Patch& mp : mesh.patches)
+        if (mp.coupling.transform == "rotational")
+            io::refuse(kTool, path + ": rotational cyclic patch " + mp.name +
+                                  " (processorCyclic patches need transformed values)");
     // Only dimensions, internalField and boundaryField are written back.
     f.extra = io::Dictionary();
     if (kind != FieldKind::vol) {
@@ -318,7 +327,7 @@ void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const P
         io::PatchFieldData& pd = f.patches[p];
         if (!finiteVolumeTypes().count(pd.type)) {
             const Patch& mp = mesh.patches[p];
-            if (pd.type == "kqRWallFunction" || pd.type == "overset") {
+            if (pd.type == "kqRWallFunction" || pd.type == "overset" || pd.type == "freeSurfaceVelocity") {
                 // zeroGradient's dictionary constructor: value = the cells' values.
                 pd.value.clear();
                 for (label i = 0; i < mp.size; ++i)
@@ -527,6 +536,38 @@ void addProcessorCyclicTags(const fs::path& boundaryPath, const std::vector<std:
 }
 
 }  // namespace
+
+void decomposeLibraryForms(io::FieldData& f, const std::string& path, const PolyMesh& mesh, const io::WriteOptions& wo,
+                           const std::vector<std::string>& libs, const char* tool) {
+    const int nc = f.nComponents;
+    std::vector<double> internal;
+    for (std::size_t p = 0; p < f.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        if (libraryPatchType(f.className, pd.type, libs) != LibraryPatchType::library) continue;
+        if (internal.empty()) internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+        const Patch& mp = mesh.patches[p];
+        if (pd.type == "kqRWallFunction" || pd.type == "overset" || pd.type == "freeSurfaceVelocity") {
+            // zeroGradient's dictionary constructor: value = the cells' values.
+            pd.value.clear();
+            for (label i = 0; i < mp.size; ++i)
+                for (int k = 0; k < nc; ++k)
+                    pd.value.push_back(internal[static_cast<std::size_t>(mesh.owner[mp.start + i] * nc + k)]);
+            pd.valueUniform = false;
+            pd.valueInPlace = false;
+            pd.hasValue = true;
+        }
+        if (pd.type == "freeSurfacePressure" && !pd.hasValue) {
+            // Without a value it is pa.
+            if (!pd.dict.findEntry("pa", false, false)) io::refuse(tool, path + ": freeSurfacePressure without pa");
+            pd.value = io::readPatchEntry(pd.dict, "pa", 1, static_cast<std::size_t>(mp.size));
+            pd.valueUniform = false;
+            pd.hasValue = true;
+        }
+        std::vector<double> full;
+        if (pd.hasValue) full = f.patchValues(p, static_cast<std::size_t>(mp.size));
+        libraryForm(pd, nc, mp.size, full, wo, path + ": patch " + mp.name, tool);
+    }
+}
 
 int runRedistributePar(const std::vector<std::string>& argv) {
     try {

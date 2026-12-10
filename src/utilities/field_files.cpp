@@ -19,6 +19,7 @@
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 #include "vela/mesh/geometry.hpp"
 
 namespace vela::utilities {
@@ -69,13 +70,17 @@ std::map<std::string, std::string> fieldsIn(const fs::path& dir, bool withOrig) 
 }
 
 int listComponents(const io::Token& t) {
-    if (t.isCompound()) return t.compound->nComponents;
-    if (!t.isWord()) return 0;
     static const std::map<std::string, int> n = {{"List<scalar>", 1},
                                                  {"List<vector>", 3},
                                                  {"List<symmTensor>", 6},
                                                  {"List<tensor>", 9},
                                                  {"List<sphericalTensor>", 1}};
+    if (t.isCompound()) {
+        // An empty list ("List<scalar> 0()") by its type name.
+        if (auto it = n.find(t.compound->typeName); it != n.end()) return it->second;
+        return t.compound->nComponents;
+    }
+    if (!t.isWord()) return 0;
     auto it = n.find(t.text);
     return it == n.end() ? 0 : it->second;
 }
@@ -110,6 +115,9 @@ std::vector<ListEntry> listEntries(const io::Dictionary& d, const char* tool) {
         if (e->isDict() || e->keyword() == "value") continue;
         const io::TokenList& t = e->stream();
         if (t.size() < 2 || !t[0].isWord("nonuniform")) continue;
+        // An empty list without a type ("nonuniform 0()"): a patch without
+        // faces, empty on every processor too.
+        if (t[1].isNumber() && t[1].number() == 0) continue;
         const int nc = listComponents(t[1]);
         if (nc == 0) {
             io::refuse(tool, d.path() + "/" + e->keyword() + ": list entries other than scalar/vector/tensor lists");
@@ -221,7 +229,12 @@ std::vector<std::string> selectTimes(const std::string& caseDir, const io::Contr
             if (t.value != 0) out.push_back(t.name);
         return out;
     }
-    // Default (as decomposePar): the controlDict start time, if it exists.
+    // Default (as decomposePar): the controlDict start time, if it exists
+    // (startFrom firstTime/latestTime: the first/latest time directory).
+    if (!times.empty() && (control.startFrom == "firstTime" || control.startFrom == "latestTime")) {
+        out.push_back(control.startFrom == "firstTime" ? times.front().name : times.back().name);
+        return out;
+    }
     for (const auto& t : times)
         if (std::abs(t.value - control.startTime) <= 1e-12 * std::max(1.0, std::abs(control.startTime)))
             out.push_back(t.name);
@@ -402,8 +415,18 @@ std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string
     // Constants need no time; anything else is evaluated at the field's.
     auto at = [&](bool constant) {
         if (constant) return 0.0;
-        if (std::isnan(gFunction1Time)) io::refuse(tool, where + ": " + key + " evaluated at an unknown time");
-        return gFunction1Time;
+        if (!std::isnan(gFunction1Time)) return gFunction1Time;
+        // Unset: the time of the field file's directory (<time>[/<region>]/<field>),
+        // the time a utility reading that field runs at.
+        const std::string file = where.substr(0, where.find(": "));
+        for (fs::path d = fs::path(file).parent_path(); !d.empty() && d.has_filename(); d = d.parent_path()) {
+            const std::string n = d.filename().string();
+            char* end = nullptr;
+            const double t = std::strtod(n.c_str(), &end);
+            if (!n.empty() && end && *end == '\0') return t;
+            if (n == "constant" || n == "system") break;
+        }
+        io::refuse(tool, where + ": " + key + " evaluated at an unknown time");
     };
     try {
         if (nc == 1) {
@@ -423,9 +446,32 @@ std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string
     io::refuse(tool, where + ": " + key + " of " + std::to_string(nc) + " components");
 }
 
+// Field(key, dict) reads the value after `uniform` and ignores what
+// follows, so a missing ';' ("inletValue uniform 10 value uniform 10;")
+// writes back as the value alone (real patch field classes only).
+void dropTrailingTokens(io::PatchFieldData& pd, int nc) {
+    std::vector<std::pair<std::string, std::string>> fixes;
+    for (const io::Entry* e : pd.dict.entries()) {
+        if (!e->isStream() || e->stream().empty() || !e->stream()[0].isWord("uniform")) continue;
+        io::TokenStream ts(e->stream(), e->keyword());
+        try {
+            bool uniform = true;
+            std::vector<double> v;
+            io::readFieldValue(ts, nc, uniform, v);
+        } catch (const std::exception&) {
+            continue;
+        }
+        if (ts.eof()) continue;
+        const io::TokenList head(e->stream().begin(), e->stream().begin() + static_cast<std::ptrdiff_t>(ts.position()));
+        fixes.emplace_back(e->keyword(), io::toString(head));
+    }
+    for (const auto& [k, t] : fixes) pd.dict.setText(k, t);
+}
+
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
                  const std::vector<double>* deltaCoeffs) {
+    if (finiteVolumeTypes().count(pd.type)) dropTrailingTokens(pd, nc);
     io::Dictionary& d = pd.dict;
     const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
     auto has = [&](const char* k) { return d.findEntry(k, false, false) != nullptr; };

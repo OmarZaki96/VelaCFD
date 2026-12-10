@@ -91,7 +91,6 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
                  const std::string& fieldName = "", const std::vector<double>* deltaCoeffs = nullptr);
 
-
 // Refuses a non-empty top-level controlDict `libs` list: patch types from
 // libraries are written in their own form.
 void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts);
@@ -110,6 +109,13 @@ const std::set<std::string>& finiteVolumeTypes();
 // True when the controlDict loads libraries (`libs`): other patch types are
 // then real classes instead of generic ones.
 bool controlDictLibs(const std::filesystem::path& root, const std::string& caseDir);
+// How OpenFOAM reads patch field type `type` of field class `cls` (e.g.
+// volScalarField) in a utility linking finiteVolume, meshTools and
+// genericPatchFields with the controlDict `libs` loaded: built in, defined
+// by one of those libraries, generic, or unknown (an unlisted library).
+enum class LibraryPatchType { builtIn, library, generic, unknown };
+LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,
+                                  const std::vector<std::string>& libs);
 
 // A GeometricField value entry as OpenFOAM writes it at run time: "uniform
 // X;" or "nonuniform List<T> " with the list on its own lines and ';' on the

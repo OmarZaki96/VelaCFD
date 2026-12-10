@@ -74,9 +74,15 @@ std::array<label, 3> readN(const io::Dictionary& c, int nProcs, const std::strin
 std::vector<std::array<double, 3>> rotated(const MeshGeometry& geo, double delta) {
     // geomDecomp's rotDelta tensor, term for term.
     const double d = 1 - 0.5 * delta * delta, d2 = d * d, a = delta, a2 = a * a;
-    const double r[9] = {d2,         -a * d,     a,  //
-                         a * d - a2 * d, a * a2 + d2, -2 * a * d,
-                         a * d2 + a2, a * d - a2 * d, d2 - a2};
+    const double r[9] = {d2,
+                         -a * d,
+                         a,  //
+                         a * d - a2 * d,
+                         a * a2 + d2,
+                         -2 * a * d,
+                         a * d2 + a2,
+                         a * d - a2 * d,
+                         d2 - a2};
     std::vector<std::array<double, 3>> p(geo.cellCentres.size());
     for (std::size_t i = 0; i < p.size(); ++i) {
         const Vec3& c = geo.cellCentres[i];
@@ -163,8 +169,8 @@ label findLowerIn(const std::vector<double>& list, double val, label first, labe
 
 // hierarchGeomDecomp::findBinary (parallel path): bisects the pivot value
 // until the bin from minIndex holds wantedSize points within sizeTol.
-bool findBinary(label sizeTol, const std::vector<double>& values, label minIndex, double minValue,
-                double maxValue, double wantedSize, label& mid, double& midValue) {
+bool findBinary(label sizeTol, const std::vector<double>& values, label minIndex, double minValue, double maxValue,
+                double wantedSize, label& mid, double& midValue) {
     double lowValue = minValue, highValue = maxValue;
     label low = minIndex, high = static_cast<label>(values.size());
     double prev = 1e300;
@@ -190,8 +196,7 @@ bool findBinary(label sizeTol, const std::vector<double>& values, label minIndex
 }  // namespace
 
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
-                                  const MeshGeometry& geo, int nProcs, std::string& methodName,
-                                  bool parallel) {
+                                  const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel) {
     methodName = dict.get<std::string>("method");
     const label nCells = mesh.nCells;
     std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
@@ -346,10 +351,6 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
             if (nbrPatch < 0 || mesh.patches[nbrPatch].size != patch.size)
                 throw std::runtime_error("cyclic patch " + patch.name + ": neighbour patch " +
                                          patch.coupling.neighbourPatch + " not found or of another size");
-            if (patch.coupling.transform == "rotational") {
-                io::refuse("decomposePar", "rotational cyclic patch " + patch.name +
-                                               " (processorCyclic patches need transformed values)");
-            }
         }
         if (patch.type == "processor" || patch.type == "processorCyclic")
             throw std::runtime_error("the mesh is already decomposed (patch " + patch.name + ")");
@@ -461,7 +462,11 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 info.type = np.type;
                 info.dict.setText("inGroups", "1(" + np.type + ")");
                 info.dict.setText("matchTolerance", "0.0001");
-                info.dict.setText("transform", "unknown");
+                // processorCyclic: the referred cyclic's transform type.
+                std::string transform = "unknown";
+                if (np.refer >= 0 && static_cast<std::size_t>(np.refer) < extras.patches.size())
+                    transform = extras.patches[np.refer].dict.getOrDefault<std::string>("transform", "unknown");
+                info.dict.setText("transform", transform);
                 info.dict.setText("myProcNo", std::to_string(p));
                 info.dict.setText("neighbProcNo", std::to_string(np.nbr));
                 if (np.refer >= 0) info.dict.setText("referPatch", mesh.patches[np.refer].name);
