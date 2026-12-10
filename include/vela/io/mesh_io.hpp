@@ -11,6 +11,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/io/dictionary.hpp"
@@ -56,6 +57,10 @@ std::vector<Vec3> readPoints(const std::string& path, bool* binary = nullptr);
 
 // Read a cellSet/faceSet/pointSet file (constant/polyMesh/sets/<name>).
 std::vector<label> readSetLabels(const std::string& path);
+
+// Read a file holding "N ( name { ... } ... )" after its header (the layout
+// of polyMesh/boundary and of faMesh/faBoundary).
+std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path);
 
 // Read only the boundary file.
 std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);

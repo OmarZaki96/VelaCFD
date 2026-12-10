@@ -267,6 +267,11 @@ set(VELA_CUDA_SOURCES
   src/utilities/kiva_to_foam.cpp
   src/utilities/ansys_to_foam.cpp
   src/utilities/dat_to_foam.cpp
+  src/utilities/fa_mesh_tools.cpp
+  src/fa/fa_mesh.cpp
+  src/fa/fa_operators.cpp
+  src/fa/fa_io.cpp
+  src/solvers/finite_area.cpp
   src/utilities/box_turb.cpp
   src/utilities/foam_mesh_to_fluent.cpp
   src/utilities/thermo_tools.cpp

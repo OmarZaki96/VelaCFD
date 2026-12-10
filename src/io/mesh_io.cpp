@@ -148,6 +148,12 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
 
 }  // namespace
 
+std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std::string& path) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    return readNamedDictList(lx);
+}
+
 std::vector<label> readSetLabels(const std::string& path) {
     FileHeader h;
     Lexer lx = openListFile(path, h);

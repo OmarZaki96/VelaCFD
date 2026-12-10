@@ -1,0 +1,235 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// `vela makeFaMesh` and `vela checkFaMesh`: OpenFOAM v1912's finite-area
+// mesh generator and checker.
+//
+// makeFaMesh reads constant/faMesh/faMeshDefinition (polyMeshPatches and a
+// boundary dictionary of patches, each with a type and the owner and
+// neighbour polyMesh patches of its edges), takes the faces of the listed
+// polyMesh patches (in patch order) as the area mesh, and gives each
+// boundary edge of the area mesh to the first faPatch whose
+// (ownerPolyPatch, neighbourPolyPatch) pair, in either order, is the pair of
+// polyMesh patches of the boundary faces on that edge. Unmatched edges go to
+// a patch "undefined" of type patch; patches with no edges are left out.
+// Writes constant/faMesh/faceLabels and faBoundary.
+#include "vela/utilities/fa_mesh_tools.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+
+#include "vela/fa/fa_mesh.hpp"
+#include "vela/io/case.hpp"
+#include "vela/io/dictionary.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
+#include "vela/io/writer.hpp"
+#include "primitive_patch.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::utilities {
+
+namespace {
+
+struct FaPatchDef {
+    std::string name, type;
+    label own = -1, ngb = -1;
+    std::vector<label> edgeLabels;
+};
+
+label findPolyPatch(const PolyMesh& mesh, const std::string& name) {
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i)
+        if (mesh.patches[i].name == name) return static_cast<label>(i);
+    return -1;
+}
+
+std::string fmt(double v, int precision) {
+    std::string s;
+    io::appendScalar(s, v, precision);
+    return s;
+}
+
+std::string fmtVec(const fa::P3& v, int precision) {
+    return "(" + fmt(v[0], precision) + " " + fmt(v[1], precision) + " " + fmt(v[2], precision) + ")";
+}
+
+bool parseCaseArgs(const std::vector<std::string>& argv, const char* tool, std::string& caseDir,
+                   std::string* emptyPatch) {
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        const std::string& s = argv[i];
+        if (s == "-case" && i + 1 < argv.size()) {
+            caseDir = argv[++i];
+        } else if (emptyPatch && s == "-addEmptyPatch" && i + 1 < argv.size()) {
+            *emptyPatch = argv[++i];
+        } else if (s == "-help" || s == "--help") {
+            std::cout << "Usage: vela " << tool << " [-case dir]" << (emptyPatch ? " [-addEmptyPatch name]" : "")
+                      << "\n";
+            return false;
+        } else {
+            io::refuse(tool, "option " + s);
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+int runMakeFaMesh(const std::vector<std::string>& argv) {
+    std::string caseDir = ".", emptyPatch;
+    try {
+        if (!parseCaseArgs(argv, "makeFaMesh", caseDir, &emptyPatch)) return 0;
+        const std::string polyDir = io::polyMeshDir(caseDir);
+        const PolyMesh mesh = io::readPolyMesh(polyDir, nullptr, false);
+        const fs::path faDir = fs::path(caseDir) / "constant" / "faMesh";
+        const io::Dictionary def = io::readDictionary((faDir / "faMeshDefinition").string());
+        const auto polyMeshPatches = def.get<std::vector<std::string>>("polyMeshPatches");
+        const io::Dictionary& bnd = def.subDict("boundary");
+        std::vector<FaPatchDef> defs;
+        for (const std::string& name : bnd.keys()) {
+            const io::Dictionary& d = bnd.subDict(name);
+            FaPatchDef p;
+            p.name = name;
+            p.type = d.get<std::string>("type");
+            const auto own = d.get<std::string>("ownerPolyPatch");
+            p.own = findPolyPatch(mesh, own);
+            if (p.own < 0) throw std::runtime_error("neighbourPolyPatch " + own + " does not exist");
+            const auto ngb = d.get<std::string>("neighbourPolyPatch");
+            p.ngb = findPolyPatch(mesh, ngb);
+            if (p.ngb < 0) throw std::runtime_error("neighbourPolyPatch " + ngb + " does not exist");
+            static const char* known[] = {"patch", "empty", "symmetry", "wedge", "cyclic", "processor"};
+            if (std::find_if(std::begin(known), std::end(known), [&](const char* k) { return p.type == k; }) ==
+                std::end(known))
+                throw std::runtime_error("Unknown faPatch type " + p.type);
+            defs.push_back(std::move(p));
+        }
+        std::vector<label> patchIDs;
+        for (const std::string& n : polyMeshPatches) {
+            const label id = findPolyPatch(mesh, n);
+            if (id < 0) throw std::runtime_error("Patch " + n + " does not exist");
+            patchIDs.push_back(id);
+        }
+        std::sort(patchIDs.begin(), patchIDs.end());
+        std::vector<label> faceLabels;
+        for (label id : patchIDs) {
+            const Patch& p = mesh.patches[static_cast<std::size_t>(id)];
+            for (label i = 0; i < p.size; ++i) faceLabels.push_back(p.start + i);
+        }
+        std::cout << "Create faMesh ... Done\n";
+
+        std::vector<std::vector<label>> faces;
+        for (label f : faceLabels) faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+        const PrimitivePatch pp(faces);
+        // Polymesh patches of the boundary faces on each mesh edge.
+        std::map<std::pair<label, label>, std::vector<label>> edgePatches;
+        auto key = [](label a, label b) { return a < b ? std::make_pair(a, b) : std::make_pair(b, a); };
+        std::map<std::pair<label, label>, int> wanted;
+        for (label e = pp.nInternalEdges; e < static_cast<label>(pp.edges.size()); ++e) {
+            const auto& ed = pp.edges[static_cast<std::size_t>(e)];
+            wanted[key(pp.meshPoints[static_cast<std::size_t>(ed[0])], pp.meshPoints[static_cast<std::size_t>(ed[1])])] = 1;
+        }
+        for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f) {
+            const label n = mesh.faceSize(f);
+            const label* v = mesh.face(f);
+            for (label i = 0; i < n; ++i) {
+                const auto k = key(v[i], v[(i + 1) % n]);
+                if (wanted.count(k)) edgePatches[k].push_back(mesh.whichPatch(f));
+            }
+        }
+        std::vector<label> bndEdgePatch;
+        for (label e = pp.nInternalEdges; e < static_cast<label>(pp.edges.size()); ++e) {
+            const auto& ed = pp.edges[static_cast<std::size_t>(e)];
+            const auto& ids =
+                edgePatches[key(pp.meshPoints[static_cast<std::size_t>(ed[0])], pp.meshPoints[static_cast<std::size_t>(ed[1])])];
+            if (ids.size() > 2)
+                io::refuse("makeFaMesh", "an area-mesh boundary edge on more than two boundary faces (OpenFOAM "
+                                         "overruns its patch-pair list there)");
+            const label a = ids.size() > 0 ? ids[0] : -1, b = ids.size() > 1 ? ids[1] : -1;
+            label found = -1;
+            for (std::size_t p = 0; p < defs.size(); ++p) {
+                if ((a == defs[p].own && b == defs[p].ngb) || (b == defs[p].own && a == defs[p].ngb)) {
+                    found = static_cast<label>(p);
+                    break;
+                }
+            }
+            bndEdgePatch.push_back(found);
+        }
+        std::vector<fa::FaPatch> out;
+        std::vector<label> undefined;
+        for (std::size_t i = 0; i < bndEdgePatch.size(); ++i) {
+            const label e = pp.nInternalEdges + static_cast<label>(i);
+            if (bndEdgePatch[i] < 0)
+                undefined.push_back(e);
+            else
+                defs[static_cast<std::size_t>(bndEdgePatch[i])].edgeLabels.push_back(e);
+        }
+        for (const FaPatchDef& d : defs) {
+            if (d.edgeLabels.empty()) continue;
+            if (d.type == "processor" || d.type == "cyclic" || d.type == "wedge")
+                io::refuse("makeFaMesh", "faPatch type " + d.type + " (patch " + d.name + ")");
+            out.push_back({d.name, d.type, d.edgeLabels, d.ngb, 0});
+        }
+        if (!undefined.empty()) out.push_back({"undefined", "patch", undefined, -1, 0});
+        if (!emptyPatch.empty()) out.push_back({emptyPatch, "empty", {}, -1, 0});
+        std::cout << "Add faPatches ... Done\n";
+        std::cout << "Write finite area mesh ... \n";
+        fa::writeFaMeshFiles(faDir.string(), faceLabels, out);
+        std::cout << "\nEnd\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela makeFaMesh):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+int runCheckFaMesh(const std::vector<std::string>& argv) {
+    std::string caseDir = ".";
+    try {
+        if (!parseCaseArgs(argv, "checkFaMesh", caseDir, nullptr)) return 0;
+        const io::ControlDict control = io::readControlDict(caseDir);
+        const int prec = control.writePrecision;
+        const fa::FaMesh m = fa::FaMesh::read(caseDir);
+        std::cout << "Time = " << io::timeName(control.startTime, control.timeFormat, control.timePrecision)
+                  << "\n\n";
+        std::cout << "Number of points: " << m.nPoints() << "\n"
+                  << "Number of internal edges: " << m.nInternalEdges() << "\n"
+                  << "Number of edges: " << m.nEdges() << "\n"
+                  << "Number of faces: " << m.nFaces() << "\n\n";
+        auto minMax = [](const std::vector<double>& v, std::size_t b, std::size_t e, double& lo, double& hi) {
+            lo = 1e300;  // OpenFOAM's min/max of an empty field: +-GREAT
+            hi = -1e300;
+            for (std::size_t i = b; i < e; ++i) {
+                lo = std::min(lo, v[i]);
+                hi = std::max(hi, v[i]);
+            }
+        };
+        double sMin, sMax, iMin, iMax, eMin, eMax;
+        minMax(m.S, 0, m.S.size(), sMin, sMax);
+        minMax(m.magLe, 0, static_cast<std::size_t>(m.nInternalEdges()), iMin, iMax);
+        minMax(m.magLe, 0, m.magLe.size(), eMin, eMax);
+        fa::P3 nMin{1e300, 1e300, 1e300}, nMax{-1e300, -1e300, -1e300};
+        for (const fa::P3& n : m.Nf)
+            for (int d = 0; d < 3; ++d) {
+                nMin[static_cast<std::size_t>(d)] = std::min(nMin[static_cast<std::size_t>(d)], n[static_cast<std::size_t>(d)]);
+                nMax[static_cast<std::size_t>(d)] = std::max(nMax[static_cast<std::size_t>(d)], n[static_cast<std::size_t>(d)]);
+            }
+        std::cout << "Face area:  min = " << fmt(sMin, prec) << " max = " << fmt(sMax, prec) << "\n"
+                  << "Internal edge length: min = min(magLe) [0 1 0 0 0 0 0] " << fmt(iMin, prec) << "\n"
+                  << " max = max(magLe) [0 1 0 0 0 0 0] " << fmt(iMax, prec) << "\n"
+                  << "Edge length: min = " << fmt(eMin, prec) << "\n"
+                  << " max = " << fmt(eMax, prec) << "\n"
+                  << "Face area normals:  min = " << fmtVec(nMin, prec) << " max = " << fmtVec(nMax, prec) << "\n\n";
+        std::cout << "\nEnd\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela checkFaMesh):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+}  // namespace vela::utilities
