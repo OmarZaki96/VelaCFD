@@ -362,6 +362,16 @@ void KOmegaSST::correct(bool finalIter) {
             });
     }
     omegaWallFunction(G);
+    // omega_.boundaryFieldRef().updateCoeffs(): the other patches take their
+    // new coefficients (not values) now, so a mixed inlet's snGrad in
+    // grad(omega) below comes from them (turbulentMixingLengthFrequencyInlet
+    // at the first step, whose stored value is still the file's).
+    {
+        fv::PatchUpdateArgs args;
+        args.phiBoundary = phi_.boundaryData();
+        args.phiName = phi_.name().c_str();
+        omega_.updateCoeffs(args);
+    }
 
     // CDkOmega = 2 alphaOmega2 (grad k & grad omega)/omega, then F1 and F23.
     fv::volScalarField CDkOmega(ctx, "CDkOmega", scalar(0), "calculated");

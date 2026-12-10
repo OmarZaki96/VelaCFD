@@ -378,8 +378,8 @@ std::vector<RayGeometry> fvDOMRays(int nD, int nPhi, int nTheta) {
 // solved in this sweep contribute their new values).
 void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m, Vec3 dAve, const scalar* Tb,
                          const scalar* Ib, label nRays, const scalar* const* rayIb, const Vec3* rayDAve,
-                         scalar emissivity, scalar sigma, scalar* refValue, scalar* refGrad, scalar* valueFraction,
-                         scalar* qr, scalar* qin, scalar* qem) {
+                         const scalar* emissivityF, scalar sigma, scalar* refValue, scalar* refGrad,
+                         scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem) {
     const scalar pi = scalar(3.14159265358979323846);
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -390,6 +390,7 @@ void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m,
             const Vec3 nf(S.x / mag, S.y / mag, S.z / mag);
             const scalar nA = nf.x * dAve.x + nf.y * dAve.y + nf.z * dAve.z;
             const scalar Iw = Ib[b];
+            const scalar emissivity = emissivityF[k];
             qr[b] = Iw * nA;
             refGrad[k] = scalar(0);
             if (nA > 0) {
@@ -623,6 +624,10 @@ private:
         label patch = -1;
         bool wideBand = false;
         std::vector<scalar> emissivity, transmissivity;  // per band
+        // Grey walls: the emissivity per face; solidAbsorption takes it
+        // from the solid region behind the wall at every solve.
+        Array<scalar> eFace;
+        bool solid = false;
     };
     scalar correctRay(std::size_t ray, bool finalIter);
     void setDirections();        // J and the device copies of d, dAve
@@ -920,6 +925,25 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
             if (const io::Entry* x = pd->findEntry("absorptivity")) x->markUsed();
             w.emissivity.assign(static_cast<std::size_t>(nLambda_), e);
             w.transmissivity.assign(static_cast<std::size_t>(nLambda_), tr);
+        } else if (mode == "opaqueDiffusive" && !w.wideBand) {
+            // Grey: the wall model's emissivity (opaque: no transmission).
+            const io::Dictionary* wm = pd->findDict("wallAbsorptionEmissionModel");
+            const std::string wt = wm ? wm->getOrDefault<std::string>("type", "") : "";
+            if (wt == "solidAbsorption") {
+                if (patches[static_cast<std::size_t>(i)].mapping.sampleRegion.empty())
+                    throw std::runtime_error(brp + ", patch " + pname +
+                                             ": solidAbsorption needs a mapped wall to another region");
+                w.solid = true;
+                w.emissivity.assign(1, scalar(1));
+            } else if (wt == "constantAbsorption") {
+                wm->findEntry("absorptivity")->markUsed();
+                w.emissivity.assign(1, static_cast<scalar>(wm->get<double>("emissivity")));
+            } else {
+                io::refuse("radiation", brp + ", patch " + pname + ": wallAbsorptionEmissionModel " + wt +
+                                            " with greyDiffusiveRadiation (solidAbsorption and constantAbsorption "
+                                            "are supported)");
+            }
+            w.transmissivity.assign(1, scalar(0));
         } else if (mode == "opaqueDiffusive" || mode == "opaqueReflective" || mode == "transparent") {
             if (!w.wideBand)
                 io::refuse("radiation", brp + ", patch " + pname + ": type " + mode +
@@ -940,6 +964,10 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         } else {
             io::refuse("radiation", brp + ", patch " + pname + ": type " + mode +
                                         " (lookup, opaqueDiffusive, opaqueReflective and transparent are supported)");
+        }
+        if (!w.wideBand) {
+            w.eFace = Array<scalar>(patches[static_cast<std::size_t>(i)].size);
+            fillKernel(w.eFace.size(), w.eFace.data(), w.emissivity[0]);
         }
         walls_.push_back(std::move(w));
     }
@@ -1039,7 +1067,7 @@ scalar FvDOM::correctRay(std::size_t ray, bool finalIter) {
             else
                 greyDiffusiveKernel(mp.size(), mp.start(), mp.boundaryStart(), m, r.g.dAve, Tb, I.boundary().data(),
                                     static_cast<label>(rays_.size()), rayIb_[jj].data(), rayDAve_.data(),
-                                    w.emissivity[jj], sigma_, mp.refValue().data(), mp.refGrad().data(),
+                                    w.eFace.data(), sigma_, mp.refValue().data(), mp.refGrad().data(),
                                     mp.valueFraction().data(), r.qr.data(), r.qin.data(), r.qem.data());
         }
         const fv::DivScheme ds = schemes_.div("div(Ji,Ii_h)");
@@ -1109,6 +1137,17 @@ const scalar* FvDOM::emission() const {
 
 void FvDOM::calculate(bool finalIter) {
     solved_ = true;
+    // solidAbsorption walls: the solid's emissivity behind the wall.
+    for (Wall& w : walls_) {
+        if (!w.solid) continue;
+        const std::string& name = ctx_.patches()[static_cast<std::size_t>(w.patch)].name;
+        if (!wallEmissivity_)
+            throw std::runtime_error("radiation, patch " + name +
+                                     ": solidAbsorption needs the solid region behind the wall (a pyrolysis region "
+                                     "coupled to the gas)");
+        const std::vector<double> e = wallEmissivity_(w.patch);
+        w.eFace.assign(std::vector<scalar>(e.begin(), e.end()));
+    }
     if (greyMean_) {
         // absorptionEmission->correct(a, aLambda): a into band 0.
         const thermo::FluidThermo& th = thermo_;

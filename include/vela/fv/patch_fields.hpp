@@ -256,6 +256,10 @@ public:
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
         if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
+        // Read from a file and not updated yet: OpenFOAM's dictionary
+        // constructors set valueFraction 0 and refGradient 0, so the snGrad
+        // is zero (seen by a gradient taken before the first update).
+        if (fromFile_ && !fluxSeen_ && plainFlux()) return false;
         if (mapped_) return false;
         // zeroGradient (and overset): snGrad is zero even while the face
         // value is stale, e.g. on a zeroGradient patch of an overset zone
@@ -288,6 +292,11 @@ protected:
     // and start from the file's value (initialValueFromFile): from now on,
     // until the first evaluation, snGrad comes from the coefficients.
     void markCoeffsSet() { fluxSeen_ = true; }
+    // inletOutlet/outletInlet kinds (derived ones too: they call this
+    // class's updateCoeffs, which marks the first flux update). Other kinds
+    // keep a value-based snGrad: their derived conditions may never pass
+    // through that update or this class's evaluate.
+    bool plainFlux() const { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
 
 private:
     Kind kind_;
