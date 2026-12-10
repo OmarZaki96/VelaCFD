@@ -870,6 +870,20 @@ The mesh is written to the next time (start time + deltaT), or over the old
 mesh with `-overwrite`. Meshes with coupled patches are refused. Validated
 in the `autoPatch` section of `tests/utilities/openfoam_validation.sh`.
 
+## objToVTK
+
+```bash
+vela objToVTK <obj-file> <vtk-file>
+```
+
+Converts an OBJ line file into a legacy VTK POLYDATA file as OpenFOAM's
+objToVTK does: `v`, `vn`, `l` and `f` records (the first other command is
+reported once in OpenFOAM's warning), every point also a vertex cell,
+coordinates and normals written in single precision, and a `pointID` point
+field. A file whose last line is a comment without a newline is refused
+(OpenFOAM's objToVTK never finishes on it). Validated in the `objToVTK`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

@@ -134,6 +134,9 @@
 #                 cavity, pitzDaily (ascii, binary, existing auto<i> names,
 #                 a faceZone), sphere and pipe at several angles, -overwrite;
 #                 control
+#   objToVTK      `vela objToVTK` against objToVTK: VTK file and log for
+#                 line/face/normal OBJs (with the unknown-command warning),
+#                 random lines and two tutorial OBJs; control
 #   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
 #                 hanging vertices (make_hanging_points.py) on cavity blocks
 #                 and pitzDaily (sparse, dense, binary), zones, -region, a
@@ -3381,6 +3384,45 @@ if selected autoPatch; then
     ap binary binary pass 30
     # Must-fail control: VelaCFD splits pitzDaily at 45 degrees, OpenFOAM at 10.
     ap control pitzDaily control 10
+    rm -rf "${S:?}"
+fi
+if selected objToVTK; then
+    S=$WORK/o2v-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    G=$TUT/mesh/snappyHexMesh
+    printf '# comment\nv 0 0 0\nv 1 0 0\nv 1 1 0.123456789\nv -1.5e-3 2 3\nl 1 2\nl 2 3 4 1\n' >"$S/lines.obj"
+    printf 'v 0 0 0\nv 1 0 0\nv 1 1 0\nvn 0 0 1\nvn 0.333333333 0.2 1e-7\ng grp\nf 1/1/1 2/2/2 3/3/3\no x\nf 1 3 2\n# end\n' >"$S/faces.obj"
+    python3 - "$S/random.obj" <<'PY'
+import random, sys
+random.seed(1)
+with open(sys.argv[1], "w") as f:
+    for i in range(57):
+        f.write("v %r %r %r\n" % (random.uniform(-10, 10), random.uniform(-1, 1), random.random() * 1e-5))
+    for i in range(20):
+        f.write("l %d %d %d\n" % (random.randint(1, 57), random.randint(1, 57), random.randint(1, 57)))
+    f.write("l 3  4   5\n")
+PY
+    o2v() {  # name input
+        local n=$1 in=$2
+        [ -f "$in" ] || [ -f "$S/$in" ] || return 0
+        (cd "$S" && objToVTK "$in" "of_$n.vtk" >"of_$n.log" 2>&1) || { echo "FAIL objToVTK_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S" && "$BUILD/vela" objToVTK "$in" "vela_$n.vtk" >"vela_$n.log" 2>&1) ||
+            { echo "FAIL objToVTK_$n: vela failed"; fail=1; return; }
+        if cmp -s "$S/of_$n.vtk" "$S/vela_$n.vtk" && diff <(sed -n '/^Processing/,$p' "$S/of_$n.log") "$S/vela_$n.log" >/dev/null
+        then echo "ok   objToVTK_$n"
+        else echo "FAIL objToVTK_$n differs"; fail=1; fi
+    }
+    o2v lines lines.obj
+    o2v faces faces.obj
+    o2v random random.obj
+    o2v naca "$G/aerofoilNACA0012_directionalRefinement/constant/triSurface/NACA0012.obj"
+    o2v bag "$G/motorBike_leakDetection/constant/triSurface/bag_open.obj"
+    # Must-fail control: VelaCFD converts a file with one coordinate changed.
+    sed 's/^v 1 1 0.123456789$/v 1 1 0.2/' "$S/lines.obj" >"$S/ctl.obj"
+    (cd "$S" && "$BUILD/vela" objToVTK ctl.obj vela_ctl.vtk >/dev/null 2>&1)
+    if ! cmp -s <(tail -n +3 "$S/of_lines.vtk") <(tail -n +3 "$S/vela_ctl.vtk"); then
+        echo "ok   objToVTK_control (must-fail control failed as it should)"
+    else echo "FAIL objToVTK_control: must-fail control passed"; fail=1; fi
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
