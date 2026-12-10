@@ -70,6 +70,12 @@
 #                 lines, faces and polyhedra, point/cell data of every kind,
 #                 split CELLS blocks; string arrays and repeated points
 #                 refused
+#   fireToFoam    synthetic AVL/FIRE meshes, ASCII and binary
+#                 (tests/utilities/make_fire_mesh.py): prisms, a polyhedron,
+#                 shuffled faces, cell/face/node selections with names to
+#                 clean, an empty face selection, missed faces, a face of
+#                 three cells, -scale, binary output; duplicate patch names
+#                 and -check refused
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -486,6 +492,28 @@ if selected vtkUnstructuredToFoam; then
     (cd "$V/d2" && "$BUILD/vela" vtkUnstructuredToFoam "$V/default.vtk" >log 2>&1)
     if diff -r "$V/d1/constant" "$V/d2/constant" >/dev/null; then echo "ok   vtkUnstructuredToFoam_determinism"; else echo "FAIL vtkUnstructuredToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${V:?}"
+fi
+
+if selected fireToFoam; then
+    F=$WORK/fire
+    rm -rf "${F:?}" && mkdir -p "$F"
+    python3 "$HERE/make_fire_mesh.py" "$F/m.fpma"
+    python3 "$HERE/make_fire_mesh.py" "$F/m.fpmb"
+    python3 "$HERE/make_fire_mesh.py" "$F/third.fpma" third
+    python3 "$HERE/make_fire_mesh.py" "$F/dup.fpma" duplicate
+    conv_pair fireToFoam_ascii pass fireToFoam "$F/m.fpma" -ascii
+    conv_pair fireToFoam_binaryInput pass fireToFoam "$F/m.fpmb" -ascii
+    conv_pair fireToFoam_binaryOutput pass fireToFoam "$F/m.fpmb"
+    conv_pair fireToFoam_scaled pass fireToFoam "$F/m.fpma" -ascii -scale 0.001
+    conv_pair fireToFoam_thirdCell pass fireToFoam "$F/third.fpma" -ascii
+    VELA_EXTRA="-scale 1.001" conv_pair fireToFoam_control fail fireToFoam "$F/m.fpma" -ascii
+    refused fireToFoam_duplicateNames fireToFoam "$F/dup.fpma"
+    refused fireToFoam_check fireToFoam "$F/m.fpma" -check
+    rm -rf "$F/d1" "$F/d2" && cp -r "$BASE" "$F/d1" && cp -r "$BASE" "$F/d2"
+    (cd "$F/d1" && "$BUILD/vela" fireToFoam "$F/m.fpmb" >log 2>&1)
+    (cd "$F/d2" && "$BUILD/vela" fireToFoam "$F/m.fpmb" >log 2>&1)
+    if diff -r "$F/d1/constant" "$F/d2/constant" >/dev/null; then echo "ok   fireToFoam_determinism"; else echo "FAIL fireToFoam_determinism"; fail=1; fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${F:?}"
 fi
 
 if selected ansysToFoam; then

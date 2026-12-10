@@ -55,6 +55,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela cfx4ToFoam` | cfx4ToFoam | done |
 | `vela star4ToFoam` | star4ToFoam | done |
 | `vela vtkUnstructuredToFoam` | vtkUnstructuredToFoam | done |
+| `vela fireToFoam` | fireToFoam | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1929,6 +1930,39 @@ volume type, an upside-down wedge, skipped elements, all data kinds,
 split CELLS blocks); a must-fail control moves one point in VelaCFD's
 copy, string arrays and repeated points must be refused, and two runs
 must write the same bytes.
+
+## fireToFoam
+
+```bash
+vela fireToFoam [-case <dir>] [-ascii] [-scale <f>] <file.fpma|file.fpmb>
+```
+
+Converts an AVL/FIRE polyhedral mesh (ASCII `.fpma` or binary `.fpmb`;
+compressed files must be gunzipped first) to the same `constant/` files as
+OpenFOAM v1912's fireToFoam:
+
+- faces are flipped (FIRE normals point into the cell); the first cell
+  listing a face owns it, the second is its neighbour (a third listing is
+  dropped with a warning) and internal faces keep their file order;
+- cell selections become cellTable entries and, when more than one is
+  used, cellZones; face selections become patches (type `patch`, a later
+  selection wins for a face listed twice, empty ones dropped) and
+  unselected boundary faces go to `__MISSED_FACES__`; names lose invalid
+  characters and get `_` before a leading digit;
+- binary output unless `-ascii`, points with 10 digits, plus
+  `constant/cellTable`, `interfaces`, `origCellId` and `cellTableId` as
+  star4ToFoam writes them; `-scale` multiplies the points.
+
+Refused: `-check`, two face selections with the same name, labels out of
+range, faces no cell lists and cells without faces.
+
+The `fireToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares `constant/` with OpenFOAM's for ASCII and binary files from
+`tests/utilities/make_fire_mesh.py` (prisms, a polyhedron, shuffled
+faces, every selection kind, a face listed by three cells), also with
+`-scale` and binary output; a must-fail control scales VelaCFD's copy,
+duplicate names and `-check` must be refused, and two runs must write the
+same bytes.
 
 ## gambitToFoam
 

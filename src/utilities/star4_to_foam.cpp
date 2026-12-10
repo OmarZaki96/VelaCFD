@@ -48,11 +48,31 @@
 // on internal faces or given twice, monitoring faces that are not mesh
 // faces (v1912 leaves those entries uninitialised), region ids of 1000 and
 // over, and more than 100 cell tables.
+//
+// `vela fireToFoam`: an AVL/FIRE polyhedral mesh (.fpma ASCII, .fpmb
+// binary: int32 labels, double coordinates, int64-sized strings) as
+// v1912's fireToFoam (FIREMeshReader) converts it: points (scaled when
+// -scale differs from 1 by more than 1e-15), faces (flipped, first point
+// kept: FIRE normals point inwards), cells as lists of faces (first lister
+// = owner, second = neighbour, more are dropped with a warning), then
+// selections: cell selections become cellTable entries 1.. (Label = the
+// cleaned name, MaterialType fluid), face selections patches (a later
+// selection wins), others are skipped. Internal faces keep their file
+// order (owner the lower cell, the face itself not turned); boundary faces
+// follow by selection, unselected ones in __MISSED_FACES__; empty patches
+// are dropped; patches are type patch. Written like star4ToFoam (binary
+// unless -ascii, 10-digit points, cellTable/interfaces/origCellId/
+// cellTableId, cellZones when more than one table is used). Refused: -check,
+// duplicate patch names, out-of-range labels, unused faces and cells
+// without faces.
 #include "vela/utilities/star4_to_foam.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -186,7 +206,7 @@ int starToFoamFace(CellModel m, label f) {
 // on one line).
 void appendLabels(std::string& out, const std::vector<label>& v, const io::WriteOptions& o) {
     if (o.binary) {
-        out += std::to_string(v.size()) + "\n";
+        out += "\n" + std::to_string(v.size()) + "\n";
         if (!v.empty()) {
             out += "(";
             for (label x : v) {
@@ -222,6 +242,98 @@ struct CellFaceId {
     bool used() const { return cell >= 0; }
 };
 
+// A cellTable entry (meshReader's cellTable: id -> Label, MaterialType).
+struct TableEntry {
+    label id = 0;
+    std::string name, material;
+};
+
+// cellTable (a Map<dictionary>) iterates in hash order: bucket id mod 128,
+// newest first within a bucket. Sorts the entries that way and adds
+// cellTable::addCellZones's zones (one per used table, only when more
+// than one is used) to ox. v1912 names the zones through a second map
+// whose order reverses entries sharing a bucket, so those are refused.
+void orderCellTable(std::vector<TableEntry>& entries, const std::vector<label>& cellTableId, label nCells,
+                    io::MeshExtras& ox, const char* tool) {
+    if (entries.size() > 100) io::refuse(tool, "more than 100 cell tables");
+    std::vector<std::size_t> idx(entries.size());
+    for (std::size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+    std::stable_sort(idx.begin(), idx.end(), [&](std::size_t a, std::size_t b) {
+        const label ba = entries[a].id & 127, bb = entries[b].id & 127;
+        if (ba != bb) return ba < bb;
+        return a > b;
+    });
+    std::vector<TableEntry> ordered;
+    for (std::size_t i : idx) ordered.push_back(entries[i]);
+    entries = std::move(ordered);
+    std::vector<io::Zone> zones;
+    for (const TableEntry& e : entries) {
+        io::Zone z;
+        z.name = e.name;
+        z.type = "cellZone";
+        for (label c = 0; c < nCells; ++c)
+            if (cellTableId[static_cast<std::size_t>(c)] == e.id) z.labels.push_back(c);
+        if (!z.labels.empty()) zones.push_back(std::move(z));
+    }
+    if (zones.size() > 1) {
+        for (std::size_t k = 1; k < entries.size(); ++k)
+            if ((entries[k].id & 127) == (entries[k - 1].id & 127))
+                io::refuse(tool, "cell table ids that differ by a multiple of 128 (v1912 swaps their zone names)");
+        ox.cellZones = std::move(zones);
+    } else {
+        std::cout << "cellZones not used\n";
+    }
+}
+
+// meshReader::writeAux: constant/cellTable, polyMesh/interfaces (a
+// labelPair list), origCellId (binary) and cellTableId (ASCII).
+void writeReaderAux(const fs::path& constant, const std::string& outDir, const std::vector<TableEntry>& entries,
+                    const std::vector<std::array<label, 2>>& interfaces, const std::vector<label>& origCellId,
+                    const std::vector<label>& cellTableId) {
+    io::WriteOptions asciiOpts;
+    asciiOpts.precision = 10;
+    {
+        std::string s = io::fileHeader("IOMap<dictionary>", "constant", "cellTable", asciiOpts,
+                                       "persistent data for thirdParty mesh <-> OpenFOAM translation");
+        s += "\n" + std::to_string(entries.size()) + "\n(\n";
+        for (const TableEntry& e : entries) {
+            s += std::to_string(e.id) + " \n{\n";
+            s += "    Label           " + e.name + ";\n";
+            s += "    MaterialType    " + e.material + ";\n}\n\n";
+        }
+        s += ")";
+        io::writeFileContents((constant / "cellTable").string(), s, false);
+    }
+    {
+        std::string s = io::fileHeader("labelListList", "constant/polyMesh", "interfaces", asciiOpts,
+                                       "as yet unsupported interfaces (baffles)");
+        auto pair = [](const std::array<label, 2>& i) {
+            return "(" + std::to_string(i[0]) + " " + std::to_string(i[1]) + ")";
+        };
+        if (interfaces.size() <= 10) {
+            s += std::to_string(interfaces.size()) + "(";
+            for (std::size_t k = 0; k < interfaces.size(); ++k) s += (k ? " " : "") + pair(interfaces[k]);
+            s += ")";
+        } else {
+            s += "\n" + std::to_string(interfaces.size()) + "\n(\n";
+            for (const auto& i : interfaces) s += pair(i) + "\n";
+            s += ")\n";
+        }
+        s += io::fileFooter();
+        io::writeFileContents(outDir + "/interfaces", s, false);
+    }
+    auto writeLabels = [&](const char* name, const std::vector<label>& v, bool binary) {
+        io::WriteOptions o = asciiOpts;
+        o.binary = binary;
+        std::string s = io::fileHeader("labelList", "constant/polyMesh", name, o,
+                                       "persistent data for star-cd <-> foam translation");
+        appendLabels(s, v, o);
+        s += io::fileFooter();
+        io::writeFileContents(outDir + "/" + name, s, false);
+    };
+    writeLabels("origCellId", origCellId, true);
+    writeLabels("cellTableId", cellTableId, false);
+}
 }  // namespace
 
 int runStar4ToFoam(const std::vector<std::string>& argv) {
@@ -396,7 +508,6 @@ int runStar4ToFoam(const std::vector<std::string>& argv) {
         if (nCells == 0) fail("No cells in file " + prefix + ".cel");
         for (const auto& [sid, b] : baffleMap) mapCell[sid] = nCells + b;
         origCellId.insert(origCellId.end(), baffleOrig.begin(), baffleOrig.end());
-        if (table.size() > 100) refuse("more than 100 cell tables");
 
         // ---- cull unused points
         {
@@ -757,34 +868,9 @@ int runStar4ToFoam(const std::vector<std::string>& argv) {
             ox.patches.push_back(std::move(info));
         }
 
-        // cellZones: one per used cell table (table order = hash order of
-        // the ids: buckets id mod 128, newest first), when more than one.
-        {
-            std::vector<std::size_t> idx(table.size());
-            for (std::size_t i = 0; i < idx.size(); ++i) idx[i] = i;
-            std::stable_sort(idx.begin(), idx.end(), [&](std::size_t a, std::size_t b) {
-                const label ba = table[a].first & 127, bb = table[b].first & 127;
-                if (ba != bb) return ba < bb;
-                return a > b;  // newer first within a bucket
-            });
-            std::vector<io::Zone> zones;
-            for (std::size_t i : idx) {
-                io::Zone z;
-                z.name = "cellTable_" + std::to_string(table[i].first);
-                z.type = "cellZone";
-                for (label c = 0; c < nCells; ++c)
-                    if (cellTableId[static_cast<std::size_t>(c)] == table[i].first) z.labels.push_back(c);
-                if (!z.labels.empty()) zones.push_back(std::move(z));
-            }
-            if (zones.size() > 1)
-                ox.cellZones = std::move(zones);
-            else
-                std::cout << "cellZones not used\n";
-            // cellTable file order is the same hash order.
-            std::vector<std::pair<label, std::string>> ordered;
-            for (std::size_t i : idx) ordered.push_back(table[i]);
-            table = std::move(ordered);
-        }
+        std::vector<TableEntry> entries;
+        for (const auto& [id, mat] : table) entries.push_back({id, "cellTable_" + std::to_string(id), mat});
+        orderCellTable(entries, cellTableId, nCells, ox, "star4ToFoam");
         if (!monitoring.empty()) {
             FoamHashOrder order;
             for (const auto& m : monitoring) order.insert(m.first);
@@ -810,53 +896,298 @@ int runStar4ToFoam(const std::vector<std::string>& argv) {
         std::cout << "Writing polyMesh\n";
         io::writePolyMesh(mesh, outDir, wo, &ox, "constant/polyMesh");
 
-        io::WriteOptions asciiOpts;
-        asciiOpts.precision = 10;
-        {
-            std::string s = io::fileHeader("IOMap<dictionary>", "constant", "cellTable", asciiOpts,
-                                           "persistent data for thirdParty mesh <-> OpenFOAM translation");
-            s += "\n" + std::to_string(table.size()) + "\n(\n";
-            for (const auto& [id, mat] : table) {
-                s += std::to_string(id) + " \n{\n";
-                s += "    Label           cellTable_" + std::to_string(id) + ";\n";
-                s += "    MaterialType    " + mat + ";\n}\n\n";
-            }
-            s += ")";
-            io::writeFileContents((constant / "cellTable").string(), s, false);
-        }
-        {
-            std::string s = io::fileHeader("labelListList", "constant/polyMesh", "interfaces", asciiOpts,
-                                           "as yet unsupported interfaces (baffles)");
-            // List<labelPair> (contiguous): short lists on one line.
-            auto pair = [](const std::array<label, 2>& i) {
-                return "(" + std::to_string(i[0]) + " " + std::to_string(i[1]) + ")";
-            };
-            if (interfaces.size() <= 10) {
-                s += std::to_string(interfaces.size()) + "(";
-                for (std::size_t k = 0; k < interfaces.size(); ++k) s += (k ? " " : "") + pair(interfaces[k]);
-                s += ")";
-            } else {
-                s += "\n" + std::to_string(interfaces.size()) + "\n(\n";
-                for (const auto& i : interfaces) s += pair(i) + "\n";
-                s += ")\n";
-            }
-            s += io::fileFooter();
-            io::writeFileContents(outDir + "/interfaces", s, false);
-        }
-        auto writeLabels = [&](const char* name, const std::vector<label>& v, bool binary) {
-            io::WriteOptions o = asciiOpts;
-            o.binary = binary;
-            std::string s = io::fileHeader("labelList", "constant/polyMesh", name, o,
-                                           "persistent data for star-cd <-> foam translation");
-            appendLabels(s, v, o);
-            s += io::fileFooter();
-            io::writeFileContents(outDir + "/" + name, s, false);
-        };
-        writeLabels("origCellId", origCellId, true);
-        writeLabels("cellTableId", cellTableId, false);
+        writeReaderAux(constant, outDir, entries, interfaces, origCellId, cellTableId);
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela star4ToFoam):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+namespace {
+
+// FIRECore input: ASCII tokens (readLabel/readScalar, getLine for names)
+// or binary (int32 labels, double coordinates, int64-sized strings).
+class FireInput {
+public:
+    FireInput(const std::string& path, bool binary) : binary_(binary) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) throw std::runtime_error("fireToFoam: cannot open " + path);
+        std::ostringstream s;
+        s << in.rdbuf();
+        text_ = s.str();
+    }
+    label lab() {
+        if (binary_) {
+            std::int32_t v = 0;
+            raw(&v, sizeof v);
+            return static_cast<label>(v);
+        }
+        const std::string t = token();
+        if (!isLabel(t)) throw std::runtime_error("fireToFoam: expected a label, found '" + t + "'");
+        return static_cast<label>(std::strtoll(t.c_str(), nullptr, 10));
+    }
+    double num() {
+        if (binary_) {
+            double v = 0;
+            raw(&v, sizeof v);
+            return v;
+        }
+        const std::string t = token();
+        char* end = nullptr;
+        const double v = std::strtod(t.c_str(), &end);
+        if (t.empty() || *end) throw std::runtime_error("fireToFoam: expected a number, found '" + t + "'");
+        return v;
+    }
+    // getFireString: ASCII = the next non-blank rest-of-line, trimmed.
+    std::string str() {
+        if (binary_) {
+            std::int64_t n = 0;
+            raw(&n, sizeof n);
+            if (n < 0 || static_cast<std::size_t>(n) > text_.size() - pos_)
+                throw std::runtime_error("fireToFoam: bad string length");
+            std::string r = text_.substr(pos_, static_cast<std::size_t>(n));
+            pos_ += static_cast<std::size_t>(n);
+            return r;
+        }
+        for (;;) {
+            if (pos_ >= text_.size()) throw std::runtime_error("fireToFoam: unexpected end of file");
+            const auto e = text_.find('\n', pos_);
+            std::string l = text_.substr(pos_, e == std::string::npos ? std::string::npos : e - pos_);
+            pos_ = e == std::string::npos ? text_.size() : e + 1;
+            const char* ws = " \t\f\v\n\r";
+            const auto b = l.find_first_not_of(ws);
+            if (b == std::string::npos) continue;
+            return l.substr(b, l.find_last_not_of(ws) - b + 1);
+        }
+    }
+
+private:
+    void raw(void* p, std::size_t n) {
+        if (text_.size() - pos_ < n) throw std::runtime_error("fireToFoam: unexpected end of file");
+        std::memcpy(p, text_.data() + pos_, n);
+        pos_ += n;
+    }
+    std::string token() {
+        while (pos_ < text_.size() && std::isspace(static_cast<unsigned char>(text_[pos_]))) ++pos_;
+        const std::size_t b = pos_;
+        while (pos_ < text_.size() && !std::isspace(static_cast<unsigned char>(text_[pos_]))) ++pos_;
+        if (b == pos_) throw std::runtime_error("fireToFoam: unexpected end of file");
+        if (text_.compare(b, 2, "//") == 0 || text_.compare(b, 2, "/*") == 0)
+            io::refuse("fireToFoam", "comments in an ASCII FIRE file");
+        return text_.substr(b, pos_ - b);
+    }
+    bool binary_;
+    std::string text_;
+    std::size_t pos_ = 0;
+};
+
+// word::validate(name, true): invalid characters dropped, '_' before a
+// leading digit.
+std::string validWord(const std::string& in) {
+    std::string out;
+    for (char c : in) {
+        if (std::isspace(static_cast<unsigned char>(c)) || c == '"' || c == '\'' || c == '/' || c == ';' || c == '{' ||
+            c == '}')
+            continue;
+        if (out.empty() && std::isdigit(static_cast<unsigned char>(c))) out += '_';
+        out += c;
+    }
+    return out;
+}
+
+}  // namespace
+
+int runFireToFoam(const std::vector<std::string>& argv) {
+    std::string caseDir = ".", file;
+    bool ascii = false;
+    double scale = 1;
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            if (s == "-case" && i + 1 < argv.size()) {
+                caseDir = argv[++i];
+            } else if (s == "-ascii") {
+                ascii = true;
+            } else if (s == "-check") {
+                io::refuse("fireToFoam", "-check (FIRE edge checking)");
+            } else if (s == "-scale" && i + 1 < argv.size()) {
+                scale = toScalar(argv[++i], "-scale");
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela fireToFoam [-case <dir>] [-ascii] [-scale <f>] <file.fpma|file.fpmb>\n";
+                return 0;
+            } else if (!s.empty() && s[0] == '-') {
+                throw std::runtime_error("fireToFoam: unknown option " + s);
+            } else {
+                if (!file.empty()) throw std::runtime_error("fireToFoam: more than one file given");
+                file = s;
+            }
+        }
+        if (file.empty()) throw std::runtime_error("fireToFoam: no FIRE mesh given");
+        const auto slash = file.find_last_of('/');
+        const auto dot = file.find_last_of('.');
+        const std::string ext =
+            dot != std::string::npos && (slash == std::string::npos || dot > slash) ? file.substr(dot + 1) : "";
+        if (ext != "fpma" && ext != "fpmb")
+            throw std::runtime_error("fireToFoam: File-type '" + ext +
+                                     "' is not supported for reading as a FIRE mesh (gunzip compressed files first)");
+        FireInput in(file, ext == "fpmb");
+
+        // ---- points, faces (flipped: FIRE normals point inwards), cells
+        const label nPoints = in.lab();
+        if (nPoints <= 0) throw std::runtime_error("fireToFoam: no points in file " + file);
+        std::vector<Vec3> points(static_cast<std::size_t>(nPoints));
+        for (Vec3& p : points) {
+            p.x = in.num();
+            p.y = in.num();
+            p.z = in.num();
+        }
+        std::cout << "Number of points = " << nPoints << "\n";
+        if (scale > 1.0 + 1e-15 || scale < 1.0 - 1e-15)
+            for (Vec3& p : points) p = Vec3{p.x * scale, p.y * scale, p.z * scale};
+        const label nFacesIn = in.lab();
+        std::cout << "Number of faces  = " << nFacesIn << "\n";
+        if (nFacesIn <= 0) throw std::runtime_error("fireToFoam: no faces in file " + file);
+        std::vector<Face> faces(static_cast<std::size_t>(nFacesIn));
+        for (Face& f : faces) {
+            const label n = in.lab();
+            if (n < 0) throw std::runtime_error("fireToFoam: negative face size");
+            f.resize(static_cast<std::size_t>(n));
+            for (label& v : f) {
+                v = in.lab();
+                if (v < 0 || v >= nPoints) io::refuse("fireToFoam", "face points out of range");
+            }
+            for (std::size_t i = 1; i < (f.size() + 1) / 2 && f.size() > 2; ++i) std::swap(f[i], f[f.size() - i]);
+        }
+        const label nCells = in.lab();
+        std::cout << "Number of cells  = " << nCells << "\n";
+        if (nCells <= 0) throw std::runtime_error("fireToFoam: no cells in file " + file);
+        std::vector<label> owner(faces.size(), -1), neigh(faces.size(), -1);
+        for (label c = 0; c < nCells; ++c) {
+            const label n = in.lab();
+            for (label k = 0; k < n; ++k) {
+                const label fi = in.lab();
+                if (fi < 0 || fi >= nFacesIn) io::refuse("fireToFoam", "cell faces out of range");
+                auto& o = owner[static_cast<std::size_t>(fi)];
+                auto& nb = neigh[static_cast<std::size_t>(fi)];
+                if (o == -1)
+                    o = c;
+                else if (nb == -1)
+                    nb = c;
+                else
+                    std::cout << "bad cell connectivity for face " << fi << " on cell " << c << "\n";
+            }
+        }
+        for (label o : owner)
+            if (o == -1) io::refuse("fireToFoam", "faces no cell uses");
+
+        // ---- selections
+        const label nSelect = in.lab();
+        std::cout << "Number of select = " << nSelect << "\n";
+        std::vector<label> cellTableId(static_cast<std::size_t>(nCells), -1), faceZone(faces.size(), -1);
+        std::vector<TableEntry> table;
+        std::vector<std::string> faceNames;
+        for (label s = 0; s < nSelect; ++s) {
+            const std::string name = in.str();
+            const label type = in.lab(), count = in.lab();
+            if (type == 2) {
+                const label id = static_cast<label>(table.size()) + 1;
+                table.push_back({id, validWord(name), "fluid"});
+                for (label i = 0; i < count; ++i) {
+                    const label c = in.lab();
+                    if (c < 0 || c >= nCells) io::refuse("fireToFoam", "cell selections out of range");
+                    cellTableId[static_cast<std::size_t>(c)] = id;
+                }
+            } else if (type == 3) {
+                const label id = static_cast<label>(faceNames.size());
+                faceNames.push_back(validWord(name));
+                for (label i = 0; i < count; ++i) {
+                    const label f = in.lab();
+                    if (f < 0 || f >= nFacesIn) io::refuse("fireToFoam", "face selections out of range");
+                    faceZone[static_cast<std::size_t>(f)] = id;
+                }
+            } else {
+                for (label i = 0; i < count; ++i) in.lab();
+            }
+        }
+        std::cout << faceNames.size() << " face selections\n" << table.size() << " cell selections\n";
+        faceNames.push_back("__MISSED_FACES__");
+
+        // ---- reorganize: internal faces (owner < neighbour, faces kept as
+        // they are) in file order, then boundary faces by selection.
+        label nInternal = 0;
+        for (std::size_t f = 0; f < faces.size(); ++f)
+            if (neigh[f] != -1) {
+                ++nInternal;
+                if (owner[f] > neigh[f]) std::swap(owner[f], neigh[f]);
+            }
+        const std::size_t missed = faceNames.size() - 1;
+        std::vector<label> patchOf(faces.size(), -1);
+        std::vector<label> sizes(faceNames.size(), 0);
+        for (std::size_t f = 0; f < faces.size(); ++f)
+            if (neigh[f] == -1) {
+                patchOf[f] = faceZone[f] == -1 ? static_cast<label>(missed) : faceZone[f];
+                ++sizes[static_cast<std::size_t>(patchOf[f])];
+            }
+        if (sizes[missed]) std::cout << "collecting " << sizes[missed] << " missed boundary faces to final patch\n";
+        PolyMesh mesh;
+        mesh.points = std::move(points);
+        mesh.faceOffsets.push_back(0);
+        auto addFace = [&](std::size_t f) {
+            mesh.faceVertices.insert(mesh.faceVertices.end(), faces[f].begin(), faces[f].end());
+            mesh.faceOffsets.push_back(static_cast<label>(mesh.faceVertices.size()));
+            mesh.owner.push_back(owner[f]);
+        };
+        for (std::size_t f = 0; f < faces.size(); ++f)
+            if (neigh[f] != -1) {
+                addFace(f);
+                mesh.neighbour.push_back(neigh[f]);
+            }
+        io::MeshExtras ox;
+        std::set<std::string> names;
+        label start = nInternal;
+        for (std::size_t p = 0; p < faceNames.size(); ++p) {
+            if (sizes[p] == 0) continue;
+            for (std::size_t f = 0; f < faces.size(); ++f)
+                if (patchOf[f] == static_cast<label>(p)) addFace(f);
+            if (!names.insert(faceNames[p]).second)
+                io::refuse("fireToFoam", "two face selections named " + faceNames[p]);
+            Patch pt;
+            pt.name = faceNames[p];
+            pt.type = "patch";
+            pt.start = start;
+            pt.size = sizes[p];
+            start += sizes[p];
+            std::cout << "patch " << mesh.patches.size() << " (start: " << pt.start << " size: " << pt.size
+                      << ") name: " << pt.name << "\n";
+            mesh.patches.push_back(pt);
+            io::PatchInfo info;
+            info.name = pt.name;
+            info.type = pt.type;
+            info.dict.setText("type", pt.type);
+            ox.patches.push_back(std::move(info));
+        }
+        label maxCell = -1;
+        for (label o : mesh.owner) maxCell = std::max(maxCell, o);
+        for (label n : mesh.neighbour) maxCell = std::max(maxCell, n);
+        if (maxCell + 1 != nCells) io::refuse("fireToFoam", "cells without faces");
+        mesh.nCells = nCells;
+        orderCellTable(table, cellTableId, nCells, ox, "fireToFoam");
+
+        // ---- write (Time without a controlDict: points with 10 digits)
+        const fs::path constant = fs::path(caseDir) / "constant";
+        const std::string outDir = io::polyMeshDir(caseDir);
+        io::WriteOptions wo;
+        wo.binary = !ascii;
+        wo.precision = 10;
+        removeMeshFiles(outDir);
+        std::cout << "Writing polyMesh\n";
+        io::writePolyMesh(mesh, outDir, wo, &ox, "constant/polyMesh");
+        writeReaderAux(constant, outDir, table, {}, {}, cellTableId);
+        std::cout << "\nEnd\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela fireToFoam):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;
