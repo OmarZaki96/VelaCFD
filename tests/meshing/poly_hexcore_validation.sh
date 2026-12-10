@@ -4,8 +4,8 @@
 #
 # Validation gate for `vela polyHexcoreMesh` (docs/meshing.md). There is no
 # OpenFOAM mesher to match, so each mesh is checked on its own:
-#   - OpenFOAM's checkMesh: topology, closed cells, no inverted face
-#     pyramids, at most a few highly skewed wall faces;
+#   - OpenFOAM's checkMesh passes ("Mesh OK."): topology, closed cells, no
+#     inverted face pyramids, no highly skewed faces;
 #   - the fluid volume is the box minus the surface's enclosed volume (to
 #     5e-3 for the staircase of cubes, 1e-3 for cut cells, whose snapped points sit
 #     on the surface between its facets), every cell closed;
@@ -56,14 +56,13 @@ check() {  # name dir tolerance expect(pass|fail) inside(0|1)
     (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh2 2>&1)
     diff -r "$dir/first" "$dir/constant/polyMesh" >/dev/null || { ok=0; why="$why; second run differs"; }
     (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "Mesh OK\.\|Failed [0-9]* mesh checks" "$dir/log.checkMesh" || { ok=0; why="$why; checkMesh did not run"; }
     for bad in "Boundary definition" "Cell to face" "Point usage" "Upper triangular" "Face vertices" "openness" \
         "face pyramids" "Number of regions"; do
         if grep -q "\*\*\*.*$bad\|$bad.*\*\*\*" "$dir/log.checkMesh"; then ok=0; why="$why; checkMesh: $bad"; fi
     done
     if grep -q "^ \*\*\*Error in face pyramids" "$dir/log.checkMesh"; then ok=0; why="$why; inverted face pyramids"; fi
-    local skew
-    skew=$(sed -n 's/.*Max skewness = [0-9.e+-]*, \([0-9]*\) highly skew.*/\1/p' "$dir/log.checkMesh")
-    if [ -n "$skew" ] && [ "$skew" -gt 30 ]; then ok=0; why="$why; $skew highly skewed faces"; fi
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || { ok=0; why="$why; checkMesh: $(grep -c '\*\*\*' "$dir/log.checkMesh") failed checks"; }
     read -r vol area open < <(python3 "$HERE/poly_hexcore_cases.py" volume "$dir")
     local res
     res=$(python3 -c "

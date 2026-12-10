@@ -24,6 +24,13 @@ paths are still to come. What is implemented:
   inverted, into the neighbour across the largest face; two faces left
   between the same pair of cells are joined, or the cells merged.
 
+The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
+`searchableBox`), `domain { min max cellSize }`, `locationInMesh`,
+`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`,
+and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
+`crossingClamp` (0.02) at the top level. The Inputs section below is the
+full design.
+
 Known limits: thin or open parts of a surface (motorBike's mud guards) still
 give some inverted face pyramids and skewed wall faces; `cutCells false`
 writes the staircase core only.

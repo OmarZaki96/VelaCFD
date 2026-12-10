@@ -222,8 +222,8 @@ struct EdgeKeyHash {
 
 struct CutStats {
     std::set<mesher::Lattice> unsnap;  // on points of cubes that could not be cut
-    std::size_t cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0, unmatched = 0, merged = 0,
-                agglomerated = 0, joined = 0;
+    std::size_t pockets = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0, unmatched = 0,
+                merged = 0, agglomerated = 0, joined = 0;
 };
 
 // Crossings of the segment a-b with the surface: parameters t in (0, 1)
@@ -287,8 +287,8 @@ bool joinFaces(const std::vector<Face>& faces, const std::vector<std::size_t>& i
     return out.size() == next.size();
 }
 
-PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, const std::vector<char>& keep, long seed,
-                     TriangleGrid& grid, const std::vector<Triangle>& tris, const std::vector<std::string>& patchNames,
+PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, long seed, TriangleGrid& grid,
+                     const std::vector<Triangle>& tris, const std::vector<std::string>& patchNames,
                      const std::vector<std::string>& patchTypes, double clampFraction, double snapFraction,
                      double minVolumeFraction, int wallFanPoints, const std::set<mesher::Lattice>& noSnap,
                      CutStats& stats) {
@@ -302,12 +302,43 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, c
     for (std::size_t l = 0; l < nLeaves; ++l)
         if (cut[l]) tree.facePieces(l, pieces[l]);
 
-    // Lattice classes: seeds from uncut neighbours, spread along edges.
+    // Lattice classes. The uncut cubes form regions (face-connected); the
+    // seed's region is fluid. A class spreads along the cut cubes' edges,
+    // flipping wherever an edge crosses the surface an odd number of times,
+    // so a region the octree flood could not reach (an uncut pocket behind
+    // an open or thin surface) is fluid when most of its points are fluid
+    // by that parity.
+    std::vector<long> region(nLeaves, -1);
+    std::vector<std::vector<std::size_t>> regionLeaves;
+    {
+        std::vector<std::size_t> stack, nb;
+        for (std::size_t l0 = 0; l0 < nLeaves; ++l0) {
+            if (cut[l0] || region[l0] >= 0) continue;
+            const long r = static_cast<long>(regionLeaves.size());
+            regionLeaves.emplace_back();
+            region[l0] = r;
+            stack.assign(1, l0);
+            while (!stack.empty()) {
+                const std::size_t l = stack.back();
+                stack.pop_back();
+                regionLeaves.back().push_back(l);
+                for (int d = 0; d < 6; ++d) {
+                    tree.neighbours(l, d, nb);
+                    for (std::size_t n : nb)
+                        if (!cut[n] && region[n] < 0) {
+                            region[n] = r;
+                            stack.push_back(n);
+                        }
+                }
+            }
+        }
+    }
     std::unordered_map<Lattice, signed char, LatticeKeyHash> cls;
     std::unordered_map<Lattice, std::vector<Lattice>, LatticeKeyHash> adj;
+    std::unordered_map<Lattice, std::vector<long>, LatticeKeyHash> pointRegions;  // regions a point bounds
+    std::vector<std::vector<Lattice>> regionPoints(regionLeaves.size());
     std::unordered_map<EdgeKey, std::vector<double>, EdgeKeyHash> edgeT;  // from the smaller end
     auto ekey = [](const Lattice& a, const Lattice& b) { return a < b ? EdgeKey{a, b} : EdgeKey{b, a}; };
-    std::vector<Lattice> queue;
     for (std::size_t l = 0; l < nLeaves; ++l)
         for (const auto& pc : pieces[l]) {
             const std::size_t m = pc.v.size();
@@ -323,26 +354,64 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, c
                 }
             }
             if (pc.nbr >= 0 && !cut[static_cast<std::size_t>(pc.nbr)]) {
-                const signed char c = keep[static_cast<std::size_t>(pc.nbr)] ? 1 : 0;
+                const long r = region[static_cast<std::size_t>(pc.nbr)];
                 for (const Lattice& p : pc.v) {
-                    const auto [it, added] = cls.emplace(p, c);
-                    if (added)
-                        queue.push_back(p);
-                    else if (c == 1)
-                        it->second = 1;
+                    std::vector<long>& rs = pointRegions[p];
+                    if (std::find(rs.begin(), rs.end(), r) == rs.end()) {
+                        rs.push_back(r);
+                        regionPoints[static_cast<std::size_t>(r)].push_back(p);
+                    }
                 }
             }
         }
-    for (std::size_t qi = 0; qi < queue.size(); ++qi) {
-        const Lattice p = queue[qi];
-        const signed char c = cls[p];
-        for (const Lattice& q : adj[p]) {
-            if (cls.count(q)) continue;
-            const bool odd = edgeT[ekey(p, q)].size() % 2 == 1;
-            cls[q] = odd ? static_cast<signed char>(1 - c) : c;
-            queue.push_back(q);
+    // Two passes: the first spreads the class from the seed's region alone
+    // and gives every other region the class most of its points got; the
+    // second seeds all regions with their class and spreads again.
+    std::vector<signed char> regionClass(regionLeaves.size(), 0);
+    regionClass[static_cast<std::size_t>(region[static_cast<std::size_t>(seed)])] = 1;
+    std::vector<Lattice> queue;
+    auto spread = [&]() {
+        for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+            const Lattice p = queue[qi];
+            const signed char c = cls[p];
+            for (const Lattice& q : adj[p]) {
+                if (cls.count(q)) continue;
+                const bool odd = edgeT[ekey(p, q)].size() % 2 == 1;
+                cls[q] = odd ? static_cast<signed char>(1 - c) : c;
+                queue.push_back(q);
+            }
+        }
+    };
+    for (const Lattice& p : regionPoints[static_cast<std::size_t>(region[static_cast<std::size_t>(seed)])])
+        if (cls.emplace(p, 1).second) queue.push_back(p);
+    spread();
+    for (std::size_t r = 0; r < regionLeaves.size(); ++r) {
+        if (static_cast<long>(r) == region[static_cast<std::size_t>(seed)]) continue;
+        std::size_t fluid = 0, solid = 0;
+        for (const Lattice& p : regionPoints[r]) {
+            const auto it = cls.find(p);
+            if (it == cls.end()) continue;
+            ++(it->second == 1 ? fluid : solid);
+        }
+        if (fluid > solid) {
+            regionClass[r] = 1;
+            stats.pockets += regionLeaves[r].size();
         }
     }
+    cls.clear();
+    queue.clear();
+    for (std::size_t r = 0; r < regionLeaves.size(); ++r)
+        for (const Lattice& p : regionPoints[r]) {
+            const auto [it, added] = cls.emplace(p, regionClass[r]);
+            if (added)
+                queue.push_back(p);
+            else if (regionClass[r] == 1)
+                it->second = 1;
+        }
+    spread();
+    std::vector<char> keep(nLeaves, 0);
+    for (std::size_t l = 0; l < nLeaves; ++l)
+        if (!cut[l]) keep[l] = regionClass[static_cast<std::size_t>(region[l])] == 1;
     // Snapping: a point whose crossings to points of the other class lie on
     // average within snapFraction of an edge from it (each within 0.45)
     // moves onto the surface
@@ -388,6 +457,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, c
 
     // Points: lattice points, then crossings (keyed by their edge).
     std::vector<D3> points;
+    std::vector<char> pointOn;  // per point: on the surface (snapped or a crossing)
     std::unordered_map<Lattice, label, LatticeKeyHash> latticeId;
     std::unordered_map<EdgeKey, label, EdgeKeyHash> crossId;
     auto latId = [&](const Lattice& p) {
@@ -395,6 +465,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, c
         if (added) {
             const auto sp = snapped.find(p);
             points.push_back(sp == snapped.end() ? tree.point(p) : sp->second);
+            pointOn.push_back(sp != snapped.end());
         }
         return it->second;
     };
@@ -408,6 +479,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, c
         s = std::clamp(s, clampFraction, 1.0 - clampFraction);
         const D3 a = tree.point(fluid), b = tree.point(solid);
         points.push_back(add(a, mul(s, sub(b, a))));
+        pointOn.push_back(1);
         crossId.emplace(k, static_cast<label>(points.size()) - 1);
         return static_cast<label>(points.size()) - 1;
     };
@@ -567,6 +639,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, c
                 }
             }
             points.push_back(onSurface);
+            pointOn.push_back(1);
             const label centre = static_cast<label>(points.size()) - 1;
             for (std::size_t k = 0; k < loop.size(); ++k)
                 all.push_back({{loop[k], loop[(k + 1) % loop.size()], centre}, {0, 0, 0}, -1, true, false, false, l});
@@ -718,8 +791,12 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, c
             const label o = otherCell(f, c);
             const label no = o >= 0 ? newCell[static_cast<std::size_t>(o)] : -1;
             if (no < 0) {
+                // A piece wholly on the surface next to a removed cube is a
+                // wall; anything else unmatched is a fault of the cut.
                 out.push_back({f.v, nc, -1, wallPatch(f.v, f.leaf)});
-                ++stats.unmatched;
+                bool on = true;
+                for (label q : f.v) on = on && pointOn[static_cast<std::size_t>(q)];
+                ++(on ? stats.wallFaces : stats.unmatched);
                 continue;
             }
             if (nc < no) out.push_back({f.v, nc, no, -1});
@@ -1159,11 +1236,11 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             const int wallFan = static_cast<int>(dict.getOrDefault<double>("wallFanPoints", 1000));
             const double clamp = dict.getOrDefault<double>("crossingClamp", 0.02);
             const double minVolumeFraction = dict.getOrDefault<double>("minVolumeFraction", 0.2);
-            const double snap = dict.getOrDefault<double>("snapFraction", 0.2);
+            const double snap = dict.getOrDefault<double>("snapFraction", 0.3);
             for (int attempt = 0;; ++attempt) {
                 st = CutStats{};
-                mesh = cutCellMesh(tree, cut, keep, seed, grid, tris, patchNames, patchTypes, clamp, snap,
-                                   minVolumeFraction, wallFan, noSnap, st);
+                mesh = cutCellMesh(tree, cut, seed, grid, tris, patchNames, patchTypes, clamp, snap, minVolumeFraction,
+                                   wallFan, noSnap, st);
                 std::size_t added = 0;
                 for (const auto& q : st.unsnap) added += noSnap.insert(q).second;
                 if (added == 0 || attempt == 4) break;
@@ -1175,6 +1252,7 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             if (st.agglomerated) std::cout << ", " << st.agglomerated << " small or inverted pieces merged";
             if (st.joined) std::cout << ", " << st.joined << " face pairs joined";
             if (st.merged) std::cout << ", " << st.merged << " merges of cells sharing two faces";
+            if (st.pockets) std::cout << ", " << st.pockets << " uncut cubes kept behind the surfaces";
             if (st.unmatched) std::cout << ", " << st.unmatched << " unmatched faces made walls";
             std::cout << "\n";
         } else {
