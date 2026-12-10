@@ -94,6 +94,7 @@
 #include "vela/utilities/vtk_unstructured_to_foam.hpp"
 #include "vela/utilities/foam_to_fire_mesh.hpp"
 #include "vela/utilities/foam_to_star_mesh.hpp"
+#include "vela/utilities/apply_boundary_layer.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/topo_set.hpp"
@@ -355,6 +356,7 @@ void printHelp() {
               << "  foamToStarMesh      write the mesh as PROSTAR v4 files (meshExport.vrt/.cel/.bnd)\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
+              << "  applyBoundaryLayer  1/7th power-law boundary layer in U near walls\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
               << "  adiabaticFlameT     adiabatic flame temperature over equivalence ratios\n"
               << "  mixtureAdiabaticFlameT adiabatic flame temperature of a mixture\n"
@@ -480,6 +482,8 @@ int main(int argc, char** argv) {
         return utilities::runNetgenNeutralToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "star4ToFoam")
         return utilities::runStar4ToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "applyBoundaryLayer")
+        return utilities::runApplyBoundaryLayer(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToStarMesh")
         return utilities::runFoamToStarMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToFireMesh")

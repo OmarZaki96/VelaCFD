@@ -45,6 +45,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 | `vela datToFoam` | datToFoam | done |
 | `vela boxTurb` | boxTurb | done |
+| `vela applyBoundaryLayer` | applyBoundaryLayer | done (no -writeTurbulenceFields) |
 | `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
 | `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
 | `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
@@ -2166,6 +2167,35 @@ fixedValue walls: `0/U` agrees to 1e-12, `Ek.xy` to 1e-9 of its peak and
 the logged k exactly. A must-fail control changes `Ea` in VelaCFD's copy;
 two VelaCFD runs must write identical bytes, and `graphFormat gnuplot` must
 be refused.
+
+## applyBoundaryLayer
+
+```bash
+vela applyBoundaryLayer [-case <dir>] (-ybl <thickness> | -Cbl <factor>)
+```
+
+Turns the uniform velocity of the start time's `U` into a 1/7th-power
+boundary-layer profile next to the walls, as OpenFOAM v1912's
+applyBoundaryLayer does: with the wall distance y (fvSchemes `wallDist`,
+meshWave, corrected near walls) and the thickness ybl given by `-ybl` or as
+`-Cbl` times the mean of y over the cells, every cell with y <= ybl gets
+U (y/ybl)^(1/7). `U` is written back in OpenFOAM's form: the patch values
+are those of the field as read, not re-evaluated.
+
+Refused: `-writeTurbulenceFields` (it needs the case's turbulence model to
+blend nut, k, epsilon, omega and nuTilda), `-region`, wall-distance methods
+other than meshWave, coupled patches and controlDict `libs`.
+
+### Validation
+
+The `applyBoundaryLayer` section of
+`tests/utilities/mesh_conversion_validation.sh` runs OpenFOAM's
+applyBoundaryLayer and `vela applyBoundaryLayer` on the pitzDaily tutorial
+with a uniform `0/U` (`-ybl 0.005`, `-Cbl 0.8`) and on a copy with
+uniformFixedValue, inletOutlet and slip patches and `writePrecision 12`;
+the whole `0/` tree must agree. A must-fail control gives VelaCFD
+`-ybl 0.00501`; two VelaCFD runs must write identical bytes, and
+`-writeTurbulenceFields` and the Poisson wall distance must be refused.
 
 ## ansysToFoam
 

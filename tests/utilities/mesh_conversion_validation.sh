@@ -117,6 +117,9 @@
 #                 1e-9 of its peak) and a 12x8x10 box of half size with
 #                 Ea 3, k0 20, writePrecision 12 and fixedValue walls on
 #                 one pair of patches
+#   applyBoundaryLayer  the pitzDaily tutorial with a uniform 0/U (whole 0/
+#                 tree): -ybl, -Cbl, and an edited copy (uniformFixedValue,
+#                 inletOutlet and slip patches, writePrecision 12)
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -124,11 +127,13 @@
 # with -zHeadMin in VelaCFD only, and the biconic grid with one coordinate
 # changed in VelaCFD's copy, and boxTurb16 with Ea 10.001 in VelaCFD's
 # copy, and the mixed mesh with one patch turned from wall to patch for
-# foamMeshToFluent, must FAIL. Refusals: binary Gmsh files,
+# foamMeshToFluent, and pitzDaily with -ybl 0.00501 in VelaCFD only,
+# must FAIL. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
 # polyhedral Fluent cells, KIVA wedge faces that do not pair up, SFE labels that are not four characters long
-# boxTurb with graphFormat gnuplot and foamMeshToFluent with a
-# regionCoupledWall patch must stop VelaCFD with an error. Determinism: two
+# boxTurb with graphFormat gnuplot, foamMeshToFluent with a
+# regionCoupledWall patch, applyBoundaryLayer -writeTurbulenceFields and
+# wallDist method Poisson must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/mesh_conversion_validation.sh <build-dir> [work-dir]
@@ -912,6 +917,72 @@ PY
         [ -n "${VELA_KEEP:-}" ] || rm -rf "${T:?}"
     else
         echo "FAIL boxTurb: boxTurb16 tutorial not found"; fail=1
+    fi
+fi
+
+# Runs OpenFOAM's and VelaCFD's applyBoundaryLayer on copies of <dir> (a
+# case with a mesh) and compares the whole 0/ tree. VELA_ARGS replaces
+# VelaCFD's arguments (for the must-fail control).
+abl_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3 res ok=1
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    (cd "$WORK/$name.of" && applyBoundaryLayer "$@" >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    local -a vargs=("$@")
+    if [ -n "${VELA_ARGS:-}" ]; then read -r -a vargs <<<"$VELA_ARGS"; fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" applyBoundaryLayer "${vargs[@]}" >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of/0" "$WORK/$name.vela/0") || ok=0
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else echo "$res" | head -5; echo "FAIL $name: 0/ differs"; fail=1; fi
+    fi
+}
+
+if selected applyBoundaryLayer; then
+    P=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/incompressible/simpleFoam/pitzDaily/system/blockMeshDict" ]; then P=$d/incompressible/simpleFoam/pitzDaily; break; fi
+    done
+    if [ -n "$P" ]; then
+        T=$WORK/abl
+        rm -rf "${T:?}" && mkdir -p "$T" && cp -r "$P" "$T/pd" && chmod -R u+w "$T/pd"
+        (cd "$T/pd" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL applyBoundaryLayer: blockMesh"; fail=1; }
+        sed -i 's/^internalField .*/internalField   uniform (10 0.5 0);/' "$T/pd/0/U"
+        abl_pair applyBoundaryLayer_ybl "$T/pd" pass -ybl 0.005
+        abl_pair applyBoundaryLayer_Cbl "$T/pd" pass -Cbl 0.8
+        VELA_ARGS="-ybl 0.00501" abl_pair applyBoundaryLayer_control "$T/pd" fail -ybl 0.005
+        cp -r "$T/pd" "$T/pe"
+        python3 - "$T/pe" <<'PY'
+import re, sys
+d = sys.argv[1]
+p = f"{d}/0/U"; s = open(p).read()
+s = re.sub(r"(\n    inlet\n    \{\n)[^}]*\}", r"\1        type            uniformFixedValue;\n        uniformValue    constant (10 0 0);\n    }", s)
+s = re.sub(r"(\n    outlet\n    \{\n)[^}]*\}", r"\1        type            inletOutlet;\n        inletValue      uniform (0 0 0);\n    }", s)
+s = re.sub(r"(\n    upperWall\n    \{\n)[^}]*\}", r"\1        type            slip;\n    }", s)
+open(p, "w").write(s)
+p = f"{d}/system/controlDict"; s = open(p).read()
+open(p, "w").write(re.sub(r"\nwritePrecision .*", "\nwritePrecision  12;", s))
+PY
+        grep -q uniformFixedValue "$T/pe/0/U" && grep -q inletOutlet "$T/pe/0/U" && grep -q "type            slip" "$T/pe/0/U" ||
+            { echo "FAIL applyBoundaryLayer_edited: case edit did not apply"; fail=1; }
+        abl_pair applyBoundaryLayer_edited "$T/pe" pass -Cbl 0.5
+        # Determinism: two VelaCFD runs write the same bytes.
+        rm -rf "${T:?}/d1" "${T:?}/d2" && cp -r "$T/pe" "$T/d1" && cp -r "$T/pe" "$T/d2"
+        (cd "$T/d1" && "$BUILD/vela" applyBoundaryLayer -Cbl 0.5 >/dev/null 2>&1) && (cd "$T/d2" && "$BUILD/vela" applyBoundaryLayer -Cbl 0.5 >/dev/null 2>&1) &&
+            cmp -s "$T/d1/0/U" "$T/d2/0/U" && ! cmp -s "$T/d1/0/U" "$T/pe/0/U" &&
+            echo "ok   applyBoundaryLayer_determinism" || { echo "FAIL applyBoundaryLayer_determinism"; fail=1; }
+        CONV_BASE=$T/pd refused applyBoundaryLayer_writeTurbulenceFields applyBoundaryLayer -ybl 0.005 -writeTurbulenceFields
+        rm -rf "${T:?}/poisson" && cp -r "$T/pd" "$T/poisson" && sed -i 's/method meshWave;/method Poisson;/' "$T/poisson/system/fvSchemes"
+        CONV_BASE=$T/poisson refused applyBoundaryLayer_Poisson applyBoundaryLayer -ybl 0.005
+        [ -n "${VELA_KEEP:-}" ] || rm -rf "${T:?}"
+    else
+        echo "FAIL applyBoundaryLayer: pitzDaily tutorial not found"; fail=1
     fi
 fi
 
