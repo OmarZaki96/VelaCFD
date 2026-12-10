@@ -225,7 +225,8 @@ void EddyViscosity::kLowReWallFunction(fv::volScalarField& k) const {
                 std::find(nutUSpaldingPatches_.begin(), nutUSpaldingPatches_.end(), pi) == nutUSpaldingPatches_.end() &&
                 std::find(nutUBlendedPatches_.begin(), nutUBlendedPatches_.end(), pi) == nutUBlendedPatches_.end() &&
                 std::find(nutUPatches_.begin(), nutUPatches_.end(), pi) == nutUPatches_.end() &&
-                std::find(nutkRoughPatches_.begin(), nutkRoughPatches_.end(), pi) == nutkRoughPatches_.end())
+                std::find(nutkRoughPatches_.begin(), nutkRoughPatches_.end(), pi) == nutkRoughPatches_.end() &&
+                std::find(nutkAtmRoughPatches_.begin(), nutkAtmRoughPatches_.end(), pi) == nutkAtmRoughPatches_.end())
                 throw std::runtime_error("kLowReWallFunction on patch " + k.context().patches()[i].name +
                                          " needs a nut wall function on the same patch");
             kLowRePatches_.push_back({pi, coeff(d, "Ceps2", scalar(1.9)), coeff(d, "Ck", scalar(-0.416)),
@@ -461,7 +462,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
     std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<label> maxIter(blendN.size(), 0);
-    std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0);
+    std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0), z0H(blendN.size(), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
@@ -508,9 +509,16 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                 ksH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(ks[j]);
                 csH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(cs[j]);
             }
+        } else if (nt == "nutkAtmRoughWallFunction") {
+            nutkAtmRoughPatches_.push_back(pi);
+            const auto n = static_cast<std::size_t>(patches[i].size);
+            const std::vector<double> z0 = io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
+            for (std::size_t j = 0; j < n; ++j)
+                z0H[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(z0[j]);
         } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
             throw std::runtime_error(model + ": nut boundary condition " + nt + " on patch " + patches[i].name +
                                      " is not implemented (use nutkWallFunction, nutkRoughWallFunction,"
+                                     " nutkAtmRoughWallFunction,"
                                      " nutUWallFunction, nutURoughWallFunction, nutUBlendedWallFunction,"
                                      " nutUSpaldingWallFunction or nutLowReWallFunction)");
         } else {
@@ -536,6 +544,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         nutKs_.assign(ksH);
         nutCs_.assign(csH);
     }
+    if (!nutkAtmRoughPatches_.empty()) nutZ0_.assign(z0H);
 }
 
 void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
@@ -546,6 +555,7 @@ void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
     for (const UPlusTable& t : nutUTabulatedPatches_) nutUTabulatedWallFunction(t.patch);
     for (const URough& r : nutURoughPatches_) nutUWallFunction(r.patch, true);
     if (!nutkRoughPatches_.empty()) nutkRoughWallFunction(k);
+    if (!nutkAtmRoughPatches_.empty()) nutkAtmRoughWallFunction(k);
     scalar* nb = nut_.boundary().data();
     for (label pi : nutLowRePatches_) {
         const Patch& p = nut_.context().patches()[pi];
@@ -770,6 +780,30 @@ void EddyViscosity::nutkRoughWallFunction(const fv::volScalarField& k) {
     }
 }
 
+void EddyViscosity::nutkAtmRoughWallFunction(const fv::volScalarField& k) {
+    const FvMeshView m = k.context().mesh().view();
+    const scalar* ki = k.internal().data();
+    scalar* nb = nut_.boundary().data();
+    const scalar nu0 = nu_, kappa = wf_.kappa;
+    const scalar* vf = nuFaces();
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar* y = wall_.y.data();
+    const scalar* z0 = nutZ0_.data();
+    for (label pi : nutkAtmRoughPatches_) {
+        const Patch& p = k.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label b = bstart + i;
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar uStar = Cmu25 * std::sqrt(ki[m.owner[start + i]]);
+                const scalar yPlus = uStar * y[b] / nu;
+                const scalar Edash = (y[b] + z0[b]) / z0[b];
+                nb[b] = nu * (yPlus * kappa / std::log(maxS(Edash, scalar(1) + scalar(1e-4))) - 1);
+            });
+    }
+}
+
 bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
     constexpr int kNutk = 0, kLowRe = 1, kBlended = 2, kSpalding = 3, kU = 4;
     int mode;
@@ -786,7 +820,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         mode = kBlended;
     } else if (has(nutUSpaldingPatches_)) {
         mode = kSpalding;
-    } else if (has(nutkRoughPatches_)) {
+    } else if (has(nutkRoughPatches_) || has(nutkAtmRoughPatches_)) {
         mode = kNutk;  // nutkWallFunction::yPlus
     } else if (has(nutUPatches_)) {
         mode = kU;

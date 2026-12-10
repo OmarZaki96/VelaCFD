@@ -352,6 +352,13 @@ script = "tests/lagrangian/reacting_validation.sh"
 estimate = 300
 
 [[gate]]
+name = "surfaceFilm"
+title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/film/film_validation.sh"
+estimate = 150
+
+[[gate]]
 name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"
@@ -385,3 +392,10 @@ title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation 
 shard = "multiphase-b"
 script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "twoPhaseTransport"
+title = "Per-phase transport (compressibleInterFoam twoPhaseTransport)"
+shard = "multiphase-a"
+script = "tests/multiphase/two_phase_transport_openfoam_validation.sh"
+estimate = 60

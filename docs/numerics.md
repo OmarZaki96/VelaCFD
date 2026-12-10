@@ -135,6 +135,15 @@ OpenFOAM v1912 unless noted:
   `tangentialVelocity`, Function1s of the face's distance `r` from the
   axis through `origin` (not of time): `U = axial a + radial d/r +
   tangential a x d/r`.
+- `atmBoundaryLayerInletVelocity`, `atmBoundaryLayerInletK`,
+  `atmBoundaryLayerInletEpsilon`: inletOutlet conditions whose inlet value
+  is the neutral atmospheric boundary layer (Hargreaves and Wright), with
+  `U* = kappa Uref/ln((Zref + z0)/z0)` and `z = zDir . Cf`:
+  `U = flowDir U*/kappa ln((z - zGround + z0)/z0)`, `k = U*^2/sqrt(Cmu)`,
+  `epsilon = U*^3/(kappa (z - zGround + z0))`. `flowDir`, `zDir`, `Uref`
+  and `Zref` are Function1s of time; `z0` and `zGround` per-face values
+  (`uniform`, `nonuniform` or `constant`); `kappa` 0.41 and `Cmu` 0.09 by
+  default. Without a `value` entry the patch starts at the profile.
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).

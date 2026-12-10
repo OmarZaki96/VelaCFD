@@ -195,10 +195,20 @@ public:
     // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
     void setThermoDict(const io::Dictionary* d) { thermoDict_ = d; }
     const io::Dictionary* thermoDict() const { return thermoDict_; }
+    // Cp of the solver's thermo at the boundary faces' p and T (all
+    // boundary faces), for conditions that need it
+    // (outletMappedUniformInletHeatAddition). Unset without a thermo.
+    void setBoundaryCp(std::function<Array<scalar>()> f) { boundaryCp_ = std::move(f); }
+    const std::function<Array<scalar>()>& boundaryCp() const { return boundaryCp_; }
+    // Effective conductivity Cp (alpha + alphat) of the solver's thermo and
+    // turbulence on all boundary faces (wallHeatTransfer). Unset without.
+    void setBoundaryKappaEff(std::function<Array<scalar>()> f) { boundaryKappaEff_ = std::move(f); }
+    const std::function<Array<scalar>()>& boundaryKappaEff() const { return boundaryKappaEff_; }
 
 private:
     MappedFluxFn mappedFlux_;
     const io::Dictionary* thermoDict_ = nullptr;
+    std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;
