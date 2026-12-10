@@ -1,1 +1,1 @@
-- `vela postProcess`: OpenFOAM's postProcess utility (function objects named with `-func`/`-funcs`, `system/<name>` dictionaries, `-time`/`-latestTime`/`-noZero`) without a solver, matching OpenFOAM v1912's fields, tables and log.
+- `vela postProcess`: OpenFOAM's postProcess utility (function objects named with `-func`/`-funcs`, `system/<name>` dictionaries, `-time`/`-latestTime`/`-noZero` with OpenFOAM's nearest-time selection) without a solver, matching OpenFOAM v1912's fields, tables and log.

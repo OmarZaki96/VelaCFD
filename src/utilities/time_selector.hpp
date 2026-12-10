@@ -1,0 +1,31 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM v1912's timeSelector (-time, -latestTime, -noZero, -withZero,
+// -constant), as its utilities select time directories.
+#pragma once
+
+#include <iosfwd>
+#include <string>
+#include <vector>
+
+#include "vela/io/case.hpp"
+
+namespace vela::utilities {
+
+struct TimeOptions {
+    std::string ranges;           // -time: "a", "a:b", ":b", "a:" separated by ' ', ',' or ';'
+    bool time = false;            // -time given
+    bool latest = false;          // -latestTime
+    bool noZero = false;          // -noZero
+    bool withZero = false;        // -withZero given
+    bool withZeroOption = false;  // the utility has -withZero (0/ then needs it)
+};
+
+// The selected numeric time directories of `caseDir` (constant/ is never
+// selected here), in time order. A single -time value selects the nearest
+// time; ranges are inclusive. Unparsable ranges are reported on `info`
+// ("Bad scalar-range while parsing: ...") and skipped.
+std::vector<io::TimeDir> selectTimeDirs(const std::string& caseDir, const TimeOptions& o, std::ostream* info = nullptr);
+
+}  // namespace vela::utilities

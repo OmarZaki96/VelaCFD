@@ -939,7 +939,8 @@ else as a built-in configuration (`mag(U)`, `components(U)`, `vorticity`,
 arguments set `field`/`fields`, named ones (`name=value`) set entries. Only
 the fields the functions name (their arguments, else their `field` or
 `fields` entry) are read at each time, and the log lists them as OpenFOAM
-does. All times are processed by default.
+does. All times are processed by default; a single `-time` value also
+selects the nearest time, as OpenFOAM's time selector does.
 
 Refused: running the controlDict functions without `-func`/`-funcs`, a named
 field missing at a selected time (OpenFOAM warns and its function fails
@@ -952,6 +953,26 @@ On the Debian/Ubuntu v1912 build, `Lambda2` hits that build's tensor product
 aliasing defect, so its output differs from VelaCFD's (which is exact).
 Validated in the `postProcess` section of
 `tests/utilities/openfoam_validation.sh`.
+
+## foamRestoreFields
+
+```bash
+vela foamRestoreFields [-case <dir>] -method mean|orig [-dry-run] [-verbose]
+                       [-processor] [-time <ranges>] [-latestTime] [-noZero]
+                       [-withZero] [-constant] [fieldName ...]
+```
+
+Renames field files back to their plain names, as OpenFOAM's
+foamRestoreFields does: `-method mean` renames `<f>Mean` to `<f>` (an
+existing `<f>` is kept as `<f>.orig`), `-method orig` renames `<f>.orig` to
+`<f>`. Without field names every file with the ending is restored. `0/` is
+only included with `-withZero` and `constant/` only with `-constant`.
+`-processor` lists the files of `processor0` and renames them in every
+`processor<N>` directory. The files are visited in OpenFOAM's hash-table
+order, so the log lines match OpenFOAM's. Collated `processors<N>`
+directories are refused. Without a valid `-method` the tool stops as
+OpenFOAM does, but exits 1 (the Ubuntu v1912 binary exits 0). Validated in
+the `foamRestoreFields` section of `tests/utilities/openfoam_validation.sh`.
 
 ## zipUpMesh
 

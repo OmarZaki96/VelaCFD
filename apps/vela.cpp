@@ -64,6 +64,7 @@
 #include "vela/utilities/face_agglomerate.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
 #include "vela/utilities/foam_list.hpp"
+#include "vela/utilities/foam_restore_fields.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/merge_meshes.hpp"
@@ -331,6 +332,7 @@ void printHelp() {
               << "  surfaceOrient    orient surface triangles consistently about a point\n"
               << "  autoPatch        split the boundary into patches at feature edges\n"
               << "  postProcess      run function objects (-func/-funcs) on existing time directories\n"
+              << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
               << "  surfaceMeshConvert  convert a polygon surface (scale, triangulate)\n"
@@ -435,6 +437,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceMeshConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "objToVTK")
         return utilities::runObjToVTK(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamRestoreFields")
+        return utilities::runFoamRestoreFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "postProcess")
         return utilities::runPostProcess(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")

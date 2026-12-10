@@ -172,7 +172,13 @@
 #                 streamFunction, CourantNo, cell centres/volumes, min/max,
 #                 system/<name> dictionaries with arguments, -time,
 #                 -latestTime, -noZero), boxTurb16 enstrophy, the shockTube
-#                 and hartmann sample tutorials; control
+#                 and hartmann sample tutorials, nearest-time selection;
+#                 control
+#   foamRestoreFields  `vela foamRestoreFields` against foamRestoreFields:
+#                 log and renamed files of a synthetic case (mean/orig,
+#                 -dry-run, -verbose, named fields, -withZero, -constant,
+#                 -time ranges, -processor, .gz/hidden/backup names, a bad
+#                 method); control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -3643,8 +3649,62 @@ PY
     pp boxTurb16 boxTurb16 boxTurb16 -func enstrophy -time 9:
     pp shockTube shockTube shockTube -func sample -noZero
     pp hartmann hartmann hartmann -func sample
+    # A single -time value selects the nearest time too; bad ranges are reported.
+    pp nearest cavity cavity -func 'mag(U)' -time '0.32 0.45:0.5,abc,0.3:0.1'
     # Must-fail control: VelaCFD reads a velocity scaled by 1.001.
     pp control cavity cavityScaled -func 'mag(U)' -latestTime
+    rm -rf "${S:?}"
+fi
+if selected foamRestoreFields; then
+    S=$WORK/rf-cases
+    rm -rf "${S:?}" && mkdir -p "$S/case"
+    # Field files are only renamed, so any content will do.
+    mk() { for f in "$@"; do printf 'field %s\n' "$f" >"$f"; done; }
+    (cd "$S/case" && mkdir -p constant system 0 0.1 0.2 0.3 &&
+        (cd 0 && mk U p UMean) &&
+        (cd 0.1 && mk U p k omega nut phi UMean pMean kMean omegaMean nutMean p.orig T.orig \
+            alpha.waterMean alpha.water Mean .hidMean wMean~ xMean.bak yMean.old && mk zMean.gz) &&
+        (cd 0.2 && mk U p U.orig p.orig UMean qMean s1Mean s2Mean s3Mean s4Mean s5Mean s6Mean s7Mean s8Mean s9Mean &&
+            mkdir dirMean) &&
+        (cd 0.3 && mk U p) &&
+        (cd constant && mk TMean T))
+    cp -r "$S/case" "$S/proc"
+    for d in processor0 processor1 processor2 processor10; do
+        mkdir -p "$S/proc/$d/constant" && cp -r "$S/case/0.1" "$S/case/0.2" "$S/proc/$d/"
+    done
+    rm -f "$S/proc/processor1/0.2/qMean"
+    # Control: the VelaCFD copy has one more Mean file.
+    cp -r "$S/case" "$S/caseExtra" && printf 'field\n' >"$S/caseExtra/0.2/s10Mean"
+    rf() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/$c" "$S/$n.of" && cp -r "$S/$vc" "$S/$n.vela"
+        # Exit codes are not compared: the Ubuntu v1912 binary exits 0 after
+        # "... stopping", VelaCFD exits 1.
+        (cd "$S/$n.of" && foamRestoreFields "$@" >../$n.of.log 2>&1) || true
+        (cd "$S/$n.vela" && "$BUILD/vela" foamRestoreFields "$@" >../$n.vela.log 2>&1) || true
+        local ok=1
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/$n.of.log") "$S/$n.vela.log" >/dev/null || ok=0
+        diff <(cd "$S/$n.of" && find . | sort) <(cd "$S/$n.vela" && find . | sort) >/dev/null || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   foamRestoreFields_$n (must-fail control failed as it should)"
+            else echo "FAIL foamRestoreFields_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   foamRestoreFields_$n"
+        else echo "FAIL foamRestoreFields_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela" "$S/$n.of.log" "$S/$n.vela.log"
+    }
+    rf mean case case -method mean
+    rf orig case case -method orig -verbose
+    rf dryRun case case -method mean -dry-run -verbose
+    rf named case case -method mean -verbose U s3 U nut missing
+    rf withZero case case -method mean -withZero -time 0:0.15
+    rf constant case case -method mean -constant -latestTime
+    rf ranges case case -method orig -time '0.21;:0.05,abc 0.3:0.1'
+    rf processor proc proc -method mean -processor -verbose
+    rf processorDry proc proc -method mean -processor -dry-run -time 0.2
+    rf badMethod case case -method average
+    rf control case caseExtra -method mean -time 0.2
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "field_files.hpp"
+#include "time_selector.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_dicts.hpp"
@@ -196,36 +197,6 @@ struct Filter {
 Filter makeFilter(const std::string& s) {
     Filter f{s, s.find_first_of("*+?[]|^$\\{}") != std::string::npos};
     return f;
-}
-
-// The time directories of -time / -latestTime / -noZero, all of them by
-// default (OpenFOAM timeSelector::select0).
-std::vector<io::TimeDir> selectTimes(const std::string& caseDir, const std::string& ranges, bool latest, bool noZero) {
-    std::vector<io::TimeDir> out;
-    auto close = [](double a, double b) { return std::abs(a - b) <= 1e-12 * std::max(1.0, std::abs(b)); };
-    for (const io::TimeDir& t : io::listTimes(caseDir)) {
-        if (noZero && t.value == 0) continue;
-        bool take = ranges.empty();
-        std::size_t at = 0;
-        while (!take && at <= ranges.size()) {
-            std::size_t comma = ranges.find(',', at);
-            if (comma == std::string::npos) comma = ranges.size();
-            const std::string item = ranges.substr(at, comma - at);
-            at = comma + 1;
-            if (item.empty()) continue;
-            const std::size_t colon = item.find(':');
-            if (colon == std::string::npos) {
-                take = close(t.value, std::stod(item));
-            } else {
-                const std::string lo = item.substr(0, colon), hi = item.substr(colon + 1);
-                take = (lo.empty() || t.value >= std::stod(lo) - 1e-12) &&
-                       (hi.empty() || t.value <= std::stod(hi) + 1e-12);
-            }
-        }
-        if (take) out.push_back(t);
-    }
-    if (latest && !out.empty()) out.erase(out.begin(), out.end() - 1);
-    return out;
 }
 
 class PostProcessHost final : public functionObjects::Host {
@@ -432,8 +403,8 @@ const std::vector<std::string>& classOrder() {
 }  // namespace
 
 int runPostProcess(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", timeRanges;
-    bool latest = false, noZero = false;
+    std::string caseDir = ".";
+    TimeOptions timeOpts;
     std::vector<std::string> funcSpecs;
     bool haveFunc = false;
     try {
@@ -452,11 +423,12 @@ int runPostProcess(const std::vector<std::string>& argv) {
                 for (const std::string& f : parseFuncList(value())) funcSpecs.push_back(f);
                 haveFunc = true;
             } else if (s == "-time") {
-                timeRanges = value();
+                timeOpts.ranges = value();
+                timeOpts.time = true;
             } else if (s == "-latestTime") {
-                latest = true;
+                timeOpts.latest = true;
             } else if (s == "-noZero") {
-                noZero = true;
+                timeOpts.noZero = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela postProcess [-case <dir>] -func <name(args)> | -funcs '(...)'\n"
                              "                         [-time <ranges>] [-latestTime] [-noZero]\n"
@@ -476,7 +448,7 @@ int runPostProcess(const std::vector<std::string>& argv) {
                        "then; use the solver's -postProcess option)");
         }
         std::cout << "Create time\n\n";
-        const std::vector<io::TimeDir> times = selectTimes(caseDir, timeRanges, latest, noZero);
+        const std::vector<io::TimeDir> times = selectTimeDirs(caseDir, timeOpts, &std::cout);
         if (times.empty()) io::refuse(kTool, "no time directory selected (OpenFOAM falls back to 'constant')");
         for (const io::TimeDir& td : io::listTimes(caseDir)) {
             std::error_code ec;
