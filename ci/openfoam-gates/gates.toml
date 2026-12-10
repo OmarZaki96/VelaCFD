@@ -195,6 +195,13 @@ script = "tests/utilities/mesh_conversion_validation.sh"
 estimate = 40
 
 [[gate]]
+name = "thermoUtilities"
+title = "Thermophysical utilities validation against OpenFOAM (adiabaticFlameT, equilibriumFlameT, ...)"
+shard = "utilities"
+script = "tests/utilities/thermo_utilities_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"

@@ -46,6 +46,10 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela datToFoam` | datToFoam | done |
 | `vela boxTurb` | boxTurb | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
+| `vela adiabaticFlameT` | adiabaticFlameT | done |
+| `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
+| `vela equilibriumFlameT` | equilibriumFlameT | done |
+| `vela equilibriumCO` | equilibriumCO | done |
 | `vela ansysToFoam` | ansysToFoam | done (not over an existing mesh) |
 | `vela kivaToFoam` | kivaToFoam | done (no collocated points, no cyclic wedge) |
 
@@ -1699,6 +1703,46 @@ wall, symmetry, patch and empty patches, a graded block with a
 symmetryPlane and that block's polyDualMesh (polyhedra). A must-fail
 control turns a wall into a patch in VelaCFD's copy; two runs must write
 identical bytes, and a regionCoupledWall patch must be refused.
+
+## Thermophysical utilities
+
+```bash
+vela adiabaticFlameT <controlFile> [-thermoData <file>]
+vela mixtureAdiabaticFlameT <controlFile> [-thermoData <file>]
+vela equilibriumFlameT <controlFile> [-thermoData <file>]
+vela equilibriumCO [-case <dir>]
+```
+
+OpenFOAM v1912's flame-temperature tools for janaf / perfectGas species,
+with the same output:
+
+- `adiabaticFlameT`: control file `P`, `T0`, `fuel`, `n`, `m` (the fuel is
+  CnHm). For 300 equivalence ratios 0.01 ... 3 it prints the reactant,
+  burnt and product mixtures and the adiabatic flame temperature.
+- `mixtureAdiabaticFlameT`: `P`, `T0`, `reactants ( name volFrac ... )
+  <mixture>;` and `products ( ... ) <mixture>;` (fractions summing to 1);
+  prints the adiabatic flame temperature. As in OpenFOAM, the fractions
+  weight the species as masses and the products count twice.
+- `equilibriumFlameT`: `P`, `fuel`, `n`, `m`; prints the adiabatic and
+  equilibrium (CO2 and H2O dissociation) flame temperatures for 16
+  equivalence ratios times 28 initial temperatures.
+- `equilibriumCO`: Kc at 1 bar and 3000 K of CO2 = CO + O2/2, O2 = 2 O,
+  H2O = H2 + O2/2 and H2O = H + OH, from the case's `constant/thermoData`.
+
+The first three read OpenFOAM's `etc/thermoData/thermoData`, found through
+`$FOAM_ETC` or `$WM_PROJECT_DIR/etc` (VelaCFD does not ship it);
+`-thermoData <file>` (VelaCFD only) names it directly. Species are mixed
+with OpenFOAM's specie and janafThermo arithmetic, including its quirks
+(the first species' Tcommon is kept when they differ, as OpenFOAM does
+outside debug mode).
+
+### Validation
+
+`tests/utilities/thermo_utilities_validation.sh` runs each tool and
+OpenFOAM's on the same input (CH4 and C3H8 for the flame temperatures, a
+methane and a hydrogen mixture, equilibriumCO on a case) and requires
+identical output line for line. A must-fail control gives VelaCFD a
+different T0; two runs must write identical bytes.
 
 ## boxTurb
 

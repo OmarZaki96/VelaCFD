@@ -60,6 +60,7 @@
 #include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/box_turb.hpp"
 #include "vela/utilities/foam_mesh_to_fluent.hpp"
+#include "vela/utilities/thermo_tools.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
@@ -333,6 +334,10 @@ void printHelp() {
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
+              << "  adiabaticFlameT     adiabatic flame temperature over equivalence ratios\n"
+              << "  mixtureAdiabaticFlameT adiabatic flame temperature of a mixture\n"
+              << "  equilibriumFlameT   equilibrium flame temperature (CO2/H2O dissociation)\n"
+              << "  equilibriumCO       equilibrium constants of CO2/O2/H2O dissociation\n"
               << "  ansysToFoam         convert an ANSYS input mesh to polyMesh\n"
               << "  gmshToFoam          convert a Gmsh .msh mesh to polyMesh\n"
               << "  kivaToFoam          convert a KIVA-3V grid (otape17) to polyMesh\n"
@@ -451,6 +456,14 @@ int main(int argc, char** argv) {
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "fluentMeshToFoam")
         return utilities::runFluentMeshToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "adiabaticFlameT")
+        return utilities::runAdiabaticFlameT(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mixtureAdiabaticFlameT")
+        return utilities::runMixtureAdiabaticFlameT(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "equilibriumFlameT")
+        return utilities::runEquilibriumFlameT(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "equilibriumCO")
+        return utilities::runEquilibriumCO(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamMeshToFluent")
         return utilities::runFoamMeshToFluent(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "boxTurb")
