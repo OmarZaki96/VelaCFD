@@ -255,7 +255,7 @@ const fv::volScalarField* FunctionObject::scalarField(const std::string& name) c
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
-    if (name == host_.U().name()) return &host_.U();
+    if (host_.hasU() && name == host_.U().name()) return &host_.U();
     const auto it = host_.functionObjectVectors.find(name);
     if (it != host_.functionObjectVectors.end()) return it->second;
     return host_.context().registry().vectorField(name);  // readFields

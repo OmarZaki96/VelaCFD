@@ -1195,80 +1195,211 @@ StreamFunction::StreamFunction(Host& host, std::string name, const io::Dictionar
     }
     if (!empty)
         io::refuse("functionObjects", dict.path() + ": streamFunction of a 3-D mesh (needs an empty direction)");
+    slabDir_ = normal_.x >= normal_.y && normal_.x >= normal_.z ? 0 : normal_.y >= normal_.z ? 1 : 2;
+    if (static_cast<double>(slabDir_ == 0 ? normal_.x : slabDir_ == 1 ? normal_.y : normal_.z) < 1 - 1e-6)
+        io::refuse("functionObjects", dict.path() +
+                                          ": streamFunction with an empty direction that is not a "
+                                          "coordinate axis");
+}
+
+namespace {
+double cmptOf(const Vec3& v, int d) { return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z); }
+}  // namespace
+
+// OpenFOAM v1912's walk: all points of the first boundary face without
+// flux (|phi|^2 < 1e-15, patches in order, empty ones skipped) start at 0;
+// then sweeps over the boundary faces and the internal faces give each
+// unvisited point of a face with a visited point the value of the face's
+// first visited point plus or minus the face flux, by the in-plane direction
+// of the edge between them (internal faces: only edges with a y part). A
+// sweep that visits nothing starts from another no-flux face. The result is
+// divided by the mesh thickness in the empty direction.
+void StreamFunction::execute() {
+    const PolyMesh& mesh = host_.polyMesh();
+    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
+    const std::vector<scalar> phiValues = host_.phi().values().toHost();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const std::size_t nPoints = mesh.points.size();
+    std::ostream& log = host_.log();
+    if (log_) log << "    functionObjects::streamFunction " << name_ << " calculating stream-function\n";
+    const label nInt = mesh.nInternalFaces();
+    const label nFaces = mesh.nFaces();
+    std::vector<label> patchOf(sz(nFaces - nInt), -1);
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& p = mesh.patches[pi];
+        for (label k = 0; k < p.size; ++k) patchOf[sz(p.start + k - nInt)] = static_cast<label>(pi);
+    }
+    auto skipped = [&](label pi) {
+        const std::string& t = mesh.patches[sz(pi)].type;
+        return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge";
+    };
+    double lo = 1e300, hi = -1e300;
+    for (const Vec3& x : mesh.points) {
+        lo = std::min(lo, cmptOf(x, slabDir_));
+        hi = std::max(hi, cmptOf(x, slabDir_));
+    }
+    const double thickness = nPoints ? hi - lo : 0;
+    const auto phi = [&](label f) { return static_cast<double>(phiValues[sz(f)]); };
+    const auto sign = [](double x) { return x >= 0 ? 1.0 : -1.0; };
+    // In-plane unit direction from a to b (zero for edges along the empty
+    // direction).
+    const auto edgeHat = [&](label a, label b) {
+        double e[3];
+        for (int d = 0; d < 3; ++d) e[d] = cmptOf(mesh.points[sz(b)], d) - cmptOf(mesh.points[sz(a)], d);
+        e[slabDir_] = 0;
+        const double m = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+        for (double& x : e) x = m < 1e-150 ? 0 : x / m;
+        return std::array<double, 3>{e[0], e[1], e[2]};
+    };
+    const auto unitArea = [&](label f) {
+        const Vec3& a = geo.faceAreas[sz(f)];
+        const double m = std::sqrt(static_cast<double>(dot(a, a)));
+        return std::array<double, 2>{cmptOf(a, 0) / m, cmptOf(a, 1) / m};
+    };
+    constexpr double vSmall = 1e-300;
+    psi_.assign(nPoints, 0.0);
+    std::vector<char> seen(nPoints, 0);
+    long long nVisited = 0, nVisitedOld = 0;
+    bool finished = true;
+    do {
+        bool found = false;
+        for (std::size_t pi = 0; pi < mesh.patches.size() && !found; ++pi) {
+            const Patch& p = mesh.patches[pi];
+            if (p.type == "empty") continue;
+            for (label k = 0; k < p.size; ++k) {
+                const label f = p.start + k;
+                if (phi(f) * phi(f) >= 1e-15) continue;
+                const label* fp = mesh.face(f);
+                const label n = mesh.faceSize(f);
+                found = true;
+                for (label i = 0; i < n; ++i) found = found && !seen[sz(fp[i])];
+                if (!found) continue;
+                if (log_) log << "        Zero face: patch: " << pi << " face: " << k << "\n";
+                for (label i = 0; i < n; ++i) {
+                    psi_[sz(fp[i])] = 0;
+                    seen[sz(fp[i])] = 1;
+                    ++nVisited;
+                }
+                break;
+            }
+        }
+        if (!found) {
+            if (log_) log << "        Zero flux boundary face not found. Using cell as a reference.\n";
+            std::vector<label> pts;
+            for (label f = 0; f < nFaces && mesh.nCells > 0; ++f) {
+                if (mesh.owner[sz(f)] != 0 && !(f < nInt && mesh.neighbour[sz(f)] == 0)) continue;
+                for (label i = 0; i < mesh.faceSize(f); ++i) pts.push_back(mesh.face(f)[i]);
+            }
+            std::sort(pts.begin(), pts.end());
+            pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+            for (label q : pts)
+                if (seen[sz(q)])
+                    io::refuse("functionObjects", dict_.path() +
+                                                      ": streamFunction finds no initialisation face "
+                                                      "or cell (OpenFOAM stops with a fatal error)");
+            for (label q : pts) {
+                psi_[sz(q)] = 0;
+                seen[sz(q)] = 1;
+                ++nVisited;
+            }
+        }
+        do {
+            finished = true;
+            for (label f = nInt; f < nFaces; ++f) {
+                const label* fp = mesh.face(f);
+                const label n = mesh.faceSize(f);
+                label from = -1;
+                for (label i = 0; i < n && from < 0; ++i)
+                    if (seen[sz(fp[i])]) from = fp[i];
+                if (from < 0) {
+                    finished = false;
+                    continue;
+                }
+                const label pi = patchOf[sz(f - nInt)];
+                if (skipped(pi)) continue;
+                const double base = psi_[sz(from)];
+                const auto nHat = unitArea(f);
+                for (label i = 0; i < n; ++i) {
+                    const label q = fp[i];
+                    if (seen[sz(q)]) continue;
+                    const auto e = edgeHat(from, q);
+                    double s = 0;
+                    if (e[1] > vSmall) {
+                        s = sign(nHat[0]);
+                    } else if (e[1] < -vSmall) {
+                        s = -sign(nHat[0]);
+                    } else if (e[0] > vSmall) {
+                        s = sign(nHat[1]);
+                    } else if (e[0] < -vSmall) {
+                        s = -sign(nHat[1]);
+                    } else {
+                        continue;
+                    }
+                    seen[sz(q)] = 1;
+                    ++nVisited;
+                    psi_[sz(q)] = base + phi(f) * s;
+                }
+            }
+            for (label f = 0; f < nInt; ++f) {
+                const label* fp = mesh.face(f);
+                const label n = mesh.faceSize(f);
+                label from = -1;
+                for (label i = 0; i < n && from < 0; ++i)
+                    if (seen[sz(fp[i])]) from = fp[i];
+                if (from < 0) {
+                    finished = false;
+                    continue;
+                }
+                const double base = psi_[sz(from)];
+                const auto nHat = unitArea(f);
+                for (label i = 0; i < n; ++i) {
+                    const label q = fp[i];
+                    if (seen[sz(q)]) continue;
+                    const auto e = edgeHat(from, q);
+                    double s = 0;
+                    if (e[1] > vSmall) {
+                        s = sign(nHat[0]);
+                    } else if (e[1] < -vSmall) {
+                        s = -sign(nHat[0]);
+                    } else {
+                        continue;
+                    }
+                    seen[sz(q)] = 1;
+                    ++nVisited;
+                    psi_[sz(q)] = base + phi(f) * s;
+                }
+            }
+            if (nVisited == nVisitedOld) {
+                // No newline, as OpenFOAM writes it.
+                if (log_)
+                    log << "        Exhausted a seed, looking for new seed (this is correct for multiply "
+                           "connected domains).";
+                break;
+            }
+            nVisitedOld = nVisited;
+        } while (!finished);
+    } while (!finished);
+    for (double& x : psi_) x /= thickness;
+    computed_ = true;
 }
 
 void StreamFunction::write() {
+    if (!computed_) execute();
     const PolyMesh& mesh = host_.polyMesh();
-    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
-    const std::vector<scalar> phi = host_.phi().values().toHost();
-    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
-    const std::size_t nPoints = mesh.points.size();
-    // Edges of the non-empty faces: psi(b) - psi(a) = flux per unit depth for
-    // in-plane edges (oriented so (b - a) x normal is along Sf), 0 for edges
-    // along the empty direction.
-    std::vector<std::vector<std::pair<label, double>>> adj(nPoints);
-    std::vector<char> emptyFace(sz(mesh.nFaces()), 0);
-    for (const Patch& p : mesh.patches) {
-        if (p.type == "empty")
-            for (label k = 0; k < p.size; ++k) emptyFace[sz(p.start + k)] = 1;
-    }
-    for (label f = 0; f < mesh.nFaces(); ++f) {
-        if (emptyFace[sz(f)]) continue;
-        const label* fp = mesh.face(f);
-        const label n = mesh.faceSize(f);
-        const Vec3 Sf = geo.faceAreas[sz(f)];
-        for (label i = 0; i < n; ++i) {
-            label a = fp[i], b = fp[(i + 1) % n];
-            Vec3 e = mesh.points[sz(b)] - mesh.points[sz(a)];
-            const double le = static_cast<double>(mag(e));
-            double d = 0;
-            if (std::abs(static_cast<double>(dot(e, normal_))) < 0.5 * le) {
-                if (dot(cross(e, normal_), Sf) < 0) {
-                    std::swap(a, b);
-                    e = -e;
-                }
-                const double depth = static_cast<double>(mag(Sf)) / le;
-                d = static_cast<double>(phi[sz(f)]) / depth;
-            }
-            adj[sz(a)].push_back({b, d});
-            adj[sz(b)].push_back({a, -d});
-        }
-    }
-    // Seed: the first point of the first boundary face without flux.
-    label seed = -1;
-    for (label f = mesh.nInternalFaces(); f < mesh.nFaces() && seed < 0; ++f) {
-        if (!emptyFace[sz(f)] && std::abs(static_cast<double>(phi[sz(f)])) < 1e-15) seed = mesh.face(f)[0];
-    }
-    if (seed < 0) {
-        io::refuse("functionObjects", dict_.path() + ": streamFunction of a mesh without a no-flux boundary face");
-    }
-    std::vector<double> psi(nPoints, 0.0);
-    std::vector<char> seen(nPoints, 0);
-    std::vector<label> queue{seed};
-    seen[sz(seed)] = 1;
-    for (std::size_t q = 0; q < queue.size(); ++q) {
-        const label a = queue[q];
-        for (const auto& [b, d] : adj[sz(a)]) {
-            if (seen[sz(b)]) continue;
-            seen[sz(b)] = 1;
-            psi[sz(b)] = psi[sz(a)] + d;
-            queue.push_back(b);
-        }
-    }
     io::FieldData out;
     out.name = result_;
     out.className = "pointScalarField";
     out.nComponents = 1;
     out.dimensions = dimensionsOf(phi_);
     out.internalUniform = false;
-    out.internal = psi;
+    out.internal = psi_;
     for (const Patch& p : mesh.patches) {
         io::PatchFieldData pd;
         pd.name = p.name;
         pd.type = p.type == "empty" || p.type == "symmetryPlane" || p.type == "symmetry" ? p.type : "calculated";
         out.patches.push_back(std::move(pd));
     }
-    if (log_) host_.log() << "    functionObjects::streamFunction " << name_ << " writing field " << result_ << "\n";
+    if (log_) host_.log() << "    functionObjects::streamFunction " << name_ << " writing field: " << result_ << "\n";
     writeField(out);
 }
 

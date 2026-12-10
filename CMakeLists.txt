@@ -272,6 +272,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_mesh_convert.cpp
   src/utilities/surface_feature_convert.cpp
   src/utilities/refinement_level.cpp
+  src/utilities/post_process.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp

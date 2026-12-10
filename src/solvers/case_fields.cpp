@@ -53,8 +53,7 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "noSlip" || type == "empty" || type == "symmetryPlane" ||
-             type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" || type == "wedge" ||
-             type == "cyclic");
+             type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }

@@ -924,6 +924,35 @@ need refining to keep the 2:1 rule go to cellSet `refCells`. `-readLevel` is
 refused. Validated in the `refinementLevel` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## postProcess
+
+```bash
+vela postProcess [-case <dir>] -func '<name>(<args>)' | -funcs '(<name> ...)'
+                 [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Runs function objects on the fields of existing time directories without a
+solver, as OpenFOAM's postProcess does. Each name is looked up as
+`system/<name>` first (the dictionary `<name>` in it, else the whole file),
+else as a built-in configuration (`mag(U)`, `components(U)`, `vorticity`,
+`enstrophy`, `streamFunction`, `CourantNo`, `cellMax`, ...). Positional
+arguments set `field`/`fields`, named ones (`name=value`) set entries. Only
+the fields the functions name (their arguments, else their `field` or
+`fields` entry) are read at each time, and the log lists them as OpenFOAM
+does. All times are processed by default.
+
+Refused: running the controlDict functions without `-func`/`-funcs`, a named
+field missing at a selected time (OpenFOAM warns and its function fails
+there), fields other than volScalarField, volVectorField and
+surfaceScalarField, functions that need a solver's models (turbulence,
+transport, linear solvers; run those with the solver's `-postProcess`
+option), `ddt`/`ddt2`, and any function that would skip or approximate part
+of its work (for example sets with `interpolationScheme cellPointFace`).
+On the Debian/Ubuntu v1912 build, `Lambda2` hits that build's tensor product
+aliasing defect, so its output differs from VelaCFD's (which is exact).
+Validated in the `postProcess` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

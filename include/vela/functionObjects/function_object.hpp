@@ -68,6 +68,9 @@ public:
 
     // Fields of the solver and its transport model.
     virtual const fv::volVectorField& U() const = 0;
+    // False when the host has no velocity field (standalone postProcess
+    // without U read): U() must not be called then.
+    virtual bool hasU() const { return true; }
     virtual const fv::volScalarField& p() const = 0;
     virtual const fv::surfaceScalarField& phi() const = 0;
     virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;

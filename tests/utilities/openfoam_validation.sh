@@ -167,6 +167,12 @@
 #                 against the utility: patchPoints/patchFaces bytes for the
 #                 two tutorials that call it, -region, -commsDir and a
 #                 regular-expression group
+#   postProcess   `vela postProcess` against postProcess: log and written
+#                 fields/tables for the solved cavity (field expressions,
+#                 streamFunction, CourantNo, cell centres/volumes, min/max,
+#                 system/<name> dictionaries with arguments, -time,
+#                 -latestTime, -noZero), boxTurb16 enstrophy, the shockTube
+#                 and hartmann sample tutorials; control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -3574,6 +3580,71 @@ if selected refinementLevel; then
     rl binary binary
     # Must-fail control: VelaCFD runs on the nested mesh, OpenFOAM on the other.
     rl control once nested
+    rm -rf "${S:?}"
+fi
+if selected postProcess; then
+    S=$WORK/pp-cases
+    rm -rf "${S:?}" && mkdir -p "$S/shim"
+    # OpenFOAM v1912 as packaged by Ubuntu 24.04 aborts reading function
+    # objects (dictionary::digest); a fixed digest is preloaded.
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        >"$S/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$S/shim/libdigest.so" "$S/shim/digest.c"
+    PP_PRELOAD="$S/shim/libdigest.so"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1)
+    # A function dictionary as a whole file and one inside a file of its name.
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object magP; }\ntype mag; libs ("libfieldFunctionObjects.so"); field p; executeControl writeTime; writeControl writeTime;\n' >"$S/cavity/system/magP"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object myMag; }\nmyMag { type magSqr; libs ("libfieldFunctionObjects.so"); field p; result sq; }\n' >"$S/cavity/system/myMag"
+    cp -r "$TUT/DNS/dnsFoam/boxTurb16" "$S/boxTurb16"
+    (cd "$S/boxTurb16" && blockMesh >/dev/null 2>&1 && boxTurb >/dev/null 2>&1 && dnsFoam >/dev/null 2>&1)
+    cp -r "$TUT/compressible/sonicFoam/laminar/shockTube" "$S/shockTube"
+    (cd "$S/shockTube" && cp -r 0.orig 0 && blockMesh >/dev/null 2>&1 && setFields >/dev/null 2>&1 &&
+        LD_PRELOAD="$PP_PRELOAD" sonicFoam >/dev/null 2>&1)
+    cp -r "$TUT/electromagnetics/mhdFoam/hartmann" "$S/hartmann"
+    sed -i 's/^endTime .*/endTime 0.2;/; s/^writeInterval .*/writeInterval 20;/' "$S/hartmann/system/controlDict"
+    (cd "$S/hartmann" && blockMesh >/dev/null 2>&1 && LD_PRELOAD="$PP_PRELOAD" mhdFoam >/dev/null 2>&1)
+    # A copy of the cavity whose last velocity field is scaled (control).
+    cp -r "$S/cavity" "$S/cavityScaled"
+    python3 - "$S/cavityScaled/0.5/U" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split('\n')
+k = next(i for i, l in enumerate(lines) if l.startswith('(') and len(l.split()) == 3)
+x = lines[k][1:-1].split()
+lines[k] = '(' + ' '.join(repr(float(v) * 1.001) for v in x) + ')'
+open(p, 'w').write('\n'.join(lines))
+PY
+    pp() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/$c" "$S/$n.of" && cp -r "$S/$vc" "$S/$n.vela"
+        (cd "$S/$n.of" && LD_PRELOAD="$PP_PRELOAD" postProcess "$@" >log.postProcess 2>&1) ||
+            { echo "FAIL postProcess_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" postProcess "$@" >log.postProcess 2>&1) ||
+            { echo "FAIL postProcess_$n: vela failed:"; tail -3 "$S/$n.vela/log.postProcess"; fail=1; return; }
+        local ok=1
+        diff <(sed -n '/^Create time/,$p' "$S/$n.of/log.postProcess") "$S/$n.vela/log.postProcess" >/dev/null || ok=0
+        python3 "$HERE/compare_trees.py" "$S/$n.of" "$S/$n.vela" log.postProcess >/dev/null || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   postProcess_$n (must-fail control failed as it should)"
+            else echo "FAIL postProcess_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   postProcess_$n"
+        else echo "FAIL postProcess_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+    }
+    pp fields cavity cavity -funcs '(enstrophy "mag(U)" "components(U)" vorticity Q "grad(p)" "grad(U)" "div(phi)" flowType lambVector "add(p,p)" "subtract(U,U)")' -time 0.3:0.5
+    pp flux cavity cavity -funcs '(streamFunction CourantNo)' -noZero
+    pp mesh cavity cavity -funcs '(writeCellCentres writeCellVolumes)' -latestTime
+    pp minMax cavity cavity -funcs '(cellMax cellMin minMaxMagnitude minMaxComponents)' -time '0.1,0.5'
+    pp systemDicts cavity cavity -funcs '(magP "myMag(U)")' -time 0.4:
+    pp boxTurb16 boxTurb16 boxTurb16 -func enstrophy -time 9:
+    pp shockTube shockTube shockTube -func sample -noZero
+    pp hartmann hartmann hartmann -func sample
+    # Must-fail control: VelaCFD reads a velocity scaled by 1.001.
+    pp control cavity cavityScaled -func 'mag(U)' -latestTime
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
