@@ -89,12 +89,12 @@ jobs:
         (github.event.label.name == 'gpu-compare' || github.event.label.name == 'gpu-compare-runpod'))
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Build VelaCFD
         run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev procps
           src=.
           if [ -n "$VELA_REF" ]; then
             apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
@@ -103,7 +103,13 @@ jobs:
             src=/opt/vela/src; echo "Building VelaCFD at $VELA_REF"
           fi
           cmake -S "$src" -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
-            -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
+            -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static \
+            -DCMAKE_CUDA_COMPILER_LAUNCHER="$PWD/ci/gpu/compare/timed_cc.sh"
+          # Every 5 minutes, list the compiler processes that are still running
+          # (a translation unit that never finishes shows by name).
+          ( while sleep 300; do echo "[tu-running] $(date -u +%H:%M)"
+              ps -eo etimes=,args= | grep -E 'cicc|ptxas|cudafe' | grep -v grep | cut -c1-240; done ) &
+          mon=$!; trap 'kill $mon 2>/dev/null || true' EXIT
           cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
           cmake --build /opt/vela/build -j"$(nproc)" --target vela_cli || echo "no vela_cli target (older ref)"
           for ref in $VELA_ALT_REFS; do
