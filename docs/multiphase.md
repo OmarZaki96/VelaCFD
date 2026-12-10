@@ -706,6 +706,12 @@ cells), with linear solvers at 1e-13, writing every step:
 | dahlGeneral | general relative velocity (residualAlpha 5e-4) | 20 | ~3e-10 |
 | dahlExplicit | explicit MULES, 3 alpha sub-cycles | 20 | ~3e-10 |
 | dahlPredictor | momentum predictor, 2 outer correctors | 20 | ~8e-12 |
+| tank3D | the 3-D tutorial (19166 cells, translatingWallVelocity walls, neighbours unsorted within an owner), reconstruct defect emulated (`tensor`) | 2 | ~5e-11 |
+
+The tank3D tutorial does not run in the Debian v1912 build: its
+`fvc::reconstruct` defect makes the velocities blow up from the first step
+of 0.5 s, so only those two steps are compared (VelaCFD without the
+emulation runs the tutorial normally).
 
 The numbers are the largest difference of `alpha.sludge`, `p_rgh`, `p`, `U`,
 `phi`, `Udm` (and `k`, `epsilon`, `nut` when turbulent) relative to their

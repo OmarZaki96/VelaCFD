@@ -248,7 +248,7 @@ name = "driftFlux"
 title = "Drift-flux (driftFluxFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/drift_flux_openfoam_validation.sh"
-estimate = 168
+estimate = 190
 
 [[gate]]
 name = "twoLiquid"

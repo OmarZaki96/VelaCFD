@@ -75,8 +75,11 @@ example `0/U: boundaryField/outlet/value has 6 values but the patch has 3 faces`
 `owner`, `neighbour` (also the old layout padded with `-1`) and `boundary`,
 ASCII or binary, plain or gzip, and `cellZones` / `faceZones` / `pointZones`
 when present. The result is a `vela::PolyMesh`: CSR face-vertex arrays and
-flat `owner`/`neighbour` arrays, already in the internal-faces-first,
-upper-triangular order that `FvMesh` uploads to the GPU. Labels are checked
+flat `owner`/`neighbour` arrays, in the internal-faces-first order that
+`FvMesh` uploads to the GPU. Internal faces must be sorted by owner; within
+one owner the neighbours may come in any order, as OpenFOAM accepts
+(checkMesh only reports such faces; the driftFluxFoam tank3D tutorial mesh
+has them). Labels are checked
 to fit in 32 bits. `MeshExtras` keeps patch groups (`inGroups`), extra patch
 entries (`neighbourPatch`, `transform`, ...) and zones, and is written back
 unchanged by `writePolyMesh`.

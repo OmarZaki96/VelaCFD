@@ -483,6 +483,19 @@ private:
 // rotatingWallVelocity: the velocity of a wall turning at omega(t) about
 // the axis through origin, without its normal component:
 // U = -omega (Cf - origin) x a, minus n (n . U).
+// translatingWallVelocity: U = U(t) - n (n & U(t)) (a Function1 of time;
+// the normal part removed for walls that are not flat). OpenFOAM evaluates
+// it at construction, so the file's value is not used.
+class TranslatingWallVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    TranslatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    void set();
+    std::unique_ptr<Function1<Vec3>> U_;
+};
+
 class RotatingWallVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     RotatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);

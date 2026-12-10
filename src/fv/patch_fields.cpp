@@ -632,6 +632,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "noSlip",
             "movingWallVelocity",
             "rotatingWallVelocity",
+            "translatingWallVelocity",
             "fixedShearStress",
             "cylindricalInletVelocity",
             "swirlInletVelocity",
@@ -1024,6 +1025,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "adjointOutletVelocity") return std::make_unique<AdjointOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "SRFFreestreamVelocity") return std::make_unique<SrfFreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "rotatingWallVelocity") return std::make_unique<RotatingWallVelocityPatchField>(ctx, patchi, spec);
+        if (t == "translatingWallVelocity")
+            return std::make_unique<TranslatingWallVelocityPatchField>(ctx, patchi, spec);
         if (t == "fixedShearStress") return std::make_unique<FixedShearStressPatchField>(ctx, patchi, spec);
         if (t == "cylindricalInletVelocity")
             return std::make_unique<CylindricalInletVelocityPatchField>(ctx, patchi, spec);
@@ -1033,7 +1036,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "surfaceNormalFixedValue" || t == "freestreamVelocity" || t == "fluxCorrectedVelocity" ||
             t == "interstitialInletVelocity" || t == "freestreamVelocity" || t == "partialSlip" ||
             t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" || t == "SRFWallVelocity" ||
-            t == "SRFFreestreamVelocity" || t == "adjointOutletVelocity" || t == "rotatingWallVelocity" ||
+            t == "SRFFreestreamVelocity" || t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "translatingWallVelocity" ||
             t == "cylindricalInletVelocity" || t == "swirlInletVelocity" || t == "fixedShearStress" ||
             t == "pressureInletOutletParSlipVelocity" || t == "fixedNormalInletOutletVelocity" ||
             t == "variableHeightFlowRateInletVelocity" || t == "outletPhaseMeanVelocity")

@@ -1386,6 +1386,33 @@ void RotatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
                        omega_->value(ctx_.registry().time()), refValue().data());
 }
 
+// ------------------------------------------------ translatingWallVelocity
+namespace {
+void translatingWallKernel(const FvMeshView m, label start, label n, Vec3 U, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            rv[i] = U - nf * dot(nf, U);
+        });
+}
+}  // namespace
+
+TranslatingWallVelocityPatchField::TranslatingWallVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "translatingWallVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "translatingWallVelocity");
+    U_ = Function1<Vec3>::New("U", d);
+    set();
+}
+
+void TranslatingWallVelocityPatchField::set() {
+    if (size_ == 0) return;
+    translatingWallKernel(ctx_.mesh().view(), start_, size_, U_->value(ctx_.registry().time()), refValue().data());
+}
+
+void TranslatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) { set(); }
+
 // ------------------------------------------------ cylindricalInletVelocity
 namespace {
 void cylindricalInletKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar axial, scalar radial,
