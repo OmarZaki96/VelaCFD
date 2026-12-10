@@ -27,6 +27,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -1073,6 +1074,334 @@ private:
     volVectorField force_;  // force per unit volume, written as <name>:rotorForce
 };
 
+// ============================================================== directional pressure gradient
+
+// Rotation taking unit vector n1 onto n2, with OpenFOAM's operation order
+// (transform.H): the mirror tensor for opposite vectors.
+Tensor directionRotation(const Vec3& n1, const Vec3& n2) {
+    const scalar s = dot(n1, n2);
+    const Vec3 n3 = cross(n1, n2);
+    const scalar m = magSqr(n3);
+    if (m > scalar(1e-15)) {
+        const scalar k = 1 - s;
+        const auto t = [&](scalar d, scalar a, scalar b, scalar p, scalar q, scalar r, scalar u) {
+            return (s * d + (k * (a * b)) / m) + (p * q - r * u);
+        };
+        return Tensor(t(1, n3.x, n3.x, n2.x, n1.x, n1.x, n2.x), t(0, n3.x, n3.y, n2.x, n1.y, n1.x, n2.y),
+                      t(0, n3.x, n3.z, n2.x, n1.z, n1.x, n2.z), t(0, n3.y, n3.x, n2.y, n1.x, n1.y, n2.x),
+                      t(1, n3.y, n3.y, n2.y, n1.y, n1.y, n2.y), t(0, n3.y, n3.z, n2.y, n1.z, n1.y, n2.z),
+                      t(0, n3.z, n3.x, n2.z, n1.x, n1.z, n2.x), t(0, n3.z, n3.y, n2.z, n1.y, n1.z, n2.y),
+                      t(1, n3.z, n3.z, n2.z, n1.z, n1.z, n2.z));
+    }
+    if (s < 0) {
+        return Tensor(1 + 2 * n1.x * n2.x, 2 * n1.x * n2.y, 2 * n1.x * n2.z, 2 * n1.y * n2.x, 1 + 2 * n1.y * n2.y,
+                      2 * n1.y * n2.z, 2 * n1.z * n2.x, 2 * n1.z * n2.y, 1 + 2 * n1.z * n2.z);
+    }
+    return Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
+}
+
+// directionalPressureGradientExplicitSource: a momentum source on a cell
+// zone that turns the flow arriving through a face zone towards flowDir and
+// applies a pressure drop (DarcyForchheimer, constant or a table of the
+// volumetric flow rate through the face zone). Per cell: the source is
+// gradP0 + dGradP + gradPporous; each correct(U) adds
+// relaxationFactor*(R.Uf - U)/rAU to dGradP (Uf: area-weighted velocity of
+// the cells upstream of the cell's face-zone faces, R rotates Uf onto
+// flowDir), each constrain folds dGradP into gradP0 and takes rAU = 1/A.
+// Corrections run on the host: the option has one value per zone cell.
+class DirectionalPressureGradient final : public FvOption {
+public:
+    DirectionalPressureGradient(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        const io::Dictionary& cd = coeffs();
+        sel_.read(cd, host_);
+        const std::string model = cd.get<std::string>("model");
+        if (model == "DarcyForchheimer") {
+            model_ = Model::darcy;
+        } else if (model == "constant") {
+            model_ = Model::constant;
+        } else if (model == "volumetricFlowRateTable") {
+            model_ = Model::table;
+        } else {
+            throw std::runtime_error(cd.path() + "/model: unknown model " + model +
+                                     " (volumetricFlowRateTable, constant, DarcyForchheimer)");
+        }
+        flowDir_ = cd.get<Vec3>("flowDir");
+        flowDir_ = flowDir_ / mag(flowDir_);
+        auto names = cd.get<std::vector<std::string>>("fields");
+        if (names.size() != 1) throw std::runtime_error(cd.path() + "/fields: the source applies to one field");
+        setFieldNames(std::move(names));
+        relax_ = cd.getOrDefault<scalar>("relaxationFactor", scalar(0.3));
+        if (model_ == Model::table) {
+            readTable(cd);
+        } else if (model_ == Model::constant) {
+            pressureDrop_ = cd.get<scalar>("pressureDrop");
+        } else {
+            D_ = cd.get<scalar>("D");
+            I_ = cd.get<scalar>("I");
+            length_ = cd.get<scalar>("length");
+        }
+        const label n = sel_.size();
+        gradP0_.assign(n, Vec3{});
+        dGradP_.assign(n, Vec3{});
+        gradPporous_.assign(n, Vec3{});
+        const fs::path pf = fs::path(host.caseDir) / host.startTime / host.region / "uniform" / (name_ + "Properties");
+        if (fs::exists(pf)) {
+            host.log << "    Reading pressure gradient from file\n";
+            io::ParseOptions po;
+            po.caseDir = host.caseDir;
+            const io::Dictionary d = io::readDictionary(pf.string(), po);
+            auto g = d.get<std::vector<Vec3>>("gradient");
+            if (static_cast<label>(g.size()) != n)
+                throw std::runtime_error(pf.string() + ": gradient has " + std::to_string(g.size()) + " values for " +
+                                         std::to_string(n) + " cells");
+            gradP0_ = std::move(g);
+        }
+        setupZone(cd.get<std::string>("faceZone"), cd.path());
+        su_.resize(n);
+        upload();
+    }
+
+    void addSup(fvVectorMatrix& eqn, label) override {
+        const FvView v = eqn.context().view();
+        const label* cells = sel_.dev.data();
+        const Vec3* su = su_.data();
+        Vec3* src = eqn.source().data();
+        parallel_for(
+            sel_.size(), VELA_LAMBDA(label i) {
+                const label c = cells[i];
+                src[c] += v.m.V[c] * su[i];
+            });
+    }
+    void constrain(fvVectorMatrix& eqn, label) override {
+        Array<scalar> A = eqn.A();
+        const std::vector<scalar> a = A.toHost();
+        rAU_.resize(sel_.size());
+        for (label i = 0; i < sel_.size(); ++i) rAU_[i] = scalar(1) / a[sel_.cells[i]];
+        for (label i = 0; i < sel_.size(); ++i) {
+            gradP0_[i] += dGradP_[i];
+            dGradP_[i] = Vec3{};
+        }
+        upload();
+    }
+    void correct(volVectorField& U) override {
+        if (rAU_.empty()) throw std::runtime_error(name_ + ": correct before the momentum equation was assembled");
+        const label n = sel_.size();
+        const std::vector<Vec3> Uh = U.internal().toHost();
+        std::vector<scalar> magUn(n);
+        for (label i = 0; i < n; ++i) magUn[i] = mag(Uh[sel_.cells[i]]);
+        const bool comp = host_.rho != nullptr;
+        if (model_ == Model::darcy) {
+            if (comp) {
+                if (!host_.mu) throw std::runtime_error(name_ + ": no dynamic viscosity");
+                const std::vector<scalar> mu = host_.mu->internal().toHost();
+                const std::vector<scalar> rho = host_.rho->internal().toHost();
+                for (label i = 0; i < n; ++i) {
+                    const label c = sel_.cells[i];
+                    const scalar t = D_ * mu[c] + ((I_ * scalar(0.5)) * rho[c]) * magUn[i];
+                    gradPporous_[i] = ((-flowDir_) * t) * magUn[i] * length_;
+                }
+            } else {
+                if (!(host_.nu > 0))
+                    io::refuse("fvOptions",
+                               coeffs().path() + ": DarcyForchheimer needs a constant laminar viscosity (Newtonian)");
+                for (label i = 0; i < n; ++i) {
+                    const scalar t = D_ * host_.nu + (I_ * scalar(0.5)) * magUn[i];
+                    gradPporous_[i] = ((-flowDir_) * t) * magUn[i] * length_;
+                }
+            }
+        } else if (model_ == Model::constant) {
+            for (label i = 0; i < n; ++i) gradPporous_[i] = (-flowDir_) * pressureDrop_;
+        } else {
+            const surfaceScalarField* phi = host_.phi ? host_.phi() : nullptr;
+            if (!phi) throw std::runtime_error(name_ + ": the solver provides no flux");
+            const std::vector<scalar> ph = phi->values().toHost();
+            scalar total = 0;
+            for (label f : flowFaces_) total += ph[f];
+            total = parallel::sum(total);
+            double rate = std::fabs(total);
+            if (comp) {
+                const std::vector<scalar> rho = host_.rho->internal().toHost();
+                scalar sRV = 0, sV = 0;
+                for (label i = 0; i < n; ++i) {
+                    sRV += rho[sel_.cells[i]] * cellV_[i];
+                    sV += cellV_[i];
+                }
+                sRV = parallel::sum(sRV);
+                sV = parallel::sum(sV);
+                rate = rate / (sRV / sV);
+            }
+            const scalar dp = tableValue(rate);
+            for (label i = 0; i < n; ++i) gradPporous_[i] = (-flowDir_) * dp;
+        }
+
+        // Area-weighted upstream velocity of each zone cell.
+        std::vector<Vec3> Uf(n);
+        std::vector<scalar> w(n, 0);
+        std::vector<Vec3> Ub;
+        if (hasBoundaryLinks_) Ub = U.boundary().toHost();
+        for (const auto& lf : links_) {
+            Uf[lf.local] += (lf.upstream >= 0 ? Uh[lf.upstream] : Ub[lf.bface]) * lf.magSf;
+            w[lf.local] += lf.magSf;
+        }
+        for (label i = 0; i < n; ++i) {
+            Uf[i] /= w[i];
+            const Vec3 Un = Uf[i] / (mag(Uf[i]) + scalar(1e-15));
+            const Tensor R = directionRotation(Un, flowDir_);
+            dGradP_[i] += (relax_ * (dot(R, Uf[i]) - Uh[sel_.cells[i]])) / rAU_[i];
+        }
+        upload();
+    }
+    void write(const std::string& timeDir) const override {
+        const fs::path dir = fs::path(timeDir) / "uniform";
+        fs::create_directories(dir);
+        io::WriteOptions wo;
+        std::string s =
+            io::fileHeader("dictionary", fs::path(timeDir).filename().string() + "/uniform", name_ + "Properties", wo);
+        std::vector<double> g;
+        g.reserve(3 * gradP0_.size());
+        for (std::size_t i = 0; i < gradP0_.size(); ++i) {
+            const Vec3 x = gradP0_[i] + dGradP_[i];
+            g.insert(g.end(), {double(x.x), double(x.y), double(x.z)});
+        }
+        s += "gradient        ";
+        io::appendScalarList(s, g.data(), gradP0_.size(), 3, wo);
+        while (!s.empty() && s.back() == '\n') s.pop_back();
+        s += ";\n\n" + io::fileFooter();
+        io::writeFileContents((dir / (name_ + "Properties")).string(), s, false);
+    }
+
+private:
+    enum class Model { table, constant, darcy };
+    struct Link {
+        label local, upstream, bface;  // upstream cell, or boundary face (upstream -1)
+        scalar magSf;
+    };
+
+    void setupZone(const std::string& zone, const std::string& where) {
+        const auto& zs = host_.extras.faceZones;
+        const io::Zone* z = nullptr;
+        for (const auto& fz : zs)
+            if (fz.name == zone) z = &fz;
+        if (!z) {
+            std::string list;
+            for (const auto& fz : zs) list += (list.empty() ? "" : " ") + fz.name;
+            throw std::runtime_error(where + "/faceZone: unknown face zone " + zone + " (face zones: " + list + ")");
+        }
+        const PolyMesh& pm = host_.polyMesh;
+        const MeshGeometry g = computeGeometry(pm);
+        const label nPolyInt = pm.nInternalFaces();
+        const label nFvInt = host_.ctx.nInternalFaces();
+        std::vector<label> local(pm.nCells, -1);
+        for (label i = 0; i < sel_.size(); ++i) local[sel_.cells[i]] = i;
+        std::vector<char> has(sel_.size(), 0);
+        cellV_.resize(sel_.size());
+        for (label i = 0; i < sel_.size(); ++i) cellV_[i] = g.cellVolumes[sel_.cells[i]];
+        for (std::size_t k = 0; k < z->labels.size(); ++k) {
+            const label f = z->labels[k];
+            const bool flip = k < z->flipMap.size() && z->flipMap[k];
+            if (f < nPolyInt) {
+                flowFaces_.push_back(f);
+                // OpenFOAM faceZone: unflipped faces have the master
+                // (downstream) cell on the neighbour side.
+                const label mc = flip ? pm.owner[f] : pm.neighbour[f];
+                const label sc = flip ? pm.neighbour[f] : pm.owner[f];
+                if (local[mc] < 0)
+                    throw std::runtime_error(where + ": cell " + std::to_string(mc) + " (upstream side of face " +
+                                             std::to_string(f) + " of face zone " + zone +
+                                             ") is not in the selected cells");
+                links_.push_back({local[mc], sc, -1, mag(g.faceAreas[f])});
+                has[local[mc]] = 1;
+                continue;
+            }
+            const label pi = pm.whichPatch(f);
+            const std::string& pt = host_.extras.patches[pi].type;
+            if (host_.ctx.coupledPatch(pi) || pt == "processor" || pt == "cyclic" || pt == "cyclicAMI")
+                io::refuse("fvOptions", where + "/faceZone: face zone " + zone + " has faces on coupled patch " +
+                                            host_.extras.patches[pi].name);
+            if (pt == "empty") continue;
+            if (!flip)
+                io::refuse("fvOptions", where + "/faceZone: face zone " + zone +
+                                            " has boundary faces pointing out of the mesh (OpenFOAM reads outside "
+                                            "the mesh there)");
+            if (local[pm.owner[f]] < 0)
+                throw std::runtime_error(where + ": cell " + std::to_string(pm.owner[f]) + " of face zone " + zone +
+                                         " is not in the selected cells");
+            // Flipped boundary face: the patch value is upstream.
+            links_.push_back({local[pm.owner[f]], -1, f - nPolyInt, mag(g.faceAreas[f])});
+            has[local[pm.owner[f]]] = 1;
+            hasBoundaryLinks_ = true;
+            flowFaces_.push_back(f - nPolyInt + nFvInt);
+        }
+        for (label i = 0; i < sel_.size(); ++i)
+            if (!has[i])
+                io::refuse("fvOptions", where + ": cell " + std::to_string(sel_.cells[i]) +
+                                            " is downstream of no face of face zone " + zone +
+                                            " (OpenFOAM's source is not a number there)");
+    }
+
+    void readTable(const io::Dictionary& cd) {
+        std::string file = cd.get<std::string>("file");
+        for (const char* pre : {"$FOAM_CASE", "<case>"}) {
+            if (file.rfind(pre, 0) == 0) file = host_.caseDir + file.substr(std::strlen(pre));
+        }
+        if (fs::path(file).is_relative()) file = (fs::path(host_.caseDir) / file).string();
+        const std::string ob = cd.getOrDefault<std::string>("outOfBounds", "clamp");
+        if (ob != "clamp" && ob != "error" && ob != "warn")
+            io::refuse("fvOptions", cd.path() + "/outOfBounds: " + ob + " is not supported (clamp, error, warn)");
+        bounds_ = ob;
+        const std::string text = io::readFileContents(file);
+        const io::TokenList toks = io::tokenize(text, file);
+        io::TokenStream ts(toks, file);
+        if (!ts.eof() && ts.peek().isNumber()) ts.next();  // optional size
+        ts.expectPunct('(');
+        while (!ts.eof() && !ts.peek().isPunct(')')) {
+            double x = 0, y = 0;
+            ts.expectPunct('(');
+            io::readValue(ts, x);
+            io::readValue(ts, y);
+            ts.expectPunct(')');
+            table_.push_back({x, y});
+        }
+        ts.expectPunct(')');
+        if (table_.empty()) throw std::runtime_error(file + ": empty table");
+        tableFile_ = file;
+    }
+    scalar tableValue(double x) const {
+        const auto& t = table_;
+        if (x < t.front()[0] || x > t.back()[0]) {
+            if (bounds_ == "error")
+                throw std::runtime_error(tableFile_ + ": value " + std::to_string(x) + " out of bounds");
+            if (bounds_ == "warn") host_.log << "--> FOAM Warning : value " << x << " out of bounds\n";
+            return static_cast<scalar>(x < t.front()[0] ? t.front()[1] : t.back()[1]);
+        }
+        std::size_t i = 0;
+        while (i + 1 < t.size() && t[i + 1][0] < x) ++i;
+        if (i + 1 >= t.size()) return static_cast<scalar>(t.back()[1]);
+        const double f = (x - t[i][0]) / (t[i + 1][0] - t[i][0]);
+        return static_cast<scalar>(t[i][1] + f * (t[i + 1][1] - t[i][1]));
+    }
+
+    void upload() {
+        std::vector<Vec3> h(sel_.size());
+        for (label i = 0; i < sel_.size(); ++i) h[i] = gradP0_[i] + dGradP_[i] + gradPporous_[i];
+        su_.assign(h);
+    }
+
+    CellSelection sel_;
+    Model model_ = Model::darcy;
+    Vec3 flowDir_;
+    scalar relax_ = scalar(0.3), D_ = 0, I_ = 0, length_ = 0, pressureDrop_ = 0;
+    std::vector<std::array<double, 2>> table_;
+    std::string bounds_ = "clamp", tableFile_;
+    std::vector<Vec3> gradP0_, dGradP_, gradPporous_;
+    std::vector<scalar> rAU_, cellV_;
+    std::vector<Link> links_;
+    std::vector<label> flowFaces_;  // FvMesh faces whose flux is summed
+    bool hasBoundaryLinks_ = false;
+    Array<Vec3> su_;
+};
+
 }  // namespace
 
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
@@ -1085,6 +1414,8 @@ std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::s
     if (type == "tabulatedAccelerationSource")
         return std::make_unique<TabulatedAccelerationSource>(name, type, dict, host);
     if (type == "buoyancyForce") return std::make_unique<BuoyancyForce>(name, type, dict, host);
+    if (type == "directionalPressureGradientExplicitSource")
+        return std::make_unique<DirectionalPressureGradient>(name, type, dict, host);
     return makeCodedSourceOption(name, type, dict, host);
 }
 

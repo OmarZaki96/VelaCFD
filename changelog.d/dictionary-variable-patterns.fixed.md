@@ -1,1 +1,0 @@
-- `$variables` inside entry values now match literal keywords only, as in OpenFOAM: a `value $internalField;` next to a `".*"` patch entry no longer picks up that dictionary (`$name;` entries still match regular expressions).

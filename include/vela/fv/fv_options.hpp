@@ -66,6 +66,8 @@ struct OptionsHost {
     // Compressible solvers: the density's old-time level on the cells (null
     // before it exists), for fvc::ddt(rho, f) in options.
     std::function<const scalar*()> rhoOld = {};
+    // The solver's flux phi (volumetric, or mass flux when rho is set).
+    std::function<const surfaceScalarField*()> phi = {};
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -155,6 +157,24 @@ protected:
     double timeStart_ = -1, duration_ = 0;
     std::vector<std::string> fieldNames_;
     std::vector<bool> applied_;
+};
+
+// scalar/vector/symmTensorPhaseLimitStabilization (OpenFOAM v1912): in a
+// phase's transport equation of `field` (the phase forms of the laminar
+// stress models, e.g. a viscoelastic phase's sigma), the implicit
+// - Sp(max(residualAlpha - alpha, 0) rho rate, field) on the right-hand
+// side, with `rate` the model's uniform rate (rLambda.<phase>). Only the
+// solver whose phase model solves `field` applies it.
+class PhaseLimitStabilization : public FvOption {
+public:
+    PhaseLimitStabilization(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host);
+    const std::string& field() const { return field_; }
+    const std::string& rate() const { return rate_; }
+    scalar residualAlpha() const { return residualAlpha_; }
+
+private:
+    std::string field_, rate_;
+    scalar residualAlpha_ = 0;
 };
 
 class FvOptions {
