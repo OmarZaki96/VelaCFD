@@ -34,6 +34,10 @@ enum class Interp {
     Minmod,
     vanAlbada,
     cubic,  // linear weights + the explicit cubic correction
+    // interfaceCompression (scalars): the quartic compression limiter of
+    // the cell values, max(0, min(1, 1 - max((1 - 4 P(1-P))^2, (1 - 4 N(1-N))^2))),
+    // blending linear and upwind (OpenFOAM v1912's PhiScheme).
+    interfaceCompression,
 };
 
 struct InterpScheme {
