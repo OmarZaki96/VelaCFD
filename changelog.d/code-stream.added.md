@@ -1,0 +1,1 @@
+- `#codeStream` in dictionaries: the code is compiled against VelaCFD's OpenFOAM-style coded interface and its output replaces the directive (blockMeshDict vertices and spline edges of the potentialFoam cylinder and bump2D tutorials mesh identically to OpenFOAM's blockMesh).
