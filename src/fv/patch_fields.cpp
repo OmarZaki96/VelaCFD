@@ -658,6 +658,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "tractionDisplacement (solidDisplacementFoam)",
             "totalPressure",
             "uniformTotalPressure",
+            "rotatingTotalPressure",
+            "plenumPressure (compressible solvers)",
             "prghTotalHydrostaticPressure (fireFoam)",
             "totalTemperature",
             "outletMappedUniformInletHeatAddition",
@@ -669,6 +671,10 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "smoluchowskiJumpT",
             "supersonicFreestream",
             "pressureInletOutletVelocity",
+            "rotatingPressureInletOutletVelocity",
+            "pressureInletVelocity, pressureInletUniformVelocity",
+            "pressureDirectedInletVelocity, pressureDirectedInletOutletVelocity",
+            "pressureNormalInletOutletVelocity",
             "pressureInletOutletParSlipVelocity",
             "fixedNormalInletOutletVelocity",
             "waveSurfacePressure (potentialFreeSurfaceFoam)",
@@ -992,6 +998,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<PrghTotalHydrostaticPressurePatchField>(ctx, patchi, spec);
         if (t == "adjointOutletPressure") return std::make_unique<AdjointOutletPressurePatchField>(ctx, patchi, spec);
         if (t == "uniformTotalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec, true);
+        if (t == "rotatingTotalPressure")
+            return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec, false, "rotatingTotalPressure", true);
+        if (t == "plenumPressure") return std::make_unique<PlenumPressurePatchField>(ctx, patchi, spec);
         if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
         if (t == "prghPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec);
         if (t == "waveSurfacePressure") return std::make_unique<WaveSurfacePressurePatchField>(ctx, patchi, spec);
@@ -1036,12 +1045,27 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
-            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon")
+            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "rotatingTotalPressure" ||
+            t == "plenumPressure")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "rotatingPressureInletOutletVelocity")
+            return std::make_unique<RotatingPressureInletOutletVelocityPatchField>(ctx, patchi, spec);
+        {
+            using PM = PressureInletVelocityPatchField::Mode;
+            const PM* mode = nullptr;
+            static const PM modes[] = {PM::inlet, PM::uniformInlet, PM::directedInlet, PM::directedInletOutlet,
+                                       PM::normalInletOutlet};
+            if (t == "pressureInletVelocity") mode = &modes[0];
+            if (t == "pressureInletUniformVelocity") mode = &modes[1];
+            if (t == "pressureDirectedInletVelocity") mode = &modes[2];
+            if (t == "pressureDirectedInletOutletVelocity") mode = &modes[3];
+            if (t == "pressureNormalInletOutletVelocity") mode = &modes[4];
+            if (mode) return std::make_unique<PressureInletVelocityPatchField>(ctx, patchi, spec, *mode);
+        }
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
@@ -1076,7 +1100,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
             t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
             t == "swirlInletVelocity" || t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
-            t == "fixedNormalInletOutletVelocity" || t == "waveVelocity" || t == "atmBoundaryLayerInletVelocity")
+            t == "fixedNormalInletOutletVelocity" || t == "waveVelocity" || t == "atmBoundaryLayerInletVelocity" ||
+            t == "rotatingPressureInletOutletVelocity" || t == "pressureInletVelocity" ||
+            t == "pressureInletUniformVelocity" || t == "pressureDirectedInletVelocity" ||
+            t == "pressureDirectedInletOutletVelocity" || t == "pressureNormalInletOutletVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

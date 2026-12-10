@@ -115,6 +115,28 @@ OpenFOAM v1912 unless noted:
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
   value from the flux for inflow (directionMixed). As in v1912 the first
   boundary value is the file's `value`, not an evaluation of the condition.
+- `pressureInletVelocity`, `pressureInletUniformVelocity`,
+  `pressureDirectedInletVelocity`: fixed values from the patch flux,
+  `n phi/|Sf|` (divided by the face density for a mass flux), the patch
+  average of its normal component (uniform), or along `inletDirection`
+  `d phi/((n.d)|Sf|)`. `pressureDirectedInletOutletVelocity` and
+  `pressureNormalInletOutletVelocity` are the mixed inlet-outlet forms
+  (value fraction 1 where the flux enters, zero gradient elsewhere) and
+  start from the file's `value`. As in v1912 all five are assignable: the
+  momentum corrector writes the projection of `HbyA - rAU grad(p)` onto the
+  inflow direction. `rotatingPressureInletOutletVelocity` is
+  `pressureInletOutletVelocity` whose tangential inflow velocity is that of
+  a frame rotating at `omega` (Function1 of time) about `origin`/`axis`,
+  set at start-up as v1912 does.
+- `rotatingTotalPressure`: `totalPressure` with the inflow velocity
+  measured in the frame rotating at `omega` about `origin`/`axis`.
+- `plenumPressure` (compressible solvers): a lumped plenum of volume
+  `plenumVolume` fed by `supplyMassFlowRate` at `supplyTotalTemperature`;
+  its density and temperature advance each time step from the patch mass
+  flow, the inflow face pressure is the isentropic exit pressure through
+  `inletAreaRatio` and `inletDischargeCoefficient`, outflow faces never fall
+  below the plenum pressure, relaxed over `timeScale`. `plenumDensity` and
+  `plenumTemperature` are written back for restarts.
 - `pressureInletOutletParSlipVelocity`: zero gradient for outflow; for
   inflow the cell's tangential velocity plus the normal velocity of the
   flux, `Ut + n phi/|Sf|` (mixed). Starts from the file's `value`.
