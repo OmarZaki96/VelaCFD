@@ -174,6 +174,11 @@ void thicknessDdtKernel(const FvMeshView m, scalar rDt, const scalar* rho, const
         });
 }
 
+// The thickness equation's `== -rhoSp`: V (-rhoSp) added to the source.
+void massSourceKernel(const FvMeshView m, const scalar* rhoSp, scalar* src) {
+    parallel_for(m.nCells, VELA_LAMBDA(label c) { src[c] += m.V[c] * (-rhoSp[c]); });
+}
+
 // v -= nHat (nHat & v) on cells.
 void projectKernel(label n, const Vec3* nHat, Vec3* v) {
     parallel_for(n, VELA_LAMBDA(label c) { v[c] = v[c] - nHat[c] * dot(nHat[c], v[c]); });
@@ -1412,6 +1417,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
                 thicknessDdtKernel(m, rDt, im.rho->internal().data(), im.rhoB0.data(), im.delta0.data(),
                                    deltaEqn.ldu().diag().data(), deltaEqn.source().data());
                 deltaEqn -= fv::fvm::laplacian(ddr, *im.delta, im.schemes->laplacian("laplacian(deltaCoeff,deltaf)"));
+                massSourceKernel(m, im.rhoSp->internal().data(), deltaEqn.source().data());
                 for (const auto& perf : deltaEqn.solve(*im.deltaSolver)) im.log << perf.str(im.precision) << "\n";
                 if (nonOrth == im.nNonOrthCorr) {
                     const fv::surfaceScalarField snDelta = fv::fvc::snGrad(*im.delta, snD);
