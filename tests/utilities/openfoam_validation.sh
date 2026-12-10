@@ -219,6 +219,14 @@
 #                 every edge non-manifold) and on a 3-D cube (the closed
 #                 surface of a cell set from both sides, preset flips,
 #                 binary, compressed, three crossing planes, -region); control
+#   foamToEnsight  `vela foamToEnsight` against foamToEnsight: log (memory,
+#                 timing and case path lines normalised) and every byte of
+#                 the EnSight output, for the solved cavity (ascii, binary,
+#                 time range with -fields, binary+compressed input),
+#                 pitzDaily (wall-function types, -fields/-patches regexes,
+#                 -no-internal, -no-boundary, -latestTime, -noZero, -width,
+#                 -name), a refined cavity with polyhedra and symmTensor and
+#                 tensor fields, and multiRegionHeater regions; control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4297,6 +4305,98 @@ PY
     oz control cube cubeChanged S '(0.5 0.5 0.5)'
     rm -rf "${S:?}"
 fi
+if selected foamToEnsight; then
+    S=$WORK/fte-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1)
+    cp -r "$S/cavity" "$S/compressed"
+    sed -i 's/^writeCompression .*/writeCompression on;/; s/^writeFormat .*/writeFormat binary;/' \
+        "$S/compressed/system/controlDict"
+    (cd "$S/compressed" && foamFormatConvert >/dev/null 2>&1)
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    python3 - "$S/pitzDaily/system/controlDict" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p).read()
+s = s[:s.index('functions')]
+s = re.sub(r'(?m)^endTime .*$', 'endTime 30;', s)
+s = re.sub(r'(?m)^writeInterval .*$', 'writeInterval 10;', s)
+open(p, 'w').write(s)
+PY
+    (cd "$S/pitzDaily" && blockMesh >/dev/null 2>&1 && simpleFoam >/dev/null 2>&1)
+    # Polyhedra from refineHexMesh, with symmTensor and tensor fields.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/poly"
+    cat >"$S/poly/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name c0; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 -1) (0.05 0.05 1); } } );
+DICT
+    (cd "$S/poly" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 && refineHexMesh c0 -overwrite >/dev/null 2>&1)
+    python3 - "$S/poly" <<'PY'
+import sys, re
+d = sys.argv[1]
+n = int(re.search(r'nCells:\s*(\d+)', open(d + '/constant/polyMesh/owner').read()).group(1))
+b = ('movingWall { type fixedValue; value uniform %s; } fixedWalls { type zeroGradient; } '
+     'frontAndBack { type empty; }')
+def w(name, cls, elem, vals, v):
+    s = 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' % (cls, name)
+    s += 'dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<%s>\n%d\n(\n' % (elem, n)
+    s += '\n'.join(vals) + '\n);\nboundaryField {\n' + b % v + '\n}\n'
+    open(d + '/0/' + name, 'w').write(s)
+w('S', 'volSymmTensorField', 'symmTensor', ['(%d 1 2 3 4 %g)' % (i, i * 0.5) for i in range(n)], '(1 2 3 4 5 6)')
+w('T', 'volTensorField', 'tensor', ['(%d 1 2 3 4 5 6 7 %g)' % (i, i * 0.1) for i in range(n)],
+  '(1 2 3 4 5 6 7 8 9)')
+PY
+    cp -r "$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater" "$S/regions"
+    (cd "$S/regions" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite >/dev/null 2>&1 &&
+        for r in bottomWater heater; do changeDictionary -region $r >/dev/null 2>&1; done)
+    # Control: VelaCFD's copy has another pressure at the last time.
+    cp -r "$S/cavity" "$S/cavityChanged"
+    python3 - "$S/cavityChanged/0.5/p" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index('(\n', s.index('internalField')) + 2
+open(p, 'w').write(s[:i] + '1' + s[i:])
+PY
+    fe() {  # name case vela-case output-dir args...
+        local n=$1 c=$2 vc=$3 o=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && foamToEnsight "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamToEnsight_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" foamToEnsight "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamToEnsight_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1
+        norm() { sed -E 's/^(Initial memory|Startup in|Wrote in|End:).*/\1/; s#'"$S"'/(of|vela)/#CASE/#'; }
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log" | norm) <(norm <"$S/vela/$n.log") >/dev/null || ok=0
+        diff -r "$S/of/$n/$o" "$S/vela/$n/$o" >/dev/null 2>&1 || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   foamToEnsight_$n (must-fail control failed as it should)"
+            else echo "FAIL foamToEnsight_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   foamToEnsight_$n"
+        else echo "FAIL foamToEnsight_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    fe cavity cavity cavity EnSight
+    fe cavityAscii cavity cavity EnSight -ascii
+    fe range cavity cavity EnSight -time '0.1:0.4' -fields '(U)'
+    fe compressed compressed compressed EnSight
+    fe pitzDaily pitzDaily pitzDaily EnSight
+    fe selected pitzDaily pitzDaily EnSight -ascii -fields '(p "n.*")' -patches '(inlet "out.*")'
+    fe noInternal pitzDaily pitzDaily foo -no-internal -latestTime -width 4 -name foo
+    fe noBoundary pitzDaily pitzDaily EnSight -no-boundary -time '10:30' -noZero
+    fe noParts pitzDaily pitzDaily EnSight -no-internal -no-boundary
+    fe poly poly poly EnSight
+    fe polyAscii poly poly EnSight -ascii
+    fe regionHeater regions regions EnSight -region heater
+    fe regionWater regions regions EnSight -region bottomWater -ascii
+    fe control cavity cavityChanged EnSight
+    rm -rf "${S:?}"
+fi
+
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
 # arguments passed on) and compares the log from "Create time" on and the
 # trees (compare_trees.py). expect = pass | fail (both must stop with an

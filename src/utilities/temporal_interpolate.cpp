@@ -50,74 +50,6 @@ namespace fs = std::filesystem;
 
 constexpr const char* kTool = "temporalInterpolate";
 
-// One -fields item: a word, or a quoted regular expression.
-struct FieldPattern {
-    std::string text;
-    bool regex = false;
-};
-
-std::vector<FieldPattern> parseFields(const std::string& arg) {
-    std::vector<FieldPattern> out;
-    std::size_t i = 0;
-    const std::size_t n = arg.size();
-    auto skip = [&]() {
-        while (i < n && std::isspace(static_cast<unsigned char>(arg[i]))) ++i;
-    };
-    skip();
-    const bool list = i < n && arg[i] == '(';
-    if (list) ++i;
-    for (;;) {
-        skip();
-        if (i >= n) {
-            if (list) throw std::runtime_error("-fields: missing ')'");
-            break;
-        }
-        if (list && arg[i] == ')') {
-            ++i;
-            skip();
-            if (i != n) throw std::runtime_error("-fields: text after ')'");
-            break;
-        }
-        FieldPattern p;
-        if (arg[i] == '"') {
-            ++i;
-            while (i < n && arg[i] != '"') {
-                if (arg[i] == '\\' && i + 1 < n) ++i;
-                p.text += arg[i++];
-            }
-            if (i >= n) throw std::runtime_error("-fields: missing closing quote");
-            ++i;
-            p.regex = true;
-        } else {
-            while (i < n && !std::isspace(static_cast<unsigned char>(arg[i])) && arg[i] != ')' && arg[i] != '(' &&
-                   arg[i] != '"')
-                p.text += arg[i++];
-            if (p.text.empty()) throw std::runtime_error("-fields: cannot read '" + arg + "'");
-        }
-        out.push_back(p);
-        if (!list) {
-            skip();
-            if (i != n) io::refuse(kTool, "-fields with several items outside a list");
-            break;
-        }
-    }
-    return out;
-}
-
-bool matches(const std::vector<FieldPattern>& pats, const std::string& name) {
-    for (const FieldPattern& p : pats) {
-        if (!p.regex) {
-            if (p.text == name) return true;
-        } else {
-            for (char c : p.text)
-                if (c == '\\' || c == '[' || c == '{')
-                    io::refuse(kTool, "-fields pattern \"" + p.text + "\" (only . * + ? | ( ) are supported)");
-            if (std::regex_match(name, std::regex(p.text, std::regex::extended))) return true;
-        }
-    }
-    return false;
-}
-
 // Foam::findLower: the last index with samples[i] < t, -1 if none.
 long findLower(const std::vector<double>& s, double t) {
     if (s.empty()) return -1;
@@ -344,8 +276,8 @@ int runTemporalInterpolate(const std::vector<std::string>& argv) {
                 throw std::runtime_error("unexpected argument " + s + " (vela temporalInterpolate -help)");
             }
         }
-        std::vector<FieldPattern> pats;
-        if (haveFields) pats = parseFields(fieldsArg);
+        std::vector<WordRe> pats;
+        if (haveFields) pats = parseWordRes(fieldsArg, "-fields", kTool);
 
         Ctx c;
         c.caseDir = caseDir;
@@ -440,7 +372,7 @@ int runTemporalInterpolate(const std::vector<std::string>& argv) {
                 for (const char* cls : order) {
                     std::vector<std::string> names;
                     for (const auto& [n, k] : objects)
-                        if (k == cls && (pats.empty() || matches(pats, n))) names.push_back(n);
+                        if (k == cls && (pats.empty() || matchesWordRes(pats, n, kTool))) names.push_back(n);
                     if (names.empty()) continue;
                     log << "    " << cls << 's';
                     for (const std::string& name : names) {

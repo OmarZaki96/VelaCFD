@@ -91,12 +91,26 @@ std::string geometricFieldHeader(const char* cls, const std::string& time, const
 // them after reading it in a utility linking finiteVolume only (no generic
 // patch fields): the file's value, owner cell values for zeroGradient, zero
 // for noSlip, ... Refuses types it cannot decode. `cells`: internal values.
+// `generic`: the utility links genericPatchFields (other types keep the
+// value of their file, unless controlDict libs make them real).
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
-                                     const io::WriteOptions& wo, const std::string& where, const char* tool);
+                                     const io::WriteOptions& wo, const std::string& where, const char* tool,
+                                     bool generic = false);
 
 // Puts a file written by VelaCFD's writer in OpenFOAM's header layout: the
 // arch line only in binary files, after the class.
 void openfoamArchLine(const std::string& path, const io::WriteOptions& wo);
+
+// A wordRes item of an option such as -fields or -patches: a word, or a
+// quoted (POSIX extended) regular expression.
+struct WordRe {
+    std::string text;
+    bool regex = false;
+};
+// "name", "(a \"b.*\")": the items of a wordRes option.
+std::vector<WordRe> parseWordRes(const std::string& arg, const std::string& option, const char* tool);
+// Whether a name matches an item (literal or whole-name regex).
+bool matchesWordRes(const std::vector<WordRe>& pats, const std::string& name, const char* tool);
 
 }  // namespace vela::utilities

@@ -59,21 +59,21 @@
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/deformed_geom.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/face_agglomerate.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
 #include "vela/utilities/foam_format_convert.hpp"
-#include "vela/utilities/temporal_interpolate.hpp"
-#include "vela/utilities/deformed_geom.hpp"
-#include "vela/utilities/orient_face_zone.hpp"
 #include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/foam_restore_fields.hpp"
+#include "vela/utilities/foam_to_ensight.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
+#include "vela/utilities/orient_face_zone.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
 #include "vela/utilities/post_process.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
@@ -93,6 +93,7 @@
 #include "vela/utilities/surface_inertia.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
+#include "vela/utilities/temporal_interpolate.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/view_factors_gen.hpp"
@@ -344,6 +345,7 @@ void printHelp() {
               << "  temporalInterpolate write fields at times between the saved times\n"
               << "  deformedGeom      move the mesh points by a factor times the velocity\n"
               << "  orientFaceZone    orient a faceZone so that a point lies outside it\n"
+              << "  foamToEnsight     convert a case to EnSight Gold format\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -455,6 +457,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceInertia(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamFormatConvert")
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToEnsight")
+        return utilities::runFoamToEnsight(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "orientFaceZone")
         return utilities::runOrientFaceZone(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "deformedGeom")

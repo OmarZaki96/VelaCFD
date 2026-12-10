@@ -3,6 +3,7 @@
 #include "field_files.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <regex>
 #include <set>
@@ -685,7 +686,8 @@ std::string geometricFieldHeader(const char* cls, const std::string& time, const
 
 std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
-                                     const io::WriteOptions& wo, const std::string& where, const char* tool) {
+                                     const io::WriteOptions& wo, const std::string& where, const char* tool,
+                                     bool generic) {
     const io::PatchFieldData& pd = f.patches[q];
     const std::string& t = pd.type;
     const int nc = f.nComponents;
@@ -693,6 +695,12 @@ std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, cons
     // The utility links finiteVolume only (no generic patch
     // fields): other types stop OpenFOAM unless controlDict libs bring
     // them, and then their read value is not known here.
+    if (!finiteVolumeTypes().count(t) && generic && !libs) {
+        // A generic patch field (utilities linking genericPatchFields):
+        // its value as written.
+        if (!pd.hasValue) io::refuse(tool, where + ": generic patch type " + t + " without a value");
+        return f.patchValues(q, size);
+    }
     if (!finiteVolumeTypes().count(t))
         io::refuse(tool, where + ": patch type " + t + " (not a finiteVolume type; OpenFOAM stops on it" +
                              (libs ? " unless a controlDict library defines it)" : ")"));
@@ -749,6 +757,68 @@ void openfoamArchLine(const std::string& path, const io::WriteOptions& wo) {
         if (c != std::string::npos) text.insert(text.find('\n', c) + 1, archLine);
     }
     io::writeFileContents(path, text, wo.compress);
+}
+
+std::vector<WordRe> parseWordRes(const std::string& arg, const std::string& option, const char* tool) {
+    std::vector<WordRe> out;
+    std::size_t i = 0;
+    const std::size_t n = arg.size();
+    auto skip = [&]() {
+        while (i < n && std::isspace(static_cast<unsigned char>(arg[i]))) ++i;
+    };
+    skip();
+    const bool list = i < n && arg[i] == '(';
+    if (list) ++i;
+    for (;;) {
+        skip();
+        if (i >= n) {
+            if (list) throw std::runtime_error(option + ": missing ')'");
+            break;
+        }
+        if (list && arg[i] == ')') {
+            ++i;
+            skip();
+            if (i != n) throw std::runtime_error(option + ": text after ')'");
+            break;
+        }
+        WordRe p;
+        if (arg[i] == '"') {
+            ++i;
+            while (i < n && arg[i] != '"') {
+                if (arg[i] == '\\' && i + 1 < n) ++i;
+                p.text += arg[i++];
+            }
+            if (i >= n) throw std::runtime_error(option + ": missing closing quote");
+            ++i;
+            p.regex = true;
+        } else {
+            while (i < n && !std::isspace(static_cast<unsigned char>(arg[i])) && arg[i] != ')' && arg[i] != '(' &&
+                   arg[i] != '"')
+                p.text += arg[i++];
+            if (p.text.empty()) throw std::runtime_error(option + ": cannot read '" + arg + "'");
+        }
+        out.push_back(p);
+        if (!list) {
+            skip();
+            if (i != n) io::refuse(tool, option + " with several items outside a list");
+            break;
+        }
+    }
+    return out;
+}
+
+bool matchesWordRes(const std::vector<WordRe>& pats, const std::string& name, const char* tool) {
+    for (const WordRe& p : pats) {
+        if (!p.regex) {
+            if (p.text == name) return true;
+        } else {
+            for (char c : p.text)
+                if (c == '\\' || c == '[' || c == '{')
+                    io::refuse(tool, "pattern \"" + p.text + "\" (only . * + ? | ( ) are supported)");
+            if (std::regex_match(name, std::regex(p.text, std::regex::extended))) return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace vela::utilities

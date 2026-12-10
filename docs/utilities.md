@@ -1092,6 +1092,27 @@ the log and the file match OpenFOAM's. Zones with faces on coupled patches
 and meshes in time directories are refused. Validated in the
 `orientFaceZone` section of `tests/utilities/openfoam_validation.sh`.
 
+## foamToEnsight
+
+```bash
+vela foamToEnsight [-case <dir>] [-region <name>] [-ascii] [-fields '(names)']
+                   [-patches '(names)'] [-no-internal] [-no-boundary]
+                   [-name <dir>] [-width <n>] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Writes a case in EnSight Gold format, as OpenFOAM's foamToEnsight does: the
+geometry (internal mesh and one part per selected patch, polyhedra
+included) to `<name>/geometry`, the cell and patch values of every volume
+field present in all selected times to `<name>/data/<index>/`, and the
+`.case` file, in C binary (default) or ascii. Field and patch names in
+quotes are regular expressions. Patch values are read as OpenFOAM reads
+them, including patch types from other libraries (wall functions, coupled
+temperature) by their stored values. The log and every output byte match
+OpenFOAM's. Point values (`-nodeValues`), faceZones, cellZones, moving
+meshes, clouds, sphericalTensor fields, coupled patches and transformed
+values of non-scalar fields on constraint patches are refused. Validated in
+the `foamToEnsight` section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash
