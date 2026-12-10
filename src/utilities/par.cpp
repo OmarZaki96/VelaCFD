@@ -35,34 +35,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// The controlDict `libs` names (read as text when the dictionary cannot
-// be expanded).
-std::vector<std::string> controlDictLibNames(const fs::path& root, const std::string& caseDir) {
-    std::vector<std::string> libs;
-    try {
-        io::ParseOptions po;
-        po.caseDir = caseDir;
-        const io::Dictionary cd = io::readDictionary((root / "system" / "controlDict").string(), po);
-        if (cd.found("libs"))
-            for (const io::Token& t : cd.lookupStream("libs"))
-                if (t.isStringOrWord()) libs.push_back(t.text);
-        return libs;
-    } catch (const io::UnsupportedError&) {
-        throw;
-    } catch (const std::exception&) {
-    }
-    static const std::regex re(R"((?:^|\n)\s*libs\s*\(([^)]*)\))");
-    const std::string text = io::readFileContents((root / "system" / "controlDict").string());
-    std::smatch m;
-    if (std::regex_search(text, m, re)) {
-        static const std::regex word(R"([A-Za-z0-9_.]+)");
-        const std::string body = m[1];
-        for (auto it = std::sregex_iterator(body.begin(), body.end(), word); it != std::sregex_iterator(); ++it)
-            libs.push_back(it->str());
-    }
-    return libs;
-}
-
 // The numbers of an entry ((a b c), tensors, scalars), or `def` if absent.
 std::vector<double> entryNumbers(const io::Dictionary& d, const std::string& key, std::vector<double> def,
                                  std::size_t n, const std::string& where, const char* tool) {

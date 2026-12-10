@@ -32,6 +32,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "par_hooks.hpp"
 #include "rotations.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -113,8 +114,9 @@ bool hasPoints(const fs::path& dir) {
 // transform(fld, rotT, fld) does, in its written form (internal and patch
 // values rotated; other patch entries kept).
 io::FieldData rotatedField(const std::string& path, const std::string& name, FieldKind kind, const PolyMesh& mesh,
-                           const io::MeshExtras& extras, const std::vector<label>& sizes, const T33& rot, bool libs,
-                           const io::WriteOptions& wo, const io::ParseOptions& po, const char* kTool) {
+                           const io::MeshExtras& extras, const std::vector<label>& sizes, const T33& rot,
+                           const std::vector<std::string>& libNames, const io::WriteOptions& wo,
+                           const io::ParseOptions& po, const char* kTool) {
     io::FieldData f;
     try {
         f = io::readField(path, &extras.patches, &sizes, -1, po);
@@ -127,6 +129,24 @@ io::FieldData rotatedField(const std::string& path, const std::string& name, Fie
     const int nc = f.nComponents;
     std::vector<double> internal;
     if (kind == FieldKind::vol) internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+    // Constructor-time values (flowRateInletVelocity, cyclicAMI without
+    // a value), then the controlDict libraries' patch types in their own
+    // written form, all on the mesh as read (fields are rotated before the
+    // points are written).
+    std::vector<char> libForm(f.patches.size(), 0);
+    if (kind == FieldKind::vol) {
+        evaluateUnsetPatchValues(f, internal, nc, mesh, wo, path, kTool);
+        if (!libNames.empty()) {
+            for (std::size_t p = 0; p < f.patches.size(); ++p) {
+                const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
+                if (how == LibraryPatchType::unknown)
+                    io::refuse(kTool, path + ": patch " + mesh.patches[p].name + ": " + f.patches[p].type +
+                                          " with controlDict libs whose patch field types are not known");
+                libForm[p] = how == LibraryPatchType::library;
+            }
+            decomposeLibraryForms(f, path, mesh, wo, libNames, kTool);
+        }
+    }
     rotateTuples(f.internal, nc, rot);
     for (std::size_t p = 0; p < f.patches.size(); ++p) {
         io::PatchFieldData& pd = f.patches[p];
@@ -142,11 +162,13 @@ io::FieldData rotatedField(const std::string& path, const std::string& name, Fie
             if (e->isStream() && !e->stream().empty())
                 for (std::size_t q = 0; q < mesh.patches.size(); ++q)
                     if (mesh.patches[q].name == e->stream()[0].text) owner = p < q;
-        if (libs && !finiteVolumeTypes().count(pd.type))
+        if (!libNames.empty() && kind == FieldKind::surface && !finiteVolumeTypes().count(pd.type))
             io::refuse(kTool, path + ": patch " + mp.name + ": " + pd.type +
                                   " with libraries loaded from the controlDict (their patch types "
                                   "are written in their own form)");
-        if (kind == FieldKind::surface) {
+        if (libForm[p]) {
+            // Written in its library form above.
+        } else if (kind == FieldKind::surface) {
             // Surface patch fields write their type and value.
             io::Dictionary out;
             out.setText("type", pd.type);
@@ -368,7 +390,8 @@ int runTransformPoints(const std::vector<std::string>& argv) {
             for (const Patch& p : mesh.patches) sizes.push_back(p.size);
             io::ParseOptions po;
             po.caseDir = caseDir;
-            const bool libs = controlDictLibs(root, caseDir);
+            const std::vector<std::string> libNames =
+                controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
             for (const auto& [name, cls] : fieldsIn(tdir, true)) {
                 // OpenFOAM skips backup files when it lists a directory.
                 bool backup = !name.empty() && name.back() == '~';
@@ -383,7 +406,7 @@ int runTransformPoints(const std::vector<std::string>& argv) {
                 if (cls.find("SphericalTensor") != std::string::npos)
                     io::refuse(kTool, path + ": " + cls + " fields are not supported yet");
                 std::cout << "Reading " << cls << ": " << name << "\nTransforming " << name << "\n";
-                io::FieldData f = rotatedField(path, name, kind, mesh, extras, sizes, *rot, libs, wo, po, kTool);
+                io::FieldData f = rotatedField(path, name, kind, mesh, extras, sizes, *rot, libNames, wo, po, kTool);
                 fields.emplace_back(tdir / name, std::move(f));
             }
         }
@@ -515,7 +538,8 @@ int runRotateMesh(const std::vector<std::string>& argv) {
         for (const Patch& p : mesh.patches) sizes.push_back(p.size);
         io::ParseOptions po;
         po.caseDir = caseDir;
-        const bool libs = controlDictLibs(root, caseDir);
+        const std::vector<std::string> libNames =
+            controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
         static const char* const kinds[] = {
             "volVectorField",     "volSphericalTensorField",     "volSymmTensorField",     "volTensorField",
             "surfaceVectorField", "surfaceSphericalTensorField", "surfaceSymmTensorField", "surfaceTensorField"};
@@ -552,7 +576,7 @@ int runRotateMesh(const std::vector<std::string>& argv) {
                     if (std::string(k).find("SphericalTensor") != std::string::npos)
                         io::refuse(tool, path + ": " + k + " fields are not supported yet");
                     const io::FieldData f =
-                        rotatedField(path, n, kindOf(k), mesh, extras, sizes, rot, libs, wo, po, tool);
+                        rotatedField(path, n, kindOf(k), mesh, extras, sizes, rot, libNames, wo, po, tool);
                     io::writeField(path, f, tn, wo);
                 }
             }

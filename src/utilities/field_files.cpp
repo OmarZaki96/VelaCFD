@@ -1025,6 +1025,34 @@ const std::set<std::string>& finiteVolumeTypes() {
     return s;
 }
 
+// The controlDict `libs` names (read as text when the dictionary cannot
+// be expanded).
+std::vector<std::string> controlDictLibNames(const std::filesystem::path& root, const std::string& caseDir) {
+    std::vector<std::string> libs;
+    try {
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary cd = io::readDictionary((root / "system" / "controlDict").string(), po);
+        if (cd.found("libs"))
+            for (const io::Token& t : cd.lookupStream("libs"))
+                if (t.isStringOrWord()) libs.push_back(t.text);
+        return libs;
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception&) {
+    }
+    static const std::regex re(R"((?:^|\n)\s*libs\s*\(([^)]*)\))");
+    const std::string text = io::readFileContents((root / "system" / "controlDict").string());
+    std::smatch m;
+    if (std::regex_search(text, m, re)) {
+        static const std::regex word(R"([A-Za-z0-9_.]+)");
+        const std::string body = m[1];
+        for (auto it = std::sregex_iterator(body.begin(), body.end(), word); it != std::sregex_iterator(); ++it)
+            libs.push_back(it->str());
+    }
+    return libs;
+}
+
 // True when the controlDict loads libraries (`libs`): their patch types are
 // then real classes that write their own form.
 bool controlDictLibs(const std::filesystem::path& root, const std::string& caseDir) {
@@ -1351,12 +1379,14 @@ bool hasProcessorPatches(const PolyMesh& mesh) {
 }
 }  // namespace
 
-void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
-                          const io::WriteOptions& wo, const std::string& path, const char* tool,
-                          const std::string& fieldName) {
+// What patch field constructors compute when the file has no value:
+// flowRateInletVelocity (-Q/sum(rho*magSf) along the normals) and
+// cyclicAMI on an all-zero stencil. Sets the value entry.
+void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                              const io::WriteOptions& wo, const std::string& path, const char* tool) {
     std::unique_ptr<MeshGeometry> geo;
     std::unique_ptr<Couplings> couplings;
-    for (std::size_t p = 0; p < f.patches.size(); ++p) {
+    for (std::size_t p = 0; p < f.patches.size() && p < mesh.patches.size(); ++p) {
         io::PatchFieldData& pd = f.patches[p];
         const Patch& mp = mesh.patches[p];
         std::vector<double> pi;
@@ -1454,6 +1484,22 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
             pd.value = v;
             pd.valueUniform = false;
             pd.hasValue = true;
+        }
+    }
+}
+
+void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                          const io::WriteOptions& wo, const std::string& path, const char* tool,
+                          const std::string& fieldName) {
+    evaluateUnsetPatchValues(f, original, nc, mesh, wo, path, tool);
+    std::unique_ptr<MeshGeometry> geo;
+    for (std::size_t p = 0; p < f.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        const Patch& mp = mesh.patches[p];
+        std::vector<double> pi;
+        for (label i = 0; i < mp.size; ++i) {
+            const label o = mesh.owner[static_cast<std::size_t>(mp.start + i)];
+            for (int k = 0; k < nc; ++k) pi.push_back(original[static_cast<std::size_t>(o) * nc + k]);
         }
         std::vector<double> dc;
         if (pd.type == "mixed") {

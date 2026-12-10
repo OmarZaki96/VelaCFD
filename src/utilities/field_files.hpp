@@ -99,6 +99,13 @@ void refuseControlDictLibs(const std::string& caseDir, const char* tool, const i
 // the form OpenFOAM writes it: patch values as constructing the field left
 // them (from `original`, the cell values as read), empty patches as
 // zero-length lists. Coupled patches are the caller's to refuse.
+// The values patch field constructors compute when the file has none
+// (flowRateInletVelocity, cyclicAMI on a zero stencil), set as value.
+void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                              const io::WriteOptions& wo, const std::string& path, const char* tool);
+// The controlDict `libs` names (read as text when the dictionary cannot be
+// expanded).
+std::vector<std::string> controlDictLibNames(const std::filesystem::path& root, const std::string& caseDir);
 void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                           const io::WriteOptions& wo, const std::string& path, const char* tool,
                           const std::string& fieldName);
