@@ -519,7 +519,7 @@ public:
     // OpenFOAM's heatTransfer()[phase]).
     void phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS);
     // dmdts()[i]: the mass transfer into phase i (cells).
-    void phaseChangeDmdt(int i, Array<scalar>& dmdt) const;
+    void phaseChangeDmdt(int i, Array<scalar>& dmdt, bool accumulate = false) const;
     // interfaceCompositionPhaseChangeTwoPhaseSystem
     // (reacting_interface_composition.cpp): the interface composition
     // (saturated) and mass transfer (spherical, Frossling) models,

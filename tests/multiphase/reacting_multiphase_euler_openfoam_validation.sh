@@ -689,6 +689,27 @@ nphaseBoilingCase wallBoiling1D_3phase wallBoiling1D_3phase "gas gas2" \
     phi.gas phi.gas2 phi.liquid k.liquid epsilon.liquid nut.liquid alphat.liquid
     iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid
     iDmdt.gas2AndLiquid wDmdt.gas2AndLiquid wMDotL.gas2AndLiquid Tf.gas2AndLiquid"
+# ... with both vapour phases velocity groups of one population balance
+# (gas the smaller five size groups, gas2 the larger five): bubbles drifting
+# across the boundary carry mass between them (pDmdt of (gas and gas2), in
+# the momentum, energy and pressure equations alongside the phase change).
+nphaseBoilingCase wallBoiling1D_3phasePolydisperse wallBoiling1D_3phase "gas gas2" \
+    "alpha.gas alpha.gas2 alpha.liquid p_rgh p U.gas U.gas2 U.liquid T.gas T.gas2 T.liquid
+    phi.gas phi.gas2 phi.liquid k.liquid epsilon.liquid nut.liquid alphat.liquid
+    iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid
+    iDmdt.gas2AndLiquid Tf.gas2AndLiquid pDmdt.gasAndGas2 d.gas d.gas2
+    $(for i in $(seq 0 4); do printf 'f%d.gas.bubbles ' "$i"; done)
+    $(for i in $(seq 5 9); do printf 'f%d.gas2.bubbles ' "$i"; done)"
+python3 "$HERE/wallboiling_polydisperse.py" "$WORK/wallBoiling1D_3phasePolydisperse"
+# Three steps: the interface temperatures sit on the saturation temperature
+# to the last bit, and the round-off moves iDmdt by ~1e-9 within the first
+# step; drift and pDmdt carry it into every field, ~1e-7 by the third step
+# and 1e-5 by the tenth (a 3e-10 K change of OpenFOAM's own initial gas2
+# temperature moves its iDmdt by 1e-6).
+fd -entry endTime -set 0.0003 "$WORK/wallBoiling1D_3phasePolydisperse/system/controlDict"
+fd -entry writeInterval -set 1 "$WORK/wallBoiling1D_3phasePolydisperse/system/controlDict"
+cases[${#cases[@]}-1]="wallBoiling1D_3phasePolydisperse 0.0003"
+gate[wallBoiling1D_3phasePolydisperse]=3e-7
 
 # faceMomentum yes variants (pUf/UEqns.H and pUf/pEqn.H): face drag and
 # virtual mass, face lift, turbulent dispersion and MRF zones.

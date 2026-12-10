@@ -242,10 +242,6 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
     for (const PopulationBalance::VelocityGroup& vg : pb.vgs)
         if (pb.cont == vg.phase)
             throw std::runtime_error(src + ": the continuous phase of " + pb.name + " is a velocity group's phase");
-    if (thermalPhaseChange_ && pb.vgs.size() > 1)
-        io::refuse("populationBalance", src +
-                                            ": thermal phase change with a population balance of several "
-                                            "velocity groups is not implemented yet");
     // pDmdt of every unordered phase pair, in v1912's stored orientation;
     // pairs of two velocity groups that no table names follow in velocity
     // group order.

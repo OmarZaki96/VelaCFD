@@ -18,6 +18,13 @@ shrink with the interfacial phase change (phaseChange drift of the
 second argument) and are born at the heated walls' departure diameters
 (wallBoiling nucleation); no coalescence or breakup. The size groups take
 multivariate upwind convection and are solved every outer corrector.
+
+For the wallBoiling1D_3phase tutorial (phases gas, gas2 and liquid) both
+vapour phases become velocity groups of "bubbles": the gas the five smaller
+size groups (initial bubbles in groups 2 and 3), gas2 the five larger
+(groups 5 and 6), so bubbles drifting across the boundary carry mass
+between them (the population balance's pDmdt of the (gas and gas2) pair);
+both (gas and liquid) and (gas2 and liquid) drive the phaseChange drift.
 """
 
 import re
@@ -44,17 +51,26 @@ def sub(pattern, repl, text, flags=0):
 
 
 ds = [1e-4 * 1.4**k for k in range(10)]
-values = [0, 0, 0, 0, 0.5, 0.5, 0, 0, 0, 0]
-groups = "\n".join("            f%d { d %.17g; value %g; }" % (k, d, v) for k, (d, v) in enumerate(zip(ds, values)))
-
 pp = read("constant/phaseProperties")
+threePhase = re.search(r"\nphases\s*\(\s*gas\s+gas2\s+liquid\s*\);", pp) is not None
+if threePhase:
+    vgs = {"gas": (range(0, 5), [0, 0, 0.5, 0.5, 0]), "gas2": (range(5, 10), [0.5, 0.5, 0, 0, 0])}
+else:
+    vgs = {"gas": (range(0, 10), [0, 0, 0, 0, 0.5, 0.5, 0, 0, 0, 0])}
+
 pp = sub(r"\ntype\s+thermalPhaseChange(TwoPhase|Multiphase)System;", r"\ntype    thermalPhaseChangePopulationBalance\1System;", pp)
-pp = sub(r"\nphases\s*\(\s*gas\s+liquid\s*\);", "\nphases (gas liquid);\n\npopulationBalances (bubbles);", pp)
-pp = sub(r"(\ngas\n\{\n\s*type\s+purePhaseModel;\n)\s*diameterModel\s+constant;\s*constantCoeffs\s*\{[^}]*\}",
-         r"\1    diameterModel   velocityGroup;\n    velocityGroupCoeffs\n    {\n"
-         "        populationBalance bubbles;\n        formFactor      0.5235987756;\n"
-         "        sizeGroups\n        (\n" + groups.replace("\\", "\\\\") + "\n        );\n    }", pp, re.S)
-drift = "phaseChange { pairs ((gas and liquid));%s }" % (" numberWeighted yes;" if numberWeighted else "")
+if threePhase:
+    pp = sub(r"\nphases\s*\(\s*gas\s+gas2\s+liquid\s*\);", "\nphases (gas gas2 liquid);\n\npopulationBalances (bubbles);", pp)
+else:
+    pp = sub(r"\nphases\s*\(\s*gas\s+liquid\s*\);", "\nphases (gas liquid);\n\npopulationBalances (bubbles);", pp)
+for ph, (ks, values) in vgs.items():
+    groups = "\n".join("            f%d { d %.17g; value %g; }" % (k, ds[k], v) for k, v in zip(ks, values))
+    pp = sub(r"(\n" + ph + r"\n\{\n\s*type\s+purePhaseModel;\n)\s*diameterModel\s+constant;\s*constantCoeffs\s*\{[^}]*\}",
+             r"\1    diameterModel   velocityGroup;\n    velocityGroupCoeffs\n    {\n"
+             "        populationBalance bubbles;\n        formFactor      0.5235987756;\n"
+             "        sizeGroups\n        (\n" + groups.replace("\\", "\\\\") + "\n        );\n    }", pp, re.S)
+pairs = " ".join("(%s and liquid)" % ph for ph in vgs)
+drift = "phaseChange { pairs (%s);%s }" % (pairs, " numberWeighted yes;" if numberWeighted else "")
 pp += """
 populationBalanceCoeffs
 {
@@ -77,13 +93,16 @@ populationBalanceCoeffs
 """ % drift
 write("constant/phaseProperties", pp)
 
-alpha = read("0/alpha.gas")
-f = sub(r"object\s+alpha\.gas;", "object      f.gas.bubbles;", alpha)
-f = sub(r"internalField\s+uniform\s+[0-9.eE+-]+;", "internalField   uniform 0;", f)
-f = sub(r"(inlet\s*\{\s*type\s+fixedValue;\s*value\s+)uniform [0-9.eE+-]+;", r"\1$internalField;", f, re.S)
-f = sub(r"(outlet\s*\{\s*type\s+inletOutlet;\s*phi\s+phi\.gas;\s*inletValue\s+)uniform [0-9.eE+-]+;(\s*value\s+)uniform [0-9.eE+-]+;",
-        r"\1$internalField;\2$internalField;", f, re.S)
-write("0/f.gas.bubbles", f)
+for ph in vgs:
+    alpha = read("0/alpha." + ph)
+    # (The 3-phase tutorial's alpha.gas2 says "object alpha.gas" and
+    # "phi phi.gas".)
+    f = sub(r"object\s+alpha\.\w+;", "object      f.%s.bubbles;" % ph, alpha)
+    f = sub(r"internalField\s+uniform\s+[0-9.eE+-]+;", "internalField   uniform 0;", f)
+    f = sub(r"(inlet\s*\{\s*type\s+fixedValue;\s*value\s+)uniform [0-9.eE+-]+;", r"\1$internalField;", f, re.S)
+    f = sub(r"(outlet\s*\{\s*type\s+inletOutlet;\s*phi\s+phi\.\w+;\s*inletValue\s+)uniform [0-9.eE+-]+;(\s*value\s+)uniform [0-9.eE+-]+;",
+            r"\1$internalField;\2$internalField;", f, re.S)
+    write("0/f.%s.bubbles" % ph, f)
 
 sol = read("system/fvSolution")
 sol = sub(r"\nsolvers\n\{", """

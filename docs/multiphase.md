@@ -1142,19 +1142,24 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   pair, written) enters the pressure equation and the momentum and energy
   equations (`dmdt21 U2 - Sp(dmdt21, U1)`, `dmdt21 he2 - Sp(dmdt21, he1) +
   dmdt21 (K2 - K1)`), and the mixture fields `alpha.<balance>`,
-  `d.<balance>` and `U.<balance>` are written. faceMomentum with several
-  velocity groups is refused.
+  `d.<balance>` and `U.<balance>` are written. faceMomentum works with
+  several velocity groups too (the UfEqn mass transfer takes the same
+  pairs).
 - **Thermal phase change with a population balance**
   (`type thermalPhaseChangePopulationBalanceTwoPhaseSystem` or
-  `...MultiphaseSystem`, one velocity group): the thermal phase change as
+  `...MultiphaseSystem`): the thermal phase change as
   above, with the `phaseChange` drift (the listed `(a and b)` pairs'
   interfacial `iDmdt`, `+iDmdt/(rho W)` for the pair's phase1 and `-` for
   phase2, `W = sum f max(alpha, SMALL)/d` (or `/x` with `numberWeighted`),
   times `x_i/d_i` unless number weighted) and the `wallBoiling`
   nucleation (each face of the continuous phase's
   `alphatWallBoilingWallFunction` walls with `dmdt > SMALL` adds
-  `gamma(i, formFactor dDep^3) dmdt/rho/x_i` to its cell). Several
-  velocity groups with phase change are refused.
+  `gamma(i, formFactor dDep^3) dmdt/rho/x_i` to its cell). With several
+  velocity groups the pairs between them carry the population balance's
+  `pDmdt`: it comes first in each phase's `dmdts()` (pressure equation),
+  and the two-resistance energy equations treat those pairs as pairs
+  without a heat transfer model (`dmdt21 he2`, `dmdt12 he1`, in phase-pair
+  order with the phase change pairs).
 - **Interface-composition phase change**
   (`type interfaceCompositionPhaseChangeTwoPhaseSystem`, or
   `interfaceCompositionPhaseChangeMultiphaseSystem` with any number of
@@ -1439,6 +1444,7 @@ tutorials, linear solvers at 1e-13:
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 | wallBoiling1D_2phase | the tutorial with both walls heated from t = 0 (q = 5e5), vapour seeded at 0.01, every phase at the saturation temperature, linear convection, 40 steps of 1e-4 s | ~5e-9 |
 | wallBoiling1D_2phasePolydisperse | the same with a population balance of the steam (phaseChange drift, wallBoiling nucleation); the interface temperature's last-bit round-off grows with the boiling start | ~1e-7 (gate 3e-7) |
+| wallBoiling1D_3phasePolydisperse | wallBoiling1D_3phase with gas and gas2 as two velocity groups of one population balance (pDmdt between them), 3 steps; the same round-off grows ~30x per step | ~1e-7 (gate 3e-7) |
 | wallBoiling1D_3phase | the same with two vapour phases, each wall boiling into its own one (two phase-change pairs) | ~7e-10 |
 
 The sub-cycled cases are gated at 5e-7 (1e-4 in L2 for the tutorial,

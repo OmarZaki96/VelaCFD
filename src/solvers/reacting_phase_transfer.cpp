@@ -140,7 +140,10 @@ bool TwoPhaseEulerSolver::phaseMassTransferDmdt(int i, Array<scalar>& dmdt) cons
     Array<scalar> extra;
     bool more = false;
     if (thermalPhaseChange_) {
-        phaseChangeDmdt(i, extra);
+        // ThermalPhaseChangePhaseSystem::dmdts() starts from its base's
+        // (the population balance's pDmdt with several velocity groups).
+        const bool pb = popBalPhaseDmdt(i, extra);
+        phaseChangeDmdt(i, extra, pb);
         more = true;
     } else {
         more = popBalPhaseDmdt(i, extra);

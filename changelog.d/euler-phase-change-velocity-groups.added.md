@@ -1,0 +1,1 @@
+- Thermal phase change with a population balance of several velocity groups (`thermalPhaseChangePopulationBalanceMultiphaseSystem`), and faceMomentum with several velocity groups, in reactingMultiphaseEulerFoam cases.
