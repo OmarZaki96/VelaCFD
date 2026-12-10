@@ -454,7 +454,7 @@ void printHelp() {
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
-              << "  stitchMesh       merge perfectly aligned patch pairs into internal faces\n"
+              << "  stitchMesh       couple patch pairs into internal faces (perfect, integral, partial)\n"
               << "  removeFaces      remove the faces of a faceSet by merging the cells on both sides\n"
               << "  attachMesh       re-attach a detached interface from polyMesh/meshModifiers\n"
               << "  splitMesh        detach a faceSet into a master/slave patch pair (attachDetach)\n"
