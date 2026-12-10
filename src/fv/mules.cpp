@@ -231,10 +231,11 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                     }
                     const int kind = kinds[f - v.m.nInternalFaces];
                     if (kind == kSkip) return;
-                    if (kind == kWedge) {
-                        lam[f] = 0;
-                        return;
-                    }
+                    // OpenFOAM v1912 means to zero lambda on wedge patches,
+                    // but assigns through a sliced patch field whose
+                    // operator= is a no-op: wedge faces keep lambda = 1 and
+                    // skip the outflow limiting.
+                    if (kind == kWedge) return;
                     // Corrector form: outflow faces of non-coupled patches.
                     if (corrector && phi[f] + pcorr[f] > kSmallSqr) {
                         const label o = v.m.owner[f];
@@ -457,8 +458,8 @@ void limitSum(const std::vector<surfaceScalarField*>& phiCorrs) {
     CorrPtrs c{};
     c.n = static_cast<int>(phiCorrs.size());
     for (int i = 0; i < c.n; ++i) c.p[i] = phiCorrs[i]->values().data();
-    // Boundary corrections are zero except on coupled faces, so the same
-    // rule applies to every face.
+        // Boundary corrections are zero except on coupled faces, so the same
+        // rule applies to every face.
 #ifdef VELA_SINGLE_PRECISION
     const scalar vSmall = 1e-37f;  // OpenFOAM VSMALL (float)
 #else
