@@ -9,6 +9,7 @@
 // settings and do host-side setup (nvcc does not allow device lambdas in
 // constructors), the kernels live in free functions.
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -87,6 +88,22 @@ private:
 // prghTotalPressure (total = true): p_rgh = p0 - 0.5 rho (1 - pos0(phi))
 // |U|^2 - rho (g.Cf - ghRef), keywords p0, U, phi, rho (defaults U, phi,
 // rho).
+// phaseHydrostaticPressure: mixed, the hydrostatic value pRefValue +
+// rho g.(Cf - pRefPoint) weighted by the bounded phase fraction on the
+// patch, zero gradient elsewhere (OpenFOAM's
+// phaseHydrostaticPressureFvPatchScalarField).
+class PhaseHydrostaticPressurePatchField : public MixedPatchField<scalar> {
+public:
+    PhaseHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string alphaName_;
+    double rho_ = 0, pRefValue_ = 0;
+    Vec3 pRefPoint_{};
+};
+
 class PrghPressurePatchField : public MixedPatchField<scalar> {
 public:
     PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, bool total = false);
@@ -97,6 +114,40 @@ private:
     Array<scalar> p_;
     std::string rhoName_, UName_, phiName_;
     bool total_ = false;
+};
+
+// copiedFixedValue (reactingEulerFoam): the boundary values of another
+// registered field (sourceFieldName), copied at each update.
+class CopiedFixedValuePatchField : public MixedPatchField<scalar> {
+public:
+    CopiedFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string source_;
+};
+
+// fixedMultiPhaseHeatFlux (reactingEulerFoam): the wall temperature at
+// which the phases together take the heat flux q,
+//   T = (1 - relax) T + relax max(Tmin, (q + A)/B),
+//   A = sum_phases alpha kappaEff deltaCoeffs T_P, B = sum alpha kappaEff
+//   deltaCoeffs (relax default 1, Tmin 273). The sums need the phase
+// system, so the solver sets `update`, which gets q and writes the new
+// values into refValue().
+class FixedMultiPhaseHeatFluxPatchField : public MixedPatchField<scalar> {
+public:
+    FixedMultiPhaseHeatFluxPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    const Array<scalar>& q() const { return q_; }
+    scalar relax() const { return relax_; }
+    scalar Tmin() const { return Tmin_; }
+    std::function<void(FixedMultiPhaseHeatFluxPatchField&)> update;
+
+private:
+    Array<scalar> q_;
+    scalar relax_ = 1, Tmin_ = 273;
 };
 
 // totalTemperature (OpenFOAM totalTemperatureFvPatchScalarField):
@@ -357,6 +408,23 @@ public:
 // fixedShearStress: the wall velocity that gives the shear stress tau
 // (kinematic) with the model's effective viscosity:
 // U = t (t . (tau/(nuEff deltaCoeff) + U_P)), t = tau/|tau|.
+// outletMachNumberPressure (compressible solvers): a fixed value that
+// holds the outlet Mach number M (choked) or the one of the A1/c1 nozzle
+// relation for the back pressure pBack, from the total pressure of the
+// old-time boundary p and the (relaxed) boundary velocity, then relaxed
+// towards the old-time p (OpenFOAM's
+// outletMachNumberPressureFvPatchScalarField).
+class OutletMachNumberPressurePatchField : public MixedPatchField<scalar> {
+public:
+    OutletMachNumberPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string fieldName_, phiName_, rhoName_, UName_;
+    double M_ = 0, pBack_ = 0, c1_ = 0, A1_ = 0, relax_ = 0;
+    bool choked_ = false;
+};
+
 class FixedShearStressPatchField : public MixedPatchField<Vec3> {
 public:
     FixedShearStressPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
@@ -383,6 +451,19 @@ private:
 // the axis through origin, each a Function1 of time:
 // U = omega a x d + axialVelocity a + radialVelocity d/|d|, with d the face
 // centre's distance vector from the axis.
+// swirlInletVelocity: axial, radial and tangential velocity components,
+// each a Function1 of the face's distance from the axis through origin
+// (OpenFOAM's swirlInletVelocityFvPatchVectorField).
+class SwirlInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SwirlInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> axial_, radial_, tangential_;
+};
+
 class CylindricalInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     CylindricalInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
@@ -419,6 +500,24 @@ public:
     scalar area_ = 0;
 };
 
+// scaledFixedValue: the value of another fixed-value condition (the
+// refValue sub-dictionary) times scale(t), a Function1 of time (OpenFOAM's
+// scaledFixedValueFvPatchField; a uniform PatchFunction1 only).
+template <class T>
+class ScaledFixedValuePatchField : public MixedPatchField<T> {
+public:
+    ScaledFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    ~ScaledFixedValuePatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // scale(t) times the reference values (public: CUDA device lambdas
+    // cannot be defined in private members).
+    void apply();
+
+private:
+    std::unique_ptr<Function1<scalar>> scale_;
+    std::unique_ptr<PatchField<T>> ref_;
+};
+
 // mapped (OpenFOAM mappedFixedValue): fixed value equal to the field in the
 // cells sampled by the mesh patch (mappedPatch / mappedWall, sampleMode
 // nearestCell, interpolationScheme cell), optionally scaled or offset so
@@ -442,6 +541,9 @@ private:
     Array<T> sendBuf_, recvBuf_;
     bool setAverage_ = false;
     T average_{};
+    // The sampled field when it is not this one (OpenFOAM's "field"), looked
+    // up at each update; empty for the field itself.
+    std::string sourceField_;
     scalar area_ = 0;
 };
 

@@ -1,0 +1,391 @@
+# OpenFOAM validation gates run by CI (.github/workflows/ci.yml, job
+# "openfoam-gates"). Every gate script under tests/ is listed here or runs
+# in a job of its own in ci.yml; `run_gates.py --check` fails otherwise.
+#
+# Each [[gate]] runs `<script> <build-dir> <work-dir>/<name>` with OpenFOAM
+# sourced. Fields:
+#   name      unique; also the work directory
+#   title     what the gate checks (shown in the CI log)
+#   shard     the CI runner it runs on: a key of [shards] and an entry of
+#             ci.yml's openfoam-gates matrix
+#   script    the gate script
+#   env       extra environment; ${VAR} is expanded. The utilities and
+#             solver gates are split with VELA_CASES (run only the matching
+#             cases) and VELA_SKIP_CASES (skip them): the last part of each
+#             split skips everything the other parts run, so a new case or
+#             group always runs somewhere.
+#   estimate  seconds on a GitHub runner; longest gates start first
+#
+# Adding a gate: add a [[gate]] here (pick the shard with the least work).
+#
+# [shards]: how many gates run at the same time on each runner. Solver
+# gates run one at a time: vela's CPU backend uses an OpenMP thread per
+# core, and three gates on a 4-core runner (12 spinning threads) ran over
+# 4x slower than one after another. The utilities are mostly
+# single-threaded and run three at a time.
+
+[shards]
+utilities = 3
+solvers-1 = 1
+solvers-2 = 1
+compressible = 1
+heat-a = 1
+heat-b = 1
+multiphase-a = 1
+multiphase-b = 1
+
+[[gate]]
+name = "compat"
+title = "Compatibility checks"
+shard = "heat-a"
+script = "tests/io/openfoam_compat.sh"
+env = { PYTHON = "${RUNNER_TEMP}/venv/bin/python" }
+estimate = 5
+
+[[gate]]
+name = "solvers-1"
+title = "Solver validation against OpenFOAM (part 1)"
+shard = "solvers-1"
+script = "tests/solvers/openfoam_validation.sh"
+env = { VELA_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
+estimate = 1240
+
+[[gate]]
+name = "solvers-2"
+title = "Solver validation against OpenFOAM (part 2)"
+shard = "solvers-2"
+script = "tests/solvers/openfoam_validation.sh"
+env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinder|overAeroFoil|T3A|rotor2DSRF)$" }
+estimate = 1010
+
+[[gate]]
+name = "compressible"
+title = "Compressible solver validation against OpenFOAM"
+shard = "compressible"
+script = "tests/compressible/openfoam_validation.sh"
+estimate = 1376
+
+[[gate]]
+name = "rhoCentral"
+title = "Density-based solver validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/compressible/rho_central_validation.sh"
+estimate = 116
+
+[[gate]]
+name = "sonic"
+title = "Trans-sonic solver validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/sonic_validation.sh"
+estimate = 18
+
+[[gate]]
+name = "porous"
+title = "Porous-media solver validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/porous_validation.sh"
+estimate = 20
+
+[[gate]]
+name = "reacting"
+title = "Multi-species solver (reactingFoam) validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/combustion/reacting_validation.sh"
+estimate = 226
+
+[[gate]]
+name = "xi"
+title = "Premixed combustion (XiFoam) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/xi_validation.sh"
+estimate = 85
+
+[[gate]]
+name = "fire"
+title = "Fire (fireFoam) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/fire_validation.sh"
+estimate = 71
+
+[[gate]]
+name = "chem"
+title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/chem_validation.sh"
+estimate = 10
+
+[[gate]]
+name = "adiabatic"
+title = "Isentropic aeroacoustics solver validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/adiabatic_validation.sh"
+estimate = 33
+
+[[gate]]
+name = "sonicLiquid"
+title = "Compressible-liquid solver validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/sonic_liquid_validation.sh"
+estimate = 3
+
+[[gate]]
+name = "lagrangian"
+title = "Lagrangian particle tracking validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/kinematic_validation.sh"
+estimate = 75
+
+[[gate]]
+name = "dsmc"
+title = "DSMC (dsmcFoam) validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/dsmc_validation.sh"
+estimate = 102
+
+[[gate]]
+name = "md"
+title = "Molecular dynamics (mdFoam) validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/md_validation.sh"
+estimate = 138
+
+[[gate]]
+name = "cht"
+title = "Multi-region solver validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/cht/cht_validation.sh"
+estimate = 342
+
+[[gate]]
+name = "functionObjects"
+title = "Function object validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/functionObjects/openfoam_validation.sh"
+estimate = 198
+
+[[gate]]
+name = "utilities-1"
+title = "Pre-processing utilities validation against OpenFOAM (part 1)"
+shard = "utilities"
+script = "tests/utilities/openfoam_validation.sh"
+env = { VELA_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints)$" }
+estimate = 1100
+
+[[gate]]
+name = "utilities-2"
+title = "Pre-processing utilities validation against OpenFOAM (part 2)"
+shard = "utilities"
+script = "tests/utilities/openfoam_validation.sh"
+env = { VELA_CASES = "^(extrudeMesh|refineMesh)$" }
+estimate = 1170
+
+[[gate]]
+name = "utilities-3"
+title = "Pre-processing utilities validation against OpenFOAM (part 3)"
+shard = "utilities"
+script = "tests/utilities/openfoam_validation.sh"
+env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints|extrudeMesh|refineMesh)$" }
+estimate = 1370
+
+[[gate]]
+name = "fvOptions"
+title = "fvOptions and MRF validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/fvOptions/openfoam_validation.sh"
+estimate = 11
+
+[[gate]]
+name = "coded"
+title = "Coded conditions and sources validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/coded/openfoam_validation.sh"
+estimate = 9
+
+[[gate]]
+name = "interFoam"
+title = "Two-phase (interFoam) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/multiphase/openfoam_validation.sh"
+estimate = 603
+
+[[gate]]
+name = "compressibleMultiphase"
+title = "Compressible two-phase (compressibleInterFoam) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/multiphase/compressible_openfoam_validation.sh"
+estimate = 8
+
+[[gate]]
+name = "phaseChange"
+title = "Cavitation (interPhaseChangeFoam) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/multiphase/phase_change_openfoam_validation.sh"
+estimate = 52
+
+[[gate]]
+name = "condensatingEvaporating"
+title = "Condensation/evaporation (interCondensatingEvaporatingFoam) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/multiphase/condensating_evaporating_openfoam_validation.sh"
+estimate = 19
+
+[[gate]]
+name = "multiphaseN"
+title = "N-phase (multiphaseInterFoam) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/multiphase/multiphase_openfoam_validation.sh"
+estimate = 53
+
+[[gate]]
+name = "potentialFreeSurface"
+title = "Free surface (potentialFreeSurfaceFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/potential_free_surface_openfoam_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "driftFlux"
+title = "Drift-flux (driftFluxFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/drift_flux_openfoam_validation.sh"
+estimate = 168
+
+[[gate]]
+name = "twoLiquid"
+title = "Two-liquid mixing (twoLiquidMixingFoam) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/multiphase/two_liquid_openfoam_validation.sh"
+estimate = 67
+
+[[gate]]
+name = "twoPhaseEuler"
+title = "Euler-Euler two-phase (twoPhaseEulerFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/two_phase_euler_openfoam_validation.sh"
+estimate = 132
+
+[[gate]]
+name = "reactingTwoPhaseEuler"
+title = "Euler-Euler two-phase (reactingTwoPhaseEulerFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh"
+estimate = 209
+
+[[gate]]
+name = "reactingMultiphaseEuler"
+title = "Euler-Euler multiphase (reactingMultiphaseEulerFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh"
+estimate = 47
+
+[[gate]]
+name = "multiphaseEuler"
+title = "Euler-Euler N-phase (multiphaseEulerFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/multiphase_euler_openfoam_validation.sh"
+estimate = 15
+
+[[gate]]
+name = "stressAnalysis"
+title = "Stress-analysis validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/stressAnalysis/openfoam_validation.sh"
+estimate = 6
+
+[[gate]]
+name = "heatTransfer"
+title = "Buoyant heat-transfer validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/heatTransfer/openfoam_validation.sh"
+estimate = 318
+
+[[gate]]
+name = "solar"
+title = "Solar radiation validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/heatTransfer/solar_validation.sh"
+estimate = 79
+
+[[gate]]
+name = "thermo"
+title = "Frozen-flow energy (thermoFoam) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/heatTransfer/thermo_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "em"
+title = "Electromagnetics validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/electromagnetics/em_validation.sh"
+estimate = 89
+
+[[gate]]
+name = "parallel"
+title = "Decomposed-run validation against OpenFOAM -parallel"
+shard = "heat-a"
+script = "tests/parallel/parallel_validation.sh"
+estimate = 663
+
+[[gate]]
+name = "reactingParcel"
+title = "Reacting parcel cloud validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/reacting_validation.sh"
+estimate = 300
+
+[[gate]]
+name = "spray"
+title = "Spray (sprayFoam) validation against OpenFOAM"
+shard = "heat-b"
+script = "tests/lagrangian/spray_validation.sh"
+estimate = 300
+
+[[gate]]
+name = "compressibleMultiphaseInter"
+title = "Compressible N-phase VOF (compressibleMultiphaseInterFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/compressible_multiphase_openfoam_validation.sh"
+estimate = 120
+
+[[gate]]
+name = "engine"
+title = "Engine (coldEngineFoam) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/engine_validation.sh"
+estimate = 120
+
+[[gate]]
+name = "potentialFreeSurfaceDyM"
+title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
+estimate = 120
+
+[[gate]]
+name = "cavitating"
+title = "Cavitation (cavitatingFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/cavitating_openfoam_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "interMixing"
+title = "Three-phase mixing (interMixingFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_mixing_openfoam_validation.sh"
+estimate = 90
+
+[[gate]]
+name = "interIso"
+title = "Geometric VOF (interIsoFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_iso_openfoam_validation.sh"
+estimate = 400
+
+[[gate]]
+name = "icoReactingMultiphase"
+title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
+shard = "multiphase-a"
+script = "tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh"
+estimate = 120

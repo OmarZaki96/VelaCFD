@@ -50,7 +50,23 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
     // alpharAUf_i = interpolate(max(alpha, residualAlpha) rAU_i).
     std::vector<std::unique_ptr<fv::volScalarField>> rAU(nps);
     std::vector<std::unique_ptr<fv::surfaceScalarField>> alpharAUf(nps);
-    for (int i = 0; i < np; ++i) {
+    // faceMomentum (pUf/pEqn.H): rAUf_i = 1/(byDt(alphaRho0f_i) +
+    // interpolate(A_i) + AFf_i), alpharAUf_i = max(alphaf_i, residualAlpha_i)
+    // rAUf_i.
+    const bool face = faceMomentum_;
+    std::vector<std::unique_ptr<fv::surfaceScalarField>> rAUfi, aRho0f;
+    if (face) {
+        multiphaseFaceCoefficients(rAUfi, aRho0f);
+        for (int i = 0; i < np; ++i) {
+            alpharAUf[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "alpharAUf", scalar(0));
+            scalar* o = alpharAUf[I(i)]->values().data();
+            const scalar* a = af[I(i)].values().data();
+            const scalar* r = rAUfi[I(i)]->values().data();
+            const scalar ra = phases_[I(i)].residualAlpha;
+            parallel_for(nf, VELA_LAMBDA(label f) { o[f] = maxS(a[f], ra) * r[f]; });
+        }
+    }
+    for (int i = 0; i < np && !face; ++i) {
         const Phase& ph = phases_[I(i)];
         rAU[I(i)] = std::make_unique<fv::volScalarField>(calculated(ctx, "rAU." + ph.name));
         const Array<scalar> A = UEqn_[I(i)]->A();
@@ -83,7 +99,10 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
 
     // Explicit force fluxes (lift, wall lubrication), once before the loop.
     std::vector<std::unique_ptr<fv::surfaceScalarField>> phiF;
-    multiphaseForceFluxes(rAU, phiF);
+    if (face)
+        multiphaseFaceForceFluxes(rAUfi, phiF);
+    else
+        multiphaseForceFluxes(rAU, phiF);
 
     for (label corr = 1; corr <= nCorr; ++corr) {
         const bool finalCorr = corr == nCorr;
@@ -150,9 +169,75 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                 });
         }
 
+        std::vector<std::unique_ptr<fv::volVectorField>> HbyA(nps);
+        std::vector<std::unique_ptr<fv::surfaceScalarField>> phiHbyAi(nps);
+        if (face) {
+            // phiHbyA_i = rAUf_i (flux(H_i) + alphaRho0f_i
+            // byDt(MRF.absolute(phi_i.oldTime()))) - phigF_i, then -=
+            // phiKdPhif_i = sum -rAUf_i Kdf MRF.absolute(phi_o) (pairs).
+            std::vector<Array<scalar>> phiAbs(nps);
+            for (int i = 0; i < np; ++i) {
+                phiAbs[I(i)] = phases_[I(i)].phi->values().clone();
+                if (mrf) mrf_->makeAbsolute(phiAbs[I(i)]);
+            }
+            for (int i = 0; i < np; ++i) {
+                const Phase& ph = phases_[I(i)];
+                const Array<Vec3> H = UEqn_[I(i)]->H();
+                fv::volVectorField Hv = calculatedV(ctx, "H");
+                {
+                    const Vec3* h = H.data();
+                    const VW o = wr(Hv);
+                    cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = h[b ? own[ni + k] : k]; });
+                }
+                const fv::surfaceScalarField fH = fv::fvc::flux(Hv);
+                Array<scalar> p0 = ph.phi0.clone();
+                if (mrf) mrf_->makeAbsolute(p0);
+                phiHbyAi[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "phiHbyA." + ph.name, scalar(0));
+                scalar* o = phiHbyAi[I(i)]->values().data();
+                const scalar* r = rAUfi[I(i)]->values().data();
+                const scalar* ar = aRho0f[I(i)]->values().data();
+                const scalar* q0 = p0.data();
+                const scalar* fh = fH.values().data();
+                const scalar* pg = phig[I(i)]->values().data();
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        o[f] = v.active(f) != 0 ? r[f] * (fh[f] + ar[f] * (q0[f] / dt)) - pg[f] : scalar(0);
+                    });
+            }
+            for (int i = 0; i < np; ++i) {
+                bool first = true;
+                fv::surfaceScalarField kdPhi(ctx, "phiKdPhif", scalar(0));
+                for (std::size_t q = 0; q < mpairs_.size(); ++q) {
+                    if (!mKdf_[q]) continue;
+                    const MPair& pr = mpairs_[q];
+                    if (pr.a != i && pr.b != i) continue;
+                    const int o2 = pr.a == i ? pr.b : pr.a;
+                    scalar* o = kdPhi.values().data();
+                    const scalar* r = rAUfi[I(i)]->values().data();
+                    const scalar* k = mKdf_[q]->values().data();
+                    const scalar* fo = phiAbs[I(o2)].data();
+                    if (first)
+                        parallel_for(
+                            nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ((-r[f]) * k[f]) * fo[f] : scalar(0); });
+                    else
+                        parallel_for(
+                            nf, VELA_LAMBDA(label f) {
+                                if (v.active(f) != 0) o[f] = o[f] + ((-r[f]) * k[f]) * fo[f];
+                            });
+                    first = false;
+                }
+                if (first) continue;
+                scalar* o = phiHbyAi[I(i)]->values().data();
+                const scalar* kp = kdPhi.values().data();
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        if (v.active(f) != 0) o[f] = o[f] - kp[f];
+                    });
+            }
+        }
+        if (!face) {
         // HbyA_i = rAU_i (H_i + byDt(max(residualAlpha - alpha, 0) rho) U_i.oldTime());
         // the faces of U's fixed conditions keep U's values.
-        std::vector<std::unique_ptr<fv::volVectorField>> HbyA(nps);
         for (int i = 0; i < np; ++i) {
             const Phase& ph = phases_[I(i)];
             HbyA[I(i)] = std::make_unique<fv::volVectorField>(calculatedV(ctx, "HbyA." + ph.name));
@@ -201,7 +286,6 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
 
         // phiHbyA_i = flux(HbyA_i) - phigF_i - ddtCorrByA_i; the correction
         // takes MRF.absolute(phi_i.oldTime()).
-        std::vector<std::unique_ptr<fv::surfaceScalarField>> phiHbyAi(nps);
         for (int i = 0; i < np; ++i) {
             const Phase& ph = phases_[I(i)];
             phiHbyAi[I(i)] = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*HbyA[I(i)]));
@@ -299,6 +383,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     if (v.active(f) != 0) o[f] = o[f] - kp[f];
                 });
         }
+        }  // !face
 
         // phiHbyA = sum alphaf_i phiHbyA_i (relative to the rotating frames);
         // rAUf = mag(sum alphaf_i alpharAUf_i).
@@ -375,6 +460,15 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         for (int i = 0; i < np; ++i) {
             phaseCompressibility(i, dc[I(i)], sc[I(i)]);
             addOptionMassToPressure(i, sc[I(i)]);
+            // pEqnComp_i -= dmdt_i/rho_i (the phase-change pairs).
+            if (thermalPhaseChange_) {
+                Array<scalar> md;
+                phaseChangeDmdt(i, md);
+                scalar* S = sc[I(i)].data();
+                const scalar* m = md.data();
+                const scalar* r = phases_[I(i)].thermo->rhoField()->internal().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (m[c] / r[c]); });
+            }
         }
         const Array<scalar> pRgh0 = p.internal().clone();
         const Array<scalar> pRgh0B = p.boundary().clone();
@@ -450,8 +544,18 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     parallel_for(nc, VELA_LAMBDA(label c) { g[c] = -((-d[c] * pr[c] + s[c]) / (-v.m.V[c])); });
                 }
             }
+            // faceMomentum: U_i = reconstruct(MRF.absolute(phi_i)).
+            for (int i = 0; i < np && face; ++i) {
+                Phase& ph = phases_[I(i)];
+                fv::surfaceScalarField q(ctx, ph.phi->name(), scalar(0));
+                q.values() = ph.phi->values().clone();
+                if (mrf) mrf_->makeAbsolute(q);
+                const fv::volVectorField rec = fv::fvc::reconstruct(q, emulateV1912Aliasing());
+                ph.U->internal() = rec.internal().clone();
+                assignBoundary(*ph.U, rec.boundary());
+            }
             // U_i = HbyA_i + reconstruct(alpharAUf_i mSfGradp - phigF_i).
-            for (int i = 0; i < np; ++i) {
+            for (int i = 0; i < np && !face; ++i) {
                 Phase& ph = phases_[I(i)];
                 fv::surfaceScalarField q(ctx, "alpharAUfmSfGradp-phigF", scalar(0));
                 {
