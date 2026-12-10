@@ -124,6 +124,11 @@
 #                 swirled about an oblique off-centre axis (patch types
 #                 written back as read, writePrecision 12) and about the x
 #                 axis (the other frame); U and the logged Umax
+#   wallFunctionTable  SpaldingsLaw in log10(Re) and in Re (a span that v1912
+#                 truncates, writePrecision 12, compressed, one-letter
+#                 switches) and general (log10 y+ in generalCoeffs; both
+#                 columns log10 in the top-level dictionary): the table
+#                 from its data entry on, and the header note
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -132,13 +137,14 @@
 # changed in VelaCFD's copy, and boxTurb16 with Ea 10.001 in VelaCFD's
 # copy, and the mixed mesh with one patch turned from wall to patch for
 # foamMeshToFluent, pitzDaily with -ybl 0.00501 in VelaCFD only, and
-# kivaTest with swirlRPMRatio 2.50001 in VelaCFD's engineGeometry must FAIL. Refusals: binary Gmsh files,
+# kivaTest with swirlRPMRatio 2.50001 in VelaCFD's engineGeometry, and
+# SpaldingsLaw with kappa 0.4101 in VelaCFD's wallFunctionDict must FAIL. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
 # polyhedral Fluent cells, KIVA wedge faces that do not pair up, SFE labels that are not four characters long
 # boxTurb with graphFormat gnuplot, foamMeshToFluent with a
 # regionCoupledWall patch, applyBoundaryLayer -writeTurbulenceFields and
 # wallDist method Poisson, engineSwirl with unit names in dimensions and
-# -region must stop VelaCFD with an error. Determinism: two
+# -region, and wallFunctionTable -region must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/mesh_conversion_validation.sh <build-dir> [work-dir]
@@ -1085,6 +1091,79 @@ EOF
     CONV_BASE=$S/units refused engineSwirl_unitNames engineSwirl
     CONV_BASE=$S/box refused engineSwirl_region engineSwirl -region other
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
+fi
+
+# Runs OpenFOAM's and VelaCFD's wallFunctionTable on copies of <dir> and
+# compares the written table (<table>, maybe gzipped) from its data entry on,
+# plus the header note. VELA_SED edits VelaCFD's constant/wallFunctionDict.
+wft_pair() {  # name dir table expect
+    local name=$1 dir=$2 table=$3 expect=$4 ok=1 a b
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if [ -n "${VELA_SED:-}" ]; then sed -i "$VELA_SED" "$WORK/$name.vela/constant/wallFunctionDict"; fi
+    (cd "$WORK/$name.of" && wallFunctionTable >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" wallFunctionTable >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    for side in of vela; do
+        f=$WORK/$name.$side/constant/$table
+        if [ -f "$f.gz" ]; then gzip -dc "$f.gz" >"$f.txt"; elif [ -f "$f" ]; then cp "$f" "$f.txt"; else : >"$f.txt"; fi
+    done
+    a=$WORK/$name.of/constant/$table.txt b=$WORK/$name.vela/constant/$table.txt
+    [ -s "$a" ] && cmp -s <(sed -n '/^data/,$p' "$a") <(sed -n '/^data/,$p' "$b") &&
+        [ "$(grep ' note ' "$a")" = "$(grep ' note ' "$b")" ] || ok=0
+    [ -f "$WORK/$name.of/constant/$table.gz" ] && [ -f "$WORK/$name.vela/constant/$table.gz" ] ||
+        { [ ! -f "$WORK/$name.of/constant/$table.gz" ] && [ ! -f "$WORK/$name.vela/constant/$table.gz" ]; } || ok=0
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else diff <(sed -n '/^data/,$p' "$a") <(sed -n '/^data/,$p' "$b") | head -5; echo "FAIL $name: table differs"; fail=1; fi
+    fi
+}
+
+if selected wallFunctionTable; then
+    W=$WORK/wft
+    rm -rf "${W:?}" && mkdir -p "$W"
+    # OpenFOAM reads a mesh it does not use: a single cell.
+    cp -r "$BASE" "$W/base"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\nlaplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n' >"$W/base/system/fvSchemes"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$W/base/system/fvSolution"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }\nvertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));\nblocks (hex (0 1 2 3 4 5 6 7) (1 1 1) simpleGrading (1 1 1));\nboundary ();\n' >"$W/base/system/blockMeshDict"
+    (cd "$W/base" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL wallFunctionTable: blockMesh"; fail=1; }
+    wdict() {  # case body
+        cp -r "$W/base" "$W/$1"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object wallFunctionDict; }\n%s\n' "$2" >"$W/$1/constant/wallFunctionDict"
+    }
+    # SpaldingsLaw in log10(Re), the usual table.
+    wdict spalding 'invertedTableName uPlusWallFunctionData; x0 -3; xMax 7; dx 0.2; log10 yes; bound no;
+tabulatedWallFunction SpaldingsLaw; SpaldingsLawCoeffs { kappa 0.41; E 9.8; }'
+    wft_pair wallFunctionTable_spalding "$W/spalding" uPlusWallFunctionData pass
+    VELA_SED='s/kappa 0.41;/kappa 0.4101;/' wft_pair wallFunctionTable_control "$W/spalding" uPlusWallFunctionData fail
+    # SpaldingsLaw in Re (a non-integer span, truncated as v1912 does),
+    # writePrecision 12, compressed, single-letter switches.
+    wdict linear 'invertedTableName table1; x0 1; xMax 2500.7; dx 37.5; log10 n; bound y;
+tabulatedWallFunction SpaldingsLaw; SpaldingsLawCoeffs { kappa 0.4; E 9; }'
+    sed -i 's/^writePrecision .*/writePrecision  12;/; s/^writeCompression .*/writeCompression on;/' "$W/linear/system/controlDict"
+    wft_pair wallFunctionTable_linearRe "$W/linear" table1 pass
+    # general: log10 y+ input, coefficients in generalCoeffs, bound on.
+    wdict general 'invertedTableName myTable; x0 0.5; xMax 2.9; dx 0.3; bound on;
+tabulatedWallFunction general;
+generalCoeffs { interpType linear; log10YPlus true; log10UPlus false; inputTable ((-1 0.1) (0 1) (1 8) (2 15) (3 22)); }'
+    sed -i 's/^writePrecision .*/writePrecision  12;/' "$W/general/system/controlDict"
+    wft_pair wallFunctionTable_general "$W/general" myTable pass
+    # general in log10(Re) with both columns as log10 and the coefficients
+    # in the top-level dictionary (no generalCoeffs).
+    wdict generalLog 'invertedTableName t2; x0 -1; xMax 4; dx 0.25; log10 1; interpType linear; log10YPlus on;
+log10UPlus yes; tabulatedWallFunction general; inputTable 4((-2 -2) (0 0.5) (1.5 1.1) (3 1.4));'
+    wft_pair wallFunctionTable_generalLog10 "$W/generalLog" t2 pass
+    rm -rf "${W:?}/d1" "${W:?}/d2" && cp -r "$W/spalding" "$W/d1" && cp -r "$W/spalding" "$W/d2"
+    (cd "$W/d1" && "$BUILD/vela" wallFunctionTable >/dev/null 2>&1) && (cd "$W/d2" && "$BUILD/vela" wallFunctionTable >/dev/null 2>&1) &&
+        cmp -s "$W/d1/constant/uPlusWallFunctionData" "$W/d2/constant/uPlusWallFunctionData" &&
+        echo "ok   wallFunctionTable_determinism" || { echo "FAIL wallFunctionTable_determinism"; fail=1; }
+    CONV_BASE=$W/spalding refused wallFunctionTable_region wallFunctionTable -region other
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${W:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi

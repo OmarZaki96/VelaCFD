@@ -47,6 +47,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela boxTurb` | boxTurb | done |
 | `vela applyBoundaryLayer` | applyBoundaryLayer | done (no -writeTurbulenceFields) |
 | `vela engineSwirl` | engineSwirl | done |
+| `vela wallFunctionTable` | wallFunctionTable | done |
 | `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
 | `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
 | `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
@@ -2226,6 +2227,44 @@ axis with several patch types and `writePrecision 12`, and about the x axis;
 `U` and the logged `Umax` must agree. A must-fail control changes
 `swirlRPMRatio` in VelaCFD's copy; two VelaCFD runs must write identical
 bytes, and unit names and `-region` must be refused.
+
+## wallFunctionTable
+
+```bash
+vela wallFunctionTable [-case <dir>]
+```
+
+Writes `constant/<invertedTableName>`, the u+ against Re (or log10(Re))
+table that tabulated wall functions interpolate, from
+`constant/wallFunctionDict`, as OpenFOAM v1912's wallFunctionTable does:
+`x0`, `dx`, `xMax`, `log10` and `bound` set the table (int(xMax - x0)/dx + 1
+entries: v1912 truncates the span to an integer first) and
+`tabulatedWallFunction` the model, with its coefficients in
+`<model>Coeffs` or the dictionary itself:
+
+- `SpaldingsLaw` (`kappa`, `E`): Spalding's law inverted by Newton
+  iterations, each started from the previous entry;
+- `general` (`interpType linear`, `log10YPlus`, `log10UPlus`,
+  `inputTable`): a (y+, u+) table interpolated linearly.
+
+The file is ASCII whatever `writeFormat` says, with scalars at
+`writePrecision`, switches spelled as given and `writeCompression`
+honoured. A table entry at Re = 0 makes v1912 stop on a division by zero;
+VelaCFD stops with an error there too.
+
+Refused: `-region`.
+
+### Validation
+
+The `wallFunctionTable` section of
+`tests/utilities/mesh_conversion_validation.sh` runs OpenFOAM's
+wallFunctionTable and `vela wallFunctionTable` on SpaldingsLaw tables in
+log10(Re) and in Re (writePrecision 12, compressed, one-letter switches)
+and on general tables (log10 y+ in `generalCoeffs`; both columns as log10
+in the top-level dictionary): the files must agree byte for byte from the
+`data` entry on, and in the header note. A must-fail control changes
+`kappa` in VelaCFD's copy; two VelaCFD runs must write identical bytes, and
+`-region` must be refused.
 
 ## ansysToFoam
 
