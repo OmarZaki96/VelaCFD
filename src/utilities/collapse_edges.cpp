@@ -296,7 +296,7 @@ private:
 
     static Vec3 normalised(const Vec3& v) {
         const double s = magOf(v);
-        if (s < 1e-150) return Vec3{0, 0, 0};
+        return Vec3{static_cast<scalar>(v.x / s), static_cast<scalar>(v.y / s), static_cast<scalar>(v.z / s)};
         return Vec3{v.x / s, v.y / s, v.z / s};
     }
 
