@@ -266,6 +266,11 @@
 #                 compressed, binary+compressed at writePrecision 12) and
 #                 their export to OBJ/STL (scaled, binary input, files found
 #                 in -1 and constant); controls
+#   postChannel   `vela postChannel` against postChannel: log and every graph
+#                 for channel395's mesh with synthetic UMean/UPrime2Mean/
+#                 pPrime2Mean at two times (times without them, -latestTime),
+#                 symmetric and not, gnuplot/xmgr/jplot at other precisions,
+#                 layers seeded on cyclic patches (x, z); control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4972,6 +4977,84 @@ if selected surfaceMeshImport || selected surfaceMeshExport; then
         sm surfaceMeshExport binary expBin expBin f.obj
         sm surfaceMeshExport control exp expChanged -name bld out.obj
     fi
+    rm -rf "${S:?}"
+fi
+
+if selected postChannel; then
+    S=$WORK/pc-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$S/ch"
+    (cd "$S/ch" && rm -rf 0.orig && blockMesh >/dev/null 2>&1 && mkdir -p 200 && cp 0/U* 200/)
+    # Synthetic averaged fields (any values do: postChannel only averages).
+    mkfields() {  # case time scale
+        python3 - "$@" <<'PY'
+import re, sys, math, os
+case, t, seed = sys.argv[1], sys.argv[2], float(sys.argv[3])
+nc = int(re.search(r'nCells:\s*(\d+)', open(case + '/constant/polyMesh/owner').read()).group(1))
+pt = re.findall(r'\n\s+(\w+)\s*\{[^}]*?type\s+(\w+);', open(case + '/constant/polyMesh/boundary').read())
+os.makedirs(case + '/' + t, exist_ok=True)
+def write(name, cls, n, f):
+    lt = {1: 'scalar', 3: 'vector', 6: 'symmTensor'}[n]
+    zero = '0' if n == 1 else '(' + ' '.join(['0'] * n) + ')'
+    vals = [repr(f(i)) if n == 1 else '(' + ' '.join(repr(x) for x in f(i)) + ')' for i in range(nc)]
+    s = ('FoamFile { version 2.0; format ascii; class %s; object %s; }\ndimensions [0 2 -2 0 0 0 0];\n'
+         'internalField nonuniform List<%s> %d(%s);\nboundaryField\n{\n') % (cls, name, lt, nc, ' '.join(vals))
+    for p, ty in pt:
+        s += ('    %s { type cyclic; }\n' % p) if ty == 'cyclic' else ('    %s { type calculated; value uniform %s; }\n' % (p, zero))
+    open('%s/%s/%s' % (case, t, name), 'w').write(s + '}\n')
+write('UMean', 'volVectorField', 3,
+      lambda i: (seed * (1.5 + math.sin(i * 0.0137)), 0.1 * math.cos(i * 0.021), 0.01 * ((i * 7) % 13 - 6)))
+write('UPrime2Mean', 'volSymmTensorField', 6,
+      lambda i: (0.2 + 0.1 * math.sin(i * 0.003), 0.01 * math.cos(i * 0.5), -0.02 * math.sin(i * 0.11),
+                 0.05 + 0.01 * math.cos(i * 0.007), 0.001 * i % 3, -0.03 + 0.04 * math.sin(i * 0.013)))
+write('pPrime2Mean', 'volScalarField', 1, lambda i: 0.001 * (i % 17) + 0.3 * math.sin(i * 0.0001))
+PY
+    }
+    mkfields "$S/ch" 600 2.0
+    mkfields "$S/ch" 1000 1.0
+    variant() {  # name graphFormat precision symmetric component patches...
+        local n=$1 gf=$2 pr=$3 sy=$4 co=$5
+        shift 5
+        cp -r "$S/ch" "$S/$n"
+        sed -i "s/^writePrecision .*/writePrecision $pr;/" "$S/$n/system/controlDict"
+        echo "graphFormat $gf;" >>"$S/$n/system/controlDict"
+        sed -i "s/^patches .*/patches ( $* );/; s/^component .*/component $co;/; s/^symmetric .*/symmetric $sy;/" \
+            "$S/$n/constant/postChannelDict"
+    }
+    variant gnuplot gnuplot 10 false y bottomWall
+    variant xmgr xmgr 6 true y topWall
+    variant jplot jplot 8 false x inout1_half0 inout2_half0
+    variant raw raw 12 false z sides1_half0 sides2_half0
+    # Control: VelaCFD's copy has another UMean at 1000.
+    cp -r "$S/ch" "$S/chChanged"
+    mkfields "$S/chChanged" 1000 1.001
+    pc() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && postChannel "$@" >../$n.log 2>&1) || { echo "FAIL postChannel_$n: OpenFOAM failed"; fail=1; return; }
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" postChannel "$@" >../$n.log 2>&1) || rc=$?
+        if [ $rc = 2 ]; then echo "refused postChannel_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL postChannel_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        diff -r "$S/of/$n/graphs" "$S/vela/$n/graphs" >/dev/null 2>&1 || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   postChannel_$n (must-fail control failed as it should)"
+            else echo "FAIL postChannel_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   postChannel_$n"
+        else echo "FAIL postChannel_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    pc channel ch ch
+    pc latest ch ch -latestTime
+    pc gnuplot gnuplot gnuplot
+    pc xmgr xmgr xmgr -time 600
+    pc cyclicX jplot jplot
+    pc cyclicZ raw raw -noZero
+    pc control ch chChanged -latestTime
     rm -rf "${S:?}"
 fi
 

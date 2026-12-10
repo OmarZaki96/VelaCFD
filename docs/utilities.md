@@ -1240,6 +1240,24 @@ and the coordinate-system options are refused. Logs and files match
 OpenFOAM's. Validated in the `surfaceMeshImport` / `surfaceMeshExport`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## postChannel
+
+```bash
+vela postChannel [-case <dir>] [-time <ranges>] [-latestTime] [-noZero] [-constant]
+```
+
+Splits the cells into layers as OpenFOAM's postChannel does (faces blocked
+by walking from the `patches` of `constant/postChannelDict` to the
+opposite face of each hex cell, across cyclic patches too; layers ordered
+by the `component` of their mean cell centre) and, for each selected time
+with `UMean`, `UPrime2Mean` and `pPrime2Mean`, writes the layer averages
+`Uf`, `u`, `v`, `w`, `uv`, `k` and `pPrime2Mean` to `graphs/<time>` in
+the controlDict's `graphFormat` (raw, gnuplot, xmgr or jplot) at
+writePrecision, folded about the middle when `symmetric`. Non-hex cells,
+coupled patches other than cyclic and moving meshes are refused. The log
+and graphs match OpenFOAM's. Validated in the `postChannel` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

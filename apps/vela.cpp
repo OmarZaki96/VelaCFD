@@ -78,6 +78,7 @@
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/orient_face_zone.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
+#include "vela/utilities/post_channel.hpp"
 #include "vela/utilities/post_process.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
@@ -360,6 +361,7 @@ void printHelp() {
               << "  singleCellMesh    the mesh as one cell (region singleCell) with averaged fields\n"
               << "  surfaceMeshImport OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
               << "  surfaceMeshExport surfMesh to an OBJ/STL file\n"
+              << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -473,6 +475,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamDataToFluent")
         return utilities::runFoamDataToFluent(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "postChannel")
+        return utilities::runPostChannel(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshImport")
         return utilities::runSurfaceMeshImport(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshExport")
