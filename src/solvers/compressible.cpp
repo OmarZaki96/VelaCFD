@@ -856,7 +856,8 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
     if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);  // + MRF.DDt(rho, U)
     addMomentumSource(*M);
     fvOptions_->addSup(*M);  // == fvOptions(rho, U)
-    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter);
+    const double alpha =
+        momentumRelax_ ? fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter) : 0;
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
     addMomentumResistance(*M);
     fvOptions_->constrain(*M);
@@ -2381,7 +2382,7 @@ void CompressibleSolver::writeFieldsRho() {
     writeMovedPoints();
     writeRefinedMesh();
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
-    fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    fvOptions_->write(case_.dir() + "/" + time_->timeName());
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();
@@ -2647,7 +2648,9 @@ void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
-    const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
+    // In seconds (a crank-angle engine time converts it, as
+    // readEngineTimeControls.H).
+    const double maxDeltaT = c.dict.found("maxDeltaT") ? time_->control().maxDeltaT : 1e300;
     const double dt = time_->deltaT();
     if (initial) {
         if (time_->timeIndex() == 0 && co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
