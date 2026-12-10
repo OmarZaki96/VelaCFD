@@ -696,6 +696,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "matchedFlowRateOutletVelocity",
             "inletOutletTotalTemperature",
             "uniformDensityHydrostaticPressure",
+            "syringePressure",
             "scaledFixedValue",
             "exprFixedValue, exprMixed (scalars and vectors)",
             "mapped",
@@ -1064,6 +1065,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<InletOutletTotalTemperaturePatchField>(ctx, patchi, spec);
         if (t == "uniformDensityHydrostaticPressure")
             return std::make_unique<UniformDensityHydrostaticPressurePatchField>(ctx, patchi, spec);
+        if (t == "syringePressure") return std::make_unique<SyringePressurePatchField>(ctx, patchi, spec);
         if (t == "outletMappedUniformInletHeatAddition")
             return std::make_unique<OutletMappedUniformInletHeatAdditionPatchField>(ctx, patchi, spec);
         if (t == "wallHeatTransfer") return std::make_unique<WallHeatTransferPatchField>(ctx, patchi, spec);
@@ -1097,7 +1099,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "phaseHydrostaticPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
             t == "prghPressure" || t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" ||
             t == "totalTemperature" || t == "inletOutletTotalTemperature" || t == "uniformDensityHydrostaticPressure" ||
-            t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
+            t == "syringePressure" || t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
             t == "fixedMultiPhaseHeatFlux" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
