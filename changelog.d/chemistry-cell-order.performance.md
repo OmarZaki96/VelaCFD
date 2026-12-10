@@ -1,1 +1,0 @@
-- GPU chemistry solves hand the cells to the threads in the order of their chemical time step, so the stiff cells near a flame or a spray share warps instead of holding up the rest. Results are unchanged. `VELA_CHEM_SORT=0` turns it off.
