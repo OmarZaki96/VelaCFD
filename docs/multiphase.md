@@ -1522,8 +1522,22 @@ momentum predictor, Crank-Nicolson alpha, MRF, turbulence models other than
 step only), and the refusals of overPimpleDyMFoam. Overset zones may move
 with `solidBody` or `sixDoFRigidBodyMotion` (floatingBody); as in
 OpenFOAM, a six-DoF body moves only the points that its patches reach
-through the mesh, so the other zones stay put. The boatAndPropeller
-tutorial (rigidBodyMotion with several bodies) is not run yet.
+through the mesh, so the other zones stay put. A `solvers` list in
+`dynamicMeshDict` (floatingBodyWithSpring) runs one motion solver per part,
+each moving the points of its `cellSet` or `cellZone`, and the
+displacements add up: `solidBody` parts and at most one
+`sixDoFRigidBodyMotion` body. A body with `CofGvelocity <name>` publishes its
+velocity at the end of each step, and a `solidBody` part with
+`solidBodyMotionFunction drivenLinearMotion` (same `CofGvelocity`, optional
+`normal` whose component is removed) moves by that velocity times the next
+time step, as v1912 does. The boatAndPropeller tutorial (rigidBodyMotion
+with several bodies) is not run yet.
+
+`variableHeightFlowRate` (alpha on open sides, `lowerBound`, `upperBound`,
+optional `phi`) is zero gradient where the flux leaves or is zero; where it
+enters, the face value is fixed to the cell value clipped to 0 below
+`lowerBound` and 1 above `upperBound`. As in v1912 the face value after the
+MULES corrector averaging stays the one of the last coefficient update.
 
 `tests/multiphase/over_inter_openfoam_validation.sh` runs the twoSimpleRotors
 tutorial (two counter-rotating rotors, cellVolumeWeight, a water/air
@@ -1539,4 +1553,7 @@ fail. It also runs the floatingBody tutorial on a coarsened mesh (a
 six-DoF box held to a vertical line, Newmark, kEpsilon, the tutorial's
 PIMPLE loop and time-step control to 0.1 s): fields agree to about 2e-11,
 the moved mesh points to 2e-14, with identical time steps; its control
-raises the body's density by 0.1%.
+raises the body's density by 0.1%. floatingBodyWithSpring runs the same way
+(the box on a linear spring with a plane constraint, its zone carried by a
+drivenLinearMotion part, variableHeightFlowRate sides, kEpsilon, to 0.1 s):
+fields about 2e-11, points 5e-14, identical time steps.

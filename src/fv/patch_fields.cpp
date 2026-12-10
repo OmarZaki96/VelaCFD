@@ -695,6 +695,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "wideBandDiffusiveRadiation (fvDOM radiation with bands)",
             "compressible::thermalBaffle1D<hConstSolidThermoPhysics> (temperature, compressible fluid solvers)",
             "compressible::thermalBaffle (temperature, the thermalBaffle region model)",
+            "variableHeightFlowRate",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
@@ -963,6 +964,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "smoluchowskiJumpT") return std::make_unique<SmoluchowskiJumpTPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
+        if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
         // phase fraction; the angles (thetaProperties) turn the interface
         // normal in the solver.
@@ -983,7 +985,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "totalTemperature" || t == "waveSurfacePressure" || t == "smoluchowskiJumpT" ||
             t == "copiedFixedValue" || t == "fixedMultiPhaseHeatFlux" ||
             t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
-            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
+            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" || t == "variableHeightFlowRate" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure")
             wrongRank<T>(t, p, "scalar");

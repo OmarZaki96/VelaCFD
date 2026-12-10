@@ -75,7 +75,10 @@ void IncompressibleSolver::setupMeshMotion() {
         if (turbulence_ && !turbulence_->supportsMeshMotion()) {
             io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
         }
-        if (motion_->multi()) {
+        if (motion_->list()) {
+            // made at the first move (a body motion needs the solver's gravity)
+            log_ << "Mesh motion: " << motion_->description() << "\n\n";
+        } else if (motion_->multi()) {
             std::string d = motion_->solver() + " (";
             for (const auto& part : motion_->parts()) {
                 partMotions_.push_back(part->solidBody() ? nullptr
@@ -146,7 +149,34 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     MotionSolveServices services;
     services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
     services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
-    if (motion_->multi()) {
+    if (motion_->list()) {
+        // dynamicMotionSolverListFvMesh: the parts' displacements add up, each
+        // part moving the points of its cells. A drivenLinearMotion follows
+        // the velocity a body published at the end of the previous step.
+        const std::vector<Vec3>& old = movedMesh_->points;
+        std::vector<Vec3> disp(old.size(), Vec3{});
+        for (const auto& part : motion_->parts()) {
+            std::vector<Vec3> q;
+            if (part->bodyMotion()) {
+                q = bodyPoints(*part, newStep);
+            } else {
+                if (auto* dl = dynamic_cast<fv::DrivenLinearMotion*>(part->function()); dl && newStep) {
+                    const auto it = publishedVelocities_.find(dl->velocityName());
+                    dl->advance(it == publishedVelocities_.end() ? Vec3{} : it->second, dt);
+                }
+                q = part->points(time_->value());
+            }
+            for (const label i : part->zonePoints()) {
+                const std::size_t k = static_cast<std::size_t>(i);
+                disp[k] = disp[k] + (q[k] - old[k]);
+            }
+        }
+        std::vector<Vec3> p(old.size());
+        for (std::size_t i = 0; i < p.size(); ++i) p[i] = old[i] + disp[i];
+        movedMesh_->points = std::move(p);
+        if (bodyMotion_ && !bodyMotion_->velocityName().empty())
+            publishedVelocities_[bodyMotion_->velocityName()] = bodyMotion_->velocity();
+    } else if (motion_->multi()) {
         // Each part moves its zone's points, in order, all from the mesh at
         // its current points.
         std::vector<Vec3> p = movedMesh_->points;
@@ -239,9 +269,11 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
 // sixDoFRigidBodyMotion, rigidBodyMotion: the bodies move under the fluid
 // force and moment on their patches (from the fields at the start of the
 // step), their weight and their restraints; the mesh points follow them.
-void IncompressibleSolver::moveBodies(bool firstIter) {
+void IncompressibleSolver::moveBodies(bool firstIter) { movedMesh_->points = bodyPoints(*motion_, firstIter); }
+
+std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion, bool firstIter) {
     if (!bodyMotion_) {
-        bodyMotion_ = BodyMotion::New(motion_->solver(), motion_->topDict(), motion_->coeffs(), *movedMesh_,
+        bodyMotion_ = BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_,
                                       meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
         log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
         std::vector<label> ids;
@@ -250,11 +282,11 @@ void IncompressibleSolver::moveBodies(bool firstIter) {
             label id = -1;
             for (std::size_t i = 0; i < pl.size(); ++i)
                 if (pl[i].name == n) id = static_cast<label>(i);
-            if (id < 0) throw std::runtime_error(motion_->coeffs().path() + "/patches: no patch " + n);
+            if (id < 0) throw std::runtime_error(motion.coeffs().path() + "/patches: no patch " + n);
             ids.push_back(id);
         }
         if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
-            throw std::runtime_error(motion_->coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
+            throw std::runtime_error(motion.coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
                                      ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
         }
         bodyForces_ = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), ids, bodyMotion_->rhoName(),
@@ -263,7 +295,7 @@ void IncompressibleSolver::moveBodies(bool firstIter) {
     }
     Vec3 F{}, M{};
     bodyForces_->compute(bodyMotion_->momentPoint(), F, M);
-    movedMesh_->points = bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+    return bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
 }
 
 void IncompressibleSolver::writeBodyState() const {

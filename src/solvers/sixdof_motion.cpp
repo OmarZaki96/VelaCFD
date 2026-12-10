@@ -54,6 +54,7 @@ struct SixDoFMotion::Impl {
     // Settings.
     std::vector<std::string> patches;
     double innerDistance = 0, outerDistance = 0;
+    std::string velocityName;
     double mass = 0;
     V momentOfInertia{};  // principal, about the centre of mass
     V com0{}, cor0{};     // initial centre of mass and of rotation
@@ -261,6 +262,11 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
     : d_(std::make_unique<Impl>()) {
     Impl& d = *d_;
     d.patches = c.get<std::vector<std::string>>("patches");
+    // In a list of motion solvers (dynamicOversetFvMesh's solvers) the
+    // moving cells (the mesh motion reads it) and the published velocity.
+    c.findEntry("cellSet");
+    c.findEntry("cellZone");
+    d.velocityName = c.getOrDefault<std::string>("CofGvelocity", "");
     d.innerDistance = c.get<scalar>("innerDistance");
     d.outerDistance = c.get<scalar>("outerDistance");
     d.mass = c.get<scalar>("mass");
@@ -312,13 +318,19 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
                 dir = vscale(1 / vmag(dir), dir);
                 d.tC = mm(d.tC, outer(dir, dir));
                 if (k.found("centreOfRotation")) d.cor0 = toV(k.get<Vec3>("centreOfRotation"));
+            } else if (t == "plane") {
+                // Translation in the plane normal to `normal`.
+                V n = toV(k.get<Vec3>("normal"));
+                n = vscale(1 / vmag(n), n);
+                d.tC = mm(d.tC, msub(eye(), outer(n, n)));
+                if (k.found("centreOfRotation")) d.cor0 = toV(k.get<Vec3>("centreOfRotation"));
             } else if (t == "axis") {
                 V ax = toV(k.get<Vec3>("axis"));
                 ax = vscale(1 / vmag(ax), ax);
                 d.rC = mm(d.rC, outer(ax, ax));
             } else {
                 io::refuse("dynamicMesh",
-                           k.path() + ": sixDoF constraint " + t + " is not supported yet (line and axis are)");
+                           k.path() + ": sixDoF constraint " + t + " is not supported yet (line, plane and axis are)");
             }
         }
     }
@@ -418,6 +430,9 @@ void SixDoFMotion::writeState(const std::string& timeDir, const std::string& loc
     io::writeFileContents((std::filesystem::path(timeDir) / "uniform" / "sixDoFRigidBodyMotionState").string(), s,
                           false);
 }
+
+const std::string& SixDoFMotion::velocityName() const { return d_->velocityName; }
+Vec3 SixDoFMotion::velocity() const { return toVec(d_->v); }
 
 std::string SixDoFMotion::description() const {
     const Impl& d = *d_;

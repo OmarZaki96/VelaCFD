@@ -18,6 +18,9 @@
 #                            sequence must be identical
 #   floatingBodyTutorial     a six-DoF floating box on its own overset mesh
 #                            (coarsened), the tutorial's settings to 0.1 s
+#   floatingBodyWithSpringTutorial  the box on a linear spring, plane
+#                            constraint, a drivenLinearMotion zone and
+#                            variableHeightFlowRate patches, to 0.1 s
 # All cases tighten the linear solvers (PBiCGStab/DILU to 1e-15, relTol 0)
 # and compare alpha.water, p_rgh, p, U, phi and the overset fields
 # (cellTypes, zoneID) to 1e-8 of their largest reference values (the
@@ -150,13 +153,16 @@ extraFields[twoSimpleRotorsTutorial]="k epsilon nut"
 # the subset), the tutorial's kEpsilon, PIMPLE loop and time-step control to
 # 0.1 s. The codeStream moment of inertia becomes its value (codeStream needs
 # a compiler at run time); the coded alphaVol function object is dropped.
-FB="$WORK/floatingBodyMesh"
-rm -rf "$FB"
-cp -r "$TUT/multiphase/overInterDyMFoam/floatingBody" "$FB"
-chmod -R u+w "$FB"
-sed -i 's/(40 40 45)/(10 10 12)/' "$FB/floatingBody/system/blockMeshDict"
-sed -i 's/(80 80 70)/(20 20 18)/' "$FB/background/system/blockMeshDict"
-python3 - "$FB/background/constant/dynamicMeshDict" <<'PY'
+# prepFloatingBody <tutorial> <work-dir> <momentOfInertia>: the tutorial's
+# Allrun.pre on the coarsened meshes.
+prepFloatingBody() {
+    local fb=$2
+    rm -rf "$fb"
+    cp -r "$TUT/multiphase/overInterDyMFoam/$1" "$fb"
+    chmod -R u+w "$fb"
+    sed -i 's/(40 40 45)/(10 10 12)/' "$fb/floatingBody/system/blockMeshDict"
+    sed -i 's/(80 80 70)/(20 20 18)/' "$fb/background/system/blockMeshDict"
+    python3 - "$fb/background/constant/dynamicMeshDict" "$3" <<'PY2'
 import sys
 p = sys.argv[1]
 s = open(p).read()
@@ -172,16 +178,19 @@ while True:
             break
     k += 1
 end = s.index(";", k) + 1
-# mass/12 diag(Ly^2 + Lz^2, Lx^2 + Lz^2, Lx^2 + Ly^2), mass = 700*0.24*0.24*0.4
-s = s[:i] + "momentOfInertia (0.29245440000000006 0.29245440000000006 0.1548288);" + s[end:]
+s = s[:i] + "momentOfInertia " + sys.argv[2] + ";" + s[end:]
 open(p, "w").write(s)
-PY
-(cd "$FB/floatingBody" && of blockMesh > log.blockMesh 2>&1 && of topoSet > log.topoSet 2>&1 &&
-    of subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1) &&
-    (cd "$FB/background" && of blockMesh > log.blockMesh 2>&1 &&
-        of mergeMeshes . ../floatingBody -overwrite > log.mergeMeshes 2>&1 && of topoSet > log.topoSet 2>&1 &&
-        rm -rf 0 && cp -r 0.orig 0 && of setFields > log.setFields 2>&1) ||
-    { echo "floatingBody mesh generation failed"; tail "$FB"/*/log.*; exit 1; }
+PY2
+    (cd "$fb/floatingBody" && of blockMesh > log.blockMesh 2>&1 && of topoSet > log.topoSet 2>&1 &&
+        of subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1) &&
+        (cd "$fb/background" && of blockMesh > log.blockMesh 2>&1 &&
+            of mergeMeshes . ../floatingBody -overwrite > log.mergeMeshes 2>&1 && of topoSet > log.topoSet 2>&1 &&
+            rm -rf 0 && cp -r 0.orig 0 && of setFields > log.setFields 2>&1) ||
+        { echo "$1 mesh generation failed"; tail "$fb"/*/log.*; exit 1; }
+}
+# mass/12 diag(Ly^2 + Lz^2, Lx^2 + Lz^2, Lx^2 + Ly^2), mass = 700*0.24*0.24*0.4
+FB="$WORK/floatingBodyMesh"
+prepFloatingBody floatingBody "$FB" "(0.29245440000000006 0.29245440000000006 0.1548288)"
 c="$WORK/floatingBodyTutorial"
 rm -rf "$c"
 mkdir -p "$c"
@@ -193,6 +202,24 @@ fd -entry functions/alphaVol -remove "$c/system/controlDict"
 fd -entry functions/probes/name -remove "$c/system/controlDict"
 cases+=("floatingBodyTutorial 0.1")
 extraFields[floatingBodyTutorial]="k epsilon nut"
+
+# floatingBodyWithSpring: the same box (rhoSolid 500) on a linear spring with
+# a plane constraint, its overset zone carried by a drivenLinearMotion
+# solidBody zone (the dynamicOversetFvMesh "solvers" list) and
+# variableHeightFlowRate side patches; coarsened like floatingBody, the
+# tutorial's kEpsilon and time-step control to 0.1 s.
+FBS="$WORK/floatingBodyWithSpringMesh"
+# mass = 500*0.24*0.24*0.4
+prepFloatingBody floatingBodyWithSpring "$FBS" "(0.208896 0.208896 0.11059199999999998)"
+c="$WORK/floatingBodyWithSpringTutorial"
+rm -rf "$c"
+mkdir -p "$c"
+cp -r "$FBS/background/0" "$FBS/background/constant" "$FBS/background/system" "$c/"
+tightenCase "$c"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+cases+=("floatingBodyWithSpringTutorial 0.1")
+extraFields[floatingBodyWithSpringTutorial]="k epsilon nut"
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water p_rgh p U phi cellTypes zoneID"
@@ -261,6 +288,7 @@ PY
     # Must-fail control: the first rotor's omega x 1.001 (floatingBody: the
     # body's density x 1.001).
     sed -i -e '0,/omega  *20\.0;/s//omega 20.02;/' -e 's/rhoSolid  *700;/rhoSolid 700.7;/' \
+        -e 's/rhoSolid  *500;/rhoSolid 500.5;/' \
         "${v}_control/constant/dynamicMeshDict"
     if cmp -s "${v}_control/constant/dynamicMeshDict" "$c/constant/dynamicMeshDict"; then
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue

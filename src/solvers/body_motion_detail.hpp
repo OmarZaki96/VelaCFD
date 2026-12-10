@@ -43,6 +43,11 @@ inline M mm(const M& a, const M& b) {
     return r;
 }
 inline M eye() { return {1, 0, 0, 0, 1, 0, 0, 0, 1}; }
+inline M msub(const M& a, const M& b) {
+    M r;
+    for (int i = 0; i < 9; ++i) r[i] = a[i] - b[i];
+    return r;
+}
 inline M outer(const V& a, const V& b) {
     return {a[0] * b[0], a[0] * b[1], a[0] * b[2], a[1] * b[0], a[1] * b[1],
             a[1] * b[2], a[2] * b[0], a[2] * b[1], a[2] * b[2]};

@@ -873,6 +873,14 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 parallel_for(nc, VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
                 parallel_for(nb, VELA_LAMBDA(label i) { ab[i] = scalar(0.5) * ab[i] + scalar(0.5) * a10b[i]; });
                 if (ctx.nGhosts() > 0) alpha1.updateGhosts();
+                // variableHeightFlowRate faces hold the cell value of the
+                // last coefficient update (OpenFOAM evaluates them again
+                // from those coefficients, not from the averaged values).
+                for (label p = 0; p < alpha1.nPatches(); ++p) {
+                    const fv::PatchField<scalar>& pf = alpha1.patchField(p);
+                    if (pf.size() > 0 && pf.type() == "variableHeightFlowRate")
+                        pf.evaluate(alpha1.internal().data(), alpha1.boundary().data());
+                }
                 parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += scalar(0.5) * c[f]; });
             }
         } else {

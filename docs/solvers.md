@@ -381,8 +381,10 @@ takes `rho rho;` (the mixture density; p is the static pressure);
 rhoPimpleFoam takes the pressure in Pa and the compressible viscous stress
 whatever `rho` names, as v1912's forces do. Decomposed runs sum the force
 over the processors and weight each point by its distance to the nearest
-body point on any processor. The `point`, `plane` and `orientation`
-constraints and other restraints are refused for now.
+body point on any processor. The `plane` constraint (`normal`, optional
+`centreOfRotation`) keeps the translation in the plane normal to `normal`.
+The `point` and `orientation` constraints and other restraints are refused
+for now.
 
 ### Rigid bodies on joints (rigidBodyMotion)
 

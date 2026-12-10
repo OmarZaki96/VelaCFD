@@ -49,6 +49,14 @@ public:
     // Writes the body state to <timeDir>/uniform.
     virtual void writeState(const std::string& timeDir, const std::string& location) const = 0;
     virtual std::string description() const = 0;
+    // sixDoFRigidBodyMotion's CofGvelocity: the name under which the body
+    // publishes its velocity for other motion solvers (drivenLinearMotion),
+    // empty when it publishes none.
+    virtual const std::string& velocityName() const {
+        static const std::string none;
+        return none;
+    }
+    virtual Vec3 velocity() const { return Vec3{}; }
 };
 
 }  // namespace vela::solvers

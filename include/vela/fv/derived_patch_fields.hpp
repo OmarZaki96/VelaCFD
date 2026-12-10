@@ -292,6 +292,22 @@ private:
     mutable bool faceValueSet_ = false;
 };
 
+// variableHeightFlowRate (phase fraction): where the flux enters
+// (phi < -SMALL) the face value is fixed to 0 if the cell value is below
+// lowerBound, 1 if above upperBound, the cell value otherwise; elsewhere
+// zero gradient. OpenFOAM's mixed condition with refValue and valueFraction
+// set in updateCoeffs. Keywords: lowerBound, upperBound, phi (default phi).
+class VariableHeightFlowRatePatchField : public MixedPatchField<scalar> {
+public:
+    VariableHeightFlowRatePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    scalar lower_ = 0, upper_ = 1;
+    std::string fluxName_ = "phi";
+};
+
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
 // enters, the normal component keeps zero gradient and the tangential
 // components are fixed to tangentialVelocity (default zero). OpenFOAM's

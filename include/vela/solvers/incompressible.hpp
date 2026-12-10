@@ -505,6 +505,10 @@ protected:
     std::unique_ptr<BodyMotion> bodyMotion_;
     std::unique_ptr<functionObjects::PatchForces> bodyForces_;
     void moveBodies(bool firstIter);
+    // The body motion's new points (it is made on the first call).
+    std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
+    // Velocities bodies publish (sixDoF CofGvelocity) for drivenLinearMotion.
+    std::map<std::string, Vec3> publishedVelocities_;
     functionObjects::Host& functionObjectHost();
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points

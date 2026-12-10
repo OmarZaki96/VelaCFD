@@ -612,6 +612,56 @@ void TotalTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                            patchValues(psiName_), (gamma_ - 1) / gamma_, refValue().data());
 }
 
+// ---------------------------------------------- variableHeightFlowRate
+namespace {
+PatchFieldSpec<scalar> variableHeightSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    needDict(ctx, patchi, s.dict, s.type.c_str());
+    // OpenFOAM's constructor: refValue 0, refGradient 0, valueFraction 0
+    // (zero gradient until the first update), value from the file.
+    s.refValue = {scalar(0)};
+    s.refGradient = {scalar(0)};
+    s.valueFraction = {scalar(0)};
+    return s;
+}
+
+void variableHeightKernel(const FvMeshView m, label n, label start, const scalar* phi, const scalar* internal,
+                          scalar lower, scalar upper, scalar* rv, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            if (phi[i] < -scalar(1e-15)) {
+                const scalar a = internal[m.owner[start + i]];
+                rv[i] = a < lower ? scalar(0) : (a > upper ? scalar(1) : a);
+                vf[i] = 1;
+            } else {
+                rv[i] = 0;
+                vf[i] = 0;
+            }
+        });
+}
+}  // namespace
+
+VariableHeightFlowRatePatchField::VariableHeightFlowRatePatchField(const FvContext& ctx, label patchi,
+                                                                   const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, variableHeightSpec(ctx, patchi, spec), spec.type) {
+    const io::Dictionary& d = *spec.dict;
+    for (const char* key : {"lowerBound", "upperBound"}) {
+        if (!d.found(key))
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": variableHeightFlowRate needs " + key);
+    }
+    lower_ = d.get<scalar>("lowerBound");
+    upper_ = d.get<scalar>("upperBound");
+    fluxName_ = word(d, "phi", "phi");
+}
+
+void VariableHeightFlowRatePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0 || !args.internal) return;
+    if (!args.phiBoundary && !ctx_.registry().surfaceScalar(fluxName_)) return;
+    variableHeightKernel(ctx_.mesh().view(), size_, start_, patchFlux(args, fluxName_),
+                         static_cast<const scalar*>(args.internal), lower_, upper_, refValue().data(),
+                         valueFraction().data());
+    markCoeffsSet();
+}
+
 // ---------------------------------------------- constantAlphaContactAngle
 namespace {
 
