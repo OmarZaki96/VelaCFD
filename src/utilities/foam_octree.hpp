@@ -12,8 +12,8 @@
 #include <cmath>
 #include <vector>
 
-#include "vela/lagrangian/random.hpp"
 #include "vela/core/vector.hpp"
+#include "vela/lagrangian/random.hpp"
 
 namespace vela::utilities::octree {
 
@@ -24,9 +24,18 @@ struct Box {
     Box sub(int octant) const {
         const Vec3 mid = centre();
         Box b = *this;
-        if (octant & 1) b.min.x = mid.x; else b.max.x = mid.x;
-        if (octant & 2) b.min.y = mid.y; else b.max.y = mid.y;
-        if (octant & 4) b.min.z = mid.z; else b.max.z = mid.z;
+        if (octant & 1)
+            b.min.x = mid.x;
+        else
+            b.max.x = mid.x;
+        if (octant & 2)
+            b.min.y = mid.y;
+        else
+            b.max.y = mid.y;
+        if (octant & 4)
+            b.min.z = mid.z;
+        else
+            b.max.z = mid.z;
         return b;
     }
     bool contains(const Vec3& p) const {
@@ -50,16 +59,34 @@ struct Box {
     }
     int posBits(const Vec3& p) const {
         int b = 0;
-        if (p.x < min.x) b |= 1; else if (p.x > max.x) b |= 2;
-        if (p.y < min.y) b |= 4; else if (p.y > max.y) b |= 8;
-        if (p.z < min.z) b |= 16; else if (p.z > max.z) b |= 32;
+        if (p.x < min.x)
+            b |= 1;
+        else if (p.x > max.x)
+            b |= 2;
+        if (p.y < min.y)
+            b |= 4;
+        else if (p.y > max.y)
+            b |= 8;
+        if (p.z < min.z)
+            b |= 16;
+        else if (p.z > max.z)
+            b |= 32;
         return b;
     }
     int faceBits(const Vec3& p) const {
         int b = 0;
-        if (p.x == min.x) b |= 1; else if (p.x == max.x) b |= 2;
-        if (p.y == min.y) b |= 4; else if (p.y == max.y) b |= 8;
-        if (p.z == min.z) b |= 16; else if (p.z == max.z) b |= 32;
+        if (p.x == min.x)
+            b |= 1;
+        else if (p.x == max.x)
+            b |= 2;
+        if (p.y == min.y)
+            b |= 4;
+        else if (p.y == max.y)
+            b |= 8;
+        if (p.z == min.z)
+            b |= 16;
+        else if (p.z == max.z)
+            b |= 32;
         return b;
     }
     // treeBoundBox::intersects(overallStart, overallVec, start, end, pt,
@@ -85,32 +112,38 @@ struct Box {
                 if (std::abs(oVec.x) > vSmall) {
                     const double s = (min.x - oStart.x) / oVec.x;
                     pt = Vec3{min.x, oStart.y + oVec.y * s, oStart.z + oVec.z * s};
-                } else pt.x = min.x;
+                } else
+                    pt.x = min.x;
             } else if (ptBits & 2) {
                 if (std::abs(oVec.x) > vSmall) {
                     const double s = (max.x - oStart.x) / oVec.x;
                     pt = Vec3{max.x, oStart.y + oVec.y * s, oStart.z + oVec.z * s};
-                } else pt.x = max.x;
+                } else
+                    pt.x = max.x;
             } else if (ptBits & 4) {
                 if (std::abs(oVec.y) > vSmall) {
                     const double s = (min.y - oStart.y) / oVec.y;
                     pt = Vec3{oStart.x + oVec.x * s, min.y, oStart.z + oVec.z * s};
-                } else pt.x = min.y;
+                } else
+                    pt.x = min.y;
             } else if (ptBits & 8) {
                 if (std::abs(oVec.y) > vSmall) {
                     const double s = (max.y - oStart.y) / oVec.y;
                     pt = Vec3{oStart.x + oVec.x * s, max.y, oStart.z + oVec.z * s};
-                } else pt.y = max.y;
+                } else
+                    pt.y = max.y;
             } else if (ptBits & 16) {
                 if (std::abs(oVec.z) > vSmall) {
                     const double s = (min.z - oStart.z) / oVec.z;
                     pt = Vec3{oStart.x + oVec.x * s, oStart.y + oVec.y * s, min.z};
-                } else pt.z = min.z;
+                } else
+                    pt.z = min.z;
             } else if (ptBits & 32) {
                 if (std::abs(oVec.z) > vSmall) {
                     const double s = (max.z - oStart.z) / oVec.z;
                     pt = Vec3{oStart.x + oVec.x * s, oStart.y + oVec.y * s, max.z};
-                } else pt.z = max.z;
+                } else
+                    pt.z = max.z;
             }
         }
         return true;
@@ -156,9 +189,18 @@ struct Box {
     Vec3 pushPointIntoFace(const Vec3& dir, const Vec3& pt, double tol) const {
         const int ptFaces = faceBits(pt);
         int faces[3], n = 0;
-        if (ptFaces & 1) faces[n++] = 0; else if (ptFaces & 2) faces[n++] = 1;
-        if (ptFaces & 4) faces[n++] = 2; else if (ptFaces & 8) faces[n++] = 3;
-        if (ptFaces & 16) faces[n++] = 4; else if (ptFaces & 32) faces[n++] = 5;
+        if (ptFaces & 1)
+            faces[n++] = 0;
+        else if (ptFaces & 2)
+            faces[n++] = 1;
+        if (ptFaces & 4)
+            faces[n++] = 2;
+        else if (ptFaces & 8)
+            faces[n++] = 3;
+        if (ptFaces & 16)
+            faces[n++] = 4;
+        else if (ptFaces & 32)
+            faces[n++] = 5;
         if (n == 0) return pt;
         const double dv[3] = {dir.x, dir.y, dir.z};
         int keep = faces[0];
@@ -174,12 +216,24 @@ struct Box {
         }
         Vec3 fp = pushPoint(pt, true, tol);
         switch (keep) {
-            case 0: fp.x = min.x; break;
-            case 1: fp.x = max.x; break;
-            case 2: fp.y = min.y; break;
-            case 3: fp.y = max.y; break;
-            case 4: fp.z = min.z; break;
-            default: fp.z = max.z; break;
+            case 0:
+                fp.x = min.x;
+                break;
+            case 1:
+                fp.x = max.x;
+                break;
+            case 2:
+                fp.y = min.y;
+                break;
+            case 3:
+                fp.y = max.y;
+                break;
+            case 4:
+                fp.z = min.z;
+                break;
+            default:
+                fp.z = max.z;
+                break;
         }
         return fp;
     }
@@ -196,18 +250,33 @@ struct Box {
     std::array<int, 8> searchOrder(const Vec3& pt) const {
         Vec3 dist = centre() - pt;
         int octant = 0;
-        if (dist.x < 0) { octant |= 1; dist.x *= -1; }
-        if (dist.y < 0) { octant |= 2; dist.y *= -1; }
-        if (dist.z < 0) { octant |= 4; dist.z *= -1; }
+        if (dist.x < 0) {
+            octant |= 1;
+            dist.x *= -1;
+        }
+        if (dist.y < 0) {
+            octant |= 2;
+            dist.y *= -1;
+        }
+        if (dist.z < 0) {
+            octant |= 4;
+            dist.z *= -1;
+        }
         int mn, md, mx;
         if (dist.x < dist.y) {
-            if (dist.y < dist.z) mn = 1, md = 2, mx = 4;
-            else if (dist.z < dist.x) mn = 4, md = 1, mx = 2;
-            else mn = 1, md = 4, mx = 2;
+            if (dist.y < dist.z)
+                mn = 1, md = 2, mx = 4;
+            else if (dist.z < dist.x)
+                mn = 4, md = 1, mx = 2;
+            else
+                mn = 1, md = 4, mx = 2;
         } else {
-            if (dist.z < dist.y) mn = 4, md = 2, mx = 1;
-            else if (dist.x < dist.z) mn = 2, md = 1, mx = 4;
-            else mn = 2, md = 4, mx = 1;
+            if (dist.z < dist.y)
+                mn = 4, md = 2, mx = 1;
+            else if (dist.x < dist.z)
+                mn = 2, md = 1, mx = 4;
+            else
+                mn = 2, md = 4, mx = 1;
         }
         std::array<int, 8> o{};
         o[0] = octant;
@@ -222,14 +291,15 @@ struct Box {
     }
 };
 
-// treeBoundBox(points).extend(Random(65431), 1e-4) widened by ROOTVSMALL.
-inline Box searchDomain(const std::vector<Vec3>& pts) {
+// treeBoundBox(points).extend(Random(seed), 1e-4) widened by ROOTVSMALL
+// (seed 65431 for triSurfaceSearch).
+inline Box searchDomain(const std::vector<Vec3>& pts, std::uint32_t seed = 65431) {
     Box bb{{1e300, 1e300, 1e300}, {-1e300, -1e300, -1e300}};
     for (const Vec3& p : pts) {
         bb.min = Vec3{std::min(bb.min.x, p.x), std::min(bb.min.y, p.y), std::min(bb.min.z, p.z)};
         bb.max = Vec3{std::max(bb.max.x, p.x), std::max(bb.max.y, p.y), std::max(bb.max.z, p.z)};
     }
-    lagrangian::CloudRandom rnd(65431);
+    lagrangian::CloudRandom rnd(seed);
     const double s = 1e-4;
     Vec3 span = bb.max - bb.min;
     const double minSpan = s * std::sqrt(span.x * span.x + span.y * span.y + span.z * span.z);
@@ -279,7 +349,8 @@ public:
                         Node child = divide(sb, s.index, overlaps);
                         child.parent = static_cast<label>(n);
                         nodes_.push_back(child);
-                        nodes_[n].sub[static_cast<std::size_t>(oct)] = Sub{kNode, static_cast<label>(nodes_.size() - 1)};
+                        nodes_[n].sub[static_cast<std::size_t>(oct)] =
+                            Sub{kNode, static_cast<label>(nodes_.size() - 1)};
                     }
                 }
             if (nodes_.size() == nOld) break;
@@ -356,15 +427,33 @@ private:
     bool walkToNeighbour(const Vec3& facePoint, int faceID, label& nodeI, int& octant) const {
         constexpr int X = 1, Y = 2, Z = 4;
         int mask = 0, wanted = 0;
-        if (faceID & 1) { mask |= X; wanted |= X; } else if (faceID & 2) mask |= X;
-        if (faceID & 4) { mask |= Y; wanted |= Y; } else if (faceID & 8) mask |= Y;
-        if (faceID & 16) { mask |= Z; wanted |= Z; } else if (faceID & 32) mask |= Z;
+        if (faceID & 1) {
+            mask |= X;
+            wanted |= X;
+        } else if (faceID & 2)
+            mask |= X;
+        if (faceID & 4) {
+            mask |= Y;
+            wanted |= Y;
+        } else if (faceID & 8)
+            mask |= Y;
+        if (faceID & 16) {
+            mask |= Z;
+            wanted |= Z;
+        } else if (faceID & 32)
+            mask |= Z;
         while (wanted != (octant & mask)) {
             for (int bit : {X, Y, Z}) {
                 if (wanted & bit) {
-                    if (octant & bit) { mask &= ~bit; wanted &= ~bit; }
+                    if (octant & bit) {
+                        mask &= ~bit;
+                        wanted &= ~bit;
+                    }
                 } else {
-                    if (!(octant & bit)) { mask &= ~bit; wanted &= ~bit; }
+                    if (!(octant & bit)) {
+                        mask &= ~bit;
+                        wanted &= ~bit;
+                    }
                 }
             }
             const label parentI = nodes_[static_cast<std::size_t>(nodeI)].parent;
@@ -372,7 +461,8 @@ private:
             const Node& pn = nodes_[static_cast<std::size_t>(parentI)];
             int parentOct = -1;
             for (int o = 0; o < 8; ++o)
-                if (pn.sub[static_cast<std::size_t>(o)].kind == kNode && pn.sub[static_cast<std::size_t>(o)].index == nodeI) {
+                if (pn.sub[static_cast<std::size_t>(o)].kind == kNode &&
+                    pn.sub[static_cast<std::size_t>(o)].index == nodeI) {
                     parentOct = o;
                     break;
                 }
@@ -477,7 +567,8 @@ private:
                            (oct & 4) ? nod.bb.max.z : nod.bb.min.z};
                 Box b{Vec3{std::min(mid.x, other.x), std::min(mid.y, other.y), std::min(mid.z, other.z)},
                       Vec3{std::max(mid.x, other.x), std::max(mid.y, other.y), std::max(mid.z, other.z)}};
-                if (b.overlapsSphere(sample, distSqr)) op(contents_[static_cast<std::size_t>(s.index)], sample, distSqr, idx);
+                if (b.overlapsSphere(sample, distSqr))
+                    op(contents_[static_cast<std::size_t>(s.index)], sample, distSqr, idx);
             }
         }
     }

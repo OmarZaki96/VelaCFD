@@ -978,6 +978,27 @@ modifier, other geometry types and VTK surfaces are refused. The log and
 the written surfaces match OpenFOAM's. Validated in the `surfacePatch`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## surfaceHookUp
+
+```bash
+vela surfaceHookUp <hookTolerance> [-case <dir>]
+```
+
+Stitches surfaces along close open edges as OpenFOAM's surfaceHookUp
+does. `system/surfaceHookUpDict` lists the surfaces (`<file> { type
+triSurfaceMesh; }`, read from `constant/triSurface`). Each iteration looks,
+for every point on an open edge, for the nearest open edge of any surface
+within the tolerance whose nearest point lies inside the edge, and splits
+that edge's triangle at the point (at most one split per triangle per
+iteration; points already within a millionth of the tolerance of an edge
+end are skipped). Iterations stop when nothing is split, or after 100, and
+each surface is written as `constant/triSurface/hookedSurface_<file>`.
+OpenFOAM's search order (its octree of open edges) and its quirk of
+skipping edges whose numbers equal the point's own edge numbers in every
+surface are kept, so the log and the surfaces match OpenFOAM's. Renamed or
+scaled surfaces, other geometry types and `-dict` are refused. Validated
+in the `surfaceHookUp` section of `tests/utilities/openfoam_validation.sh`.
+
 ## surfaceToPatch
 
 ```bash

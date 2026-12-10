@@ -126,6 +126,7 @@
 #include "vela/utilities/surface_check.hpp"
 #include "vela/utilities/surface_convert.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
+#include "vela/utilities/surface_hook_up.hpp"
 #include "vela/utilities/surface_inertia.hpp"
 #include "vela/utilities/surface_mesh_extract.hpp"
 #include "vela/utilities/surface_mesh_import.hpp"
@@ -425,6 +426,7 @@ void printHelp() {
               << "  surfaceSubset    faces of a surface picked by a surfaceSubsetDict\n"
               << "  surfaceAdd       add two surfaces, merging common points\n"
               << "  surfacePatch     split surface regions at feature edges (surfacePatchDict)\n"
+              << "  surfaceHookUp    stitch surfaces along close open edges (surfaceHookUpDict)\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -617,6 +619,8 @@ int main(int argc, char** argv) {
         return utilities::runZipUpMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceLambdaMuSmooth")
         return utilities::runSurfaceLambdaMuSmooth(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")
+        return utilities::runSurfaceHookUp(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfacePatch")
         return utilities::runSurfacePatch(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceToPatch")

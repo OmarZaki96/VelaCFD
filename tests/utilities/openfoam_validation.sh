@@ -154,6 +154,10 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   surfaceHookUp  `vela surfaceHookUp <distance>` vs v1912 surfaceHookUp on
+#            flat and jittered OBJ/STL strips, three surfaces and a surface
+#            with a slit (up to the 100-iteration cap); refusals; missing
+#            surface stops both; control.
 #   stitchMesh  `vela stitchMesh -perfect` / stitchMeshDict perfect matches vs
 #            v1912 on createBaffles pairs (fields, binary, refusals, control).
 #   removeFaces  `vela removeFaces <faceSet>` vs v1912 removeFaces (cavity and
@@ -4026,6 +4030,129 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceHookUp; then
+    S=$WORK/hook-up-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base/system" "$S/base/constant/triSurface"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/controlDict" "$S/base/system/"
+    # Strips of triangles with open edges a little apart: a flat pair, a
+    # jittered OBJ (two groups) / STL (two solids) pair, a third strip across
+    # their ends and one surface whose two halves leave a slit.
+    python3 - "$S/base/constant/triSurface" <<'EOF'
+import sys, random
+d = sys.argv[1]
+def grid(fn, x0, x1, nx, y0, y1, ny, jit=0.0, zj=0.0, seed=1, groups=None, xfun=None):
+    random.seed(seed)
+    P = []
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            x = x0 + (x1 - x0) * i / nx
+            y = y0 + (y1 - y0) * j / ny
+            if 0 < i < nx and 0 < j < ny:
+                x += jit * (x1 - x0) / nx * random.uniform(-1, 1)
+                y += jit * (y1 - y0) / ny * random.uniform(-1, 1)
+            if xfun and (i == 0 or i == nx):
+                x += xfun(y) * (1 if i == 0 else -1) * 0
+            P.append((x, y, zj * random.uniform(-1, 1)))
+    T = []
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i
+            g = 0 if groups is None else (i >= nx // 2)
+            if (i + j) % 2:
+                T.append(((a, a + 1, a + nx + 2), g)); T.append(((a, a + nx + 2, a + nx + 1), g))
+            else:
+                T.append(((a, a + 1, a + nx + 1), g)); T.append(((a + 1, a + nx + 2, a + nx + 1), g))
+    return P, T
+def wobj(fn, P, T, names=None):
+    with open(d + '/' + fn, 'w') as f:
+        for p in P: f.write('v %.10g %.10g %.10g\n' % p)
+        gs = sorted(set(g for _, g in T))
+        for g in gs:
+            if names: f.write('g %s\n' % names[g])
+            for t, gg in T:
+                if gg == g: f.write('f %d %d %d\n' % tuple(x + 1 for x in t))
+def wstl(fn, P, T, names):
+    with open(d + '/' + fn, 'w') as f:
+        for g in sorted(set(g for _, g in T)):
+            f.write('solid %s\n' % names[g])
+            for t, gg in T:
+                if gg != g: continue
+                f.write(' facet normal 0 0 0\n  outer loop\n')
+                for k in t: f.write('   vertex %.7g %.7g %.7g\n' % P[k])
+                f.write('  endloop\n endfacet\n')
+            f.write('endsolid %s\n' % names[g])
+# flat pair
+wobj('a.obj', *grid('a', 0, 1, 3, 0, 1, 3))
+wobj('b.obj', *grid('b', 1.01, 2, 4, 0.003, 1.003, 4))
+# jittered pair (OBJ two groups + STL two solids) with z noise
+P, T = grid('ja', 0, 1, 6, 0, 1, 7, jit=0.3, zj=0.002, seed=3, groups=1)
+wobj('ja.obj', P, T, ['left', 'right'])
+P, T = grid('jb', 1.004, 2, 5, -0.02, 1.02, 9, jit=0.3, zj=0.002, seed=4, groups=1)
+wstl('jb.stl', P, T, ['lo', 'hi'])
+# third surface across the top edges of both
+P, T = grid('jc', -0.05, 2.05, 11, 1.03, 1.6, 3, jit=0.2, zj=0.001, seed=5)
+wobj('jc.obj', P, T)
+# one surface with a slit: two halves with different spacing, separate points
+P1, T1 = grid('s1', 0, 1, 4, 0, 1, 5, jit=0.2, seed=6)
+P2, T2 = grid('s2', 1.002, 2, 3, 0, 1, 7, jit=0.2, seed=7)
+n = len(P1)
+wobj('slit.obj', P1 + P2, T1 + [((a + n, b + n, c + n), g) for (a, b, c), g in T2])
+EOF
+    huk_ok=0
+    huk() {  # expect(pass|fail|refuse|control) name distance surface[=dict body]...
+        local expect=$1 n=$2 dist=$3 rc=0 orc=0 x extra=""
+        shift 3
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/base" "$S/of_$n"
+        {
+            echo 'FoamFile { version 2.0; format ascii; class dictionary; object surfaceHookUpDict; }'
+            for x in "$@"; do
+                case $x in *=*) extra="${x#*=}"; x="${x%%=*}" ;; *) extra="type triSurfaceMesh;" ;; esac
+                echo "$x { $extra }"
+            done
+        } >"$S/of_$n/system/surfaceHookUpDict"
+        cp -r "$S/of_$n" "$S/vela_$n"
+        local vdist=$dist
+        [ "$expect" = control ] && vdist=$(python3 -c "print($dist*1.5)")
+        (cd "$S/vela_$n" && "$BUILD/vela" surfaceHookUp "$vdist" >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   surfaceHookUp_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL surfaceHookUp_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && surfaceHookUp "$dist" >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   surfaceHookUp_$n (both stop)"
+            else echo "FAIL surfaceHookUp_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL surfaceHookUp_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL surfaceHookUp_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log") "$S/vela_$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   surfaceHookUp_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceHookUp_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then huk_ok=$((huk_ok + 1))
+        else echo "$res" | head -5; echo "FAIL surfaceHookUp_$n differs"; fail=1; fi
+    }
+    huk pass flat 0.05 a.obj b.obj
+    huk pass flatBig 0.4 a.obj b.obj
+    huk pass jittered 0.03 ja.obj jb.stl
+    huk pass three 0.06 ja.obj jb.stl jc.obj
+    huk pass threeBig 0.2 jc.obj ja.obj jb.stl
+    huk pass slit 0.01 slit.obj
+    huk pass slitBig 0.3 slit.obj a.obj
+    huk pass none 0.001 ja.obj jb.stl
+    echo "ok   surfaceHookUp: $huk_ok hook-ups identical"
+    huk refuse scaled 0.05 a.obj "b.obj=type triSurfaceMesh; scale 2;"
+    huk refuse box 0.05 a.obj "box=type searchableBox; min (0 0 0); max (1 1 1);"
+    huk fail missing 0.05 a.obj nothere.obj
+    huk control control 0.05 ja.obj jb.stl
     rm -rf "${S:?}"
 fi
 

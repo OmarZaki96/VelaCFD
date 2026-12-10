@@ -7,7 +7,7 @@ usage: compare_trees.py <reference> <output> [skip ...]
 
 Every file of both trees (except the skipped top-level names and paths) must
 exist in the other, gzipped or not, and hold the same tokens after the
-banner, comments and FoamFile header are dropped; numbers agree to 1e-10
+banner, comments, FoamFile header and OBJ timestamp are dropped; numbers agree to 1e-10
 relative. Set files (.../sets/...) are compared as unordered collections,
 since OpenFOAM writes them in hash order. With VELA_TREES_UNIFORM=1 a
 "uniform X" entry also matches a "nonuniform List<T> N(...)" whose N items
@@ -17,6 +17,7 @@ tol = 1e-10
 def toks(path):
     op = gzip.open if path.endswith('.gz') else open
     s = op(path, 'rt', errors='replace').read()
+    s = re.sub(r'^# Wavefront OBJ file written [^\n]*', ' ', s, flags=re.M)  # timestamp
     s = re.sub(r'/\*.*?\*/', ' ', s, flags=re.S)
     s = re.sub(r'//[^\n]*', ' ', s)
     s = re.sub(r'FoamFile\s*\{[^}]*\}', ' ', s, count=1)
