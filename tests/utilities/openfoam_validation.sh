@@ -276,6 +276,11 @@
 #                 for RosinRammler, uniform, normal, exponential and general
 #                 distributions (raw/gnuplot/xmgr/jplot, writePrecision 6-12);
 #                 massRosinRammler refused; control
+#   PDRMesh       `vela PDRMesh` against PDRMesh: log and trees for
+#                 flamePropagationWithObstacles (-overwrite, and without:
+#                 subset fields/sets at start+dt, mesh at start+2dt), no
+#                 coupled baffles, binary, compressed at writePrecision 12;
+#                 totalPressure on the exposed-face patch refused; control
 #   postChannel   `vela postChannel` against postChannel: log and every graph
 #                 for channel395's mesh with synthetic UMean/UPrime2Mean/
 #                 pPrime2Mean at two times (times without them, -latestTime),
@@ -5198,6 +5203,62 @@ if selected pdfPlot; then
     for n in rosinRammler uniform normal exponential general; do pp $n $n $n pass; done
     pp massRosinRammler massRosinRammler massRosinRammler refuse
     pp control rosinRammler rosinRammlerChanged pass
+    rm -rf "${S:?}"
+fi
+
+if selected PDRMesh; then
+    S=$WORK/pdrmesh-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/combustion/PDRFoam/flamePropagationWithObstacles" "$S/fp"
+    (cd "$S/fp" && rm -rf 0 && cp -r 0.orig 0 && blockMesh >/dev/null 2>&1 && changeDictionary >/dev/null 2>&1 &&
+        topoSet >/dev/null 2>&1)
+    # No coupled baffles (the cyclic patches stay empty).
+    cp -r "$S/fp" "$S/noCoupled"
+    sed -i '/^coupledFaces/,/^}/c coupledFaces { }' "$S/noCoupled/system/PDRMeshDict"
+    cp -r "$S/fp" "$S/binary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/binary/system/controlDict"
+    cp -r "$S/fp" "$S/compressed"
+    sed -i 's/^writePrecision .*/writePrecision 12;/' "$S/compressed/system/controlDict"
+    echo 'writeCompression on;' >>"$S/compressed/system/controlDict"
+    # Refusal: a patch type VelaCFD does not map onto the exposed faces.
+    cp -r "$S/fp" "$S/totalP"
+    sed -i '0,/waveTransmissive/s//totalPressure; p0 uniform 100000/' "$S/totalP/0/p"
+    # Control: VelaCFD's copy has one point moved.
+    cp -r "$S/fp" "$S/fpChanged"
+    sed -i '0,/^(0 0 0)$/{/^(0 0 0)$/s//(0 0 1e-6)/}' "$S/fpChanged/constant/polyMesh/points"
+    pm() {  # name case vela-case expect(pass|refuse) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" PDRMesh "$@" >../$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   PDRMesh_$n (refused: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL PDRMesh_$n: expected a refusal, got exit $rc"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        (cd "$S/of/$n" && PDRMesh "$@" >../$n.log 2>&1) || { echo "FAIL PDRMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused PDRMesh_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL PDRMesh_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   PDRMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL PDRMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   PDRMesh_$n"
+        else echo "$res" | head -5; echo "FAIL PDRMesh_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    pm overwrite fp fp pass -overwrite
+    pm twoTimes fp fp pass
+    pm noCoupled noCoupled noCoupled pass -overwrite
+    pm binary binary binary pass
+    pm compressed compressed compressed pass -overwrite
+    pm totalPressure totalP totalP refuse -overwrite
+    pm control fp fpChanged pass -overwrite
     rm -rf "${S:?}"
 fi
 

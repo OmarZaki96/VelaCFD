@@ -37,6 +37,11 @@ std::string listText(const std::vector<double>& v, int nc, const char* type, con
 bool allSame(const std::vector<double>& v, int nc);
 // "uniform X" when all tuples are equal, else listText (as OpenFOAM writes).
 std::string entryText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
+// A Field entry as text a Dictionary can hold (setText): entryText, empty
+// lists without their type ("nonuniform 0()", binary "nonuniform 0"), and
+// in binary mode lists as ASCII at 17 digits (the writer renders the
+// List<T> compound in binary, with the values unchanged).
+std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
 
 // Patch entries other than `value` that are per-face lists.
 struct ListEntry {

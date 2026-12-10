@@ -1295,6 +1295,29 @@ and samples landing past the last bin are refused. The log, graph and
 samples match OpenFOAM's. Validated in the `pdfPlot` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## PDRMesh
+
+```bash
+vela PDRMesh [-case <dir>] [-overwrite]
+```
+
+Prepares a PDRFoam case from `system/PDRMeshDict` as OpenFOAM's PDRMesh
+does: the cells of the `blockedCells` cellSet are removed (the faces they
+expose go to `defaultPatch`, every volume field and set is subset, exposed
+faces get value 0), the faces of each `blockedFaces` faceSet become wall
+baffles of their patch, and those of each `coupledFaces` set become a wall
+baffle pair plus a cyclic pair (`wallPatch`, `cyclicMasterPatch` and its
+neighbour). Without `-overwrite` the subset fields and sets are written to
+start + deltaT and the final mesh, fields and sets to start + 2 deltaT;
+with it everything goes to the start time. `constant/polyMesh` is never
+changed. A warning follows when the mesh falls apart into several regions.
+Zones, surface and sphericalTensor fields, coupled patches with faces
+(other than empty cyclic baffle patches), faces in more than one set,
+boundary faces in a coupled set and patch types whose mapping onto exposed
+faces VelaCFD has not decoded (for example totalPressure) are refused. The
+log, mesh, fields and sets match OpenFOAM's. Validated in the `PDRMesh`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

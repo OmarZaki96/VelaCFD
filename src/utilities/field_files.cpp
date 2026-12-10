@@ -132,6 +132,16 @@ std::string entryText(const std::vector<double>& v, int nc, const char* type, co
     return listText(v, nc, type, opts);
 }
 
+std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts) {
+    if (v.empty()) return opts.binary ? "nonuniform 0" : "nonuniform 0()";
+    if (!opts.binary) return entryText(v, nc, type, opts);
+    io::WriteOptions a = opts;
+    a.binary = false;
+    if (allSame(v, nc)) return entryText(v, nc, type, a);
+    a.precision = 17;
+    return listText(v, nc, type, a);
+}
+
 // Patch types OpenFOAM writes without a value entry.
 const std::set<std::string>& noValuePatchTypes() {
     static const std::set<std::string> s = {"zeroGradient",

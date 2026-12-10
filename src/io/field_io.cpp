@@ -276,9 +276,11 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         for (const auto& p : f.patches) {
             s += "    " + p.name + "\n    {\n";
             Dictionary d;
-            d.setText("type", p.type.empty() ? p.dict.getOrDefault<std::string>("type", "calculated") : p.type);
+            if (!p.typeInPlace)
+                d.setText("type", p.type.empty() ? p.dict.getOrDefault<std::string>("type", "calculated") : p.type);
             for (const Entry* e : p.dict.entries()) {
-                if (e->keyword() == "type" || (e->keyword() == "value" && !p.valueInPlace)) continue;
+                if ((e->keyword() == "type" && !p.typeInPlace) || (e->keyword() == "value" && !p.valueInPlace))
+                    continue;
                 if (e->isDict())
                     d.set(e->keyword(), e->dict());
                 else

@@ -26,6 +26,15 @@ std::vector<FaceEntry> faceEntries(const io::Dictionary& d, int fieldNc, const c
         const io::TokenList& t = e->stream();
         if (t.size() < 2) continue;
         if (t[0].isWord("nonuniform")) {
+            // An empty list is written "nonuniform 0()": no type.
+            if (t[1].isNumber() && t[1].number() == 0 && (t.size() == 2 || (t.size() == 4 && t[2].isPunct('(')))) {
+                out.push_back({e->keyword(), fieldNc,
+                               fieldNc == 1   ? "scalar"
+                               : fieldNc == 3 ? "vector"
+                               : fieldNc == 6 ? "symmTensor"
+                                              : "tensor"});
+                continue;
+            }
             const int nc = listComponents(t[1]);
             if (nc == 0)
                 io::refuse(tool,
@@ -210,8 +219,7 @@ io::FieldData subsetField(const io::FieldData& f, const PolyMesh& mesh, const Me
                 pd.valueUniform = false;
                 pd.value.assign(static_cast<std::size_t>(pp.size * nc), 0.0);
                 const char* type = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
-                pd.dict.setText(
-                    "value", pd.value.empty() ? listText(pd.value, nc, type, wo) : entryText(pd.value, nc, type, wo));
+                pd.dict.setText("value", dictFieldText(pd.value, nc, type, wo));
             } else {
                 pd.type = "empty";
                 pd.dict.setText("type", "empty");
@@ -223,6 +231,7 @@ io::FieldData subsetField(const io::FieldData& f, const PolyMesh& mesh, const Me
         const io::PatchFieldData& src = f.patches[q];
         pd.type = src.type;
         pd.dict = src.dict;
+        pd.typeInPlace = src.typeInPlace;
         if (src.type == "empty") {
             pd.hasValue = src.hasValue;
             o.patches.push_back(std::move(pd));
@@ -255,9 +264,9 @@ io::FieldData subsetField(const io::FieldData& f, const PolyMesh& mesh, const Me
                 pd.hasValue = true;
                 pd.valueUniform = false;
                 pd.value = v;
-                pd.dict.setText("value", v.empty() ? listText(v, e.nc, e.type, wo) : entryText(v, e.nc, e.type, wo));
+                pd.dict.setText("value", dictFieldText(v, e.nc, e.type, wo));
             } else {
-                pd.dict.setText(e.key, v.empty() ? listText(v, e.nc, e.type, wo) : entryText(v, e.nc, e.type, wo));
+                pd.dict.setText(e.key, dictFieldText(v, e.nc, e.type, wo));
             }
         }
         // The value entry OpenFOAM writes for the type.
