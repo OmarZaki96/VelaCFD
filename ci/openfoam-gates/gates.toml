@@ -122,7 +122,7 @@ name = "pyrolysis"
 title = "Pyrolysis region (fireFoam reactingOneDim) validation against OpenFOAM"
 shard = "solvers-2"
 script = "tests/combustion/pyrolysis_validation.sh"
-estimate = 60
+estimate = 90
 
 [[gate]]
 name = "chem"

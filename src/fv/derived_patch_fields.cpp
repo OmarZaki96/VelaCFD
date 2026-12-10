@@ -146,6 +146,41 @@ void uniformNormalKernel(const FvMeshView m, label start, label n, scalar Un, Ve
         });
 }
 
+// totalFlowRateAdvectiveDiffusive coefficients (WithAlphat false: laminar,
+// alphat unused).
+template <bool WithAlphat>
+void totalFlowRateKernel(const FvMeshView m, label start, label n, const scalar* phip, const scalar* alpha,
+                         const scalar* alphat, scalar fraction, scalar* rv, scalar* rg, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            scalar aEff = alpha[i];
+            if constexpr (WithAlphat) aEff += alphat[i];
+            const scalar ph = phip[i] < 0 ? -phip[i] : phip[i];
+            const scalar small = scalar(1e-15);
+            rv[i] = fraction;
+            rg[i] = 0;
+            vf[i] = scalar(1) / (scalar(1) + aEff * m.deltaCoeffs[f] * m.magSf[f] / (ph > small ? ph : small));
+        });
+}
+
+// mappedFlowRate: U = nf*(-phi/magSf), divided by the face density for a
+// mass flux (Mass).
+template <bool Mass>
+void mappedFlowRateKernel(const FvMeshView m, label start, label n, const scalar* phiNbr, const scalar* rho, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 v = nf * (-phiNbr[i] / m.magSf[f]);
+            if constexpr (Mass) {
+                rv[i] = v / rho[i];
+            } else {
+                rv[i] = v;
+            }
+        });
+}
+
 void normalScaledKernel(const FvMeshView m, label start, label n, const scalar* val, scalar factor, Vec3* rv) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
@@ -1020,15 +1055,69 @@ TotalFlowRateAdvectiveDiffusivePatchField::TotalFlowRateAdvectiveDiffusivePatchF
                                                                                      label patchi,
                                                                                      const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, totalFlowRateSpec(spec), "totalFlowRateAdvectiveDiffusive") {
-    if (spec.dict)
-        for (const char* k : {"phi", "rho", "massFluxFraction"})
-            if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
+    if (spec.dict) {
+        phiName_ = word(*spec.dict, "phi", "phi");
+        (void)word(*spec.dict, "rho", "none");  // read, not used by the condition
+        massFluxFraction_ = static_cast<scalar>(spec.dict->getOrDefault<double>("massFluxFraction", 1.0));
+    }
 }
 
-void TotalFlowRateAdvectiveDiffusivePatchField::updateCoeffs(const PatchUpdateArgs&) {
-    io::refuse("totalFlowRateAdvectiveDiffusive",
-               "patch " + ctx_.patches()[static_cast<std::size_t>(patchi_)].name +
-                   ": totalFlowRateAdvectiveDiffusive in a solved equation is not supported yet");
+void TotalFlowRateAdvectiveDiffusivePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    const FieldRegistry& reg = ctx_.registry();
+    const VolField<scalar>* alpha = reg.scalarField("thermo:alpha");
+    const VolField<scalar>* alphat = reg.scalarField("alphat");
+    if (!alpha)
+        io::refuse("totalFlowRateAdvectiveDiffusive",
+                   "patch " + patchName(ctx_, patchi_) +
+                       ": totalFlowRateAdvectiveDiffusive needs a compressible solver with a turbulence model");
+    if (size_ == 0) return;
+    const scalar* phip = nullptr;
+    if (args.phiBoundary && (!args.phiName || phiName_ == args.phiName)) {
+        phip = args.phiBoundary + bstart_;
+    } else {
+        const SurfaceField<scalar>* phi = reg.surfaceScalar(phiName_);
+        if (!phi)
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": totalFlowRateAdvectiveDiffusive did not find the flux " + phiName_);
+        phip = phi->values().data() + start_;
+    }
+    const scalar* a = alpha->boundary().data() + bstart_;
+    const scalar* at = alphat ? alphat->boundary().data() + bstart_ : nullptr;
+    if (at) {
+        totalFlowRateKernel<true>(ctx_.mesh().view(), start_, size_, phip, a, at, massFluxFraction_,
+                                  refValue().data(), refGrad().data(), valueFraction().data());
+    } else {
+        totalFlowRateKernel<false>(ctx_.mesh().view(), start_, size_, phip, a, a, massFluxFraction_,
+                                   refValue().data(), refGrad().data(), valueFraction().data());
+    }
+}
+
+// --------------------------------------------------------- mappedFlowRate
+MappedFlowRatePatchField::MappedFlowRatePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "mappedFlowRate") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "mappedFlowRate");
+    nbrPhiName_ = word(d, "nbrPhi", "phi");
+    phiName_ = word(d, "phi", "phi");
+    rhoName_ = word(d, "rho", "rho");
+}
+
+void MappedFlowRatePatchField::updateCoeffs(const PatchUpdateArgs&) {
+    const FieldRegistry& reg = ctx_.registry();
+    if (!reg.mappedFlux())
+        io::refuse("mappedFlowRate", "patch " + patchName(ctx_, patchi_) +
+                                         ": mappedFlowRate needs a coupled region that provides " + nbrPhiName_);
+    if (size_ == 0) return;
+    const std::vector<double> q = reg.mappedFlux()(patchi_, nbrPhiName_);
+    nbrPhi_.assign(std::vector<scalar>(q.begin(), q.end()));
+    const bool mass = reg.massFlux(phiName_);
+    if (mass && !reg.scalarField(rhoName_))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": mappedFlowRate did not find the density " +
+                                 rhoName_);
+    if (mass)
+        mappedFlowRateKernel<true>(ctx_.mesh().view(), start_, size_, nbrPhi_.data(), patchValues(rhoName_),
+                                   refValue().data());
+    else
+        mappedFlowRateKernel<false>(ctx_.mesh().view(), start_, size_, nbrPhi_.data(), nullptr, refValue().data());
 }
 
 PhaseHydrostaticPressurePatchField::PhaseHydrostaticPressurePatchField(const FvContext& ctx, label patchi,

@@ -12,18 +12,24 @@
 // calculate), shrinks the columns by the volume of the gas released
 // (moveMesh) or lowers the density, solves the solid species and the
 // sensible enthalpy (conduction, heat of reaction, in-depth radiation) and
-// updates the solid thermo. The wall conditions fixedValue, zeroGradient
-// and fixedIncidentRadiation are supported for T.
+// updates the solid thermo. The wall conditions fixedValue, zeroGradient,
+// fixedIncidentRadiation and, coupled to a solved gas,
+// compressible::turbulentTemperatureRadCoupledMixed are supported for T.
+// With the gas solved, the region exchanges through its mapped patches the
+// wall temperature coupling (both sides), the gas radiative flux (qrNbr),
+// its emissivity (the gas walls' solidAbsorption) and the gas flux phiGas
+// (zero: v1912's reactingOneDim does not update it).
 //
-// Not supported yet: the coupling to a solved gas (solvePrimaryRegion with
-// an active pyrolysis zone: the mass, energy and qr exchange through the
-// mapped patches), the ODE chemistry solvers (useChemistrySolvers true),
-// several zones, decomposed runs.
+// Not supported yet: the ODE chemistry solvers (useChemistrySolvers true),
+// the surface film coupling, several zones, decomposed runs.
 
+#include <functional>
 #include <iosfwd>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "vela/fv/fv_context.hpp"
 #include "vela/io/case.hpp"
 
 namespace vela::solvers {
@@ -45,6 +51,31 @@ public:
     // rho, qr, chemistryQdot, phiGas, p, the moved points and meshPhi) into
     // <time>/<region>.
     void write(double time, long long timeIndex, double deltaT);
+
+    // The gas side of the coupled patches: per gas patch, the face-cell
+    // temperatures, kappa*deltaCoeffs (the turbulent conductivity, as the
+    // coupled condition's kappaMethod fluidThermo) and the radiative flux
+    // (empty without radiation), host values in the patch's face order.
+    struct GasPatchData {
+        std::vector<double> Tc, KDelta, qr;
+    };
+    using GasDataFn = std::function<GasPatchData(label gasPatch)>;
+    // Couples the region to the gas mesh `gas` (the mapped patches are
+    // matched by name and nearest face centre); `data` is called whenever
+    // the region's coupled conditions are updated.
+    void coupleGas(const fv::FvContext& gas, GasDataFn data);
+    bool hasCoupledTemperature() const;
+    // The gas patches of the coupled temperature condition.
+    std::vector<label> coupledGasPatches() const;
+    // The region's side for a gas patch's coupled condition, in that patch's
+    // face order: the region's face-cell temperatures and kappa*deltaCoeffs.
+    GasPatchData regionSide(label gasPatch) const;
+    // A surface field of the region on the faces sampled by a gas patch
+    // (mappedFlowRate's nbrPhi: phiGas).
+    std::vector<double> sampledFlux(label gasPatch, const std::string& name) const;
+    // The region's grey emissivity (its absorptionEmission e, extrapolated to
+    // the wall) on the faces sampled by a gas patch (solidAbsorption).
+    std::vector<double> sampledEmissivity(label gasPatch) const;
 
     struct Impl;
 

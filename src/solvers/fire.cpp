@@ -247,7 +247,17 @@ SingleStepReaction singleStepReaction(const thermo::ThermoSettings& ts) {
 
 }  // namespace
 
-FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : ReactingSolver(caseDir, log, false, true) {
+namespace {
+// The pyrolysis region's coupled temperature condition sits on the gas's T
+// too: allowed while a fire solver exists.
+const std::string& allowRegionCoupling(const std::string& caseDir) {
+    fv::setRegionCouplingActive(true);
+    return caseDir;
+}
+}  // namespace
+
+FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
+    : ReactingSolver(allowRegionCoupling(caseDir), log, false, true) {
     const fv::FvContext& ctx = *ctx_;
     const thermo::ThermoSettings& ts = thermo_->settings();
     if (ts.mixture != "singleStepReactingMixture")
@@ -293,9 +303,16 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
         };
         mark(case_.fvSolution());
     }
-    if (pyrolysis_ && solvePrimary_)
-        io::refuse("fireFoam", "an active pyrolysis zone with the gas solved (solvePrimaryRegion true): the "
-                               "coupling of the pyrolysis region to the gas is not supported yet");
+    if (pyrolysis_ && solvePrimary_) coupleToPyrolysis();
+    if (!pyrolysis_ || !solvePrimary_) {
+        const fv::volScalarField& T = thermo_->T();
+        for (label i = 0; i < T.nPatches(); ++i)
+            if (fv::isCoupledTemperatureType(T.patchField(i).type()))
+                io::refuse("coupledTemperature", "patch " + ctx.patches()[static_cast<std::size_t>(i)].name + ": " +
+                                                     T.patchField(i).type() +
+                                                     " in fireFoam needs an active pyrolysis region coupled to the "
+                                                     "solved gas");
+    }
 
     // The combustion model (constant/combustionProperties).
     {
@@ -347,6 +364,8 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
         radiation_->setHeatRelease(&Qdot());
     }
     radiationBeforeEnergy_ = true;
+    if (radiation_ && pyrolysis_ && solvePrimary_)
+        radiation_->setWallEmissivity([this](label patchi) { return pyrolysis_->sampledEmissivity(patchi); });
     readGravity();
     makeGh();
     // readpRef.H
@@ -368,7 +387,136 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
     mem::synchronize();
 }
 
-FireSolver::~FireSolver() = default;
+FireSolver::~FireSolver() { fv::setRegionCouplingActive(false); }
+
+namespace {
+// Host copy of a face array of the device mesh on a patch's faces.
+template <class T>
+std::vector<T> patchHost(const T* faces, const Patch& p) {
+    std::vector<T> v(static_cast<std::size_t>(p.size));
+    if (p.size > 0) mem::copyBackendToHost(v.data(), faces + p.start, v.size() * sizeof(T));
+    return v;
+}
+}  // namespace
+
+// The gas side of the pyrolysis coupling: the coupled temperature condition
+// on the gas's T (updated whenever the energy equation is assembled, from
+// the region's face-cell T and kappa*deltaCoeffs, the gas's own kappaEff and
+// radiative flux), the region's flux for mappedFlowRate, thermo:alpha and
+// alphat for totalFlowRateAdvectiveDiffusive.
+void FireSolver::coupleToPyrolysis() {
+    fv::FvContext& ctx = *ctx_;
+    pyrolysis_->coupleGas(ctx, [this](label gp) { return gasPatchData(gp); });
+    const fv::volScalarField& T = thermo_->T();
+    const std::vector<label> linked = pyrolysis_->coupledGasPatches();
+    for (label i = 0; i < T.nPatches(); ++i) {
+        const std::string& type = T.patchField(i).type();
+        if (!fv::isCoupledTemperatureType(type)) continue;
+        const std::string& name = ctx.patches()[static_cast<std::size_t>(i)].name;
+        const std::string where = "patch " + name + ": " + type + ": ";
+        if (std::find(linked.begin(), linked.end(), i) == linked.end())
+            io::refuse("coupledTemperature", where + "the gas patch is not coupled to the pyrolysis region's "
+                                                     "coupled temperature condition");
+        const io::Dictionary& d = thermo_->Tdata().patches[static_cast<std::size_t>(i)].dict;
+        if (d.getOrDefault<std::string>("Tnbr", "T") != "T")
+            io::refuse("coupledTemperature", where + "Tnbr " + d.get<std::string>("Tnbr") + " (T is supported)");
+        const std::string km = d.getOrDefault<std::string>("kappaMethod", "fluidThermo");
+        if (km != "fluidThermo") io::refuse("coupledTemperature", where + "kappaMethod " + km + " (fluidThermo is supported)");
+        GasCoupling g;
+        g.patch = i;
+        if (type == fv::radCoupledTemperatureType()) {
+            const std::string q = d.getOrDefault<std::string>("qr", "none");
+            if (q != "none" && q != "qr") io::refuse("coupledTemperature", where + "qr " + q + " (qr or none is supported)");
+            g.qr = q != "none";
+            if (d.getOrDefault<std::string>("qrNbr", "none") != "none")
+                io::refuse("coupledTemperature", where + "qrNbr " + d.get<std::string>("qrNbr") +
+                                                     " (the pyrolysis region has no radiative flux of its own: none)");
+            if (d.getOrDefault<bool>("thermalInertia", false))
+                io::refuse("coupledTemperature", where + "thermalInertia true is not supported in fireFoam");
+        }
+        if (d.found("thicknessLayers") || d.found("kappaLayers"))
+            io::refuse("coupledTemperature", where + "thicknessLayers/kappaLayers are not supported in fireFoam");
+        for (const char* k : {"kappa", "alphaAni", "alpha"})
+            if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+        gasCouplings_.push_back(g);
+    }
+    setBeforeEnergy([this] { updateGasCoupling(); });
+    ctx.registry().setMappedFlux(
+        [this](label patchi, const std::string& name) { return pyrolysis_->sampledFlux(patchi, name); });
+    if (!ctx.registry().scalarField("thermo:alpha")) ctx.registry().add("thermo:alpha", thermo_->alpha());
+    if (alphat_ && !ctx.registry().scalarField("alphat")) ctx.registry().add(*alphat_);
+}
+
+// kappaEff = Cp(p, T)*(alpha + alphat) on a gas patch (the compressible
+// turbulence model's kappaEff(patchi)).
+std::vector<double> FireSolver::gasKappaEff(label patchi) const {
+    const Patch& p = ctx_->patches()[static_cast<std::size_t>(patchi)];
+    const auto& cpFn = ctx_->registry().thermoPatchCp();
+    if (!cpFn) throw std::runtime_error("fireFoam: the thermo gives no patch Cp");
+    const std::vector<double> Cp = cpFn(patchi, "Cp");
+    const label b0 = p.start - ctx_->nInternalFaces();
+    const std::vector<scalar> a = thermo_->alpha().boundaryToHost();
+    std::vector<scalar> at;
+    if (alphat_) at = alphat_->boundaryToHost();
+    std::vector<double> k(static_cast<std::size_t>(p.size));
+    for (label j = 0; j < p.size; ++j) {
+        const std::size_t b = static_cast<std::size_t>(b0 + j);
+        k[static_cast<std::size_t>(j)] = Cp[static_cast<std::size_t>(j)] * (a[b] + (at.empty() ? scalar(0) : at[b]));
+    }
+    return k;
+}
+
+Pyrolysis::GasPatchData FireSolver::gasPatchData(label patchi) const {
+    const Patch& p = ctx_->patches()[static_cast<std::size_t>(patchi)];
+    const std::vector<scalar> Tc = thermo_->T().internalToHost();
+    const std::vector<label> own = patchHost(ctx_->mesh().view().owner, p);
+    const std::vector<scalar> dc = patchHost(ctx_->mesh().view().deltaCoeffs, p);
+    Pyrolysis::GasPatchData d;
+    d.KDelta = gasKappaEff(patchi);
+    d.Tc.resize(static_cast<std::size_t>(p.size));
+    for (std::size_t j = 0; j < static_cast<std::size_t>(p.size); ++j) {
+        d.Tc[j] = Tc[static_cast<std::size_t>(own[j])];
+        d.KDelta[j] *= dc[j];
+    }
+    if (radiation_) {
+        const std::vector<scalar> q = radiation_->qr().boundaryToHost();
+        const label b0 = p.start - ctx_->nInternalFaces();
+        d.qr.assign(q.begin() + b0, q.begin() + b0 + p.size);
+    }
+    return d;
+}
+
+// The gas's coupled temperature conditions (OpenFOAM updateCoeffs when the
+// energy equation is assembled): valueFraction = KDeltaNbr/(KDeltaNbr +
+// KDelta), refValue = the region's face-cell T, refGrad = qr/kappa.
+void FireSolver::updateGasCoupling() {
+    if (gasCouplings_.empty()) return;
+    fv::volScalarField& T = thermo_->T();
+    std::vector<scalar> qb;
+    for (const GasCoupling& g : gasCouplings_) {
+        const Patch& p = ctx_->patches()[static_cast<std::size_t>(g.patch)];
+        if (p.size == 0) continue;
+        const Pyrolysis::GasPatchData nbr = pyrolysis_->regionSide(g.patch);
+        const std::vector<double> kappa = gasKappaEff(g.patch);
+        if (g.qr && !radiation_)
+            throw std::runtime_error("patch " + p.name + ": the coupled temperature condition's qr needs radiation");
+        if (g.qr && qb.empty()) qb = radiation_->qr().boundaryToHost();
+        const std::vector<scalar> dc = patchHost(ctx_->mesh().view().deltaCoeffs, p);
+        const label b0 = p.start - ctx_->nInternalFaces();
+        const std::size_t n = static_cast<std::size_t>(p.size);
+        std::vector<scalar> vf(n), rv(n), rg(n);
+        for (std::size_t j = 0; j < n; ++j) {
+            const double KDelta = kappa[j] * dc[j];
+            vf[j] = static_cast<scalar>(nbr.KDelta[j] / (nbr.KDelta[j] + KDelta));
+            rv[j] = static_cast<scalar>(nbr.Tc[j]);
+            rg[j] = static_cast<scalar>((g.qr ? static_cast<double>(qb[static_cast<std::size_t>(b0) + j]) : 0.0) / kappa[j]);
+        }
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(g.patch));
+        mp.valueFraction().assign(vf);
+        mp.refValue().assign(rv);
+        mp.refGrad().assign(rg);
+    }
+}
 
 void FireSolver::thermoPressureFromPRgh(const fv::volScalarField& pRgh) {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();

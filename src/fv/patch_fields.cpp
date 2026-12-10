@@ -654,7 +654,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedFluxPressure",
             "tractionDisplacement (solidDisplacementFoam)",
             "fixedIncidentRadiation (pyrolysis regions of fireFoam)",
-            "totalFlowRateAdvectiveDiffusive (read only: equations using it are refused)",
+            "totalFlowRateAdvectiveDiffusive (fireFoam)",
+            "mappedFlowRate (fireFoam with a pyrolysis region)",
             "totalPressure",
             "uniformTotalPressure",
             "prghTotalHydrostaticPressure (fireFoam)",
@@ -1018,6 +1019,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "mappedFlowRate") return std::make_unique<MappedFlowRatePatchField>(ctx, patchi, spec);
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "surfaceNormalFixedValue")
@@ -1042,7 +1044,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "swirlInletVelocity") return std::make_unique<SwirlInletVelocityPatchField>(ctx, patchi, spec);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
+            t == "mappedFlowRate" || t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
             t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" ||
             t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
             t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||

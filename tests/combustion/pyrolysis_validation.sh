@@ -12,6 +12,17 @@
 #     columns shrink as PMMA turns into gas), 3000 steps of 1 s;
 #   - simplePMMApanelRestart: VelaCFD restarted from OpenFOAM's 1000 s
 #     (moved points, PMMA0) to 3000 s;
+#   - oppositeBurningPanels: the tutorial's two wood/char panels coupled
+#     to the solved gas (a propane burner between them, LES kEqn,
+#     infinitelyFastChemistry, fvDOM radiation) on a coarser block mesh
+#     (8 x 42 x 12, no refineMesh): compressible::
+#     turbulentTemperatureRadCoupledMixed on both sides of the panels'
+#     walls (the gas's qr into the panel), the gas walls' emissivity from
+#     the panel's solid (opaqueDiffusive solidAbsorption), mappedFlowRate
+#     and totalFlowRateAdvectiveDiffusive on the gas side; the explicit
+#     solid chemistry (useChemistrySolvers false), 20 steps of 0.01 s with
+#     the fire gate's settings (upwind scalars, solvers to 1e-13). The gas
+#     fields are compared too; the control changes the wood's conductivity;
 #   - woodChar: the panel with oppositeBurningPanels' wood/char solid
 #     (wood^4.86 = char + gas, two solid species, a species equation and the
 #     density equation, moveMesh false), 500 steps of 0.2 s. The explicit
@@ -126,6 +137,39 @@ S="$c/system/panelRegion/fvSolution"
 fd -entry solvers/Yi -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }' "$S"
 cases+=("woodChar 50,100 fixed $WOOD")
 
+# The gas-coupled case (oppositeBurningPanels, meshed as its Allrun but
+# coarser and serial).
+c="$WORK/oppositeBurningPanels"
+rm -rf "$c"
+cp -r "$OBP" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/[1-9]* "$c"/log.* "$c"/constant/polyMesh "$c"/constant/panelRegion/polyMesh "$c"/processor*
+sed -i 's/(16 124 24)/(8 42 12)/' "$c/system/blockMeshDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet -dict system/f.topoSetDict > log.topoSet.f 2>&1 &&
+    extrudeToRegionMesh -overwrite > log.extrudeToRegionMesh 2>&1 &&
+    topoSet -dict system/fBurner.topoSetDict > log.topoSet.fBurner 2>&1 &&
+    createPatch -overwrite > log.createPatch 2>&1) || { echo "$c: meshing failed"; exit 1; }
+cp "$c/0/ph_rgh.orig" "$c/0/ph_rgh"
+for e in "writeFormat ascii" "writePrecision 17" "adjustTimeStep no" "deltaT 0.01" "endTime 0.2" \
+         "writeControl timeStep" "writeInterval 10" "runTimeModifiable false"; do
+    fd -entry "${e% *}" -set "${e#* }" "$c/system/controlDict"
+done
+S="$c/system/fvSolution"
+P='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
+B='{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 1000; }'
+for k in p_rgh p_rghFinal ph_rgh; do fd -entry "solvers/$k" -set "$P" "$S"; done
+fd -entry 'solvers/"rho.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' "$S"
+fd -entry 'solvers/"(U|Yi|k|h|omega)"' -set "$B" "$S"
+fd -entry 'solvers/"(U|Yi|k|h|omega)Final"' -set "$B" "$S"
+fd -entry solvers/Ii -set "$B" "$S"
+fd -entry 'divSchemes/div(phi,Yi_h)' -set 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry solvers/h -set '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }' \
+    "$c/system/panelRegion/fvSolution"
+fd -entry pyrolysis/reactingOneDimCoeffs/useChemistrySolvers -add false "$c/constant/pyrolysisZones"
+GAS="U p p_rgh T@298.15 C3H8 O2 H2O CO2 N2 k nut alphat rho Qdot G ILambda_0_0 ILambda_40_0"
+PANEL="T@298.15 wood char wood0 char0 rho chemistryQdot"
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -176,6 +220,56 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# The gas-coupled case.
+perturbKappa() {  # case factor: the wood's conductivity
+    python3 - "$1/constant/panelRegion/thermo.solid" "$2" <<'PY'
+import re, sys
+p, k = sys.argv[1], float(sys.argv[2])
+s = open(p).read()
+i = re.search(r"^wood\s*\{", s, re.M).end()
+m = re.compile(r"(kappa\s+)([-+0-9.eE]+)").search(s, i)
+old = float(m.group(2))
+open(p, "w").write(s[: m.start(2)] + repr(old * k) + s[m.end(2):])
+print(f"  control: wood kappa {old!r} -> {old * k!r}")
+PY
+}
+compareCoupled() {  # vela-case of-case (exit status: 0 = all agree)
+    local rc=0 t
+    for t in 0.1 0.2; do
+        echo "  t = $t"
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" "$1/$t" "$2/$t" 1e-9 $GAS || rc=1
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" "$1/$t/panelRegion" "$2/$t/panelRegion" 1e-9 $PANEL || rc=1
+    done
+    python3 "$COMPARE_LOG" "$1/log.vela" "$2/log.fireFoam" 1e-9 || rc=1
+    return $rc
+}
+name=oppositeBurningPanels
+if [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; then
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    (cd "$c" && fireFoam > log.fireFoam 2>&1) || { echo "$name: fireFoam failed"; tail "$c/log.fireFoam"; exit 1; }
+    echo "== $name"
+    if vela "$v" "$v/log.vela"; then
+        compareCoupled "$v" "$c" || fail=1
+        perturbKappa "${v}_control" 1.001
+        if ! vela "${v}_control" "${v}_control/log.vela"; then
+            echo "$name: control run failed"; fail=1
+        elif compareCoupled "${v}_control" "$c" > "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+            cat "${v}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "$name: vela failed"; tail "$v/log.vela"; fail=1
+    fi
+fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== all pyrolysis validation gates passed"

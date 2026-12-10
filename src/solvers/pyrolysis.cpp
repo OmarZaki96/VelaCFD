@@ -222,11 +222,34 @@ struct Pyrolysis::Impl {
     std::vector<std::vector<double>> RRs, RRg;
     std::vector<double> Qdot;  // chemistryQdot
     std::vector<char> reacting;
-    enum TKinds : int { tOther = 0, tFixed = 1, tZeroGradient = 2, tIncident = 3 };
+    enum TKinds : int { tOther = 0, tFixed = 1, tZeroGradient = 2, tIncident = 3, tCoupled = 4 };
     std::vector<int> TKind;                       // per patch
     std::vector<std::vector<double>> qrIncident;  // per patch (fixedIncidentRadiation)
     std::vector<int> qrKind;                      // per patch: 0 zeroGradient, 1 assigned (fixedValue, calculated)
     std::unique_ptr<linalg::LinearSolver> hSolver, YSolver, rhoSolver;
+
+    // Coupling to the gas: each mapped patch of the region and the gas
+    // patch it samples (nearest face centres both ways).
+    struct Link {
+        label patch = -1;     // region FvMesh patch
+        label gasPatch = -1;  // gas FvMesh patch
+        std::vector<label> toGas;    // per region patch face: the gas patch face it samples
+        std::vector<label> fromGas;  // per gas patch face: the region patch face it samples
+    };
+    std::vector<Link> links;
+    std::vector<char> qrNbr;  // per patch: the coupled condition adds the gas qr
+    Pyrolysis::GasDataFn gasData;
+    const Link* linkOfPatch(label i) const {
+        for (const Link& l : links)
+            if (l.patch == i) return &l;
+        return nullptr;
+    }
+    const Link& linkOfGas(label gp) const {
+        for (const Link& l : links)
+            if (l.gasPatch == gp) return l;
+        throw std::runtime_error("pyrolysis region " + region + ": no mapped patch sampled by gas patch " +
+                                 std::to_string(gp));
+    }
 
     // Host copies of the FvMesh geometry and addressing.
     std::vector<label> owner, neighbour;
@@ -275,6 +298,7 @@ struct Pyrolysis::Impl {
     void solveEnergy(double deltaT, const std::vector<double>& rho0, const std::vector<double>& h0,
                      const std::vector<double>& V0);
     void energyBoundaries();
+    void coupledBoundary(label patchi);
     std::vector<double> emission(bool absorption) const;  // greyMeanSolidAbsorptionEmission, cells
     void pushT();
     void pushH();
@@ -444,7 +468,7 @@ std::vector<double> Pyrolysis::Impl::emission(bool absorption) const {
 }
 
 // heSolidThermo::calculate: T from h in the cells and on the patches that
-// do not fix T (whose h is set from T instead), rho and alpha = kappa/Cp
+// do not fix T (whose h is set from T instead: fixedValue and mixed), rho and alpha = kappa/Cp
 // from the volume (rho, kappa) and mass (Cp) mixtures.
 void Pyrolysis::Impl::calculateThermo() {
     for (label c = 0; c < nc(); ++c) {
@@ -463,7 +487,9 @@ void Pyrolysis::Impl::calculateThermo() {
             const std::size_t bk = static_cast<std::size_t>(b);
             const std::vector<double> y = faceY(b);
             const Mix mm = massMix(y), vm = volMix(y);
-            if (TKind[static_cast<std::size_t>(i)] == tFixed)
+            // Patches that fix T (mixed ones too: OpenFOAM's
+            // mixedFvPatchField::fixesValue) set h from T.
+            if (TKind[static_cast<std::size_t>(i)] == tFixed || TKind[static_cast<std::size_t>(i)] == tCoupled)
                 hB[bk] = mm.Cp * TB[bk];
             else
                 TB[bk] = THs(mm.Cp, hB[bk], TB[bk]);
@@ -737,6 +763,10 @@ void Pyrolysis::Impl::energyBoundaries() {
         auto& hp = dynamic_cast<fv::MixedPatchField<scalar>&>(h->patchField(i));
         std::vector<scalar> hv(static_cast<std::size_t>(pp.size)), tg(static_cast<std::size_t>(pp.size));
         if (kind == tIncident && e.empty()) e = emission(false);
+        if (kind == tCoupled) {
+            coupledBoundary(i);
+            continue;
+        }
         for (label k = 0; k < pp.size; ++k) {
             const std::size_t b = static_cast<std::size_t>(b0 + k);
             const label c = faceCell(b0 + k);
@@ -769,6 +799,58 @@ void Pyrolysis::Impl::energyBoundaries() {
         }
     }
     setBoundary(*T, TB);
+}
+
+// compressible::turbulentTemperatureRadCoupledMixed on T, then
+// mixedEnergy on h: valueFraction = KDeltaNbr/(KDeltaNbr + KDelta) with
+// KDelta = kappa deltaCoeffs (solidThermo: Cp alpha of the face mixture;
+// the gas: kappaEff), refValue = the gas face-cell T, refGrad = qrNbr/kappa;
+// T evaluated, then h's refValue = HE(refValue), refGrad = Cp refGrad +
+// deltaCoeffs (HE of the face's mixture - HE of the cell's, at the wall T).
+void Pyrolysis::Impl::coupledBoundary(label i) {
+    const Link* l = linkOfPatch(i);
+    if (!l || !gasData)
+        throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
+                                 ": the coupled temperature condition needs the gas solved (solvePrimaryRegion true)");
+    const Pyrolysis::GasPatchData g = gasData(l->gasPatch);
+    const bool withQr = qrNbr[static_cast<std::size_t>(i)] != 0;
+    if (withQr && g.qr.empty())
+        throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
+                                 ": qrNbr needs a radiation model in the gas");
+    const Patch& pp = patch(i);
+    const label b0 = pp.start - ni();
+    const std::size_t n = static_cast<std::size_t>(pp.size);
+    std::vector<scalar> tv(n), tr(n), tg(n), hv(n), hg(n);
+    for (label k = 0; k < pp.size; ++k) {
+        const std::size_t kk = static_cast<std::size_t>(k);
+        const std::size_t b = static_cast<std::size_t>(b0 + k);
+        const std::size_t j = static_cast<std::size_t>(l->toGas[kk]);
+        const label c = faceCell(b0 + k);
+        const std::size_t ck = static_cast<std::size_t>(c);
+        const double dc = deltaCoeffs[static_cast<std::size_t>(pp.start + k)];
+        const Mix mf = massMix(faceY(b0 + k));
+        const double kappa = mf.Cp * alphaB[b];
+        const double KDelta = kappa * dc;
+        const double KDeltaNbr = g.KDelta[j];
+        const double vf = KDeltaNbr / (KDeltaNbr + KDelta);
+        const double rv = g.Tc[j];
+        const double rg = (withQr ? g.qr[j] : 0.0) / kappa;
+        TB[b] = vf * rv + (1.0 - vf) * (TC[ck] + rg / dc);
+        tv[kk] = static_cast<scalar>(vf);
+        tr[kk] = static_cast<scalar>(rv);
+        tg[kk] = static_cast<scalar>(rg);
+        const Mix mc = massMix(cellY(c));
+        hv[kk] = static_cast<scalar>(mf.Cp * rv);
+        hg[kk] = static_cast<scalar>(mf.Cp * rg + dc * (mf.Cp * TB[b] - mc.Cp * TB[b]));
+    }
+    auto& mt = dynamic_cast<fv::MixedPatchField<scalar>&>(T->patchField(i));
+    mt.valueFraction().assign(tv);
+    mt.refValue().assign(tr);
+    mt.refGrad().assign(tg);
+    auto& mh = dynamic_cast<fv::MixedPatchField<scalar>&>(h->patchField(i));
+    mh.valueFraction().assign(tv);
+    mh.refValue().assign(hv);
+    mh.refGrad().assign(hg);
 }
 
 // reactingOneDim::solveEnergy:
@@ -1084,6 +1166,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     const label np = static_cast<label>(ctx.patches().size());
     im.Tdata = im.rc->readField("T", startTime);
     im.TKind.assign(static_cast<std::size_t>(np), Impl::tOther);
+    im.qrNbr.assign(static_cast<std::size_t>(np), 0);
     im.qrIncident.resize(static_cast<std::size_t>(np));
     std::vector<char> TfileGradient(static_cast<std::size_t>(np), 0);
     for (label i = 0; i < np; ++i) {
@@ -1094,6 +1177,28 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             im.TKind[ik] = Impl::tFixed;
         } else if (pd.type == "zeroGradient") {
             im.TKind[ik] = Impl::tZeroGradient;
+        } else if (pd.type == fv::radCoupledTemperatureType() || pd.type == fv::coupledTemperatureType()) {
+            im.TKind[ik] = Impl::tCoupled;
+            const std::string where = "region " + im.region + ": patch " + pd.name + ": ";
+            const io::Dictionary& d = pd.dict;
+            if (d.getOrDefault<std::string>("Tnbr", "T") != "T")
+                io::refuse("T", where + "Tnbr " + d.get<std::string>("Tnbr") + " (T is supported)");
+            if (d.getOrDefault<std::string>("kappaMethod", "fluidThermo") != "solidThermo")
+                io::refuse("T", where + "kappaMethod " + d.getOrDefault<std::string>("kappaMethod", "fluidThermo") +
+                                    " (solidThermo is supported in the pyrolysis region)");
+            if (pd.type == fv::radCoupledTemperatureType()) {
+                if (d.getOrDefault<std::string>("qr", "none") != "none")
+                    io::refuse("T", where + "qr " + d.get<std::string>("qr") +
+                                        " (none is supported in the pyrolysis region)");
+                const std::string q = d.getOrDefault<std::string>("qrNbr", "none");
+                if (q != "none" && q != "qr") io::refuse("T", where + "qrNbr " + q + " (qr or none is supported)");
+                im.qrNbr[ik] = q != "none";
+                if (d.getOrDefault<bool>("thermalInertia", false))
+                    io::refuse("T", where + "thermalInertia true is not supported in the pyrolysis region");
+            }
+            if (d.found("thicknessLayers") || d.found("kappaLayers"))
+                io::refuse("T", where + "thicknessLayers/kappaLayers are not supported in the pyrolysis region");
+            markAll(d);
         } else if (pd.type == "fixedIncidentRadiation") {
             im.TKind[ik] = Impl::tIncident;
             markAll(pd.dict);  // kappa, alpha, alphaAni: unused with kappaMethod solidThermo
@@ -1105,7 +1210,8 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             TfileGradient[ik] = pd.dict.found("gradient") && pd.dict.found("value");
         } else {
             io::refuse("T", "region " + im.region + ": patch " + pd.name + " of type " + pd.type +
-                                " (fixedValue, zeroGradient and fixedIncidentRadiation are supported)");
+                                " (fixedValue, zeroGradient, fixedIncidentRadiation and the coupled temperature "
+                                "conditions are supported)");
         }
     }
     im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
@@ -1120,11 +1226,20 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             im.qrKind[static_cast<std::size_t>(i)] = 1;
             continue;
         }
-        if (im.qrHSource)
+        if (im.qrHSource || pd.type != "mappedField")
             io::refuse("qr", "region " + im.region + ": patch " + pd.name + " of type " + pd.type +
                                  " (the qr coupled from the gas is not supported yet)");
+        // mappedField of the gas qr: only evaluated by updateqr (qrHSource),
+        // so it keeps its file value.
+        markAll(pd.dict);
+        im.qrKind[static_cast<std::size_t>(i)] = 1;
     }
-    im.qr = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.qrData));
+    {
+        io::FieldData d = im.qrData;
+        for (io::PatchFieldData& pd : d.patches)
+            if (pd.type == "mappedField") pd.type = "calculated";
+        im.qr = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, d));
+    }
     for (const Solid& s : im.solids) {
         io::FieldData d;
         if (im.rc->hasField(s.name, startTime)) {
@@ -1155,6 +1270,13 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             } else if (im.TKind[ik] == Impl::tFixed) {
                 specs[ik].type = "fixedValue";
                 specs[ik].value = {scalar(0)};
+            } else if (im.TKind[ik] == Impl::tCoupled) {
+                // mixedEnergy: refValue 0, valueFraction 0, refGrad the
+                // initial snGrad (heBoundaryCorrection).
+                specs[ik].type = "mixed";
+                specs[ik].refValue = {scalar(0)};
+                specs[ik].refGradient = {scalar(0)};
+                specs[ik].valueFraction = {scalar(0)};
             } else {
                 specs[ik].type = "fixedGradient";
                 specs[ik].gradient = {scalar(0)};
@@ -1305,6 +1427,109 @@ void Pyrolysis::evolve(double deltaT) {
             << "    Total solid mass lost    [kg] = " << fmt(im.lostSolidMass, im.precision) << "\n"
             << "    Total heat release rate [J/s] = " << fmt(im.totalHeatRR, im.precision) << "\n\n";
     }
+}
+
+void Pyrolysis::coupleGas(const fv::FvContext& gas, GasDataFn data) {
+    Impl& im = *impl_;
+    im.gasData = std::move(data);
+    im.links.clear();
+    const auto& gp = gas.patches();
+    const auto& rp = im.ctx->patches();
+    const auto& Cg = gas.mesh().hostGeometry().faceCentres;
+    for (label pi : im.coupledPatches) {
+        const std::string& name = im.pm.patches[static_cast<std::size_t>(pi)].name;
+        Impl::Link l;
+        for (std::size_t k = 0; k < rp.size(); ++k)
+            if (rp[k].name == name) l.patch = static_cast<label>(k);
+        const PatchMapping& mp = rp[static_cast<std::size_t>(l.patch)].mapping;
+        const std::string where = "pyrolysis region " + im.region + ", patch " + name + ": ";
+        if (mp.sampleMode != "nearestPatchFace")
+            io::refuse("pyrolysis", where + "sampleMode " + mp.sampleMode + " (nearestPatchFace is supported)");
+        for (std::size_t k = 0; k < gp.size(); ++k)
+            if (gp[k].name == mp.samplePatch) l.gasPatch = static_cast<label>(k);
+        if (l.gasPatch < 0) throw std::runtime_error(where + "samplePatch " + mp.samplePatch + " not found in the gas");
+        const Patch& a = rp[static_cast<std::size_t>(l.patch)];
+        const Patch& b = gp[static_cast<std::size_t>(l.gasPatch)];
+        // The patches coincide (extrudeToRegionMesh): offsets, if any, are
+        // round-off, far below the face size.
+        double off = mag(mp.offset);
+        for (const Vec3& o : mp.offsets) off = std::max(off, static_cast<double>(mag(o)));
+        const auto nearest = [](const std::vector<Vec3>& from, const std::vector<Vec3>& to) {
+            std::vector<label> m(from.size());
+            for (std::size_t i = 0; i < from.size(); ++i) {
+                double best = std::numeric_limits<double>::max();
+                for (std::size_t j = 0; j < to.size(); ++j) {
+                    const double d = magSqr(to[j] - from[i]);
+                    if (d < best) {
+                        best = d;
+                        m[i] = static_cast<label>(j);
+                    }
+                }
+            }
+            return m;
+        };
+        std::vector<Vec3> ca(static_cast<std::size_t>(a.size)), cb(static_cast<std::size_t>(b.size));
+        for (label k = 0; k < a.size; ++k) ca[static_cast<std::size_t>(k)] = im.Cf[static_cast<std::size_t>(a.start + k)];
+        for (label k = 0; k < b.size; ++k) cb[static_cast<std::size_t>(k)] = Cg[static_cast<std::size_t>(b.start + k)];
+        double minSize = std::numeric_limits<double>::max();
+        for (label k = 0; k < a.size; ++k) minSize = std::min(minSize, std::sqrt(im.magSf[static_cast<std::size_t>(a.start + k)]));
+        if (off > 1e-6 * minSize)
+            io::refuse("pyrolysis", where + "offsets between the region and the gas are not supported");
+        l.toGas = nearest(ca, cb);
+        l.fromGas = nearest(cb, ca);
+        im.links.push_back(std::move(l));
+    }
+}
+
+bool Pyrolysis::hasCoupledTemperature() const {
+    for (int k : impl_->TKind)
+        if (k == Impl::tCoupled) return true;
+    return false;
+}
+
+std::vector<label> Pyrolysis::coupledGasPatches() const {
+    std::vector<label> out;
+    for (const Impl::Link& l : impl_->links)
+        if (impl_->TKind[static_cast<std::size_t>(l.patch)] == Impl::tCoupled) out.push_back(l.gasPatch);
+    return out;
+}
+
+Pyrolysis::GasPatchData Pyrolysis::regionSide(label gasPatch) const {
+    const Impl& im = *impl_;
+    const Impl::Link& l = im.linkOfGas(gasPatch);
+    const Patch& pp = im.patch(l.patch);
+    const label b0 = pp.start - im.ni();
+    GasPatchData out;
+    out.Tc.resize(l.fromGas.size());
+    out.KDelta.resize(l.fromGas.size());
+    for (std::size_t j = 0; j < l.fromGas.size(); ++j) {
+        const label k = l.fromGas[j];
+        const label b = b0 + k;
+        const double kappa = im.massMix(im.faceY(b)).Cp * im.alphaB[static_cast<std::size_t>(b)];
+        out.Tc[j] = im.TC[static_cast<std::size_t>(im.faceCell(b))];
+        out.KDelta[j] = kappa * im.deltaCoeffs[static_cast<std::size_t>(pp.start + k)];
+    }
+    return out;
+}
+
+std::vector<double> Pyrolysis::sampledFlux(label gasPatch, const std::string& name) const {
+    const Impl::Link& l = impl_->linkOfGas(gasPatch);
+    if (name != "phiGas")
+        io::refuse("mappedFlowRate", "nbrPhi " + name + " of the pyrolysis region (phiGas is supported)");
+    // v1912's reactingOneDim never updates phiGas (updatePhiGas is commented
+    // out): it stays zero.
+    return std::vector<double>(l.fromGas.size(), 0.0);
+}
+
+std::vector<double> Pyrolysis::sampledEmissivity(label gasPatch) const {
+    const Impl& im = *impl_;
+    const Impl::Link& l = im.linkOfGas(gasPatch);
+    const Patch& pp = im.patch(l.patch);
+    const std::vector<double> e = im.emission(false);
+    std::vector<double> out(l.fromGas.size());
+    for (std::size_t j = 0; j < out.size(); ++j)
+        out[j] = e[static_cast<std::size_t>(im.faceCell(pp.start - im.ni() + l.fromGas[j]))];
+    return out;
 }
 
 void Pyrolysis::write(double time, long long timeIndex, double deltaT) {

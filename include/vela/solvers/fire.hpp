@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "vela/solvers/reacting.hpp"
+#include "vela/solvers/pyrolysis.hpp"
 
 namespace vela::solvers {
 
@@ -32,7 +33,6 @@ struct SingleStepReaction {
     scalar s = 0, stoicRatio = 0, qFuel = 0;
 };
 
-class Pyrolysis;
 
 class FireSolver : public ReactingSolver {
 public:
@@ -58,6 +58,12 @@ public:
     void hydrostaticInitialisation();
     // singleStepReactingMixture::fresCorrect (semi-implicit models).
     void fresCorrect();
+    // The coupling of the gas to the pyrolysis region (solvePrimaryRegion
+    // true with an active zone).
+    void coupleToPyrolysis();
+    void updateGasCoupling();
+    std::vector<double> gasKappaEff(label patchi) const;
+    Pyrolysis::GasPatchData gasPatchData(label patchi) const;
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
@@ -77,6 +83,11 @@ private:
     // constant/pyrolysisZones and additionalControls.
     std::unique_ptr<Pyrolysis> pyrolysis_;
     bool solvePrimary_ = true, solvePyrolysis_ = true;
+    struct GasCoupling {
+        label patch = -1;
+        bool qr = false;  // refGrad takes the gas's radiative flux
+    };
+    std::vector<GasCoupling> gasCouplings_;
 };
 
 }  // namespace vela::solvers

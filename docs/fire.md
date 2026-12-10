@@ -4,8 +4,9 @@
 OpenFOAM v1912's fireFoam: transient buoyant reacting flow solved for
 `p_rgh`, with a single-step global reaction, a turbulent combustion model,
 radiation and the optional hydrostatic initialisation of `p_rgh`. A
-`reactingOneDim` pyrolysis region runs with the gas region frozen
-(`solvePrimaryRegion false`, see [Pyrolysis region](#pyrolysis-region)).
+`reactingOneDim` pyrolysis region runs with the gas frozen
+(`solvePrimaryRegion false`) or coupled to it (see
+[Pyrolysis region](#pyrolysis-region)).
 The Lagrangian cloud and the surface film of fireFoam must be inactive
 (see [Not yet supported](#not-yet-supported)).
 
@@ -113,13 +114,24 @@ the species and their initial masses (`<Y>0`), `rho`, `chemistryQdot` and
 `phiGas` at each write time; the log has OpenFOAM's pyrolysis lines and
 totals.
 
+With the gas solved (`solvePrimaryRegion true`) the region evolves at the
+start of each step, before the gas, and the two couple through the mapped
+walls: `compressible::turbulentTemperatureRadCoupledMixed` on both sides
+(the panel with `kappaMethod solidThermo` and `qrNbr qr`, the gas with
+`kappaMethod fluidThermo` and its own radiative flux `qr`), the gas walls'
+emissivity from the panel's solid (`opaqueDiffusive` with
+`solidAbsorption` in `boundaryRadiationProperties`, grey fvDOM walls),
+`mappedFlowRate` on the gas velocity (from the region's `phiGas`, which
+v1912's reactingOneDim never updates: it stays zero) and
+`totalFlowRateAdvectiveDiffusive` on the fuel. A `mappedField` qr in the
+panel keeps its file value (v1912 only evaluates it with `qrHSource`).
+
 ## Not yet supported
 
 Refused with an `unsupported [...]` error: active Lagrangian clouds
 (`reactingCloud1Properties`), a surface film model, an active pyrolysis
-region with `solvePrimaryRegion true` (the gas coupling and
-`filmPyrolysisRadiativeCoupledMixed`), `useChemistrySolvers true`, more
-than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
+region coupled to a surface film (`filmPyrolysisRadiativeCoupledMixed`),
+`useChemistrySolvers true`, more than one pyrolysis zone, `sensibleInternalEnergy`, other combustion models,
 `consistent`, local time stepping and MRF zones.
 
 ## Validation
@@ -136,6 +148,8 @@ and a determinism gate.
 `tests/combustion/pyrolysis_validation.sh` runs the tutorial
 simplePMMApanel (3000 s, the columns shrinking), a restart of it from
 OpenFOAM's 1000 s, and the panel with oppositeBurningPanels' wood/char
-solid (`moveMesh false`, 100 s). The panel's fields, the moved points and
-the log's pyrolysis lines agree to about 1e-12; the gate compares at 1e-9,
-with must-fail controls (Arrhenius A +0.1%).
+solid (`moveMesh false`, 100 s), and the oppositeBurningPanels tutorial
+on a coarser mesh with the panels coupled to the gas (20 steps). The
+panel's and the gas's fields, the moved points and the log's pyrolysis
+lines agree to about 1e-12; the gate compares at 1e-9, with must-fail
+controls (Arrhenius A +0.1%, the wood's conductivity +0.1%).
