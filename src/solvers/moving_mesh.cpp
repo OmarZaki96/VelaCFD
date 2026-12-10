@@ -319,7 +319,12 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
-        const fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        if (correctPhiDivU_.size() > 0) {
+            scalar* dp = divPhi.internal().data();
+            const scalar* du = correctPhiDivU_.data();
+            parallel_for(v.m.nCells, VELA_LAMBDA(label c) { dp[c] -= du[c]; });
+        }
         fv::fvScalarMatrix pcorrEqn = fv::fvm::laplacian(rAUf, pcorr, lapS, gradS) == divPhi.internal();
         if (pcorr.needReference()) pcorrEqn.setReference(0, 0);
         logSolve(pcorrEqn.solve(linearSolver("pcorr")), false);

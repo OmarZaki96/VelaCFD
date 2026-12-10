@@ -135,7 +135,9 @@ protected:
     };
     // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
     // correction and, on a dynamic mesh, the motion set-up and rAU.
-    void setupCorrectPhiAndMotion();
+    // initialCorrectPhi false: no initCorrectPhi.H, and rAU is created
+    // whether or not correctPhi is on (interPhaseChangeDyMFoam).
+    void setupCorrectPhiAndMotion(bool initialCorrectPhi = true);
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.

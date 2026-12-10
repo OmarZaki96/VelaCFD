@@ -527,6 +527,10 @@ protected:
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;
+    // CorrectPhi's divU after a mesh motion (cell values; empty: zero):
+    // laplacian(rAUf, pcorr) == div(phi) - divU (interPhaseChangeDyMFoam
+    // keeps the divergence of the step-start absolute flux).
+    Array<scalar> correctPhiDivU_;
     std::vector<scalar> meshPhiHost_;
     // Adaptive refinement: the refinement engine (kept across rebuilds), the
     // mesh changed at the start of this time step, the solver was rebuilt

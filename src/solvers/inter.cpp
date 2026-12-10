@@ -147,10 +147,10 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
     checkSupport();
 }
 
-void InterSolver::setupCorrectPhiAndMotion() {
+void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
     // initCorrectPhi.H, at the start of the run only (not in a solver
     // rebuilt on a refined mesh).
-    if (!io::caseOverlay()) correctPhiInitial();
+    if (initialCorrectPhi && !io::caseOverlay()) correctPhiInitial();
     if (meshDynamic()) {
         // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
         // stored rAU (1 until the first pressure corrector).
@@ -163,7 +163,7 @@ void InterSolver::setupCorrectPhiAndMotion() {
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-        if (!pd || pd->getOrDefault<bool>("correctPhi", true)) {
+        if (!initialCorrectPhi || !pd || pd->getOrDefault<bool>("correctPhi", true)) {
             if (case_.hasField("rAU", startTimeName_)) {
                 // A restart, or a solver rebuilt on a refined mesh.
                 motionRAU_ = std::make_unique<fv::volScalarField>(

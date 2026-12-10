@@ -376,6 +376,20 @@ Turbulence works as in interFoam cases (the validation runs kOmegaSST with
 wall functions). Refused: fvOptions, local time stepping and any ddt scheme
 other than Euler.
 
+**interPhaseChangeDyMFoam.** A case naming `application
+interPhaseChangeDyMFoam;` runs the same model on a moving mesh
+(`constant/dynamicMeshDict`, as in interFoam cases; topology changes are
+refused). As in v1912 there is no start-up flux correction; `rAU` is always
+created (1 until the first pressure corrector) and `Uf` is kept. The
+divergence of the absolute flux is taken at the start of each step, before
+the motion, and the correction after the motion (`correctPhi`, on by
+default) solves `laplacian(rAUf, pcorr) == div(phi) - divU`, so it needs a
+`pcorr` solver. `moveMeshOuterCorrectors` moves the mesh in every outer
+corrector. The validation's `inflowMoving` case translates the inflow tank
+as a solid body (oscillatingLinearMotion); it agrees to about 1e-11 (p to
+1e-8, the level of the static cases). The v1912 propeller tutorial needs
+snappyHexMesh and is not run.
+
 `tests/multiphase/phase_change_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `interPhaseChangeFoam` and `vela -strict` on generated cases.
 The v1912 tutorial (cavitatingBullet) needs snappyHexMesh and diverges in
@@ -525,6 +539,19 @@ mixture viscosity.
 A closed domain (no boundary fixes `p_rgh`) is anchored with `pRefCell` or
 `pRefPoint` and `pRefValue`, as in interFoam. MRF zones work as in interFoam
 (see [MRF zones in the interFoam family](#mrf-zones-in-the-interfoam-family)).
+
+**Moving meshes.** v1912's `multiphaseInterFoam` runs on a `dynamicFvMesh`
+(there is no separate multiphaseInterDyMFoam; the name in the
+mixerVesselAMI2D tutorial's `controlDict` is accepted as an alias). Mesh
+motion works as in interFoam cases: the mesh moves at the start of the
+first outer corrector (every one with `moveMeshOuterCorrectors`), followed
+by the flux correction with `pcorr` when `correctPhi` is on (the default).
+Adaptive refinement is refused. The `multiphaseInterMovingBox` case of
+`tests/multiphase/inter_mrf_openfoam_validation.sh` (the four-layer box
+translating as a solid body, movingWallVelocity walls) agrees to about
+1e-11 at 0.05 s. The mixerVesselAMI2D tutorial does not run in v1912 itself:
+its `"(U|alpha)"` solver entry hides `"alpha.*"`, so `nAlphaSubCycles` is
+not found; VelaCFD stops the same way.
 
 Refused: fvOptions, local time stepping, ddt schemes other than Euler,
 and alpha sub-cycles together with more than one outer corrector.

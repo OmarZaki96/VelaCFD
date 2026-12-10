@@ -81,6 +81,10 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
           // An incompressible mixture: a closed domain needs pRefCell.
           d.pressureReference = true;
           d.mrf = MRFUse::full;
+          // v1912 multiphaseInterFoam runs on a dynamicFvMesh (its
+          // tutorial mixerVesselAMI2D names the multiphaseInterDyMFoam of
+          // older versions); refinement is not ported.
+          d.movingMesh = true;
           return d;
       }()) {
     if (lts_)
@@ -98,7 +102,7 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
     initMultiphaseFields();
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
-    correctPhiInitial();
+    setupCorrectPhiAndMotion();
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -823,9 +827,21 @@ void MultiphaseInterSolver::step() {
     // the step (their old-time values); the limiter sees the current ones.
     std::vector<Array<scalar>> stepOld;
     for (const Phase& ph : phases_) stepOld.push_back(ph.alpha->internal().clone());
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // mesh.update(); gh and ghf on the moved mesh; with correctPhi
+            // the corrected flux of Uf made relative (multiphaseMixture's
+            // correct() then changes nothing for Newtonian phases).
+            moveMesh(correctPhi, final);
+            makeGh(false);
+            profileMark("mesh motion");
+        }
         storePrevIter();
         for (std::size_t k = 0; k < phases_.size(); ++k) phases_[k].old = stepOld[k].clone();
         solveMixture();
