@@ -107,7 +107,12 @@ inline VW wr(fv::volVectorField& f) { return {f.internal().data(), f.boundary().
 inline SP rd(const Array<scalar>& c, const Array<scalar>& b) { return {c.data(), b.data()}; }
 // byDt of a face value: rDeltaTf x with local time stepping (rf non-null),
 // else x/deltaT.
-VELA_HD inline scalar byDtf(const scalar* rf, label f, scalar x, scalar dt) { return rf ? rf[f] * x : x / dt; }
+#ifdef __CUDACC__
+static __noinline__
+#else
+inline
+#endif
+VELA_HD scalar byDtf(const scalar* rf, label f, scalar x, scalar dt) { return rf ? rf[f] * x : x / dt; }
 
 // fvOptions(alpha, rho, psi) of a phase field (the options name the field
 // with its phase, e.g. U.air, e.air, thermo:rho.air): adds the sources of
