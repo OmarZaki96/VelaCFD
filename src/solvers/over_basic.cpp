@@ -1,8 +1,10 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// overLaplacianDyMFoam: laplacianFoam's T equation on a moving overset mesh
-// (dynamicOversetFvMesh), as OpenFOAM v1912:
+// The basic solvers on overset meshes (dynamicOversetFvMesh).
+//
+// overLaplacianDyMFoam: laplacianFoam's T equation on a moving overset mesh,
+// as OpenFOAM v1912:
 //   - each step first moves the mesh (outside any final iteration), builds
 //     the new stencil and interpolates the registered fields (T, and T_0
 //     where the hash-table visiting order lets it keep the interpolation);
@@ -128,6 +130,27 @@ int OverLaplacianSolver::run() {
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
     return 0;
+}
+
+// ========================================================= overPotentialFoam
+
+OverPotentialSolver::OverPotentialSolver(const std::string& caseDir, std::ostream& log)
+    : PotentialSolver(caseDir, log, [] {
+          allowOversetPatches(true);
+          Setup s;
+          s.passive = true;
+          s.movingMesh = true;
+          s.overset = true;
+          return s;
+      }()) {
+    application_ = "overPotentialFoam";
+    if (!meshMoving()) {
+        io::refuse("dynamicMesh", "overPotentialFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
+    }
+    overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
+    ctx_->setOverset(overset_);
+    setupMeshMotion();
+    reportNotices(false);
 }
 
 }  // namespace vela::solvers

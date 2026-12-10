@@ -147,6 +147,7 @@ enum class Kind {
     laplacian,
     moveDynamicMesh,
     overLaplacian,
+    overPotential,
     financial,
     icoUncoupledKinematicParcel,
     dpm,
@@ -202,6 +203,8 @@ const std::vector<Application> applications = {
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"overPotentialFoam", Kind::overPotential,
+     "potential flow on an overset mesh (-writep, -writePhi, -initialiseUBCs, -pName)"},
     {"overLaplacianDyMFoam", Kind::overLaplacian, "diffusion of a scalar T on a moving overset mesh (inverseDistance)"},
     {"moveDynamicMesh", Kind::moveDynamicMesh,
      "moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted)"},
@@ -484,7 +487,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& a : applications) {
         if (app != a.name) continue;
-        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential) {
+        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential && a.kind != Kind::overPotential) {
             std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
                       << " is a potentialFoam option\n";
             return 1;
@@ -641,7 +644,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ReactingParcelSolver>(o, label.c_str());
             case Kind::spray:
                 return apps::runSolver<solvers::SpraySolver>(o, label.c_str());
-            case Kind::potential: {
+            case Kind::potential:
+            case Kind::overPotential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {
                     po.writep = po.writep || f == "writep";
@@ -651,6 +655,7 @@ int main(int argc, char** argv) {
                     po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
                 }
                 if (!o.pName.empty()) po.pName = o.pName;
+                if (a.kind == Kind::overPotential) return apps::runSolver<solvers::OverPotentialSolver>(o, label.c_str());
                 return apps::runSolver<solvers::PotentialSolver>(o, label.c_str());
             }
         }

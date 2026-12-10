@@ -54,7 +54,14 @@ public:
     static Options& options();
 
     PotentialSolver(const std::string& caseDir, std::ostream& log);
+    ~PotentialSolver() override;
     int run() override;
+
+protected:
+    PotentialSolver(const std::string& caseDir, std::ostream& log, Setup setup);
+    // overPotentialFoam: the overset mesh (moved once, before the solve).
+    std::shared_ptr<fv::Overset> overset_;
+    std::string application_ = "potentialFoam";
 
 private:
     const io::Dictionary& dict() const;
@@ -65,6 +72,14 @@ private:
     label refCell(const fv::volScalarField& f, const std::string& prefix, scalar& refValue) const;
     io::FieldData pPotData_, PhiData_;
     std::unique_ptr<fv::volScalarField> pPot_, Phi_;
+};
+
+// overPotentialFoam: potentialFoam on a dynamicOversetFvMesh (the mesh is
+// moved once and the stencil built; pisoControl's nCorrectors repeat the
+// potential solve, U reconstruction and its overset interpolation).
+class OverPotentialSolver : public PotentialSolver {
+public:
+    OverPotentialSolver(const std::string& caseDir, std::ostream& log);
 };
 
 // laplacianFoam: ddt(T) - laplacian(DT, T) == fvOptions(T), with

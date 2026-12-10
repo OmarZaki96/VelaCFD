@@ -2996,6 +2996,52 @@ boundary
 EOF
 potentialGate potentialBackwardStep "$potentialStep" "-writePhi -writephi -writep" p U Phi phi
 
+# overPotentialFoam: the cylinder tutorial (a cylinder mesh merged into a
+# background mesh) with the inverseDistance stencil instead of its
+# leastSquares one (not ported yet): the overset Phi matrix, three
+# correctors restarting from flux(U), the overset interpolation of the
+# fields OpenFOAM creates (div(phi), div(phi,U), ...) and -writep. The cylinder
+# cells are skewed, so v1912's reconstruct and F & div(phi,U) hit the Debian
+# build's aliasing defect: Vela emulates it (VELA_EMULATE_V1912_ALIASING=3d).
+# p differs by about 2e-8 (an unexplained part of the defect).
+overPotentialGate() {
+    local name=overPotentialCylinder
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    local s="$WORK/$name.src" c="$WORK/$name" v="$WORK/${name}_vela" k
+    rm -rf "$s"; cp -r "$TUT/basic/overPotentialFoam/cylinder" "$s"; chmod -R u+w "$s"
+    (cd "$s/cylinderMesh" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1 &&
+        cd ../cylinderAndBackground && blockMesh > log.blockMesh 2>&1 &&
+        mergeMeshes . ../cylinderMesh -overwrite > log.mergeMeshes 2>&1 && topoSet > log.topoSet 2>&1 &&
+        rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+        { echo "$name: mesh preparation failed"; exit 1; }
+    rm -rf "$c"; cp -r "$s/cylinderAndBackground" "$c"
+    fd -entry oversetInterpolation/method -set inverseDistance "$c/system/fvSchemes"
+    for k in Phi p; do
+        fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+    done
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    fd -entry libs -remove "$c/system/controlDict"
+    fd -entry displacementLaplacianCoeffs/diffusivity -set uniform "$c/constant/dynamicMeshDict"
+    for k in "$v" "${v}_control"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    fd -entry boundaryField/inlet/value -set "uniform (1.001 0 0)" "${v}_control/0/U"
+    (cd "$c" && overPotentialFoam -writePhi -writep > log.overPotentialFoam 2>&1) ||
+        { echo "$name: overPotentialFoam failed"; tail "$c/log.overPotentialFoam"; exit 1; }
+    for k in "$v" "${v}_control"; do
+        VELA_EMULATE_V1912_ALIASING=3d "$BUILD/vela" -strict -case "$k" -writePhi -writep > "$k/log.vela" 2>&1 ||
+            { echo "$name: vela failed"; tail "$k/log.vela"; fail=1; return; }
+    done
+    echo "== $name (vela as overPotentialFoam -writePhi -writep)"
+    python3 "$HERE/compare_fields.py" "$v/0" "$c/0" 1e-10 U Phi phi || fail=1
+    python3 "$HERE/compare_fields.py" "$v/0" "$c/0" 1e-7 p || fail=1
+    if python3 "$HERE/compare_fields.py" "${v}_control/0" "$c/0" 1e-8 U Phi phi > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the inlet x 1.001"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+}
+overPotentialGate
+
 # dnsFoam: boxTurb16 (16^3 periodic box, initial field from boxTurb, Gauss
 # cubic convection) for 10 steps. Vela reproduces v1912's random forcing
 # (seed, drand48 engine, Gaussian sample order), so U, phi, the logged

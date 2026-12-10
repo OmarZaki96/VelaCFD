@@ -54,6 +54,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `sprayFoam` | compressible reacting flow (psiThermo) with a two-way coupled spray cloud (cone nozzle injection, evaporation, ReitzDiwakar breakup); see [lagrangian.md](lagrangian.md) | `PIMPLE` |
 | `vela` | `dsmcFoam`, `dsmcInitialise` | direct simulation Monte Carlo of a rarefied gas, exact to v1912; see [dsmc.md](dsmc.md) | none |
 | `vela` | `mdFoam`, `mdEquilibrationFoam`, `mdInitialise` | molecular dynamics of rigid multi-site molecules, matching v1912 to round-off; see [md.md](md.md) | none |
+| `vela` | `overPotentialFoam` | potentialFoam on an overset mesh; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
@@ -1427,7 +1428,8 @@ in all written fields; must-fail controls scale g and Omega by 1.001.
   `ddt(T) + div(phi,T) - laplacian(DT,T) = fvOptions` with
   `SIMPLE/nNonOrthogonalCorrectors` correctors, `relaxationFactors`
   (equations `T`) and `residualControl`. `U` and `phi` stay frozen.
-- **potentialFoam** sets `U` to zero (patches that fix the value keep it),
+- **potentialFoam** sets `U` to zero (fixed-value patches keep their values;
+  the others, `inletOutlet` included, become zero, as OpenFOAM's assignment),
   solves `laplacian(1, Phi) = div(phi)` with `potentialFlow/
   nNonOrthogonalCorrectors` correctors, corrects `phi`, reconstructs `U`
   and writes it at the start time. Options as OpenFOAM: `-writephi`,
@@ -1437,6 +1439,13 @@ in all written fields; must-fail controls scale g and Omega by 1.001.
   files exist; otherwise they are created with OpenFOAM's default types
   (`Phi` fixed where `p` is fixed, `p` fixed where `U` is not). MRF zones
   are refused.
+- **overPotentialFoam** is potentialFoam on a `dynamicOversetFvMesh`: the
+  mesh is moved once and the stencil built, then `potentialFlow/nCorrectors`
+  correctors each restart from `phi = flux(U)`, solve `Phi` with the overset
+  rows and reconstruct `U`; the fields OpenFOAM creates on the overset patch
+  (`div(phi)`, `div(phi,U)`, ...) interpolate their interpolated cells. It
+  always writes `phi`. The `inverseDistance` and `cellVolumeWeight` stencils
+  are supported; `leastSquares` (the tutorial's) is refused for now.
 
 Validation (tests/solvers/openfoam_validation.sh): the scalarTransportFoam
 pitzDaily tutorial, plain and with a non-orthogonal corrector and
@@ -1450,6 +1459,9 @@ pitzDaily mesh) and its `-writep` pressure (4.5% on the step), so those
 two fields are checked by tests/solvers/potential_check.py: an independent
 rebuild that reproduces OpenFOAM to 1e-14 when it repeats the defect and
 Vela to 4e-10 when it does not. Vela computes the intended values.
+overPotentialFoam's gate (overPotentialCylinder: the cylinder tutorial with
+the inverseDistance stencil) runs Vela with `VELA_EMULATE_V1912_ALIASING=3d`,
+which repeats the defect: `U`, `Phi` and `phi` match to 6e-12, `p` to 2e-8.
 
 ## boundaryFoam
 
