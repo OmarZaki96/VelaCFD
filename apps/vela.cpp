@@ -365,6 +365,7 @@ void printHelp() {
               << "  wallFunctionTable u+ against Re table for tabulated wall functions\n"
               << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
               << "  setExprFields       set fields from expressions (setExprFieldsDict)\n"
+              << "  setExprBoundaryFields  set patch entries from expressions (setExprBoundaryFieldsDict)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
               << "  adiabaticFlameT     adiabatic flame temperature over equivalence ratios\n"
               << "  mixtureAdiabaticFlameT adiabatic flame temperature of a mixture\n"
@@ -498,6 +499,8 @@ int main(int argc, char** argv) {
         return utilities::runWallFunctionTable(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setExprFields")
         return utilities::runSetExprFields(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setExprBoundaryFields")
+        return utilities::runSetExprBoundaryFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamUpgradeCyclics")
         return utilities::runFoamUpgradeCyclics(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToStarMesh")

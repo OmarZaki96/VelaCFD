@@ -48,6 +48,10 @@ struct VolContext {
     // the run; the caller keeps this across expressions and times.
     std::vector<std::vector<double>>* faceCentres = nullptr;
     const char* tool = "setExprFields";
+    // >= 0: patch expressions (setExprBoundaryFields) on this patch: values
+    // are per face, pos() is the face centres, area() magSf, face() Sf,
+    // weightAverage/weightSum are area-weighted; no dimensions are tracked.
+    int patch = -1;
 };
 
 class VolDriver {

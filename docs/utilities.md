@@ -50,6 +50,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela wallFunctionTable` | wallFunctionTable | done |
 | `vela foamUpgradeCyclics` | foamUpgradeCyclics | done (ASCII writeFormat) |
 | `vela setExprFields` | setExprFields | done (volume expressions, dictionary form) |
+| `vela setExprBoundaryFields` | setExprBoundaryFields | done (patch expressions) |
 | `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
 | `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
 | `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
@@ -2347,7 +2348,7 @@ read fields from files).
 Refused: the command-line form (`-field`, `-expression`, ...), `-region`,
 `correctResultBoundaryFields`, stored or delayed variables, tensors,
 surface and point fields, cell sets and zones, `rand()`,
-`weightAverage`/`weightSum`, coupled patches, moving meshes, patch types
+`weightAverage`/`weightSum` (they are patch functions), coupled patches, moving meshes, patch types
 whose assignment is not decoded, and patch values `vol()` leaves
 uninitialised when they would be written.
 
@@ -2365,6 +2366,58 @@ the "Set ... cells" log lines. A must-fail control changes a variable in
 VelaCFD's dictionary; field references, a logical value and `pow` of a
 dimensioned field must fail in both; two VelaCFD runs must write identical
 bytes, and the refusals above are checked.
+
+## setExprBoundaryFields
+
+```bash
+vela setExprBoundaryFields [-case <dir>] [-dict <file>] [-dry-run] [-backup] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Sets entries of patch fields from expressions, as OpenFOAM v1912's
+setExprBoundaryFields does. For every selected time (all times, 0 included,
+by default) and every dictionary entry of
+`system/setExprBoundaryFieldsDict`, the file named by `field` is read as a
+dictionary (`$variables` and `#include` expanded) and, for each dictionary
+of its `expressions` list, `expression` is evaluated on the faces of `patch`
+and written as the entry `target` of `boundaryField/<patch>`: `uniform X`
+when all faces have exactly the same value, else a nonuniform list, at
+`writePrecision`. An existing entry is replaced where it stands, a new one
+is appended; `-backup` first renames the entry to `<target>.backup`. The
+file is written back in OpenFOAM's dictionary layout; `-dry-run` prints the
+evaluated entries instead.
+
+The patch expressions are those of setExprFields with per-face values:
+`pos()` is the face centres, `area()` the face area magnitudes, `face()`
+the face area vectors, and `weightAverage`/`weightSum` are area-weighted.
+Logical results are written as `List<bool>`. As in OpenFOAM, `$name` puts
+scalars in fixed notation with `writePrecision` decimals, field names in
+expressions are not found, a missing field file only prints a warning and
+non-dictionary entries are skipped.
+
+Refused: `-region`, `rand()`, point fields (`pts()`, `faceToPoint`, ...),
+`pos()`/`area()`/`face()` on empty patches (OpenFOAM's sizes disagree
+there), operators that OpenFOAM's typed grammar groups differently from
+their precedence (`s + v & p` is `s + (v & p)` there), stored or delayed
+variables, `-backup` over an existing `<target>.backup` entry, patch
+entries matched only by a regular expression, compressed field files,
+`writeFormat binary` and moving meshes.
+
+### Validation
+
+The `setExprBoundaryFields` section of
+`tests/utilities/mesh_conversion_validation.sh` runs OpenFOAM's
+setExprBoundaryFields and `vela setExprBoundaryFields` on a 2-D box
+(patches of 2 to 6 faces and an empty patch) with fixedValue, inletOutlet,
+mixed and noSlip patches and two times, with every patch function,
+reductions, variables, logical results, `$name` and `$[...]` expansion,
+comments, replaced and new entries, a missing field and an empty list,
+plain and with `-time`, `-noZero`, `-dry-run` and `-backup -latestTime`, on
+the TJunctionAverage tutorial, and on the tutorial with 25-face vector and
+logical lists (also `-dry-run`). Every file must agree after its header
+and so must the whole log. A must-fail control changes a factor in
+VelaCFD's dictionary; field references and unknown patches must fail in
+both; two VelaCFD runs must write identical bytes, and the refusals above
+are checked.
 
 ## ansysToFoam
 

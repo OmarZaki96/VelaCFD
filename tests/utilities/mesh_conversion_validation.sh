@@ -140,6 +140,12 @@
 #                 two times (pos()'s shared face centres included), -time,
 #                 -noZero, -dry-run, and the TJunctionAverage tutorial:
 #                 every time directory and the "Set ... cells" log lines
+#   setExprBoundaryFields  a 2-D box (short lists, an empty patch) with
+#                 every patch function, logical results, variables, $name
+#                 and $[...] expansion, comments, replaced and new entries,
+#                 two times, -time, -noZero, -dry-run, -backup, and the
+#                 TJunctionAverage tutorial plus 25-face lists: every file
+#                 after its header and the whole log
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -151,7 +157,9 @@
 # kivaTest with swirlRPMRatio 2.50001 in VelaCFD's engineGeometry, and
 # SpaldingsLaw with kappa 0.4101 in VelaCFD's wallFunctionDict, and
 # foamUpgradeCyclics with -noZero in VelaCFD only, and setExprFields with
-# a variable 7.0001 instead of 7 in VelaCFD's dictionary must FAIL. Field
+# a variable 7.0001 instead of 7 in VelaCFD's dictionary, and
+# setExprBoundaryFields with pos().y()*2.0001 in VelaCFD's dictionary
+# must FAIL. Field
 # references, a logical field value and pow() of a dimensioned base must
 # fail in both. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
@@ -163,7 +171,11 @@
 # writeFormat binary, a patch matched only by a regular expression or
 # -region, and setExprFields with patch values vol() leaves uninitialised,
 # rand(), cellSet, correctResultBoundaryFields, the command-line form or
-# -region must stop VelaCFD with an error. Determinism: two
+# -region, and setExprBoundaryFields with rand(), a point field, pos() on
+# an empty patch, operators grouped by type ("s + v & p"), -backup over an
+# existing .backup entry, a regex-only patch entry, writeFormat binary or
+# -region must stop VelaCFD with an error. setExprBoundaryFields field
+# references and unknown patches must fail in both. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/mesh_conversion_validation.sh <build-dir> [work-dir]
@@ -1493,6 +1505,211 @@ EOF
     CONV_BASE=$E/box refused setExprFields_commandLine setExprFields -field T -expression 1
     CONV_BASE=$E/box refused setExprFields_region setExprFields -region other
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/sef"
+fi
+
+# Runs OpenFOAM's and VelaCFD's setExprBoundaryFields (with the given
+# options) on copies of <dir> and compares every file after its header and
+# the log from "Time =" on (case paths replaced). VELA_SED edits VelaCFD's
+# system/setExprBoundaryFieldsDict.
+sebf_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3 ok=1
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if [ -n "${VELA_SED:-}" ]; then sed -i "$VELA_SED" "$WORK/$name.vela/system/setExprBoundaryFieldsDict"; fi
+    (cd "$WORK/$name.of" && setExprBoundaryFields "$@" >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" setExprBoundaryFields "$@" >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    python3 - "$WORK/$name.of" "$WORK/$name.vela" >"$WORK/$name.of/compare.log" <<'PY' || ok=0
+import os, sys
+a, b = sys.argv[1:]
+def files(root):
+    out = set()
+    for d, _, fs in os.walk(root):
+        for f in fs:
+            if not f.startswith("log.") and f != "compare.log":
+                out.add(os.path.relpath(os.path.join(d, f), root))
+    return out
+def body(p):
+    s = open(p, errors="replace").read()
+    i = s.find("// * * * *")
+    return s[i:] if i >= 0 else s
+def log(root):
+    s = open(os.path.join(root, "log.conv"), errors="replace").read()
+    i = s.find("\nTime = ")
+    return s[i:].replace(os.path.abspath(root), "CASE") if i >= 0 else s
+fa, fb = files(a), files(b)
+bad = [f"only in OpenFOAM: {f}" for f in sorted(fa - fb)] + [f"only in VelaCFD: {f}" for f in sorted(fb - fa)]
+bad += [f"differs: {f}" for f in sorted(fa & fb) if body(os.path.join(a, f)) != body(os.path.join(b, f))]
+if log(a) != log(b):
+    bad.append("log differs")
+print("\n".join(bad) if bad else "same")
+sys.exit(1 if bad else 0)
+PY
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else head -5 "$WORK/$name.of/compare.log"; echo "FAIL $name: files or log differ"; fail=1; fi
+    fi
+}
+
+# An expression OpenFOAM rejects (no refusal): both must fail.
+sebf_bothfail() {  # name dir
+    local name=$1 dir=$2
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if (cd "$WORK/$name.of" && setExprBoundaryFields >log.conv 2>&1); then echo "FAIL $name: OpenFOAM accepted it"; fail=1; return; fi
+    if (cd "$WORK/$name.vela" && "$BUILD/vela" setExprBoundaryFields >log.conv 2>&1); then echo "FAIL $name: vela accepted it"; fail=1
+    elif grep -q unsupported "$WORK/$name.vela/log.conv"; then echo "FAIL $name: vela refused instead of failing"; fail=1
+    else echo "ok   $name (both fail)"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; fi
+}
+
+# Replaces <dir>'s setExprBoundaryFieldsDict with one expression for T.
+sebf_one() {  # dir patch target expression
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object setExprBoundaryFieldsDict; }\ne { field T; expressions ( { patch %s; target %s; expression "%s"; } ); }\n' \
+        "$2" "$3" "$4" >"$1/system/setExprBoundaryFieldsDict"
+}
+
+if selected setExprBoundaryFields; then
+    E=$WORK/sebf
+    rm -rf "${WORK:?}/sebf" && mkdir -p "$E/box/system" "$E/box/0"
+    cp "$BASE/system/controlDict" "$E/box/system/" && sed -i 's/^writePrecision .*/writePrecision  15;/' "$E/box/system/controlDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes {} gradSchemes {} divSchemes {} laplacianSchemes {} interpolationSchemes {} snGradSchemes {}\n' >"$E/box/system/fvSchemes"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$E/box/system/fvSolution"
+    # A 2-D box: patches of 2 to 6 faces (one-line lists) and an empty one.
+    cat >"$E/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.5) (1 0 0.5) (1 1 0.5) (0 1 0.5));
+blocks (hex (0 1 2 3 4 5 6 7) (3 2 1) simpleGrading (2 1 1));
+boundary
+(
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    walls { type wall; faces ((0 1 5 4) (3 7 6 2)); }
+    sym { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    cat >"$E/box/0/T" <<'EOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0];
+internalField uniform 300;
+boundaryField
+{
+    inlet { type fixedValue; value uniform 300; }
+    outlet { type inletOutlet; inletValue uniform 300; value uniform 300; }
+    walls { type mixed; refValue uniform 1; refGradient uniform 0; valueFraction uniform 1; value uniform 1; }
+    sym { type empty; }
+}
+EOF
+    cat >"$E/box/0/U" <<'EOF'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (1 0 0);
+boundaryField
+{
+    inlet { type fixedValue; value uniform (1 0 0); }
+    outlet { type zeroGradient; }
+    walls { type noSlip; }
+    sym { type empty; }
+}
+EOF
+    # Every patch function, reductions, variables, logical results, $name
+    # (fixed notation) and $[...] expansion, comments, replaced entries in
+    # the middle of a patch, new entries, an empty patch, a missing field,
+    # a non-dictionary entry and an empty expressions list.
+    cat >"$E/box/system/setExprBoundaryFieldsDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object setExprBoundaryFieldsDict; }
+foo 1;
+missing { field Q; expressions ( { patch inlet; target value; expression "1"; } ); }
+none { field T; expressions ( ); }
+tset
+{
+    field T;
+    expressions
+    (
+        { patch outlet; target value; expression "300 + pos().y() + pos().x()/7"; }
+        { patch outlet; target inletValue; expression "pos().y()*2"; }
+        { patch walls; target refValue; expression "weightSum(face())"; }
+        { patch walls; target newArea; expression "area()"; }
+        { patch inlet; target value; expression "time() + 1 + average(pos().y())"; }
+        { patch sym; target value; expression "1"; }
+        { patch inlet; target viaVars; variables ( "a = pos().y()*2" "b = a + 1" ); expression "b*max(area()) - sqrt(mag(pos()))"; }
+        { patch outlet; target flag; expression "pos().y() > 0.5"; }
+        { patch walls; target flags; expression "!(pos().x() > 0) || false"; }
+        {
+            patch walls; target expanded; k 3.5; c (1 2 3);
+            expression #{ $k * pos().x() /* c */ + ($[(vector)c] & pos()) // tail
+            #};
+        }
+        { patch walls; target misc; expression "pi() + degToRad(30) + radToDeg() + cbrt(8) + hypot(3, area()) + floor(1.5) + pow(2, 3) + mag(-pos().x()) + min(pos().y()) + sum(area())"; }
+    );
+}
+uset
+{
+    field U;
+    expressions
+    (
+        { patch inlet; target value; expression "vector(weightAverage(pos().y()), 0, min(pos().z()))"; }
+        { patch outlet; target newFace; expression "face()/3 + weightAverage(face())"; }
+        { patch walls; target sumP; expression "sum(pos()) ^ pos()"; }
+    );
+}
+EOF
+    (cd "$E/box" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL setExprBoundaryFields: blockMesh"; fail=1; }
+    cp -r "$E/box/0" "$E/box/0.5" && sed -i 's/uniform 300;/uniform 350;/' "$E/box/0.5/T"
+    sebf_pair setExprBoundaryFields_box "$E/box" pass
+    sebf_pair setExprBoundaryFields_time "$E/box" pass -time 0.5
+    sebf_pair setExprBoundaryFields_noZero "$E/box" pass -noZero
+    sebf_pair setExprBoundaryFields_dryRun "$E/box" pass -dry-run
+    sebf_pair setExprBoundaryFields_backup "$E/box" pass -backup -latestTime
+    VELA_SED='s/pos().y()\*2"/pos().y()*2.0001"/' sebf_pair setExprBoundaryFields_control "$E/box" fail
+    TJ=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/compressible/rhoPimpleFoam/RAS/TJunctionAverage/system/setExprBoundaryFieldsDict" ]; then TJ=$d/compressible/rhoPimpleFoam/RAS/TJunctionAverage; break; fi
+    done
+    if [ -n "$TJ" ]; then
+        cp -r "$TJ" "$E/tj" && chmod -R u+w "$E/tj" && (cd "$E/tj" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL setExprBoundaryFields: TJunction blockMesh"; fail=1; }
+        sebf_pair setExprBoundaryFields_TJunctionAverage "$E/tj" pass
+        # 25-face patches: multi-line lists, logical and vector entries.
+        cp -r "$E/tj" "$E/tj2"
+        cat >"$E/tj2/system/setExprBoundaryFieldsDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object setExprBoundaryFieldsDict; }
+a { field T; expressions (
+    { patch outlet1; target v; expression "pos().z() > 0.01"; }
+    { patch outlet1; target v2; expression "face()"; }
+    { patch outlet1; target refValue; expression "vector(1, pos().z(), 2)"; }
+    { patch outlet2; target value; expression #{ 300 + pos().y()/3 #}; }
+    { patch inlet; target inletValue; variables "q = 2*weightSum(area()); r=q*q"; expression "r + pos().z()"; }
+); }
+b { field U; expressions ( { patch outlet2; target value; expression "vector(0, 1, 0)*weightAverage(pos().x())"; } ); }
+EOF
+        sebf_pair setExprBoundaryFields_TJunctionLists "$E/tj2" pass
+        sebf_pair setExprBoundaryFields_TJunctionDryRun "$E/tj2" pass -dry-run
+    else
+        echo "FAIL setExprBoundaryFields: TJunctionAverage tutorial not found"; fail=1
+    fi
+    rm -rf "${WORK:?}/sebf/d1" "${WORK:?}/sebf/d2" && cp -r "$E/box" "$E/d1" && cp -r "$E/box" "$E/d2"
+    (cd "$E/d1" && "$BUILD/vela" setExprBoundaryFields >/dev/null 2>&1) && (cd "$E/d2" && "$BUILD/vela" setExprBoundaryFields >/dev/null 2>&1) &&
+        diff -r "$E/d1/0" "$E/d2/0" >/dev/null && diff -r "$E/d1/0.5" "$E/d2/0.5" >/dev/null &&
+        echo "ok   setExprBoundaryFields_determinism" || { echo "FAIL setExprBoundaryFields_determinism"; fail=1; }
+    mkb() { rm -rf "${WORK:?}/sebf/${1:?}" && cp -r "$E/box" "$E/$1" && sebf_one "$E/$1" "${@:2}"; }
+    mkb fieldRef outlet v "mag(U)"; sebf_bothfail setExprBoundaryFields_fieldReference "$E/fieldRef"
+    mkb noPatch nopatch v "1"; sebf_bothfail setExprBoundaryFields_unknownPatch "$E/noPatch"
+    mkb rand outlet v "rand()"; CONV_BASE=$E/rand refused setExprBoundaryFields_rand setExprBoundaryFields
+    mkb pts outlet v "pts().x()"; CONV_BASE=$E/pts refused setExprBoundaryFields_pointField setExprBoundaryFields
+    mkb emptyPos sym v "pos().x()"; CONV_BASE=$E/emptyPos refused setExprBoundaryFields_emptyGeometry setExprBoundaryFields
+    mkb grouping outlet v "pos().x() + vector(1,2,3) & pos()"; CONV_BASE=$E/grouping refused setExprBoundaryFields_typedGrouping setExprBoundaryFields
+    mkb backupTwice outlet value "1"; sed -i 's/    outlet { type inletOutlet;/    outlet { value.backup uniform 2; type inletOutlet;/' "$E/backupTwice/0/T"
+    CONV_BASE=$E/backupTwice refused setExprBoundaryFields_backupExists setExprBoundaryFields -backup
+    mkb regex outlet value "1"; sed -i 's/^    outlet { /    "out.*" { /' "$E/regex/0/T"
+    CONV_BASE=$E/regex refused setExprBoundaryFields_regexOnly setExprBoundaryFields
+    mkb binary outlet value "1"; sed -i 's/^writeFormat .*/writeFormat     binary;/' "$E/binary/system/controlDict"
+    CONV_BASE=$E/binary refused setExprBoundaryFields_binary setExprBoundaryFields
+    CONV_BASE=$E/box refused setExprBoundaryFields_region setExprBoundaryFields -region other
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/sebf"
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi

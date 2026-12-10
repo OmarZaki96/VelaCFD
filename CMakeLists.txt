@@ -274,6 +274,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/engine_swirl.cpp
   src/utilities/wall_function_table.cpp
   src/utilities/foam_upgrade_cyclics.cpp
+  src/utilities/set_expr_boundary_fields.cpp
   src/utilities/set_expr_fields.cpp
   src/utilities/vol_expr.cpp
   src/utilities/refine_hex_mesh.cpp

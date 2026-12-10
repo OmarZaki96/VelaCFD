@@ -17,6 +17,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 
@@ -37,28 +38,39 @@ std::string trim(const std::string& s) {
     return s.substr(a, b - a);
 }
 
-// stringOps::inplaceRemoveComments: // to end of line, /* ... */.
+// stringOps::inplaceRemoveComments, quotes not considered: a // comment
+// is removed up to its newline together with the blanks before it on that
+// line (blanks are turned into newlines while backtracking), a /* */
+// comment is removed entirely.
 void removeComments(std::string& s) {
-    std::string out;
-    bool inQuote = false;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        const char c = s[i];
-        if (c == '"' && (i == 0 || s[i - 1] != '\\')) inQuote = !inQuote;
-        if (!inQuote && c == '/' && i + 1 < s.size() && s[i + 1] == '/') {
-            const std::size_t e = s.find('\n', i);
-            if (e == std::string::npos) break;
-            i = e - 1;
-            continue;
+    const std::size_t len = s.size();
+    if (len < 2) return;
+    std::size_t n = 0;  // write position
+    for (std::size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        s[n++] = c;
+        if (c != '/') continue;
+        if (++i == len) break;
+        c = s[i];
+        if (c == '/') {
+            s[--n] = '\n';
+            while (n && std::isspace(static_cast<unsigned char>(s[n - 1]))) {
+                if (s[--n] == '\n') break;
+                s[n] = '\n';
+            }
+            i = s.find('\n', i + 1);
+            if (i == std::string::npos) break;
+            ++n;
+        } else if (c == '*') {
+            --n;
+            i = s.find("*/", i + 1);
+            if (i == std::string::npos) break;
+            ++i;
+        } else {
+            s[n++] = c;
         }
-        if (!inQuote && c == '/' && i + 1 < s.size() && s[i + 1] == '*') {
-            const std::size_t e = s.find("*/", i + 2);
-            if (e == std::string::npos) break;
-            i = e + 1;
-            continue;
-        }
-        out += c;
     }
-    s = std::move(out);
+    s.erase(n);
 }
 
 const io::Entry* findScoped(const io::Dictionary& dict, const std::string& name) {
@@ -84,12 +96,19 @@ std::string numberText(double v, int precision) {
 }
 
 // ITstream::toString: tokens separated by spaces, numbers at the IOstream
-// precision.
-std::string streamText(const io::TokenList& t, int precision) {
+// precision. `fixed`: stringOps' $name expansion, which writes floating
+// point numbers in fixed notation with `precision` decimals.
+std::string streamText(const io::TokenList& t, int precision, bool fixed = false) {
     std::string out;
     for (const io::Token& tok : t) {
         if (!out.empty()) out += ' ';
-        out += tok.isNumber() ? numberText(tok.number(), precision) : tok.toString();
+        if (fixed && tok.type == io::Token::Type::Scalar) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, "%.*f", precision, tok.scalarValue);
+            out += buf;
+        } else {
+            out += tok.isNumber() ? numberText(tok.number(), precision) : tok.toString();
+        }
     }
     return out;
 }
@@ -187,7 +206,7 @@ std::string expandExpression(std::string s, const io::Dictionary& dict, const io
         if (!e || e->isDict()) io::refuse(tool, "$" + name + " that is not an entry of the expression dictionary");
         const io::TokenList& t = e->stream();
         const std::string value =
-            t.size() == 1 && (t[0].isWord() || t[0].isString()) ? t[0].text : streamText(t, precision);
+            t.size() == 1 && (t[0].isWord() || t[0].isString()) ? t[0].text : streamText(t, precision, true);
         s.replace(b, end - b, value);
         b += value.size();
     }
@@ -263,6 +282,8 @@ const char* const kKeywords[] = {"pi",     "degToRad",      "radToDeg",
 
 const char* const kFuncIdents[] = {"floor",      "ceil",        "round", "hypot", "point", "face", "cellToPoint",
                                    "cellToFace", "pointToCell", "area",  "vol",   "fpos",  "pts"};
+const char* const kPatchFuncIdents[] = {"floor", "ceil",        "round",       "hypot", "point",
+                                        "face",  "faceToPoint", "pointToFace", "area",  "pts"};
 const char* const kLookBehind[] = {"cellSet", "faceSet", "pointSet", "cellZone", "faceZone", "pointZone"};
 const char* const kMethods[] = {"x", "y", "z", "xx", "xy", "xz", "yx", "yy", "yz", "zx", "zy", "zz", "ii", "diag", "T"};
 
@@ -385,7 +406,8 @@ class Parser {
 public:
     Parser(VolDriver& d, std::vector<Token> toks) : d_(d), t_(std::move(toks)) {
         const PolyMesh& m = *d_.ctx_.mesh;
-        for (const Patch& p : m.patches) sizes_.push_back(p.type == "empty" ? 0 : static_cast<std::size_t>(p.size));
+        if (d_.ctx_.patch < 0)
+            for (const Patch& p : m.patches) sizes_.push_back(p.type == "empty" ? 0 : static_cast<std::size_t>(p.size));
     }
 
     VolValue run() {
@@ -410,7 +432,26 @@ private:
     void expectOp(const char* o) {
         if (!acceptOp(o)) fatal(std::string("Syntax error: expected '") + o + "' near '" + peek().text + "'");
     }
-    std::size_t nCells() const { return static_cast<std::size_t>(d_.ctx_.mesh->nCells); }
+    bool patchMode() const { return d_.ctx_.patch >= 0; }
+    const Patch& thePatch() const { return d_.ctx_.mesh->patches[static_cast<std::size_t>(d_.ctx_.patch)]; }
+    // Values per cell (volume expressions) or per patch face.
+    std::size_t nCells() const {
+        if (!patchMode()) return static_cast<std::size_t>(d_.ctx_.mesh->nCells);
+        return static_cast<std::size_t>(thePatch().size);  // polyPatch size, also for empty patches
+    }
+    // The fvPatch geometry of an empty patch has no faces, so it does not
+    // combine with the polyPatch-sized values.
+    void refuseEmptyGeometry(const std::string& f) const {
+        if (thePatch().type == "empty") io::refuse(tool(), f + "() on empty patch " + thePatch().name);
+    }
+    const Vec3& faceArea(std::size_t i) const {
+        return d_.ctx_.geom->faceAreas[static_cast<std::size_t>(thePatch().start) + i];
+    }
+    // fvPatch::magSf: mag(Sf).
+    double magSf(std::size_t i) const {
+        const Vec3& a = faceArea(i);
+        return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    }
     const char* tool() const { return d_.ctx_.tool; }
 
     VolValue make(Kind k, double v0, double v1 = 0, double v2 = 0) const {
@@ -497,7 +538,16 @@ private:
     [[noreturn]] static void typeError(const std::string& what, const VolValue& a) {
         fatal("Syntax error: " + what + " of a " + kindName(a.kind) + " field");
     }
-    [[noreturn]] static void typeError(const std::string& what, const VolValue& a, const VolValue& b) {
+    [[noreturn]] void typeError(const std::string& what, const VolValue& a, const VolValue& b) const {
+        // OpenFOAM's typed LALR grammar shifts a following operator when the
+        // operand types allow no reduction ("s + v & p" is s + (v & p)).
+        static const char* const ops[] = {
+            "||", "&&", "^", "&", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%"};
+        if (peek().type == Tok::op)
+            for (const char* o : ops)
+                if (peek().text == o)
+                    io::refuse(tool(), what + " of " + kindName(a.kind) + " and " + kindName(b.kind) +
+                                           " fields followed by '" + o + "' (type-driven operator grouping)");
         fatal("Syntax error: " + what + " of " + kindName(a.kind) + " and " + kindName(b.kind) + " fields");
     }
     static void need(const VolValue& a, Kind k, const std::string& what) {
@@ -835,10 +885,53 @@ private:
         if (f == "Zero") return make(S, 0);
         if (f == "true" || f == "false") return make(L, f == "true" ? 1 : 0);
         if (f == "rand") io::refuse(tool(), "rand()");
-        if (f == "weightAverage" || f == "weightSum") io::refuse(tool(), f + "()");
+        if ((f == "weightAverage" || f == "weightSum") && !patchMode()) io::refuse(tool(), f + "()");
+        if (f == "area" || f == "face") {
+            noArgs();
+            refuseEmptyGeometry(f);
+            VolValue r = make(f == "area" ? S : V, 0);
+            for (std::size_t i = 0; i < nCells(); ++i) {
+                if (f == "area") {
+                    r.cells[i] = magSf(i);
+                } else {
+                    const Vec3& a = faceArea(i);
+                    r.cells[i * 3] = a.x, r.cells[i * 3 + 1] = a.y, r.cells[i * 3 + 2] = a.z;
+                }
+            }
+            return r;
+        }
         if (f == "tensor" || f == "symmTensor" || f == "sphericalTensor" || f == "tensor::I")
             io::refuse(tool(), "tensor fields (" + f + ")");
         std::vector<VolValue> a = args();
+        if (f == "weightAverage" || f == "weightSum") {
+            // exprDriver::weightedAverage / weightedSum with magSf weights.
+            if (a.size() != 1 || a[0].kind == L) fatal("Syntax error: " + f);
+            refuseEmptyGeometry(f);
+            const int nc = a[0].nc();
+            double s = 0, w[3] = {0, 0, 0};
+            for (std::size_t i = 0; i < nCells(); ++i) {
+                const double m = magSf(i);
+                s += m;
+                for (int k = 0; k < nc; ++k) w[k] += m * a[0].cells[i * nc + k];
+            }
+            if (f == "weightAverage") {
+                if (std::fabs(s) < 1e-150) {  // ROOTVSMALL
+                    w[0] = w[1] = w[2] = 0;
+                } else {
+                    for (int k = 0; k < nc; ++k) w[k] = w[k] / s;
+                }
+            }
+            return make(a[0].kind, w[0], w[1], w[2]);
+        }
+        if (f == "pos" && a.empty() && patchMode()) {
+            refuseEmptyGeometry(f);
+            VolValue r = make(V, 0);
+            for (std::size_t i = 0; i < nCells(); ++i) {
+                const Vec3& c = d_.ctx_.geom->faceCentres[static_cast<std::size_t>(thePatch().start) + i];
+                r.cells[i * 3] = c.x, r.cells[i * 3 + 1] = c.y, r.cells[i * 3 + 2] = c.z;
+            }
+            return r;
+        }
         if (f == "pos" && a.empty()) {
             const MeshGeometry& g = *d_.ctx_.geom;
             VolValue r = make(V, 0);
@@ -938,7 +1031,7 @@ private:
         if (it == d_.variables_.end()) return false;
         const PolyMesh& m = *d_.ctx_.mesh;
         // A variable sized like the internal faces is taken as a surface field.
-        if (m.nCells == m.nInternalFaces())
+        if (!patchMode() && m.nCells == m.nInternalFaces())
             io::refuse(tool(), "variables on a mesh with as many cells as internal faces");
         if (it->second.kind == Kind::logical) io::refuse(tool(), "logical variables (" + name + ")");
         return true;
@@ -963,7 +1056,13 @@ private:
         if (t.type == Tok::ident) {
             ++p_;
             if (!t.quoted) {
-                if (inList(kFuncIdents, t.text)) {
+                if (patchMode() && inList(kPatchFuncIdents, t.text)) {
+                    if (t.text == "floor" || t.text == "ceil" || t.text == "round" || t.text == "hypot" ||
+                        t.text == "area" || t.text == "face")
+                        return call(t.text);
+                    io::refuse(tool(), t.text + "() (point fields)");
+                }
+                if (!patchMode() && inList(kFuncIdents, t.text)) {
                     if (t.text == "floor" || t.text == "ceil" || t.text == "round" || t.text == "hypot" ||
                         t.text == "vol")
                         return call(t.text);
@@ -983,7 +1082,8 @@ private:
                 // Further methods are handled by postfix().
                 return v;
             }
-            // setExprFields does not search files: fields are not found.
+            // setExprFields does not search files, and setExprBoundaryFields
+            // does not find them either: fields are not found.
             fatal("Object " + t.text + " does not exist or wrong type in expression (fields are not read from files)");
         }
         fatal("Syntax error near '" + t.text + "'");
