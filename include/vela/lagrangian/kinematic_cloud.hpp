@@ -79,6 +79,28 @@ enum SprayField : int {
     kSprayFields
 };
 
+// A parcel's state when it hits a boundary face (the patchPostProcessing
+// cloud function samples it there, before the patch interaction).
+struct PostHit {
+    TrackState s;
+    Vec3 U, UTurb;
+    scalar d, rho, nParticle, age, tTurb, T, Cp;
+    label active, canCombust, patch, parcel;
+};
+
+// patchPostProcessing: the first maxStoredParcels parcels hitting each of
+// its patches between writes, written to
+// postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.post.
+struct PatchPostProcessingFn {
+    std::string name;
+    std::vector<label> patches;  // boundary order
+    label maxStored = 0;
+    std::vector<std::pair<bool, std::string>> fields;  // (regex, word); empty: all
+    std::string header;  // set by the first hit of any patch
+    std::vector<std::vector<double>> times;
+    std::vector<std::vector<std::string>> data;
+};
+
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
@@ -559,6 +581,19 @@ private:
     // Atomization: the time at the end of the step, the ambient pressure and
     // the injectors' flow-rate tables on the device.
     double curTime_ = 0, pAmbient_ = 0;
+    // patchPostProcessing cloud functions and the hits of the last move
+    // (kPostHits slots per parcel, in hit order; postPatchSel_ per patch).
+    static constexpr int kPostHits = 4;
+    std::vector<PatchPostProcessingFn> postFns_;
+    Array<PostHit> postHit_;
+    Array<scalar> postHitY_;
+    Array<label> postHitN_, postAny_;
+    Array<char> postSel_;
+    bool steadyWrite_ = false;
+    void collectPostHits(const ParcelArrays& P);
+    std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
+                           label typeId, scalar mass0) const;
+    void writePostFns(double time);
     Array<double> injTabX_, injTabY_;
     Array<label> childCount_, childParent_;
     Array<TrackState> childState_;

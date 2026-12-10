@@ -728,7 +728,7 @@ void MPPICInterSolver::step() {
 
     log_ << "Evolving " << cloud_->name() << "\n";
     updatePointValues();
-    cloud_->evolve(time_->value(), time_->deltaT());
+    cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
     profileMark("cloud");
     updateAlphac();
     {

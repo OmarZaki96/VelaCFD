@@ -199,7 +199,7 @@ int IcoUncoupledKinematicParcelSolver::run() {
         }
         cloud_->setMeshDeltaT(time_->deltaT());
         log_ << "Evolving " << cloud_->name() << "\n";
-        cloud_->evolve(time_->value(), time_->deltaT());
+        cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
         profileMark("cloud");
         ++nIterations_;
         if (time_->writeTime()) writeFields();
@@ -458,7 +458,7 @@ int UncoupledKinematicParcelSolver::run() {
         if (motion_) moveMeshAndCloudGeometry();
         cloud_->setMeshDeltaT(time_->deltaT());
         log_ << "Evolving " << cloud_->name() << "\n";
-        cloud_->evolve(time_->value(), time_->deltaT());
+        cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
         profileMark("cloud");
         ++nIterations_;
         if (time_->writeTime()) writeFields();

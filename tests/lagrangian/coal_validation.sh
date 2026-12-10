@@ -261,7 +261,9 @@ compareCase restart 1e-5 1e-4 1e-5 1e-5 1e-5
 # moves devolatilisation 1% there for a 2.5e-11 change of the initial T)
 # makes the codes part. Steady clouds keep no parcels, so the carrier
 # fields (rDeltaT included), the cloud sources, the cloud summaries and
-# the "Time scales" lines are compared, to 1e-9 (typical 1e-12).
+# the "Time scales" lines are compared, to 1e-9 (typical 1e-12), and a
+# patchPostProcessing cloud function on every patch of both clouds (steady
+# clouds: the samples of the write iteration's evolve only).
 mk lts "$base"
 edit "$WORK/lts/system/fvSchemes" "re.sub(r'(ddtSchemes\s*\{\s*default\s+)\w+;', r'\g<1>localEuler;', s)"
 edit "$WORK/lts/system/fvSolution" "re.sub(r'(\nPIMPLE\s*\{)', r'\1\n    maxCo 1;\n    maxDeltaT 1e-4;', s)"
@@ -274,6 +276,7 @@ for c in coalCloud1 limestoneCloud1; do
     p=$WORK/lts/constant/${c}Properties
     edit "$p" "re.sub(r'(\n\s*sourceTerms\s*\{)', r'\n    calcFrequency 1;\n    maxTrackTime 4e-3;\1\n        resetOnStartup false;', s, count=1)"
     edit "$p" "re.sub(r'(\n\s*parcelBasisType\s+mass;)', r'\1\n            massFlowRate constant 1e-4;', s)"
+    edit "$p" "re.sub(r'\ncloudFunctions\n\{\n\}\n', '\ncloudFunctions\n{\n    pp { type patchPostProcessing; maxStoredParcels 30; patches ( \".*\" ); }\n}\n', s)"
 done
 mk lts_vela "$WORK/lts"
 mk control_lts "$WORK/lts"
@@ -311,6 +314,7 @@ for t in 5 10; do
 done
 compareLog "$WORK/lts/log.of" "$WORK/lts_vela/log.vela" 1e-9 || ok=0
 timeScales "$WORK/lts/log.of" "$WORK/lts_vela/log.vela" 1e-9 || ok=0
+python3 "$HERE/compare_post.py" "$WORK/lts" "$WORK/lts_vela" 1e-9 3 || ok=0
 [ "$ok" = 1 ] && echo "== lts: PASS" || { echo "== lts: FAIL"; fail=1; }
 echo "-- control_lts (VelaCFD), must FAIL"
 if compareFields "$WORK/lts/10" "$WORK/control_lts/10" 1e-9 1e-9 1e-9 >/dev/null &&

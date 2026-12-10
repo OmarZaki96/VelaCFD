@@ -848,7 +848,7 @@ void DPMSolver::step() {
 
     log_ << "Evolving " << cloud_->name() << "\n";
     updatePointValues();
-    cloud_->evolve(time_->value(), time_->deltaT());
+    cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
     profileMark("cloud");
     updateAlphac();
     if (alphacOld_.empty()) alphacOld_ = alphac_->internal().clone();

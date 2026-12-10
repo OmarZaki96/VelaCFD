@@ -13,7 +13,8 @@
 # velocity, diameter, age); the carrier fields written must be equal too.
 #
 # Cases:
-#   laminar   no dispersion, to 0.1 s
+#   laminar   no dispersion, to 0.1 s; also two patchPostProcessing
+#             cloud functions, whose .post files must be identical
 #   kEpsilon  stochasticDispersionRAS with nonuniform k and epsilon (random
 #             numbers: the cloud's Random), to 0.1 s
 #   kOmegaSST the same with k and omega (epsilon = betaStar k omega)
@@ -189,6 +190,14 @@ makeCase laminar laminar
 makeCase kEpsilon kEpsilon
 makeCase kOmegaSST kOmegaSST
 makeCase gradient kEpsilon gradientDispersionRAS
+# patchPostProcessing in the laminar case: the beads' state at every hit of
+# the walls (all properties, 20 per write) and of the walls and the empty
+# front and back (a regular-expression patch list and a field filter).
+edit "$WORK/laminar/constant/kinematicCloudProperties" "re.sub(r'cloudFunctions\s*\{\s*\}', '''cloudFunctions
+{
+    ppA { type patchPostProcessing; maxStoredParcels 20; patches ( walls ); }
+    ppB { type patchPostProcessing; maxStoredParcels 100; fields (position \"U.*\" d nParticle); patches ( \"w.*\" frontAndBack ); }
+}''', s)"
 for c in laminar kEpsilon kOmegaSST gradient; do
     copyCase "$c" "${c}_vela"
 done
@@ -224,6 +233,7 @@ runVela "$WORK/control"
 runVela "$WORK/dym_vela"
 
 compareCase laminar 0.05 0.1
+python3 "$HERE/compare_post.py" "$WORK/laminar" "$WORK/laminar_vela" 0 100 || fail=1
 compareCase kEpsilon 0.05 0.1
 compareCase kOmegaSST 0.05 0.1
 compareCase gradient 0.05 0.1

@@ -113,11 +113,22 @@ wedge or cyclic patches, cellPoint interpolation of `U` on meshes
 with wedge patches, the pre-v1706 `positions`-only cloud format and
 `-parallel`.
 
-The post-processing cloud functions (`patchPostProcessing`,
-`particleTracks`, `facePostProcessing`, `particleCollector`,
-`particleErosion`, `voidFraction`, `patchCollisionDensity`) do not change
-the solution: VelaCFD runs such cases and reports each as an ignored
-setting (their files are not written yet).
+`patchPostProcessing` cloud functions write, at each write time,
+`postProcessing/lagrangian/<cloud>/<name>/<time>/<patch>.post` for each of
+their `patches` (names or quoted regular expressions): the state of the
+first `maxStoredParcels` parcels that reached the patch since the last
+write, sampled on the face before the patch interaction, one line each
+(time, processor, then every property of OpenFOAM's `writeProperties`, or
+those matching `fields`), under a header naming them, as OpenFOAM v1912
+(steady clouds: the samples of the write iteration's evolve only). Kinematic,
+thermo and reacting (single or multiphase) clouds; colliding, MPPIC and
+heterogeneous clouds and sprays with child parcels refuse them for now.
+
+The other post-processing cloud functions (`particleTracks`,
+`facePostProcessing`, `particleCollector`, `particleErosion`,
+`voidFraction`, `patchCollisionDensity`) do not change the solution:
+VelaCFD runs such cases and reports each as an ignored setting (their files
+are not written yet).
 
 ## uncoupledKinematicParcelFoam cases
 
