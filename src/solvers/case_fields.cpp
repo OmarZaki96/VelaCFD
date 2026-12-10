@@ -152,6 +152,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         if (pd.hasValue) {
             for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
         }
+        // State written back by the condition (syringePressure's ams).
+        for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         // Gradient set by the solver (fixedFluxPressure) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "constantAlphaContactAngle" ||
             pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle") {

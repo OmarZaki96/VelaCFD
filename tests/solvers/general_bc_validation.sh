@@ -13,6 +13,9 @@
 #   helmholtzTT  rhoPimpleFoam helmholtzResonance (resolved plenum, 40
 #                steps): outlet p fixedMeanOutletInlet, inlet and outlet
 #                T inletOutletTotalTemperature
+#   helmholtzSyringe the same with the outlet p syringePressure (the
+#                syringe drawn out over the run; restart from OpenFOAM's
+#                0.002 with the written ams)
 #   hotRoomHydro buoyantPimpleFoam hotRoom (10x5x10, 5 steps of 0.2 s):
 #                side walls p_rgh uniformDensityHydrostaticPressure,
 #                evaluated at start (no value entry)
@@ -77,7 +80,7 @@ common() {
 }
 
 cases=()
-declare -A appOf=() endOf=() fieldsOf=() controlOf=()
+declare -A appOf=() endOf=() fieldsOf=() controlOf=() restartOf=()
 
 # --- TJunction -------------------------------------------------------------------
 c="$WORK/tjGeneral"
@@ -130,6 +133,21 @@ endOf[helmholtzTT]=0.004
 fieldsOf[helmholtzTT]="p@1e5 U T"
 controlOf[helmholtzTT]="0/T boundaryField.inlet.T0 uniform 300.3"
 
+# --- syringe (helmholtzResonance, resolved) -------------------------------------
+c="$WORK/helmholtzSyringe"
+rm -rf "${c:?}"
+cp -r "$WORK/helmholtzTT" "$c"
+rm -rf "$c"/0.0* "$c"/log.rhoPimpleFoam
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+# The outlet is a syringe drawn out over the run (mass flux: ams += dt sum(phi)).
+fd -entry boundaryField.outlet -set "{ type syringePressure; Ap 4e-4; Sp 0.5; VsI 1e-4; tas 0; tae 0.001; tds 0.002; tde 0.003; psI 1e5; psi 1.1613e-5; ams 0; value uniform 1e5; }" "$c/0/p"
+cases+=(helmholtzSyringe)
+appOf[helmholtzSyringe]=rhoPimpleFoam
+endOf[helmholtzSyringe]=0.004
+fieldsOf[helmholtzSyringe]="p@1e5 U T"
+controlOf[helmholtzSyringe]="0/p boundaryField.outlet.Sp 0.5005"
+restartOf[helmholtzSyringe]=0.002
+
 # --- hotRoom -----------------------------------------------------------------------
 c="$WORK/hotRoomHydro"
 rm -rf "${c:?}"
@@ -173,13 +191,30 @@ for name in "${cases[@]}"; do
     v="$WORK/${name}_vela"
     app=${appOf[$name]}
     t=${endOf[$name]}
-    rm -rf "${v:?}" "${v:?}_control"
+    rm -rf "${v:?}" "${v:?}_control" "${v:?}_restart"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     (cd "$c" && $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-8 ${fieldsOf[$name]} || fail=1
+    if [ -n "${restartOf[$name]:-}" ]; then
+        # Restart from OpenFOAM's written state, compared with an OpenFOAM
+        # restart.
+        t0=${restartOf[$name]}
+        r="${v}_restart"
+        ro="${c}_restart"
+        rm -rf "$r" "$ro"
+        mkdir -p "$r" "$ro"
+        cp -r "$c/constant" "$c/system" "$c/$t0" "$r/"
+        cp -r "$c/constant" "$c/system" "$c/$t0" "$ro/"
+        fd -entry startTime -set "$t0" "$r/system/controlDict"
+        fd -entry startTime -set "$t0" "$ro/system/controlDict"
+        (cd "$ro" && $app > "log.$app" 2>&1) || { echo "$name: $app restart failed"; exit 1; }
+        vela "$r" "$r/log.vela" || { echo "$name: vela restart failed"; tail "$r/log.vela"; fail=1; continue; }
+        echo "== $name restart from $t0 (t = $t)"
+        python3 "$COMPARE" "$r/$t" "$ro/$t" 1e-8 ${fieldsOf[$name]} || fail=1
+    fi
     read -r file key val <<<"${controlOf[$name]}"
     fd -entry "$key" -set "$val" "${v}_control/$file"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }

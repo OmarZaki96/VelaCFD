@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -3261,6 +3262,71 @@ void InletOutletTotalTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& 
     totalTemperatureKernel(size_, T0_.data(), patchFlux(args, phiName()), patchVectorValues(UName_),
                            patchValues(psiName_), (gamma_ - 1) / gamma_, refValue().data());
     MixedPatchField<scalar>::updateCoeffs(args);
+}
+
+// ---------------------------------------------------------- syringePressure
+SyringePressurePatchField::SyringePressurePatchField(const FvContext& ctx, label patchi,
+                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, withValue(spec), "syringePressure") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "syringePressure");
+    Ap_ = d.get<double>("Ap");
+    Sp_ = d.get<double>("Sp");
+    VsI_ = d.get<double>("VsI");
+    tas_ = d.get<double>("tas");
+    tae_ = d.get<double>("tae");
+    tds_ = d.get<double>("tds");
+    tde_ = d.get<double>("tde");
+    psI_ = d.get<double>("psI");
+    psi_ = d.get<double>("psi");
+    ams_ = ams0_ = d.get<double>("ams");
+    phiName_ = word(d, "phi", "phi");
+    // As v1912, the value is the syringe pressure at the start time (the
+    // file's value is not used).
+    if (size_ > 0)
+        fillArray(refValue(), size_, static_cast<scalar>((psI_ * VsI_ + ams_ / psi_) / Vs(ctx.registry().time())));
+}
+
+double SyringePressurePatchField::Vs(double t) const {
+    const double a = Ap_ * Sp_;
+    if (t < tas_) return VsI_;
+    if (t < tae_) return VsI_ + 0.5 * a * (t - tas_) * (t - tas_) / (tae_ - tas_);
+    if (t < tds_) return VsI_ + 0.5 * a * (tae_ - tas_) + a * (t - tae_);
+    if (t < tde_)
+        return VsI_ + 0.5 * a * (tae_ - tas_) + a * (tds_ - tae_) + a * (t - tds_) -
+               0.5 * a * (t - tds_) * (t - tds_) / (tde_ - tds_);
+    return VsI_ + 0.5 * a * (tae_ - tas_) + a * (tds_ - tae_) + 0.5 * a * (tde_ - tds_);
+}
+
+void SyringePressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    const FieldRegistry& reg = ctx_.registry();
+    if (timeIndex_ != reg.timeIndex()) {
+        ams0_ = ams_;
+        timeIndex_ = reg.timeIndex();
+    }
+    const double t = reg.time(), dt = reg.deltaT();
+    if (!args.phiBoundary && !reg.surfaceScalar(phiName_)) {
+        updated_ = false;
+        return;
+    }
+    // sum (not gSum), as v1912: the local faces only.
+    double sum = 0;
+    if (size_ > 0) {
+        const std::vector<scalar> phi = hostRange(patchFlux(args, phiName_), size_);
+        if (reg.massFlux(phiName_)) {
+            for (scalar x : phi) sum += x;
+        } else {
+            const std::vector<scalar> p = refValue().toHost();
+            for (label i = 0; i < size_; ++i) sum += p[i] * psi_ * phi[i];
+        }
+    }
+    ams_ = ams0_ + dt * sum;
+    if (size_ > 0) fillArray(refValue(), size_, static_cast<scalar>((psI_ * VsI_ + ams_ / psi_) / Vs(t)));
+}
+
+std::vector<std::pair<std::string, std::string>> SyringePressurePatchField::stateEntries() const {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.17g", ams_);
+    return {{"ams", buf}};
 }
 
 // --------------------------------------- uniformDensityHydrostaticPressure

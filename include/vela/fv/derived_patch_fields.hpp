@@ -167,6 +167,23 @@ private:
     scalar gamma_ = 1;
 };
 
+// syringePressure: the pressure of a syringe of volume Vs(t) (piston area
+// Ap, speed Sp, accelerating over [tas, tae], decelerating over [tds, tde])
+// holding the gas mass ams, which changes with the patch flux:
+// p = (psI VsI + ams/psi)/Vs(t). As v1912 the flux is summed over the
+// local faces only (not over processors).
+class SyringePressurePatchField : public MixedPatchField<scalar> {
+public:
+    SyringePressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    double Vs(double t) const;
+
+    double Ap_ = 0, Sp_ = 0, VsI_ = 0, tas_ = 0, tae_ = 0, tds_ = 0, tde_ = 0, psI_ = 0, psi_ = 0, ams_ = 0, ams0_ = 0;
+    std::string phiName_ = "phi";
+    long long timeIndex_ = -1;
+};
+
 // inletOutletTotalTemperature: inletOutlet whose inflow value is the
 // totalTemperature value T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2).
 class InletOutletTotalTemperaturePatchField : public MixedPatchField<scalar> {
