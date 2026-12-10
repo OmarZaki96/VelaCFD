@@ -22,6 +22,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -99,6 +100,19 @@ struct PatchPostProcessingFn {
     std::string header;  // set by the first hit of any patch
     std::vector<std::vector<double>> times;
     std::vector<std::vector<std::string>> data;
+};
+
+// particleTracks: a copy of the parcel at every trackInterval-th face it
+// crosses (counted per origId over the run, at most maxSamples each),
+// written as the cloud <cloud>Tracks at write times.
+struct ParticleTracksFn {
+    std::string name;
+    label interval = 1, maxSamples = 0;
+    bool resetOnWrite = true;
+    std::unordered_map<label, label> count;
+    std::vector<PostHit> samples;
+    std::vector<label> origId, typeId;
+    std::vector<scalar> mass0, Y;  // Y: nY per sample
 };
 
 // Parcel data on the host (for injection, compaction, I/O).
@@ -594,6 +608,12 @@ private:
     std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
                            label typeId, scalar mass0) const;
     void writePostFns(double time);
+    std::unique_ptr<ParticleTracksFn> tracksFn_;
+    static constexpr int kTrackHits = 8;
+    Array<label> trCount_, trN_;
+    Array<PostHit> trRec_;
+    Array<scalar> trY_;
+    void writeTracks(double time);
     Array<double> injTabX_, injTabY_;
     Array<label> childCount_, childParent_;
     Array<TrackState> childState_;

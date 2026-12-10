@@ -2497,6 +2497,7 @@ void KinematicCloud::readProperties() {
                     if (const io::Entry* c = e.dict().findEntry(key)) markAll(*c);
         };
         postFns_.clear();
+        tracksFn_.reset();
         for (const std::string& name : cf->keys()) {
             const io::Dictionary* fd = cf->findDict(name);
             if (!fd) refuse("cloudFunctions", rel + ": cloudFunctions/" + name + " is not a dictionary");
@@ -2542,6 +2543,20 @@ void KinematicCloud::readProperties() {
                 f.data.resize(f.patches.size());
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 postFns_.push_back(std::move(f));
+                continue;
+            }
+            if (type == "particleTracks" && transient_ && !tracksFn_ && !mppicCloud_ && !colliding_ &&
+                (reacting_.kind == CloudKind::kinematic || reacting_.kind == CloudKind::thermo ||
+                 reacting_.kind == CloudKind::reactingMultiphase) &&
+                !reacting_.spray) {
+                // ParticleTracks (one per cloud for now; steady clouds and
+                // the other parcel types are reported as ignored below).
+                tracksFn_ = std::make_unique<ParticleTracksFn>();
+                tracksFn_->name = name;
+                tracksFn_->interval = fd->get<label>("trackInterval");
+                tracksFn_->maxSamples = fd->get<label>("maxSamples");
+                tracksFn_->resetOnWrite = fd->get<bool>("resetOnWrite");
+                if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
             static const char* const kOutputOnly[] = {"patchPostProcessing", "particleTracks", "facePostProcessing",
@@ -3058,11 +3073,35 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const label* ccAll = postRec && P.canCombust.size() == n ? P.canCombust.data() : nullptr;
     const scalar* phAge = P.age.data();
     if (phAny) parallel_for(1, VELA_LAMBDA(label) { phAny[0] = 0; });
+    // particleTracks: the parcels' running face counts (by origId) and the
+    // samples of this move.
+    const bool trRec = tracksFn_ && !correct && transient_;
+    if (trRec) {
+        if (trN_.size() < n) {
+            trN_.resize(n);
+            trRec_.resize(n * kTrackHits);
+            trY_.resize(n * kTrackHits * (nYp > 0 ? nYp : 1));
+        }
+        const auto oid = P.origId.toHost();
+        std::vector<label> c0(static_cast<std::size_t>(n));
+        for (label k = 0; k < n; ++k) {
+            const auto it = tracksFn_->count.find(oid[static_cast<std::size_t>(k)]);
+            c0[static_cast<std::size_t>(k)] = it == tracksFn_->count.end() ? 0 : it->second;
+        }
+        trCount_.assign(c0);
+    }
+    label* trC = trRec ? trCount_.data() : nullptr;
+    label* trNp = trRec ? trN_.data() : nullptr;
+    PostHit* trR = trRec ? trRec_.data() : nullptr;
+    scalar* trYp = trRec ? trY_.data() : nullptr;
+    const label trInt = trRec ? tracksFn_->interval : 1, trMax = trRec ? tracksFn_->maxSamples : 0;
+    const label* ccAll2 = trRec && P.canCombust.size() == n ? P.canCombust.data() : nullptr;
     parallel_for(
         seq ? 1 : n, VELA_LAMBDA(label j) {
             for (label i = seq ? 0 : j; i < (seq ? n : j + 1); ++i) {
                 const scalar tTime = tts ? tts[i] : trackTime;
                 if (phN) phN[i] = 0;
+                if (trNp) trNp[i] = 0;
                 fate[i] = 0;
                 sysEsc[i] = 0;
                 if (!keep[i]) continue;
@@ -3387,6 +3426,33 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         }  // kinematic parcel
                     }
                     if (!correct) age[i] += dt;  // tpCorrectTrack restores the age
+                    if (trC && isActive && onFace(s)) {
+                        // CloudFunctionObjectList::postFace (ParticleTracks).
+                        const label c = ++trC[i];
+                        if (c % trInt == 0 && c / trInt < trMax) {
+                            const label h = trNp[i]++;
+                            if (h < kTrackHits) {
+                                PostHit& rec = trR[i * kTrackHits + h];
+                                rec.s = s;
+                                rec.U = Up;
+                                rec.UTurb = UTurbP ? UTurbP[i] : Vec3{};
+                                rec.d = d;
+                                rec.rho = rhoP;
+                                rec.nParticle = npCur;
+                                rec.age = phAge[i];
+                                rec.tTurb = tTurbP ? tTurbP[i] : scalar(0);
+                                rec.T = Tpar;
+                                rec.Cp = Cppar;
+                                rec.active = 1;
+                                rec.canCombust = ccP ? ccPar : (ccAll2 ? ccAll2[i] : 0);
+                                rec.patch = -1;
+                                rec.parcel = i;
+                                for (int q = 0; q < nYp; ++q)
+                                    trYp[(static_cast<std::size_t>(i) * kTrackHits + h) * nYp + q] =
+                                        Yp[static_cast<std::size_t>(i) * nYp + q];
+                            }
+                        }
+                    }
                     if (isActive && onFace(s) && keepP) {
                         // hitFace
                         if (onInternalFace(m, s)) {
@@ -3566,6 +3632,39 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         }
     }
     if (postRec && !correct) collectPostHits(P);
+    if (trRec) {
+        const auto cnt = trCount_.toHost();
+        const auto nh = trN_.toHost();
+        const auto oid = P.origId.toHost();
+        const auto tid = P.typeId.toHost();
+        bool any = false;
+        for (label k = 0; k < n; ++k) {
+            tracksFn_->count[oid[static_cast<std::size_t>(k)]] = cnt[static_cast<std::size_t>(k)];
+            any = any || nh[static_cast<std::size_t>(k)] > 0;
+        }
+        if (any) {
+            const auto rec = trRec_.toHost();
+            const int nY = P.nY;
+            const auto yh = nY > 0 ? trY_.toHost() : std::vector<scalar>();
+            const std::vector<scalar> m0 = P.mass0.size() == n ? P.mass0.toHost() : std::vector<scalar>(n, 0);
+            for (label k = 0; k < n; ++k) {
+                const label c = nh[static_cast<std::size_t>(k)];
+                if (c > kTrackHits)
+                    throw std::runtime_error("cloud " + name_ + ": particleTracks sampled a parcel more than " +
+                                             std::to_string(kTrackHits) +
+                                             " times in one move (not supported; raise trackInterval)");
+                for (label h = 0; h < c; ++h) {
+                    tracksFn_->samples.push_back(rec[static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h)]);
+                    tracksFn_->origId.push_back(oid[static_cast<std::size_t>(k)]);
+                    tracksFn_->typeId.push_back(tid[static_cast<std::size_t>(k)]);
+                    tracksFn_->mass0.push_back(m0[static_cast<std::size_t>(k)]);
+                    const std::size_t slot = static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h);
+                    for (int q = 0; q < nY; ++q)
+                        tracksFn_->Y.push_back(yh[slot * static_cast<std::size_t>(nY) + static_cast<std::size_t>(q)]);
+                }
+            }
+        }
+    }
     if (kids) addChildren(P, trackTime, injection, correct);
 }
 
@@ -5021,6 +5120,7 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     info();
     // postEvolve: the cloud functions write at write times.
     if (writeTime) writePostFns(time);
+    if (writeTime && tracksFn_) writeTracks(time);
 }
 
 void KinematicCloud::halfStep(scalar dt) {
@@ -5486,6 +5586,128 @@ void KinematicCloud::writePostFns(double time) {
             f.times[lp].clear();
             f.data[lp].clear();
         }
+    }
+}
+
+void KinematicCloud::writeTracks(double time) {
+    // ParticleTracks::write: "<cloud>Tracks", a bare clone of the cloud
+    // holding the samples (the cloud's own fields), then cleared when
+    // resetOnWrite.
+    ParticleTracksFn& f = *tracksFn_;
+    const int prec = case_.control().writePrecision;
+    const std::string tn = io::timeName(time, case_.control());
+    const std::string cname = name_ + "Tracks";
+    const std::string dir = case_.dir() + "/" + tn;
+    const std::string loc = tn + "/lagrangian/" + cname;
+    const std::string out = dir + "/lagrangian/" + cname;
+    const std::string cls = reacting_.kind == CloudKind::kinematic ? "Cloud<basicKinematicParcel>"
+                            : reacting_.kind == CloudKind::thermo  ? "Cloud<basicThermoParcel>"
+                                                                   : "Cloud<basicReactingMultiphaseParcel>";
+    const std::size_t np = f.samples.size();
+    auto vec = [prec](const Vec3& v) {
+        return "(" + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + ")";
+    };
+    auto sc = [prec](scalar x) { return fmt(x, prec); };
+    auto lb = [](label x) { return std::to_string(x); };
+    if (np > 0) {
+        std::filesystem::create_directories(out);
+        const TrackMesh& tm = mesh_;
+        const PolyMesh& pm = tm.mesh();
+        std::vector<std::string> pos, co;
+        std::vector<Vec3> U, UT;
+        std::vector<scalar> d, rho, nP, age, tT, T, Cp;
+        std::vector<label> act;
+        for (const PostHit& h : f.samples) {
+            const TrackState& s = h.s;
+            Vec3 x;
+            if (tm.moving()) {
+                x = position(tm.hostView(), s);
+            } else {
+                const label* fv = pm.face(s.tetFace);
+                const label nfv = pm.faceSize(s.tetFace);
+                label base = tm.tetBasePtIs()[static_cast<std::size_t>(s.tetFace)];
+                if (base < 0) base = 0;
+                label fp = (s.tetPt + base) % nfv, op = fp == nfv - 1 ? 0 : fp + 1;
+                if (pm.owner[static_cast<std::size_t>(s.tetFace)] != s.cell) std::swap(fp, op);
+                const Vec3 c = tm.geometry().cellCentres[static_cast<std::size_t>(s.cell)];
+                const Vec3 b = pm.points[static_cast<std::size_t>(fv[base])],
+                           v1 = pm.points[static_cast<std::size_t>(fv[fp])],
+                           v2 = pm.points[static_cast<std::size_t>(fv[op])];
+                x = Vec3{baryDot(c.x, b.x, v1.x, v2.x, s.y), baryDot(c.y, b.y, v1.y, v2.y, s.y),
+                         baryDot(c.z, b.z, v1.z, v2.z, s.y)};
+            }
+            pos.push_back(vec(x) + " " + std::to_string(s.cell));
+            co.push_back("(" + fmt(s.y.a, prec) + " " + fmt(s.y.b, prec) + " " + fmt(s.y.c, prec) + " " +
+                         fmt(s.y.d, prec) + ") " + std::to_string(s.cell) + " " + std::to_string(s.tetFace) + " " +
+                         std::to_string(s.tetPt));
+            U.push_back(h.U);
+            UT.push_back(h.UTurb);
+            d.push_back(h.d);
+            rho.push_back(h.rho);
+            nP.push_back(h.nParticle);
+            age.push_back(h.age);
+            tT.push_back(h.tTurb);
+            T.push_back(h.T);
+            Cp.push_back(h.Cp);
+            act.push_back(h.active);
+        }
+        auto ident = [](const std::string& x) { return x; };
+        writeList(out + "/positions", cls, loc, "positions", pos, ident);
+        writeList(out + "/coordinates", cls, loc, "coordinates", co, ident);
+        writeList(out + "/U", "vectorField", loc, "U", U, vec);
+        writeList(out + "/d", "scalarField", loc, "d", d, sc);
+        writeList(out + "/dTarget", "scalarField", loc, "dTarget", std::vector<scalar>(np, 0), sc);
+        writeList(out + "/rho", "scalarField", loc, "rho", rho, sc);
+        writeList(out + "/nParticle", "scalarField", loc, "nParticle", nP, sc);
+        writeList(out + "/age", "scalarField", loc, "age", age, sc);
+        writeList(out + "/tTurb", "scalarField", loc, "tTurb", tT, sc);
+        writeList(out + "/UTurb", "vectorField", loc, "UTurb", UT, vec);
+        writeList(out + "/origId", "labelField", loc, "origId", f.origId, lb);
+        writeList(out + "/origProcId", "labelField", loc, "origProcId", std::vector<label>(np, 0), lb);
+        writeList(out + "/typeId", "labelField", loc, "typeId", f.typeId, lb);
+        writeList(out + "/active", "labelField", loc, "active", act, lb);
+        if (reacting_.kind != CloudKind::kinematic) {
+            writeList(out + "/T", "scalarField", loc, "T", T, sc);
+            writeList(out + "/Cp", "scalarField", loc, "Cp", Cp, sc);
+        }
+        if (reacting_.kind == CloudKind::reactingMultiphase) {
+            // The tracks cloud is a bare clone of the reacting cloud: its
+            // composition fields too (as KinematicCloud::write).
+            writeList(out + "/mass0", "scalarField", loc, "mass0", f.mass0, sc);
+            const std::size_t nY = f.samples.empty() ? 0 : f.Y.size() / np;
+            auto column = [&](std::size_t j) {
+                std::vector<scalar> v(np);
+                for (std::size_t k = 0; k < np; ++k) v[k] = f.Y[k * nY + j];
+                return v;
+            };
+            const char* typeNames[3] = {"gas", "liquid", "solid"};
+            for (std::size_t ph = 0; ph < reacting_.phases.size(); ++ph) {
+                const CompositionPhase& p = reacting_.phases[ph];
+                const int o = reacting_.phaseOffset(static_cast<int>(ph));
+                const std::string n = std::string("Y") + typeNames[p.type];
+                writeList(out + "/" + n, "scalarField", loc, n, column(ph), sc);
+                for (std::size_t i = 0; i < p.names.size(); ++i) {
+                    const std::string nn = "Y" + p.names[i] + p.stateLabel();
+                    std::vector<scalar> v = column(static_cast<std::size_t>(o) + i);
+                    const std::vector<scalar> yp = column(ph);
+                    for (std::size_t k = 0; k < np; ++k) v[k] = v[k] * yp[k];
+                    writeList(out + "/" + nn, "scalarField", loc, nn, v, sc);
+                }
+            }
+        }
+    }
+    const std::string udir = dir + "/uniform/lagrangian/" + cname;
+    std::filesystem::create_directories(udir);
+    std::ofstream os(udir + "/cloudProperties");
+    header(os, "dictionary", tn + "/uniform/lagrangian/" + cname, "cloudProperties");
+    os << "geometry        coordinates;\n\nprocessor0\n{\n    particleCount   " << *origCounter_
+       << ";\n}\n\n\n// ************************************************************************* //\n";
+    if (f.resetOnWrite) {
+        f.samples.clear();
+        f.origId.clear();
+        f.typeId.clear();
+        f.mass0.clear();
+        f.Y.clear();
     }
 }
 

@@ -24,6 +24,7 @@
 #             including the radiation sums) to 1e-6 per cell, parcels of
 #             both clouds to 1e-7, the cloud summaries and T gas min/max to
 #             1e-7. (Typical: 1e-10; Qdot and species up to 1e-6.)
+#             A particleTracks cloud function on both clouds, to 1e-7.
 #   burnout   as ignition with devolatilisation rates of 5000 1/s, so the
 #             char burns (surface reaction) from 1.1 ms. The surface rate
 #             goes as exp(-E/(R Tc)) (E/(R Tc) ~ 16) and the chemistry's
@@ -216,6 +217,11 @@ compareCase() {  # name carrier-tol chem-tol source-tol parcel-tol log-tol
     [ "$ok" = 1 ] && echo "== $name: PASS" || { echo "== $name: FAIL"; fail=1; }
 }
 
+# particleTracks on both clouds of the ignition case (reactingMultiphase
+# and thermo parcels: every fifth face crossing, at most 3 samples).
+for cl in coalCloud1 limestoneCloud1; do
+    edit "$WORK/ignition/constant/${cl}Properties" "re.sub(r'\ncloudFunctions\n\{\n\}\n', '\ncloudFunctions\n{\n    tracks { type particleTracks; trackInterval 5; maxSamples 3; resetOnWrite no; }\n}\n', s)"
+done
 for c in ignition burnout; do
     mk "${c}_vela" "$WORK/$c"
 done
@@ -237,6 +243,7 @@ nonzero() {  # log label: the last value of a cloud summary line is non-zero
 nonzero "$WORK/ignition/log.of" "Mass transfer devolatilisation"
 nonzero "$WORK/burnout/log.of" "Mass transfer surface reaction"
 compareCase ignition 1e-7 1e-4 1e-6 1e-7 1e-7
+python3 "$HERE/compare_post.py" "$WORK/ignition" "$WORK/ignition_vela" 1e-7 || fail=1
 compareCase burnout 1e-5 1e-4 1e-5 1e-5 1e-5
 
 # Restart of burnout from OpenFOAM's 2 ms.

@@ -192,11 +192,13 @@ makeCase kOmegaSST kOmegaSST
 makeCase gradient kEpsilon gradientDispersionRAS
 # patchPostProcessing in the laminar case: the beads' state at every hit of
 # the walls (all properties, 20 per write) and of the walls and the empty
-# front and back (a regular-expression patch list and a field filter).
+# front and back (a regular-expression patch list and a field filter), plus
+# particleTracks (every third face crossing, at most 4 samples per parcel).
 edit "$WORK/laminar/constant/kinematicCloudProperties" "re.sub(r'cloudFunctions\s*\{\s*\}', '''cloudFunctions
 {
     ppA { type patchPostProcessing; maxStoredParcels 20; patches ( walls ); }
     ppB { type patchPostProcessing; maxStoredParcels 100; fields (position \"U.*\" d nParticle); patches ( \"w.*\" frontAndBack ); }
+    tracks { type particleTracks; trackInterval 3; maxSamples 4; resetOnWrite yes; }
 }''', s)"
 for c in laminar kEpsilon kOmegaSST gradient; do
     copyCase "$c" "${c}_vela"

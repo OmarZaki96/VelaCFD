@@ -124,8 +124,16 @@ those matching `fields`), under a header naming them, as OpenFOAM v1912
 thermo and reacting (single or multiphase) clouds; colliding, MPPIC and
 heterogeneous clouds and sprays with child parcels refuse them for now.
 
-The other post-processing cloud functions (`particleTracks`,
-`facePostProcessing`, `particleCollector`, `particleErosion`,
+`particleTracks` cloud functions sample each parcel at every
+`trackInterval`-th face it crosses (at most `maxSamples` samples per parcel,
+counted over the run) and write the samples at each write time as the
+cloud `<time>/lagrangian/<cloud>Tracks` with the owner cloud's fields, plus
+`uniform/lagrangian/<cloud>Tracks/cloudProperties`; `resetOnWrite` clears
+them after each write, as OpenFOAM v1912. Transient kinematic, thermo and
+reacting multiphase clouds; steady clouds, colliding, MPPIC and spray
+clouds report the function as ignored for now.
+
+The other post-processing cloud functions (`facePostProcessing`, `particleCollector`, `particleErosion`,
 `voidFraction`, `patchCollisionDensity`) do not change the solution:
 VelaCFD runs such cases and reports each as an ignored setting (their files
 are not written yet).
