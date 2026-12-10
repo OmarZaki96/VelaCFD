@@ -380,6 +380,7 @@ void printHelp() {
               << "  zipUpMesh        close cells with hanging vertices\n"
               << "  surfaceSubset    faces of a surface picked by a surfaceSubsetDict\n"
               << "  surfaceAdd       add two surfaces, merging common points\n"
+              << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
               << "  surfaceLambdaMuSmooth  lambda/mu (Taubin) smoothing of a surface\n"
               << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
@@ -531,6 +532,8 @@ int main(int argc, char** argv) {
         return utilities::runZipUpMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceLambdaMuSmooth")
         return utilities::runSurfaceLambdaMuSmooth(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceClean")
+        return utilities::runSurfaceClean(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitByTopology")
         return utilities::runSurfaceSplitByTopology(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceAdd")

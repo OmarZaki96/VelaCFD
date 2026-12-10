@@ -1,0 +1,1 @@
+- `vela surfaceClean` collapses short edges and sliver triangles of a surface, matching OpenFOAM v1912's surfaceClean.

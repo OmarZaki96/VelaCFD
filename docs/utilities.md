@@ -793,6 +793,23 @@ with OpenFOAM's messages. `-points` adds the points of a list file to the
 first surface instead. Validated in the `surfaceAdd` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## surfaceClean
+
+```bash
+vela surfaceClean [-noClean] [-scale <factor>] <input> <length> <quality> <output>
+```
+
+Cleans a triangulated surface as OpenFOAM's surfaceClean does: after
+`triSurface::cleanup` (unless `-noClean`), triangles with an edge shorter
+than `length` lose it (its end merges into its start at their midpoint,
+neighbours wait for the next pass), then triangles whose opposite vertex
+lies within `length` of an edge, or whose quality is below `quality`, are
+removed and the triangles round each group of them are split at the
+group's outside vertices. Cases where OpenFOAM aborts, warns about
+coincident split points or never stops are refused. The log and the
+written surface match OpenFOAM's. Validated in the `surfaceClean` section
+of `tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSplitByTopology
 
 ```bash

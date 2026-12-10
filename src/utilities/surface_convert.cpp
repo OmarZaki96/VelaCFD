@@ -1259,4 +1259,422 @@ int runSurfaceSplitByTopology(const std::vector<std::string>& argv) {
     return 0;
 }
 
+namespace {
+
+using P3 = std::array<double, 3>;
+
+P3 sub3(const P3& a, const P3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+double dot3(const P3& a, const P3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+double mag3(const P3& a) { return std::sqrt(dot3(a, a)); }
+
+// The addressing of a triSurface (PrimitivePatch numbering) with its local
+// points and pointFaces (faces ascending).
+struct SurfAddr {
+    PrimitivePatch pp;
+    std::vector<P3> lp;
+    std::vector<std::vector<label>> pointFaces;
+    explicit SurfAddr(const TriSurfaceData& s) : pp(faceLists(s)) {
+        lp.resize(pp.nPoints());
+        for (std::size_t i = 0; i < lp.size(); ++i) lp[i] = s.points[static_cast<std::size_t>(pp.meshPoints[i])];
+        pointFaces.resize(pp.nPoints());
+        for (std::size_t f = 0; f < pp.localFaces.size(); ++f)
+            for (label v : pp.localFaces[f]) pointFaces[static_cast<std::size_t>(v)].push_back(static_cast<label>(f));
+    }
+    static std::vector<std::vector<label>> faceLists(const TriSurfaceData& s) {
+        std::vector<std::vector<label>> faces(s.faces.size());
+        for (std::size_t f = 0; f < s.faces.size(); ++f) faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
+        return faces;
+    }
+};
+
+// triSurface(localFaces, patches, localPoints): the surface in local point
+// labels with every local point.
+TriSurfaceData localSurface(const TriSurfaceData& s, const SurfAddr& a) {
+    TriSurfaceData r;
+    r.regionNames = s.regionNames;
+    r.points = a.lp;
+    r.region = s.region;
+    r.faces.resize(s.faces.size());
+    for (std::size_t f = 0; f < s.faces.size(); ++f)
+        for (std::size_t k = 0; k < 3; ++k) r.faces[f][k] = static_cast<int>(a.pp.localFaces[f][k]);
+    return r;
+}
+
+// line::nearestDist: hit only strictly inside the segment a-b.
+bool lineNearest(const P3& a, const P3& b, const P3& p, P3& hit, double& dist) {
+    const P3 v = sub3(b, a), w = sub3(p, a);
+    const double c1 = dot3(v, w);
+    if (c1 <= 0) {
+        hit = a;
+        dist = mag3(sub3(p, a));
+        return false;
+    }
+    const double c2 = dot3(v, v);
+    if (c2 <= c1) {
+        hit = b;
+        dist = mag3(sub3(p, b));
+        return false;
+    }
+    const double bw = c1 / c2;
+    hit = {a[0] + bw * v[0], a[1] + bw * v[1], a[2] + bw * v[2]};
+    dist = mag3(sub3(p, hit));
+    return true;
+}
+
+// triangle::quality: area over that of the equilateral triangle with the
+// same circumradius.
+double triQuality(const P3& a, const P3& b, const P3& c) {
+    const double d1 = dot3(sub3(c, a), sub3(b, a));
+    const P3 cb = sub3(c, b);
+    const double d2 = dot3({-cb[0], -cb[1], -cb[2]}, sub3(b, a));
+    const double d3 = dot3(sub3(c, a), cb);
+    const double denom = d2 * d3 + d3 * d1 + d1 * d2;
+    double r;
+    if (std::abs(denom) < 1e-300) {
+        r = 1e15;
+    } else {
+        const double q = (d1 + d2) * (d2 + d3) * (d3 + d1) / denom;
+        r = 0.5 * std::sqrt(std::min(1e15, std::max(0.0, q)));
+    }
+    if (r < 1e-150) return 1e-15;
+    const P3 u = sub3(b, a), w = sub3(c, a);
+    const P3 n = {0.5 * (u[1] * w[2] - u[2] * w[1]), 0.5 * (u[2] * w[0] - u[0] * w[2]),
+                  0.5 * (u[0] * w[1] - u[1] * w[0])};
+    return mag3(n) / (r * r * 3.0 * std::sqrt(3.0) / 4.0);
+}
+
+constexpr const char* kCleanTool = "surfaceClean";
+constexpr int kCleanMaxIter = 10000;
+
+// collapseEdge: per pass, each triangle (not next to one already
+// collapsed) with an edge shorter than minLen loses it, the edge's end
+// merging into its start at their midpoint.
+long collapseEdges(TriSurfaceData& s, double minLen, std::ostream& os) {
+    long total = 0;
+    for (int iter = 0;; ++iter) {
+        if (iter > kCleanMaxIter) io::refuse(kCleanTool, "edge collapsing that does not converge");
+        const SurfAddr a(s);
+        const std::size_t np = a.lp.size(), nf = s.faces.size();
+        std::vector<label> pointMap(np);
+        for (std::size_t i = 0; i < np; ++i) pointMap[i] = static_cast<label>(i);
+        std::vector<P3> newPoints = a.lp;
+        std::vector<char> ok(nf, 1);
+        long n = 0;
+        for (std::size_t f = 0; f < nf; ++f) {
+            if (!ok[f]) continue;
+            const auto& lf = a.pp.localFaces[f];
+            for (std::size_t fp = 0; fp < 3; ++fp) {
+                const auto v = static_cast<std::size_t>(lf[fp]), v1 = static_cast<std::size_t>(lf[(fp + 1) % 3]);
+                if (mag3(sub3(a.lp[v1], a.lp[v])) < minLen) {
+                    pointMap[v1] = static_cast<label>(v);
+                    newPoints[v] = {0.5 * (a.lp[v1][0] + a.lp[v][0]), 0.5 * (a.lp[v1][1] + a.lp[v][1]),
+                                    0.5 * (a.lp[v1][2] + a.lp[v][2])};
+                    ++n;
+                    ok[f] = 0;
+                    for (label q : lf)
+                        for (label g : a.pointFaces[static_cast<std::size_t>(q)]) ok[static_cast<std::size_t>(g)] = 0;
+                    break;
+                }
+            }
+        }
+        os << "collapseEdge : collapsing " << n << " triangles to a single edge.\n";
+        total += n;
+        if (n == 0) break;
+        TriSurfaceData r;
+        r.regionNames = s.regionNames;
+        r.points = newPoints;
+        for (std::size_t f = 0; f < nf; ++f) {
+            const auto& lf = a.pp.localFaces[f];
+            const label A = pointMap[static_cast<std::size_t>(lf[0])], B = pointMap[static_cast<std::size_t>(lf[1])],
+                        C = pointMap[static_cast<std::size_t>(lf[2])];
+            if (A != B && A != C && B != C) {
+                r.faces.push_back({static_cast<int>(A), static_cast<int>(B), static_cast<int>(C)});
+                r.region.push_back(s.region[f]);
+            }
+        }
+        s = std::move(r);
+    }
+    s = localSurface(s, SurfAddr(s));
+    return total;
+}
+
+// collapseBase: triangles whose opposite vertex lies within minLen of an
+// edge (projecting inside it), or of quality below minQuality, are removed;
+// connected groups of them are replaced by splitting the triangles round
+// them at the group's outside vertices, ordered along its longest span.
+long collapseBases(TriSurfaceData& s, double minLen, double minQuality, std::ostream& os) {
+    long total = 0;
+    for (int iter = 0;; ++iter) {
+        if (iter > kCleanMaxIter) io::refuse(kCleanTool, "base collapsing that does not converge");
+        const SurfAddr a(s);
+        const PrimitivePatch& pp = a.pp;
+        const std::size_t nf = s.faces.size(), ne = pp.edges.size();
+        // markCollapsedFaces
+        std::vector<label> faceToEdge(nf, -1);
+        for (std::size_t e = 0; e < ne; ++e) {
+            const auto& ed = pp.edges[e];
+            for (label f : pp.edgeFaces[e]) {
+                const auto& lf = pp.localFaces[static_cast<std::size_t>(f)];
+                label opp = -1;
+                for (label v : lf)
+                    if (v != ed[0] && v != ed[1]) opp = v;
+                P3 hit;
+                double dist = 0;
+                const bool h = lineNearest(a.lp[static_cast<std::size_t>(ed[0])], a.lp[static_cast<std::size_t>(ed[1])],
+                                           a.lp[static_cast<std::size_t>(opp)], hit, dist);
+                if (!h) continue;
+                const auto& gf = s.faces[static_cast<std::size_t>(f)];
+                if (dist < minLen ||
+                    triQuality(s.points[static_cast<std::size_t>(gf[0])], s.points[static_cast<std::size_t>(gf[1])],
+                               s.points[static_cast<std::size_t>(gf[2])]) < minQuality) {
+                    if (faceToEdge[static_cast<std::size_t>(f)] != -1)
+                        io::refuse(kCleanTool, "a triangle marked for collapse onto two edges (OpenFOAM aborts)");
+                    faceToEdge[static_cast<std::size_t>(f)] = static_cast<label>(e);
+                }
+            }
+        }
+        // markRegions: connected collapsed triangles.
+        std::vector<label> collapseRegion(nf, -1);
+        label nRegions = 0;
+        for (std::size_t f0 = 0; f0 < nf; ++f0) {
+            if (collapseRegion[f0] != -1 || faceToEdge[f0] == -1) continue;
+            const label r = nRegions++;
+            std::vector<label> stack{static_cast<label>(f0)};
+            collapseRegion[f0] = r;
+            while (!stack.empty()) {
+                const label f = stack.back();
+                stack.pop_back();
+                for (label e : pp.faceEdges[static_cast<std::size_t>(f)])
+                    for (label g : pp.edgeFaces[static_cast<std::size_t>(e)])
+                        if (faceToEdge[static_cast<std::size_t>(g)] != -1 &&
+                            collapseRegion[static_cast<std::size_t>(g)] == -1) {
+                            collapseRegion[static_cast<std::size_t>(g)] = r;
+                            stack.push_back(g);
+                        }
+            }
+        }
+        auto edgeType = [&](std::size_t e) -> label {
+            bool uncollapsed = false;
+            label region = -1;
+            for (label f : pp.edgeFaces[e]) {
+                const label r = collapseRegion[static_cast<std::size_t>(f)];
+                if (r == -1)
+                    uncollapsed = true;
+                else if (region == -1)
+                    region = r;
+                else if (region != r)
+                    io::refuse(kCleanTool, "an edge between two collapse regions (OpenFOAM aborts)");
+            }
+            if (uncollapsed) return region == -1 ? -1 : region;
+            return -2;
+        };
+        // getOutsideVerts
+        std::vector<std::vector<label>> outside(static_cast<std::size_t>(nRegions));
+        std::vector<label> eType(ne);
+        for (std::size_t e = 0; e < ne; ++e) {
+            eType[e] = edgeType(e);
+            if (eType[e] < 0) continue;
+            auto& rv = outside[static_cast<std::size_t>(eType[e])];
+            for (label v : pp.edges[e])
+                if (std::find(rv.begin(), rv.end(), v) == rv.end()) rv.push_back(v);
+        }
+        std::vector<std::array<label, 2>> span(static_cast<std::size_t>(nRegions));
+        std::vector<std::vector<label>> ordered(static_cast<std::size_t>(nRegions));
+        for (std::size_t r = 0; r < static_cast<std::size_t>(nRegions); ++r) {
+            const auto& ov = outside[r];
+            if (ov.size() < 2) io::refuse(kCleanTool, "a collapse region with fewer than two outside vertices");
+            double maxDist = -1e15;
+            for (std::size_t i = 0; i < ov.size(); ++i)
+                for (std::size_t j = i + 1; j < ov.size(); ++j) {
+                    const double d =
+                        mag3(sub3(a.lp[static_cast<std::size_t>(ov[i])], a.lp[static_cast<std::size_t>(ov[j])]));
+                    if (d > maxDist) {
+                        maxDist = d;
+                        span[r] = {ov[i], ov[j]};
+                    }
+                }
+            const P3& p0 = a.lp[static_cast<std::size_t>(span[r][0])];
+            const P3& p1 = a.lp[static_cast<std::size_t>(span[r][1])];
+            std::vector<double> weights;
+            for (label v : ov) {
+                if (v == span[r][0] || v == span[r][1]) continue;
+                P3 hit;
+                double dist = 0;
+                if (!lineNearest(p0, p1, a.lp[static_cast<std::size_t>(v)], hit, dist))
+                    io::refuse(kCleanTool, "an outside vertex that does not project onto its region's span");
+                const double w = mag3(sub3(hit, p0)) / mag3(sub3(p1, p0));
+                if (w <= 0 || w >= 1) io::refuse(kCleanTool, "an outside vertex with an illegal weight");
+                std::size_t at = weights.size();
+                for (std::size_t k = 0; k < weights.size(); ++k) {
+                    if (std::abs(weights[k] - w) < 1e-15)
+                        io::refuse(kCleanTool, "two outside vertices at the same place along a span (OpenFOAM warns)");
+                    if (weights[k] > w) {
+                        at = k;
+                        break;
+                    }
+                }
+                weights.insert(weights.begin() + static_cast<std::ptrdiff_t>(at), w);
+                ordered[r].insert(ordered[r].begin() + static_cast<std::ptrdiff_t>(at), v);
+            }
+        }
+        auto findIn = [](const std::vector<label>& l, label v) -> long {
+            for (std::size_t i = 0; i < l.size(); ++i)
+                if (l[i] == v) return static_cast<long>(i);
+            return -1;
+        };
+        auto range = [](const std::vector<label>& l, long size, long start, bool rev) {
+            std::vector<label> r(l.begin() + start, l.begin() + start + size);
+            if (rev) std::reverse(r.begin(), r.end());
+            return r;
+        };
+        std::vector<std::array<int, 3>> newTris;
+        std::vector<int> newRegion;
+        std::vector<char> handled(nf, 0);
+        long nSplit = 0;
+        for (std::size_t e = 0; e < ne; ++e) {
+            const label r = eType[e];
+            if (r < 0) continue;
+            const auto& ed = pp.edges[e];
+            const auto& sp = span[static_cast<std::size_t>(r)];
+            const auto& ov = ordered[static_cast<std::size_t>(r)];
+            const long sz = static_cast<long>(ov.size());
+            auto need = [&](long i) {
+                if (i < 0) io::refuse(kCleanTool, "a region edge whose vertex is not among the ordered vertices");
+                return i;
+            };
+            std::vector<label> split;
+            if (ed[0] == sp[0]) {
+                split = ed[1] == sp[1] ? ov : range(ov, need(findIn(ov, ed[1])), 0, false);
+            } else if (ed[0] == sp[1]) {
+                if (ed[1] == sp[0]) {
+                    split = range(ov, sz, 0, true);
+                } else {
+                    const long i1 = need(findIn(ov, ed[1]));
+                    split = range(ov, sz - (i1 + 1), i1 + 1, true);
+                }
+            } else if (ed[1] == sp[0]) {
+                split = range(ov, need(findIn(ov, ed[0])), 0, true);
+            } else if (ed[1] == sp[1]) {
+                const long i0 = need(findIn(ov, ed[0]));
+                split = range(ov, sz - (i0 + 1), i0 + 1, false);
+            } else {
+                const long i0 = need(findIn(ov, ed[0])), i1 = need(findIn(ov, ed[1]));
+                split = i0 < i1 ? range(ov, i1 - i0 - 1, i0 + 1, false) : range(ov, i0 - i1 - 1, i1 + 1, true);
+            }
+            if (split.empty()) continue;
+            for (label f : pp.edgeFaces[e]) {
+                const auto fi = static_cast<std::size_t>(f);
+                if (handled[fi] || faceToEdge[fi] != -1) continue;
+                const auto& lf = pp.localFaces[fi];
+                const int reg = s.region[fi];
+                std::size_t fp = 0;
+                while (lf[fp] != ed[0]) ++fp;
+                const label a0 = lf[fp], a1 = lf[(fp + 1) % 3], a2 = lf[(fp + 2) % 3];
+                auto add = [&](label x, label y, label z) {
+                    newTris.push_back({static_cast<int>(x), static_cast<int>(y), static_cast<int>(z)});
+                    newRegion.push_back(reg);
+                };
+                if (a1 == ed[1]) {
+                    add(a2, a0, split[0]);
+                    for (std::size_t i = 1; i < split.size(); ++i) add(a2, split[i - 1], split[i]);
+                    add(a2, split.back(), a1);
+                } else if (a2 == ed[1]) {
+                    add(a1, a2, split.back());
+                    for (std::size_t i = split.size() - 1; i > 0; --i) add(a1, split[i], split[i - 1]);
+                    add(a1, split[0], a0);
+                } else {
+                    throw std::runtime_error("surfaceClean: edge not on its triangle");
+                }
+                handled[fi] = 1;
+                ++nSplit;
+            }
+        }
+        for (std::size_t f = 0; f < nf; ++f)
+            if (!handled[f] && faceToEdge[f] == -1) {
+                const auto& lf = pp.localFaces[f];
+                newTris.push_back({static_cast<int>(lf[0]), static_cast<int>(lf[1]), static_cast<int>(lf[2])});
+                newRegion.push_back(s.region[f]);
+            }
+        os << "collapseBase : collapsing " << nSplit << " triangles by splitting their base edge.\n";
+        total += nSplit;
+        if (nSplit == 0) break;
+        TriSurfaceData r;
+        r.regionNames = s.regionNames;
+        r.points = a.lp;
+        r.faces = std::move(newTris);
+        r.region = std::move(newRegion);
+        s = std::move(r);
+    }
+    s = localSurface(s, SurfAddr(s));
+    return total;
+}
+
+}  // namespace
+
+// `vela surfaceClean <input> <length> <quality> <output>`: OpenFOAM v1912's
+// surfaceClean: cleanup, then short edges collapsed and sliver triangles
+// removed by splitting the triangles next to them.
+int runSurfaceClean(const std::vector<std::string>& argv) {
+    std::vector<std::string> args;
+    bool noClean = false;
+    double scale = -1;
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& a = argv[i];
+            if (a == "-scale" && i + 1 < argv.size()) {
+                scale = std::stod(argv[++i]);
+            } else if (a == "-noClean") {
+                noClean = true;
+            } else if (a == "-help" || a == "-h" || a == "--help") {
+                std::cout << "Usage: vela surfaceClean [-noClean] [-scale <factor>] <input> <length> <quality> "
+                             "<output>\n"
+                             "Clean a surface by collapsing small edges and sliver triangles, as OpenFOAM's "
+                             "surfaceClean does.\n";
+                return 0;
+            } else if (a.size() > 1 && a[0] == '-' && !std::isdigit(static_cast<unsigned char>(a[1])) && a[1] != '.') {
+                io::refuse(kCleanTool, a + " is not supported yet");
+            } else {
+                args.push_back(a);
+            }
+        }
+        if (args.size() != 4)
+            throw std::runtime_error("expected <input> <length> <quality> <output> (vela surfaceClean -help)");
+        const std::string in = args[0], out = args[3];
+        const double minLen = std::stod(args[1]), minQuality = std::stod(args[2]);
+        const std::string outExt = surfaceExt(out);
+        if (outExt != "obj" && outExt != "stl" && outExt != "stlb" && outExt != "vtk")
+            io::refuse(kCleanTool, "writing surface format ." + outExt + " is not supported yet");
+        std::ostream& os = std::cout;
+        os.precision(6);
+        auto q = [](const std::string& f) { return "\"" + f + "\""; };
+        os << "Reading surface " << q(in) << "\nCollapsing all triangles with\n    edges or heights < " << minLen
+           << "\n    quality          < " << minQuality << "\nWriting result to " << q(out) << "\n\n";
+        os << "Reading surface from " << q(in) << " ...\n\n";
+        TriSurfaceData s = readTriSurface(in, kCleanTool);
+        if (scale > 1e-15 && scale != 1.0)
+            for (auto& p : s.points)
+                for (double& c : p) c *= scale;
+        s.regionNames = patchNames(s);
+        writeTriSurfaceStats(s, os);
+        if (!noClean) {
+            os << "Removing duplicate and illegal triangles ...\n\n";
+            cleanupSurface(s, os);
+        }
+        os << "Collapsing triangles to edges ...\n\n";
+        while (collapseEdges(s, minLen, os) != 0) {
+        }
+        while (collapseBases(s, minLen, minQuality, os) != 0) {
+        }
+        os << "\nResulting surface:\n";
+        writeTriSurfaceStats(s, os);
+        os << "\nWriting refined surface to " << q(out) << " ...\n";
+        writeTriSurface(s, out, false, 6);
+        os << "\nEnd\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceClean):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
 }  // namespace vela::utilities

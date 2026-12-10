@@ -123,6 +123,10 @@
 #                 illegal-triangle and edge warnings) and output for the
 #                 mixerVessel surfaces, -mergeRegions, -scale, -points and
 #                 small OBJs with duplicate/degenerate triangles; control
+#   surfaceClean  `vela surfaceClean` against surfaceClean: log and output for
+#                 jittered grids with short edges and slivers (OBJ, STL,
+#                 VTK, -scale, -noClean) and the flange STL; cases where
+#                 OpenFOAM aborts or never stops are refused; control
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
 #                 log and every part file for the mixerVessel stirrer
 #                 (tutorial call), baffles, vessel and a cube with a fin
@@ -3372,6 +3376,86 @@ if selected surfaceAdd; then
     if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
         echo "ok   surfaceAdd_control (must-fail control failed as it should)"
     else echo "FAIL surfaceAdd_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceClean; then
+    S=$WORK/scl-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    [ -f "$TUT/resources/geometry/flange.stl.gz" ] && zcat "$TUT/resources/geometry/flange.stl.gz" >"$S/flange.stl"
+    # Jittered 10x10 grids of two patches with vertices pulled close to a
+    # neighbour (short edges) or onto a diagonal (slivers).
+    for seed in 1 2 7 13 14; do
+        python3 - "$seed" "$S/g$seed.obj" <<'EOF'
+import sys, random
+random.seed(int(sys.argv[1]))
+n = 10
+pts = []
+for j in range(n + 1):
+    for i in range(n + 1):
+        pts.append([i + random.uniform(-0.3, 0.3) * (0 < i < n), j + random.uniform(-0.3, 0.3) * (0 < j < n),
+                    0.1 * random.random()])
+for k in range(n // 2 + 1):
+    i = random.randint(1, n - 1)
+    j = random.randint(1, n - 1)
+    p = pts[j * (n + 1) + i]
+    q = pts[j * (n + 1) + i + 1]
+    t = random.choice([0.02, 0.95, 0.5])
+    if t == 0.5:
+        a = pts[(j - 1) * (n + 1) + i + 1]
+        b = pts[(j + 1) * (n + 1) + i - 1]
+        p[0] = 0.5 * (a[0] + b[0]) + 0.01
+        p[1] = 0.5 * (a[1] + b[1])
+    else:
+        p[0] += (q[0] - p[0]) * t
+        p[1] += (q[1] - p[1]) * t
+with open(sys.argv[2], 'w') as f:
+    for p in pts:
+        f.write('v %.10g %.10g %.10g\n' % tuple(p))
+    for r in (0, 1):
+        f.write('g patch%d\n' % r)
+        for j in range(n):
+            for i in range(n):
+                if (i >= n // 2) == r:
+                    a = j * (n + 1) + i + 1
+                    f.write('f %d %d %d\nf %d %d %d\n' % (a, a + 1, a + n + 2, a, a + n + 2, a + n + 1))
+EOF
+    done
+    scl_ok=0
+    scl() {  # expect(pass|refuse) output input length quality [options]
+        local expect=$1 o=$2; shift 2
+        local a b ar=0 br=0
+        a=$(cd "$S" && timeout "$([ "$expect" = refuse ] && echo 20 || echo 120)" surfaceClean "$@" "of_$o" 2>&1) || ar=$?
+        b=$(cd "$S" && "$BUILD/vela" surfaceClean "$@" "vela_$o" 2>&1) || br=$?
+        if [ "$expect" = refuse ]; then
+            if [ $ar != 0 ] && [ $br = 2 ]; then echo "ok   surfaceClean $o (refused: $(echo "$b" | tail -1))"
+            else echo "FAIL surfaceClean $o: expected OpenFOAM to fail and vela to refuse (exit codes $ar, $br)"; fail=1; fi
+            return
+        fi
+        if [ $ar != 0 ] || [ $br != 0 ]; then echo "FAIL surfaceClean $o: exit codes OpenFOAM $ar, vela $br"; fail=1; return; fi
+        if [ "$(echo "$a" | sed -n '/^Reading surface/,$p' | sed "s/of_$o/X/")" = "$(echo "$b" | sed "s/vela_$o/X/")" ] &&
+            cmp -s <(grep -av '^# Wavefront\|^o \|^surface written' "$S/of_$o") <(grep -av '^# Wavefront\|^o \|^surface written' "$S/vela_$o"); then
+            scl_ok=$((scl_ok + 1))
+        else echo "FAIL surfaceClean $o ($*) differs"; fail=1; fi
+    }
+    for seed in 1 2 7 13 14; do
+        scl pass "g${seed}a.obj" "g$seed.obj" 0.3 0.01  # short edges and one sliver collapse
+        scl pass "g${seed}b.obj" "g$seed.obj" 0.1 0     # short edges only
+    done
+    scl pass g1.stl g1.obj 0.25 0
+    scl pass g2.vtk g2.obj 0.35 0.02
+    scl pass g7s.obj g7.obj 0.3 0.01 -scale 2
+    scl pass g7n.obj g7.obj 0.3 0.01 -noClean
+    [ -f "$S/flange.stl" ] && scl pass flange.stl flange.stl 0.0002 0   # nothing to collapse
+    echo "ok   surfaceClean: $scl_ok cleanings identical"
+    # OpenFOAM aborts (a triangle marked onto two edges) or never stops.
+    [ -f "$S/flange.stl" ] && scl refuse flangeTwoEdges.obj flange.stl 0.0004 0
+    scl refuse g1Loop.obj g1.obj 0.4 0
+    # Must-fail control: VelaCFD cleans with another length.
+    (cd "$S" && surfaceClean g1.obj 0.3 0.01 a.obj >/dev/null 2>&1 && "$BUILD/vela" surfaceClean g1.obj 0.1 0.01 b.obj >/dev/null 2>&1)
+    if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
+        echo "ok   surfaceClean_control (must-fail control failed as it should)"
+    else echo "FAIL surfaceClean_control: must-fail control passed"; fail=1; fi
     rm -rf "${S:?}"
 fi
 

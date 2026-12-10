@@ -23,6 +23,7 @@ int runSurfaceOrient(const std::vector<std::string>& args);
 int runSurfaceSubset(const std::vector<std::string>& args);
 int runSurfaceAdd(const std::vector<std::string>& args);
 int runSurfaceSplitByTopology(const std::vector<std::string>& args);
+int runSurfaceClean(const std::vector<std::string>& args);
 int runSurfaceLambdaMuSmooth(const std::vector<std::string>& args);
 int runObjToVTK(const std::vector<std::string>& args);
 int runSurfaceMeshConvert(const std::vector<std::string>& args);
