@@ -578,9 +578,14 @@ the difference of the phases' DUDt), `liftForce.<phase>`,
 minus for the other; v1912 orients the blended force by the table's first
 phase, so naming a pair the other way round flips these fields, as it flips
 the lift itself). Fixed-flux boundary faces of the pair's first phase are
-zero. reactingMultiphaseEulerFoam cases refuse it for now. Gates:
+zero. reactingMultiphaseEulerFoam cases: the same for a phase that is in
+one phase pair; a phase in more than one pair is refused, because v1912's
+constructor creates each field once per pair and replaces the previous one,
+so the field it writes is never updated (it writes zero fields). Gates:
 bubbleColumnLiftSwapped(Face), bubbleColumnDispersionSwapped(Face) in
-`tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh`.
+`tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh`;
+bubbleColumnLiftForces, bubbleColumnDispersionGosman in
+`tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh`.
 
 ## runTimeControl
 

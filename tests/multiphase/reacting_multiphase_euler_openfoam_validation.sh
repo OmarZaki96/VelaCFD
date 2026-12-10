@@ -29,6 +29,10 @@
 #                           (water) with Smagorinsky (air)
 #   bubbleColumnDispersion, bubbleColumnDispersionGosman
 #                           bubbleColumnKEpsilon with turbulent dispersion
+#   bubbleColumnLiftForces  lift and wall lubrication with the surface tension
+#                           pair named (water and air); with
+#                           bubbleColumnDispersionGosman it compares the
+#                           phaseForces fields
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1: the deltaT
 #                           sequence must be identical
 #   column3Phase            bubbleColumnLinear with a third phase (oil, a
@@ -227,6 +231,26 @@ linearEnergy() {
     ! grep -q "limitedLinear 1;" "$1/system/fvSchemes" || { echo "$1: linearEnergy edit failed"; exit 1; }
 }
 
+# phaseForces function objects for the given phases (the force fields are
+# compared like the solution fields).
+phaseForcesFOs() {  # case phases...
+    local c=$1 ph
+    shift
+    {
+        echo "functions"
+        echo "{"
+        for ph in "$@"; do
+            echo "    forces_$ph { type phaseForces; libs (reactingEulerFoamFunctionObjects); phase $ph; writeControl writeTime; }"
+        done
+        echo "}"
+    } >> "$c/system/controlDict"
+}
+forceFields() {  # "phases" model names
+    local m ph out=""
+    for m in "${@:2}"; do for ph in $1; do out+="${m}Force.$ph "; done; done
+    echo "$out"
+}
+
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A gate fieldsOf velaEnv ctrlOf tfileOf ofpre
@@ -396,7 +420,27 @@ setEmptyTable "$WORK/bubbleColumnDispersionGosman/constant/phaseProperties" turb
     '    (water in air) { type constantCoefficient; Ctd 1.0; }
     (air in water) { type Gosman; sigma 0.7; }'
 fieldsOf[bubbleColumnDispersion]=${fieldsOf[bubbleColumnKEpsilon]}
-fieldsOf[bubbleColumnDispersionGosman]=${fieldsOf[bubbleColumnKEpsilon]}
+fieldsOf[bubbleColumnDispersionGosman]="${fieldsOf[bubbleColumnKEpsilon]} $(forceFields "air water" drag virtualMass turbulentDispersion)"
+phaseForcesFOs "$WORK/bubbleColumnDispersionGosman" air water
+
+# phaseForces with lift and wall lubrication, the surface tension pair named
+# (water and air) so that the stored pair's first phase is the water (the
+# lift and wall-lubrication fields keep the stored pair's orientation).
+# OpenFOAM writes zero fields for a phase in more than one pair, so the
+# function object is only compared on two-phase columns.
+c="$WORK/bubbleColumnLiftForces"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+wallDistMeshWave "$c"
+sed -i 's/^    (air and water)$/    (water and air)/' "$c/constant/phaseProperties"
+grep -q "^    (water and air)$" "$c/constant/phaseProperties" || { echo "$c: surfaceTension edit failed"; exit 1; }
+setEmptyTable "$c/constant/phaseProperties" lift '    (air in water) { type Tomiyama; }
+    (water in air) { type wallDamped; lift { type LegendreMagnaudet; residualRe 1e-3; } wallDamping { type sine; Cd 2; } }'
+setEmptyTable "$c/constant/phaseProperties" wallLubrication '    (air in water) { type Frank; Cwd 10; Cwc 10; p 1.7; }
+    (water in air) { type Tomiyama; Cwd 1; }'
+phaseForcesFOs "$c" air water
+cases+=("bubbleColumnLiftForces 0.02")
+fieldsOf[bubbleColumnLiftForces]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water $(forceFields "air water" drag virtualMass lift wallLubrication)"
 fieldsOf[bubbleColumnLES]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.water nut.air nut.water alphat.air alphat.water"
 
 threeFields="alpha.air alpha.water alpha.oil p_rgh p U.air U.water U.oil T.air T.water T.oil

@@ -664,6 +664,52 @@ void TwoPhaseEulerSolver::addForceFlux(const fv::volScalarField& rAU, const fv::
     }
 }
 
+bool TwoPhaseEulerSolver::pairBlendedForce(int model, const MPair& pr, fv::volVectorField& x) {
+    // The blended lift (model 3) or wall lubrication (4) force of a pair as
+    // v1912 applies it to phase a: F_(a in b) f1 - F_(b in a) f2 in the
+    // stored pair's orientation, zero where the blended model's first phase
+    // has a fixed flux. False when the pair has no such model.
+    const fv::FvContext& ctx = *ctx_;
+    const label nb = ctx.nBoundaryFaces();
+    const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
+    if (!ms[0].present && !ms[1].present) return false;
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    pairBlending(model, pr, f1, f2);
+    {
+        const VW o = wr(x);
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = Vec3{}; });
+    }
+    for (int k = 0; k < 2; ++k) {
+        if (!ms[k].present) continue;
+        fv::volVectorField Fk = calculatedV(ctx, "Fk");
+        const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
+        pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
+        const VP Fm = rd(Fk);
+        const SP w = rd(k == 0 ? f1 : f2);
+        const VW o = wr(x);
+        if (k == 0)
+            cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + Fm(kk, b) * w(kk, b); });
+        else
+            cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) - Fm(kk, b) * w(kk, b); });
+    }
+    // v1912 applies the force in its stored pair's orientation.
+    const int w = model - 3;
+    if (pr.forceSign[w] < 0) {
+        const VW o = wr(x);
+        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = -o(kk, b); });
+    }
+    if (nb > 0) {
+        const scalar* fx = phases_[static_cast<std::size_t>(pr.fixedPhase[w])].phiFixed.data();
+        Vec3* xb = x.boundary().data();
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (fx[b] != 0) xb[b] = Vec3{};
+            });
+    }
+    return true;
+}
+
 void TwoPhaseEulerSolver::multiphaseForceFluxes(const std::vector<std::unique_ptr<fv::volScalarField>>& rAU,
                                                 std::vector<std::unique_ptr<fv::surfaceScalarField>>& phiF) {
     // MomentumTransferPhaseSystem::phiFs: for every lift pair, then every
@@ -671,48 +717,12 @@ void TwoPhaseEulerSolver::multiphaseForceFluxes(const std::vector<std::unique_pt
     // F_(b in a) f2, zero where phase a's flux is fixed) adds flux(rAU_a F)
     // to phase a and -flux(rAU_b F) to phase b.
     const fv::FvContext& ctx = *ctx_;
-    const label nb = ctx.nBoundaryFaces();
     phiF.clear();
     phiF.resize(phases_.size());
     for (int model = 3; model <= 4; ++model) {
         for (const MPair& pr : mpairs_) {
-            const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
-            if (!ms[0].present && !ms[1].present) continue;
-            fv::volScalarField f1 = calculated(ctx, "f1");
-            fv::volScalarField f2 = calculated(ctx, "f2");
-            pairBlending(model, pr, f1, f2);
             fv::volVectorField x = calculatedV(ctx, "F");
-            {
-                const VW o = wr(x);
-                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = Vec3{}; });
-            }
-            for (int k = 0; k < 2; ++k) {
-                if (!ms[k].present) continue;
-                fv::volVectorField Fk = calculatedV(ctx, "Fk");
-                const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
-                pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
-                const VP Fm = rd(Fk);
-                const SP w = rd(k == 0 ? f1 : f2);
-                const VW o = wr(x);
-                if (k == 0)
-                    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + Fm(kk, b) * w(kk, b); });
-                else
-                    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) - Fm(kk, b) * w(kk, b); });
-            }
-            // v1912 applies the force in its stored pair's orientation.
-            const int w = model - 3;
-            if (pr.forceSign[w] < 0) {
-                const VW o = wr(x);
-                cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = -o(kk, b); });
-            }
-            if (nb > 0) {
-                const scalar* fx = phases_[static_cast<std::size_t>(pr.fixedPhase[w])].phiFixed.data();
-                Vec3* xb = x.boundary().data();
-                parallel_for(
-                    nb, VELA_LAMBDA(label b) {
-                        if (fx[b] != 0) xb[b] = Vec3{};
-                    });
-            }
+            if (!pairBlendedForce(model, pr, x)) continue;
             addForceFlux(*rAU[static_cast<std::size_t>(pr.a)], x, false, phiF[static_cast<std::size_t>(pr.a)]);
             addForceFlux(*rAU[static_cast<std::size_t>(pr.b)], x, true, phiF[static_cast<std::size_t>(pr.b)]);
         }
@@ -770,7 +780,7 @@ void TwoPhaseEulerSolver::multiphaseForceFluxes(const std::vector<std::unique_pt
     }
 }
 
-void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalarField& D) const {
+void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalarField& D, int only) const {
     // BlendedInterfacialModel::D: D_(a in b) f1 + D_(b in a) f2, zero on the
     // boundary faces where the blended model's first phase has a fixed
     // flux. With d dispersed and c continuous:
@@ -790,7 +800,7 @@ void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalar
     pairBlending(5, pr, f1, f2);
     for (int k = 0; k < 2; ++k) {
         const ForceModel& m = pr.td[k];
-        if (!m.present) continue;
+        if (!m.present || (only >= 0 && k != only)) continue;
         const int di = k == 0 ? pr.a : pr.b, ci = k == 0 ? pr.b : pr.a;
         const Phase& pd = phases_[static_cast<std::size_t>(di)];
         const Phase& pc = phases_[static_cast<std::size_t>(ci)];

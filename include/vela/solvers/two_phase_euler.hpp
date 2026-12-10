@@ -396,8 +396,12 @@ public:
     void multiphaseForceFluxes(const std::vector<std::unique_ptr<fv::volScalarField>>& rAU,
                                std::vector<std::unique_ptr<fv::surfaceScalarField>>& phiF);
     // D of a pair's blended turbulent dispersion (cells and boundary
-    // faces; zero on the boundary faces where tdFixed's flux is fixed).
-    void pairTurbulentDispersion(const MPair& pr, fv::volScalarField& D) const;
+    // faces; zero on the boundary faces where tdFixed's flux is fixed);
+    // only = 0 or 1 keeps just (a in b) or (b in a).
+    void pairTurbulentDispersion(const MPair& pr, fv::volScalarField& D, int only = -1) const;
+    // The blended lift (model 3) or wall-lubrication (4) force a pair
+    // applies to its phase a (phase b receives minus it); false without one.
+    bool pairBlendedForce(int model, const MPair& pr, fv::volVectorField& x);
     // out (+ or -)= flux(rAU F), created on first use.
     void addForceFlux(const fv::volScalarField& rAU, const fv::volVectorField& F, bool minus,
                       std::unique_ptr<fv::surfaceScalarField>& out);
@@ -635,6 +639,8 @@ public:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     bool populationBalanceView(const std::string& name, functionObjects::PopulationBalanceView& out) const override;
     bool phaseForceFields(const std::string& phase, std::vector<io::FieldData>& out) override;
+    // phaseForces of an N-phase (reactingMultiphaseEulerFoam) case.
+    void phaseForceFieldsN(int p, std::vector<io::FieldData>& out);
     void initFields();
     class PhaseServices;
     void courant(scalar& mean, scalar& max) const;
