@@ -595,6 +595,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
                 const VW o = wr(Hv);
                 cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = h[b ? own[ni + k] : k]; });
             }
+            evaluateSymmetryPatches(Hv);
             const fv::surfaceScalarField fH = fv::fvc::flux(Hv);
             scalar* o = phiHbyA[I(i)].values().data();
             const scalar* r = rAUf[I(i)]->values().data();

@@ -5525,6 +5525,7 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                                  : r(k, b) * (Hk + maxS(ra - al(k, b), scalar(0)) * rho(k, b) * u0(k, b) / dt);
                 });
             assignBoundaryLike(*ph.U, Hb.boundary().data(), tb);
+            evaluateSymmetryPatches(Hb);
         }
 
         // ghSnGradRho = ghf snGrad(rho) |Sf|

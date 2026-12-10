@@ -13,6 +13,7 @@
 #   bubbleColumnOuter   as bubbleColumnLinear with 3 outer correctors, 0.05 s
 #   bubbleColumnRelax   as bubbleColumnOuter with p_rgh relaxation 0.9
 #   bubbleColumnCyclic  as bubbleColumnLinear with cyclic side walls, 0.1 s
+#   bubbleColumnSymmetry  the same with the left side wall a symmetryPlane
 #   bubbleColumnMRF     as bubbleColumnLinear with a rotating frame (MRF
 #                       zone, omega 2 rad/s) on a box in the column's middle
 #   damBreak4phase      water, oil, mercury and air (2D, 9600 cells; the
@@ -171,6 +172,17 @@ python3 "$HERE/euler_cyclic_variant.py" "$c" && (cd "$c" && blockMesh > log.bloc
     { echo "$c: cyclic variant failed"; exit 1; }
 cases+=("bubbleColumnCyclic 0.1")
 fieldsOf[bubbleColumnCyclic]=$bubbleFields
+
+# bubbleColumnSymmetry: the left side wall as a symmetryPlane
+# (euler_cyclic_variant.py --symmetry; the H and HbyA face values there are
+# mirrored, so no flux), 0.1 s.
+c="$WORK/bubbleColumnSymmetry"
+makeCase bubbleColumn "$c" 0.1 0.05
+sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
+python3 "$HERE/euler_cyclic_variant.py" --symmetry "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: symmetry variant failed"; exit 1; }
+cases+=("bubbleColumnSymmetry 0.1")
+fieldsOf[bubbleColumnSymmetry]=$bubbleFields
 
 c="$WORK/bubbleColumnMRF"
 makeCase bubbleColumn "$c" 0.25 0.05

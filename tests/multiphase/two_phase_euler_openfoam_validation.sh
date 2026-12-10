@@ -327,6 +327,15 @@ columnCase "$c" 0.05
 linearEnergy "$c"
 cyclicColumn "$c"
 cases+=("bubbleColumnCyclic 0.05")
+# The left side wall as a symmetryPlane (euler_cyclic_variant.py --symmetry;
+# v1912 mirrors H and HbyA there, so no flux): bubbleColumnSymmetry, and
+# bubbleColumnSymmetryFace with faceMomentum (below).
+c="$WORK/bubbleColumnSymmetry"
+columnCase "$c" 0.05
+linearEnergy "$c"
+python3 "$HERE/euler_cyclic_variant.py" --symmetry "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: symmetry variant failed"; exit 1; }
+cases+=("bubbleColumnSymmetry 0.05")
 # transonic with the cyclic pair (the coupled coefficients of div(phid, p_rgh)).
 c="$WORK/bubbleColumnCyclicTransonic"
 rm -rf "$c" && cp -r "$WORK/bubbleColumnTransonic" "$c"
@@ -618,7 +627,7 @@ extraFields[bubbleColumnIATE]="kappai.air d.air"
 # turbulent dispersion with kEpsilon (seeded fractions: the face fluxes at
 # the outlet take alpha's old boundary values), MRF and the fluidised beds
 # (phase pressure, kinetic theory, implicitPhasePressure).
-for entry in bubbleColumnLinear:0.025 bubbleColumnTransonic:0.025 bubbleColumnTomiyama:0.02 bubbleColumnBurns:0.01 \
+for entry in bubbleColumnLinear:0.025 bubbleColumnTransonic:0.025 bubbleColumnSymmetry:0.025 bubbleColumnTomiyama:0.02 bubbleColumnBurns:0.01 \
     bubbleColumnMRF:0.01 \
     fluidisedBed:0.002 fluidisedBedKineticTheory:0.001; do
     base=${entry%%:*}

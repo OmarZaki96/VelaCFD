@@ -16,6 +16,8 @@
 #   bubbleColumnCyclic, bubbleColumnCyclicFace
 #                           cyclic side walls, 0.02 s (faceMomentum: ten
 #                           steps of 1e-3 s)
+#   bubbleColumnSymmetry, bubbleColumnSymmetryFace
+#                           the left side wall as a symmetryPlane, likewise
 #   bubbleColumnOneCycle    as bubbleColumnLinear with one alpha sub-cycle
 #                           (OpenFOAM v1912's sub-cycled time re-stores the
 #                           phase fractions' old level, which the tutorial
@@ -262,6 +264,15 @@ linearEnergy "$c"
 python3 "$HERE/euler_cyclic_variant.py" "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
     { echo "$c: cyclic variant failed"; exit 1; }
 cases+=("bubbleColumnCyclic 0.02")
+# bubbleColumnSymmetry: the left side wall as a symmetryPlane
+# (euler_cyclic_variant.py --symmetry; v1912 mirrors H and HbyA there, so no
+# flux), 0.02 s; also with faceMomentum (bubbleColumnSymmetryFace, below).
+c="$WORK/bubbleColumnSymmetry"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+python3 "$HERE/euler_cyclic_variant.py" --symmetry "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: symmetry variant failed"; exit 1; }
+cases+=("bubbleColumnSymmetry 0.02")
 # v1912 re-advects alpha from the previous outer corrector on every
 # sub-cycle (see the header), which amplifies round-off: phi.water and
 # U.water sit near 1e-7 relative with 2 sub-cycles, 2e-9 with one.
@@ -821,7 +832,7 @@ gate[wallBoiling1D_3phasePolydisperse]=3e-7
 
 # faceMomentum yes variants (pUf/UEqns.H and pUf/pEqn.H): face drag and
 # virtual mass, face lift, turbulent dispersion and MRF zones.
-for n in bubbleColumnLinear bubbleColumnCyclic column3Phase column3PhaseLift column3PhaseMRF column3PhaseAttou column3PhaseSpecies \
+for n in bubbleColumnLinear bubbleColumnCyclic bubbleColumnSymmetry column3Phase column3PhaseLift column3PhaseMRF column3PhaseAttou column3PhaseSpecies \
     column3PhasePartialElimination column3PhaseDeposition; do
     for e in "${cases[@]}"; do
         read -r name tEnd <<<"$e"

@@ -258,6 +258,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     const VW o = wr(Hv);
                     cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = h[b ? own[ni + k] : k]; });
                 }
+                evaluateSymmetryPatches(Hv);
                 const fv::surfaceScalarField fH = fv::fvc::flux(Hv);
                 Array<scalar> p0 = ph.phi0.clone();
                 if (mrf) mrf_->makeAbsolute(p0);
@@ -335,6 +336,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     o(k, b) = r(k, b) * (Hk + rt.byDt(maxS(ra - al(k, b), scalar(0)) * rho(k, b), k, b) * u0(k, b));
                 });
             assignBoundaryLike(*ph.U, Hb.boundary().data(), tb);
+            evaluateSymmetryPatches(Hb);
         }
 
         // ddtCorrByA_i = -pos0(alphafBar_i - 0.99) (phi_i.oldTime() -

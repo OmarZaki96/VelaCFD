@@ -68,6 +68,16 @@ inline fv::volScalarField calculated(const fv::FvContext& ctx, const std::string
 inline fv::volVectorField calculatedV(const fv::FvContext& ctx, const std::string& name) {
     return fv::volVectorField(ctx, name, Vec3{}, "calculated");
 }
+// Re-evaluates the symmetry / symmetryPlane patches of a vector field
+// whose boundary was filled by hand: OpenFOAM's temporaries (fvMatrix::H(),
+// HbyA) take the constraint condition there, so their face values are the
+// mirrored cell values and carry no flux through the patch.
+inline void evaluateSymmetryPatches(fv::volVectorField& f) {
+    for (label i = 0; i < f.nPatches(); ++i) {
+        auto& p = f.patchField(i);
+        if (dynamic_cast<fv::SymmetryPatchField<Vec3>*>(&p)) p.evaluate(f.internal().data(), f.boundary().data());
+    }
+}
 
 // Read-only and writable views of a cell field and its boundary faces.
 struct SP {

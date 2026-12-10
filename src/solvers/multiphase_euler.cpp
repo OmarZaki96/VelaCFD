@@ -1423,6 +1423,7 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
             const VW o = {Hb.internal().data(), tb.data()};
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = r(k, b) * hp[b ? own[ni + k] : k]; });
             assignBoundaryLike(*ph.U, Hb.boundary().data(), tb);
+            evaluateSymmetryPatches(Hb);
         }
         // phiHbyA_i = flux(HbyA) + rAlphaAUf ddtCorr(U, phi) (a calculated
         // field: OpenFOAM's starts as 1.0*phi_i, which drops phi_i's fixed

@@ -23,6 +23,8 @@
 #                           0.05 s
 #   bubbleColumnCyclic, bubbleColumnCyclicFace, bubbleColumnCyclicKEpsilon
 #                           cyclic side walls (see below)
+#   bubbleColumnSymmetry, bubbleColumnSymmetryFace
+#                           the left side wall as a symmetryPlane (see below)
 #   bubbleColumnDeposition, bubbleColumnDepositionFace
 #                           deposition phase transfer (see below)
 #   bubbleColumnMRF         as bubbleColumnLinear with an MRF rotor zone,
@@ -422,6 +424,29 @@ cyclicColumn "$c"
 fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
 fd -entry deltaT -set 0.001 "$c/system/controlDict"
 cases+=("bubbleColumnCyclicFace 0.01")
+
+# Symmetry plane (euler_cyclic_variant.py --symmetry: the left side wall
+# becomes the symmetryPlane patch left). v1912's fvMatrix::H() and HbyA
+# take the constraint condition there, so the H face values are mirrored
+# and carry no flux: bubbleColumnSymmetry (pU, 0.05 s) and
+# bubbleColumnSymmetryFace (pUf, ten steps of 1e-3 s like
+# bubbleColumnCyclicFace: the face-momentum column is chaotic at 5e-3 s).
+symmetryColumn() {
+    python3 "$HERE/euler_cyclic_variant.py" --symmetry "$1" && (cd "$1" && blockMesh > log.blockMesh 2>&1) ||
+        { echo "$1: symmetry variant failed"; exit 1; }
+}
+c="$WORK/bubbleColumnSymmetry"
+columnCase "$c" 0.05 0.025
+linearEnergy "$c"
+symmetryColumn "$c"
+cases+=("bubbleColumnSymmetry 0.05")
+c="$WORK/bubbleColumnSymmetryFace"
+columnCase "$c" 0.01 0.005
+linearEnergy "$c"
+symmetryColumn "$c"
+fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+cases+=("bubbleColumnSymmetryFace 0.01")
 
 # Deposition of the air onto the water (phaseTransfer, with a linear
 # blending of its own): the table names the pair (water and air) while
