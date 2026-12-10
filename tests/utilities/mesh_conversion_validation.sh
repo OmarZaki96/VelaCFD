@@ -76,6 +76,12 @@
 #                 clean, an empty face selection, missed faces, a face of
 #                 three cells, -scale, binary output; duplicate patch names
 #                 and -check refused
+#   foamToFireMesh  byte-compares meshExport*.fpma/.fpmb with OpenFOAM's for
+#                 the fireToFoam mesh (cell zones, unsorted internal faces)
+#                 and an edited copy (a zone name clashing with a BND_ name,
+#                 an empty zone and an empty patch), -scale, with and
+#                 without -case; time options and time-directory meshes
+#                 refused
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -514,6 +520,61 @@ if selected fireToFoam; then
     (cd "$F/d2" && "$BUILD/vela" fireToFoam "$F/m.fpmb" >log 2>&1)
     if diff -r "$F/d1/constant" "$F/d2/constant" >/dev/null; then echo "ok   fireToFoam_determinism"; else echo "FAIL fireToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${F:?}"
+fi
+
+if selected foamToFireMesh; then
+    E=$WORK/fireExport
+    rm -rf "${E:?}" && mkdir -p "$E"
+    python3 "$HERE/make_fire_mesh.py" "$E/m.fpma"
+    cp -r "$BASE" "$E/c" && (cd "$E/c" && fireToFoam -ascii ../m.fpma >log 2>&1)
+    cp -r "$E/c" "$E/edited"
+    python3 - "$E/edited/constant/polyMesh" <<'PY2'
+import re, sys
+d = sys.argv[1]
+z = open(d + "/cellZones").read()
+z = z.replace("fluidzone", "BND_inlet", 1)
+z = re.sub(r"\n\)\s*\n\n// \*+ //\s*$", "\nemptyZone\n{\n    type cellZone;\n    cellLabels List<label> 0();\n}\n)\n", z)
+z = re.sub(r"^3\n\(", "4\n(", z, count=1, flags=re.M)
+open(d + "/cellZones", "w").write(z)
+b = open(d + "/boundary").read()
+total = int(re.search(r"__MISSED_FACES__\s*\{[^}]*nFaces\s+(\d+);\s*startFace\s+(\d+);", b).group(1)) + \
+    int(re.search(r"__MISSED_FACES__\s*\{[^}]*startFace\s+(\d+);", b).group(1))
+b = b.replace("\n4\n(", "\n5\n(", 1)
+b = b.replace("    walls\n", "    nothing\n    {\n        type patch;\n        nFaces 0;\n        startFace %d;\n    }\n    walls\n" % 0, 1)
+open(d + "/boundary", "w").write(b)
+PY2
+    fx() {  # name expect case-dir mode(case|cwd) args...
+        local name=$1 expect=$2 cdir=$3 mode=$4
+        shift 4
+        rm -rf "$E/$name.of" "$E/$name.vela"
+        if [ "$mode" = cwd ]; then
+            cp -r "$cdir" "$E/$name.of" && cp -r "$cdir" "$E/$name.vela"
+            (cd "$E/$name.of" && foamToFireMesh "$@" >log 2>&1) || { echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+            (cd "$E/$name.vela" && "$BUILD/vela" foamToFireMesh "$@" ${VELA_EXTRA:-} >log 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+        else
+            mkdir -p "$E/$name.of" "$E/$name.vela"
+            (cd "$E/$name.of" && foamToFireMesh -case "$cdir" "$@" >log 2>&1) || { echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+            (cd "$E/$name.vela" && "$BUILD/vela" foamToFireMesh -case "$cdir" "$@" ${VELA_EXTRA:-} >log 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+        fi
+        local a b ok=1
+        a=$(cd "$E/$name.of" && ls meshExport*.fpm? 2>/dev/null)
+        b=$(cd "$E/$name.vela" && ls meshExport*.fpm? 2>/dev/null)
+        { [ -n "$a" ] && [ "$a" = "$b" ] && cmp -s "$E/$name.of/$a" "$E/$name.vela/$b"; } || ok=0
+        if [ "$expect" = pass ]; then
+            if [ $ok = 1 ]; then echo "ok   $name"; else echo "FAIL $name ($a vs $b)"; fail=1; fi
+        else
+            if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+        fi
+    }
+    fx foamToFireMesh_ascii pass "$E/c" case -ascii
+    fx foamToFireMesh_binary pass "$E/c" case
+    fx foamToFireMesh_edited pass "$E/edited" case -ascii -scale 2
+    fx foamToFireMesh_editedBinary pass "$E/edited" cwd
+    VELA_EXTRA="-scale 1.001" fx foamToFireMesh_control fail "$E/c" case -ascii
+    CONV_BASE=$E/c refused foamToFireMesh_latestTime foamToFireMesh -latestTime
+    cp -r "$E/c" "$E/timeMesh" && mkdir -p "$E/timeMesh/1" && cp -r "$E/c/constant/polyMesh" "$E/timeMesh/1/"
+    CONV_BASE=$E/timeMesh refused foamToFireMesh_timeMesh foamToFireMesh
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${E:?}"
 fi
 
 if selected ansysToFoam; then

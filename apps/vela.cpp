@@ -92,6 +92,7 @@
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/star4_to_foam.hpp"
 #include "vela/utilities/vtk_unstructured_to_foam.hpp"
+#include "vela/utilities/foam_to_fire_mesh.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/topo_set.hpp"
@@ -349,6 +350,7 @@ void printHelp() {
               << "  star4ToFoam         convert a STAR-CD/PROSTAR v4 mesh to polyMesh\n"
               << "  vtkUnstructuredToFoam convert a legacy ASCII VTK unstructured grid to polyMesh\n"
               << "  fireToFoam          convert an AVL/FIRE polyhedral mesh (.fpma/.fpmb) to polyMesh\n"
+              << "  foamToFireMesh      write the mesh as an AVL/FIRE polyhedral mesh (meshExport.fpmb)\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
@@ -476,6 +478,8 @@ int main(int argc, char** argv) {
         return utilities::runNetgenNeutralToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "star4ToFoam")
         return utilities::runStar4ToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToFireMesh")
+        return utilities::runFoamToFireMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "fireToFoam")
         return utilities::runFireToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "vtkUnstructuredToFoam")

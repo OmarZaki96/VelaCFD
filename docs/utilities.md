@@ -56,6 +56,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela star4ToFoam` | star4ToFoam | done |
 | `vela vtkUnstructuredToFoam` | vtkUnstructuredToFoam | done |
 | `vela fireToFoam` | fireToFoam | done |
+| `vela foamToFireMesh` | foamToFireMesh | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1963,6 +1964,31 @@ faces, every selection kind, a face listed by three cells), also with
 `-scale` and binary output; a must-fail control scales VelaCFD's copy,
 duplicate names and `-check` must be refused, and two runs must write the
 same bytes.
+
+## foamToFireMesh
+
+```bash
+vela foamToFireMesh [-case <dir>] [-ascii] [-scale <f>]
+```
+
+Writes the case's mesh as an AVL/FIRE polyhedral mesh, byte for byte as
+OpenFOAM v1912's foamToFireMesh: `meshExport.fpmb` (binary) or
+`meshExport.fpma` with `-ascii`, in the current directory
+(`meshExport-<case name>` with `-case`). Faces are reversed (FIRE normals
+point inwards), cells list their owner faces then their neighbour faces,
+non-empty cell zones and non-processor patches become selections
+(`BND_<patch>`; a zone whose name clashes becomes `CEL_zone<i>`), and
+`-scale` multiplies the points (a factor of 0 or less means 1).
+
+Refused: time selection options and meshes in time directories (v1912
+then writes one file per changed mesh).
+
+The `foamToFireMesh` section of
+`tests/utilities/mesh_conversion_validation.sh` byte-compares the files
+with OpenFOAM's for the fireToFoam test mesh and an edited copy (clashing
+zone name, empty zone, empty patch), ASCII and binary, with and without
+`-case` and with `-scale`; a must-fail control scales VelaCFD's copy, and
+`-latestTime` and a mesh in a time directory must be refused.
 
 ## gambitToFoam
 
