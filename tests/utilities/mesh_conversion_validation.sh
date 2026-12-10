@@ -151,6 +151,15 @@
 #                 polyDualMesh, every option, cell and face sets of several
 #                 sizes, -constant/-noZero/-latestTime and a case without
 #                 time directories: every .obj file byte for byte and the log
+#   mapFieldsPar  a graded box onto a uniform one and both ways with its
+#                 polyhedral dual (scalar, vector, symmTensor and tensor
+#                 fields; fixedValue, inletOutlet, mixed with a refGradient,
+#                 fixedGradient, noSlip and constraint patches), existing
+#                 fields, -subtract, -fields, nearest/-sourceTime/latestTime
+#                 source times, the icoFoam cavity onto a coarser mesh and
+#                 pitzDaily after 15 simpleFoam iterations: every target file
+#                 to 1e-10 (uniform and nonuniform forms of equal values
+#                 match)
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -164,8 +173,10 @@
 # foamUpgradeCyclics with -noZero in VelaCFD only, and setExprFields with
 # a variable 7.0001 instead of 7 in VelaCFD's dictionary, and
 # setExprBoundaryFields with pos().y()*2.0001 in VelaCFD's dictionary,
-# and writeMeshObj with one point moved by 1e-9 in VelaCFD's mesh must
-# FAIL. Field
+# and writeMeshObj with one point moved by 1e-9 in VelaCFD's mesh, and
+# mapFieldsPar from a source with one value changed by 1e-6 in VelaCFD's
+# copy must FAIL. mapFieldsPar -subtract with an empty patch and a source
+# patch missing from the target must fail in both. Field
 # references, a logical field value and pow() of a dimensioned base must
 # fail in both. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
@@ -180,8 +191,11 @@
 # -region, and setExprBoundaryFields with rand(), a point field, pos() on
 # an empty patch, operators grouped by type ("s + v & p"), -backup over an
 # existing .backup entry, a regex-only patch entry, writeFormat binary or
-# -region, and writeMeshObj with -region or a mesh in a time directory
-# must stop VelaCFD with an error. setExprBoundaryFields field
+# -region, and writeMeshObj with -region or a mesh in a time directory,
+# and mapFieldsPar without -consistent, with other mapping methods,
+# -sourceRegion, clouds, sphericalTensor fields, a target patch type other
+# than the source's, an unmapped patch type or patches that do not cover
+# each other must stop VelaCFD with an error. setExprBoundaryFields field
 # references and unknown patches must fail in both. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
@@ -1849,6 +1863,130 @@ PY
     cp -r "$W/flat" "$W/moving" && cp -r "$W/moving/constant/polyMesh" "$W/moving/0.5/"
     CONV_BASE=$W/moving refused writeMeshObj_movingMesh writeMeshObj
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/wmo"
+fi
+
+# Runs OpenFOAM's and VelaCFD's mapFieldsPar in copies <name>.of / <name>.vela
+# of the target case and compares every file of the target (except the log,
+# constant/ and system/; values equal to round-off may be uniform on one
+# side). expect = pass | fail | bothfail. VELA_SRC replaces the source case
+# for VelaCFD only.
+mfp_pair() {  # name target source expect args...
+    local name=$1 tgt=$2 src=$3 expect=$4 ok=1 res
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$tgt" "$WORK/$name.of" && cp -r "$tgt" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    local orc=0 vrc=0
+    (cd "$WORK/$name.of" && mapFieldsPar "$src" "$@" >log.map 2>&1) || orc=1
+    (cd "$WORK/$name.vela" && "$BUILD/vela" mapFieldsPar "${VELA_SRC:-$src}" "$@" >log.map 2>&1) || vrc=1
+    if [ "$expect" = bothfail ]; then
+        if [ $orc = 1 ] && [ $vrc = 1 ] && ! grep -q unsupported "$WORK/$name.vela/log.map"; then
+            echo "ok   $name (fails in both)"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: OpenFOAM rc $orc, VelaCFD rc $vrc (both must fail)"; fail=1; fi
+        return
+    fi
+    [ $orc = 0 ] || { echo "FAIL $name: OpenFOAM failed"; tail -3 "$WORK/$name.of/log.map"; fail=1; return; }
+    [ $vrc = 0 ] || { echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.map"; fail=1; return; }
+    res=$(VELA_TREES_UNIFORM=1 python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.map constant system) || ok=0
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else echo "$res" | head -5; echo "FAIL $name: fields differ"; fail=1; fi
+    fi
+}
+
+if selected mapFieldsPar; then
+    M=$WORK/mfp
+    rm -rf "${WORK:?}/mfp" && mkdir -p "$M"
+    mk() { python3 "$HERE/make_map_fields_case.py" "$@"; }
+    mesh() { (cd "$1" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL mapFieldsPar: blockMesh $1"; fail=1; }; }
+    # Graded source box with fields, uniform target box, their duals.
+    mk mesh "$M/src" 6 7 5 0 1 "2 0.5 1.5" && mesh "$M/src" && mk fields "$M/src" 0
+    mk mesh "$M/tgt" 9 5 8 && mesh "$M/tgt"
+    cp -r "$M/tgt" "$M/dual" && (cd "$M/dual" && polyDualMesh 60 -overwrite >log.dual 2>&1) ||
+        { echo "FAIL mapFieldsPar: polyDualMesh"; fail=1; }
+    cp -r "$M/dual" "$M/dualSrc" && mk fields "$M/dualSrc" 0
+    mfp_pair mapFieldsPar_newFields "$M/tgt" "$M/src" pass -consistent
+    mfp_pair mapFieldsPar_polyhedralTarget "$M/dual" "$M/src" pass -consistent
+    mfp_pair mapFieldsPar_polyhedralSource "$M/tgt" "$M/dualSrc" pass -consistent
+    mfp_pair mapFieldsPar_polyhedra "$M/dual" "$M/dualSrc" pass -consistent
+    # Existing target fields (the mapped ones, then mapped again).
+    cp -r "$M/tgt" "$M/tgtFields" && (cd "$M/tgtFields" && mapFieldsPar "$M/dualSrc" -consistent >log.map 2>&1) ||
+        { echo "FAIL mapFieldsPar: OpenFOAM failed to make the target fields"; fail=1; }
+    mfp_pair mapFieldsPar_existing "$M/tgtFields" "$M/src" pass -consistent
+    mfp_pair mapFieldsPar_subtract "$M/tgtFields" "$M/src" pass -consistent -subtract
+    mfp_pair mapFieldsPar_fields "$M/tgtFields" "$M/src" pass -consistent -fields '(T "[RS]")'
+    mfp_pair mapFieldsPar_fieldsWord "$M/tgt" "$M/src" pass -consistent -fields U
+    # Source time nearest the target's start time, -sourceTime, latestTime.
+    cp -r "$M/src" "$M/times" && mkdir -p "$M/times/0.3" "$M/times/2" && cp "$M/src/0/U" "$M/times/0.3/" &&
+        cp "$M/src/0/T" "$M/times/2/" && sed -i 's/startTime 0;/startTime 0.2;/' "$M/tgt/system/controlDict"
+    mfp_pair mapFieldsPar_nearestTime "$M/tgt" "$M/times" pass -consistent
+    mfp_pair mapFieldsPar_sourceTime "$M/tgt" "$M/times" pass -consistent -sourceTime 1.4
+    mfp_pair mapFieldsPar_latestTime "$M/tgt" "$M/times" pass -consistent -sourceTime latestTime
+    sed -i 's/startTime 0.2;/startTime 0;/' "$M/tgt/system/controlDict"
+    # A 2-D case run by icoFoam (empty patches, existing fields, phi moved to
+    # phi.unmapped).
+    TUT=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -d "$d/incompressible/icoFoam/cavity/cavity" ]; then TUT=$d; break; fi
+    done
+    if [ -n "$TUT" ]; then
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$M/cavity" && chmod -R u+w "$M/cavity"
+        (cd "$M/cavity" && blockMesh >log.blockMesh 2>&1 && icoFoam >log.icoFoam 2>&1) ||
+            { echo "FAIL mapFieldsPar: cavity"; fail=1; }
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$M/cavityT" && chmod -R u+w "$M/cavityT"
+        sed -i 's/(20 20 1)/(27 13 1)/' "$M/cavityT/system/blockMeshDict"
+        sed -i 's/^writePrecision .*/writePrecision  15;/' "$M/cavityT/system/controlDict"
+        mesh "$M/cavityT" && cp "$M/cavity/0.5/phi" "$M/cavityT/0/"
+        mfp_pair mapFieldsPar_cavity "$M/cavityT" "$M/cavity" pass -consistent -sourceTime 0.5
+        mfp_pair mapFieldsPar_cavitySubtract "$M/cavityT" "$M/cavity" bothfail -consistent -subtract
+        # pitzDaily after 15 simpleFoam iterations onto a coarser mesh (wall
+        # functions, graded multi-block mesh).
+        P=$TUT/incompressible/simpleFoam/pitzDaily
+        cp -r "$P" "$M/pitz" && cp -r "$P" "$M/pitzT" && chmod -R u+w "$M/pitz" "$M/pitzT"
+        sed -i '/^functions/,$d' "$M/pitz/system/controlDict" "$M/pitzT/system/controlDict"
+        sed -i 's/^endTime .*/endTime 15;/; s/^writeInterval .*/writeInterval 15;/' "$M/pitz/system/controlDict"
+        sed -i 's/^writePrecision .*/writePrecision 15;/' "$M/pitzT/system/controlDict"
+        sed -i 's/(18 30 1)/(13 23 1)/; s/(180 27 1)/(140 21 1)/; s/(180 30 1)/(140 23 1)/;
+                s/(25 27 1)/(20 21 1)/; s/(25 30 1)/(20 23 1)/' "$M/pitzT/system/blockMeshDict"
+        (cd "$M/pitz" && blockMesh >log.blockMesh 2>&1 && simpleFoam >log.simpleFoam 2>&1) ||
+            { echo "FAIL mapFieldsPar: pitzDaily"; fail=1; }
+        mesh "$M/pitzT"
+        mfp_pair mapFieldsPar_pitzDaily "$M/pitzT" "$M/pitz" pass -consistent -sourceTime latestTime
+    else
+        echo "SKIP mapFieldsPar cavity/pitzDaily: no OpenFOAM tutorials found"
+    fi
+    # Must-fail control: one source value changed in VelaCFD's copy.
+    cp -r "$M/src" "$M/srcCtl" && sed -i 's/\(List<scalar> [0-9]*(\)298 /\1298.000001 /' "$M/srcCtl/0/T"
+    cmp -s "$M/src/0/T" "$M/srcCtl/0/T" && { echo "FAIL mapFieldsPar_control: no change made"; fail=1; }
+    VELA_SRC=$M/srcCtl mfp_pair mapFieldsPar_control "$M/tgt" "$M/src" fail -consistent
+    # A source patch missing from the target fails in both.
+    cp -r "$M/tgt" "$M/renamed" && sed -i 's/^\( *\)top$/\1lid/' "$M/renamed/constant/polyMesh/boundary"
+    mfp_pair mapFieldsPar_missingPatch "$M/renamed" "$M/src" bothfail -consistent
+    # Determinism.
+    rm -rf "${WORK:?}/mfp/d1" "${WORK:?}/mfp/d2" && cp -r "$M/tgtFields" "$M/d1" && cp -r "$M/tgtFields" "$M/d2"
+    (cd "$M/d1" && "$BUILD/vela" mapFieldsPar "$M/src" -consistent >/dev/null 2>&1) &&
+        (cd "$M/d2" && "$BUILD/vela" mapFieldsPar "$M/src" -consistent >/dev/null 2>&1) &&
+        diff -r "$M/d1" "$M/d2" >/dev/null &&
+        echo "ok   mapFieldsPar_determinism" || { echo "FAIL mapFieldsPar_determinism"; fail=1; }
+    # Refusals.
+    CONV_BASE=$M/tgt refused mapFieldsPar_notConsistent mapFieldsPar "$M/src"
+    CONV_BASE=$M/tgt refused mapFieldsPar_direct mapFieldsPar "$M/src" -consistent -mapMethod direct
+    CONV_BASE=$M/tgt refused mapFieldsPar_corrected mapFieldsPar "$M/src" -consistent -mapMethod correctedCellVolumeWeight
+    CONV_BASE=$M/tgt refused mapFieldsPar_patchMapNearest mapFieldsPar "$M/src" -consistent -patchMapMethod nearestFaceAMI
+    CONV_BASE=$M/tgt refused mapFieldsPar_sourceRegion mapFieldsPar "$M/src" -consistent -sourceRegion r
+    cp -r "$M/src" "$M/lag" && mkdir -p "$M/lag/0/lagrangian/cloud"
+    CONV_BASE=$M/tgt refused mapFieldsPar_lagrangian mapFieldsPar "$M/lag" -consistent
+    cp -r "$M/src" "$M/sph" && sed 's/volScalarField/volSphericalTensorField/; s/object T;/object I;/' "$M/src/0/T" >"$M/sph/0/I"
+    CONV_BASE=$M/tgt refused mapFieldsPar_sphericalTensor mapFieldsPar "$M/sph" -consistent
+    cp -r "$M/tgtFields" "$M/otherType" && sed -i 's/type  *zeroGradient;/type calculated; value uniform (0 0 0);/' "$M/otherType/0/U"
+    CONV_BASE=$M/otherType refused mapFieldsPar_otherPatchType mapFieldsPar "$M/src" -consistent
+    cp -r "$M/src" "$M/uniFV" && sed -i 's/type fixedValue; value uniform 310;/type uniformFixedValue; uniformValue constant 310;/' "$M/uniFV/0/T"
+    CONV_BASE=$M/tgt refused mapFieldsPar_unmappedType mapFieldsPar "$M/uniFV" -consistent
+    mk mesh "$M/longer" 7 6 4 0.4 1.5 && mesh "$M/longer"
+    CONV_BASE=$M/longer refused mapFieldsPar_uncoveredPatch mapFieldsPar "$M/src" -consistent
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/mfp"
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi

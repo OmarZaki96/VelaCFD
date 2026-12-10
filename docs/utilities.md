@@ -10,6 +10,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setFields` | setFields | done |
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
 | `vela mapFields` | mapFields | done (`-consistent`) |
+| `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight) |
 | `vela checkMesh` | checkMesh | done (default checks) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
 | `vela topoSet` | topoSet | done |
@@ -239,6 +240,65 @@ cavity and pitzDaily split 6 ways, no processor holds more than 5% over
 the average, a second run gives the same files, OpenFOAM's reconstructPar
 gives back the original fields and OpenFOAM's icoFoam runs the decomposed
 cavity.
+
+## mapFieldsPar
+
+```
+vela mapFieldsPar <source case> -consistent [-case <dir>]
+                  [-sourceTime <time|latestTime>] [-subtract] [-fields <list>]
+                  [-mapMethod cellVolumeWeight] [-patchMapMethod faceAreaWeightAMI]
+                  [-noLagrangian]
+```
+
+Maps the volume fields of a source case conservatively onto the target
+case's start time, as OpenFOAM v1912's mapFieldsPar does (its meshToMesh
+`cellVolumeWeight` and `faceAreaWeightAMI` methods). The source path is
+relative to the working directory.
+
+- Source time: the source time nearest the target's start time, or
+  `-sourceTime` (nearest to the value, or `latestTime`).
+- Cells: each target cell takes the overlap-volume weighted mean of the
+  source cells it overlaps (weights normalised by their sum; overlaps of
+  at most 1e-6 of the source cell volume dropped). An existing target value
+  is scaled by 1 - sum(weights) first, as v1912 does, so it only survives in
+  cells the source does not reach. `-subtract` subtracts instead of adding.
+- Patches: every source patch is paired with the target patch of the same
+  name (a source patch the target lacks is an error). Each target face
+  takes the overlap-area weighted mean of the source faces it overlaps, for
+  the value and for every per-face entry (gradient, refValue, refGradient,
+  valueFraction, inletValue, outletValue). With `-subtract` the value is
+  minus the mapped source value.
+- A field the target time lacks is created with the source's patch types.
+  Fields are mapped by type (scalar, vector, symmTensor, tensor), each by
+  name, `.orig` files included; `-fields` takes a word or a list of words
+  and quoted regular expressions.
+- Surface and point fields of the target time are renamed
+  `<name>.unmapped` (`.unmapped01` and on if taken).
+- Mixed patches are re-evaluated on reading (refValue, refGradient and
+  valueFraction), so their written value is not the file's.
+
+Values equal only up to round-off are written as lists where OpenFOAM may
+write `uniform` (or the other way round); the numbers agree to round-off.
+
+Not supported yet (stop with `unsupported`): mapping without `-consistent`
+(system/mapFieldsDict `patchMap` and `cuttingPatches`), the `direct`,
+`mapNearest` and `correctedCellVolumeWeight` methods, other patch methods,
+regions, decomposed or coupled (cyclic, processor, mapped) patches, patch
+types other than calculated, fixedValue, zeroGradient, fixedGradient,
+mixed, inletOutlet, outletInlet, noSlip, slip, movingWallVelocity, the
+wall functions (kqR, epsilon, omega, nutk, nutU, nutLowRe, nutUSpalding,
+v2, f) and constraint types, a target patch type that differs from the
+source's, patches that do not cover each other (OpenFOAM aborts or maps
+garbage), sphericalTensor fields, compressed field files and clouds
+(pass `-noLagrangian`). `-subtract` on a case with empty patches fails as
+in v1912 (it maps the empty patch's missing values).
+
+The `mapFieldsPar` section of `tests/utilities/mesh_conversion_validation.sh`
+compares every target file with OpenFOAM's (to 1e-10): a graded box onto a
+uniform one and both ways with its polyhedral dual, existing fields,
+`-subtract`, `-fields`, the source-time choices, the icoFoam cavity onto a
+coarser mesh (phi moved to phi.unmapped) and pitzDaily after 15 simpleFoam
+iterations onto a coarser mesh.
 
 ## mapFields
 

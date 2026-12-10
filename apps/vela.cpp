@@ -100,6 +100,7 @@
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
 #include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
+#include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/topo_set.hpp"
@@ -329,6 +330,7 @@ void printHelp() {
               << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
               << "  reconstructPar   join processor directories back into the case\n"
               << "  mapFields        map the fields of another case onto this case's mesh\n"
+              << "  mapFieldsPar     map fields conservatively (overlap volumes and areas)\n"
               << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n"
               << "  mdInitialise     fill an mdFoam case with molecules (system/mdInitialiseDict)\n"
               << "  checkMesh        check the mesh and report its quality\n"
@@ -501,6 +503,8 @@ int main(int argc, char** argv) {
         return utilities::runWallFunctionTable(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setExprFields")
         return utilities::runSetExprFields(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mapFieldsPar")
+        return utilities::runMapFieldsPar(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "writeMeshObj")
         return utilities::runWriteMeshObj(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setExprBoundaryFields")

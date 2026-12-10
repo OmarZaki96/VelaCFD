@@ -67,10 +67,12 @@ std::vector<double> constantOf(const io::TokenList& t, int nc);
 // rewrites the field (probed type by type): defaulted entries filled in,
 // entries reordered, `value` constructed where the file has none. `pi`: the
 // cell values next to the patch faces; `size` faces; `tool` names the
-// utility in refusals.
+// utility in refusals. `deltaCoeffs`: the patch's 1/|delta|; when given (the
+// field as read on its own mesh), mixed patches are re-evaluated as
+// OpenFOAM does on reading, else a mixed value in the file is kept.
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
-                 const std::string& fieldName = "");
+                 const std::string& fieldName = "", const std::vector<double>* deltaCoeffs = nullptr);
 
 
 // Refuses a non-empty top-level controlDict `libs` list: patch types from

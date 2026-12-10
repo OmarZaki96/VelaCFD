@@ -277,6 +277,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/set_expr_boundary_fields.cpp
   src/utilities/set_expr_fields.cpp
   src/utilities/write_mesh_obj.cpp
+  src/utilities/map_fields_par.cpp
   src/utilities/vol_expr.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
