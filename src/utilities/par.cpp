@@ -362,8 +362,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 const long long nValues = kind == FieldKind::vol       ? mesh.nCells
                                           : kind == FieldKind::surface ? mesh.nInternalFaces()
                                                                        : mesh.nPoints();
+                io::ParseOptions po;
+                po.caseDir = a.caseDir;
                 io::FieldData f =
-                    io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues);
+                    io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
                 if (!(hooks && hooks->field) && kind != FieldKind::surface) {
                     // Types a controlDict library defines are constructed as
                     // themselves (their written form): only point

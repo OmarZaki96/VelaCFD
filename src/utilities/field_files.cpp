@@ -1264,6 +1264,41 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
             const label o = mesh.owner[static_cast<std::size_t>(mp.start + i)];
             for (int k = 0; k < nc; ++k) pi.push_back(original[static_cast<std::size_t>(o) * nc + k]);
         }
+        if (pd.type == "flowRateInletVelocity" && nc == 3 && !pd.dict.findEntry("value", false, false)) {
+            // Without a value the constructor evaluates it: -Q(t)/sum(rho*magSf)
+            // along the face normals (rho = rhoInlet without a registered rho).
+            const io::Dictionary& d = pd.dict;
+            const bool volumetric = d.findEntry("volumetricFlowRate", false, false) != nullptr;
+            const std::string rhoName = d.getOrDefault<std::string>("rho", "rho");
+            const bool extrapolate = [&] {
+                const std::string w = d.getOrDefault<std::string>("extrapolateProfile", "false");
+                return w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
+            }();
+            const fs::path rhoFile = fs::path(path).parent_path() / rhoName;
+            if (!extrapolate &&
+                (volumetric || rhoName == "none" || (d.findEntry("rhoInlet", false, false) && !fs::exists(rhoFile)))) {
+                const std::string where = path + ": patch " + mp.name;
+                const double q =
+                    evaluateFunction1(d, volumetric ? "volumetricFlowRate" : "massFlowRate", 1, tool, where)[0];
+                const double rho = (volumetric || rhoName == "none") ? 1.0 : d.get<double>("rhoInlet");
+                if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                double sum = 0;
+                for (label i = 0; i < mp.size; ++i) sum += rho * double(mag(geo->faceAreas[mp.start + i]));
+                const double avgU = -q / sum;
+                std::vector<double> v;
+                for (label i = 0; i < mp.size; ++i) {
+                    const Vec3 a = geo->faceAreas[mp.start + i];
+                    const Vec3 n = a / mag(a);
+                    v.push_back(avgU * double(n.x));
+                    v.push_back(avgU * double(n.y));
+                    v.push_back(avgU * double(n.z));
+                }
+                pd.dict.setText("value", entryText(v, 3, "vector", wo));
+                pd.value = v;
+                pd.valueUniform = false;
+                pd.hasValue = true;
+            }
+        }
         std::vector<double> dc;
         if (pd.type == "mixed") {
             if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
