@@ -154,8 +154,9 @@ void totalFlowRateKernel(const FvMeshView m, label start, label n, const scalar*
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
-            scalar aEff = alpha[i];
-            if constexpr (WithAlphat) aEff += alphat[i];
+            // Plain conditional (not if constexpr): nvcc refuses a first
+            // capture inside a constexpr-if of an extended device lambda.
+            const scalar aEff = WithAlphat ? alpha[i] + alphat[i] : alpha[i];
             const scalar ph = phip[i] < 0 ? -phip[i] : phip[i];
             const scalar small = scalar(1e-15);
             rv[i] = fraction;
@@ -173,11 +174,7 @@ void mappedFlowRateKernel(const FvMeshView m, label start, label n, const scalar
             const label f = start + i;
             const Vec3 nf = m.Sf[f] / m.magSf[f];
             const Vec3 v = nf * (-phiNbr[i] / m.magSf[f]);
-            if constexpr (Mass) {
-                rv[i] = v / rho[i];
-            } else {
-                rv[i] = v;
-            }
+            rv[i] = Mass ? v / rho[i] : v;
         });
 }
 
