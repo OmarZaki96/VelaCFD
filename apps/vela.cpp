@@ -53,6 +53,7 @@
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
+#include "vela/utilities/collapse_edges.hpp"
 #include "vela/utilities/create_baffles.hpp"
 #include "vela/utilities/create_box_turb.hpp"
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
@@ -366,6 +367,7 @@ void printHelp() {
               << "  surfaceMeshExport surfMesh to an OBJ/STL file\n"
               << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
               << "  refineWallLayer   split the cells next to patches at a fraction of their edges\n"
+              << "  collapseEdges     collapse small and in-line edges (system/collapseDict)\n"
               << "  PDRMesh           PDRFoam mesh prep: remove blockedCells, add baffles (system/PDRMeshDict)\n"
               << "  pdfPlot           graph of a distribution model (constant/pdfDict) sampled nSamples times\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
@@ -483,6 +485,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamDataToFluent(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "pdfPlot")
         return utilities::runPdfPlot(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "collapseEdges")
+        return utilities::runCollapseEdges(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "PDRMesh")
         return utilities::runPDRMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineWallLayer")

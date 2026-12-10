@@ -1295,6 +1295,29 @@ and samples landing past the last bin are refused. The log, graph and
 samples match OpenFOAM's. Validated in the `pdfPlot` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## collapseEdges
+
+```bash
+vela collapseEdges [-case <dir>] [-overwrite] [-dict <file>]
+```
+
+Collapses the edges shorter than `collapseEdgesCoeffs/minimumEdgeLength`
+of `system/collapseDict` to a point and merges away points used by
+exactly two edges that are in line to within `maximumMergeAngle`, as
+OpenFOAM's collapseEdges does without face collapsing: collapses that
+would collapse a cell or pinch a face are undone, the points of each
+string of collapsed edges merge into its lowest-numbered point at the
+location of the string's highest-priority master (priorities from
+`<time>/pointPriority`), and the pass repeats while it collapses fewer
+edges than the time before. The mesh goes to start + deltaT (to
+`constant/polyMesh` with `-overwrite`) with `pointPriority`; the faceSet
+`indirectPatchFaces` and the sets of `constant/polyMesh/sets` follow the
+renumbering. `-collapseFaces`, `-collapseFaceSet`, `controlMeshQuality`,
+time options, zones, coupled patches and collapses OpenFOAM would warn
+about are refused. The log and every written file match OpenFOAM's.
+Validated in the `collapseEdges` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## PDRMesh
 
 ```bash

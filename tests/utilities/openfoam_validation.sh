@@ -281,6 +281,13 @@
 #                 subset fields/sets at start+dt, mesh at start+2dt), no
 #                 coupled baffles, binary, compressed at writePrecision 12;
 #                 totalPressure on the exposed-face patch refused; control
+#   collapseEdges `vela collapseEdges` against collapseEdges: log and trees for
+#                 the biconic25-55Run35 tutorial (-overwrite and not, binary),
+#                 a 1e-8 thick block, a block with a degenerate edge (plain,
+#                 with cell/face/point sets and indirectPatchFaces, with
+#                 point priorities), points inserted into edges (in-line
+#                 merges, a kinked one kept) and pitzDaily (all collapses
+#                 undone); -collapseFaces refused; control
 #   postChannel   `vela postChannel` against postChannel: log and every graph
 #                 for channel395's mesh with synthetic UMean/UPrime2Mean/
 #                 pPrime2Mean at two times (times without them, -latestTime),
@@ -5259,6 +5266,141 @@ if selected PDRMesh; then
     pm compressed compressed compressed pass -overwrite
     pm totalPressure totalP totalP refuse -overwrite
     pm control fp fpChanged pass -overwrite
+    rm -rf "${S:?}"
+fi
+
+if selected collapseEdges; then
+    S=$WORK/collapse-edges-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # The biconic tutorial: datToFoam points, edges on the axis collapse.
+    cp -r "$TUT/compressible/rhoCentralFoam/biconic25-55Run35" "$S/bic"
+    (cd "$S/bic" && blockMesh >/dev/null 2>&1 && datToFoam grid256.dat >/dev/null 2>&1 &&
+        cat constant/pointsHeader constant/points.tmp >constant/polyMesh/points)
+    ce_box() {  # dir vertices-and-blocks minimumEdgeLength maximumMergeAngle
+        mkdir -p "$S/$1/system"
+        cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/$1/system/"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }\n%s\n' "$2" \
+            >"$S/$1/system/blockMeshDict"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object collapseDict; }\n%s\n' \
+            "collapseEdgesCoeffs { minimumEdgeLength $3; maximumMergeAngle $4; }" >"$S/$1/system/collapseDict"
+        (cd "$S/$1" && blockMesh >/dev/null 2>&1)
+    }
+    # Three blocks, the middle one 1e-8 thick: collapses that would
+    # collapse cells are undone, one edge goes.
+    ce_box thin 'vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+ (1.00000001 0 0) (1.00000001 1 0) (1.00000001 0 1) (1.00000001 1 1) (2 0 0) (2 1 0) (2 0 1) (2 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (3 2 2) simpleGrading (1 1 1) hex (1 8 9 2 5 10 11 6) (1 2 2) simpleGrading (1 1 1)
+ hex (8 12 13 9 10 14 15 11) (2 2 2) simpleGrading (1 1 1));
+boundary ( walls { type wall; faces ((0 4 7 3) (12 13 15 14)); }
+ sides { type patch; faces ((0 1 5 4) (1 8 10 5) (8 12 14 10) (3 7 6 2) (2 6 11 9) (9 11 15 13) (0 3 2 1)
+ (1 2 9 8) (8 9 13 12) (4 5 6 7) (5 10 11 6) (10 14 15 11)); } );' 1e-6 30
+    # A block with a degenerate edge: strings of short edges.
+    ce_box deg 'vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1e-8));
+blocks (hex (0 1 2 3 4 5 6 7) (4 4 4) simpleGrading (1 1 1));
+boundary ( walls { type wall; faces ((0 4 7 3) (1 2 6 5)); }
+ sides { type patch; faces ((0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); } );' 0.2 10
+    # ... with sets (indirectPatchFaces included), renumbered in place.
+    cp -r "$S/deg" "$S/degSets"
+    cat >"$S/degSets/system/topoSetDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name c0; type cellSet; action new; source boxToCell; box (0 0.5 0) (0.6 1 1); }
+ { name f0; type faceSet; action new; source boxToFace; box (0 0.5 0) (0.6 1 1); }
+ { name p0; type pointSet; action new; source boxToPoint; box (0 0.5 0) (0.6 1 1); }
+ { name indirectPatchFaces; type faceSet; action new; source patchToFace; patch walls; }
+);
+EOF
+    (cd "$S/degSets" && topoSet >/dev/null 2>&1)
+    # ... with point priorities (masters by priority).
+    cp -r "$S/deg" "$S/degPriority"
+    mkdir -p "$S/degPriority/0"
+    python3 - "$S/degPriority/0/pointPriority" <<'EOF'
+import sys
+n = 125
+v = [(i * 7) % 5 - 2 for i in range(n)]
+open(sys.argv[1], 'w').write('FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       labelList;\n'
+                             '    location    "0";\n    object      pointPriority;\n}\n\n' + str(n) + '\n(\n'
+                             + '\n'.join(map(str, v)) + '\n)\n')
+EOF
+    # Points inserted into edges: in-line ones merge, a kinked one stays.
+    ce_box merge 'vertices ((0 0 0) (3 0 0) (3 2 0) (0 2 0) (0 0 1) (3 0 1) (3 2 1) (0 2 1));
+blocks (hex (0 1 2 3 4 5 6 7) (3 2 2) simpleGrading (1 1 1));
+boundary ( walls { type wall; faces ((0 4 7 3) (1 2 6 5)); }
+ sides { type patch; faces ((0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); } );' 1e-6 10
+    python3 - "$S/merge" 0 1 0 1 2 0.3 17 18 0.01 <<'EOF'
+import sys, re
+pm = sys.argv[1] + '/constant/polyMesh/'
+def rd(f):
+    t = open(pm + f).read()
+    i = t.index('(', t.index('// * *'))
+    j = t.rindex(')')
+    return t[:i], t[i + 1:j], t[j + 1:]
+h, b, tail = rd('points')
+P = [list(map(float, x.split())) for x in re.findall(r'\(([^()]*)\)', b)]
+hf, bf, tf = rd('faces')
+F = [list(map(int, x.split())) for x in re.findall(r'\d+\(([^()]*)\)', bf)]
+a = sys.argv[2:]
+for k in range(0, len(a), 3):
+    p, q, off = int(a[k]), int(a[k + 1]), float(a[k + 2])
+    m = [(P[p][i] + P[q][i]) / 2 for i in range(3)]
+    m[2] += off
+    P.append(m)
+    for f in F:
+        for i in range(len(f)):
+            if {f[i], f[(i + 1) % len(f)]} == {p, q}:
+                f.insert(i + 1, len(P) - 1)
+                break
+def wr(fn, hdr, items, tail):
+    hdr = hdr[:hdr.rindex('\n', 0, len(hdr) - 1)] + '\n'
+    open(pm + fn, 'w').write(hdr + str(len(items)) + '\n(\n' + ''.join(items) + ')\n' + tail)
+wr('points', h, ['(%.17g %.17g %.17g)\n' % tuple(p) for p in P], tail)
+wr('faces', hf, ['%d(%s)\n' % (len(f), ' '.join(map(str, f))) for f in F], tf)
+EOF
+    # pitzDaily: every short edge would collapse a cell.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pd"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object collapseDict; }\n%s\n' \
+        "collapseEdgesCoeffs { minimumEdgeLength 6e-4; maximumMergeAngle 10; }" >"$S/pd/system/collapseDict"
+    (cd "$S/pd" && blockMesh >/dev/null 2>&1)
+    # Control: VelaCFD's copy has one point moved.
+    cp -r "$S/deg" "$S/degChanged"
+    sed -i '0,/^(1 1 1)$/{/^(1 1 1)$/s//(1 1 1.001)/}' "$S/degChanged/constant/polyMesh/points"
+    ce() {  # name case vela-case expect(pass|refuse) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" collapseEdges "$@" >../$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   collapseEdges_$n (refused: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL collapseEdges_$n: expected a refusal, got exit $rc"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        (cd "$S/of/$n" && collapseEdges "$@" >../$n.log 2>&1) || { echo "FAIL collapseEdges_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused collapseEdges_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL collapseEdges_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log" | grep -v '^ExecutionTime') \
+            <(grep -v '^ExecutionTime' "$S/vela/$n.log") >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   collapseEdges_$n (must-fail control failed as it should)"
+            else echo "FAIL collapseEdges_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   collapseEdges_$n"
+        else echo "$res" | head -5; echo "FAIL collapseEdges_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    ce biconic bic bic pass -overwrite
+    ce biconicTime bic bic pass
+    ce thin thin thin pass -overwrite
+    ce deg deg deg pass -overwrite
+    ce degSets degSets degSets pass
+    ce degPriority degPriority degPriority pass -overwrite
+    ce merge merge merge pass -overwrite
+    ce pitzDaily pd pd pass -overwrite
+    ce collapseFaces deg deg refuse -collapseFaces -overwrite
+    ce control deg degChanged pass -overwrite
     rm -rf "${S:?}"
 fi
 
