@@ -118,6 +118,8 @@ protected:
         // An incompressible mixture: the pressure needs a reference level
         // when no boundary fixes it.
         bool pressureReference = false;
+        // The solved pressure (cavitatingFoam: p).
+        std::string pressureName = "p_rgh";
     };
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'

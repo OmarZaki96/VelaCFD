@@ -92,9 +92,15 @@ public:
         aDisp_ = aDisp;
         EDisp_ = EDisp;
     }
+    // The emissivity of the walls whose boundaryRadiationProperties take it
+    // from the solid region behind them (opaqueDiffusive with
+    // solidAbsorption), per face of the patch; host values.
+    using WallEmissivityFn = std::function<std::vector<double>(label patchi)>;
+    void setWallEmissivity(WallEmissivityFn f) { wallEmissivity_ = std::move(f); }
 
 protected:
     const fv::volScalarField* Qdot_ = nullptr;
+    WallEmissivityFn wallEmissivity_;
     const Array<scalar>*aDisp_ = nullptr, *EDisp_ = nullptr;
 
     explicit Radiation(long long solverFreq) : solverFreq_(solverFreq) {}

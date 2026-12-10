@@ -74,6 +74,14 @@ using std::sqrt;
 using std::tan;
 using std::tanh;
 inline scalar sqr(scalar x) { return x * x; }
+inline scalar pow3(scalar x) { return x * sqr(x); }
+inline scalar pow4(scalar x) { return sqr(sqr(x)); }
+inline scalar pow5(scalar x) { return x * pow4(x); }
+inline scalar pow6(scalar x) { return pow3(sqr(x)); }
+inline scalar pow025(scalar x) { return std::sqrt(std::sqrt(x)); }
+// OpenFOAM's Zero: constructs zero values and fields.
+struct zero {};
+inline constexpr zero Zero{};
 inline scalar mag(scalar x) { return std::fabs(x); }
 inline scalar magSqr(scalar x) { return x * x; }
 inline scalar sign(scalar x) { return x >= 0 ? 1.0 : -1.0; }
@@ -100,6 +108,7 @@ public:
     static const vector one;
 
     vector() = default;
+    constexpr vector(Foam::zero) {}
     constexpr vector(scalar x, scalar y, scalar z) : v_{x, y, z} {}
 
     scalar& x() { return v_[0]; }
@@ -123,6 +132,7 @@ private:
     scalar v_[3] = {0, 0, 0};
 };
 inline const vector vector::zero(0, 0, 0);
+using point = vector;
 inline const vector vector::one(1, 1, 1);
 
 inline vector operator+(const vector& a, const vector& b) { return {a.x() + b.x(), a.y() + b.y(), a.z() + b.z()}; }
@@ -157,6 +167,33 @@ inline vector min(const vector& a, const vector& b) {
     return {min(a.x(), b.x()), min(a.y(), b.y()), min(a.z(), b.z())};
 }
 
+// diagTensor (xx, yy, zz): scaling and output.
+class diagTensor {
+public:
+    diagTensor() = default;
+    constexpr diagTensor(Foam::zero) {}
+    constexpr diagTensor(scalar xx, scalar yy, scalar zz) : v_{xx, yy, zz} {}
+    scalar& xx() { return v_[0]; }
+    scalar& yy() { return v_[1]; }
+    scalar& zz() { return v_[2]; }
+    scalar xx() const { return v_[0]; }
+    scalar yy() const { return v_[1]; }
+    scalar zz() const { return v_[2]; }
+    scalar operator[](direction d) const { return v_[d]; }
+
+private:
+    scalar v_[3] = {0, 0, 0};
+};
+inline diagTensor operator*(scalar s, const diagTensor& t) { return {s * t.xx(), s * t.yy(), s * t.zz()}; }
+inline diagTensor operator*(const diagTensor& t, scalar s) { return {t.xx() * s, t.yy() * s, t.zz() * s}; }
+inline diagTensor operator/(const diagTensor& t, scalar s) { return {t.xx() / s, t.yy() / s, t.zz() / s}; }
+inline diagTensor operator+(const diagTensor& a, const diagTensor& b) {
+    return {a.xx() + b.xx(), a.yy() + b.yy(), a.zz() + b.zz()};
+}
+inline vector operator&(const diagTensor& t, const vector& v) {
+    return {t.xx() * v.x(), t.yy() * v.y(), t.zz() * v.z()};
+}
+
 // ------------------------------------------------------------- output
 namespace detail {
 inline VelaCodedContext*& context() {
@@ -168,6 +205,8 @@ inline VelaCodedContext*& context() {
 class Ostream {
 public:
     explicit Ostream(bool masterOnly) : masterOnly_(masterOnly) {}
+    // A stream into `sink` (#codeStream's os), scalars at `precision` digits.
+    Ostream(std::string* sink, int precision) : masterOnly_(false), sink_(sink), precision_(precision) {}
     template <class T>
     Ostream& operator<<(const T& x) {
         put(x);
@@ -178,23 +217,31 @@ public:
         const std::string s = buf_.str();
         buf_.str("");
         if (s.empty()) return;
+        if (sink_) {
+            *sink_ += s;
+            return;
+        }
         if (VelaCodedContext* c = detail::context(); c && c->log) c->log(s.c_str());
     }
+    int precision() const { return precision_; }
 
 private:
     void put(const vector& v) { buf_ << '(' << fmt(v.x()) << ' ' << fmt(v.y()) << ' ' << fmt(v.z()) << ')'; }
+    void put(const diagTensor& t) { buf_ << '(' << fmt(t.xx()) << ' ' << fmt(t.yy()) << ' ' << fmt(t.zz()) << ')'; }
     void put(scalar s) { buf_ << fmt(s); }
     void put(float s) { buf_ << fmt(s); }
     template <class T>
     void put(const T& x) {
         buf_ << x;
     }
-    static std::string fmt(scalar s) {
-        char b[32];
-        std::snprintf(b, sizeof b, "%.6g", s);
+    std::string fmt(scalar s) const {
+        char b[48];
+        std::snprintf(b, sizeof b, "%.*g", precision_, s);
         return b;
     }
     bool masterOnly_;
+    std::string* sink_ = nullptr;
+    int precision_ = 6;
     std::ostringstream buf_;
 };
 inline Ostream& endl(Ostream& os) {
@@ -260,6 +307,7 @@ template <class T>
 class Field;
 using scalarField = Field<scalar>;
 using vectorField = Field<vector>;
+using pointField = Field<vector>;
 using labelList = std::vector<label>;
 
 template <class T>
@@ -270,6 +318,7 @@ public:
     Field() = default;
     explicit Field(label n) : v_(static_cast<std::size_t>(n), T{}) {}
     Field(label n, const T& v) : v_(static_cast<std::size_t>(n), v) {}
+    Field(label n, Foam::zero) : v_(static_cast<std::size_t>(n), zeroValue()) {}
     Field(std::initializer_list<T> l) : v_(l) {}
 
     label size() const { return static_cast<label>(v_.size()); }
@@ -325,8 +374,38 @@ public:
     }
 
 private:
+    static T zeroValue() {
+        if constexpr (std::is_arithmetic_v<T>)
+            return T(0);
+        else
+            return T(Zero);
+    }
     std::vector<T> v_;
 };
+
+// OpenFOAM's list output: N{v} when uniform, N(...) on one line up to 10
+// values, else one value per line.
+template <class T>
+Ostream& operator<<(Ostream& os, const Field<T>& f) {
+    const label n = f.size();
+    bool uniform = n > 1;
+    for (label i = 1; uniform && i < n; ++i) uniform = f[i] == f[0];
+    if (uniform) {
+        os << n << '{' << f[0] << '}';
+    } else if (n <= 10) {
+        os << n << '(';
+        for (label i = 0; i < n; ++i) {
+            if (i) os << ' ';
+            os << f[i];
+        }
+        os << ')';
+    } else {
+        os << '\n' << n << '\n' << '(' << '\n';
+        for (label i = 0; i < n; ++i) os << f[i] << '\n';
+        os << ')' << '\n';
+    }
+    return os;
+}
 
 // Field size check (OpenFOAM stops on mismatched sizes too).
 template <class A, class B>
@@ -1456,6 +1535,31 @@ protected:
 };
 
 }  // namespace Foam
+
+// #codeStream: runs the code with `os` writing into the text handed back
+// through c->streamOut.
+template <class F>
+int velaCodedStreamRun(VelaCodedContext* c, F&& body) {
+    if (c->abiVersion != VELA_CODED_ABI) return 2;
+    Foam::detail::context() = c;
+    try {
+        std::string text;
+        {
+            Foam::Ostream os(&text, c->streamPrecision);
+            body(os);
+            os.flush();
+        }
+        c->streamOut(c->host, text.c_str());
+        Foam::Info.flush();
+        Foam::Pout.flush();
+    } catch (const std::exception& e) {
+        std::snprintf(c->error, static_cast<std::size_t>(c->errorSize), "%s", e.what());
+        Foam::detail::context() = nullptr;
+        return 1;
+    }
+    Foam::detail::context() = nullptr;
+    return 0;
+}
 
 // Runs the generated code with error capture; used by the generated source.
 // Body is the generated class: updateCoeffs() for conditions, addSup(),
