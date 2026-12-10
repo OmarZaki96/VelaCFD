@@ -161,7 +161,8 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
         (void)dict.getOrDefault<double>("kappa", 0.0);
         (void)dict.getOrDefault<double>("rhoInf", 0.0);
         if (phiName_ == host.phi().name() || !host.context().registry().surfaceScalar(phiName_))
-            io::refuse("functionObjects", dict.path() + ": energyTransport with phaseThermos needs the mass flux (phi " +
+            io::refuse("functionObjects", dict.path() +
+                                              ": energyTransport with phaseThermos needs the mass flux (phi " +
                                               "rhoPhi) of a VOF solver");
         if (!host.findScalarField(rhoName_))
             io::refuse("functionObjects", dict.path() + ": energyTransport: no density field " + rhoName_);
@@ -222,8 +223,8 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
         }
         const io::Case& c = host.caseRef();
         if (!c.hasField(fieldName_, host.startTimeName()))
-            throw std::runtime_error("function object " + name_ + ": cannot find field file " +
-                                     host.startTimeName() + "/" + fieldName_);
+            throw std::runtime_error("function object " + name_ + ": cannot find field file " + host.startTimeName() +
+                                     "/" + fieldName_);
         data_ = c.readField(fieldName_, host.startTimeName());
         s_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data_));
         s_->correctBoundaryConditions();
@@ -424,8 +425,7 @@ void EnergyTransport::executeMultiphase() {
             const scalar* r = rhoCp_.data();
             const scalar* r0 = rhoCp0.data();
             const scalar* dv = divRhoCpPhi.internal().data();
-            parallel_for(
-                nc, VELA_LAMBDA(label c) { D[c] -= v.m.V[c] * (rDt * (r[c] - r0[c]) + dv[c]); });
+            parallel_for(nc, VELA_LAMBDA(label c) { D[c] -= v.m.V[c] * (rDt * (r[c] - r0[c]) + dv[c]); });
         }
         M -= fv::fvm::laplacian(kappaEff, s, ls, schemes.grad("grad(" + schemesField_ + ")"));
         if (viscousDissipation_) {
