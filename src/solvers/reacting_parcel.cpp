@@ -98,7 +98,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     }
     if (!spray) {
         // createSurfaceFilmModel.H (after the clouds).
-        film_ = SurfaceFilm::New(case_, ctx, g_, SurfaceFilm::Primary{U_.get(), pt_, rho_.get(), &thermo_->T()},
+        film_ = SurfaceFilm::New(case_, ctx, g_,
+                                 SurfaceFilm::Primary{U_.get(), pt_, rho_.get(), &thermo_->T(), thermo_.get()},
                                  startTimeName_, log_);
     }
     reportNotices(false);
@@ -142,9 +143,11 @@ void ReactingParcelSolver::evolveCloud() {
 
 void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
     // == rho*(U & g) + parcels.Sh(he) + Qdot
+    // (+ surfaceFilm.Sh())
     if (!cloud_->coupled()) {
         addBuoyancyEnergySource(E);
         ReactingSolver::addEnergySource(E);
+        if (filmSh_.size()) addFilmSources(E, filmSh_);
         return;
     }
     // OpenFOAM sums the right-hand side first (parcels.Sh(he) is a matrix:
@@ -194,6 +197,7 @@ void ReactingParcelSolver::addEnergySource(fv::fvScalarMatrix& E) {
             D[c] -= rd;
             S[c] -= rs;
         });
+    if (filmSh_.size()) addFilmSources(E, filmSh_);
 }
 
 void ReactingParcelSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
@@ -233,7 +237,16 @@ void ReactingParcelSolver::addMomentumSource(fv::fvVectorMatrix& UEqn) {
 }
 
 void ReactingParcelSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
-    // == parcels.SYi(i, Yi)
+    // == parcels.SYi(i, Yi) + surfaceFilm.Srho(i)
+    if (film_ && filmSrho_.size() && specie == film_->vapourSpecie()) {
+        if (cloud_->coupled()) addCloudSpecieSource(eqn, specie);
+        addFilmSources(eqn, filmSrho_);
+        return;
+    }
+    addCloudSpecieSource(eqn, specie);
+}
+
+void ReactingParcelSolver::addCloudSpecieSource(fv::fvScalarMatrix& eqn, label specie) {
     if (!cloud_->coupled()) return;
     const label nc = ctx_->nCells();
     const FvMeshView m = ctx_->mesh().view();
@@ -259,15 +272,66 @@ void ReactingParcelSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label 
         });
 }
 
-void ReactingParcelSolver::updateMassSources() {
-    // Sum of the specie sources of the last evolve.
-    if (!cloud_->coupled()) {
-        continuitySource_ = continuitySuSp_ = nullptr;
-        return;
+void ReactingParcelSolver::updateFilmSources() {
+    // thermoSingleLayer::Srho() and Sh() of the film's last step (cells,
+    // per unit volume and time).
+    if (!film_->phaseChange()) return;
+    {
+        // primaryMassTrans on the film's primary patch for the film wall
+        // functions (nutkFilmWallFunction, alphatFilmWallFunction).
+        const label nIn = ctx_->nInternalFaces();
+        const Patch& pp = ctx_->patches()[static_cast<std::size_t>(film_->primaryPatch())];
+        const std::vector<scalar> pm = film_->primaryPatchMassTransfer();
+        std::vector<scalar> mb(static_cast<std::size_t>(ctx_->nBoundaryFaces()), scalar(0));
+        for (label j = 0; j < pp.size; ++j)
+            mb[static_cast<std::size_t>(pp.start + j - nIn)] = pm[static_cast<std::size_t>(j)];
+        Array<scalar> a;
+        a.assign(mb);
+        setWallMassTransfer(a);
     }
     const label nc = ctx_->nCells();
-    const int ns = static_cast<int>(thermo_->nSpecies());
+    std::vector<double> sr(static_cast<std::size_t>(nc), 0.0), sh(static_cast<std::size_t>(nc), 0.0);
+    film_->addPrimarySources(time_->deltaT(), sr, sh);
+    std::vector<scalar> a(sr.begin(), sr.end()), b(sh.begin(), sh.end());
+    filmSrho_.assign(a);
+    filmSh_.assign(b);
+}
+
+void ReactingParcelSolver::addFilmSources(fv::fvScalarMatrix& eqn, const Array<scalar>& src) const {
+    // == surfaceFilm.Srho(i) / Sh(): V src moved into the source.
     const FvMeshView m = ctx_->mesh().view();
+    const scalar* s = src.data();
+    scalar* S = eqn.source().data();
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * s[c]; });
+}
+
+void ReactingParcelSolver::updateMassSources() {
+    // Sum of the specie sources of the last evolve, plus the film's
+    // (explicit: surfaceFilm.Srho()).
+    const bool film = filmSrho_.size() > 0;
+    const label nc = ctx_->nCells();
+    const FvMeshView m = ctx_->mesh().view();
+    if (film && filmSrcV_.size() != nc) {
+        filmSrcV_ = Array<scalar>(nc);
+        SrhoAll_ = Array<scalar>(nc);
+    }
+    if (!cloud_->coupled()) {
+        continuitySuSp_ = nullptr;
+        continuitySource_ = nullptr;
+        if (film) {
+            const scalar* fs = filmSrho_.data();
+            scalar* v = filmSrcV_.data();
+            scalar* all = SrhoAll_.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    v[c] = m.V[c] * fs[c];
+                    all[c] = fs[c];
+                });
+            continuitySource_ = filmSrcV_.data();
+        }
+        return;
+    }
+    const int ns = static_cast<int>(thermo_->nSpecies());
     const scalar dt = static_cast<scalar>(time_->deltaT());
     if (Srho_.size() != nc) {
         Srho_ = Array<scalar>(nc);
@@ -287,6 +351,21 @@ void ReactingParcelSolver::updateMassSources() {
         });
     continuitySource_ = semi ? nullptr : rhoSrc_.data();
     continuitySuSp_ = semi ? Srho_.data() : nullptr;
+    if (film) {
+        const scalar* fs = filmSrho_.data();
+        scalar* v = filmSrcV_.data();
+        scalar* all = SrhoAll_.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                v[c] = m.V[c] * fs[c];
+                all[c] = sr[c] + fs[c];
+            });
+        if (semi) {
+            continuitySource_ = filmSrcV_.data();
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { rs[c] += v[c]; });
+        }
+    }
 }
 
 void ReactingParcelSolver::addWriteData(std::vector<io::FieldData>& data) const {
@@ -303,6 +382,7 @@ void ReactingParcelSolver::step() {
     evolveCloud();
     if (film_) {
         film_->evolve(time_->deltaT(), time_->writeTime());
+        updateFilmSources();
         profileMark("surface film");
     }
     const io::Dictionary& d = algorithmDict();
@@ -318,7 +398,7 @@ void ReactingParcelSolver::step() {
     o.parcelPRgh = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     updateMassSources();
-    o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    o.Srho = SrhoAll_.size() ? SrhoAll_.data() : (cloud_->coupled() ? Srho_.data() : nullptr);
     if (nOuter <= 1) solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (nOuter > 1) log_ << "PIMPLE: iteration " << outer << "\n";

@@ -24,6 +24,7 @@
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 #include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::solvers {
@@ -390,6 +391,86 @@ void energyKernel(const FvMeshView m, EnergyTerms t, scalar* diag, scalar* src) 
         });
 }
 
+// standardPhaseChange::correctModel: the mass evaporated (or boiled) per
+// cell this step, limited to the mass above a film of thickness deltaMin,
+// added to dMass, and dm hs (dm unlimited) to dEnergy.
+struct PhaseChangeTerms {
+    double deltaMin, L, TbFactor, Wliq, Wvap, dt;
+    thermo::LiquidProperties liq;
+    const scalar *delta, *pP, *T, *hs, *rho, *rhoP, *muP, *magSf, *YInf;
+    const Vec3 *Up, *U;
+};
+void phaseChangeKernel(label n, PhaseChangeTerms t, const scalar* avail, scalar* dMass, scalar* dEnergy) {
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            const double limMass =
+                std::max(0.0, static_cast<double>(avail[c]) -
+                                  t.deltaMin * static_cast<double>(t.rho[c]) * static_cast<double>(t.magSf[c]));
+            if (static_cast<double>(t.delta[c]) > t.deltaMin) {
+                double dm = 0;
+                const double pc = t.pP[c];
+                const double Tc = t.T[c];
+                const double Tb = t.liq.pvInvert(pc);
+                const double Tloc = std::min(t.TbFactor * Tb, std::max(200.0, Tc));
+                const double pSat = t.liq.pv(Tloc);
+                const double hVap = t.liq.hl(Tloc);
+                if (pSat >= 0.95 * pc) {
+                    // Boiling.
+                    const double Cp = t.liq.Cp(Tloc);
+                    const double Tcorr = std::max(0.0, Tc - Tb);
+                    dm = limMass * Cp * Tcorr / hVap;
+                } else {
+                    const double rhoInf = t.rhoP[c];
+                    const double muInf = t.muP[c];
+                    // UPrimary - Us, Us = sqrt(2) U (laminar film).
+                    const Vec3 us = static_cast<scalar>(1.4142135623730951) * t.U[c];
+                    const double dU = static_cast<double>(mag(t.Up[c] - us));
+                    const double Re = rhoInf * dU * t.L / muInf;
+                    const double Ys = t.Wliq * pSat / (t.Wliq * pSat + t.Wvap * (pc - pSat));
+                    const double Dab = t.liq.D(pc, Tloc);
+                    const double Sc = muInf / (rhoInf * (Dab + static_cast<double>(kRootVSmall)));
+                    const double Sh =
+                        Re < 5.0e5 ? 0.664 * std::sqrt(Re) * std::cbrt(Sc) : 0.037 * std::pow(Re, 0.8) * std::cbrt(Sc);
+                    const double hm = Sh * Dab / (t.L + static_cast<double>(kRootVSmall));
+                    dm = t.dt * static_cast<double>(t.magSf[c]) * rhoInf * hm * (Ys - static_cast<double>(t.YInf[c])) /
+                         (1.0 - Ys);
+                }
+                dMass[c] = static_cast<scalar>(static_cast<double>(dMass[c]) + std::min(limMass, std::max(dm, 0.0)));
+                dEnergy[c] = static_cast<scalar>(static_cast<double>(dEnergy[c]) + dm * static_cast<double>(t.hs[c]));
+            }
+        });
+}
+
+// After the phase change (cells): availableMass -= dMass; the vapour
+// recoil pressure pSp -= (rMagSfDt dMass)^2/(2 rhoPrimary); rhoSp +=
+// rMagSfDt dMass; hsSp += rMagSfDt dEnergy, rMagSfDt = (1/dt)/magSf.
+void phaseChangeSourcesKernel(label n, scalar rDt, const scalar* magSf, const scalar* rhoP, const scalar* dMass,
+                              const scalar* dEnergy, scalar* avail, scalar* pSp, scalar* rhoSp, scalar* hsSp) {
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            avail[c] -= dMass[c];
+            const scalar r = rDt / magSf[c];
+            const scalar x = r * dMass[c];
+            pSp[c] -= x * x / (scalar(2) * rhoP[c]);
+            rhoSp[c] += r * dMass[c];
+            hsSp[c] += r * dEnergy[c];
+        });
+}
+
+// The same on the boundary faces of pSp and rhoSp: dMass and magSf take
+// their face cells' values (zeroGradient), rhoPrimary its boundary value.
+void phaseChangeBoundaryKernel(const FvMeshView m, label nBoundary, scalar rDt, const scalar* magSf,
+                               const scalar* rhoPB, const scalar* dMass, scalar* pSpB, scalar* rhoSpB) {
+    parallel_for(
+        nBoundary, VELA_LAMBDA(label b) {
+            const label c = m.owner[m.nInternalFaces + b];
+            const scalar r = rDt / magSf[c];
+            const scalar x = r * dMass[c];
+            pSpB[b] -= x * x / (scalar(2) * rhoPB[b]);
+            rhoSpB[b] += r * dMass[c];
+        });
+}
+
 // face::areaNormal (triangles from the vertex average) of a polyMesh face.
 Vec3 areaNormal(const PolyMesh& m, label f) {
     const label n = m.faceSize(f);
@@ -496,6 +577,17 @@ struct SurfaceFilm::Impl {
     std::unique_ptr<fv::volScalarField> rhoSp, pSp, hsSpF;
     std::unique_ptr<fv::volVectorField> USp;
     double addedStored = 0, addedSince = 0;
+    // standardPhaseChange (thermoSingleLayer): the mass leaving the film per
+    // cell this step (primaryMassTrans) and its energy (primaryEnergyTrans),
+    // the primary vapour mass fraction and viscosity next to the wall.
+    bool phaseChange = false;
+    double pcDeltaMin = 0, pcL = 0, pcTbFactor = 1.1, Wvap = 0;
+    bool YInfZero = false;
+    label vapId = -1;
+    std::unique_ptr<fv::volScalarField> muP, YvP;
+    Array<scalar> availMass, pmt, pet, zeroC;
+    double pcLatest = 0, pcSince = 0, pcStored = 0;      // phase change mass
+    double transferredSince = 0, transferredStored = 0;  // transferModelList massTransferred
 
     Impl(const fv::FvContext& c, const Primary& p, std::ostream& l) : pctx(c), prim(p), log(l) {}
 
@@ -558,6 +650,12 @@ struct SurfaceFilm::Impl {
         push(USpK, *USp);
         push(pSpK, *pSp);
         if (thermo) push(hsSpK, *hsSpF);
+    }
+    // transferPrimaryRegionThermoFields of the phase change: thermo:mu and
+    // the vapour mass fraction next to the wall.
+    void transferPhaseChangeFields() {
+        transfer(prim.thermo->mu(), *muP);
+        transfer(prim.thermo->Y(vapId), *YvP);
     }
     void resetSources() {
         std::fill(rhoSpH.begin(), rhoSpH.end(), 0.0);
@@ -646,6 +744,57 @@ struct SurfaceFilm::Impl {
         // correctThermoFields: T has not changed, nor have the properties.
         updateMu();
         updateSurfaceTemperatures();
+    }
+
+    // updateSubmodels of thermoSingleLayer with standardPhaseChange:
+    // phaseChange.correct, the vapour recoil pressure, transfer.correct
+    // (no transfer models: the mass transferred to the primary region is
+    // accumulated) and the film sources.
+    void correctPhaseChange(double deltaT, scalar rDt, bool writeTime) {
+        const label nc = ctx->nCells();
+        PhaseChangeTerms t;
+        t.deltaMin = pcDeltaMin;
+        t.L = pcL;
+        t.TbFactor = pcTbFactor;
+        t.Wliq = liq.W;
+        t.Wvap = Wvap;
+        t.dt = deltaT;
+        t.liq = liq;
+        t.delta = delta->internal().data();
+        t.pP = pP->internal().data();
+        t.T = T->internal().data();
+        t.hs = hs->internal().data();
+        t.rho = rho->internal().data();
+        t.rhoP = rhoP->internal().data();
+        t.muP = muP->internal().data();
+        t.magSf = magSfC.data();
+        t.YInf = YInfZero ? zeroC.data() : YvP->internal().data();
+        t.Up = Up->internal().data();
+        t.U = U->internal().data();
+        phaseChangeKernel(nc, t, availMass.data(), pmt.data(), pet.data());
+        // phaseChangeModel::correct: the mass of this step (sum over the
+        // cells in order) and its totals.
+        double latest = 0;
+        for (scalar v : pmt.toHost()) latest += static_cast<double>(v);
+        pcLatest = latest;
+        pcSince += latest;
+        if (writeTime) {
+            pcStored += pcSince;
+            pcSince = 0;
+        }
+        phaseChangeSourcesKernel(nc, rDt, magSfC.data(), rhoP->internal().data(), pmt.data(), pet.data(),
+                                 availMass.data(), pSp->internal().data(), rhoSp->internal().data(),
+                                 hsSpF->internal().data());
+        phaseChangeBoundaryKernel(view(), nb(), rDt, magSfC.data(), rhoP->boundary().data(), pmt.data(),
+                                  pSp->boundary().data(), rhoSp->boundary().data());
+        // transferModelList::correct: the coupled patch's values (the face
+        // cells') summed.
+        const Patch& p = patch(coupled);
+        const std::vector<scalar> m = pmt.toHost();
+        const std::vector<label>& own = hOwner;
+        for (label k = 0; k < p.size; ++k)
+            transferredSince +=
+                static_cast<double>(m[static_cast<std::size_t>(own[static_cast<std::size_t>(p.start + k)])]);
     }
 
     // Uw on the cells: U's values on the coupled patch, projected.
@@ -1033,9 +1182,33 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
             im.hDry = static_cast<scalar>(co.get<double>("hydrophilicDryScale")) * im.deltaWet;
             im.hWet = static_cast<scalar>(co.get<double>("hydrophilicWetScale")) * im.deltaWet;
         }
-        for (const char* k : {"phaseChangeModel", "radiationModel"}) {
-            const std::string v = co.get<std::string>(k);
-            if (v != "none") io::refuse("surfaceFilmProperties", where + k + " " + v + " is not supported yet");
+        {
+            const std::string v = co.get<std::string>("radiationModel");
+            if (v != "none")
+                io::refuse("surfaceFilmProperties", where + "radiationModel " + v + " is not supported yet");
+        }
+        {
+            const std::string v = co.get<std::string>("phaseChangeModel");
+            if (v == "standardPhaseChange") {
+                const io::Dictionary& pc = co.subDict("standardPhaseChangeCoeffs");
+                im.phaseChange = true;
+                im.pcDeltaMin = pc.get<double>("deltaMin");
+                im.pcL = pc.get<double>("L");
+                im.pcTbFactor = pc.getOrDefault<double>("TbFactor", 1.1);
+                im.YInfZero = pc.getOrDefault<bool>("YInfZero", false);
+                // The vapour: the carrier specie of the film liquid's name.
+                const thermo::FluidThermo* gas = fields.thermo;
+                if (gas)
+                    for (std::size_t i = 0; i < gas->settings().species.size(); ++i)
+                        if (gas->settings().species[i] == name) im.vapId = static_cast<label>(i);
+                if (im.vapId < 0)
+                    io::refuse("surfaceFilmProperties",
+                               where + "standardPhaseChange: the film liquid " + name + " is not a carrier specie");
+                im.Wvap = static_cast<double>(gas->settings().speciesProps[static_cast<std::size_t>(im.vapId)].W);
+            } else if (v != "none") {
+                io::refuse("surfaceFilmProperties", where + "phaseChangeModel " + v +
+                                                        " is not supported yet (none and standardPhaseChange are)");
+            }
         }
         const auto htc = [&](const char* k) {
             const io::Dictionary& d = co.subDict(k);
@@ -1146,6 +1319,15 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         if (io::fileExists(f)) {
             const io::Dictionary op = io::readDictionary(f, im.rc->parseOptions());
             im.addedStored = op.getOrDefault<double>("addedMassTotal", 0.0);
+            if (const io::Dictionary* pc = op.findDict("phaseChangeModel"))
+                if (const io::Dictionary* sp = pc->findDict("standardPhaseChange"))
+                    im.pcStored = sp->getOrDefault<double>("phaseChangeMass", 0.0);
+            if (const io::Dictionary* tm = op.findDict("transferModelList")) {
+                if (tm->found("massTransferred")) {
+                    const std::vector<double> m = tm->get<std::vector<double>>("massTransferred");
+                    if (!m.empty()) im.transferredStored = m[0];
+                }
+            }
             markAllUsed(op);
         }
     }
@@ -1174,6 +1356,17 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         mem::copyBackendToBackend(im.Tw.data(), im.T->internal().data(),
                                   static_cast<std::size_t>(ctx.nCells()) * sizeof(scalar));
         im.hsSpF = calc("hsSp");
+        if (im.phaseChange) {
+            im.muP = calc("thermo:mu");
+            im.YvP = calc(fields.thermo->settings().species[static_cast<std::size_t>(im.vapId)]);
+            im.availMass = Array<scalar>(ctx.nCells());
+            im.pmt = Array<scalar>(ctx.nCells());
+            im.pet = Array<scalar>(ctx.nCells());
+            im.zeroC = Array<scalar>(ctx.nCells());
+            fillKernel(ctx.nCells(), scalar(0), im.pmt.data());
+            fillKernel(ctx.nCells(), scalar(0), im.pet.data());
+            fillKernel(ctx.nCells(), scalar(0), im.zeroC.data());
+        }
         im.hsSolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "hf")));
     }
     im.deltaSolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "deltaf")));
@@ -1184,6 +1377,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     im.transfer(*fields.p, *im.pP);
     im.transfer(*fields.rho, *im.rhoP);
     if (im.thermo) im.transfer(*fields.T, *im.TP);
+    if (im.phaseChange) im.transferPhaseChangeFields();
     im.updateAlpha();
     if (im.thermo) {
         im.thermoProps();
@@ -1254,6 +1448,49 @@ void SurfaceFilm::addSources(label primaryFace, double mass, const Vec3& momentu
     im.addedSince += mass;
 }
 
+bool SurfaceFilm::phaseChange() const { return impl_->phaseChange; }
+
+label SurfaceFilm::vapourSpecie() const { return impl_->vapId; }
+
+void SurfaceFilm::addPrimarySources(double deltaT, std::vector<double>& srho, std::vector<double>& sh) const {
+    const Impl& im = *impl_;
+    if (!im.phaseChange) return;
+    // primaryMassTrans and primaryEnergyTrans on the coupled patch (their
+    // face cells' values), in the primary patch's face order.
+    const label npc = im.pctx.nCells();
+    Array<scalar> Vd(npc);
+    mem::copyBackendToBackend(Vd.data(), im.pctx.mesh().view().V, static_cast<std::size_t>(npc) * sizeof(scalar));
+    const std::vector<scalar> V = Vd.toHost();
+    const std::vector<scalar> m = im.pmt.toHost();
+    const std::vector<scalar> e = im.pet.toHost();
+    const std::vector<label> pc = im.primCell.toHost();
+    const Patch& cp = im.patch(im.coupled);
+    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
+    for (label j = 0; j < pp.size; ++j) {
+        const auto it = im.faceToK.find(pp.start + j);
+        if (it == im.faceToK.end()) continue;
+        const auto k = static_cast<std::size_t>(it->second);
+        const auto fc = static_cast<std::size_t>(im.hOwner[static_cast<std::size_t>(cp.start + it->second)]);
+        const auto c = static_cast<std::size_t>(pc[k]);
+        srho[c] += static_cast<double>(m[fc]) / (static_cast<double>(V[c]) * deltaT);
+        sh[c] += static_cast<double>(e[fc]) / (static_cast<double>(V[c]) * deltaT);
+    }
+}
+
+std::vector<scalar> SurfaceFilm::primaryPatchMassTransfer() const {
+    const Impl& im = *impl_;
+    const Patch& cp = im.patch(im.coupled);
+    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
+    std::vector<scalar> out(static_cast<std::size_t>(pp.size), scalar(0));
+    if (!im.phaseChange) return out;
+    const std::vector<scalar> m = im.pmt.toHost();
+    const std::vector<label> pf = im.primFace.toHost();
+    for (label k = 0; k < cp.size; ++k)
+        out[static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start)] =
+            m[static_cast<std::size_t>(im.hOwner[static_cast<std::size_t>(cp.start + k)])];
+    return out;
+}
+
 std::vector<scalar> SurfaceFilm::primaryPatchDelta() const {
     const Impl& im = *impl_;
     const Patch& cp = im.patch(im.coupled);
@@ -1291,6 +1528,7 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
     im.transfer(*im.prim.rho, *im.rhoP);
     if (im.thermo) {
         im.transfer(*im.prim.T, *im.TP);
+        if (im.phaseChange) im.transferPhaseChangeFields();
         im.thermoProps();
     } else {
         im.setUniform(*im.rho, im.rho0);
@@ -1304,10 +1542,18 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
     }
     im.updateSurfaceVelocities();
     im.updateAlpha();
+    if (im.phaseChange) {
+        // availableMass = mass() = deltaRho magSf; primaryMassTrans and
+        // primaryEnergyTrans = 0.
+        productKernel(nc, im.deltaRho->internal().data(), im.magSfC.data(), im.availMass.data());
+        fillKernel(nc, scalar(0), im.pmt.data());
+        fillKernel(nc, scalar(0), im.pet.data());
+    }
 
     // evolveRegion (thermoSingleLayer: continuity before and after the
     // submodels).
     im.solveContinuity(rDt);
+    if (im.phaseChange) im.correctPhaseChange(deltaT, rDt, writeTime);
     if (im.thermo) im.solveContinuity(rDt);
     gravityKernel(nc, im.g, im.rho->internal().data(), im.nHat.data(), im.pp->internal().data(),
                   im.rhoGTan->internal().data());
@@ -1487,7 +1733,11 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
                << "    injected mass      = 0\n"
                << "      - patch: " << cname << ": 0\n"
                << "    transferred mass      = 0\n"
-               << "      - patch: " << cname << ": 0\n";
+               << "      - patch: " << cname << ": " << fmt(im.transferredStored + im.transferredSince, p) << "\n";
+        if (writeTime) {
+            im.transferredStored += im.transferredSince;
+            im.transferredSince = 0;
+        }
         if (im.thermo) {
             const std::vector<scalar> t = im.T->internal().toHost();
             double tmin = 1e300, tmax = -1e300, tsum = 0;
@@ -1498,8 +1748,8 @@ void SurfaceFilm::evolve(double deltaT, bool writeTime) {
             }
             im.log << "    min/mean/max(T)    = " << fmt(tmin, p) << ", "
                    << fmt(tsum / static_cast<double>(t.size()), p) << ", " << fmt(tmax, p) << "\n"
-                   << "    mass phase change  = 0\n"
-                   << "    vapourisation rate = 0\n";
+                   << "    mass phase change  = " << fmt(im.pcStored + im.pcSince, p) << "\n"
+                   << "    vapourisation rate = " << fmt(im.pcLatest / deltaT, p) << "\n";
         }
         im.log << "\n";
     }
@@ -1539,9 +1789,12 @@ void SurfaceFilm::write(double time, long long timeIndex, double deltaT) {
     io::WriteOptions wo;
     std::ofstream os(dir + "/" + im.region + "OutputProperties");
     os << io::fileHeader("dictionary", tn + "/uniform/regionModels/" + im.region, im.region + "OutputProperties", wo)
-       << "addedMassTotal  " << fmt(im.addedStored, im.precision)
-       << ";\n\ninjectionModelList\n{\n    massInjected    1 ( 0 );\n}\n\n"
-       << "transferModelList\n{\n    massTransferred 1 ( 0 );\n}\n\n\n"
+       << "addedMassTotal  " << fmt(im.addedStored, im.precision) << ";\n\n";
+    if (im.phaseChange)
+        os << "phaseChangeModel\n{\n    standardPhaseChange\n    {\n        phaseChangeMass "
+           << fmt(im.pcStored, im.precision) << ";\n    }\n}\n\n";
+    os << "injectionModelList\n{\n    massInjected    1 ( 0 );\n}\n\n"
+       << "transferModelList\n{\n    massTransferred 1 ( " << fmt(im.transferredStored, im.precision) << " );\n}\n\n\n"
        << io::fileFooter();
 }
 
