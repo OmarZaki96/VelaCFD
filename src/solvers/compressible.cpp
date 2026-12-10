@@ -177,6 +177,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
           s.movingMesh = movingMesh || engineMesh;
           s.overset = overset;
           s.engineMesh = engineMesh;
+          // reactingParcelFoam (pressureControl with pRefRequired false):
+          // the transient p_rgh equation gets no reference cell.
+          s.noPressureReference = buoyant && !rhoIO && !overset;
           // rhoPimpleFoam refines meshes too (dynamicRefineFvMesh).
           s.refiningMesh = movingMesh && !engineMesh && !buoyant && !premixed && algorithm == "PIMPLE";
           return s;
