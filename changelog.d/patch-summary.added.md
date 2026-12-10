@@ -1,0 +1,1 @@
+- `vela patchSummary`: OpenFOAM's per-patch boundary condition summary (patch groups, `-expand`, time selection, regions, `-parallel`), matching v1912's log including which condition types it reads as `generic`.

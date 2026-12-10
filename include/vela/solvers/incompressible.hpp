@@ -78,6 +78,8 @@ public:
         index_ = index >= 0 ? index : index_ + 1;
     }
     double endTime() const { return control_.endTime; }
+    // Moves the end time (adjointOptimisationFoam's solver controls).
+    void setEndTime(double t) { control_.endTime = t; }
     const io::ControlDict& control() const { return control_; }
 
 private:
@@ -110,6 +112,9 @@ struct ResumeState {
     std::unique_ptr<functionObjects::Host> foHost;
     std::unique_ptr<functionObjects::FunctionObjectList> functionObjects;
     std::vector<io::FieldData> foFields;
+    // Old-time levels the replaced solver had created: OpenFOAM keeps (and
+    // maps) them, so the rebuilt solver must not create them lazily again.
+    std::vector<std::string> oldTimeLevels;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -130,6 +135,20 @@ struct PressureCorrectorOptions {
     // porousSimpleFoam: its rAU (or trTU) is named "rAU" (scheme
     // laplacian(rAU,p)).
     bool porous = false;
+    // reactingParcelFoam's p_rgh corrector (CompressibleSolver::
+    // correctPressurePRgh): the parcels' mass source Srho (per cell, null:
+    // none) on the right-hand side, no reference level, and the pressure
+    // limits applied after the continuity equation.
+    bool parcelPRgh = false;
+    const scalar* Srho = nullptr;
+    // rhoReactingBuoyantFoam's p_rgh corrector: no reference level, and
+    // correctRho, dpdt and the continuity equation after the solution.
+    bool reactingBuoyant = false;
+    // sprayFoam's pEqn.H (with the legacy reactingFoam corrector): rho =
+    // thermo.rho() clipped to rhoMin / rhoMax and relaxed before and after
+    // the pressure solution, Srho added after the laplacian, no pressure
+    // limits, and the "rho min/max" log line.
+    bool sprayP = false;
 };
 
 // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
@@ -355,6 +374,11 @@ public:
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
+    // Names of the lazily created old-time levels that exist (carried over a
+    // refinement) and their restoration in the rebuilt solver, from the
+    // mapped current values.
+    virtual void oldTimeLevelNames(std::vector<std::string>& /*names*/) const {}
+    virtual void restoreOldTimeLevels(const std::vector<std::string>& /*names*/) {}
     // The fields written at write times.
     std::vector<io::FieldData> collectFieldData(bool snapshot) const;
     // Writes the refined mesh (polyMesh, cellLevel, pointLevel) at write times.
@@ -412,6 +436,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // An engine mesh (coldEngineFoam, XiEngineFoam): the motion of
+        // constant/engineGeometry instead of a dynamicMeshDict.
+        bool engineMesh = false;
         // The velocity and flux of one phase of a multiphase solver
         // (DPMFoam's continuous phase): U.<phase> and phi.<phase>.
         std::string phase = {};

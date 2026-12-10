@@ -335,6 +335,10 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     }
     if (type == "dynamicOversetFvMesh") {
         m->overset_ = true;
+        // dynamicFvMesh keeps the (optional) coefficient dictionary;
+        // dynamicOversetFvMesh reads nothing from it, so an empty one is
+        // used (entries in it stay unread and are reported).
+        dict.findDict(type + "Coeffs");
     } else if (type != "dynamicMotionSolverFvMesh") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
                                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
@@ -483,6 +487,21 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
 }
 
 MeshMotion::MeshMotion() = default;
+
+std::unique_ptr<MeshMotion> MeshMotion::Engine(const std::string& caseDir) {
+    const std::string file = caseDir + "/constant/engineGeometry";
+    if (!std::filesystem::exists(file)) throw std::runtime_error("cannot find " + file);
+    io::ParseOptions po;
+    po.caseDir = caseDir;
+    auto m = std::unique_ptr<MeshMotion>(new MeshMotion);
+    m->dict_ = std::make_unique<io::Dictionary>(io::readDictionary(file, po));
+    io::notices().watch(*m->dict_, "constant/engineGeometry");
+    m->solver_ = "engine";
+    m->coeffs_ = m->dict_.get();
+    m->top_ = m->dict_.get();
+    m->description_ = "engine mesh (constant/engineGeometry)";
+    return m;
+}
 MeshMotion::~MeshMotion() = default;
 
 std::vector<Vec3> MeshMotion::points(double t) const {

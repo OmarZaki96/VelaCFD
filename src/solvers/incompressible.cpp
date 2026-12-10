@@ -1159,6 +1159,13 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
         rAU.correctBoundaryConditions();
     }
+    // potentialFreeSurfaceDyMFoam: rAU = 1/UEqn.A() is kept (written, and
+    // interpolated by CorrectPhi after the next move).
+    if (motionRAU_) {
+        motionRAU_->internal() = rAU.internal().clone();
+        motionRAU_->boundary() = rAU.boundary().clone();
+        if (ctx.nGhosts() > 0) motionRAU_->updateGhosts();
+    }
 
     // HbyA = constrainHbyA(rAU*H, U, p) (trTU & H with pressure-implicit
     // porosity, on the boundary trTU's own values with the extrapolated H).
@@ -1300,7 +1307,15 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             });
     }
     // Once, on every processor: it exchanges the processor halo.
-    if (anyFixedFlux) correctBoundaryKeepingFixedFluxValues(p);
+    // potentialFreeSurfaceFoam: as OpenFOAM's constrainPressure, the other
+    // patch values stay as the last solve (or the start-up assignment
+    // p_gh = p - g.C) left them; only the processor halo is exchanged.
+    if (anyFixedFlux) {
+        if (setup_.pressureName == "p_gh")
+            p.evaluateCoupled();
+        else
+            correctBoundaryKeepingFixedFluxValues(p);
+    }
 
     // Non-orthogonal pressure corrector loop.
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);

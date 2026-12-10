@@ -21,6 +21,8 @@
 #   bubbleColumnEnthalpy    as bubbleColumnLinear with sensible enthalpy
 #                           (hRefConst, dpdt) for air and eRefConst water,
 #                           0.05 s
+#   bubbleColumnMRF         as bubbleColumnLinear with an MRF rotor zone,
+#                           six steps of 1e-3 s (L2 1e-6, see below)
 #   steamInjection          thermal phase change (thermalPhaseChangeTwo-
 #                           PhaseSystem, two-resistance heat transfer to the
 #                           saturation temperature, interfacial mass
@@ -38,6 +40,8 @@
 #   bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace,
 #   bubbleColumnDispersionSwappedFace
 #                           those cases with faceMomentum yes
+#   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace
+#                           granular particle phases (see below)
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -217,6 +221,8 @@ cases+=("bubbleColumnWallDamped 0.02")
 #   bubbleColumnLES         NicenoKEqn (water) and continuousGasKEqn (air),
 #                           the LES tutorial
 #   bubbleColumnSmagorinsky SmagorinskyZhang (water) and Smagorinsky (air)
+#   bubbleColumnKOmegaSST   kOmegaSST in both phases
+#   bubbleColumnKEqn        kEqn (water) and Smagorinsky (air)
 turbFields="k.air k.water nut.air nut.water alphat.air alphat.water"
 c="$WORK/bubbleColumnRAS"
 columnCase "$c" 0.02 0.01 RAS/bubbleColumn
@@ -260,6 +266,22 @@ grep -q "LESModel  *SmagorinskyZhang;" "$c/constant/turbulenceProperties.water" 
 cases+=("bubbleColumnSmagorinsky 0.02")
 extra[bubbleColumnSmagorinsky]="nut.air nut.water alphat.air alphat.water"
 
+# kOmegaSST in both phases (bubbleColumnKEpsilon with omega from epsilon,
+# meshWave wall distance) and kEqn (water) with Smagorinsky (air) on the
+# LES case with the fractions held within [0.01, 0.99], two steps each (one
+# ULP moves OpenFOAM's own velocities by 1e-7 after four).
+for v in KOmegaSST KEqn; do
+    c="$WORK/bubbleColumn$v"
+    rm -rf "$c"
+    if [ $v = KOmegaSST ]; then cp -r "$WORK/bubbleColumnKEpsilon" "$c"; else cp -r "$WORK/bubbleColumnLES" "$c"; fi
+    python3 "$HERE/euler_turbulence_variant.py" "${v/K/k}" "$c"
+    fd -entry endTime -set 0.01 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+    cases+=("bubbleColumn$v 0.01")
+done
+extra[bubbleColumnKOmegaSST]="k.air k.water nut.air nut.water alphat.air alphat.water omega.air omega.water"
+extra[bubbleColumnKEqn]="k.water nut.air nut.water alphat.air alphat.water"
+
 # Turbulent dispersion on bubbleColumnRAS:
 #   bubbleColumnDispersion        Gosman (water in air) and Burns (air in
 #                                 water, residualAlpha 1e-3)
@@ -297,6 +319,39 @@ fd -entry thermoType/thermo -set eRefConst "$c/constant/thermophysicalProperties
 fd -entry mixture/thermodynamics/Tref -set 300 "$c/constant/thermophysicalProperties.water"
 fd -entry mixture/thermodynamics/Eref -set 5000 "$c/constant/thermophysicalProperties.water"
 cases+=("bubbleColumnEnthalpy 0.05")
+
+# MRF: bubbleColumnLinear with a rotor zone (2 rad/s about z) across the
+# middle of the water column, six steps of 1e-3 s. As in twoPhaseEulerFoam's
+# bubbleColumnMRF gate, the rotating zone amplifies round-off quickly (in
+# OpenFOAM alone, a tighter p_rgh tolerance moves the velocities by 2e-7
+# within two tutorial steps), so the comparison is in the L2 norm.
+c="$WORK/bubbleColumnMRF"
+columnCase "$c" 0.006 0.003
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+linearEnergy "$c"
+cat > "$c/system/topoSetDict" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.03 0.3 -1) (0.12 0.6 1); } }
+);
+EOD
+cat > "$c/constant/MRFProperties" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1
+{
+    cellZone rotor;
+    active yes;
+    nonRotatingPatches ();
+    origin (0.075 0.45 0);
+    axis (0 0 1);
+    omega constant 2;
+}
+EOD
+(cd "$c" && of topoSet > log.topoSet 2>&1 && of setsToZones -noFlipMap > log.setsToZones 2>&1) ||
+    { echo "$c: zone generation failed"; exit 1; }
+cases+=("bubbleColumnMRF 0.006")
+gate[bubbleColumnMRF]="--l2:1e-6"
 
 # Thermal phase change: the steamInjection tutorial without the injection
 # (fvOptions) and the time-step table, with faceMomentum no, fixed deltaT
@@ -471,6 +526,65 @@ cases+=("bubbleColumnEvaporating 0.03")
 base[bubbleColumnEvaporating]="$evapFields"
 extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
+
+# Granular phases: the fluidisedBed tutorials (particles in air,
+# GidaspowErgunWenYu drag, Ranz-Marshall heat transfer, implicit phase
+# pressure), 5 steps, with faceMomentum no and yes (as they ship):
+#   fluidisedBed     laminar air, phasePressure particles, virtual mass
+#   fluidisedBedRAS  kEpsilon air, kineticTheory particles (Theta equation,
+#                    Gidaspow viscosity, JohnsonJackson friction); its
+#                    energy convection is linear like the laminar
+#                    tutorial's (limitedLinear on the uniform energy above
+#                    the bed depends on the last bit of each value)
+# The RAS bed's friction stress amplifies round-off (OpenFOAM's own
+# frictional viscosity moves by 7e-8 of its maximum at step 5 when the p_rgh
+# tolerance changes), so the RAS cases are held to 1e-6.
+# fluidisedBedCase dst tutorial
+fluidisedBedCase() {
+    local c=$1
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/$APP/$2" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && for f in 0/*.orig; do cp "$f" "${f%.orig}"; done && blockMesh > log.blockMesh 2>&1 &&
+        of setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry endTime -set 0.001 "$c/system/controlDict"
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set 0.0005 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry PIMPLE/faceMomentum -set no "$c/system/fvSolution"
+    fd -entry 'solvers/"alpha.*"/tolerance' -set 1e-13 "$c/system/fvSolution"
+    fd -entry 'solvers/"alpha.*"/maxIter' -set 5000 "$c/system/fvSolution"
+    fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(h|e).*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }' "$c/system/fvSolution"
+    fd -entry 'solvers/"Theta.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon).*"' -set "$tight" "$c/system/fvSolution"
+    sed -i 's/^\( *"div\\(alpha\(Rho\)\?Phi\.\*,\((h|e)\.\*\|K\.\*\|p\)\\)" *\)Gauss limitedLinear 1;/\1Gauss linear;/' "$c/system/fvSchemes"
+    [ "$(grep -cE '"div\\\(alpha(Rho)?Phi\.\*,(\(h\|e\)\.\*|K\.\*|p)\\\)" +Gauss linear;' "$c/system/fvSchemes")" = 3 ] ||
+        { echo "$c: energy scheme edit failed"; exit 1; }
+}
+bedFields="alpha.particles p_rgh p U.air U.particles T.air T.particles phi.air phi.particles"
+bedUp='s/^\( *rho  *\)2500;/\12502.5;/'
+for n in fluidisedBed fluidisedBedRAS; do
+    if [ $n = fluidisedBed ]; then tut=laminar/fluidisedBed; else tut=RAS/fluidisedBed; fi
+    fluidisedBedCase "$WORK/$n" $tut
+    rm -rf "$WORK/${n}Face"
+    cp -r "$WORK/$n" "$WORK/${n}Face"
+    fd -entry PIMPLE/faceMomentum -set yes "$WORK/${n}Face/system/fvSolution"
+    for m in $n ${n}Face; do
+        cases+=("$m 0.001")
+        [ $n = fluidisedBed ] || gate[$m]=1e-6
+        base[$m]=$bedFields
+        ctrl[$m]=$bedUp
+        tfile[$m]=constant/thermophysicalProperties.particles
+        [ $n = fluidisedBed ] || extra[$m]="Theta.particles k.air epsilon.air nut.air alphat.air nut.particles"
+    done
+done
 
 # faceMomentum yes variants of the interfacial-force cases (face lift, wall
 # lubrication with the swapped pair orientation, wall-damped lift, face

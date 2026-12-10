@@ -7,6 +7,8 @@
 #include <utility>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
+#include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -403,6 +405,25 @@ void fluxKernel(const FvView v, const linalg::LduMatrixView A, const T* psi, con
         });
 }
 
+// b -= upper*(stale - fresh) of component d across the processor faces
+// (the coupled source a segregated vector solve keeps after a topology
+// change of a decomposed run).
+template <class T>
+void staleCoupledSource(const FvView v, label n, int d, const T* st, const T* fr, const scalar* up, scalar* b) {
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label j = v.m.cellFaceOffsets[c]; j < v.m.cellFaceOffsets[c + 1]; ++j) {
+                const label fc = v.m.cellFaces[j];
+                if (fc < v.m.nInternalFaces - v.m.nGhosts || fc >= v.m.nInternalFaces) continue;
+                const label nb = v.m.neighbour[fc];
+                const scalar ds = d == 0 ? st[nb].x - fr[nb].x : d == 1 ? st[nb].y - fr[nb].y : st[nb].z - fr[nb].z;
+                s -= up[fc] * ds;
+            }
+            b[c] += s;
+        });
+}
+
 }  // namespace
 
 template <class T>
@@ -678,7 +699,20 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                         su ? su->data() : nullptr, 0, A_.diag().data(), b.data());
         extractComponent(psi_->internal().data(), x.data(), n, 0);
+        // Jump cyclics: the jump enters as a source (OpenFOAM adds it to
+        // A psi in updateInterfaceMatrix), and the normalisation sees it.
+        Array<scalar> shift;
+        if constexpr (std::is_same_v<T, scalar>) {
+            for (label i = 0; i < psi_->nPatches(); ++i) {
+                const auto* j = dynamic_cast<const JumpCyclicPatchField*>(&psi_->patchField(i));
+                if (!j || !j->owner()) continue;
+                if (shift.size() == 0) fillArray(shift, n, scalar(0));
+                j->addJumpSource(A_, b.data(), shift.data());
+            }
+        }
+        A_.setNormShift(shift.size() ? shift.data() : nullptr);
         linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
+        A_.setNormShift(nullptr);
         perf.fieldName = psi_->name();
         insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);
@@ -705,6 +739,24 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                             su ? su->data() : nullptr, d, ds.back().data(), bs.back().data());
             extractComponent(psi_->internal().data(), xs.back().data(), n, d);
+        }
+        if constexpr (nc == 3) {
+            if (ctx.ghostsPinned(psi_->internal().data())) {
+                // After a topology change of a decomposed run, OpenFOAM's
+                // segregated vector solve adds the coupled boundary source
+                // from the processor patches' stored (mapped) values and
+                // removes it again with the current values across
+                // (fvMatrix::solveSegregated's explicit coupled part): the
+                // difference remains in the source.
+                Array<T> fresh = psi_->internal().clone();
+                ctx.fillGhosts(fresh.data());
+                psi_->updateGhosts();
+                const T* st = psi_->internal().data();
+                const T* fr = fresh.data();
+                const scalar* up = std::as_const(A_).upper().data();
+                for (std::size_t k = 0; k < dirs.size(); ++k)
+                    staleCoupledSource(v, n, dirs[k], st, fr, up, bs[k].data());
+            }
         }
         for (std::size_t k = 0; k < dirs.size(); ++k) {
             xsp.push_back(xs[k].span());

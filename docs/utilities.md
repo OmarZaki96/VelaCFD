@@ -22,11 +22,25 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge and `-detectOnly`; not `-split`) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
+| `vela extrudeToRegionMesh` | extrudeToRegionMesh | done (faceZones; linearNormal, linearDirection) |
+| `vela createExternalCoupledPatchGeometry` | createExternalCoupledPatchGeometry | done |
+| `vela faceAgglomerate` | faceAgglomerate | done |
+| `vela viewFactorsGen` | viewFactorsGen | done |
+| `vela mirrorMesh` | mirrorMesh | done |
+| `vela refineHexMesh` | refineHexMesh | done |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
+| `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
 | `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
+| `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
+| `vela foamListTimes` | foamListTimes | done (uncollated cases) |
+| `vela foamListRegions` | foamListRegions | done |
+| `vela patchSummary` | patchSummary | done |
+| `vela createZeroDirectory` | createZeroDirectory | done |
+| `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
+| `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 
 ## setFields
 
@@ -779,6 +793,194 @@ identical; the 3 `constructFrom surface` calls are refused). Every
 file of the case must hold the same tokens. A must-fail control changes
 the thickness by 3%.
 
+## extrudeToRegionMesh
+
+```bash
+vela extrudeToRegionMesh [-case <dir>] [-region <name>] [-dict <file>] [-overwrite]
+```
+
+Reads `system/extrudeToRegionMeshDict` (or `-dict`) and extrudes the
+listed `faceZones` into layers of cells that form a new region mesh
+(`region`), as OpenFOAM's extrudeToRegionMesh does for wall films and
+pyrolysis panels. The region mesh goes to `<time>/<region>/polyMesh`
+(`constant` with `-overwrite`) with the addressing files
+cellToPatchFaceAddressing, faceToPatchFaceAddressing,
+faceToPatchEdgeAddressing and pointToPatchPointAddressing; empty
+`system/[<mesh region>/]<region>/fvSchemes` and `fvSolution` are written if
+missing. Fields are not touched.
+
+- Zone faces (flipped members reversed) are extruded along the normalised
+  sum of the unit normals of the faces at each point, or with `oneD` along
+  each face's own normal (`nonManifold yes` joins columns across two-face
+  edges). Layers sit at thickness (1 - r^k)/(1 - r^n) for expansion ratio
+  r; `firstCellThickness` is honoured.
+- Region patches: the mesh's patches (side faces go to the patch of the
+  first non-extruded boundary face on their edge), the coupling patches
+  (`<mesh>_to_<region>_<zone>` mappedWall and `<zone>_top` for boundary
+  zones; `..._top` and `..._bottom` mappedWall for internal zones), then
+  `<zone>_side`, `oneDEmptyPatch` and `<zoneA>_to_<zoneB>`
+  nonuniformTransformCyclic pairs between adjacent zones. Empty patches are
+  removed. mappedWall offsets are the face centre differences, as OpenFOAM
+  computes them (bit for bit, binary files included).
+- `adaptMesh true` turns the zone faces of the mesh into the mappedWall
+  coupling patches (internal zones become baffles: a copy of each face goes
+  to the `_top` patch), numbered as OpenFOAM's topology change numbers
+  them, and drops the patches left empty.
+
+Refused: `faceSets`, `faceZonesShadow`, `oneDPolyPatchType wedge` (OpenFOAM
+v1912 rejects such wedges), other extrude models, decomposed meshes, zones
+on or next to coupled patches, flipped boundary faces with `adaptMesh` and
+`patchFaceCentres` files.
+
+### Validation
+
+The `extrudeToRegionMesh` section of `tests/utilities/openfoam_validation.sh`
+compares whole cases (region mesh, addressing, adapted mesh, mapped
+offsets) for the 7 tutorials that run extrudeToRegionMesh (cylinder,
+splashPanel, rivuletPanel, hotBoxes, oppositeBurningPanels in binary,
+simplePMMApanel, flameSpreadWaterSuppressionPanel's two calls; the Allrun
+steps before it are run with OpenFOAM) and synthetic zones on a sheared
+box: an internal plane in both orientations, two adjacent zones, an inner
+patch of it, part of a wall, oneD with nonManifold and firstCellThickness,
+linearDirection without adaptMesh, a new time directory and `-region`. A
+must-fail control changes the thickness by 0.5%.
+
+## createExternalCoupledPatchGeometry
+
+```bash
+vela createExternalCoupledPatchGeometry [-case <dir>] [-region <name>] [-regions '(a b)'] [-commsDir <dir>] <patchGroup>
+```
+
+Writes `patchPoints` and `patchFaces` for an externalCoupled function
+object group into `<commsDir>/<regions>/<patchGroup>` (default `comms`;
+the region part is the sorted region names joined by `_`, left out for the
+default region alone), as OpenFOAM's utility does. The group selects the
+patches whose name matches it (a word, or a regular expression in double
+quotes) or, if none does, the patches of matching patch groups. Points are
+each patch's in order of first use, at the case's `writePrecision`; faces
+use those local numbers.
+
+### Validation
+
+The `createExternalCoupledPatchGeometry` section of
+`tests/utilities/openfoam_validation.sh` compares the files byte for byte
+for externalCoupledSquareBendLiq and externalCoupledHeater (as their Allrun
+scripts call it), `-region`, `-commsDir` and regular-expression groups. A
+must-fail control changes VelaCFD's writePrecision.
+
+## faceAgglomerate
+
+```bash
+vela faceAgglomerate [-case <dir>] [-region <name>] [-dict <file>]
+```
+
+Agglomerates the faces of the boundary patches named in
+`constant/[<region>/]viewFactorsDict` (or `-dict`; a relative path is taken
+in the region's directory, as OpenFOAM does) for view-factor radiation.
+Each entry (a patch name or a regular expression) holds
+`nFacesInCoarsestLevel`, `featureAngle` (default 0) and `mergeLevels`
+(default 2). Faces are paired level by level with the neighbour that shares
+the longest edge length, never across a feature angle, until the patch has
+no more than `nFacesInCoarsestLevel` coarse faces, following OpenFOAM
+v1912's pairPatchAgglomeration (including its quirks). Writes
+`constant/[<region>/]finalAgglom` (the coarse face of every face, per patch;
+coupled patches and patches not listed keep their faces) and, with
+`writeFacesAgglomeration true`, the field
+`<startTime>/[<region>/]facesAgglomeration`. Binary writeFormat is refused.
+
+### Validation
+
+The `faceAgglomerate` section of `tests/utilities/openfoam_validation.sh`
+compares both files with OpenFOAM v1912 for multiRegionHeaterRadiation
+(bottomAir, topAir), externalSolarLoad, a curved mesh with feature angles
+and mergeLevels, a graded box with cyclic patches and 2-D meshes with empty
+patches. A must-fail control changes `nFacesInCoarsestLevel`.
+
+## viewFactorsGen
+
+```bash
+vela viewFactorsGen [-case <dir>] [-region <name>]
+```
+
+Computes the view factors between the agglomerated faces (from
+`vela faceAgglomerate`) of the patches named `viewFactorWall` or in the
+`viewFactorWall` group, as OpenFOAM v1912 does for the `viewFactor`
+radiation model. Each agglomeration is one coarse face; rays run between
+the coarse faces that face each other and are blocked by the triangulated
+view-factor patches (a hit on the face's own agglomeration is shot again
+from the hit point, up to 10 times). Visible pairs get the area-integrated
+3-D view factor over their fine faces, or the crossed-strings formula on
+2-D meshes. Writes `constant/[<region>/]F`, `globalFaceFaces`,
+`visibleFaceFaces` and `mapDist`, and with `writeViewFactorMatrix true` the
+field `<startTime>/[<region>/]viewFactorField`; `dumpRays true` also writes
+`allVisibleFaces.obj`. Serial only; refuses coupled patches with faces,
+wedge and 1-D meshes, and binary writeFormat. `maxDynListLength` (default
+100000) limits the number of rays, as in OpenFOAM.
+
+Known gap: OpenFOAM finds ray hits through an octree. VelaCFD tests the
+triangles in order and, like OpenFOAM, lets a later triangle win a tie
+(a ray that grazes a wall or crosses a shared edge). Where OpenFOAM's
+octree visits the two tied triangles in different boxes, the result can
+differ for that one ray. This has not happened on any gate case.
+
+### Validation
+
+The `viewFactorsGen` section of `tests/utilities/openfoam_validation.sh`
+compares all files with OpenFOAM v1912 after OpenFOAM's faceAgglomerate:
+multiRegionHeaterRadiation (bottomAir, topAir, including rays that are shot
+again), externalSolarLoad, a curved mesh, an L-shaped room where walls hide
+each other, and a 2-D mesh. A must-fail control removes one patch from the
+`viewFactorWall` group in VelaCFD's copy.
+
+## mirrorMesh
+
+```bash
+vela mirrorMesh [-case <dir>] [-dict <file>] [-overwrite]
+```
+
+Mirrors the mesh about the plane of `system/mirrorMeshDict` (or `-dict`)
+and joins the copy to the original, as OpenFOAM v1912 does. The plane is
+`planeType pointAndNormal` (`point`/`basePoint`, `normal`/`normalVector`),
+`planeEquation` (`a b c d`) or `embeddedPoints` (`point1..3`). Points
+within `planeTolerance` of the plane are moved onto it and shared by both
+halves; boundary faces made only of such points become internal faces.
+Faces are ordered as OpenFOAM orders them: per cell its owned internal and
+on-plane faces, the mirrored internal faces, then per patch its faces and
+their mirrors (a patch left empty is kept). Zones are dropped (empty zone
+files are written) and fields are not changed. Without `-overwrite` the
+mesh goes to the next time. Refuses hexRef8 refinement data.
+
+### Validation
+
+The `mirrorMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the mesh with OpenFOAM v1912 for ellipsekkLOmega (its X then Y
+mirrors, as its Allrun.pre, and a new time) and the cavity with a cell
+zone mirrored about a plane equation, embedded points, a plane inside the
+mesh and in binary format. A must-fail control changes the plane tolerance.
+
+## refineHexMesh
+
+```bash
+vela refineHexMesh [-case <dir>] [-region <name>] [-overwrite] <cellSet>
+```
+
+Splits the hexahedra of a cellSet 2x2x2 (hexRef8) with the engine behind
+adaptive mesh refinement, numbering points, faces and cells as OpenFOAM
+v1912 does, and writes the mesh with `cellLevel`, `pointLevel`,
+`level0Edge` and `refinementHistory` (in OpenFOAM's compacted order) to
+constant (`-overwrite`) or the next time; the written mesh's `sets` are
+removed. Cells that are not hexahedra may be present but not refined.
+Refused: `-minSet`, meshes that are already refined, zones, and fields in
+the start time (OpenFOAM would map them).
+
+### Validation
+
+The `refineHexMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the mesh files with OpenFOAM v1912 for pipeCyclic (as its Allrun,
+with cyclic patches and prism cells), the 2-D cavity (in place and to a new
+time) and a skewed, graded 3-D box. A must-fail control drops a cell from
+VelaCFD's cellSet.
+
 ## mergeMeshes
 
 ```bash
@@ -815,6 +1017,66 @@ regions, start times, precisions, `-resultTime` and an absolute add-case
 path; then replays every tutorial Allrun that calls mergeMeshes (all 6
 identical). Every file of the
 case must hold the same tokens. A must-fail control merges another mesh.
+
+## reconstructParMesh
+
+```bash
+vela reconstructParMesh [-case <dir>] [-region <name>] [-constant] [-time <ranges>] [-latestTime]
+                        [-withZero] [-noZero] [-mergeTol <tol>] [-fullMatch] [-cellDist]
+```
+
+Joins the processor meshes of a decomposed case into one mesh by matching
+their processor faces geometrically, and writes `pointProcAddressing`,
+`faceProcAddressing`, `cellProcAddressing` and `boundaryProcAddressing`
+into every processor so that `reconstructPar` can then join the fields, as
+OpenFOAM's reconstructParMesh does. Use it when the processor meshes were
+changed in parallel (snappyHexMesh, refineMesh, ...). The merged mesh is
+numbered exactly as OpenFOAM v1912 numbers it:
+
+- the processor meshes are merged pairwise in a tree (0+1, 2+3, ..., then
+  0+2, 4+6, ..., then 0+4, ...);
+- in each merge the cells are the first mesh's, then the second's; the
+  points are those of the matched faces (in the order they first appear
+  on the first mesh's processor patches), then the first mesh's other
+  points, then the second's; matched faces become internal faces with the
+  first mesh's vertex order, and the internal faces are put in
+  upper-triangular order;
+- matched faces: the first mesh's processor patches to a processor of the
+  second mesh against the second mesh's `procBoundary<a>to<b>` patches
+  back; with `-fullMatch`, every boundary face of the second mesh whose
+  centre lies within the matching distance of one of the first mesh;
+- patches by name, the first mesh's then the second's new ones; processor
+  patches left without faces are removed; zones by name, members sorted.
+
+The matching distance is `-mergeTol` (default 1e-7) times the size of the
+bounding box of all processor points; with ASCII output a `-mergeTol` finer
+than the write precision stops with OpenFOAM's error (use `-mergeTol 1e-6`
+at the default precision). The default times are all processor times but
+`constant` and 0 (`-constant` and `-withZero` add them); a time whose
+processor0 has no `polyMesh/faces` is skipped. The mesh goes to
+`<time>/polyMesh` of the case (sets there removed, empty zone files
+written) at the case's `writeFormat` and `writePrecision`. `-cellDist`
+writes `<time>/cellDecomposition` and the `cellDist` field (time 0 for
+`constant`).
+
+Refused: processorCyclic patches (cyclics split between processors).
+OpenFOAM v1912 leaves them in the merged mesh with their faces, which is
+not a usable mesh; keep cyclics on one processor (`preservePatches` in
+decomposeParDict) or join the original mesh with `vela reconstructPar`.
+
+### Validation
+
+The `reconstructParMesh` section of `tests/utilities/openfoam_validation.sh`
+reconstructs a sheared, graded box with cell, face (flipped) and point
+zones decomposed into 5 to 8 processors by simple and hierarchical (trees
+of every shape), with `-fullMatch`, binary output and `-cellDist`; the
+same box refined by `refineMesh -parallel` (split processor faces, the
+mesh in a new time) with the default times, `-latestTime`, `-constant`,
+`-withZero` and `-time`; a second region with a mapped wall; and
+channel395 with preserved cyclics. Every file of the case (merged mesh,
+zones, addressing of every processor, cellDist) must hold the same tokens.
+A must-fail control reconstructs another decomposition; split cyclics must
+be refused.
 
 ## renumberMesh
 
@@ -975,3 +1237,328 @@ trimFeatures on flat grids), then replays every tutorial Allrun that calls
 surfaceFeatureExtract. The outputs must agree byte for byte after their
 headers (OBJ files after their date line). A must-fail control uses
 another included angle.
+
+## foamListTimes and foamListRegions
+
+```bash
+vela foamListTimes [-case <dir>] [-time <ranges>] [-latestTime] [-constant]
+    [-withZero] [-noZero] [-processor] [-rm] [-verbose]
+vela foamListRegions [-case <dir>] [regionType ...]
+```
+
+What scripts such as `latestTime=$(foamListTimes -latestTime)` and
+`for region in $(foamListRegions solid)` need, matching OpenFOAM v1912:
+
+- foamListTimes lists `constant/` (when it exists) and every directory
+  whose name reads as a number, sorted by value, then selects as
+  OpenFOAM's time selector: all by default; `-latestTime` the last one;
+  `-time` the times inside `a:b`, `:b`, `a:` ranges plus the time nearest
+  each single value (and the latest one with `-latestTime`).
+  `constant/` is kept only with `-constant`, and `0/` only with
+  `-withZero` (never with `-noZero`), even when `-latestTime` or `-time`
+  chose it: on a case with only `0/`, `-latestTime` prints nothing.
+  `-processor` lists `processor0/`; `-rm` deletes the selected directories
+  (in every processor directory with `-processor`).
+- foamListRegions prints the region names of `constant/regionProperties`,
+  region types in alphabetical order, or those of the types given in that
+  order (an unknown type is reported on standard error).
+
+### Validation
+
+The `foamList` section of `tests/utilities/openfoam_validation.sh`
+compares 13 selections (and what two `-rm` runs leave) on a case with odd
+time names (`1e-05`, `1.5e+2`, `007`, `0.orig`) and processor directories,
+plus a must-fail control, and foamListRegions with four argument sets on
+every tutorial that has `constant/regionProperties`: all identical.
+
+## createZeroDirectory
+
+```bash
+vela createZeroDirectory [-case <dir>] [-templateDir <dir>] [-parallel]
+```
+
+Writes the `0/` fields the case's solver and turbulence model need, from
+`system/[<region>/]caseProperties` and OpenFOAM's case set-up templates,
+as OpenFOAM v1912's createZeroDirectory does. The templates are
+OpenFOAM's own files: `$WM_PROJECT_DIR/etc/caseDicts/createZeroDirectoryTemplates`
+or `-templateDir` (VelaCFD does not ship them; without either it refuses).
+
+- Fields: `solvers/<application>` (`fluidFields`, `solidFields` for the
+  solid regions of `constant/regionProperties` when `multiRegion`), plus
+  the fields of `models/turbulence/<model>` (the RAS or LES model of
+  `constant/[<region>/]turbulenceProperties`, else laminar).
+- Patch entries: `boundaryConditions/<fluid|solid>/<category>` merged with
+  the solver type's version; `OPTIONS` pick sub-dictionaries of the
+  `*Options` files by the condition's `options`; `VALUE` stands for the
+  condition's `values`. A patch takes the last condition whose `patches`
+  names it, matches it (quoted pattern) or names one of its groups;
+  constraint patches get their own type and the internal field's value.
+- Output: the dictionary re-read with the caseProperties included and every
+  `${...}` expanded, written as OpenFOAM writes dictionaries (single-space
+  tokens, 6 digits); other caseProperties top-level entries stay, first.
+- The boundary file is rewritten: zero-face patches dropped (summed over
+  processors), non-constraint, non-mapped patches typed `wall` (category
+  wall) or `patch`; header format follows `writeFormat`.
+- `-parallel` writes every `processor*` directory.
+
+Refused: meshes in time directories, `writeCompression`, binary boundary
+files holding numbers other than labels, dictionary entries in the
+templates. Unknown categories, types and options, undefined patches and
+VALUEs the condition does not set stop as in OpenFOAM.
+
+### Validation
+
+The `createZeroDirectory` section of `tests/utilities/openfoam_validation.sh`
+compares the log, every field and the rewritten boundary files on the three
+tutorials (cavity; motorBike and snappyMultiRegionHeater with boundary
+files standing in for the snappyHexMesh meshes), kEpsilon and laminar
+variants with pattern/group selectors and extra caseProperties entries,
+`-parallel`, three cases both tools stop on, and a must-fail control: all
+identical.
+
+## PDRblockMesh
+
+```bash
+vela PDRblockMesh [-case <dir>] [-dict <file>] [-noClean] [-time <time>]
+```
+
+Writes a rectilinear polyMesh from `system/PDRblockMeshDict`, as OpenFOAM
+v1912's PDRblockMesh does: for each of `x`, `y`, `z` the control `points`
+(times `scale`), `nCells` per segment and optional expansion `ratios`
+(negative means the inverse); `boundary` entries name a type and the block
+faces they take (0/1 x-min/max, 2/3 y, 4/5 z); the faces no entry takes go
+to `defaultPatch` (`defaultFaces`, `empty`). Point, face and patch order,
+the boundary file and the log are OpenFOAM's (duplicate, invalid and
+already-used faces are ignored with its warnings).
+
+### Validation
+
+The `PDRblockMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the mesh and the log for the three tutorials that run it and 11
+variants (no ratios, uniform lists, scale, default patch, ignored faces,
+one-cell segments, non-monotonic and miscounted inputs, `-time`, `-noClean`,
+`-dict`): all identical.
+
+## chemkinToFoam
+
+```bash
+vela chemkinToFoam [-newFormat] <CHEMKINFile> <CHEMKINThermodynamicsFile> \
+    <CHEMKINTransport> <FOAMChemistryFile> <FOAMThermodynamicsFile>
+```
+
+Converts a CHEMKIN III mechanism and thermodynamics file (and an
+OpenFOAM-format transport dictionary, e.g. `".*" { transport { As 0; Ts 0; } }`)
+into the `reactions` and `thermo` files of OpenFOAM's
+`foamChemistryReader`, as OpenFOAM v1912's chemkinToFoam does: the same
+bytes.
+
+- The CHEMKIN files are tokenised as OpenFOAM's scanner does (longest
+  match, fixed-width thermo records, `!` comments, `&` continuations);
+  ELEMENTS (with isotope weights), SPECIES, THERMO [ALL] and REACTIONS
+  [units] sections, in either file.
+- Reactions: irreversible `=>`, reversible `=`/`<=>`, `REV` (non-equilibrium
+  reversible); `+M` third bodies with efficiencies, `(+M)`/`(+specie)`
+  fall-off with `LOW` (unimolecular) or `HIGH` (chemically activated) and
+  Lindemann, `TROE` (3 or 4 coefficients) or `SRI` (3 or 5); `LT`/`RLT`
+  Landau-Teller, `JAN` Janev, `FIT1` power series; `FORD`/`RORD` orders,
+  `UNITS`, `DUP`. A is converted to kmol/m^3 units, Ta = E/R in the
+  reaction's energy units.
+- Thermo: JANAF coefficients (through OpenFOAM's x R / R round trip),
+  molecular weights from CHEMKIN's periodic table, Sutherland `As`/`Ts`
+  from the transport dictionary, element counts; species in OpenFOAM's
+  hash-table order.
+- `-newFormat`: specie names may contain spaces (read as `_`).
+
+Errors stop as in OpenFOAM (unknown species, elemental imbalance, wrong
+coefficient counts, unsupported `HV`/`TDEP`/`EXCI`/`MOME`/`XSMI`). The
+solvers read CHEMKIN files directly too (`chemistryReader chemkinReader`,
+see [chem.md](chem.md)).
+
+### Validation
+
+The `chemkinToFoam` section of `tests/utilities/openfoam_validation.sh`
+compares both files byte for byte on every tutorial CHEMKIN set (gri, h2,
+ic8h18, nc7h16, GRI-Mech of the reactingFoam tutorials: up to 3796
+reactions and 1406 species), a crafted mechanism using every rate type and
+keyword in four energy units with and without `-newFormat`, and checks
+that both tools stop with the same message on 11 faulty mechanisms: all
+identical.
+
+## patchSummary
+
+```bash
+vela patchSummary [-case <dir>] [-region <name>] [-time <ranges>] [-latestTime]
+    [-constant] [-noZero] [-expand] [-parallel]
+```
+
+Prints the boundary condition type of every field on every patch, as
+OpenFOAM v1912's patchSummary does (the same log from `Create time` on):
+
+- Times: all time directories, `0/` included (`-noZero` drops it),
+  `constant/` with `-constant`; `-time`/`-latestTime` as foamListTimes.
+  With none, a warning and `constant`.
+- Fields: the vol and point fields of the time directory, by file name
+  (backup names such as `*~`, `*.bak`, `*.old` skipped, `.gz` stripped),
+  listed class by class. Files without a `FoamFile` header get OpenFOAM's
+  warning (absolute path, line of the first token, header template), in
+  directory order.
+- Types: the patch entry's type, or `generic` when OpenFOAM's tool does
+  not know it: patchSummary links only the finiteVolume, meshTools and
+  generic patch field libraries, plus the controlDict `libs` (a table of
+  the types each tutorial library adds, per field class, was extracted
+  from OpenFOAM). Unknown patch types print as `genericPatch`. Point
+  fields whose type does not fit a constraint patch take the patch's type.
+- Patches whose fields all have the same types are combined: patches not
+  covered by a whole patch group are printed, then the groups (OpenFOAM's
+  hash-table order of `inGroups` names: lookup3 string hash, 16 buckets,
+  newest first), then the types. `-expand` prints every patch.
+- `-parallel` prints `processor0`'s summary (what OpenFOAM's master
+  prints).
+
+Cases OpenFOAM stops on are refused: inconsistent patch and field types,
+constraint conditions on other patch types, wall functions on non-wall
+patches, unknown conditions without `value`, `turbulentDFSEMInlet`
+without `constant/boundaryData`, meshes in time directories, and libraries
+whose types are not in the table.
+
+### Validation
+
+The `patchSummary` section of `tests/utilities/openfoam_validation.sh`
+compares the logs (lines OpenFOAM's libraries print while reading, such
+as `Overriding DebugSwitches`, are ignored) on every fourth tutorial with
+a blockMeshDict, plus cases for patch groups, `-expand`, the time options,
+regions, `-parallel`, compressed and header-less files, and a must-fail
+control. A sweep of the 291 blockMesh tutorials whose mesh builds: 268 identical, 17 where
+both tools stop, 4 refused (time-dependent mesh, unknown libraries, a
+controlDict variable VelaCFD cannot expand) and 2 coded conditions
+OpenFOAM will not compile as root.
+
+## foamDictionary
+
+```bash
+vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]
+    [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision <n>] <dict>
+```
+
+Prints, queries and changes a dictionary file as OpenFOAM's foamDictionary
+does, so that tutorial `Allrun` scripts and scripts such as
+`foamDictionary -entry numberOfSubdomains -value system/decomposeParDict`
+give the same answers. The file is read with its `FoamFile` header kept as
+the first entry, `#include` files and `$variables` expanded and comments
+dropped; whatever is printed or written back is that dictionary in
+OpenFOAM v1912's layout:
+
+- an entry is its keyword (quoted if it was quoted) padded to column 16,
+  its tokens separated by single spaces (`uniform ( 1 0 0 )`,
+  `[ 0 1 -1 0 0 0 0 ]`), then `;`; sub-dictionaries are indented by 4;
+  top-level entries are separated by blank lines;
+- numbers are written at 6 significant digits (or `-precision`), so
+  `-set` on a file rounds every longer number in it, as OpenFOAM does;
+  integers beyond 32 bits become scalars (`2.5e+09`);
+- `List<T>` values are written `N{x}` when uniform, on one line up to 10
+  elements, else one element per line;
+- `-entry a.b.c` (also `a/b/c`, `a:b:c`) finds an entry as OpenFOAM's
+  scoped search does, regular expression keywords included; `-set`
+  replaces an entry in place (a dictionary is replaced whole) or appends
+  it, `-add` appends a new entry, `-remove` deletes it; the changed file
+  is written back whole, with VelaCFD's banner instead of OpenFOAM's.
+  `-diff` drops the entries equal to those of another dictionary.
+
+Refused: printing or rewriting a file whose `#includeFunc` or
+`#includeModel` lines OpenFOAM would expand from its own `etc` templates
+(queries of other entries work), whole-file output of files with `#eval`
+(OpenFOAM rounds the substituted values), `$variables` VelaCFD cannot
+resolve (OpenFOAM sometimes skips them), files that are a bare list,
+quotes in `-entry` names, and
+`-diff-etc`, `-includes`, `-disableFunctionEntries`.
+
+### Validation
+
+The `foamDictionary` section of `tests/utilities/openfoam_validation.sh`
+compares the output, the exit status and the rewritten file for 29
+command lines on tutorial cases (every option above, missing entries,
+patterns, sub-dictionary values, `-add` of an existing key), a must-fail
+control, and every third tutorial dictionary printed whole. Over all
+6363 tutorial dictionaries OpenFOAM can read: 6323 identical, 40 refused
+(#includeFunc, #eval, nested or undefined variables, a bare list, a
+malformed header), none different.
+
+## surfaceTransformPoints
+
+```bash
+vela surfaceTransformPoints [-translate <vector>] [-origin <point>]
+    [-rotate '((a)(b))'] [-rotate-angle '((axis) degrees)']
+    [-rollPitchYaw <vector>] [-yawPitchRoll <vector>]
+    [-scale <scalar|vector>] <input> <output.obj>
+```
+
+Moves the points of a surface as OpenFOAM's surfaceTransformPoints does.
+The output OBJ matches OpenFOAM v1912 byte for byte (apart from the date
+line):
+
+- the operations run in a fixed order whatever the command line order:
+  `-translate`, minus `-origin`, one rotation (`-rotate`, else
+  `-rotate-angle`, else `-rollPitchYaw`, else `-yawPitchRoll`), `-scale`
+  (one or three factors), plus `-origin`. The origin is taken off and put
+  back even when nothing rotates or scales (this can change the last
+  digit);
+- OBJ input keeps polygons: `v` lines, `g` groups (faces before the first
+  group form `zone0`, a group given twice is gathered by a stable sort,
+  empty groups stay), `f` lines with 3 or more vertices (`a/b/c` uses
+  `a`), `\` line continuations; other records are skipped;
+- STL input (ASCII or binary, `.gz` too): coincident vertices are merged
+  as OpenFOAM's `mergePoints` does, which numbers the points by their
+  distance from the origin; solids are zones (`solid` when unnamed), each
+  binary facet attribute is a zone `zone<i>`; faces are sorted by zone;
+- the OBJ lists the zones in a header, the points at 6 significant digits
+  and the faces of each zone after `g <name>`.
+
+Refused: output formats other than OBJ, input formats other than OBJ and
+STL, relative (negative) OBJ face indices.
+
+### Validation
+
+The `surfaceTransformPoints` section of
+`tests/utilities/openfoam_validation.sh` runs both tutorial commands
+(distributedTriSurfaceMesh on the refined box, decompositionConstraints'
+`blob.stl.gz`), an OBJ with polygons, ungrouped faces, repeated and empty
+groups under every rotation option and both scale forms, ASCII and binary
+STL with several solids, and every tutorial OBJ/STL surface under 2 MB
+with all operations combined: 105 files, all identical. A must-fail
+control transforms another refinement level.
+
+## surfaceRefineRedGreen
+
+```bash
+vela surfaceRefineRedGreen <input> <output>
+```
+
+Splits every triangle of a surface into four through its edge midpoints,
+as OpenFOAM's surfaceRefineRedGreen does, and writes the result in the
+format of the output's extension. The files match OpenFOAM v1912 byte for
+byte (apart from the date line of OBJ and VTK files):
+
+- points: the input's used points in order of first use by the faces,
+  then the edge midpoints `0.5 (a + b)` in order of first use (face by
+  face, edges `(f0 f1)`, `(f1 f2)`, `(f2 f0)`);
+- each face `(f0 f1 f2)` with midpoints `m0 m1 m2` of those edges becomes
+  `(m0 f1 m1) (m1 f2 m2) (m2 f0 m0) (m0 m1 m2)`, keeping its region;
+- the input is read as `surfaceFeatureExtract` reads it (OBJ groups and
+  STL solids are regions); regions without a name become `zone<i>` (OBJ),
+  `solid` (ASCII STL) or `patch<i>` (binary STL);
+- OBJ and VTK output group the faces by region; ASCII STL keeps the face
+  order with one solid per run of a region; binary STL stores the region
+  as the facet attribute. Numbers are written to 6 significant digits.
+
+Refused: other surface formats (`.gz`, `.vtk` input, `.ftr`, `.gts`, ...)
+and polygon faces.
+
+### Validation
+
+The `surfaceRefineRedGreen` section of
+`tests/utilities/openfoam_validation.sh` refines a two-region OBJ into
+every output format, the distributedTriSurfaceMesh tutorial's chain
+(four levels and VTK output) and every tutorial OBJ and STL surface under
+2 MB (every fourth also into ASCII and binary STL): 154 files, all
+identical. A must-fail control refines another level.
+

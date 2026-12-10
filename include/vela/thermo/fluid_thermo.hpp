@@ -251,8 +251,9 @@ struct ThermoProperties {
 
 // OpenFOAM's += of two weighted species (the mixture m with mass fraction
 // Ym, and s with Ys): specie (molecular weight), janaf (coefficients and
-// range) and the transport (sutherland As, Ts; const mu, 1/Pr), each
-// weighted with the accumulated mass fraction.
+// range), hPolynomial (Hf, Cp and h polynomials), icoPolynomial (rho
+// polynomial) and the transport (sutherland As, Ts; const mu, 1/Pr;
+// polynomial mu, kappa), each weighted with the accumulated mass fraction.
 VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperties& s, scalar Ys) {
     constexpr scalar small = scalar(1e-15);
     const scalar Y1 = Ym;
@@ -269,10 +270,26 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
             m.hi[j] = a * m.hi[j] + b * s.hi[j];
             m.lo[j] = a * m.lo[j] + b * s.lo[j];
         }
+        if (m.capacity == ThermoProperties::hPolynomial) {
+            // hPolynomialThermo::operator+=
+            m.Hf = a * m.Hf + b * s.Hf;
+            for (int j = 0; j < ThermoProperties::kPoly; ++j) m.CpC[j] = a * m.CpC[j] + b * s.CpC[j];
+            for (int j = 0; j <= ThermoProperties::kPoly; ++j) m.hC[j] = a * m.hC[j] + b * s.hC[j];
+        }
+        if (m.eos == ThermoProperties::icoPolynomial) {
+            // icoPolynomial::operator+=
+            for (int j = 0; j < ThermoProperties::kPoly; ++j) m.rhoC[j] = a * m.rhoC[j] + b * s.rhoC[j];
+        }
         if (m.transport == ThermoProperties::constTransport) {
             // constTransport::operator+=
             m.mu0 = a * m.mu0 + b * s.mu0;
             m.rPr = scalar(1) / (a / m.rPr + b / s.rPr);
+        } else if (m.transport == ThermoProperties::polynomial) {
+            // polynomialTransport::operator+=
+            for (int j = 0; j < ThermoProperties::kPoly; ++j) {
+                m.muC[j] = a * m.muC[j] + b * s.muC[j];
+                m.kappaC[j] = a * m.kappaC[j] + b * s.kappaC[j];
+            }
         } else {
             // sutherlandTransport::operator+=
             m.As = a * m.As + b * s.As;
@@ -424,6 +441,17 @@ public:
     const fv::volScalarField& psi() const { return *psi_; }
     const fv::volScalarField& mu() const { return *mu_; }
     const fv::volScalarField& alpha() const { return *alpha_; }
+    // The thermo fields a mesh change maps (OpenFOAM maps every registered
+    // field; they are recomputed at the next correct()): he, psi, mu, alpha
+    // and the thermodynamic density, by name.
+    fv::volScalarField* mappedField(const std::string& name) {
+        if (name == "he") return he_.get();
+        if (name == "psi") return psi_.get();
+        if (name == "mu") return mu_.get();
+        if (name == "alpha") return alpha_.get();
+        if (name == "rho") return rho_.get();
+        return nullptr;
+    }
     const io::FieldData& Tdata() const { return Tdata_; }
 
     // Multi-component mixtures (OpenFOAM basicSpecieMixture): mass
@@ -462,6 +490,8 @@ public:
         VELA_HD ThermoProperties reactantsFace(label b) const { return reactantsAt(Yb, b); }
     };
     MixtureView mixtureView() const;
+    // Cp or gamma on a patch's faces at the boundary p and T (host values).
+    std::vector<double> patchProperty(label patchi, const std::string& what) const;
 
     // Updates T (from he), psi, mu, alpha (and rho for heRhoThermo) on cells
     // and boundary faces (OpenFOAM thermo.correct()).

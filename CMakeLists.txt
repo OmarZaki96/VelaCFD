@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
   src/mesh/overset.cpp
@@ -106,6 +107,8 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/free_surface_patch_fields.cpp
+  src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
   src/fv/coded_source.cpp
@@ -147,6 +150,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
   src/solvers/srf.cpp
+  src/solvers/adjoint_optimisation.cpp
+  src/solvers/adjoint_turbulence.cpp
+  src/solvers/adjoint_parameterisation.cpp
   src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
@@ -154,16 +160,21 @@ set(VELA_CUDA_SOURCES
   src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
   src/solvers/shallow_water.cpp
+  src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/engine_motion.cpp
+  src/solvers/engine.cpp
   src/solvers/sixdof_motion.cpp
   src/solvers/body_motion.cpp
   src/solvers/rigid_body_motion.cpp
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
+  src/solvers/over_buoyant.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
+  src/solvers/compressible_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/inter_condensating_evaporating.cpp
   src/solvers/multiphase_inter.cpp
@@ -187,14 +198,18 @@ set(VELA_CUDA_SOURCES
   src/solvers/solid_displacement.cpp
   src/lagrangian/track_mesh.cpp
   src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/reacting_settings.cpp
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
   src/lagrangian/mppic.cpp
   src/lagrangian/cloud_files.cpp
   src/lagrangian/dsmc_cloud.cpp
+  src/lagrangian/md_cloud.cpp
   src/solvers/lagrangian.cpp
   src/solvers/dsmc.cpp
+  src/solvers/md.cpp
   src/solvers/dpm.cpp
+  src/solvers/reacting_parcel.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
@@ -207,6 +222,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/sonic_liquid.cpp
   src/solvers/thermo_foam.cpp
   src/thermo/fluid_thermo.cpp
+  src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
@@ -226,11 +242,27 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_baffles.cpp
   src/utilities/merge_or_split_baffles.cpp
   src/utilities/transform_points.cpp
+  src/utilities/create_external_coupled_patch_geometry.cpp
+  src/utilities/face_agglomerate.cpp
+  src/utilities/primitive_patch.cpp
+  src/utilities/view_factors_gen.cpp
+  src/utilities/mirror_mesh.cpp
+  src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
+  src/utilities/extrude_to_region_mesh.cpp
   src/utilities/merge_meshes.cpp
+  src/utilities/reconstruct_par_mesh.cpp
   src/utilities/refine_mesh.cpp
   src/utilities/set_alpha_field.cpp
   src/utilities/surface_feature_extract.cpp
+  src/utilities/tri_surface_io.cpp
+  src/utilities/surface_refine_red_green.cpp
+  src/utilities/surface_transform_points.cpp
+  src/utilities/foam_dictionary.cpp
+  src/utilities/foam_list.cpp
+  src/utilities/create_zero_directory.cpp
+  src/utilities/chemkin_to_foam.cpp
+  src/utilities/pdr_block_mesh.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

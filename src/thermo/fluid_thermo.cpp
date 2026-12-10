@@ -6,6 +6,9 @@
 // constant/thermophysicalProperties.
 #include "vela/thermo/fluid_thermo.hpp"
 
+#include <cmath>
+#include <filesystem>
+#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +18,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/utilities/chemkin_to_foam.hpp"
 
 namespace vela::thermo {
 
@@ -198,9 +202,12 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("thermo", thermo, "hConst, eConst, hRefConst, eRefConst, janaf, hPolynomial");
     if ((multi || solid) && (thermo == "hRefConst" || thermo == "eRefConst"))
         refuseModel("thermo", thermo + " with " + mixture, "single-component fluids");
-    if (multi && (thermo != "janaf" || transport != "sutherland" || eos != "perfectGas"))
+    const bool gasForm = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
+    const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
+    if (multi && !gasForm && !(polyForm && !singleStep))
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
-                    "sutherland/janaf/perfectGas with a multi-component mixture");
+                    "sutherland/janaf/perfectGas or polynomial/hPolynomial/icoPolynomial with a multi-component "
+                    "mixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
         eos != "rPolynomial" && eos != "icoPolynomial")
         refuseModel("equationOfState", eos,
@@ -339,11 +346,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             // v1912 defaults to chemkinReader (CHEMKINFile, ...).
             const std::string reader = s.dict.getOrDefault<std::string>(
                 "chemistryReader", s.dict.found("CHEMKINFile") ? "chemkinReader" : "foamChemistryReader");
-            if (reader == "chemkinReader")
-                io::refuse("chemistryReader",
-                           source + ": chemkinReader (CHEMKIN files) is not supported yet; convert them with "
-                                    "chemkinToFoam and set chemistryReader foamChemistryReader");
-            if (reader != "foamChemistryReader") refuseModel("chemistryReader", reader, "foamChemistryReader");
+            if (reader != "foamChemistryReader" && reader != "chemkinReader")
+                refuseModel("chemistryReader", reader, "foamChemistryReader chemkinReader");
             const auto path = [&](const std::string& key) {
                 std::string f = s.dict.get<std::string>(key);
                 for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.constantDir()},
@@ -355,8 +359,28 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                     if (f.compare(0, var.size(), var) == 0) f = c.dir() + f.substr(var.size());
                 return f;
             };
-            chem = io::readDictionary(path("foamChemistryFile"), c.parseOptions());
-            thermoFile = io::readDictionary(path("foamChemistryThermoFile"), c.parseOptions());
+            if (reader == "chemkinReader") {
+                // OpenFOAM's chemkinReader: the CHEMKIN files converted as
+                // chemkinToFoam does, at full precision; relative names are
+                // relative to this file's directory.
+                const auto chemkinPath = [&](const std::string& key) {
+                    std::string f = path(key);
+                    if (!f.empty() && f[0] != '/') f = (std::filesystem::path(s.file).parent_path() / f).string();
+                    return f;
+                };
+                const bool newFormat = s.dict.getOrDefault<bool>("newFormat", false);
+                if (newFormat) std::cout << "Reading CHEMKIN thermo data in new file format\n";
+                const std::string mech = chemkinPath("CHEMKINFile");
+                const std::string therm = s.dict.found("CHEMKINThermoFile") ? chemkinPath("CHEMKINThermoFile") : "";
+                const auto conv = utilities::convertChemkin(
+                    mech, therm, chemkinPath("CHEMKINTransportFile"), newFormat,
+                    s.dict.getOrDefault<double>("imbalanceTolerance", std::sqrt(1.0e-15)), true);
+                chem = io::parseDictionary(conv.reactions, mech, c.parseOptions());
+                thermoFile = io::parseDictionary(conv.thermo, therm.empty() ? mech : therm, c.parseOptions());
+            } else {
+                chem = io::readDictionary(path("foamChemistryFile"), c.parseOptions());
+                thermoFile = io::readDictionary(path("foamChemistryThermoFile"), c.parseOptions());
+            }
             s.species = chem.get<std::vector<std::string>>("species");
             s.reactions = chem;
             thermoDict = &thermoFile;
@@ -385,7 +409,8 @@ namespace {
 enum HeKind : int { heOther = 0, heFixed = 1, heGradient = 2, heMixed = 3 };
 
 int energyKind(const fv::PatchField<scalar>& pf) {
-    if (pf.isEmpty() || pf.coupled()) return heOther;
+    // overset keeps its type (OpenFOAM: not a fixed/gradient/mixed type).
+    if (pf.isEmpty() || pf.coupled() || pf.type() == "overset") return heOther;
     const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
     if (!m) {
         // Symmetry and wedge keep their constraint types.
@@ -571,14 +596,34 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
                     break;
             }
         }
-        heu_ = std::make_unique<fv::volScalarField>(ctx, he_->name() + "u", std::vector<scalar>(nc, scalar(0)),
-                                                    uspecs);
+        heu_ = std::make_unique<fv::volScalarField>(ctx, he_->name() + "u", std::vector<scalar>(nc, scalar(0)), uspecs);
         initUnburnt();
     }
     calculate(true);
+    ctx_.registry().setThermoPatchCp(this, [this](label patchi, const std::string& what) { return patchProperty(patchi, what); });
 }
 
-FluidThermo::~FluidThermo() = default;
+FluidThermo::~FluidThermo() { ctx_.registry().clearThermoPatchCp(this); }
+
+std::vector<double> FluidThermo::patchProperty(label patchi, const std::string& what) const {
+    if (what != "Cp" && what != "gamma") throw std::logic_error("thermo patch property " + what);
+    const bool gamma = what == "gamma";
+    const fv::PatchField<scalar>& pf = T_->patchField(patchi);
+    const label n = pf.size(), b0 = pf.boundaryStart();
+    if (n == 0) return {};
+    const MixtureView mv = mixtureView();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    Array<scalar> cp(static_cast<std::size_t>(n));
+    scalar* c = cp.data();
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label b = b0 + k;
+            c[k] = gamma ? mv.face(b).gamma(pb[b], Tb[b]) : mv.face(b).Cp(pb[b], Tb[b]);
+        });
+    const std::vector<scalar> h = cp.toHost();
+    return std::vector<double>(h.begin(), h.end());
+}
 
 FluidThermo::MixtureView FluidThermo::mixtureView() const {
     MixtureView v;
@@ -773,8 +818,7 @@ void FluidThermo::initUnburnt() {
             mem::copyBackendToBackend(mp.valueFraction().data(), Tm.valueFraction().data(), mp.size() * sizeof(scalar));
             scalar* rv = mp.refValue().data();
             const scalar* Trv = Tm.refValue().data();
-            parallel_for(
-                mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
+            parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
         }
     }
 }
@@ -813,15 +857,14 @@ void FluidThermo::updateUnburntBoundaries() {
             mp.size(), VELA_LAMBDA(label k) {
                 const label b = b0 + k, f = s0 + k;
                 rg[k] = mv.face(b).Cp(pb[b], Tb[b]) * Trg[k] +
-                        m.deltaCoeffs[f] * (mv.reactantsFace(b).HE(pb[b], Tb[b]) -
-                                            mv.reactantsCell(m.owner[f]).HE(pb[b], Tb[b]));
+                        m.deltaCoeffs[f] *
+                            (mv.reactantsFace(b).HE(pb[b], Tb[b]) - mv.reactantsCell(m.owner[f]).HE(pb[b], Tb[b]));
             });
         if (kind == heMixed) {
             mem::copyBackendToBackend(mp.valueFraction().data(), Tp.valueFraction().data(), mp.size() * sizeof(scalar));
             scalar* rv = mp.refValue().data();
             const scalar* Trv = Tp.refValue().data();
-            parallel_for(
-                mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
+            parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
         }
     }
 }
@@ -859,8 +902,7 @@ fv::volScalarField FluidThermo::muu() const {
 
 void FluidThermo::setUnburntToEnergy() {
     mem::copyBackendToBackend(heu_->internal().data(), he_->internal().data(), ctx_.nCells() * sizeof(scalar));
-    mem::copyBackendToBackend(heu_->boundary().data(), he_->boundary().data(),
-                              ctx_.nBoundaryFaces() * sizeof(scalar));
+    mem::copyBackendToBackend(heu_->boundary().data(), he_->boundary().data(), ctx_.nBoundaryFaces() * sizeof(scalar));
     // == also sets the fixed-value coefficients.
     for (label i = 0; i < heu_->nPatches(); ++i) {
         if (heuKind_[i] != heFixed) continue;

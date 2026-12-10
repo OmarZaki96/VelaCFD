@@ -131,10 +131,14 @@ private:
     // (mixedBatch), any other patch through single(patch), in patch order.
     template <class F>
     void forPatchesBatched(MixedOp op, T* out, F single) const;
+    // Ghost values from the owned cells, shifted by the jumps of jump
+    // cyclics (fan, fixedJump, ...; OpenFOAM's patchNeighbourField).
+    void fillGhosts() const;
     const FvContext* ctx_;
     std::string name_;
     Array<T> internal_, boundary_;
     std::vector<std::unique_ptr<PatchField<T>>> patches_;
+    std::vector<label> jumpOwners_;  // owner patches of jump cyclics
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     long long timeIndex_ = 0;

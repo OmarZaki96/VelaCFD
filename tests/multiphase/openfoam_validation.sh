@@ -27,6 +27,7 @@
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
 #   damBreakRASLTS       RAS damBreak with local time stepping
+#   damBreakPorousBaffle RAS damBreak with a porousBafflePressure baffle
 #   damBreakShaken       moving mesh: the closed tank shaken as a solid body
 #                        (oscillatingLinearMotion)
 #   damBreakStretched    moving mesh: displacementLaplacian, the open tank's
@@ -130,6 +131,14 @@ declare -A tolerance=() extraFields=() aliased=() refined=()
 c="$WORK/damBreak"
 damBreak "$c" 0.05 0.001 no 0.05
 cases+=("damBreak 0.05")
+
+# phaseHydrostaticPressure on the left wall's p_rgh: mixed, the hydrostatic
+# value 1e3 + 1000 g.(Cf - (0 0.3 0)) where the face is water (value
+# fraction = bounded alpha.water), zero gradient in the air.
+c="$WORK/damBreakPhaseHydrostatic"
+damBreak "$c" 0.05 0.001 no 0.05
+foamDictionary -entry boundaryField/leftWall -set '{ type phaseHydrostaticPressure; phaseFraction alpha.water; rho 1000; pRefValue 1000; pRefPoint (0 0.3 0); value uniform 0; }' "$c/0/p_rgh" > /dev/null
+cases+=("damBreakPhaseHydrostatic 0.05")
 
 # Moving meshes (dynamicMotionSolverFvMesh): the tank, closed at the top,
 # shaken (oscillatingLinearMotion) or turned (rotatingMotion) as a solid
@@ -311,6 +320,16 @@ c="$WORK/damBreakRAS"
 tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
 cases+=("damBreakRAS 0.1")
 extraFields[damBreakRAS]="k epsilon nut"
+
+# damBreakPorousBaffle: a porousBafflePressure cyclic pair (p_rgh jumps by
+# -(D nu + I |Un|/2)|Un| length rho, uniformJump) across the tank, built by
+# createBaffles as in the tutorial's Allrun; kEpsilon, fixed step. At 0.3 s
+# the water has reached the baffle (jumps of about -700 Pa).
+c="$WORK/damBreakPorousBaffle"
+tutorialCase ../RAS/damBreakPorousBaffle "$c" 0.3 0.001 no 0.3
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+cases+=("damBreakPorousBaffle 0.3")
+extraFields[damBreakPorousBaffle]="k epsilon nut"
 
 # The stretched moving tank with the RAS tutorial's kEpsilon (wall functions
 # and the wall distance on the moving mesh).
@@ -518,6 +537,16 @@ fd -entry solvers/U/tolerance -set 1e-13 "$cs/system/fvSolution"
 cases+=("damBreakWithObstacle_kOmegaSST 0.1")
 refined[damBreakWithObstacle_kOmegaSST]=1
 tolerance[damBreakWithObstacle_kOmegaSST]=1e-8
+# The same without correctPhi: the first alpha solve after each change
+# uses the interface normal flux nHatf as mapped (new internal faces
+# interpolated like phi), and phi as mapped.
+cn="$WORK/damBreakWithObstacle_noCorrectPhi"
+rm -rf "$cn" && cp -r "$c" "$cn"
+fd -entry PIMPLE/correctPhi -set no "$cn/system/fvSolution"
+cases+=("damBreakWithObstacle_noCorrectPhi 0.1")
+refined[damBreakWithObstacle_noCorrectPhi]=1
+tolerance[damBreakWithObstacle_noCorrectPhi]=1e-8
+extraFields[damBreakWithObstacle_noCorrectPhi]="Uf cellLevel"
 extraFields[damBreakWithObstacle_kOmegaSST]="Uf rAU cellLevel k omega nut"
 
 # --- run and compare -----------------------------------------------------------

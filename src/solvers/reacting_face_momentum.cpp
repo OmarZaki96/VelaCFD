@@ -63,7 +63,6 @@ void TwoPhaseEulerSolver::refuseFaceMomentum() const {
     if (!reacting_) no("in twoPhaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
     if (multiphaseSystem_) no("in reactingMultiphaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
     if (!mrf_->empty()) no("with MRF zones");
-    if (hasPhasePressure()) no("with phase pressure (kinetic theory or phasePressure) models");
 }
 
 void TwoPhaseEulerSolver::faceDragCoefficient(fv::surfaceScalarField& Kdf) const {
@@ -231,6 +230,7 @@ void TwoPhaseEulerSolver::stepFaceMomentum(bool final, const io::Dictionary& pim
     const label nc = ctx.nCells(), nf = ctx.nFaces();
     log_ << "Constructing face momentum equations\n";
     for (Phase& ph : phases_) ph.U->updateCoeffs();
+    lazyFirstKinematics();
     // fluid.momentumTransfer() and momentumTransferf(): the virtual mass
     // (cells) and the face drag and virtual mass of this corrector.
     if (!KdfU_) KdfU_ = std::make_unique<fv::surfaceScalarField>(ctx, "Kdf", scalar(0));
@@ -267,7 +267,7 @@ void TwoPhaseEulerSolver::stepFaceMomentum(bool final, const io::Dictionary& pim
     }
     correctPressureFace(final);
     // fluid.correctKinematics(): DUDt, DUDtf (once they exist), K, dpdt.
-    for (int i = 0; i < 2; ++i) substantiveDerivative(i);
+    for (int i = 0; i < 2; ++i) substantiveDerivative(i, false);
     for (int i = 0; i < 2; ++i) {
         if (!dudtfValid_[I(i)]) continue;
         dudtfValid_[I(i)] = false;
@@ -383,9 +383,38 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
                 parallel_for(nf, VELA_LAMBDA(label f) { o[f] += v.active(f) != 0 ? (-r[f]) * x[f] : scalar(0); });
         }
     }
+    // Phase pressure: + rAUf_i interpolate(pPrime_i) snGrad(alpha_i)|Sf| on
+    // each phase; DByAf_i = rAUf_i interpolate(pPrime_i) for the implicit
+    // phase pressure of the next alpha solve.
+    const bool pPrimeImplicit = hasPhasePressure() && implicitPhasePressure_;
+    std::array<fv::surfaceScalarField, 2> DByAf = {fv::surfaceScalarField(ctx, "DByAf1", scalar(0)),
+                                                   fv::surfaceScalarField(ctx, "DByAf2", scalar(0))};
+    if (hasPhasePressure()) {
+        for (int i = 0; i < 2; ++i) {
+            fv::volScalarField pp = calculated(ctx, "pPrime");
+            phasePPrime(i, pp);
+            const fv::surfaceScalarField ppf = fv::fvc::interpolate(pp);
+            const fv::volScalarField& ai = *phases_[I(i)].alpha;
+            const fv::surfaceScalarField sn = fv::fvc::snGrad(ai, schemes_.snGrad("snGrad(" + ai.name() + ")"),
+                                                              schemes_.grad("grad(" + ai.name() + ")"));
+            scalar* o = phiFf[I(i)].values().data();
+            scalar* od = DByAf[I(i)].values().data();
+            const scalar* r = rAUf[I(i)]->values().data();
+            const scalar* q = ppf.values().data();
+            const scalar* g = sn.values().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) == 0) return;
+                    const scalar pb = r[f] * q[f];
+                    o[f] += pb * (g[f] * v.m.magSf[f]);
+                    od[f] = pb;
+                });
+        }
+    }
     // Turbulent dispersion: + rAUf_1 interpolate(D) snGrad(alpha_1)|Sf| on
     // the stored pair's first phase, - rAUf_2 interpolate(D) snGrad(alpha_1)
-    // |Sf| on the other.
+    // |Sf| on the other; with the implicit phase pressure, DByAf of the
+    // stored first phase gains rAUf_1 interpolate(D).
     if (hasTurbulentDispersion()) {
         fv::volScalarField D = calculated(ctx, "D");
         turbulentDispersion(D);
@@ -405,6 +434,23 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
                     if (v.active(f) != 0) o[f] += sgn * ((r[f] * d[f]) * (g[f] * v.m.magSf[f]));
                 });
         }
+        if (pPrimeImplicit) {
+            scalar* o = DByAf[I(s1)].values().data();
+            const scalar* r = rAUf[I(s1)]->values().data();
+            const scalar* d = Df.values().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) != 0) o[f] = o[f] + r[f] * d[f];
+                });
+        }
+    }
+    // twoPhaseSystem::solve's DbyA = DByAf_1 + DByAf_2.
+    if (pPrimeImplicit) {
+        if (!pPrimeByA_) pPrimeByA_ = std::make_unique<fv::surfaceScalarField>(ctx, "pPrimeByA", scalar(0));
+        scalar* o = pPrimeByA_->values().data();
+        const scalar* d1 = DByAf[0].values().data();
+        const scalar* d2 = DByAf[1].values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? d1[f] + d2[f] : scalar(0); });
     }
 
     const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);

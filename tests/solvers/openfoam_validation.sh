@@ -216,6 +216,17 @@ wfCase pitzDailyKEpsilon_nutURough \
 wfCase pitzDailyKEpsilon_nutTabulated \
     "type nutTabulatedWallFunction; uPlusTable uPlusWallFunctionData; value uniform 0;" \
     "type nutTabulatedWallFunction; uPlusTable uPlusWallFunctionData; value uniform 0;"
+# kLowReWallFunction for k on both walls (log law above yPlusLam, the
+# low-Re fit below), with nutkWallFunction.
+newCase "$c4" "$WORK/pitzDailyKEpsilon_kLowRe"
+bc "$WORK/pitzDailyKEpsilon_kLowRe" k lowerWall "type kLowReWallFunction; value uniform 1e-3;"
+bc "$WORK/pitzDailyKEpsilon_kLowRe" k upperWall "type kLowReWallFunction; Ceps2 1.8; Ck -0.4; Bk 8.5; C 10; value uniform 1e-3;"
+cases+=("pitzDailyKEpsilon_kLowRe simpleFoam velaSimple 10 U p phi k epsilon nut")
+# fixedShearStress on the upper wall: the wall velocity that gives the
+# prescribed (kinematic) shear stress with the model's nuEff.
+newCase "$c4" "$WORK/pitzDailyKEpsilon_fixedShearStress"
+bc "$WORK/pitzDailyKEpsilon_fixedShearStress" U upperWall "type fixedShearStress; tau (-0.05 0 0); value uniform (0 0 0);"
+cases+=("pitzDailyKEpsilon_fixedShearStress simpleFoam velaSimple 10 U p phi k epsilon nut")
 cat > "$WORK/pitzDailyKEpsilon_nutTabulated/constant/wallFunctionDict" <<'DICT'
 FoamFile { version 2.0; format ascii; class dictionary; object wallFunctionDict; }
 tabulatedWallFunction SpaldingsLaw;
@@ -1193,6 +1204,31 @@ c="$WORK/planarPoiseuilleMaxwell"
 maxwellCase "$TUT/incompressible/pimpleFoam/laminar/planarPoiseuille" "$c" 2
 cases+=("planarPoiseuilleMaxwell pimpleFoam velaPimple 2 U sigma")
 tolerance[planarPoiseuilleMaxwell]=1e-9
+# TJunctionFan: a fan (cyclic pair with a pressure jump from a jumpTable of
+# the face velocity) across part of the inlet duct, wall baffles around it
+# and a fanPressure inlet (totalPressure raised by the FluxVsdP.dat fan
+# curve), k-epsilon, adjustable time step, as the tutorial's Allrun builds
+# it. div(phi,U) is linearUpwind: limitedLinearV makes the limiter follow the
+# round-off of the near-zero transverse velocity, so even the plain T-junction
+# drifts apart (1e-6 after six steps). The flow behind the fan grows any
+# difference quickly, so the comparison is at 0.02 s (19 steps), where k and
+# nut agree to 2e-9 and 7e-9 of their maxima (the rest to 1e-9).
+c="$WORK/TJunctionFan"
+newCase "$TUT/incompressible/pimpleFoam/RAS/TJunctionFan" "$c"
+sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry 'divSchemes/div(phi,U)' -set 'Gauss linearUpwind grad(U)' "$c/system/fvSchemes"
+fd -entry solvers -set '{ p { solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; } pFinal { $p; } "(U|k|epsilon)Final" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; } }' "$c/system/fvSolution"
+# p has fixed outlet values: OpenFOAM never reads the reference entries.
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && rm -rf 0 && cp -r 0.orig 0 &&
+    createBaffles -overwrite > log.createBaffles 2>&1) || { echo "TJunctionFan: setup failed"; exit 1; }
+cases+=("TJunctionFan pimpleFoam velaPimple 0.02 U p phi k epsilon nut")
+tolerance[TJunctionFan]=2e-8
+
 # Generalised-Newtonian fluids with turbulence models: a shear-thinning
 # CrossPowerLaw fluid (nu from 1e-4 down to 1e-5) in the k-epsilon, k-omega
 # SST and Spalart-Allmaras (Spalding walls) pitzDaily cases and the LES case
@@ -1219,6 +1255,26 @@ done
 c19="$WORK/pipeCyclicRotational"
 pipeCase "$c19" cyclic
 cases+=("pipeCyclicRotational simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# swirlInletVelocity on the same pipe: axial 1 m/s, a small radial inflow
+# and a tangential velocity tabulated against the radius (each component
+# a Function1 of the face's distance from the x axis). The tutorial's
+# `cache { grad(U); }` is removed: realizableKE's constructor caches
+# grad(U) with the inlet still at its file value, and v1912 reuses that
+# stale gradient in the first momentum equation (changing a patch value
+# does not invalidate the cache).
+c19s="$WORK/pipeSwirlInlet"
+pipeCase "$c19s" cyclic
+fd -entry cache -remove "$c19s/system/fvSolution"
+fd -entry boundaryField/inlet -set '{ type swirlInletVelocity; origin (0 0 0); axis (1 0 0); axialVelocity constant 1; radialVelocity constant -0.1; tangentialVelocity table ((0 0) (0.2 1) (0.5 1.5) (1 0.5)); value uniform (1 0 0); }' "$c19s/0/U"
+cases+=("pipeSwirlInlet simpleFoam velaSimple 10 U p phi k epsilon nut")
+# scaledFixedValue: the same swirl inlet as the reference condition,
+# scaled by a table of the (iteration) time from 0.5 to 1.5.
+c19c="$WORK/pipeScaledInlet"
+pipeCase "$c19c" cyclic
+fd -entry cache -remove "$c19c/system/fvSolution"
+fd -entry boundaryField/inlet -set '{ type scaledFixedValue; scale table ((0 0.5) (10 1.5)); refValue { type swirlInletVelocity; origin (0 0 0); axis (1 0 0); axialVelocity constant 1; radialVelocity constant -0.1; tangentialVelocity table ((0 0) (0.2 1) (0.5 1.5) (1 0.5)); value uniform (1 0 0); } }' "$c19c/0/U"
+cases+=("pipeScaledInlet simpleFoam velaSimple 10 U p phi k epsilon nut")
 
 # The tutorial as it is meant to be: cyclicAMI sides, first on the original
 # (matching) faces, then with the cells next to part of side1 refined
@@ -2137,6 +2193,43 @@ amrRestart() {  # name base middle end [vela]
 amrRestart cavityRefine2DRestart cavityRefine2D 0.02 0.05
 amrRestart cavityRefineRestart cavityRefine 0.04 0.1
 amrRestart cavityRefine2DFromVela cavityRefine2D 0.02 0.05 vela
+# Starting from a constant/polyMesh that is itself refined: refineHexMesh
+# splits a corner box of cavityRefine, then a smaller box again, writing the
+# cellLevel, pointLevel, level0Edge and refinementHistory that
+# dynamicRefineFvMesh reads; the run unrefines those cells back to the
+# blockMesh cells and refines elsewhere. cavityRefineFromRefinedRestart
+# continues it from the middle time.
+cr="$WORK/cavityRefineFromRefined"
+rm -rf "$cr" && cp -r "$c" "$cr"
+cat > "$cr/system/refineMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }
+set box; coordinateSystem global; globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }
+directions (tan1 tan2 normal); useHexTopology yes; geometricCut no; writeMesh no;
+EOF2
+for b in 0.05 0.03; do
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\nactions ( { name box; type cellSet; action new; source boxToCell; sourceInfo { box (0 0 0) (%s %s %s); } } );\n' \
+        "$b" "$b" "$b" > "$cr/system/topoSetDict"
+    if [ "$b" = 0.05 ]; then
+        (cd "$cr" && blockMesh > log.blockMesh 2>&1) || { echo "cavityRefineFromRefined: blockMesh failed"; exit 1; }
+    fi
+    (cd "$cr" && topoSet > "log.topoSet$b" 2>&1 && refineHexMesh box -overwrite > "log.refineHexMesh$b" 2>&1) ||
+        { echo "cavityRefineFromRefined: refineHexMesh failed"; tail "$cr/log.refineHexMesh$b"; exit 1; }
+done
+fd -entry endTime -set 0.04 "$cr/system/controlDict"
+fd -entry writeInterval -set 2 "$cr/system/controlDict"
+cases+=("cavityRefineFromRefined pimpleFoam velaPimple 0.04 U p phi Uf cellLevel")
+tolerance[cavityRefineFromRefined]=1e-10
+refined[cavityRefineFromRefined]=1
+crr="$WORK/cavityRefineFromRefinedRestart"
+rm -rf "$crr" && cp -r "$cr" "$crr"
+fd -entry endTime -set 0.02 "$crr/system/controlDict"
+(cd "$crr" && pimpleFoam > log.start 2>&1) || { echo "cavityRefineFromRefinedRestart: the OpenFOAM start run failed"; tail "$crr/log.start"; exit 1; }
+rm -rf "$crr/0"
+fd -entry endTime -set 0.04 "$crr/system/controlDict"
+fd -entry startFrom -set latestTime "$crr/system/controlDict"
+cases+=("cavityRefineFromRefinedRestart pimpleFoam velaPimple 0.04 U p phi Uf cellLevel")
+tolerance[cavityRefineFromRefinedRestart]=1e-10
+refined[cavityRefineFromRefinedRestart]=1
 # The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
 # cavity's wall functions on every wall. After an unrefinement nut is the
 # mapped one (not the model's function of k and epsilon) until the model
@@ -2859,6 +2952,115 @@ shallowWaterGate() {
     done
 }
 shallowWaterGate
+
+# cavityRefineParallel: cavityRefine decomposed over 3 processors (simple
+# 3 1 1, so that refined cells meet the processor boundaries) and run with
+# pimpleFoam -parallel and vela -parallel. v1912 selects the cells on each
+# processor from that processor's own cells (a point value averages only
+# its cells there) and keeps the refinement consistent across processors;
+# the children of a cell stay on its processor. Each processor's fields
+# are compared cell by cell (compare_refined.py); the must-fail control
+# changes nu by 0.1%.
+amrParallelGate() {  # name base-case nProcs end [mesh: keep the base case's mesh and zones]
+    local name=$1 n=$3 end=$4 keep=${5:-}
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    local c="$WORK/$name" v="$WORK/${name}_vela" k p t
+    rm -rf "$c" && mkdir -p "$c" && cp -r "$WORK/$2/0" "$WORK/$2/constant" "$WORK/$2/system" "$c/"
+    [ "$keep" = mesh ] || rm -rf "$c/constant/polyMesh"
+    rm -f "$c/constant/MRFProperties"  # MRF next to processor patches is refused
+    rm -rf "$c"/[1-9]* "$c"/0.[0-9]* "$c"/processor*
+    fd -entry endTime -set "$end" "$c/system/controlDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s 1 1); delta 0.001; }\n' \
+        "$n" "$n" > "$c/system/decomposeParDict"
+    (cd "$c" && { [ "$keep" = mesh ] || blockMesh > log.blockMesh 2>&1; } && decomposePar > log.decomposePar 2>&1) ||
+        { echo "$name: blockMesh/decomposePar failed"; fail=1; return; }
+    for k in "$v" "${v}_control"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    fd -entry nu -set 0.01001 "${v}_control/constant/transportProperties"
+    (cd "$c" && $MPIRUN -np "$n" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "$name: pimpleFoam -parallel failed"; tail "$c/log.pimpleFoam"; fail=1; return; }
+    for k in "$v" "${v}_control"; do
+        (cd "$k" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err) ||
+            { echo "$name: vela -parallel failed in $k"; tail "$k/log.vela" "$k/log.vela.err"; fail=1; return; }
+    done
+    echo "== $name (vela -parallel as pimpleFoam -parallel, $n processors)"
+    for ((p = 0; p < n; ++p)); do
+        for t in "$end"; do
+            python3 "$HERE/compare_refined.py" "$v/processor$p" "$t" "$c/processor$p" "$t" 1e-10 U p phi Uf cellLevel ||
+                fail=1
+        done
+        if [ "$keep" = mesh ]; then
+            python3 "$HERE/compare_zones.py" "$v/processor$p" "$c/processor$p" "$end" || fail=1
+        fi
+    done
+    if python3 "$HERE/compare_refined.py" "${v}_control/processor0" "$end" "$c/processor0" "$end" 1e-10 U p > /dev/null 2>&1; then
+        echo "  must-fail control: NOT detected"
+        fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+}
+amrParallelGate cavityRefineParallel cavityRefine 3 0.1
+# With zones: cavityRefine2DMRF's cellZone (without the MRF) and
+# prismRefineZones' faceZones and pointZone, decomposed with their zones;
+# the zone members are compared on each processor.
+amrParallelGate cellZoneRefineParallel cavityRefine2DMRF 3 0.05 mesh
+amrParallelGate prismRefineZonesParallel prismRefineZones 2 0.02 mesh
+
+# cavityRefineParallelRestart / cavityRefineParallelFromVela: the decomposed
+# run restarted at 0.04 from the processor meshes OpenFOAM (Restart) or
+# Vela (FromVela) wrote, as pimpleFoam -parallel restarts it. The
+# processor meshes are assembled into one for the refinement engine, and
+# the first step after the restart unrefines cells refined before it.
+amrParallelRestartGate() {  # name source-case start end nProcs reference-run [zones]
+    local name=$1 src=$2 start=$3 end=$4 n=$5 zones=${7:-}
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    [ -d "$src/processor0/$start" ] || { echo "$name: no $src/processor0/$start"; fail=1; return; }
+    local ref="$WORK/$6" c="$WORK/$name" k p
+    for k in "$c" "${c}_control"; do
+        rm -rf "$k" && mkdir -p "$k" && cp -r "$src/0" "$src/constant" "$src/system" "$k/"
+        for ((p = 0; p < n; ++p)); do
+            mkdir -p "$k/processor$p" && cp -r "$src/processor$p/constant" "$src/processor$p/$start" "$k/processor$p/"
+        done
+        fd -entry startFrom -set latestTime "$k/system/controlDict"
+    done
+    fd -entry nu -set 0.01001 "${c}_control/constant/transportProperties"
+    if ! [ -d "$ref/processor0/$end" ]; then
+        rm -rf "$ref" && cp -r "$c" "$ref"
+        (cd "$ref" && $MPIRUN -np "$n" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+            { echo "$name: pimpleFoam -parallel restart failed"; tail "$ref/log.pimpleFoam"; fail=1; return; }
+    fi
+    for k in "$c" "${c}_control"; do
+        (cd "$k" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err) ||
+            { echo "$name: vela -parallel failed in $k"; tail "$k/log.vela" "$k/log.vela.err"; fail=1; return; }
+    done
+    echo "== $name (vela -parallel restarted at $start as pimpleFoam -parallel, $n processors)"
+    for ((p = 0; p < n; ++p)); do
+        python3 "$HERE/compare_refined.py" "$c/processor$p" "$end" "$ref/processor$p" "$end" 1e-10 U p phi Uf cellLevel ||
+            fail=1
+        [ -z "$zones" ] || python3 "$HERE/compare_zones.py" "$c/processor$p" "$ref/processor$p" "$end" || fail=1
+    done
+    if python3 "$HERE/compare_refined.py" "${c}_control/processor0" "$end" "$ref/processor0" "$end" 1e-10 U p > /dev/null 2>&1; then
+        echo "  must-fail control: NOT detected"
+        fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+}
+if [ -z "${VELA_CASES:-}" ] || [[ cavityRefineParallel =~ $VELA_CASES ]]; then
+    rm -rf "$WORK/cavityRefineParallelRestart_of"
+    amrParallelRestartGate cavityRefineParallelRestart "$WORK/cavityRefineParallel" 0.04 0.1 3 cavityRefineParallelRestart_of
+    amrParallelRestartGate cavityRefineParallelFromVela "$WORK/cavityRefineParallel_vela" 0.04 0.1 3 \
+        cavityRefineParallelRestart_of
+fi
+# prismRefineZonesParallelRestart: the zones of the processor meshes are
+# assembled too; the step after the restart unrefines.
+if [ -z "${VELA_CASES:-}" ] || [[ prismRefineZonesParallel =~ $VELA_CASES ]]; then
+    rm -rf "$WORK/prismRefineZonesParallelRestart_of"
+    amrParallelRestartGate prismRefineZonesParallelRestart "$WORK/prismRefineZonesParallel" 0.01 0.02 2 \
+        prismRefineZonesParallelRestart_of zones
+fi
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

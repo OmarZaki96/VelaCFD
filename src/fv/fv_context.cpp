@@ -3,6 +3,7 @@
 #include "vela/fv/fv_context.hpp"
 
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
@@ -263,6 +264,25 @@ void FvContext::fillGhosts(T* x) const {
     if (amiHalo_) amiHalo_->update(x);
     if (mesh_.nGhosts() == 0) return;
     fillGhostsKernel(mesh_.ghostView(), x);
+    if (!ghostPins_.empty()) {
+        const auto it = ghostPins_.find(static_cast<const void*>(x));
+        if (it != ghostPins_.end() && !it->second.values.empty())
+            mem::copyBackendToBackend(reinterpret_cast<unsigned char*>(x) + it->second.offset, it->second.values.data(),
+                                      it->second.values.bytes());
+    }
+}
+
+template <class T>
+void FvContext::pinGhosts(const T* x, label first, const std::vector<T>& values) const {
+    GhostPin& p = ghostPins_[static_cast<const void*>(x)];
+    p.offset = sizeof(T) * static_cast<std::size_t>(nCells() + first);
+    std::vector<unsigned char> bytes(values.size() * sizeof(T));
+    if (!values.empty()) std::memcpy(bytes.data(), values.data(), bytes.size());
+    p.values.assign(bytes);
+}
+
+void FvContext::unpinGhosts(const void* x) const {
+    if (!ghostPins_.empty()) ghostPins_.erase(x);
 }
 
 void FvContext::setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset) {
@@ -282,6 +302,8 @@ void FvContext::setLduHalo() {
     if (amiHalo_) parts.push_back(parallel::makeLduHalo(amiHalo_));
     if (!parts.empty()) ldu_->setHaloExchange(parallel::combineHalos(std::move(parts)));
 }
+template void FvContext::pinGhosts<scalar>(const scalar*, label, const std::vector<scalar>&) const;
+template void FvContext::pinGhosts<Vec3>(const Vec3*, label, const std::vector<Vec3>&) const;
 template void FvContext::fillGhosts<scalar>(scalar*) const;
 template void FvContext::fillGhosts<Vec3>(Vec3*) const;
 template void FvContext::fillGhosts<Tensor>(Tensor*) const;

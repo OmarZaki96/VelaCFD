@@ -111,28 +111,27 @@ overPimpleDyMFoam, scalarTransportFoam, potentialFoam, laplacianFoam,
 financialFoam, solidDisplacementFoam, solidEquilibriumDisplacementFoam,
 rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam,
 sonicFoam, rhoPimpleAdiabaticFoam, sonicLiquidFoam, thermoFoam, buoyantSimpleFoam, buoyantPimpleFoam,
+overBuoyantPimpleDyMFoam,
 buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
 chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
-interCondensatingEvaporatingFoam, multiphaseInterFoam, driftFluxFoam,
+interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInterFoam, potentialFreeSurfaceFoam, potentialFreeSurfaceDyMFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
 reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
-rhoReactingFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
-icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, dsmcFoam and
-electrostaticFoam.
+rhoReactingFoam, rhoReactingBuoyantFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
+coldEngineFoam,
+icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, dsmcFoam, mdFoam,
+mdEquilibrationFoam, electrostaticFoam, mhdFoam and magneticFoam.
 
 Still to do, roughly in the order they are planned:
 
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
 | Lagrangian particles | uncoupledKinematicParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
-| Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam | planned |
+| Multiphase | cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam, overInterDyMFoam | in progress |
 | Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
-| Combustion | rhoReactingBuoyantFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
-| Heat transfer | overBuoyantPimpleDyMFoam | planned |
-| Electromagnetics | magneticFoam, mhdFoam | planned |
-| Discrete methods | mdFoam, mdEquilibrationFoam (dsmcFoam is done) | in progress |
-| Optimisation | adjointOptimisationFoam | planned |
+| Combustion | PDRFoam, XiEngineFoam (rhoReactingBuoyantFoam, coldEngineFoam done) | in progress |
+| Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |
 
 Beyond the solvers themselves, full coverage also means the remaining
 boundary conditions, function objects and fvOptions of each family, and the
@@ -177,8 +176,37 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
 - `patchInjection`, several injectors, `normal` sizes and
   `cellValueSourceCorrection`: done, validated on the MPPICFoam column with
   two patch injectors added.
-- Next: the MPPICFoam cyclone (snappyHexMesh mesh), then `sprayFoam` after
-  the reacting solvers.
+- `reactingParcelFoam` stage A (one-way reacting multiphase cloud: heat
+  transfer, liquid evaporation, NSRDS liquids): done, validated on the
+  parcelInBox tutorial.
+- Two-way coupled reacting clouds (mass, momentum and enthalpy sources,
+  explicit or semi-implicit): done, validated on parcelInBox.
+- `sprayFoam` (spray parcels, cone nozzle injection, ReitzDiwakar breakup,
+  Bird correction, `cellValueSourceCorrection` for reacting clouds): done,
+  validated on aachenBomb with and without chemistry.
+- Next: more breakup and atomization models (KHRT, TAB, liquid cores).
+
+## Meshing
+
+VelaCFD's own meshers, after `snappyHexMesh` (the OpenFOAM mesher users
+expect first). The aim is the strengths of commercial meshers, written from
+scratch:
+
+1. **Polyhedral conversion:** turn a tetrahedral (or mixed) mesh into its
+   polyhedral dual, as OpenFOAM's `polyDualMesh` does. This gives fewer cells
+   and better convergence.
+2. **Poly-hexcore mesher:** hexahedra from an octree in the volume,
+   polyhedra in the transition to the walls, and prism layers on them. This is
+   our own design, in the spirit of Fluent's Mosaic meshing.
+3. **Tetrahedral meshing with prism inflation**, for complex CAD. It will be
+   our own code or a permissively licensed library, never a GPL or AGPL one,
+   so the dual licence is kept.
+4. **Surface wrapping** for dirty or leaky CAD: build a closed, meshable
+   surface first.
+
+Parts of these suit the GPU and will run there: octree refinement and
+point-in-surface tests, projection to the surface, quality checks, and
+smoothing.
 
 ## Release cadence
 

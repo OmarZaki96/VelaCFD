@@ -64,6 +64,8 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue on a static mesh; the wall's motion on a moving mesh),
 `rotatingWallVelocity` (`origin`, `axis`, `omega` as a function of time),
+`fixedShearStress` (wall velocity t (t . (tau/(nuEff deltaCoeff) + U_P)),
+t = tau/|tau|, with the momentum transport model's nuEff),
 `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
 `symmetry`, `slip`, `wedge`, `cyclic`, `cyclicAMI`, `cyclicACMI` and `cyclicPeriodicAMI` (translational or rotational, see
@@ -73,11 +75,32 @@ wall functions of the turbulence models, and `processor` in decomposed runs
 only for point motion, which Vela's motion solvers do not use on it). Other
 coupled types (`cyclicRepeatAMI`, ...) are refused by name.
 
+Jump cyclics (`fv/jump_cyclic.hpp`, scalar fields on `cyclic` pairs,
+serial runs): `fixedJump` (the owner's `jump` list), `uniformJump`
+(`jumpTable` Function1 of time), `fan` (`jumpTable` Function1 of the face
+velocity max(phi/|Sf|, 0), optionally area-averaged with `uniformJump`, with
+`nonDimensional`/`rpm`/`dm`) and `porousBafflePressure` (jump
+-sign(Un)(D nu + I |Un|/2)|Un| length, times the face density for a pressure
+in Pa; `uniformJump` takes the plain mean of Un; nu is the momentum transport
+model's laminar viscosity). As in OpenFOAM the owner patch (the lower patch
+index) holds the jump: the neighbour value is psi_nbr - jump on its side and
+psi_nbr + jump on the other. VelaCFD shifts the ghost values by it, so
+interpolation, gradients, H and the fluxes see it, and adds it to the
+source of the field's own solve, with the residual normalisation computed
+on OpenFOAM's affine form (`LduMatrix::setNormShift`). The jump updates when
+the field's coefficients update (matrix assembly, or the next boundary
+correction). Vector jumps, `fixedJumpAMI`, `uniformJumpAMI`,
+`swirlFanVelocity` and the active baffles are refused. `fanPressure` is
+`totalPressure` with p0 raised (`direction in`) or lowered (`out`) by the
+fan curve (`file` read with the openFoam reader, clamp) at the patch's
+volume flow rate.
+
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
 
 - `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
-  polynomial, sine, square, ramps; `fv/function1.hpp`).
+  polynomial, sine, square, ramps, and `scale`: a scalar Function1 `scale`
+  times a Function1 `value`; `fv/function1.hpp`).
 - `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate`, as a
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
   the density field named by `rho` (default rho) in the compressible
@@ -92,10 +115,38 @@ OpenFOAM v1912 unless noted:
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
   value from the flux for inflow (directionMixed). As in v1912 the first
   boundary value is the file's `value`, not an evaluation of the condition.
+- `pressureInletOutletParSlipVelocity`: zero gradient for outflow; for
+  inflow the cell's tangential velocity plus the normal velocity of the
+  flux, `Ut + n phi/|Sf|` (mixed). Starts from the file's `value`.
+- `fixedNormalInletOutletVelocity`: the normal component from the
+  `normalVelocity` sub-condition (`fixedValue` or `uniformFixedValue`), the
+  tangential components zero gradient, or with `fixTangentialInflow yes`
+  fixed to `normalVelocity`'s where the flux enters (directionMixed,
+  valueFraction `n n`). As in v1912 both conditions are assignable: `HbyA`
+  keeps its own boundary values on them, and a field assignment keeps the
+  fixed normal component.
+- `waveSurfacePressure` (potentialFreeSurfaceFoam's `p_gh`; see
+  multiphase.md).
 - `cylindricalInletVelocity`: `axialVelocity`, `radialVelocity` and `rpm`
   (Function1s of time) about `origin` (or `centre`) and `axis`:
   `U = (omega a) x d + axialVelocity a + radialVelocity d/|d|`, with `d` the
   face centre's distance from the axis and `omega = rpm pi/30`.
+- `swirlInletVelocity`: `axialVelocity`, `radialVelocity` and
+  `tangentialVelocity`, Function1s of the face's distance `r` from the
+  axis through `origin` (not of time): `U = axial a + radial d/r +
+  tangential a x d/r`.
+- `scaledFixedValue`: the fixed-value condition of the `refValue`
+  sub-dictionary times `scale`, a Function1 of time (a uniform
+  PatchFunction1 only).
+- `phaseHydrostaticPressure`: mixed with value fraction = the face's
+  `phaseFraction` (default alpha) bounded to [0, 1] and reference value
+  `pRefValue + rho g.(Cf - pRefPoint)`; the file's `value` at the start.
+- `outletMachNumberPressure` (compressible solvers): from the old-time
+  boundary p and the boundary U relaxed towards its old-time value, the
+  total pressure `p (1 + (gamma-1)/2 Mb^2)^(gamma/(gamma-1))` with `Mb` the
+  patch-mean Mach number; then the static pressure of the patch-mean
+  target Mach number (`M` when `choked`, else from `pBack`, `A1` and `c1`
+  through the nozzle relation), relaxed towards the old-time p by `relax`.
 - `fluxCorrectedVelocity`: the zero-gradient value with its normal
   component replaced by `phi / |Sf|` (flux named by `phi`).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
@@ -192,8 +243,15 @@ These change iteration counts slightly but not the converged solution:
    negative and the run stopped). `faceAreaWeights magnitude` in a GAMG
    solver dictionary (a VelaCFD extension; `VELA_GAMG_FACE_WEIGHTS=magnitude`
    for every GAMG solve) uses the plain areas |Sf| instead, as VelaCFD did
-   before: on pimpleFoam pitzDaily (110k cells) that needs about 20% fewer
-   p V-cycles. Or by matrix-coefficient magnitude
+   before. With the Gauss-Seidel smoother used on GPUs it needs 5-7% fewer
+   p V-cycles on pitzDaily refined 3x and 9x (110k and 990k cells), but
+   3.7x fewer at 20x (4.9M cells: 90/61/39/34/37 V-cycles in the first five
+   SIMPLE iterations against 338/216/98/149/118; OpenFOAM v1912 itself needs
+   312/199/65/124/113 there). The fields differ from the default's by far
+   less than VelaCFD's other deviations make them differ from OpenFOAM's
+   (pitzDaily 3x and 9x after 100 SIMPLE iterations, 40 pimpleFoam steps:
+   p within 2e-4 of its maximum, against 2e-3 to 5e-3 from OpenFOAM v1912;
+   k-epsilon 10-20x closer to each other than to OpenFOAM). Or by matrix-coefficient magnitude
    (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs
@@ -254,7 +312,11 @@ These change iteration counts slightly but not the converged solution:
    `DICGaussSeidel`: 3151 V-cycles become 783 PCG iterations with one
    V-cycle each). The answer meets the same tolerances but does not follow
    OpenFOAM's iteration path, so it is off by default and reported as a
-   notice. It uses `nVcycles 1` unless `nVcycles` is set. With an explicit
+   notice. It uses `nVcycles 1` unless `nVcycles` is set, and one
+   smoothing sweep before and after the coarse correction on every level
+   unless `nFinestSweeps`, `nPostSweeps` or `maxPostSweeps` is set
+   (pitzDaily r3 transient on an A100: 1.34x the PCG iterations, 1.61x
+   faster per step, 44.3 to 27.5 ms). With an explicit
    `preconditioner GAMG` the GAMG settings may sit in the
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.

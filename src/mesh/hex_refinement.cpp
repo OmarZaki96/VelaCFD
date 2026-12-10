@@ -11,6 +11,8 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <unordered_set>
 
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -580,20 +582,65 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         return static_cast<label>(mesh_.points.size()) - 1;
     };
     // New points, numbered as OpenFOAM v1912 numbers them: cell centres
-    // (by cell), then edge midpoints (by edge, ordered by its lower then
-    // its higher point), then face centres (by face). Coupled faces of the
+    // (by cell), then edge midpoints (in OpenFOAM's edge order, below),
+    // then face centres (by face). Coupled faces of the
     // refined cells split their partner faces too, with the partner's own
     // edge midpoints and face centre.
     std::vector<label> centre(cells.size());
     for (std::size_t i = 0; i < cells.size(); ++i) {
         centre[i] = addPoint(cellCentres[cells[i]], cellLevel_[cells[i]] + 1);
     }
-    std::map<std::pair<label, label>, label> newEdges;  // (lo, hi) -> level
-    std::map<label, std::pair<Key, label>> newFaces;    // old face -> (key, level)
+    // OpenFOAM's edge numbering (primitiveMesh::calcEdges): sorted by lower
+    // then higher point, but when the points are ordered internal-first
+    // (every point of a boundary face numbered after all others, as in a
+    // 2-D mesh where every point is on the boundary) grouped first: edges
+    // between two internal points, internal edges with one boundary point,
+    // internal edges between boundary points, then boundary-face edges.
+    label nInternalPoints = -1;
+    std::unordered_set<std::uint64_t> boundaryEdges;
+    {
+        const label nP = nOldPoints;  // the cell centres above are not part of it
+        std::vector<char> onBoundary(static_cast<std::size_t>(nP), 0);
+        label nb = 0;
+        for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f) {
+            const label n = mesh_.faceSize(f);
+            const label* v = mesh_.face(f);
+            for (label i = 0; i < n; ++i) {
+                if (!onBoundary[static_cast<std::size_t>(v[i])]) {
+                    onBoundary[static_cast<std::size_t>(v[i])] = 1;
+                    ++nb;
+                }
+            }
+        }
+        const label nip = nP - nb;
+        bool ordered = true;
+        for (label p = 0; p < nP && ordered; ++p)
+            if (!onBoundary[static_cast<std::size_t>(p)] && p >= nip) ordered = false;
+        if (ordered) {
+            nInternalPoints = nip;
+            for (label f = mesh_.nInternalFaces(); f < mesh_.nFaces(); ++f) {
+                const label n = mesh_.faceSize(f);
+                const label* v = mesh_.face(f);
+                for (label i = 0; i < n; ++i) boundaryEdges.insert(edgeKey(v[i], v[(i + 1) % n]));
+            }
+        }
+    }
+    const auto edgeCategory = [&](label lo, label hi) -> int {
+        if (nInternalPoints < 0) return 0;
+        if (boundaryEdges.count(edgeKey(lo, hi))) return 3;
+        if (lo < nInternalPoints && hi < nInternalPoints) return 0;
+        if (lo < nInternalPoints || hi < nInternalPoints) return 1;
+        return 2;
+    };
+    std::map<std::tuple<int, label, label>, label> newEdges;  // (category, lo, hi) -> level
+    std::map<label, std::pair<Key, label>> newFaces;          // old face -> (key, level)
     std::vector<std::pair<Key, Key>> coupledSplit;
     std::vector<std::array<label, 4>> coupledEdges;  // p, q (one side), partner p, partner q
     const auto wantEdge = [&](label p, label q, label level) {
-        if (!edgeMid_.count(edgeKey(p, q))) newEdges.emplace(std::make_pair(std::min(p, q), std::max(p, q)), level);
+        if (!edgeMid_.count(edgeKey(p, q))) {
+            const label lo = std::min(p, q), hi = std::max(p, q);
+            newEdges.emplace(std::make_tuple(edgeCategory(lo, hi), lo, hi), level);
+        }
     };
     const auto wantFace = [&](const Key& k, label level) {
         if (!faceMid_.count(k)) newFaces.emplace(oldFace.at(k), std::make_pair(k, level));
@@ -623,8 +670,8 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         }
     }
     for (const auto& [e, level] : newEdges) {
-        edgeMid_[edgeKey(e.first, e.second)] =
-            addPoint(scalar(0.5) * (mesh_.points[e.first] + mesh_.points[e.second]), level);
+        const label lo = std::get<1>(e), hi = std::get<2>(e);
+        edgeMid_[edgeKey(lo, hi)] = addPoint(scalar(0.5) * (mesh_.points[lo] + mesh_.points[hi]), level);
     }
     for (const auto& [f, kl] : newFaces) faceMid_[kl.first] = addPoint(faceCentres[f], kl.second);
     // Link the edge midpoints and face centres of the two sides.

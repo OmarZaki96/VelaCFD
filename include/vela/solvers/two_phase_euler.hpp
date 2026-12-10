@@ -240,6 +240,12 @@ public:
         // zero the force (the blended model's phase1).
         scalar forceSign[2] = {1, 1};
         int fixedPhase[2] = {0, 0};
+        // Turbulent dispersion of (a in b) [0] and (b in a) [1]: its flux
+        // uses the stored pair's first phase fraction (tdStored), and is
+        // zero where the blended model's first phase (tdFixed) has a fixed
+        // flux.
+        ForceModel td[2];
+        int tdStored = 0, tdFixed = 0;
     };
     // Blending of a model (0 drag, 1 virtual mass, 2 heat transfer): none
     // (the continuous phase) or linear (per-phase continuous limits).
@@ -256,6 +262,9 @@ public:
     // F (on a, -F on b) of +-flux(rAU_i F); null for phases without one.
     void multiphaseForceFluxes(const std::vector<std::unique_ptr<fv::volScalarField>>& rAU,
                                std::vector<std::unique_ptr<fv::surfaceScalarField>>& phiF);
+    // D of a pair's blended turbulent dispersion (cells and boundary
+    // faces; zero on the boundary faces where tdFixed's flux is fixed).
+    void pairTurbulentDispersion(const MPair& pr, fv::volScalarField& D) const;
     // out (+ or -)= flux(rAU F), created on first use.
     void addForceFlux(const fv::volScalarField& rAU, const fv::volVectorField& F, bool minus,
                       std::unique_ptr<fv::surfaceScalarField>& out);
@@ -326,6 +335,7 @@ public:
     void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
     void updateKineticEnergy(int i);
     // DDtU.H.
+    void lazyFirstKinematics();
     void substantiveDerivative(int i, bool mrf = true);
     // p_rgh = p - rho gh on cells and the boundary faces that take
     // assignments.
@@ -419,9 +429,10 @@ private:
     std::vector<Phase> phases_ = std::vector<Phase>(2);
     std::vector<MPair> mpairs_;
     // 0 drag, 1 virtual mass, 2 heat transfer, 3 lift, 4 wall lubrication.
-    MBlending mblending_[5];
+    MBlending mblending_[6];
     scalar deltaN_ = 0;
     bool reacting_ = false;
+    bool firstKinematics_ = true;  ///< reacting: DUDt and K not evaluated yet this run
     bool multiphaseSystem_ = false;
     io::FieldData pData_, dgdtData_;
     std::unique_ptr<fv::volScalarField> rho_;
