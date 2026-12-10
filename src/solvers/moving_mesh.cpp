@@ -296,6 +296,18 @@ std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion,
                 forceDensityField()));
         }
     }
+    // Overset: the patch forces' grad(U) is interpolated at the acceptor
+    // cells (the motion solver runs outside OpenFOAM's solving state).
+    struct NotSolving {
+        const fv::Overset* ov;
+        bool was;
+        explicit NotSolving(const fv::Overset* o) : ov(o), was(o && o->solving()) {
+            if (was) ov->setSolving(false);
+        }
+        ~NotSolving() {
+            if (was) ov->setSolving(true);
+        }
+    } notSolving(ctx_->overset());
     if (bodyForces_.size() == 1) {
         Vec3 F{}, M{};
         bodyForces_[0]->compute(bodyMotion_->momentPoint(), F, M);

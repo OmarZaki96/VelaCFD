@@ -1531,8 +1531,14 @@ displacements add up: `solidBody` parts and at most one
 velocity at the end of each step, and a `solidBody` part with
 `solidBodyMotionFunction drivenLinearMotion` (same `CofGvelocity`, optional
 `normal` whose component is removed) moves by that velocity times the next
-time step, as v1912 does. The boatAndPropeller tutorial (rigidBodyMotion
-with several bodies) is not run yet.
+time step, as v1912 does. `rigidBodyMotion` moves overset zones too, with
+body trees: each body moves the points its patches reach, so a child body on
+its own zone (a propeller or rudder inside a hull's zone, as in the
+boatAndPropeller tutorial) follows its parent's joints and then its own. The
+body forces take the velocity gradient interpolated at the acceptor cells,
+as v1912 does (it matters where cells next to a body wall are acceptors).
+The boatAndPropeller tutorial itself (about 600k cells after its
+refinements) is not gated.
 
 `variableHeightFlowRate` (alpha on open sides, `lowerBound`, `upperBound`,
 optional `phi`) is zero gradient where the flux leaves or is zero; where it
@@ -1557,4 +1563,10 @@ the moved mesh points to 2e-14, with identical time steps; its control
 raises the body's density by 0.1%. floatingBodyWithSpring runs the same way
 (the box on a linear spring with a plane constraint, its zone carried by a
 drivenLinearMotion part, variableHeightFlowRate sides, kEpsilon, to 0.1 s):
-fields about 2e-11, points 5e-14, identical time steps.
+fields about 2e-11, points 5e-14, identical time steps. hullPropellerRudder
+is a small boatAndPropeller-like case built by the gate (one blockMesh with
+four blocks, subsetMesh cuts three bodies): a floating hull on Pz and Ry
+joints with a propeller (Rx) and a rudder (Ry) as its children on nested
+zones, both turned by `prescribedRotation` (table and sine omega), Newmark
+with `nIter 3`, kEpsilon, to 0.05 s: fields about 7e-11, points 2e-15,
+identical time steps; its control raises the hull's mass by 0.1%.
