@@ -173,7 +173,9 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         if (V00_.size() != V_.size()) V00_ = Array<scalar>(V_.size());
         // V00 <- V0 (the volumes before the first move on the first one)
         if (V_.size() > 0)
-            mem::copyBackendToBackend(V00_.data(), moving_ ? V0_.data() : V_.data(), sizeof(scalar) * V_.size());
+            mem::copyBackendToBackend(V00_.data(), moving_ || presetV0_ ? V0_.data() : V_.data(),
+                                      sizeof(scalar) * V_.size());
+        presetV0_ = false;
         if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
     }
 
@@ -231,6 +233,12 @@ GhostView FvMesh::ghostView() const {
     v.transform = ghostTransform_.data();
     v.transforms = transforms_.data();
     return v;
+}
+
+void FvMesh::presetOldVolumes(const std::vector<scalar>& V0) {
+    if (static_cast<label>(V0.size()) != nCells_) throw std::invalid_argument("FvMesh::presetOldVolumes: size mismatch");
+    V0_.assign(V0);
+    presetV0_ = true;
 }
 
 }  // namespace vela

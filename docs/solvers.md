@@ -513,8 +513,10 @@ Only two-dimensional surfaces with uniform spacing, `motionDir` (not
 `normalMotionDir`), empty `fixedFreeSurfacePatches` and
 `pointNormalsCorrectionPatches`, laminar Newtonian flow and the
 velocityLaplacian motion solver; other set-ups are refused with
-`[interfaceTracking]`. Restarts (a start time with `Us`) are refused for now:
-the first step after one still differs from OpenFOAM's.
+`[interfaceTracking]`. A restart continues as OpenFOAM's does: the
+surface velocity `Us` and the control points start afresh (OpenFOAM does
+not read them back), and with `backward` the previous levels `U_0`, `Uf_0`
+and `V0` are read.
 Put the library in `dynamicMeshDict` (`dynamicFvMeshLibs
 (interfaceTrackingFvMesh);`) rather than `libs` in `controlDict` to run with
 `-strict`.

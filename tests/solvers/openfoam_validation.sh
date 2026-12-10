@@ -2078,6 +2078,10 @@ restartGate movingConeRestart movingCone 5e-5 0.0001 cellMotionUx pointMotionUx
 restartGate movingConeDisplacementRestart movingConeDisplacement 5e-5 0.0001 cellDisplacement pointDisplacement
 restartGate mixerVesselAMI2DRestart mixerVesselAMI2D 0.05 0.1
 tolerance[mixerVesselAMI2DRestart]=1e-9
+# The free surface (backward): the restart brings U_0, Uf_0 and V0; Us and
+# the control points start afresh (OpenFOAM does not read them).
+restartGate contactAngleCavityRestart contactAngleCavity 0.0025 0.005 Us
+tolerance[contactAngleCavityRestart]=1e-7
 
 # moveMeshOuterCorrectors: the cones with two outer correctors, the mesh
 # moved in each. velocityComponentLaplacian moves the points on from where

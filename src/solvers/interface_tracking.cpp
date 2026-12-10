@@ -310,24 +310,9 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
         for (std::size_t i = 0; i < faces_.size(); ++i)
             pa_[i] = static_cast<scalar>(pa[static_cast<std::size_t>(faces_[i] - fvStart_)]);
     }
-    // Us: from the start time (a restart), else zero.
+    // Us starts at zero, also on a restart (OpenFOAM v1912 does not read
+    // <start>/Us).
     Us_.assign(faces_.size(), Vec3{});
-    {
-        const std::string f = c.dataDir() + "/" + startTime + "/Us";
-        if (io::fileExists(f)) {
-            // A restart: Vela's first step after it differs from OpenFOAM's
-            // (~1e-2 in U on contactAngleCavity, cause not found yet).
-            io::refuse("interfaceTracking", "interfaceTrackingFvMesh: restarts (" + startTime +
-                                                "/Us exists) are not supported yet");
-            const io::FieldData uf = io::readField(f);
-            const std::vector<double> v = uf.internalValues(faces_.size());
-            for (std::size_t k = 0; k < faOrder_.size(); ++k) {
-                const std::size_t i = faOrder_[k];
-                Us_[i] = Vec3{static_cast<scalar>(v[3 * k]), static_cast<scalar>(v[3 * k + 1]),
-                              static_cast<scalar>(v[3 * k + 2])};
-            }
-        }
-    }
     const Geometry g = geometry(mesh);
     slipEnds(g, Us_, UsEnds_);
     // Uniform spacing along the surface (the rebuild of inner points takes

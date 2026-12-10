@@ -1062,8 +1062,8 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     const fv::volVectorField& U = *U_;
     const fv::DdtScheme ddtU = transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 && nOldPhi_ >= 2 &&
-                              (!meshDynamic() || nOldUf_ >= 2);
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 &&
+                              (meshDynamic() ? nOldUf_ >= 2 : nOldPhi_ >= 2);
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         const scalar rDt = scalar(1) / dt;

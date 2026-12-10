@@ -131,6 +131,9 @@ public:
                     const Couplings* couplings = nullptr);
     // True once movePoints has been called.
     bool moving() const { return moving_; }
+    // A restart that brings the volumes before the last move (OpenFOAM's
+    // V0): the first move makes them the old-old volumes.
+    void presetOldVolumes(const std::vector<scalar>& V0);
     // Volume swept by each face in the last movePoints (zero before).
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
     // Face centres before the last movePoints (host, this face numbering).
@@ -155,6 +158,7 @@ private:
     std::vector<Vec3> oldFaceCentres_;
     std::vector<label> polyFace_;
     bool moving_ = false;
+    bool presetV0_ = false;
     Array<label> cellFaceOffsets_, cellFaces_;
     Array<label> donorOffsets_, donorCells_, ghostTransform_;
     Array<scalar> donorWeights_;

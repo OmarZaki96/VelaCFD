@@ -109,6 +109,17 @@ void IncompressibleSolver::setupMeshMotion() {
                 interfaceTracking_ = std::make_unique<InterfaceTracking>(
                     *motion_, case_, transportProps_->dict, *movedMesh_, ctx_->patches(), ctx_->mesh().polyFaces(),
                     startTimeName_, nu_, log_);
+                // As OpenFOAM v1912: the surface velocity condition starts
+                // from a zero gradient (its value the cell value), also on a
+                // restart, before the old time level is stored.
+                {
+                    for (label i = 0; i < U_->nPatches(); ++i) {
+                        auto* up = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U_->patchField(i));
+                        if (!up || up->type() != "freeSurfaceVelocity") continue;
+                        up->refGrad().assign(std::vector<Vec3>(static_cast<std::size_t>(up->size()), Vec3{}));
+                        up->evaluate(U_->internal().data(), U_->boundary().data());
+                    }
+                }
             }
             log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description())
                  << "\n\n";
@@ -141,6 +152,26 @@ void IncompressibleSolver::setupMeshMotion() {
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
     }
     UfOld_ = Uf_.clone();
+    // A restart of a backward run: OpenFOAM writes the previous levels of
+    // U and Uf (U_0, Uf_0) and the volumes before the last move (V0), which
+    // become the old-old levels of the first step.
+    if (ctx_->backwardOnMovingMesh() && schemes_.ddt("ddt(U)").kind == fv::DdtScheme::Kind::backward &&
+        case_.hasField("U_0", startTimeName_)) {
+        fv::volVectorField U0 = makeVolField<Vec3>(*ctx_, case_.readField("U_0", startTimeName_));
+        U0.evaluateBoundaries();
+        U_->presetOldTime(U0.internal(), U0.boundary());
+        UoldB_ = U0.boundary().clone();
+        if (case_.hasField("Uf_0", startTimeName_)) {
+            UfOld_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf_0", startTimeName_)));
+            nOldUf_ = 1;
+        }
+        const std::string vf = case_.dataDir() + "/" + startTimeName_ + "/V0";
+        if (io::fileExists(vf)) {
+            const io::Dictionary d = io::readDictionary(vf);
+            const std::vector<double> v0 = io::readPatchEntry(d, "value", 1, static_cast<std::size_t>(ctx_->nCells()));
+            mesh_->presetOldVolumes(std::vector<scalar>(v0.begin(), v0.end()));
+        }
+    }
 }
 
 void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign) {
