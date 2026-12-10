@@ -172,6 +172,28 @@ struct InitSums {
     }
 };
 
+// One row of initComponents' second reduction (xr: the averages of x).
+VELA_HD inline InitSums initRow(const LduMatrixView& M, const Components& C, const scalar* sh,
+                                const scalar (&xr)[maxComponents], label c) {
+    InitSums t;
+    for (int d = 0; d < C.n; ++d) {
+        const scalar* x = C.x[d];
+        const scalar dg = C.diag[d][c];
+        const scalar off = M.rowOffDiagProduct(c, x);
+        const scalar Ax = dg * x[c] + off;  // LduMatrix::Amul
+        scalar sA = dg;                     // LduMatrix::sumA
+        for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) sA += M.rowCoeff(k);
+        const scalar ref = xr[d] * sA;
+        const scalar sd = sh ? sh[c] : scalar(0);
+        const scalar a = (Ax + sd) - ref;
+        const scalar e = (C.b[d][c] + sd) - ref;
+        t.nf[d] = (a < 0 ? -a : a) + (e < 0 ? -e : e);
+        const scalar rc = C.b[d][c] - dg * x[c] - off;  // residualSumMag
+        t.res[d] = rc < 0 ? -rc : rc;
+    }
+    return t;
+}
+
 void initComponents(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                     const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
                     std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
@@ -199,23 +221,7 @@ void initComponents(const LduMatrix& A, const std::vector<Span<const scalar>>& d
     const InitSums S = parallel_sum<InitSums>(
         n, VELA_LAMBDA(label c) {
             const scalar xr[maxComponents] = {r0, r1, r2};
-            InitSums t;
-            for (int d = 0; d < C.n; ++d) {
-                const scalar* x = C.x[d];
-                const scalar dg = C.diag[d][c];
-                const scalar off = M.rowOffDiagProduct(c, x);
-                const scalar Ax = dg * x[c] + off;  // LduMatrix::Amul
-                scalar sA = dg;                     // LduMatrix::sumA
-                for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) sA += M.rowCoeff(k);
-                const scalar ref = xr[d] * sA;
-                const scalar sd = sh ? sh[c] : scalar(0);
-                const scalar a = (Ax + sd) - ref;
-                const scalar e = (C.b[d][c] + sd) - ref;
-                t.nf[d] = (a < 0 ? -a : a) + (e < 0 ? -e : e);
-                const scalar rc = C.b[d][c] - dg * x[c] - off;  // residualSumMag
-                t.res[d] = rc < 0 ? -rc : rc;
-            }
-            return t;
+            return initRow(M, C, sh, xr, c);
         });
     nf.assign(nc, 0);
     for (int d = 0; d < nc; ++d) {
@@ -234,6 +240,70 @@ struct ComponentStatus {
     label nIterations[maxComponents] = {};
     int active[maxComponents] = {};
 };
+
+// initComponents with the averages of x and the sums kept on the device:
+// st receives the normalisation factors, the initial (and final)
+// residuals and the components that need iterations, computed with the
+// same arithmetic; the host then reads st once instead of waiting for two
+// reductions. scratch: device storage for the two sums.
+void initComponentsTo(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                      const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                      Array<scalar>& scratch, ComponentStatus* st, const SolverControls& ctl) {
+    const int nc = static_cast<int>(xs.size());
+    const label n = A.nCells();
+    Components C;
+    C.n = nc;
+    for (int d = 0; d < nc; ++d) {
+        C.x[d] = xs[d].data();
+        C.b[d] = bs[d].data();
+        C.diag[d] = diags[d].data();
+    }
+    constexpr label wx = (sizeof(Mags) + sizeof(scalar) - 1) / sizeof(scalar);
+    constexpr label ws = (sizeof(InitSums) + sizeof(scalar) - 1) / sizeof(scalar);
+    if (scratch.size() != wx + ws) scratch = Array<scalar>(wx + ws);
+    Mags* X = reinterpret_cast<Mags*>(scratch.data());
+    InitSums* S = reinterpret_cast<InitSums*>(scratch.data() + wx);
+    parallel_sum_to<Mags>(
+        n,
+        VELA_LAMBDA(label i) {
+            Mags m;
+            for (int d = 0; d < C.n; ++d) m.v[d] = C.x[d][i];
+            return m;
+        },
+        X);
+    const LduMatrixView M = A.view();
+    const scalar* sh = nc == 1 ? A.normShift() : nullptr;
+    const scalar nn = n > 0 ? scalar(n) : scalar(1);
+    parallel_sum_to<InitSums>(
+        n,
+        VELA_LAMBDA(label c) {
+            const scalar xr[maxComponents] = {X->v[0] / nn, X->v[1] / nn, X->v[2] / nn};
+            return initRow(M, C, sh, xr, c);
+        },
+        S);
+    const scalar tol = ctl.tolerance, rel = ctl.relTol;
+    const bool always = ctl.minIter > 0;
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            for (int d = 0; d < maxComponents; ++d) {
+                if (d >= C.n) {
+                    st->normFactor[d] = st->initialResidual[d] = st->finalResidual[d] = 0;
+                    st->active[d] = 0;
+                } else {
+                    const scalar f = S->nf[d] + detail::normSmall;
+                    const scalar r = S->res[d] / f;
+                    st->normFactor[d] = f;
+                    st->initialResidual[d] = r;
+                    st->finalResidual[d] = r;
+                    // SolverPerformance::checkConvergence
+                    const bool conv = r < tol || (rel > 0 && r < rel * r);
+                    st->active[d] = always || !conv ? 1 : 0;
+                }
+                st->sums.v[d] = 0;
+                st->nIterations[d] = 0;
+            }
+        });
+}
 
 // sum |b_d - A_d x_d| for every active component, in one reduction whose
 // result goes to *out without waiting for the host. Instantiated per
@@ -1252,9 +1322,9 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
         // Gauss-Seidel: initial residual with two reductions (same values).
         std::vector<SolverPerformance> perfs{perf};
         std::vector<scalar> nfs;
-        initComponents(A, {A.diag()}, {x}, {b}, nfs, perfs);
+        initStatus(A, {A.diag()}, {x}, {b}, nfs, perfs);
         if (controls_.minIter > 0 || !perfs[0].checkConvergence(controls_.tolerance, controls_.relTol)) {
-            gsIterate(A, {A.diag()}, {x}, {b}, nfs, perfs);
+            gsIterate(A, {A.diag()}, {x}, {b}, nfs, perfs, true);
         }
         perfs[0].converged = perfs[0].checkConvergence(controls_.tolerance, controls_.relTol);
         return perfs[0];
@@ -1312,9 +1382,9 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
     std::vector<scalar> nf(nc);
     for (SolverPerformance& perf : perfs) perf.solverName = "smoothSolver";
     if (!dist::active()) {
-        initComponents(A, diags, xs, bs, nf, perfs);
+        initStatus(A, diags, xs, bs, nf, perfs);
         copy(A.diag(), diags[nc - 1]);  // as the per-component loop leaves it
-        gsIterate(A, diags, xs, bs, nf, perfs);
+        gsIterate(A, diags, xs, bs, nf, perfs, true);
         for (SolverPerformance& perf : perfs)
             perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
         return perfs;
@@ -1333,13 +1403,33 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
     return perfs;
 }
 
+void SmoothSolver::initStatus(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                              const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                              std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+    if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
+    constexpr label words = (sizeof(ComponentStatus) + sizeof(scalar) - 1) / sizeof(scalar);
+    if (dev_->raw.size() != words) dev_->raw = Array<scalar>(words);
+    ComponentStatus* st = reinterpret_cast<ComponentStatus*>(dev_->raw.data());
+    initComponentsTo(A, diags, xs, bs, dev_->init, st, controls_);
+    ComponentStatus s;
+    mem::copyBackendToHost(&s, dev_->raw.data(), sizeof(ComponentStatus));
+    const int nc = static_cast<int>(xs.size());
+    nf.assign(nc, 0);
+    for (int d = 0; d < nc; ++d) {
+        nf[d] = s.normFactor[d];
+        perfs[d].initialResidual = s.initialResidual[d];
+        perfs[d].finalResidual = s.finalResidual[d];
+    }
+}
+
 // Gauss-Seidel iterations of up to three systems sharing A's off-diagonal
 // coefficients, as one DeviceLoop: sweeps of the components still
 // iterating, one reduction for their residuals and the convergence test on
 // the device. perfs holds the initial residuals on entry.
 void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                              const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
-                             const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+                             const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs,
+                             bool statusOnDevice) {
     const int nc = static_cast<int>(xs.size());
     const std::string& sm = controls_.smoother;
     const bool symmetric = (sm == "symGaussSeidel" || sm == "DIC" || sm == "DICGaussSeidel");
@@ -1358,7 +1448,8 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
     constexpr label words = (sizeof(ComponentStatus) + sizeof(scalar) - 1) / sizeof(scalar);
     if (dev_->raw.size() != words) dev_->raw = Array<scalar>(words);
-    mem::copyHostToBackend(dev_->raw.data(), &s0, sizeof(ComponentStatus));
+    // initStatus left the same values there.
+    if (!statusOnDevice) mem::copyHostToBackend(dev_->raw.data(), &s0, sizeof(ComponentStatus));
     ComponentStatus* st = reinterpret_cast<ComponentStatus*>(dev_->raw.data());
 
     Components C;

@@ -80,7 +80,8 @@ void componentInitialResiduals(const LduMatrix& A, const std::vector<Span<const 
 struct DeviceSolveState {
     DeviceLoop loop;
     Array<LoopStatus> status;
-    Array<scalar> raw;  // status of other layouts
+    Array<scalar> raw;   // status of other layouts
+    Array<scalar> init;  // sums behind an initial status (SmoothSolver::initStatus)
 };
 
 }  // namespace vela::linalg::detail

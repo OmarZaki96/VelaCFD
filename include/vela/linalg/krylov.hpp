@@ -62,7 +62,11 @@ public:
 private:
     void gsIterate(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                    const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
-                   const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
+                   const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs, bool statusOnDevice = false);
+    // initComponents through the device status (one host wait).
+    void initStatus(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                    const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                    std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
     Array<scalar> r_, tmp_;
     Array<scalar> perm_;  // colour-ordered smoother vectors (gsIterate)
     std::unique_ptr<detail::DeviceSolveState> dev_;

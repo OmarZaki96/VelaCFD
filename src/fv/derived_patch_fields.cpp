@@ -919,6 +919,24 @@ void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) 
     const bool field = hasDensityField();
     const scalar* rhof = field ? densityField() : nullptr;
     const scalar r0 = field ? scalar(1) : rho0();
+    if (field && !extrapolate_ && !parallel::active()) {
+        // Serial uniform profile: the sum and the velocity stay on the
+        // device (the same arithmetic as rhoAreaSum and -Q/rhoArea), so the
+        // host does not wait for the sum.
+        if (rhoArea_.size() != 1) rhoArea_.resize(1);
+        scalar* sa = rhoArea_.data();
+        const label start = start_;
+        parallel_sum_to<scalar>(
+            size_, VELA_LAMBDA(label i) { return rhof[i] * m.magSf[start + i]; }, sa);
+        Vec3* rv = refValue().data();
+        parallel_for(
+            size_, VELA_LAMBDA(label i) {
+                const label f = start + i;
+                const scalar Un = -Q / sa[0];
+                rv[i] = m.Sf[f] * (Un / m.magSf[f]);
+            });
+        return;
+    }
     // Every processor takes part in the sums of a decomposed run.
     const scalar rhoArea = field ? rhoAreaSum(m, start_, size_, rhof, r0) : r0 * area_;
     if (extrapolate_) {

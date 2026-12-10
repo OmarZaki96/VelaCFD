@@ -50,6 +50,15 @@ scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b
     return s + detail::normSmall;
 }
 
+namespace {
+// normFactorResidual's device sums: of x, then of the normalisation terms
+// and |r|.
+struct NormSums {
+    scalar sx;
+    SumsMaxes<2> t;
+};
+}  // namespace
+
 scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
                           Span<scalar> tmp, Span<scalar> r, bool rowForm, scalar& sumMagR) {
     const label n = A.nCells();
@@ -73,21 +82,31 @@ scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const s
             });
         return nf;
     }
-    scalar sx[2] = {sum(x), scalar(n)};
-    const scalar xRef = sx[0] / (sx[1] > 0 ? sx[1] : scalar(1));
+    // The sum of x stays on the device (its average is taken there with
+    // the same division), so the host waits once, for the result.
+    Array<scalar> dev((sizeof(NormSums) + sizeof(scalar) - 1) / sizeof(scalar));
+    NormSums* ds = reinterpret_cast<NormSums*>(dev.data());
+    const scalar* px = x.data();
+    if (n <= 0) {
+        sumMagR = 0;
+        return detail::normSmall;
+    }
+    parallel_sum_to<scalar>(x.size(), VELA_LAMBDA(label i) { return px[i]; }, &ds->sx);
     A.sumA(tmp);
     const LduMatrixView M = A.view();
-    const scalar* px = x.data();
     const scalar* pAx = Ax.data();
     const scalar* pb = b.data();
     const scalar* ps = tmp.data();
     scalar* pr = r.data();
     const scalar* sh = A.normShift();
     const Word<int> row{rowForm ? 1 : 0};
+    const scalar nn = n > 0 ? scalar(n) : scalar(1);
     // normFactor's terms and |r| summed together, each in the order of its
     // own reduction.
-    const SumsMaxes<2> t = parallel_sum<SumsMaxes<2>>(
-        n, VELA_LAMBDA(label i) {
+    parallel_sum_to<SumsMaxes<2>>(
+        n,
+        VELA_LAMBDA(label i) {
+            const scalar xRef = ds->sx / nn;
             const scalar ref = xRef * ps[i];
             const scalar d = sh ? sh[i] : scalar(0);
             const scalar a = (pAx[i] + d) - ref;
@@ -98,9 +117,12 @@ scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const s
             e.v[0] = (a < 0 ? -a : a) + (c < 0 ? -c : c);
             e.v[1] = ri < 0 ? -ri : ri;
             return e;
-        });
-    sumMagR = t.v[1];
-    return t.v[0] + detail::normSmall;
+        },
+        &ds->t);
+    NormSums h;
+    mem::copyBackendToHost(&h, ds, sizeof(NormSums));
+    sumMagR = h.t.v[1];
+    return h.t.v[0] + detail::normSmall;
 }
 
 std::vector<SolverPerformance> LinearSolver::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,

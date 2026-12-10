@@ -1166,11 +1166,27 @@ bool CompressibleSolver::limitPressure() {
     scalar* pc = pt_->internal().data();
     scalar* pb = pt_->boundary().data();
     const fv::FvView v = ctx_->view();
+    // max and min over the cells and the active boundary faces in one
+    // reduction (one wait). Clamping at pMax changes only values above it,
+    // so the minimum is the same before and after that clamp.
+    const scalar big = kGreat;
+    const SumsMaxes<0> m = parallel_sum<SumsMaxes<0>>(
+        nc + nb, VELA_LAMBDA(label i) {
+            SumsMaxes<0> e;
+            if (i < nc) {
+                e.v[0] = pc[i];
+                e.v[1] = -pc[i];
+                e.v[2] = e.v[3] = -big;
+            } else {
+                const bool on = v.boundaryActive[i - nc] > 0;
+                e.v[0] = e.v[1] = -big;
+                e.v[2] = on ? pb[i - nc] : -big;
+                e.v[3] = on ? -pb[i - nc] : -big;
+            }
+            return e;
+        });
     if (limitMaxP_) {
-        const scalar mc = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return pc[c]; }, -kGreat);
-        const scalar mb = parallel_max<scalar>(
-            nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? pb[b] : -kGreat; }, -kGreat);
-        const scalar pMax = parallel::max(maxS(mc, mb));
+        const scalar pMax = parallel::max(maxS(m.v[0], m.v[2]));
         if (pMax > pMax_) {
             log_ << "pressureControl: p max " << num(pMax) << "\n";
             const scalar lim = pMax_;
@@ -1179,10 +1195,7 @@ bool CompressibleSolver::limitPressure() {
         }
     }
     if (limitMinP_) {
-        const scalar mc = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -pc[c]; }, -kGreat);
-        const scalar mb = -parallel_max<scalar>(
-            nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? -pb[b] : -kGreat; }, -kGreat);
-        const scalar pMin = parallel::min(minS(mc, mb));
+        const scalar pMin = parallel::min(minS(-m.v[1], -m.v[3]));
         if (pMin < pMin_) {
             log_ << "pressureControl: p min " << num(pMin) << "\n";
             const scalar lim = pMin_;

@@ -358,6 +358,7 @@ public:
     bool deferred_ = false;
     bool extrapolate_ = false;
     scalar area_ = 0;
+    Array<scalar> rhoArea_;  // device-side sum of rho*|Sf| (serial uniform profile)
 
 private:
     bool hasDensityField() const;        // mass flow rate with a registered density
