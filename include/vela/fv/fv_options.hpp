@@ -157,6 +157,24 @@ protected:
     std::vector<bool> applied_;
 };
 
+// scalar/vector/symmTensorPhaseLimitStabilization (OpenFOAM v1912): in a
+// phase's transport equation of `field` (the phase forms of the laminar
+// stress models, e.g. a viscoelastic phase's sigma), the implicit
+// - Sp(max(residualAlpha - alpha, 0) rho rate, field) on the right-hand
+// side, with `rate` the model's uniform rate (rLambda.<phase>). Only the
+// solver whose phase model solves `field` applies it.
+class PhaseLimitStabilization : public FvOption {
+public:
+    PhaseLimitStabilization(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host);
+    const std::string& field() const { return field_; }
+    const std::string& rate() const { return rate_; }
+    scalar residualAlpha() const { return residualAlpha_; }
+
+private:
+    std::string field_, rate_;
+    scalar residualAlpha_ = 0;
+};
+
 class FvOptions {
 public:
     // Reads the case's fvOptions file; empty when there is none.

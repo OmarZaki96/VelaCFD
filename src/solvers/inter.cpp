@@ -137,8 +137,8 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
         for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
             if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler) {
-                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
-                                              ": only Euler is supported on a moving mesh so far");
+                io::refuse("dynamicMesh",
+                           std::string("ddtSchemes ") + term + ": only Euler is supported on a moving mesh so far");
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
@@ -382,8 +382,7 @@ const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& n
 
 void InterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
     const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-    if (pd && !pd->getOrDefault<bool>("correctPhi", true))
-        data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
+    if (pd && !pd->getOrDefault<bool>("correctPhi", true)) data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
 }
 
 void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
@@ -1038,23 +1037,25 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         // divDevRhoReff: - div((rho nuEff) dev2(T(grad(U)))) - laplacian(rho nuEff, U).
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
-        fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
-        {
-            const scalar* mi = rhoNu_->internal().data();
-            const scalar* mb = rhoNu_->boundary().data();
-            const Tensor* gi = gradU.internal().data();
-            const Tensor* gb = gradU.boundary().data();
-            Tensor* ti = tau.internal().data();
-            Tensor* tb = tau.boundary().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
-            parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
-            if (ctx.nGhosts() > 0) tau.updateGhosts();
+        if (!addPhaseStresses(*M, gradU)) {
+            fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
+            {
+                const scalar* mi = rhoNu_->internal().data();
+                const scalar* mb = rhoNu_->boundary().data();
+                const Tensor* gi = gradU.internal().data();
+                const Tensor* gb = gradU.boundary().data();
+                Tensor* ti = tau.internal().data();
+                Tensor* tb = tau.boundary().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
+                parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
+                if (ctx.nGhosts() > 0) tau.updateGhosts();
+            }
+            auto divTau = fv::fvc::div(tau);
+            fv::fvVectorMatrix L =
+                -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
+            L.addSource(divTau.internal(), 1);
+            *M += L;
         }
-        auto divTau = fv::fvc::div(tau);
-        fv::fvVectorMatrix L =
-            -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
-        L.addSource(divTau.internal(), 1);
-        *M += L;
     }
     fvOptions_->addSup(*M);  // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), finalIter);

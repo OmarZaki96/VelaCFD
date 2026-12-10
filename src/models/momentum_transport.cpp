@@ -128,6 +128,10 @@ namespace {
 
 std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::TurbulenceProperties& props,
                                                              const ModelContext& mc) {
+    if (props.simulationType == "twoPhaseTransport")
+        io::refuse("simulationType", props.file +
+                                         ": simulationType twoPhaseTransport is only available in "
+                                         "compressibleInterFoam cases (as in OpenFOAM v1912)");
     if (props.simulationType == "laminar" && props.model == "Maxwell") {
         if (mc.services.rho())
             io::refuse("laminarModel",
@@ -150,11 +154,23 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {
-            "kEpsilon",        "buoyantKEpsilon", "kOmegaSST",       "RNGkEpsilon",   "kOmega",
-            "realizableKE",    "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
-            "kEpsilonPhitF",   "kOmegaSSTLM",     "mixtureKEpsilon", "phasePressure", "kineticTheory",
-            "LRR",             "SSG"};
+        static const char* const ok[] = {"kEpsilon",
+                                         "buoyantKEpsilon",
+                                         "kOmegaSST",
+                                         "RNGkEpsilon",
+                                         "kOmega",
+                                         "realizableKE",
+                                         "LaunderSharmaKE",
+                                         "SpalartAllmaras",
+                                         "kOmegaSSTSAS",
+                                         "v2f",
+                                         "kEpsilonPhitF",
+                                         "kOmegaSSTLM",
+                                         "mixtureKEpsilon",
+                                         "phasePressure",
+                                         "kineticTheory",
+                                         "LRR",
+                                         "SSG"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",
