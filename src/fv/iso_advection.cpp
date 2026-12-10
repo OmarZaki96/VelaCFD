@@ -4,12 +4,13 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
 #include "../functionObjects/point_interpolation.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -88,7 +89,7 @@ void polygonCentreAndArea(const std::vector<Vec3>& p, Vec3& centre, Vec3& area) 
 // above the isovalue), 0 cut, 1 fully above the surface (dry).
 struct FaceCut {
     int status = 1;
-    Vec3 surface[2];          // the face-interface line (cut faces)
+    Vec3 surface[2];           // the face-interface line (cut faces)
     std::vector<Vec3> points;  // the submerged sub-face (cut faces)
 
     // n points P(i) with values F(i).
@@ -98,7 +99,9 @@ struct FaceCut {
         scalar firstEdgeCut = -1, lastEdgeCut = -1;
         label firstSub = -1, nSub = 0;
         // Values within 10 SMALL of the isovalue are lifted off it.
-        const auto lifted = [&](scalar f) { return std::abs(f - iso) < 10 * kSmall ? f + sgn(f - iso) * 10 * kSmall : f; };
+        const auto lifted = [&](scalar f) {
+            return std::abs(f - iso) < 10 * kSmall ? f + sgn(f - iso) * 10 * kSmall : f;
+        };
         scalar f1 = lifted(F(0));
         for (label i = 0; i < n; ++i) {
             const label i2 = (i + 1) % n;
@@ -559,8 +562,8 @@ struct IsoAdvection::Cutter {
 
     // Fluid volume through face f over dt for an isoface at x0 with unit
     // normal n0 moving at Un0 along it.
-    scalar timeIntegratedFaceFlux(label f, const Vec3& x0, const Vec3& n0, scalar Un0, scalar f0, scalar dt,
-                                  scalar phi, scalar magSf) {
+    scalar timeIntegratedFaceFlux(label f, const Vec3& x0, const Vec3& n0, scalar Un0, scalar f0, scalar dt, scalar phi,
+                                  scalar magSf) {
         const label n = mesh.faceSize(f);
         const label* v = mesh.face(f);
         std::vector<Vec3> pts(sz(n));
@@ -613,6 +616,11 @@ IsoAdvection::IsoAdvection(const PolyMesh& mesh, const Controls& controls)
     magSf_.resize(sz(nFaces));
     for (label f = 0; f < nFaces; ++f) magSf_[sz(f)] = mag(geo_.faceAreas[sz(f)]);
     faceEmpty_.assign(sz(nFaces - nInternal_), 0);
+    faceCoupled_.assign(sz(nFaces - nInternal_), 0);
+    for (const Patch& p : mesh.patches) {
+        if (!functionObjects::isCoupledPatchType(p.type)) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) faceCoupled_[sz(f - nInternal_)] = 1;
+    }
     for (const Patch& p : mesh.patches) {
         if (p.type != "empty" && p.size > 0) continue;
         for (label f = p.start; f < p.start + p.size; ++f) faceEmpty_[sz(f - nInternal_)] = 1;
@@ -671,6 +679,44 @@ IsoAdvection::IsoAdvection(const PolyMesh& mesh, const Controls& controls)
 
 IsoAdvection::~IsoAdvection() = default;
 
+void IsoAdvection::setProcessorPatches(std::vector<parallel::ProcessorPatch> patches) {
+    procPatches_ = std::move(patches);
+    const label nb = mesh_.nFaces() - nInternal_;
+    procFace_.assign(sz(nb), 0);
+    procMark_.assign(sz(nb), 0);
+    for (const auto& p : procPatches_)
+        for (label k = 0; k < p.size; ++k) procFace_[sz(p.start + k - nInternal_)] = 1;
+}
+
+void IsoAdvection::syncProcPatches(std::vector<scalar>& dVf) const {
+    if (parallel::nRanks() <= 1) return;
+    label n = 0;
+    for (const auto& p : procPatches_) n = std::max(n, p.ghostStart + p.size);
+    std::vector<Vec3> send(sz(n));
+    for (const auto& p : procPatches_) {
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            const bool m = procMark_[sz(f - nInternal_)] != 0;
+            send[sz(p.ghostStart + k)] = Vec3{m ? scalar(1) : scalar(0), m ? dVf[sz(f)] : scalar(0), 0};
+        }
+    }
+    const std::vector<Vec3> recv = parallel::exchangeFaceVectors(procPatches_, send);
+    for (const auto& p : procPatches_) {
+        for (label k = 0; k < p.size; ++k) {
+            const Vec3& r = recv[sz(p.ghostStart + k)];
+            if (r.x != 0) dVf[sz(p.start + k)] = -r.y;
+        }
+    }
+    std::fill(procMark_.begin(), procMark_.end(), 0);
+}
+
+void IsoAdvection::meshMoved() {
+    geo_ = computeGeometry(mesh_);
+    for (label f = 0; f < mesh_.nFaces(); ++f) magSf_[sz(f)] = mag(geo_.faceAreas[sz(f)]);
+    interp_ = std::make_unique<functionObjects::CellPointInterpolation>(mesh_);
+    cutter_ = std::make_unique<Cutter>(mesh_, geo_, cellFaceOffsets_, cellFaces_, cellPointOffsets_, cellPoints_);
+}
+
 std::vector<scalar> IsoAdvection::surfaceIntegrate(const std::vector<scalar>& s) const {
     const label nCells = mesh_.nCells, nFaces = mesh_.nFaces();
     std::vector<scalar> out(sz(nCells), 0);
@@ -682,7 +728,8 @@ std::vector<scalar> IsoAdvection::surfaceIntegrate(const std::vector<scalar>& s)
         if (emptyFace(f)) continue;
         out[sz(mesh_.owner[sz(f)])] += s[sz(f)];
     }
-    for (label c = 0; c < nCells; ++c) out[sz(c)] /= geo_.cellVolumes[sz(c)];
+    const std::vector<scalar>& V = vsc_ ? *vsc_ : geo_.cellVolumes;
+    for (label c = 0; c < nCells; ++c) out[sz(c)] /= V[sz(c)];
     return out;
 }
 
@@ -718,6 +765,16 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
         if (!(tol < alpha[sz(c)] && alpha[sz(c)] < 1 - tol)) continue;
         ++nSurfaceCells;
         checkBounding[sz(c)] = 1;
+        if (controls_.gradAlphaNormal) {
+            // Signed distances from the plane through the cell centre
+            // normal to the smoothed gradient (the other cells' points keep
+            // their last values, as OpenFOAM's ap_).
+            const Vec3 C = geo_.cellCentres[sz(c)], n = cellN_[sz(c)];
+            for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+                const label pt = cellPoints_[sz(k)];
+                cut.ap[sz(pt)] = dot(mesh_.points[sz(pt)] - C, n);
+            }
+        }
         if (cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
         const scalar f0 = cut.isoValue;
         const Vec3 x0 = cut.isoCentre;
@@ -746,8 +803,12 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
     for (const BoundaryFace& b : bsFaces) {
         if (emptyFace(b.f)) continue;
         const scalar ph = phi[sz(b.f)];
-        if (ph > 10 * kSmall) dVf[sz(b.f)] = cut.timeIntegratedFaceFlux(b.f, b.x0, b.n0, b.Un0, b.f0, dt, ph, magSf_[sz(b.f)]);
+        if (ph > 10 * kSmall) {
+            dVf[sz(b.f)] = cut.timeIntegratedFaceFlux(b.f, b.x0, b.n0, b.Un0, b.f0, dt, ph, magSf_[sz(b.f)]);
+            markProc(b.f);
+        }
     }
+    syncProcPatches(dVf);
     return nSurfaceCells;
 }
 
@@ -792,7 +853,10 @@ void IsoAdvection::boundFromAbove(const std::vector<scalar>& a, const std::vecto
                 nFacesToPass += static_cast<label>(pos0(dVfmax[k] - pass));
                 pass = std::min(pass, dVfmax[k]);
                 if (!emptyFace(f)) dVf[sz(f)] += sgn(phis[k]) * pass;
-                if (firstLoop) correctedFaces.push_back(f);
+                if (firstLoop) {
+                    markProc(f);
+                    correctedFaces.push_back(f);
+                }
             }
             firstLoop = false;
             alphaOvershoot = (a[sz(c)] - netFlux(dVf, c) / Vi) - scalar(1.0);
@@ -810,6 +874,10 @@ void IsoAdvection::limitFluxes(const std::vector<scalar>& alpha, const std::vect
         mx = std::max(mx, an);
         mn = std::min(mn, an);
     }
+    if (parallel::nRanks() > 1) {
+        mx = parallel::max(mx);
+        mn = parallel::min(mn);
+    }
     const scalar maxAlphaMinus1 = mx - 1;
     const scalar minAlpha = mn;
     stats.minBefore = minAlpha;
@@ -822,6 +890,7 @@ void IsoAdvection::limitFluxes(const std::vector<scalar>& alpha, const std::vect
             boundFromAbove(alpha, phi, dt, corr, checkBounding, corrected);
             for (label f : corrected)
                 if (!emptyFace(f)) dVf[sz(f)] = corr[sz(f)];
+            syncProcPatches(dVf);
         }
         if (minAlpha < -aTol) {
             std::vector<scalar> alpha2(alpha.size());
@@ -831,13 +900,34 @@ void IsoAdvection::limitFluxes(const std::vector<scalar>& alpha, const std::vect
             boundFromAbove(alpha2, phi, dt, corr, checkBounding, corrected);
             for (label f : corrected)
                 if (!emptyFace(f)) dVf[sz(f)] = phi[sz(f)] * dt - corr[sz(f)];
+            syncProcPatches(dVf);
         }
     }
 }
 
+void IsoAdvection::setGradAlpha(const std::vector<Vec3>& cellGrad, const std::vector<Vec3>& boundaryGrad) {
+    const label nCells = mesh_.nCells;
+    std::vector<Vec3> cellN(sz(nCells));
+    for (label c = 0; c < nCells; ++c) cellN[sz(c)] = cellGrad[sz(c)] / (mag(cellGrad[sz(c)]) + kSmall);
+    std::vector<Vec3> vertexN = interp_->pointValues(cellN, boundaryGrad);
+    for (Vec3& v : vertexN) v = v / (mag(v) + kSmall);
+    for (label c = 0; c < nCells; ++c) {
+        const Vec3 C = geo_.cellCentres[sz(c)];
+        Vec3 sum{0, 0, 0};
+        for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+            const label pt = cellPoints_[sz(k)];
+            const scalar w = scalar(1.0) / mag(mesh_.points[sz(pt)] - C);
+            sum = sum + w * vertexN[sz(pt)];
+        }
+        cellN[sz(c)] = sum / (mag(sum) + kSmall);
+    }
+    cellN_ = std::move(cellN);
+}
+
 IsoAdvection::Stats IsoAdvection::advect(std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
                                          const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
-                                         const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf) {
+                                         const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
+                                         const std::vector<scalar>* Vsc0, const std::vector<scalar>* Vsc) {
     const label nFaces = mesh_.nFaces(), nCells = mesh_.nCells;
     Stats stats;
     // Upwind volumes phi alpha_upwind dt (interpolated as OpenFOAM's
@@ -851,22 +941,46 @@ IsoAdvection::Stats IsoAdvection::advect(std::vector<scalar>& alpha, const std::
     }
     for (label f = nInternal_; f < nFaces; ++f) {
         if (emptyFace(f)) continue;
-        dVf[sz(f)] = phi[sz(f)] * alphaB[sz(f - nInternal_)] * dt;
+        const scalar ph = phi[sz(f)];
+        if (faceCoupled_[sz(f - nInternal_)]) {
+            // Coupled patch: lambda patchInternal + (1 - lambda)
+            // patchNeighbour, the neighbour cell value given in alphaB.
+            const scalar w = pos0(ph);
+            dVf[sz(f)] = ph * (w * alpha[sz(mesh_.owner[sz(f)])] + (1 - w) * alphaB[sz(f - nInternal_)]) * dt;
+        } else {
+            dVf[sz(f)] = ph * alphaB[sz(f - nInternal_)] * dt;
+        }
     }
 
     // The isosurface fluxes of the interface cells.
-    cutter_->ap = interp_->pointValues(alpha, alphaB);
+    if (controls_.gradAlphaNormal) {
+        if (cellN_.size() != sz(nCells))
+            throw std::logic_error("IsoAdvection: gradAlphaNormal needs setGradAlpha() before advect()");
+        cutter_->ap.resize(mesh_.points.size(), scalar(0));
+    } else {
+        cutter_->ap = interp_->pointValues(alpha, alphaB);
+    }
     std::vector<char> checkBounding(sz(nCells), 0);
     stats.nSurfaceCells = timeIntegratedFlux(alpha, U, UB, phi, dt, dVf, checkBounding);
+    if (Vsc0 && Vsc) {
+        for (label c = 0; c < nCells; ++c) alpha[sz(c)] *= (*Vsc0)[sz(c)] / (*Vsc)[sz(c)];
+        vsc_ = Vsc;
+    }
 
     limitFluxes(alpha, phi, dt, dVf, checkBounding, stats);
 
     const std::vector<scalar> div = surfaceIntegrate(dVf);
+    vsc_ = nullptr;
     for (label c = 0; c < nCells; ++c) alpha[sz(c)] = alpha[sz(c)] - div[sz(c)];
     scalar mx = -std::numeric_limits<scalar>::max(), mn = std::numeric_limits<scalar>::max();
     for (label c = 0; c < nCells; ++c) {
         mx = std::max(mx, alpha[sz(c)]);
         mn = std::min(mn, alpha[sz(c)]);
+    }
+    if (parallel::nRanks() > 1) {
+        mx = parallel::max(mx);
+        mn = parallel::min(mn);
+        stats.nSurfaceCells = static_cast<label>(parallel::sum(static_cast<long long>(stats.nSurfaceCells)));
     }
     stats.minAfter = mn;
     stats.maxAfter = mx - 1;

@@ -37,7 +37,9 @@ public:
     // advection (with sub-cycles) and rho.
     void solveIsoAlpha(bool firstIter, bool multipleOuter);
     // alphaEqn.H: one advection of length dt, rhoPhi, alpha2, the mixture.
-    void isoAlphaEqn(scalar dt);
+    // On a moving mesh U is made relative to the mesh motion around the
+    // advection, with fvMesh's Vsc0 and Vsc volumes (null: static mesh).
+    void isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, const std::vector<scalar>* Vsc);
     // U = 0.5 U_prev + 0.5 U (average) or U = 2 U - U_prev (restore), on
     // cells and patches (with OpenFOAM's assignment semantics), and the
     // same for phi.
@@ -53,6 +55,8 @@ private:
     // Outer-corrector start values (prevIter).
     Array<scalar> alphaPrev_, alphaPrevB_, phiPrev_;
     Array<Vec3> UPrev_, UPrevB_;
+    // Cell volumes at the start of the time step (moving mesh: V0).
+    std::vector<scalar> isoV0_;
 };
 
 }  // namespace vela::solvers

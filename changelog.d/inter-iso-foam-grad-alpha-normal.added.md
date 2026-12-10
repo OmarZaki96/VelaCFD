@@ -1,0 +1,1 @@
+- `interIsoFoam` with `gradAlphaNormal yes` (isoAdvector interface normals from the smoothed gradient of alpha, as OpenFOAM v1912), serial, cyclic and decomposed. Validated against OpenFOAM v1912 on damBreak (~4e-10), a skewed 3-D mesh, a cyclic disc and damBreak on 3 processors (~1e-12).

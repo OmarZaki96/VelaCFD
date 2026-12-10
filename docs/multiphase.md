@@ -1600,9 +1600,39 @@ MULES.
 - **Outer correctors.** With `nOuterCorrectors` > 1, alpha is advected again
   from the step start in every corrector with the mean of the step-start and
   latest U and phi, as OpenFOAM's.
-- **Not yet:** `gradAlphaNormal`, `writeIsoFaces` / `writeSurfCells` /
-  `writeBoundedCells`, moving or refining meshes, decomposed runs and coupled
-  (cyclic) patches, LTS and ddt schemes other than Euler are refused. The
+- **Moving meshes** (`constant/dynamicMeshDict`, the motion solvers of
+  pimpleFoam/interFoam): the mesh moves at the first outer corrector (every
+  one with `moveMeshOuterCorrectors`), then gh, ghf and, with `correctPhi`
+  (on by default), the corrected absolute flux of Uf made relative, as
+  interFoam. The advection uses U relative to the mesh motion (U minus the
+  reconstructed mesh flux, on the cells and on the patches that take
+  arithmetic updates; fixed-value, mixed and slip patches keep their
+  values), scales alpha by Vsc0/Vsc after the isosurface fluxes (the old and
+  new cell volumes, interpolated within sub-cycles) and divides the face
+  volumes by Vsc. The run starts with interFoam's initial CorrectPhi (rAUf =
+  1, or the stored rAU with `correctPhi`, written as `rAU`).
+- **Adaptive refinement** (`dynamicRefineFvMesh`): as interFoam's (the
+  solver is rebuilt on each refined mesh with the mapped fields; with
+  `correctPhi` the flux of the mapped Uf is corrected).
+- **Cyclic patches** (translational `cyclic`): the upwind start of the face
+  volumes takes the neighbour cell across the patch, and the interpolated
+  point values add both sides of the patch, as OpenFOAM's (no isoface flux
+  crosses a cyclic in v1912 either).
+- **Decomposed runs** (`-parallel`): the face volumes of processor faces are
+  computed by the side whose cell sends the flow out and copied (negated)
+  to the other side after the isosurface fluxes and after each bounding
+  pass, and the bounds and statistics are global, as OpenFOAM v1912's.
+- **`gradAlphaNormal yes`**: the interface normals come from
+  `grad(alpha.<phase>)` (its gradSchemes entry, patch values corrected as
+  OpenFOAM's gaussGrad), normalised in the cells, interpolated to the
+  points, normalised there and averaged back to each cell with weights
+  1/|x_point - C|; a surface cell's point values are then the signed
+  distances of its points from the plane through its centre, and the
+  isosurface is cut from those. Refused with symmetry, symmetryPlane and
+  wedge patches (OpenFOAM constrains the point normals there).
+- **Not yet:** `writeIsoFaces` / `writeSurfCells` / `writeBoundedCells`,
+  other coupled patches (cyclicAMI, rotational cyclics), LTS and ddt
+  schemes other than Euler are refused. The
   advection runs on the host (the interface cells are few and irregular); the
   flow solution stays on the device.
 
@@ -1614,7 +1644,19 @@ with 2 outer correctors and the momentum predictor, without snapping and
 clipping, with kEpsilon, and restarted from OpenFOAM's own output; the
 frozen-flow discInConstantFlow tutorial to 4 s; and a sphere carried by a
 uniform flow through a 3-D box whose interior points are moved at random
-(non-planar faces). They agree to 1e-10 or better, with identical time steps.
+(non-planar faces); the sloshingTank2D tutorial (solid-body SDA motion) to
+0.5 s; and damBreakSqueezed, the damBreak tank whose right wall moves in
+(displacementLaplacian, correctPhi, 3 sub-cycles) to 0.05 s; and the
+damBreakWithObstacle tutorial (adaptive refinement, serial) for 25 steps of
+0.001 s; and the discInConstantFlowCyclicBCs tutorial (cyclic patches,
+frozen flow) to 10 s; with `gradAlphaNormal`, damBreak to 0.1 s, the
+skewed sphere for 3 steps and the cyclic disc started at a corner (it
+crosses both cyclic pairs) to 1 s (compared to 1e-7: a one-ULP change of U
+moves OpenFOAM's own alpha by 8e-9 there). They agree to
+1e-10 or better, with identical time steps, except damBreakSqueezed (1e-8,
+compared to 1e-7): in its first step the flux through the atmosphere is
+round-off, so the inflow switch of pressureInletOutletVelocity at the top
+left corner face follows the round-off, as in interFoam's damBreakStretched.
 The damBreak cases stop before the splash on the right wall, which amplifies
 round-off in OpenFOAM itself, and the skewed case stops after 4 steps: the
 isoAdvector is discontinuous in alpha, and there one ULP of U moves single
@@ -1622,6 +1664,11 @@ cells of OpenFOAM's own alpha by 1e-5 at the fifth step. Each comparison is
 repeated with rho of water (frozen flow: the velocity) raised by 0.1% in the
 VelaCFD copy and must fail, and a determinism gate requires identical bytes
 from two runs (and different bytes after a one-ULP change of rho).
+`tests/parallel/parallel_validation.sh` runs the damBreak tutorial with
+interIsoFoam to 0.1 s on 4 (2 2 1) processors and with `gradAlphaNormal`
+on 3 (1 3 1) processors against
+OpenFOAM v1912 `interIsoFoam -parallel` (agreement ~1e-12) and against
+VelaCFD's serial run.
 
 ## icoReactingMultiphaseInterFoam cases
 

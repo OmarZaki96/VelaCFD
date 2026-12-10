@@ -21,6 +21,18 @@
 #   skewedSphere         a 3-D box with its interior points moved at random
 #                        (non-planar faces, skewed cells), a setAlphaField
 #                        sphere in a frozen uniform flow, 4 steps
+#   damBreakGradAlpha    gradAlphaNormal (interface normals from grad(alpha)),
+#                        to 0.1 s
+#   skewedSphereGradAlpha  skewedSphere with gradAlphaNormal, 3 steps
+#   discInConstantFlowCyclicBCs  the frozen-flow tutorial with cyclic
+#                        patches, to 10 s
+#   discCyclicGradAlpha  the same with gradAlphaNormal and the disc at a
+#                        corner, to 1 s (tolerance 1e-7)
+#   sloshingTank2D       the moving-mesh tutorial (solidBody SDA), to 0.5 s
+#   damBreakSqueezed     the damBreak tank with its right wall moving in
+#                        (displacementLaplacian, correctPhi, 3 sub-cycles),
+#                        to 0.05 s (tolerance 1e-7, see below)
+#   damBreakWithObstacle the adaptive-refinement tutorial (serial), 25 steps
 # The damBreak cases stop before the water hits the right wall: the splash
 # that follows amplifies round-off in OpenFOAM itself (a 1e-14 change of the
 # pressure tolerance moves alpha by 5e-11 at 0.18 s and more after). The
@@ -123,6 +135,7 @@ damBreakCase() {
 }
 iso() { echo "solvers/\"alpha.water.*\"/$1"; }
 
+declare -A tol aliased
 cases=()
 
 c="$WORK/damBreak"
@@ -171,6 +184,13 @@ rm -f "$c/log.prep"
 fd -entry endTime -set 0.1 "$c/system/controlDict"
 cases+=("damBreakRestart 0.1 laminar rho")
 
+# gradAlphaNormal: interface normals from grad(alpha) (normalised, smoothed
+# through the points) instead of the point-interpolated alpha.
+c="$WORK/damBreakGradAlpha"
+damBreakCase "$c" 0.1
+fd -entry "$(iso gradAlphaNormal)" -set yes "$c/system/fvSolution"
+cases+=("damBreakGradAlpha 0.1 laminar rho")
+
 c="$WORK/discInConstantFlow"
 tutorialCase discInConstantFlow "$c"
 (cd "$c" && of setAlphaField > log.setAlphaField 2>&1) || { echo "disc set-up failed"; exit 1; }
@@ -196,15 +216,176 @@ tutorialCase sphereInReversedVortexFlow "$c"
     rm -f log.*
 ) || { echo "skewedSphere set-up failed"; exit 1; }
 cases+=("skewedSphere 0.01 frozen U:(0.6006_0.4004_0.3003)")
+# The same with gradAlphaNormal, 3 steps: a one-ULP change of U moves
+# OpenFOAM's own alpha by 2e-4 at the fourth step.
+cp -r "$c" "$WORK/skewedSphereGradAlpha"
+c="$WORK/skewedSphereGradAlpha"
+fd -entry 'solvers/"alpha.*"/gradAlphaNormal' -set yes "$c/system/fvSolution"
+fd -entry endTime -set 0.0075 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0075 "$c/system/controlDict"
+cases+=("skewedSphereGradAlpha 0.0075 frozen U:(0.6006_0.4004_0.3003)")
+
+# discInConstantFlowCyclicBCs: the tutorial (a disc carried by a uniform
+# frozen flow through a box with two pairs of cyclic patches) to 10 s; the
+# disc crosses both pairs. OpenFOAM's isoAdvector does not exchange the
+# isoface fluxes across cyclics (only across processor patches): each side
+# takes its own outflow flux, the inflow side the upwind value; the point
+# values add both sides of the cyclic.
+c="$WORK/discInConstantFlowCyclicBCs"
+tutorialCase discInConstantFlowCyclicBCs "$c"
+(
+    cd "$c"
+    of setAlphaField > log.setAlphaField 2>&1
+    fd -entry endTime -set 10 system/controlDict
+    fd -entry writeInterval -set 10 system/controlDict
+    # Frozen flow: OpenFOAM reads neither p_rgh's solver nor these.
+    for k in nAlphaCorr MULESCorr nLimiterIter solver smoother tolerance relTol; do
+        fd -entry "$(iso $k)" -remove system/fvSolution
+    done
+    fd -entry solvers/p_rgh -remove system/fvSolution
+    rm -f log.*
+) || { echo "discInConstantFlowCyclicBCs set-up failed"; exit 1; }
+cases+=("discInConstantFlowCyclicBCs 10 frozen U:(-0.2002_0_-0.05005)")
+# With gradAlphaNormal the disc starts at the corner (0.2, 0.2) so that it
+# crosses both cyclic pairs within 1 s: OpenFOAM is round-off sensitive
+# there (a one-ULP change of U moves its own alpha by 8e-9 at 1 s and by
+# 4e-3 at 1.2 s in the tutorial), so the tolerance is 1e-7.
+c="$WORK/discCyclicGradAlpha"
+tutorialCase discInConstantFlowCyclicBCs "$c"
+(
+    cd "$c"
+    fd -entry origin -set "(0.2 0 0.2)" system/setAlphaFieldDict
+    of setAlphaField > log.setAlphaField 2>&1
+    fd -entry endTime -set 1 system/controlDict
+    fd -entry writeInterval -set 1 system/controlDict
+    for k in nAlphaCorr MULESCorr nLimiterIter solver smoother tolerance relTol; do
+        fd -entry "$(iso $k)" -remove system/fvSolution
+    done
+    fd -entry solvers/p_rgh -remove system/fvSolution
+    fd -entry "$(iso gradAlphaNormal)" -set yes system/fvSolution
+    rm -f log.*
+) || { echo "discCyclicGradAlpha set-up failed"; exit 1; }
+cases+=("discCyclicGradAlpha 1 frozen U:(-0.2002_0_-0.05005)")
+tol[discCyclicGradAlpha]=1e-7
+
+# Moving meshes. sloshingTank2D: the tutorial (m4 blockMesh, solidBody SDA
+# roll/heave/sway, 3 alpha sub-cycles, correctPhi off) to 0.5 s. The tilted
+# cells make the Debian v1912 build's fvc::reconstruct defect act (in even
+# cells here; see tests/multiphase/openfoam_validation.sh), so Vela repeats
+# it.
+c="$WORK/sloshingTank2D"
+rm -rf "$c"
+cp -r "$TUT/$APP/sloshingTank2D" "$c"
+chmod -R u+w "$c"
+(
+    cd "$c" && gunzip -f -r . 2>/dev/null
+    m4 system/blockMeshDict.m4 > system/blockMeshDict
+    of blockMesh > log.blockMesh 2>&1
+    gunzip -f -r constant 2>/dev/null
+    cp 0/alpha.water.orig 0/alpha.water
+    of setFields > log.setFields 2>&1
+    sed -i '/^functions/,$d' system/controlDict
+    fd -entry writeCompression -set off system/controlDict
+    fd -entry writePrecision -set 17 system/controlDict
+    fd -entry endTime -set 0.5 system/controlDict
+    fd -entry writeInterval -set 0.5 system/controlDict
+    # interIsoFoam reads no nAlphaCorr.
+    fd -entry solvers/alpha.water/nAlphaCorr -remove system/fvSolution
+    rm -f log.*
+) || { echo "sloshingTank2D set-up failed"; exit 1; }
+converged "$c"
+cases+=("sloshingTank2D 0.5 laminar rho")
+aliased[sloshingTank2D]=even
+
+# damBreakSqueezed: the damBreak tank (32 x 32, no obstacle) whose right
+# wall moves in at 0.2 m/s (displacementLaplacian, movingWallVelocity
+# walls, slip top and bottom points), correctPhi on, 3 alpha sub-cycles: the
+# cells deform, so alpha is scaled by Vsc0/Vsc of each sub-cycle. In the
+# first step the flux through the atmosphere is round-off (U = 0, the top
+# faces slide), so pressureInletOutletVelocity's inflow switch at the top
+# left corner face follows the round-off (as in interFoam's
+# damBreakStretched): U and phi agree to ~1e-8, compared to 1e-7.
+c="$WORK/damBreakSqueezed"
+damBreakCase "$c" 0.05
+(
+    cd "$c"
+    cat > system/blockMeshDict <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.146;
+vertices ((0 0 -0.05)(4 0 -0.05)(4 4 -0.05)(0 4 -0.05)(0 0 0.05)(4 0 0.05)(4 4 0.05)(0 4 0.05));
+blocks (hex (0 1 2 3 4 5 6 7) (32 32 1) simpleGrading (1 1 1));
+boundary (
+ leftWall { type wall; faces ((0 4 7 3)); }
+ rightWall { type wall; faces ((2 6 5 1)); }
+ lowerWall { type wall; faces ((1 5 4 0)); }
+ atmosphere { type patch; faces ((3 7 6 2)); }
+ defaultFaces { type empty; faces ((0 3 2 1)(4 5 6 7)); }
+);
+EOF2
+    rm -rf constant/polyMesh 0
+    cp -r 0.orig 0
+    of blockMesh > log.blockMesh 2>&1
+    of setFields > log.setFields 2>&1
+    sed -i 's/type *noSlip;/type movingWallVelocity; value uniform (0 0 0);/' 0/U
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }' \
+        'dynamicFvMesh dynamicMotionSolverFvMesh;' 'motionSolverLibs (fvMotionSolvers);' \
+        'motionSolver displacementLaplacian; displacementLaplacianCoeffs { diffusivity uniform; }' \
+        > constant/dynamicMeshDict
+    cat > 0/pointDisplacement <<'EOF2'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    leftWall { type fixedValue; value uniform (0 0 0); }
+    rightWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (-0.2 0 0))); }
+    lowerWall { type slip; }
+    atmosphere { type slip; }
+    defaultFaces { type empty; }
+}
+EOF2
+    fd -entry 'solvers/"cellDisplacement.*"' -set '{ solver PCG; preconditioner diagonal; tolerance 1e-15; relTol 0; maxIter 5000; }' system/fvSolution
+    fd -entry "$(iso nAlphaSubCycles)" -set 3 system/fvSolution
+    rm -f log.*
+) || { echo "damBreakSqueezed set-up failed"; exit 1; }
+cases+=("damBreakSqueezed 0.05 laminar rho")
+tol[damBreakSqueezed]=1e-7
+
+# damBreakWithObstacle: the adaptive-refinement tutorial (3-D, obstacle cut
+# out by topoSet + subsetMesh, dynamicRefineFvMesh on alpha.water every
+# step, up to 2 levels; correctPhi), serially, with a fixed deltaT 0.001 to
+# 0.025 s (the mesh is refined from 4032 to 17080 cells in the first two
+# steps). Later the water hits the obstacle and OpenFOAM's own results jump
+# by 1e-6 when its time steps change by round-off.
+c="$WORK/damBreakWithObstacle"
+tutorialCase damBreakWithObstacle "$c"
+(
+    cd "$c"
+    of topoSet > log.topoSet 2>&1
+    of subsetMesh -overwrite c0 -patch walls > log.subsetMesh 2>&1
+    of setFields > log.setFields 2>&1
+    fd -entry startFrom -set startTime system/controlDict
+    fd -entry adjustTimeStep -set no system/controlDict
+    fd -entry deltaT -set 0.001 system/controlDict
+    fd -entry endTime -set 0.025 system/controlDict
+    fd -entry writeInterval -set 0.025 system/controlDict
+    fd -entry PIMPLE/pRefPoint -remove system/fvSolution
+    fd -entry PIMPLE/pRefValue -remove system/fvSolution
+    fd -entry "$(iso nAlphaCorr)" -remove system/fvSolution
+    rm -f log.*
+) || { echo "damBreakWithObstacle set-up failed"; exit 1; }
+converged "$c"
+cases+=("damBreakWithObstacle 0.025 laminar rho")
 
 # --- run and compare -----------------------------------------------------------
 t=1e-9
 fail=0
 vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    VELA_EMULATE_V1912_ALIASING=${aliased[$(basename "${1%_vela*}")]:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 for entry in "${cases[@]}"; do
     read -r name tEnd kind control <<<"$entry"
+    t=${tol[$name]:-1e-9}
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     fields="U p_rgh p phi alpha.water"
     [ "$kind" = RAS ] && fields="$fields k epsilon nut"
@@ -233,7 +414,7 @@ for entry in "${cases[@]}"; do
         u=${control#U:}
         u=${u//_/ }
         fd -entry internalField -set "uniform $u" "${v}_control/0/U"
-        if [ "$name" = skewedSphere ]; then
+        if [[ $name == skewedSphere* ]]; then
             fd -entry boundaryField/sides/value -set "uniform $u" "${v}_control/0/U"
         fi
     fi
