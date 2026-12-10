@@ -62,8 +62,10 @@ public:
         hi_[0] = hi_[1] = -1e300;
         for (const auto& t : tris_)
             for (const Vec3& q : t) {
-                lo_[0] = std::min(lo_[0], dot(q, u_)), hi_[0] = std::max(hi_[0], dot(q, u_));
-                lo_[1] = std::min(lo_[1], dot(q, v_)), hi_[1] = std::max(hi_[1], dot(q, v_));
+                lo_[0] = std::min(lo_[0], static_cast<double>(dot(q, u_))),
+                hi_[0] = std::max(hi_[0], static_cast<double>(dot(q, u_)));
+                lo_[1] = std::min(lo_[1], static_cast<double>(dot(q, v_))),
+                hi_[1] = std::max(hi_[1], static_cast<double>(dot(q, v_)));
             }
         n_ = std::max(1, static_cast<int>(std::sqrt(static_cast<double>(tris_.size()) / 2)));
         bins_.assign(static_cast<std::size_t>(n_ * n_), {});

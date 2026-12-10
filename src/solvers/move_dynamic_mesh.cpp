@@ -23,8 +23,7 @@ MoveDynamicMeshSolver::MoveDynamicMeshSolver(const std::string& caseDir, std::os
           s.movingMesh = true;
           s.engineMesh = u == Utility::moveEngineMesh;
           return s;
-      }()),
-      utility_(u) {
+      }()) {
     fv::MeshMotion::motionSolverOnly() = false;
     // The engine mesh solves no equation (v1912's moveEngineMesh does not
     // read fvSolution).

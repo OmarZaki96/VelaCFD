@@ -160,9 +160,6 @@ public:
     enum class Utility { moveDynamicMesh, moveMesh, moveEngineMesh };
     MoveDynamicMeshSolver(const std::string& caseDir, std::ostream& log, Utility u = Utility::moveDynamicMesh);
     int run() override;
-
-private:
-    Utility utility_;
 };
 
 // moveMesh: the motionSolver of dynamicMeshDict alone.
