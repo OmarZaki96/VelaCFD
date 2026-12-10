@@ -23,6 +23,7 @@
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/inter_iso.hpp"
 
 namespace vela::solvers {
 
@@ -157,9 +158,12 @@ void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
         setupMeshMotion();
         if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
         for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
-            if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler) {
-                io::refuse("dynamicMesh",
-                           std::string("ddtSchemes ") + term + ": only Euler is supported on a moving mesh so far");
+            const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
+            if (k != fv::DdtScheme::Kind::Euler &&
+                (k != fv::DdtScheme::Kind::CrankNicolson || !meshMoving() || !crankNicolsonOnMovingMesh())) {
+                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
+                                              ": only Euler (or CrankNicolson in interFoam and interIsoFoam without "
+                                              "refinement) is supported on a moving mesh so far");
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
@@ -667,6 +671,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     // flux the off-centred alpha; the time derivative stays Euler.
     const scalar oc = alphaOcCoeff_, cnCoeff = scalar(1) / (scalar(1) + oc);
     std::unique_ptr<fv::surfaceScalarField> phiCNp;
+    if (oc > 0 && meshDynamic() && !phiOldRequested_) phiOld_ = phi.values().clone();
+    if (oc > 0) phiOldRequested_ = true;
     if (oc > 0) {
         phiCNp = std::make_unique<fv::surfaceScalarField>(ctx, "phiCN", scalar(0));
         scalar* o = phiCNp->values().data();
@@ -956,8 +962,13 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
     return out;
 }
 
+bool InterSolver::crankNicolsonOnMovingMesh() const {
+    return typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(InterIsoSolver);
+}
+
 std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     fv::volVectorField& U = *U_;
+    refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
@@ -994,32 +1005,45 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*rhoPhi_, U, ds, dg));
         // fvm::ddt(rho, U), Euler, localEuler or Crank-Nicolson:
         //   D = coef (rho U - rho0 U0)/dt - offCentre ddt0(rho,U),
-        // with ddt0(rho,U) = coef0 (rho0 U0 - rho00 U00)/dt0 - offCentre0 ddt0
-        // advanced once per step (zero, coef 1 and offCentre 0 in the first).
+        // with ddt0(rho,U) = coef0 (rho0 U0 - rho00 U00)/dt0 - offCentre ddt0.
         const fv::DdtScheme ddtRhoU = schemes_.ddt("ddt(rho,U)");
         if (ddtRhoU.kind == fv::DdtScheme::Kind::CrankNicolson) {
+            // V00 exists from the first call on a moving mesh (a copy of V0).
+            if (mesh_->moving()) mesh_->requestV00();
+            // ddt0(rho,U) is created (zero) in the first step and evaluated
+            // on every later call (each outer corrector), as OpenFOAM's
+            // DDt0Field: its time index stays that of its creation.
             if (rhoUCnIndex_ != U.timeIndex()) {
-                const scalar dt0 = static_cast<scalar>(time_->deltaT0());
-                if (rhoUCnSteps_ == 0 || dt0 <= 0 || rho00_.size() != nc || U.nOldTimes() < 2) {
-                    zeroedArray(ddt0RhoU_, nc);
-                    rhoUCoef_ = 1;
-                    rhoUOffCentre_ = 0;
-                } else {
-                    const scalar c = rhoUCoef_ / dt0, k = rhoUOffCentre_;
-                    Vec3* d = ddt0RhoU_.data();
-                    const scalar* r0 = rho0_.data();
-                    const scalar* r00 = rho00_.data();
-                    const Vec3* u0 = U.oldTime().data();
-                    const Vec3* u00 = U.oldOldTime().data();
-                    parallel_for(
-                        nc, VELA_LAMBDA(label c_) { d[c_] = c * (r0[c_] * u0[c_] - r00[c_] * u00[c_]) - k * d[c_]; });
-                    rhoUCoef_ = 1 + ddtRhoU.psi;
-                    rhoUOffCentre_ = ddtRhoU.psi;
-                }
                 ++rhoUCnSteps_;
                 rhoUCnIndex_ = U.timeIndex();
+                if (rhoUCnSteps_ == 1) zeroedArray(ddt0RhoU_, nc);
             }
-            const scalar c = rhoUCoef_ / static_cast<scalar>(time_->deltaT()), k = rhoUOffCentre_;
+            const scalar oc = ddtRhoU.psi;
+            const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+            if (rhoUCnSteps_ >= 2 && dt0 > 0 && rho00_.size() == nc && U.nOldTimes() >= 2) {
+                const scalar c = (rhoUCnSteps_ >= 3 ? 1 + oc : scalar(1)) / dt0, k = oc;
+                Vec3* d = ddt0RhoU_.data();
+                const scalar* r0 = rho0_.data();
+                const scalar* r00 = rho00_.data();
+                const Vec3* u0 = U.oldTime().data();
+                const Vec3* u00 = U.oldOldTime().data();
+                if (mesh_->moving()) {
+                    // Moving mesh: the old levels in their own volumes,
+                    // ddt0 = (c (V0 rho0 U0 - V00 rho00 U00) - V00 k ddt0)/V0.
+                    const FvMeshView mv = mesh_->view();
+                    const scalar* V0 = mv.V0;
+                    const scalar* V00 = mv.V00;
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c_) {
+                            d[c_] = (c * (V0[c_] * r0[c_] * u0[c_] - V00[c_] * r00[c_] * u00[c_]) - V00[c_] * k * d[c_]) /
+                                    V0[c_];
+                        });
+                } else {
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c_) { d[c_] = c * (r0[c_] * u0[c_] - r00[c_] * u00[c_]) - k * d[c_]; });
+                }
+            }
+            const scalar c = (rhoUCnSteps_ >= 2 ? 1 + oc : scalar(1)) / static_cast<scalar>(time_->deltaT()), k = oc;
             const scalar* r = rho_->internal().data();
             const scalar* r0 = rho0_.data();
             const Vec3* u0 = U.oldTime().data();
@@ -1030,7 +1054,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 nc, VELA_LAMBDA(label c_) {
                     const scalar V = v.m.V[c_];
                     D[c_] += c * r[c_] * V;
-                    S[c_] += (c * r0[c_] * u0[c_] + k * d0[c_]) * V;
+                    S[c_] += (c * r0[c_] * u0[c_] + k * d0[c_]) * v.m.V0[c_];  // V0 is V on a static mesh
                 });
         } else {
             const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());

@@ -457,8 +457,9 @@ solver).
 
 Not yet: the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
-functions, time-varying `omega`, `backward` and `CrankNicolson`
-time schemes and `cyclicACMI` patches on a moving mesh,
+functions, time-varying `omega`, the `backward` time scheme (and
+`CrankNicolson` outside pimpleFoam, interFoam and interIsoFoam; see
+[numerics.md](numerics.md#schemes-fvschemes)) and `cyclicACMI` patches on a moving mesh,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 

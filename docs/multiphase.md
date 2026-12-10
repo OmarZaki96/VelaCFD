@@ -163,8 +163,10 @@ variants of it, and the capillaryRise tutorial:
 | damBreakShaken | closed tank (noSlip lid, pRefPoint) shaken by oscillatingLinearMotion; meshPhi and Uf compared too | 0.05 | ~2e-8 |
 | damBreakStretched | displacementLaplacian: open tank without the obstacle, right wall moving out at 0.2 m/s | 0.05 | ~1.4e-8 |
 | damBreakStretchedRAS | the same with the RAS tutorial's kEpsilon | 0.05 | ~1e-8 |
+| damBreakStretchedCN | damBreakStretched with `CrankNicolson 0.5` (movingWallVelocity walls) | 0.05 | ~1.2e-8 |
 | sloshingTank2D | tutorial: solidBody SDA, 3 alpha sub-cycles, correctPhi off (with the v1912 reconstruct defect emulated) | 0.5 | ~1e-11 |
 | floatingObject | RAS tutorial (kEpsilon): a box floating under `sixDoFRigidBodyMotion` (Newmark, line and axis constraints, 3 outer correctors with `moveMeshOuterCorrectors`), Euler ddt, closed at the top (with the open atmosphere the moving mesh's round-off flux switches `totalPressure` between inflow and outflow differently in the two codes); v1912 reconstruct defect emulated (`=3d`) | 0.1 | ~5e-9 (body state ~1e-11) |
+| floatingObjectCN | floatingObject with the tutorial's own `CrankNicolson 0.5` (mesh flux, body patch, ddtCorr, momentum, alpha and kEpsilon off-centred on the moving mesh) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectRigidBody | the same with the tutorial's default `rigidBodyMotion` (a cuboid on Py and Ry joints, Newmark, 3 outer correctors with `moveMeshOuterCorrectors`) | 0.1 | ~5e-9 (joint state ~1e-11) |
 | testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |

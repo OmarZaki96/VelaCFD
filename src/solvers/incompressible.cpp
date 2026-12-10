@@ -167,7 +167,7 @@ public:
     }
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
     Vec3 gravity() const override { return s_.g_; }
-    const scalar* meshPhi() const override { return s_.motion_ ? s_.meshPhi_.data() : nullptr; }
+    const scalar* meshPhi() const override { return s_.motion_ ? s_.ddtMeshPhi().data() : nullptr; }
     const fv::surfaceScalarField* volumetricFlux() const override { return s_.turbulenceVolumetricFlux(); }
 
 private:
@@ -836,6 +836,7 @@ void IncompressibleSolver::logTimingSummary() {
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
+    refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
     const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
     std::unique_ptr<fv::fvVectorMatrix> M;
@@ -871,13 +872,18 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
     const std::string name = finalIter ? U_->name() + "Final" : U_->name();
     profileMark("momentum assembly");
     logSolve(UEqn.solve(linearSolver(name), g));
+    // fvMatrix::solve ends with U.correctBoundaryConditions().
+    refreshMovingWallsCN(true);
     fvOptions_->correct(*U_);
     profileMark("momentum solve");
 }
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic()) UfOld_ = Uf_.clone();
+    if (meshDynamic()) {
+        UfOldOld_ = std::move(UfOld_);
+        UfOld_ = Uf_.clone();
+    }
     turbulence_->storeOldTimes();
     if (!UoldB_.empty()) UoldOldB_ = std::move(UoldB_);
     UoldB_ = U_->boundary().clone();
@@ -930,6 +936,7 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
             zeroedArray(cnCorrU_, nc);
             zeroedArray(cnCorrUB_, nb);
             zeroedArray(cnCorrPhi_, nf);
+            if (meshDynamic()) zeroedArray(cnCorrUf_, nf);
         }
     }
     if (cnCorrSteps_ == 1) return;
@@ -953,6 +960,27 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
         const scalar* oo = real ? phiOldOld_.data() : o;
         parallel_for(nf, VELA_LAMBDA(label f) { d[f] = cp * (o[f] - oo[f]) + keep * d[f]; });
     }
+    if (meshDynamic()) {
+        // ddtCorrDdt0(Uf), the same way: Uf's old-old level is first
+        // requested in the second step (a copy of its old level then).
+        if (cnCorrUf_.size() != nf) zeroedArray(cnCorrUf_, nf);
+        const bool real = cnCorrSteps_ >= 3 && UfOldOld_.size() == nf;
+        const scalar cp = real ? c : scalar(0);
+        Vec3* d = cnCorrUf_.data();
+        const Vec3* o = UfOld_.data();
+        const Vec3* oo = real ? UfOldOld_.data() : o;
+        parallel_for(nf, VELA_LAMBDA(label f) { d[f] = cp * (o[f] - oo[f]) + keep * d[f]; });
+    }
+}
+
+Array<scalar> IncompressibleSolver::cnCorrPhiUf() const {
+    const fv::FvView v = ctx_->view();
+    const label nf = ctx_->nFaces();
+    Array<scalar> r(nf);
+    scalar* pr = r.data();
+    const Vec3* d = cnCorrUf_.data();
+    parallel_for(nf, VELA_LAMBDA(label f) { pr[f] = v.active(f) != 0 ? dot(v.m.Sf[f], d[f]) : scalar(0); });
+    return r;
 }
 
 namespace {
@@ -1093,6 +1121,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         const Vec3* d0 = nullptr;
         const Vec3* d0b = nullptr;
         const scalar* pd0 = nullptr;
+        Array<scalar> phiDUf0;
         if (cn) {
             advanceDdtCorrCrankNicolson(ddtU.psi, dt0);
             cnCoef = cnCorrSteps_ == 1 ? scalar(1) : 1 + ddtU.psi;
@@ -1100,6 +1129,12 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             d0 = cnCorrU_.data();
             d0b = cnCorrUB_.data();
             pd0 = cnCorrPhi_.data();
+            // Moving mesh (fvcDdtUfCorr): Sf & ddtCorrDdt0(Uf) in place of
+            // ddtCorrDdt0(phi).
+            if (meshDynamic()) {
+                phiDUf0 = cnCorrPhiUf();
+                pd0 = phiDUf0.data();
+            }
         }
         const Vec3* uo = U.oldTime().data();
         const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
@@ -1109,7 +1144,9 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
         if (meshDynamic()) {
-            if (backward || cn) io::refuse("dynamicMesh", "ddt(U): only Euler is supported on a moving mesh so far");
+            if (backward || (cn && !crankNicolsonOnMovingMesh()))
+                io::refuse("dynamicMesh", "ddt(U): " + std::string(backward ? "backward" : "CrankNicolson") +
+                                              " is not supported on a moving mesh in this solver yet");
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
@@ -1162,6 +1199,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     }
 }
 
+
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -1170,7 +1208,6 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     fv::volScalarField& p = *p_;
     const std::string pName = p.name();
     const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
-
     // rAU = 1/A, boundary extrapolated (OpenFOAM extrapolatedCalculated).
     fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
     {
@@ -1436,6 +1473,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                 pf.assign(r, ub);
             }
         }
+        refreshMovingWallsCN(true);
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
     }

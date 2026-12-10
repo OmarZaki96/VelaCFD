@@ -344,6 +344,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             const Vec3* rc = rec.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + r[c] * rc[c]; });
         }
+        refreshMovingWallsCN(true);
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
         if (tr) updateK();

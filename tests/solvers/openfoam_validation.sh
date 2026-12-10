@@ -1818,6 +1818,18 @@ rasDict() { echo "{ RASModel $1; turbulence on; printCoeffs on; $2 }"; }
 cube="delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; }"
 lesDict() { echo "{ LESModel $1; turbulence on; printCoeffs on; $cube $2 }"; }
 for m in kEpsilon RNGkEpsilon realizableKE; do coneTurb "$m" RAS "$(rasDict $m)" "k epsilon nut" $kE; done
+# movingChannelCN, movingChannelkEpsilonCN: the laminar and kEpsilon
+# channels with CrankNicolson 0.5 (OpenFOAM then off-centres the mesh flux
+# itself, re-evaluated on every use: relative fluxes, the movingWallVelocity
+# top wall, kEpsilon's absolute divU).
+for n in Laminar kEpsilon; do
+    rm -rf "$WORK/movingChannel${n}CN" && cp -r "$WORK/movingChannel$n" "$WORK/movingChannel${n}CN"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$WORK/movingChannel${n}CN/system/fvSchemes"
+done
+cases+=("movingChannelLaminarCN pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement")
+tolerance[movingChannelLaminarCN]=1e-9
+cases+=("movingChannelkEpsilonCN pimpleFoam velaPimple 0.02 U p phi meshPhi k epsilon nut")
+tolerance[movingChannelkEpsilonCN]=1e-8
 coneTurb LaunderSharmaKE RAS "$(rasDict LaunderSharmaKE)" "k epsilon nut" \
     k:0.01:fixedValue:1e-10 epsilon:0.1:zeroGradient nut:0:nutLowReWallFunction
 coneTurb v2f RAS "$(rasDict v2f)" "k epsilon v2 f nut" $kE v2:0.006:v2WallFunction f:0:fWallFunction

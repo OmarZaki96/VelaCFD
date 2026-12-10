@@ -40,6 +40,7 @@ public:
     // One time step (all outer and pressure correctors), after the time
     // increment.
     virtual void step();
+    bool crankNicolsonOnMovingMesh() const override;
 
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
@@ -212,7 +213,6 @@ protected:
     // the stored derivative ddt0(rho,U) with this step's coefficients.
     Array<scalar> rho00_;
     Array<Vec3> ddt0RhoU_;
-    scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
     long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
@@ -223,6 +223,10 @@ protected:
     // Crank-Nicolson ddt(alpha): off-centring coefficient (0 = Euler) and
     // the old boundary values of alpha1.
     scalar alphaOcCoeff_ = 0;
+    // A moving mesh's flux has no old level until phiCN first asks for it
+    // (the mesh-face velocity replaces it in ddtCorr): it is then a copy of
+    // the current flux, kept for the rest of that time step.
+    bool phiOldRequested_ = false;
     Array<scalar> alphaOldB_;
     bool hasAlphaPhiCorr0_ = false;
     // Local time stepping: 1/deltaT per cell (and times nAlphaSubCycles for

@@ -169,6 +169,8 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     }
     if (newTimeStep || !moving_) {
         oldFaceCentres_ = geometry_.faceCentres;
+        if (hasV00_ && V00_.size() == V0_.size() && V0_.size() > 0)
+            mem::copyBackendToBackend(V00_.data(), V0_.data(), sizeof(scalar) * V0_.size());
         if (V0_.size() != V_.size()) V0_ = Array<scalar>(V_.size());
         if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
     }
@@ -194,6 +196,14 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     moving_ = true;
 }
 
+void FvMesh::requestV00() const {
+    if (hasV00_ && V00_.size() == V_.size()) return;
+    const Array<scalar>& v0 = moving_ ? V0_ : V_;
+    V00_ = Array<scalar>(v0.size());
+    if (v0.size() > 0) mem::copyBackendToBackend(V00_.data(), v0.data(), sizeof(scalar) * v0.size());
+    hasV00_ = true;
+}
+
 FvMeshView FvMesh::view() const {
     FvMeshView v;
     v.nCells = nCells_;
@@ -207,6 +217,7 @@ FvMeshView FvMesh::view() const {
     v.C = C_.data();
     v.V = V_.data();
     v.V0 = moving_ ? V0_.data() : V_.data();
+    v.V00 = hasV00_ && V00_.size() == V_.size() ? V00_.data() : v.V0;
     v.weights = weights_.data();
     v.deltaCoeffs = deltaCoeffs_.data();
     v.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();

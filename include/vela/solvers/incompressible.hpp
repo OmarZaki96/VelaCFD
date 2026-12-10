@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <typeinfo>
+
 // Incompressible pressure-velocity solvers reading OpenFOAM cases:
 //   SimpleSolver  steady SIMPLE / SIMPLEC   (simpleFoam equivalent)
 //   PimpleSolver  transient PISO / PIMPLE   (pimpleFoam equivalent)
@@ -343,6 +345,10 @@ public:
     // fvc::makeRelative of the solver's flux phi after a move: phi -=
     // meshPhi, or for a mass flux phi -= interpolate(rho)*meshPhi.
     virtual void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) { makeRelative(phi, sign); }
+    // Whether this solver's Crank-Nicolson time derivatives on a moving mesh
+    // follow OpenFOAM's (validated: pimpleFoam, interFoam, interIsoFoam);
+    // the others refuse the scheme there.
+    virtual bool crankNicolsonOnMovingMesh() const { return false; }
     // Moving-mesh fields written at write times (meshPhi, Uf or rhoUf, the
     // motion solver's fields) and the moved points.
     void appendMeshMotionData(std::vector<io::FieldData>& data) const;
@@ -352,6 +358,33 @@ public:
     void correctUf();
     // phi -= meshPhi (fvc::makeRelative) and its inverse.
     void makeRelative(fv::surfaceScalarField& phi, scalar sign = 1);
+    // fvc::meshPhi(U): the mesh flux, or with a Crank-Nicolson ddt(U) its
+    // off-centred average, which changes on every call (OpenFOAM evaluates
+    // the scheme's stored average again on each use).
+    const Array<scalar>& ddtMeshPhi();
+    bool crankNicolsonMeshPhi() const { return meshPhiPsi_ >= 0; }
+    // movingWallVelocity's updateCoeffs on every such U patch (each calls
+    // fvc::meshPhi(U) once). With a Crank-Nicolson ddt(U) the solvers call it
+    // wherever OpenFOAM updates U's boundary coefficients.
+    // Returns whether U has such a patch.
+    bool updateMovingWallVelocity();
+    // OpenFOAM's updateCoeffs/evaluate cycle of movingWallVelocity with a
+    // Crank-Nicolson ddt(U): the coefficients update (one fvc::meshPhi(U)
+    // call per patch) unless already updated since U's boundary was last
+    // evaluated; thenEvaluate: U's boundary is evaluated right after
+    // (correctBoundaryConditions), else it stays updated (an fvMatrix
+    // constructor). Returns whether U has such a patch.
+    bool refreshMovingWallsCN(bool thenEvaluate) {
+        if (!crankNicolsonMeshPhi() || !meshMoving()) return false;
+        bool any = movingWallsCNAny_;
+        if (!movingWallsCNUpdated_) {
+            any = movingWallsCNAny_ = updateMovingWallVelocity();
+            if (any) U_->correctFixedValueBoundaries();
+            movingWallsCNUpdated_ = true;
+        }
+        if (thenEvaluate) movingWallsCNUpdated_ = false;
+        return any;
+    }
     bool meshMoving() const { return motion_ != nullptr; }
     // A dynamic mesh (moving or refining): the mesh-face velocity Uf exists
     // and the pressure equation's flux correction uses its old time level.
@@ -524,6 +557,14 @@ protected:
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
+    // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
+    // CrankNicolsonDdtScheme::meshPhi): the mesh flux of the previous step,
+    // its running average meshPhiCN_0 (created at the first use, advanced on
+    // every later use, not once per step) and the last result.
+    Array<scalar> meshPhiOld_, meshPhiCN0_, meshPhiCN_;
+    long long meshPhiCNStart_ = -1;  // time index meshPhiCN_0 was created in
+    bool movingWallsCNUpdated_ = false, movingWallsCNAny_ = false;
+    scalar meshPhiPsi_ = -1;         // ocCoeff of ddt(U); < 0: not Crank-Nicolson
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;
@@ -554,6 +595,11 @@ protected:
     bool unreadScanned_ = false;
     Array<Vec3> cnCorrU_, cnCorrUB_;
     Array<scalar> cnCorrPhi_;
+    // Moving meshes: Uf's old-old level and its Crank-Nicolson time
+    // derivative (OpenFOAM's ddtCorrDdt0(Uf)); cnCorrPhiUf() gives
+    // Sf & ddtCorrDdt0(Uf) through the current faces.
+    Array<Vec3> UfOldOld_, cnCorrUf_;
+    Array<scalar> cnCorrPhiUf() const;
     long long cnCorrIndex_ = -1, cnCorrSteps_ = 0;
     std::unique_ptr<fv::FvContext> ctx_;
     fv::FvSchemes schemes_;
@@ -707,6 +753,7 @@ public:
     int run() override;
     // One time step (all outer and PISO correctors), after time increment.
     virtual void step();
+    bool crankNicolsonOnMovingMesh() const override { return typeid(*this) == typeid(PimpleSolver); }
 
 protected:
     PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);

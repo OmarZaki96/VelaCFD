@@ -57,6 +57,17 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   the pressure equation keeps OpenFOAM's off-centred history of U and phi,
   advanced on every pressure corrector, so U, p and phi match OpenFOAM to
   round-off as well (1e-12 on the developing cavity flow).
+  On a moving mesh (pimpleFoam, interFoam and interIsoFoam; other solvers
+  refuse it) CrankNicolson also follows v1912: the old levels sit in their
+  own volumes (`V0`, `V00`, the latter created as a copy of `V0` on first
+  use), `ddtCorr` uses the mesh-face velocity `Uf` and its off-centred
+  history, and the mesh flux seen through `fvc::meshPhi(U)` (relative and
+  absolute fluxes, `movingWallVelocity`, kEpsilon's divU) is itself
+  off-centred: `(1 + psi) meshPhi - psi meshPhiCN_0`, where `meshPhiCN_0`
+  is advanced from the previous step's mesh flux on every such use, not
+  once per step. Like every stored `ddt0` field, it is created in the first
+  step and not evaluated there. A restart with a written `meshPhiCN_0` is
+  refused.
 
 ## Boundary conditions
 
