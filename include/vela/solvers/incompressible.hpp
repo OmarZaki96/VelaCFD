@@ -561,6 +561,7 @@ protected:
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
+    bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.

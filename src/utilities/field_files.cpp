@@ -3,7 +3,9 @@
 #include "field_files.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
+#include <memory>
 #include <regex>
 #include <set>
 
@@ -11,6 +13,7 @@
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/mesh/geometry.hpp"
 
 namespace vela::utilities {
 
@@ -218,7 +221,8 @@ std::vector<double> constantOf(const io::TokenList& t, int nc) {
 }
 
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
-                 const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName) {
+                 const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
+                 const std::vector<double>* deltaCoeffs) {
     io::Dictionary& d = pd.dict;
     const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
     auto has = [&](const char* k) { return d.findEntry(k, false, false) != nullptr; };
@@ -469,15 +473,20 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     } else if (t == "variableHeightFlowRate" || t == "overset") {
         if (!has("value")) setValue(pi);
     } else if (t == "mixed") {
-        if (!has("value")) {
+        // With deltaCoeffs (the field as read on its own mesh): re-evaluated
+        // as on reading, whatever the file's value:
+        // f*refValue + (1 - f)*(internal + refGradient/deltaCoeffs).
+        if (deltaCoeffs || !has("value")) {
             const auto ref = entryValues("refValue"), grad = entryValues("refGradient");
             const auto f = io::readPatchEntry(d, "valueFraction", 1, static_cast<std::size_t>(size));
-            if (std::any_of(grad.begin(), grad.end(), [](double g) { return g != 0; }))
-                io::refuse(tool, where + ": mixed without a value and with a refGradient");
+            const bool anyGrad = std::any_of(grad.begin(), grad.end(), [](double g) { return g != 0; });
+            if (anyGrad && !deltaCoeffs) io::refuse(tool, where + ": mixed without a value and with a refGradient");
             std::vector<double> v(pi.size());
             for (std::size_t i = 0; i < v.size(); ++i) {
-                const double w = f[i / static_cast<std::size_t>(nc)];
-                v[i] = w * ref[i] + (1 - w) * pi[i];
+                const std::size_t face = i / static_cast<std::size_t>(nc);
+                const double w = f[face];
+                const double b = anyGrad ? pi[i] + grad[i] / (*deltaCoeffs)[face] : pi[i];
+                v[i] = w * ref[i] + (1 - w) * b;
             }
             setValue(v);
         }
@@ -502,5 +511,95 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     }
 }
 
+
+}  // namespace vela::utilities
+
+namespace vela::utilities {
+
+void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts) {
+    const io::Dictionary cd = io::readDictionary(caseDir + "/system/controlDict", opts);
+    if (cd.found("libs") && !cd.lookupStream("libs").empty()) {
+        const io::TokenList& t = cd.lookupStream("libs");
+        if (!(t.size() == 2 && t[0].isPunct('(') && t[1].isPunct(')')))
+            io::refuse(tool, "controlDict libs (their patch types are written in their own form)");
+    }
+}
+
+void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                          const io::WriteOptions& wo, const std::string& path, const char* tool,
+                          const std::string& fieldName) {
+    std::unique_ptr<MeshGeometry> geo;
+    for (std::size_t p = 0; p < f.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        const Patch& mp = mesh.patches[p];
+        std::vector<double> pi;
+        for (label i = 0; i < mp.size; ++i) {
+            const label o = mesh.owner[static_cast<std::size_t>(mp.start + i)];
+            for (int k = 0; k < nc; ++k) pi.push_back(original[static_cast<std::size_t>(o) * nc + k]);
+        }
+        std::vector<double> dc;
+        if (pd.type == "mixed") {
+            if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+            for (label i = 0; i < mp.size; ++i) {
+                const label face = mp.start + i;
+                const Vec3 n = geo->faceAreas[face] / mag(geo->faceAreas[face]);
+                const Vec3 delta = n * dot(n, geo->faceCentres[face] - geo->cellCentres[mesh.owner[face]]);
+                dc.push_back(1.0 / double(mag(delta)));
+            }
+        }
+        writtenForm(pd, pi, nc, mp.size, true, wo, path + ": patch " + mp.name, tool, fieldName,
+                    dc.empty() ? nullptr : &dc);
+        if (pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
+        if (mp.size == 0) {
+            const char* empty = wo.binary ? "nonuniform 0" : "nonuniform 0()";
+            std::vector<std::string> keys;
+            for (const io::Entry* e : pd.dict.entries())
+                if (e->isStream() && !e->stream().empty() &&
+                    (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
+                    keys.push_back(e->keyword());
+            for (const std::string& k : keys) pd.dict.setText(k, empty);
+            if (pd.hasValue) {
+                pd.valueInPlace = true;
+                pd.value.clear();
+                pd.dict.setText("value", empty);
+            }
+        }
+    }
+}
+
+// OpenFOAM's timeSelector: a single value picks the nearest time, ranges
+// a:b are inclusive.
+std::vector<io::TimeDir> selectTimeRanges(const std::vector<io::TimeDir>& times, const std::string& ranges) {
+    std::string r = ranges;
+    std::replace(r.begin(), r.end(), ',', ' ');
+    std::vector<bool> sel(times.size(), false);
+    std::size_t pos = 0;
+    while (pos < r.size()) {
+        while (pos < r.size() && r[pos] == ' ') ++pos;
+        std::size_t end = r.find(' ', pos);
+        if (end == std::string::npos) end = r.size();
+        if (end > pos) {
+            const std::string item = r.substr(pos, end - pos);
+            const auto colon = item.find(':');
+            if (colon == std::string::npos) {
+                const double v = std::stod(item);
+                std::size_t best = 0;
+                for (std::size_t i = 1; i < times.size(); ++i)
+                    if (std::abs(times[i].value - v) < std::abs(times[best].value - v)) best = i;
+                if (!times.empty()) sel[best] = true;
+            } else {
+                const std::string a = item.substr(0, colon), b = item.substr(colon + 1);
+                const double lo = a.empty() ? -1e300 : std::stod(a), hi = b.empty() ? 1e300 : std::stod(b);
+                for (std::size_t i = 0; i < times.size(); ++i)
+                    if (times[i].value >= lo && times[i].value <= hi) sel[i] = true;
+            }
+        }
+        pos = end;
+    }
+    std::vector<io::TimeDir> out;
+    for (std::size_t i = 0; i < times.size(); ++i)
+        if (sel[i]) out.push_back(times[i]);
+    return out;
+}
 
 }  // namespace vela::utilities
