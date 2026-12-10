@@ -228,8 +228,6 @@ the detailed entries come from the `changelog.d/` fragments (see
 
 ## Later
 
-- Many small cases on one GPU at once, for parameter sweeps and
-  optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver
   incompressibleFluid`, `momentumTransport`, `physicalProperties`,
   `fvConstraints`) beside the ESI one.

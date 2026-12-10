@@ -130,7 +130,7 @@ int DsmcInitialiseSolver::run() {
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
     io::ParseOptions po;
     po.caseDir = case_.dir();
-    static io::Dictionary dict;
+    static thread_local io::Dictionary dict;
     dict = io::readDictionary(file, po);
     io::notices().watch(dict, file, {});
     log_ << "Initialising dsmc for Time = " << startTimeName_ << "\n\n";

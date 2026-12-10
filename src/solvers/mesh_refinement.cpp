@@ -93,7 +93,7 @@ namespace {
 
 // The refinement a solver built from an overlay continues with.
 std::shared_ptr<MeshRefinement>& carriedRefinement() {
-    static std::shared_ptr<MeshRefinement> r;
+    static thread_local std::shared_ptr<MeshRefinement> r;
     return r;
 }
 

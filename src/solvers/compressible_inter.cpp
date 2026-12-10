@@ -129,7 +129,7 @@ void CompressibleInterSolver::readThermo() {
     log_ << "Constructing twoPhaseMixtureThermo\n\n";
     const std::string file = case_.constantDir() + "/thermophysicalProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
-    static io::Dictionary tp;  // kept alive for the unread-keyword scan
+    static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(file, case_.parseOptions());
     io::notices().watch(tp, file, {});
     const auto phases = tp.get<std::vector<std::string>>("phases");

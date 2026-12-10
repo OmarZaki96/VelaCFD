@@ -17,7 +17,7 @@
 namespace vela::solvers {
 
 std::string& ReactingParcelSolver::cloudName() {
-    static std::string name = "reactingCloud1";
+    static thread_local std::string name = "reactingCloud1";
     return name;
 }
 

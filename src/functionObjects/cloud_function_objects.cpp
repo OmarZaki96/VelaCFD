@@ -718,7 +718,7 @@ IcoUncoupledKinematicCloud::IcoUncoupledKinematicCloud(Host& host, std::string n
     po.caseDir = c.dir();
     // rho of constant/transportProperties (the solver reads nu from it).
     const std::string tpFile = c.constantDir() + "/transportProperties";
-    static io::Dictionary tp;
+    static thread_local io::Dictionary tp;
     tp = io::readDictionary(tpFile, po);
     io::notices().watch(tp, tpFile, {});
     const scalar rho = fv::options_detail::readDimensionedScalar(tp, "rho");
@@ -726,7 +726,7 @@ IcoUncoupledKinematicCloud::IcoUncoupledKinematicCloud(Host& host, std::string n
     Vec3 g{};
     const std::string gFile = c.constantDir() + "/g";
     if (io::fileExists(gFile)) {
-        static io::Dictionary gd;
+        static thread_local io::Dictionary gd;
         gd = io::readDictionary(gFile, po);
         io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
         g = gd.get<Vec3>("value");

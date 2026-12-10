@@ -612,7 +612,7 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 
 // ---------------------------------------------------------- factory
 namespace {
-bool regionCoupling = false;
+thread_local bool regionCoupling = false;
 }
 void setRegionCouplingActive(bool active) { regionCoupling = active; }
 

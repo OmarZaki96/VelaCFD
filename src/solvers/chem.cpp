@@ -35,7 +35,7 @@ namespace {
 
 // Info and the chemFoam.out stream use the writePrecision (OpenFOAM's
 // IOstream::defaultPrecision, 6 unless set).
-int gPrecision = 6;
+thread_local int gPrecision = 6;
 
 std::string fmtG(double x, int precision = gPrecision) {
     char buf[64];

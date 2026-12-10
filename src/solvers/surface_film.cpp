@@ -745,7 +745,7 @@ std::unique_ptr<SurfaceFilm> SurfaceFilm::New(const io::Case& primary, const fv:
                                               const Primary& fields, const std::string& startTime, std::ostream& log) {
     const std::string f = primary.constantDir() + "/surfaceFilmProperties";
     if (!io::fileExists(f)) return nullptr;
-    static io::Dictionary sf;
+    static thread_local io::Dictionary sf;
     sf = io::readDictionary(f, primary.parseOptions());
     const std::string m = sf.getOrDefault<std::string>("surfaceFilmModel", "none");
     if (m == "none") {

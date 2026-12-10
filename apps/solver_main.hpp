@@ -240,9 +240,10 @@ inline std::vector<std::string> selectTimes(const Options& o) {
     return out;
 }
 
-// Runs `Solver` on the case, reporting errors as OpenFOAM does.
+// Runs `Solver` on the case, reporting errors as OpenFOAM does. The log goes
+// to `out`: std::cout, or the case's own log file in `vela ensemble`.
 template <class Solver>
-int runSolver(const Options& o, const char* name) {
+int runSolver(const Options& o, const char* name, std::ostream& out = std::cout) {
     io::notices().setShowAll(o.noticesAll);
     io::notices().setStrict(o.strict);
     try {
@@ -253,32 +254,32 @@ int runSolver(const Options& o, const char* name) {
             for (const auto& f : o.funcs) entries += functionObjects::funcSpecDictionary(f) + "\n";
             io::setFunctionsOverride(entries);
             io::setFunctionsDictFile(o.dict);
-            Solver solver(o.caseDir, std::cout);
+            Solver solver(o.caseDir, out);
             io::setStartTimeOverride("");
             io::setFunctionsOverride("");
             io::setFunctionsDictFile("");
             solver.postProcess(times);
-            io::notices().printSummary(std::cout);
-            std::cout << "End\n\n" << std::flush;
+            io::notices().printSummary(out);
+            out << "End\n\n" << std::flush;
             return 0;
         }
         if constexpr (std::is_base_of_v<solvers::IncompressibleSolver, Solver>) {
             // Adaptive refinement rebuilds the solver on each new mesh; the
             // rebuilt solver continues the time step (its set-up is not logged).
-            std::ostream log(std::cout.rdbuf());
+            std::ostream log(out.rdbuf());
             auto solver = std::make_unique<Solver>(o.caseDir, log);
             int rc = solver->run();
             while (auto state = solver->takeResumeState()) {
                 solver.reset();
                 log.rdbuf(nullptr);
                 solver = std::make_unique<Solver>(o.caseDir, log);
-                log.rdbuf(std::cout.rdbuf());
+                log.rdbuf(out.rdbuf());
                 solver->resume(std::move(state));
                 rc = solver->run();
             }
             return rc;
         } else {
-            Solver solver(o.caseDir, std::cout);
+            Solver solver(o.caseDir, out);
             return solver.run();
         }
     } catch (const io::UnsupportedError& e) {

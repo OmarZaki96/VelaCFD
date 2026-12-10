@@ -27,7 +27,7 @@ namespace vela {
 
 namespace {
 long long& hintCells() {
-    static long long n = 0;
+    static thread_local long long n = 0;
     return n;
 }
 
@@ -52,7 +52,7 @@ long long maxCells() {
 
 // Set when recording a graph failed: launches are then never queued again.
 bool& broken() {
-    static bool b = false;
+    static thread_local bool b = false;
     return b;
 }
 
@@ -83,7 +83,7 @@ struct GraphCache {
     std::size_t nGraphs = 0;
 };
 GraphCache& graphCache() {
-    static GraphCache* c = new GraphCache;  // never destroyed: CUDA may be torn down first at exit
+    static thread_local GraphCache* c = new GraphCache;  // never destroyed: CUDA may be torn down first at exit
     return *c;
 }
 
@@ -185,7 +185,7 @@ void replay(const Recorded& r, detail::DeferredQueue& q) {
 // Records the queue into a graph without running it. False (nothing
 // recorded, nothing run) if the driver refuses any step.
 bool record(detail::DeferredQueue& q, Recorded& r) {
-    static cudaStream_t stream = [] {
+    static thread_local cudaStream_t stream = [] {
         cudaStream_t s = nullptr;
         VELA_CUDA_CHECK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
         return s;
@@ -356,7 +356,7 @@ void autoGraphHint(long long nCells) {
 namespace detail {
 
 DeferredQueue& deferredQueue() {
-    static DeferredQueue q;
+    static thread_local DeferredQueue q;
     return q;
 }
 
