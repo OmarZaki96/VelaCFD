@@ -388,6 +388,9 @@ void InterSolver::initFields() {
         const scalar* ph = phi_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? r[f] * ph[f] : scalar(0); });
     }
+    // Conditions may name the mass flux (totalPressure with "phi rhoPhi").
+    ctx_->registry().add(*rhoPhi_);
+    ctx_->registry().setMassFlux(rhoPhi_->name());
 
     makeGh();
 
@@ -573,11 +576,13 @@ void InterSolver::logPhaseFraction() {
     // over (non-empty) boundary faces, as OpenFOAM's min(volField); the
     // same values as separate reductions.
     const scalar big = std::numeric_limits<scalar>::max();
+    // alpha1.weightedAverage(mesh.Vsc()): sub-cycle volumes on a moving mesh.
+    const scalar* Vw = fv::mules::Vsc(*ctx_);
     const SumsMaxes<2> cr = parallel_sum<SumsMaxes<2>>(
         nc, VELA_LAMBDA(label c) {
             SumsMaxes<2> e;
-            e.v[0] = a[c] * v.m.V[c];
-            e.v[1] = v.m.V[c];
+            e.v[0] = a[c] * Vw[c];
+            e.v[1] = Vw[c];
             e.v[2] = a[c];
             e.v[3] = -a[c];
             return e;
@@ -618,12 +623,28 @@ void InterSolver::solveAlpha(bool finalIter) {
         // the step's start plus the sub-steps so far.
         const double dtsd = time_->deltaT() / static_cast<double>(nAlphaSubCycles_);
         double ts = time_->value() - time_->deltaT();
+        // Boundary conditions see the sub-cycle's time and time index too
+        // (OpenFOAM's Time::subCycle: indices (index - 1) n + 1 .. n, then the
+        // step's own index again), so time-dependent conditions (wave
+        // models) update once per sub-cycle.
+        fv::FieldRegistry& reg = ctx.registry();
+        const long long n = nAlphaSubCycles_;
         for (label i = 0; i < nAlphaSubCycles_; ++i) {
             // Each sub-cycle starts from the previous one (subCycleField).
             if (i > 0) alphaOld_ = alpha1_->internal().clone();
             ts += dtsd;
             interfaceTime_ = ts;
-            alphaEqn(dts, finalIter);
+            reg.setTime(ts);
+            reg.setTimeStep(dtsd, time_->deltaT0() / static_cast<double>(n), (time_->timeIndex() - 1) * n + i + 1,
+                            time_->timeName());
+            {
+                // fvMesh::Vsc()/Vsc0(): on a moving mesh the sub-cycle's
+                // volumes lie between V0 and V.
+                const double t0 = time_->value() - time_->deltaT();
+                const fv::mules::SubCycleVolumes vsc(ctx, (ts - t0) / time_->deltaT(),
+                                                     ((ts - dtsd) - t0) / time_->deltaT());
+                alphaEqn(dts, finalIter);
+            }
             const scalar w = dts / dt;
             if (trackAlphaPhiMean_) {
                 scalar* m = alphaPhiMean_.data();
@@ -635,6 +656,8 @@ void InterSolver::solveAlpha(bool finalIter) {
             parallel_for(nf, VELA_LAMBDA(label f) { s[f] += w * r[f]; });
         }
         interfaceTime_.reset();
+        reg.setTime(time_->value());
+        reg.setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         rhoPhi_->values() = std::move(sum.values());
         // The step's old time is the value at its start again.
         alphaOld_ = alphaStepOld_.clone();

@@ -28,6 +28,10 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
+#include "vela/solvers/wave_maker.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/io/parser.hpp"
+#include <filesystem>
 
 namespace vela::solvers {
 
@@ -425,7 +429,7 @@ private:
     // The point field is a displacement from points0 (else a velocity that
     // moves the current points by deltaT times it).
     bool displacement_ = false;
-    void updatePointBoundary(double t);
+    void updatePointBoundary(double t, const PolyMesh& mesh);
     // pg: the geometry in PolyMesh face numbering (computeGeometry(mesh)).
     void correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh, const MeshGeometry& pg) const;
     std::vector<scalar> diffusivityValues(const Diffusivity& d, const PolyMesh& mesh, const MeshGeometry& pg) const;
@@ -454,9 +458,11 @@ private:
         // solidBodyMotionDisplacement: the displacement of the patch's
         // initial points by this motion.
         std::unique_ptr<fv::SolidBodyMotionFunction> sbmf;
+        // waveMaker: the paddle motion.
+        std::shared_ptr<WaveMaker> waveMaker;
         bool fixed() const {
             return type == "fixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement" ||
-                   type == "solidBodyMotionDisplacement";
+                   type == "waveMaker" || type == "solidBodyMotionDisplacement";
         }
         bool slipLike() const { return type == "slip" || type == "fixedNormalSlip"; }
     };
@@ -660,6 +666,25 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
                                                        c.dataDir());
             pp.value.assign(pp.points.size(), T{});
             if (const io::Entry* v = pd.dict.findEntry("value")) v->markUsed();
+        } else if (kVector && pp.type == "waveMaker") {
+            if (!displacement_)
+                io::refuse("dynamicMesh", path + ": patch " + patches[i].name +
+                                              ": waveMaker is a displacement condition (displacementLaplacian)");
+            const std::filesystem::path gp = std::filesystem::path(c.dir()) / "constant" / "g";
+            if (!std::filesystem::exists(gp))
+                throw std::runtime_error(path + ": patch " + patches[i].name + ": waveMaker needs constant/g");
+            io::ParseOptions po;
+            po.caseDir = c.dir();
+            const Vec3 g = fv::options_detail::readDimensionedVector(io::readDictionary(gp.string(), po), "value");
+            std::vector<Vec3> pts(pp.points.size());
+            for (std::size_t k = 0; k < pts.size(); ++k) pts[k] = mesh.points[static_cast<std::size_t>(pp.points[k])];
+            if (!pd.dict.found("value")) {
+                io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": waveMaker without a value");
+            }
+            (void)pointData_.patchValues(i, pp.points.size());
+            pp.waveMaker = std::make_shared<WaveMaker>(pd.dict, pts, g, std::stod(startTime),
+                                                       path + ": patch " + patches[i].name);
+            pp.value.assign(pp.points.size(), T{});
         } else if (kVector && pp.type == "fixedNormalSlip") {
             const std::vector<double> n = pd.dict.get<std::vector<double>>("n");
             if (n.size() != 3) throw std::runtime_error(path + ": patch " + patches[i].name + ": n must be a vector");
@@ -667,8 +692,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         } else if (pp.type != "slip" && pp.type != "zeroGradient") {
             io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": point condition " + pp.type +
                                           " is not supported yet (fixedValue, uniformFixedValue, "
-                                          "oscillatingDisplacement, solidBodyMotionDisplacement, slip, "
-                                          "fixedNormalSlip and zeroGradient are)");
+                                          "oscillatingDisplacement, waveMaker, solidBodyMotionDisplacement, "
+                                          "slip, fixedNormalSlip and zeroGradient are)");
         }
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
         // fv fixedNormalSlip (constructed without n) acts as slip.
@@ -927,8 +952,16 @@ void LaplacianMotionImpl<T>::buildCoupledPoints(const PolyMesh& mesh) {
 }
 
 template <class T>
-void LaplacianMotionImpl<T>::updatePointBoundary(double t) {
+void LaplacianMotionImpl<T>::updatePointBoundary(double t, const PolyMesh& mesh) {
     for (PointPatch& pp : pointPatches_) {
+        if constexpr (kVector) {
+            if (pp.waveMaker) {
+                std::vector<Vec3> pts(pp.points.size());
+                for (std::size_t k = 0; k < pts.size(); ++k)
+                    pts[k] = mesh.points[static_cast<std::size_t>(pp.points[k])];
+                pp.value = pp.waveMaker->displacement(t, pts);
+            }
+        }
         if (pp.uniformValue) std::fill(pp.value.begin(), pp.value.end(), pp.uniformValue->value(t));
         if (pp.type == "oscillatingDisplacement")
             std::fill(pp.value.begin(), pp.value.end(), pp.amplitude * std::sin(pp.omega * static_cast<scalar>(t)));
@@ -1425,7 +1458,7 @@ template <class T>
 std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double t, double deltaT,
                                                     const fv::FvSchemes& schemes, bool finalIter,
                                                     const MotionSolveServices& services) {
-    updatePointBoundary(t);
+    updatePointBoundary(t, mesh);
     // displacementSBRStress: the gradient of the cell displacement with the
     // boundary values of the previous solve (v1912 takes it before the
     // cellMotion conditions update).
@@ -1500,7 +1533,7 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     services.log(eqn.solve(services.solver(cellName_ + (finalIter ? "Final" : ""))));
     cellMotion_->correctBoundaryConditions();
     interpolateToPoints(mesh, pg);
-    updatePointBoundary(t);
+    updatePointBoundary(t, mesh);
     constrainPoints(mesh, pg);
     std::vector<Vec3> p;
     const scalar dt = static_cast<scalar>(deltaT);
@@ -1562,8 +1595,13 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
     p.internal.clear();
     for (const T& v : pointValues_) appendTo(p.internal, v);
     for (std::size_t i = 0; i < p.patches.size() && i < pointPatches_.size(); ++i) {
+        if constexpr (kVector) {
+            if (pointPatches_[i].waveMaker) {
+                pointPatches_[i].waveMaker->writeEntries(p.patches[i].dict);
+            }
+        }
         if (pointPatches_[i].type == "fixedValue" || pointPatches_[i].type == "oscillatingDisplacement" ||
-            pointPatches_[i].type == "solidBodyMotionDisplacement") {
+            pointPatches_[i].type == "solidBodyMotionDisplacement" || pointPatches_[i].waveMaker) {
             p.patches[i].hasValue = true;
             p.patches[i].valueUniform = false;
             p.patches[i].value.clear();

@@ -33,8 +33,13 @@ class PatchForces;
 class Host;
 }  // namespace vela::functionObjects
 
+namespace vela::lagrangian {
+class KinematicCloud;
+}  // namespace vela::lagrangian
+
 namespace vela::thermo {
 class FluidThermo;
+class Chemistry;
 }  // namespace vela::thermo
 
 namespace vela::solvers {
@@ -465,6 +470,9 @@ protected:
     // (lagrangian clouds).
     virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
+    virtual const thermo::Chemistry* chemistryModel() const { return nullptr; }
+    // Lagrangian clouds for function objects (particle solvers).
+    virtual std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const { return {}; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
     virtual void reloadExtraFields(const std::string& /*t*/) {}

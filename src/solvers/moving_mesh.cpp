@@ -68,6 +68,7 @@ void IncompressibleSolver::createMeshMotion(double t0) {
         }
     }
     polyMesh_ = movedMesh_.get();
+    if (ctx_) ctx_->registry().setPolyMesh(polyMesh_);
 }
 
 void IncompressibleSolver::setupMeshMotion() {

@@ -138,7 +138,15 @@ public:
     double deltaT() const override { return s_.time_->deltaT(); }
     double deltaT0() const override { return s_.time_->deltaT0(); }
     long long timeIndex() const override { return s_.time_->timeIndex(); }
-    void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
+    // An incompressible model (no density field) takes the kinematic
+    // sources even where the momentum sources are density-weighted
+    // (interFoam: fvOptions(k) of the mixture's incompressible model).
+    void addSources(fv::fvScalarMatrix& eqn) override {
+        if (s_.densityField())
+            s_.fvOptions_->addSup(eqn);
+        else
+            s_.fvOptions_->addSupKinematic(eqn);
+    }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
     const fv::volScalarField* rho() const override { return s_.densityField(); }
@@ -204,6 +212,12 @@ public:
     }
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
+    const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
+    std::vector<const lagrangian::KinematicCloud*> clouds() const override {
+        std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
+        v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());
+        return v;
+    }
     bool postProcessing() const override { return s().postProcessing_; }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
     void requestStop(StopAt when) override {
@@ -307,6 +321,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    ctx_->registry().setPolyMesh(polyMesh_);
+    ctx_->registry().setStartTime(case_.dataDir(), t0.name);
     // pimpleFoam makes its flux relative with the ddt scheme's mesh flux.
     ctx_->setBackwardOnMovingMesh(setup_.interfaceTracking && !setup_.compressible);
     ctx_->setFaceZones(&case_.meshExtras().faceZones);
@@ -1484,6 +1500,10 @@ void IncompressibleSolver::writeFields() {
     writeRefinedMesh();
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     writeExtraFiles(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    {
+        const std::string tn = io::timeName(time_->value(), case_.control());
+        ctx_->registry().writeObjects(case_.dir() + "/" + tn, tn, case_.control().writePrecision);
+    }
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();

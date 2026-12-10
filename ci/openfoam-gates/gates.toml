@@ -349,7 +349,7 @@ name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_validation.sh"
-estimate = 150
+estimate = 200
 
 [[gate]]
 name = "spray"
@@ -385,6 +385,13 @@ title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation 
 shard = "multiphase-b"
 script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "waves"
+title = "Wave generation (waveModels, waveMaker, mangroves) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/waves_openfoam_validation.sh"
+estimate = 900
 
 [[gate]]
 name = "twoPhaseTransport"
