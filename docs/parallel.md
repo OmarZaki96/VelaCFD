@@ -218,6 +218,10 @@ Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).
 
+The finite-area solvers' decomposed runs (processor area patches) are
+gated in `tests/finiteArea/finite_area_validation.sh`; see
+docs/finite-area.md.
+
 For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
 OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),
 starting in the wall-function cells next to processor boundaries, while

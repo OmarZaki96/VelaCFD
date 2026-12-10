@@ -56,6 +56,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`, `streamFunction` | tables and fields | [details](#fluxsummary-surfacedistance-blendingfactor-nearwallfields-streamfunction) |
 | `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
 | `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
+| `areaWrite` | area fields as ensight or vtk surfaces | finiteArea solvers only ([finite-area.md](finite-area.md#function-objects-areawrite)) |
 | `energySpectrum` | `<name>/<time>/<name>.dat` | [details](#energyspectrum) |
 | `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
 | `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |

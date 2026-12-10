@@ -148,10 +148,18 @@ public:
     // nCells, or null; set only around a solve.
     void setNormShift(const scalar* d) { normShift_ = d; }
     const scalar* normShift() const { return normShift_; }
+    // Interface rows of sumA() (the residual normalisation): OpenFOAM's
+    // lduMatrix::sumA subtracts the interface boundary coefficients whatever
+    // sign the interface's own row products use, and v1912's generic
+    // finite-area processor interface adds them. With this set, sumA() skips
+    // the interface entries and adds d[c] instead. Device array of nCells,
+    // or null; set only around a solve.
+    void setSumAInterfaces(const scalar* d) { sumAInterfaces_ = d; }
 
 private:
     const LduAddressing* addr_ = nullptr;
     const scalar* normShift_ = nullptr;
+    const scalar* sumAInterfaces_ = nullptr;
     bool asymmetric_ = false;
     Array<scalar> diag_, upper_, lower_;
     mutable Array<scalar> rowValues_;

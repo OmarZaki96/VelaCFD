@@ -1,0 +1,1 @@
+- Decomposed finite-area runs: `mpirun -np N vela -parallel` runs surfactantFoam, sphereSurfactantFoam and liquidFilmFoam on `decomposePar`'s processor area meshes, with v1912's processor-patch weights, point normals and (lagged) vector coupling. Gated against v1912's decomposed runs on 2 and 8 processors.

@@ -20,6 +20,7 @@
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/cavitating.hpp"
 #include "vela/solvers/chem.hpp"
+#include "vela/solvers/finite_area.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
@@ -60,6 +61,7 @@
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/dat_to_foam.hpp"
+#include "vela/utilities/fa_mesh_tools.hpp"
 #include "vela/utilities/box_turb.hpp"
 #include "vela/utilities/foam_mesh_to_fluent.hpp"
 #include "vela/utilities/thermo_tools.hpp"
@@ -100,6 +102,7 @@
 #include "vela/utilities/foam_to_fire_mesh.hpp"
 #include "vela/utilities/foam_to_star_mesh.hpp"
 #include "vela/utilities/apply_boundary_layer.hpp"
+#include "vela/utilities/adjoint_preprocessing.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/wall_function_table.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
@@ -118,6 +121,9 @@ using namespace vela;
 
 enum class Kind {
     chem,
+    surfactant,
+    sphereSurfactant,
+    liquidFilm,
     compressibleInter,
     compressibleInterDyM,
     compressibleMultiphaseInter,
@@ -271,6 +277,9 @@ const std::vector<Application> applications = {
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
     {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
+    {"surfactantFoam", Kind::surfactant, "finite-area passive scalar transport on a surface (constant/faMesh)"},
+    {"sphereSurfactantFoam", Kind::sphereSurfactant, "surfactantFoam on a sphere with a set flow (constant/faMesh)"},
+    {"liquidFilmFoam", Kind::liquidFilm, "finite-area thin liquid film driven by gravity and surface tension"},
     {"fireFoam", Kind::fire,
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
@@ -528,6 +537,31 @@ int main(int argc, char** argv) {
         return utilities::runSetExprFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mapFieldsPar")
         return utilities::runMapFieldsPar(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "makeFaMesh")
+        return utilities::runMakeFaMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && (std::string(argv[1]) == "writeMorpherCPs" || std::string(argv[1]) == "writeActiveDesignVariables"))
+        return utilities::runAdjointPreProcessing(argv[1], std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "computeSensitivities") {
+        apps::Options o;
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "-case" && i + 1 < argc) {
+                o.caseDir = argv[++i];
+            } else if (a == "-strict") {
+                o.strict = true;
+            } else if (a == "-help" || a == "--help") {
+                std::cout << "Usage: vela computeSensitivities [-case dir] [-strict]\n";
+                return 0;
+            } else {
+                std::cerr << "--> VelaCFD FATAL ERROR (vela computeSensitivities):\nunsupported: option " << a << "\n";
+                return 2;
+            }
+        }
+        solvers::AdjointOptimisationSolver::setSensitivitiesOnly(true);
+        return apps::runSolver<solvers::AdjointOptimisationSolver>(o, "computeSensitivities");
+    }
+    if (argc > 1 && std::string(argv[1]) == "checkFaMesh")
+        return utilities::runCheckFaMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "writeMeshObj")
         return utilities::runWriteMeshObj(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setExprBoundaryFields")
@@ -678,6 +712,12 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::XiDyMSolver>(o, label.c_str());
             case Kind::chem:
                 return apps::runSolver<solvers::ChemFoamSolver>(o, label.c_str());
+            case Kind::surfactant:
+                return apps::runSolver<solvers::SurfactantSolver>(o, label.c_str());
+            case Kind::sphereSurfactant:
+                return apps::runSolver<solvers::SphereSurfactantSolver>(o, label.c_str());
+            case Kind::liquidFilm:
+                return apps::runSolver<solvers::LiquidFilmSolver>(o, label.c_str());
             case Kind::fire:
                 return apps::runSolver<solvers::FireSolver>(o, label.c_str());
             case Kind::inter:

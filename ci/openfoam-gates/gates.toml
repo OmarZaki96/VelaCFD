@@ -443,6 +443,20 @@ script = "tests/compressible/overset_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "finiteArea"
+title = "Finite-area mesh tools and solvers (surfactantFoam, liquidFilmFoam) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/finiteArea/finite_area_validation.sh"
+estimate = 60
+
+[[gate]]
+name = "adjointUtilities"
+title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVariables, computeSensitivities) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/adjoint/adjoint_utilities_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "generalBC"
 title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
 shard = "solvers-1"

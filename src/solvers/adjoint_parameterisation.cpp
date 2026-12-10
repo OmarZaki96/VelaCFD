@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <ostream>
 #include <sstream>
@@ -15,6 +16,7 @@
 
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::solvers::adjoint {
 
@@ -400,6 +402,39 @@ void faceCentreAndAreaDerivatives(const std::vector<Vec3>& p, const std::vector<
     const scalar ds = mag(fAreas);
     dSf = fAreas_d;
     dnf = fAreas_d / ds - outer(fAreas, dot(fAreas, fAreas_d)) / ds / ds / ds;
+}
+
+// ---- output files -----------------------------------------------------------
+
+void writeControlPoints(const std::string& caseDir, const VolBSplinesBox& box, const std::string& timeName,
+                        const NumberFormat& num, const io::WriteOptions& o) {
+    if (!parallel::master()) return;
+    const std::string cpsDir = caseDir + "/constant/controlPoints";
+    std::filesystem::create_directories(caseDir + "/optimisation/controlPoints");
+    std::filesystem::create_directories(cpsDir);
+    const std::string file = box.name() + "cpsBsplines" + timeName;
+    io::writeFileContents(caseDir + "/optimisation/controlPoints/" + file + ".csv", box.cpsCsv(num), false);
+    std::string out = io::fileHeader("dictionary", "constant/controlPoints", file, o);
+    out += "controlPoints   " + std::to_string(box.nCPs()) + " (";
+    for (const Vec3& c : box.controlPoints()) out += " ( " + num(c.x) + " " + num(c.y) + " " + num(c.z) + " )";
+    out += " );\n" + io::fileFooter();
+    io::writeFileContents(cpsDir + "/" + file, out, o.compress);
+}
+
+void writePointField(const std::string& timeDir, const std::string& timeName, const std::string& name,
+                     const std::vector<double>& values, int nComponents,
+                     const std::vector<std::pair<std::string, std::string>>& patches, const io::WriteOptions& o) {
+    const bool vec = nComponents == 3;
+    std::string out = io::fileHeader(vec ? "pointVectorField" : "pointScalarField", timeName, name, o);
+    out += std::string("dimensions      [0 0 0 0 0 0 0];\n\n\ninternalField   nonuniform List<") +
+           (vec ? "vector" : "scalar") + "> \n";
+    io::appendScalarList(out, values.data(), values.size() / static_cast<std::size_t>(nComponents), nComponents, o);
+    out += ";\n\nboundaryField\n{\n";
+    for (const auto& [pname, ptype] : patches)
+        out += "    " + pname + "\n    {\n        type            " +
+               std::string(ptype == "empty" ? "empty" : "calculated") + ";\n    }\n";
+    out += "}\n\n\n" + io::fileFooter();
+    io::writeFileContents(timeDir + "/" + name, out, o.compress);
 }
 
 }  // namespace vela::solvers::adjoint
