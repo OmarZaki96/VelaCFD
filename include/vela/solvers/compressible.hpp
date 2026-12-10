@@ -154,6 +154,11 @@ public:
     void pRghFromP();
     // p += shift on cells and boundary faces.
     void shiftThermoPressure(scalar shift);
+    // The hydrostaticPressure function object (buoyant solvers). Defined
+    // in buoyant.cpp.
+    std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override;
+    // p = p_rgh' + rho gh + pRef on the cells and the assignable patches.
+    void thermoPressureFrom(const fv::volScalarField& pRgh, scalar pRef);
     // rho (U.g) on the right-hand side of the energy equation.
     void addBuoyancyEnergySource(fv::fvScalarMatrix& E);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
