@@ -41,6 +41,11 @@
 #   datToFoam     the biconic25-55Run35 tutorial grid (constant/points.tmp
 #                 byte for byte), with writePrecision 6, and a 3x3 grid
 #                 (one-line list)
+#   foamMeshToFluent  the elbow tutorial (after fluentMeshToFoam), the mixed
+#                 Gmsh mesh (hexahedra, prisms, pyramids; wall, symmetry,
+#                 patch and an empty patch), a graded block with a
+#                 symmetryPlane and its polyDualMesh (polyhedra): fluentInterface/<case>.msh byte
+#                 for byte
 #   boxTurb       the boxTurb16 tutorial (0/U to 1e-12, graphs/0/Ek.xy to
 #                 1e-9 of its peak) and a 12x8x10 box of half size with
 #                 Ea 3, k0 20, writePrecision 12 and fixedValue walls on
@@ -51,10 +56,12 @@
 # VelaCFD with -scale 1.001, the flange with -scale 0.001001, the KIVA box
 # with -zHeadMin in VelaCFD only, and the biconic grid with one coordinate
 # changed in VelaCFD's copy, and boxTurb16 with Ea 10.001 in VelaCFD's
-# copy, must FAIL. Refusals: binary Gmsh files,
+# copy, and the mixed mesh with one patch turned from wall to patch for
+# foamMeshToFluent, must FAIL. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
 # polyhedral Fluent cells, KIVA wedge faces that do not pair up, SFE labels that are not four characters long
-# and boxTurb with graphFormat gnuplot must stop VelaCFD with an error. Determinism: two
+# boxTurb with graphFormat gnuplot and foamMeshToFluent with a
+# regionCoupledWall patch must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/mesh_conversion_validation.sh <build-dir> [work-dir]
@@ -335,6 +342,87 @@ PY
         else echo "FAIL $name: results differ"; cat "$WORK/$name.vela/compare.txt"; fail=1; fi
     fi
 }
+
+# Runs both foamMeshToFluent on copies of <dir> (a case with a mesh) and
+# compares fluentInterface/<name>.msh. VELA_SED edits VelaCFD's boundary file.
+fmf_pair() {  # name dir expect
+    local name=$1 dir=$2 expect=$3
+    rm -rf "${WORK:?}/fmf-of/${name:?}" "${WORK:?}/fmf-vela/${name:?}"
+    mkdir -p "$WORK/fmf-of" "$WORK/fmf-vela"
+    cp -r "$dir" "$WORK/fmf-of/$name" && cp -r "$dir" "$WORK/fmf-vela/$name" && chmod -R u+w "$WORK/fmf-of/$name" "$WORK/fmf-vela/$name"
+    rm -rf "$WORK/fmf-of/$name/fluentInterface" "$WORK/fmf-vela/$name/fluentInterface"
+    if [ -n "${VELA_SED:-}" ]; then sed -i "$VELA_SED" "$WORK/fmf-vela/$name/constant/polyMesh/boundary"; fi
+    (cd "$WORK/fmf-vela/$name" && "$BUILD/vela" foamMeshToFluent >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/fmf-vela/$name/log.conv"; fail=1; return; }
+    (cd "$WORK/fmf-of/$name" && foamMeshToFluent >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    if cmp -s "$WORK/fmf-of/$name/fluentInterface/$name.msh" "$WORK/fmf-vela/$name/fluentInterface/$name.msh"; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/fmf-of/${name:?}" "${WORK:?}/fmf-vela/${name:?}"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else echo "FAIL $name: $name.msh differs"; fail=1; fi
+    fi
+}
+
+if selected foamMeshToFluent; then
+    F=$WORK/fmf-src
+    rm -rf "${F:?}" && mkdir -p "$F"
+    E=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/incompressible/icoFoam/elbow/elbow.msh" ]; then E=$d/incompressible/icoFoam/elbow; break; fi
+    done
+    if [ -n "$E" ]; then
+        cp -r "$E" "$F/elbow" && chmod -R u+w "$F/elbow"
+        (cd "$F/elbow" && fluentMeshToFoam elbow.msh >log.fluentMeshToFoam 2>&1) || { echo "FAIL foamMeshToFluent: elbow conversion"; fail=1; }
+        fmf_pair elbow "$F/elbow" pass
+    else
+        echo "FAIL foamMeshToFluent: elbow tutorial not found"; fail=1
+    fi
+    cp -r "$BASE" "$F/mixed"
+    python3 "$HERE/make_gmsh_mesh.py" "$F/mixed/m.msh" 2 >/dev/null
+    (cd "$F/mixed" && gmshToFoam m.msh >log.gmshToFoam 2>&1) || { echo "FAIL foamMeshToFluent: gmshToFoam"; fail=1; }
+    python3 - "$F/mixed/constant/polyMesh/boundary" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+for name, t in (("walls", "wall"), ("inlet", "symmetry"), ("defaultFaces", "empty")):
+    s = re.sub(r"(\n\s*%s\s*\{\s*type\s+)\w+;" % name, r"\g<1>%s;" % t, s)
+open(p, "w").write(s)
+PY
+    fmf_pair mixed "$F/mixed" pass
+    # A box with a symmetryPlane, a wall and plain patches.
+    cp -r "$BASE" "$F/box"
+    cat >"$F/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (2 0 0) (2 1 0) (0 1 0) (0 0 1) (2 0 1) (2 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (5 3 2) simpleGrading (2 1 0.5));
+boundary
+(
+    sym { type symmetryPlane; faces ((0 3 2 1)); }
+    top { type wall; faces ((4 5 6 7)); }
+    sides { type patch; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+);
+EOF
+    (cd "$F/box" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL foamMeshToFluent: blockMesh"; fail=1; }
+    fmf_pair box "$F/box" pass
+    # The dual of the box: polyhedra next to the boundary. (The dual of the
+    # mixed mesh aborts OpenFOAM's cell shape matcher.)
+    cp -r "$F/box" "$F/dual"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\nlaplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n' >"$F/dual/system/fvSchemes"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$F/dual/system/fvSolution"
+    (cd "$F/dual" &&
+        polyDualMesh 60 -overwrite >log.polyDualMesh 2>&1) || { echo "FAIL foamMeshToFluent: polyDualMesh"; fail=1; }
+    fmf_pair dual "$F/dual" pass
+    VELA_SED='0,/type            wall;/s//type            patch;/' fmf_pair mixed "$F/mixed" fail
+    D=$WORK/fmf-det
+    rm -rf "${D:?}" && mkdir -p "$D" && cp -r "$F/dual" "$D/a" && cp -r "$F/dual" "$D/b"
+    (cd "$D/a" && "$BUILD/vela" foamMeshToFluent >/dev/null 2>&1) && (cd "$D/b" && "$BUILD/vela" foamMeshToFluent >/dev/null 2>&1) &&
+        cmp -s "$D/a/fluentInterface/a.msh" "$D/b/fluentInterface/b.msh" &&
+        echo "ok   foamMeshToFluent_determinism" || { echo "FAIL foamMeshToFluent_determinism"; fail=1; }
+    cp -r "$F/mixed" "$F/rc" && sed -i '0,/type            wall;/s//type            regionCoupledWall;/' "$F/rc/constant/polyMesh/boundary"
+    CONV_BASE=$F/rc refused foamMeshToFluent_regionCoupledWall foamMeshToFluent
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${F:?}" "${D:?}"
+fi
 
 if selected boxTurb; then
     B=""

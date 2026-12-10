@@ -45,6 +45,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 | `vela datToFoam` | datToFoam | done |
 | `vela boxTurb` | boxTurb | done |
+| `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela ansysToFoam` | ansysToFoam | done (not over an existing mesh) |
 | `vela kivaToFoam` | kivaToFoam | done (no collocated points, no cyclic wedge) |
 
@@ -1661,6 +1662,43 @@ The `datToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
 requires `points.tmp` byte for byte as OpenFOAM v1912 writes it for the
 tutorial grid, with `writePrecision 6` and for a 3x3 grid. A must-fail
 control changes one coordinate in VelaCFD's copy.
+
+## foamMeshToFluent
+
+```bash
+vela foamMeshToFluent [-case <dir>]
+```
+
+Writes the case's mesh as an ASCII Fluent mesh,
+`fluentInterface/<caseName>.msh` (`<caseName>` is the case directory's
+name), byte for byte as OpenFOAM v1912's foamMeshToFluent does. The
+interior faces form zone 2 and each patch zone patch index + 10, with the
+patch faces reversed (Fluent boundary faces point into the domain). Cells
+are typed tetrahedron, hexahedron, pyramid, prism or (anything else)
+polyhedron. Patch types become Fluent `wall` (wall, mappedWall),
+`symmetry` (symmetry, symmetryPlane) or `pressure-outlet` (all others,
+empty included). As in OpenFOAM, the numbers of the count, point, face and
+cell sections are hexadecimal, including the patch zone ids in the face
+headers, while the zone name sections are decimal. No time directory is
+needed.
+
+Refused: regionCoupled wall patches (OpenFOAM writes them as walls through
+their wall base class; not checked here).
+
+Note: OpenFOAM's cell shape matcher aborts on some polyhedral meshes (for
+example the polyDualMesh of a mesh with pyramids); VelaCFD writes those
+cells as polyhedra.
+
+### Validation
+
+The `foamMeshToFluent` section of
+`tests/utilities/mesh_conversion_validation.sh` requires the `.msh` file
+byte for byte as OpenFOAM writes it for the elbow tutorial (after
+fluentMeshToFoam), a Gmsh mesh with hexahedra, prisms and pyramids and
+wall, symmetry, patch and empty patches, a graded block with a
+symmetryPlane and that block's polyDualMesh (polyhedra). A must-fail
+control turns a wall into a patch in VelaCFD's copy; two runs must write
+identical bytes, and a regionCoupledWall patch must be refused.
 
 ## boxTurb
 
