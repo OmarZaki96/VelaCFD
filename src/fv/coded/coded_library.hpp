@@ -28,12 +28,13 @@ extern const char* const abiHeaderText;
 using EntryFunction = int (*)(VelaCodedContext*);
 
 struct Source {
-    enum class Kind { fixedValue, mixed, source };
+    enum class Kind { fixedValue, mixed, source, functionObject };
     Kind kind = Kind::fixedValue;
     std::string name;                                   // "name" (library and directory name)
     std::string fieldType;                              // "scalar" or "vector"
     std::string code;                                   // body of updateCoeffs() (conditions)
     std::string codeAddSup, codeSetValue, codeCorrect;  // sources
+    std::string codeData, codeRead, codeExecute, codeWrite, codeEnd;  // function objects
     std::string codeInclude;                            // file-scope includes
     std::string localCode;                              // file-scope helper code
     std::string where;                                  // "0/U, patch inlet" (messages, #line)
