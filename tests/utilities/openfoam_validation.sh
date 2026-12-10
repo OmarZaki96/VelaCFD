@@ -154,6 +154,14 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   setSet   `vela setSet -batch` vs v1912 on cavity (every source with
+#            its positional arguments, zone sources, every action, comments,
+#            unknown commands, -noVTK, face-zone orientation, the time
+#            command, -loop, time selection) and the hotBoxes, splashPanel
+#            and simplePMMApanel tutorial batch files: logs, sets, zones and
+#            VTK files identical; damBreakWithObstacle's batch and bad
+#            commands stop both; `<set> list` and regionToCell refused;
+#            control
 #   surfaceCoarsen  `vela surfaceCoarsen <in> <factor> <out>` vs v1912
 #            (bunnylod) on icospheres, a sphere pair STL, a cube, an open
 #            two-region sheet and the flange tutorial STL; factor 1, -scale,
@@ -4060,6 +4068,183 @@ EOF
     spt refuse noAge noAge
     spt control control tracks
     rm -rf "${S:?}"
+fi
+
+if selected setSet; then
+    S=$WORK/set-set-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    prepare "$S/cavity"
+    # Three time directories for the time command, -loop and time selection.
+    cp -r "$S/cavity" "$S/cavityTimes"
+    cp -r "$S/cavityTimes/0" "$S/cavityTimes/0.5" && cp -r "$S/cavityTimes/0" "$S/cavityTimes/1"
+    for tut in lagrangian/reactingParcelFoam/hotBoxes lagrangian/reactingParcelFoam/splashPanel \
+        combustion/fireFoam/LES/simplePMMApanel multiphase/interFoam/laminar/damBreakWithObstacle; do
+        cp -rL "$TUT/$tut" "$S/${tut##*/}"
+        (cd "$S/${tut##*/}" && find . -name '*.gz' -exec gunzip -f {} + && blockMesh >log.blockMesh 2>&1)
+    done
+    # Every source with its positional arguments, the zone sources, every
+    # action, comments, an unknown command and an unknown action.
+    cat >"$S/all.setSet" <<'BATCH'
+# comment
+cellSet c0 new boxToCell (0 0 0) (0.05 0.05 0.01)
+
+cellSet c0 bogus
+foo bar
+cellSet c1 new sphereToCell (0.05 0.05 0.005) 0.02  # trailing
+cellSet c1 add cylinderToCell (0 0 0) (0 0 1) 0.03
+cellSet c1 subtract labelToCell (0 1 2 3)
+cellSet c2 new cellToCell c1
+cellSet c2 subset nbrToCell 3
+cellSet c8 new rotatedBoxToCell (0.01 0 0) (0.05 0.03 0) (-0.03 0.05 0) (0 0 0.01)
+cellSet c9 new fieldToCell p -1 1
+cellSet c9 delete fieldToCell U 0.5 2
+faceSet f1 new patchToFace movingWall
+faceSet f1 add patchToFace "fixed.*"
+faceSet f2 new boxToFace (0 0 0) (0.05 0.05 0.01)
+faceSet f2 subtract labelToFace (0 1 2)
+faceSet f3 new faceToFace f1
+faceSet f4 new cellToFace c1 both
+faceSet f6 new normalToFace (0 0 1) 0.01
+faceSet f6 subtract normalToFace (0 1 0) 0.2
+pointSet p0 new boxToPoint (0 0 0) (0.02 0.02 0.01)
+pointSet p1 new faceToPoint f1 all
+pointSet p2 new nearestToPoint ((0.01 0.01 0) (0.5 0.5 0.5))
+pointSet p3 new labelToPoint (5 6 7)
+pointSet p4 new pointToPoint p0
+faceSet f5 new pointToFace p0 any
+cellSet c3 new pointToCell p0 any
+cellSet c4 new faceToCell f1 owner
+cellSet c5 new nearestToCell ((0.01 0.01 0.005))
+cellZoneSet z1 new setToCellZone c1
+cellZoneSet z1 add setToCellZone c0
+cellZoneSet z1 subtract setToCellZone c5
+pointZoneSet pz new setToPointZone p0
+cellSet c7 new zoneToCell z1
+pointSet p5 new zoneToPoint pz
+cellSet c2 clear
+cellSet c1 invert
+faceSet f2 invert
+pointSet p0 invert
+cellSet c4 remove
+cellZoneSet z1 remove
+cellSet nothere remove
+list
+BATCH
+    # Face zones: orientation from a cell set (both ways), copies, inverts.
+    cat >"$S/zones.setSet" <<'BATCH'
+cellSet c new boxToCell (0.02 0.02 0) (0.07 0.06 0.01)
+faceSet f new cellToFace c all
+faceSet f subtract cellToFace c both
+faceZoneSet fz new setsToFaceZone f c
+faceSet w new patchToFace movingWall
+faceZoneSet fz2 new setToFaceZone w
+faceZoneSet fz2 add setsToFaceZone f c
+faceZoneSet fz3 new faceZoneToFaceZone fz2
+faceZoneSet fz3 subtract setToFaceZone w
+faceZoneSet fz invert
+faceSet f7 new zoneToFace fz3
+list
+faceZoneSet fz2 remove
+list
+BATCH
+    cat >"$S/times.setSet" <<'BATCH'
+cellSet c0 new boxToCell (0 0 0) (0.05 0.05 0.01)
+cellSet c0 add labelToCell (399)
+time 0.4
+faceSet f0 new cellToFace c0 all
+list
+BATCH
+    printf '%s\n' "cellSet c0 new boxToCell (0 0 0) (0.05 0.05 0.01)" quit "cellSet c1 new labelToCell (1)" \
+        >"$S/quit.setSet"
+    printf '%s\n' "cellSet c0 add boxToCell (0 0 0) (1 1 1)" "cellSet c1 new labelToCell (1)" >"$S/missing.setSet"
+    printf '%s\n' "cellSet c0 new fooToCell 1" "cellSet c1 new labelToCell (1)" >"$S/unknown.setSet"
+    printf '%s\n' "cellSet c0 new boxToCell (0 0 0)" "cellSet c1 new labelToCell (1)" >"$S/shortArgs.setSet"
+    printf '%s\n' "cellSet c0 new labelToCell (1)" "cellSet c0 list" >"$S/listSet.setSet"
+    printf '%s\n' "cellSet c0 new labelToCell (1)" "cellSet c1 new regionToCell c0 ((0.001 0.001 0.005)) 0" \
+        >"$S/region.setSet"
+
+    # setset_pair <name> <case> <expect> <batch> [options]: both setSets on
+    # copies of <case>; expect pass (log, sets, zones and VTK files
+    # identical), stop (OpenFOAM stops at the failing command, Vela exits 1),
+    # refuse (Vela exits 2) or fail (must-fail control: Vela's batch file
+    # has a box changed).
+    setset_pair() {
+        local n=$1 dir=$2 expect=$3 batch=$4
+        shift 4
+        local A=$S/$n.of B=$S/$n.vela rc=0 orc=0
+        rm -rf "${A:?}" "${B:?}" && cp -r "$dir" "$A" && cp -r "$dir" "$B"
+        cp "$batch" "$A/cmds" && cp "$batch" "$B/cmds"
+        [ "$expect" = fail ] && sed -i 's/0\.05 0\.05/0.049 0.05/' "$B/cmds"
+        (cd "$B" && "$BUILD/vela" setSet -batch cmds "$@" >log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   setSet_$n (refused: $(tail -1 "$B/log"))"
+            else echo "FAIL setSet_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$A" && setSet -batch cmds "$@" >log 2>&1) || orc=$?
+        if [ "$expect" = stop ]; then
+            # OpenFOAM v1912 reports the error and stops (exit 0): the
+            # command after the failing one never runs.
+            if [ $rc = 1 ] && ! grep -q '^Doing:"cellSet c1 new labelToCell (1)"' "$A/log" &&
+                ! grep -q '^Doing:"cellSet c0 invert"' "$A/log"; then
+                echo "ok   setSet_$n (both stop)"
+            else echo "FAIL setSet_$n: expected both to stop, vela exit $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL setSet_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL setSet_$n: vela failed:"; tail -3 "$B/log"; fail=1; return; fi
+        local bad=""
+        diff <(python3 "$HERE/normalize_set_set_log.py" "$A/log" "$A") \
+            <(python3 "$HERE/normalize_set_set_log.py" "$B/log" "$B") >"$S/$n.logdiff" || bad="log"
+        local pm
+        for pm in "$A"/constant/polyMesh "$A"/[0-9]*/polyMesh; do
+            [ -d "$pm" ] || continue
+            python3 "$HERE/compare_topo_set.py" "$pm" "$B${pm#"$A"}" >"$S/$n.setdiff" 2>&1 || bad="$bad sets"
+            if [ -s "$S/$n.setdiff" ]; then bad="$bad sets"; fi
+        done
+        local nv=0 f
+        (cd "$A" && { find VTK -type f 2>/dev/null || true; } | sort) >"$S/$n.vtk.of"
+        (cd "$B" && { find VTK -type f 2>/dev/null || true; } | sort) >"$S/$n.vtk.vela"
+        cmp -s "$S/$n.vtk.of" "$S/$n.vtk.vela" || bad="$bad vtk-files"
+        while read -r f; do
+            nv=$((nv + 1))
+            cmp -s "$A/$f" "$B/$f" || { bad="$bad $f"; break; }
+        done <"$S/$n.vtk.of"
+        if [ "$expect" = fail ]; then
+            if [ -n "$bad" ]; then echo "ok   setSet_$n (must-fail control failed as it should)"
+            else echo "FAIL setSet_$n: must-fail control passed"; fail=1; fi
+        elif [ -z "$bad" ]; then
+            echo "ok   setSet_$n ($(grep -c '^Doing:' "$A/log") commands, $nv VTK files)"
+        else
+            echo "FAIL setSet_$n: differs in$bad"; head -5 "$S/$n.logdiff" "$S/$n.setdiff"; fail=1
+        fi
+    }
+    setset_pair all "$S/cavity" pass "$S/all.setSet"
+    setset_pair allNoVTK "$S/cavity" pass "$S/all.setSet" -noVTK
+    setset_pair zones "$S/cavity" pass "$S/zones.setSet"
+    setset_pair times "$S/cavityTimes" pass "$S/times.setSet"
+    setset_pair timesLoop "$S/cavityTimes" pass "$S/quit.setSet" -loop -time 0.5:1
+    setset_pair latestTime "$S/cavityTimes" pass "$S/all.setSet" -latestTime -noZero
+    setset_pair hotBoxesPatchify "$S/hotBoxes" pass \
+        "$TUT/lagrangian/reactingParcelFoam/hotBoxes/patchify.setSet"
+    setset_pair hotBoxesFilm "$S/hotBoxes" pass \
+        "$TUT/lagrangian/reactingParcelFoam/hotBoxes/createWallFilmZone.setSet"
+    setset_pair splashPanelFilm "$S/splashPanel" pass \
+        "$TUT/lagrangian/reactingParcelFoam/splashPanel/wallFilmRegion.setSet"
+    setset_pair splashPanelSides "$S/splashPanel" pass \
+        "$TUT/lagrangian/reactingParcelFoam/splashPanel/createWallFilmRegionPatches.setSet"
+    setset_pair simplePMMApanel "$S/simplePMMApanel" pass \
+        "$TUT/combustion/fireFoam/LES/simplePMMApanel/system/makeFaceSet.setSet"
+    # "cellSet c0 new" without a source: v1912 stops there.
+    setset_pair damBreakObstacle "$S/damBreakWithObstacle" stop \
+        "$TUT/multiphase/interFoam/laminar/damBreakWithObstacle/createObstacle.setSet"
+    setset_pair missingSet "$S/cavity" stop "$S/missing.setSet"
+    setset_pair unknownSource "$S/cavity" stop "$S/unknown.setSet"
+    setset_pair shortArgs "$S/cavity" stop "$S/shortArgs.setSet"
+    setset_pair listSet "$S/cavity" refuse "$S/listSet.setSet"
+    setset_pair regionToCell "$S/cavity" refuse "$S/region.setSet"
+    setset_pair control "$S/cavity" fail "$S/all.setSet"
 fi
 
 if selected surfaceCoarsen; then

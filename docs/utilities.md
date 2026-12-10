@@ -669,6 +669,56 @@ the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
 `-overwrite`) with at least 10 digits. Sliding-interface matches
 (`integral`, the command-line default, and `partial`) are refused.
 
+## setSet
+
+```bash
+vela setSet -batch <file> [-case <dir>] [-noVTK] [-loop] [-noSync]
+                          [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Runs the set commands of `<file>` (relative to the working directory) as
+OpenFOAM v1912's setSet does in batch mode. Each line is echoed as
+`Doing:"<line>"`, cut at `#`, and is one of `help`, `list` (the sets and
+zones with their sizes), `time <t>` (go to the nearest time), `quit`, or
+
+```
+<cellSet|faceSet|pointSet|cellZoneSet|faceZoneSet|pointZoneSet> <name> <action> [<source> <arguments>]
+```
+
+with the actions new, add, subtract (delete), subset, invert, clear and
+remove. Sources take their arguments in order, as OpenFOAM reads them
+from a command line, for example `boxToCell (0 0 0) (1 1 1)`,
+`sphereToCell (0 0 0) 0.1`, `cylinderToCell (0 0 0) (0 0 1) 0.1`,
+`rotatedBoxToCell <origin> <i> <j> <k>`, `labelToFace (0 1 2)`,
+`patchToFace "wall.*"`, `normalToFace (0 0 1) 0.01`,
+`fieldToCell p 0 1`, `nbrToCell 3`, `nearestToPoint ((0 0 0))`,
+`cellToFace c0 all`, `faceToCell f0 owner`, `pointToCell p0 any`, and
+for zone sets `setToCellZone c0`, `setToFaceZone f0`,
+`setsToFaceZone f0 c0`, `faceZoneToFaceZone z0` and `setToPointZone p0`.
+An unknown action is ignored and an unknown command reports an error;
+a failing command (a missing set, an unknown source, missing arguments)
+stops the run with exit status 1 (v1912 prints `End` and exits 0 there).
+
+Sets are read from and written to the latest `<time>/polyMesh/sets` at or
+before the current time, else `constant/polyMesh/sets`; with `-loop` they
+are written to the current time. Zone sets also write the zone into
+`constant/polyMesh/<cell|face|point>Zones`. Unless `-noVTK`, every written
+set goes to `VTK/<set>/<set>_<timeIndex>.vtp` like OpenFOAM's (binary XML
+PolyData: the points of a point set, the faces of a face set, the outside
+faces of a cell set with their cell). The commands run for every selected
+time (all times by default, `constant` when there are none) until a
+`quit`. Logs, sets, zones and VTK files match OpenFOAM's, except that set
+files are written in label order (OpenFOAM: hash-table order) and
+setsToFaceZone orientation warnings come in face order.
+
+Refused: interactive mode (no `-batch`), the per-set `list` action (it
+prints the set in hash-table order), `regionToCell` and the other sources
+Vela lacks, sources of the wrong kind for the set, meshes that change over
+time, and face or point sets on meshes with coupled patches unless
+`-noSync`. Validated in the `setSet` section of
+`tests/utilities/openfoam_validation.sh`, including the setSet batch files
+of the hotBoxes, splashPanel and simplePMMApanel tutorials.
+
 ## surfaceCoarsen
 
 ```bash

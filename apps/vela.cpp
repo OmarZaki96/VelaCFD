@@ -117,6 +117,7 @@
 #include "vela/utilities/set_alpha_field.hpp"
 #include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/set_set.hpp"
 #include "vela/utilities/sets_to_zones.hpp"
 #include "vela/utilities/single_cell_mesh.hpp"
 #include "vela/utilities/snappy_hex_mesh.hpp"
@@ -437,6 +438,7 @@ void printHelp() {
               << "  surfaceInflate   push a surface out along its point normals without self-intersection\n"
               << "  surfaceSplitNonManifolds  split edges with four faces by duplicating points\n"
               << "  surfaceCoarsen   reduce the vertices of a surface (progressive mesh)\n"
+              << "  setSet           run batch commands on cell, face and point sets and zones\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -637,6 +639,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceSplitNonManifolds(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceCoarsen")
         return utilities::runSurfaceCoarsen(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setSet")
+        return utilities::runSetSet(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "modifyMesh")
         return utilities::runModifyMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")
