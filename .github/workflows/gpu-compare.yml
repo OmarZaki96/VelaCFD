@@ -92,26 +92,24 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       # Diagnostic (codes "cudaprobe <obj> <obj> -- <commit>..."): how long the
       # device compiler takes on the given objects at each commit (10 min cap),
       # then stop before any GPU is rented.
       - name: CUDA compile probe
         if: startsWith(env.RUN_CODES, 'cudaprobe')
         run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev git >/dev/null
-          git config --global --add safe.directory "$PWD"
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev curl ca-certificates >/dev/null
           read -r -a w <<<"$RUN_CODES"; objs=(); commits=(); seen=0
           for x in "${w[@]:1}"; do if [ "$x" = -- ]; then seen=1; elif [ $seen = 0 ]; then objs+=("$x"); else commits+=("$x"); fi; done
           for c in "${commits[@]}"; do
-            d=/opt/probe/$c; mkdir -p "$d"; git archive "$c" | tar -x -C "$d"
+            d=/opt/probe/$c; mkdir -p "$d"
+            curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$c" | tar -xz -C "$d" --strip-components=1
             cmake -S "$d" -B "$d/build" -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON -DVELA_BUILD_TESTS=OFF \
               -DCMAKE_CUDA_ARCHITECTURES=80 > /dev/null
             for o in "${objs[@]}"; do
               t0=$(date +%s)
               if timeout 600 make -C "$d/build" "src/solvers/$o.cpp.o" > "$d/$o.log" 2>&1; then r=ok; else r=FAIL/timeout; fi
-              echo "[probe] $c $(git log -1 --format=%s "$c" | cut -c1-60) :: $o $(( $(date +%s) - t0 ))s $r"
+              echo "[probe] ${c:0:7} :: $o $(( $(date +%s) - t0 ))s $r"; [ $r = ok ] || tail -3 "$d/$o.log"
             done
           done
           exit 1
