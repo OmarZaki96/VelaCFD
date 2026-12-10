@@ -155,6 +155,20 @@ OpenFOAM v1912 unless noted:
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).
+- `exprFixedValue`, `exprMixed` (scalars and vectors): patch expressions in
+  the language of `setExprBoundaryFields`, evaluated at every update:
+  `valueExpr` (the fixed value, or the mixed `refValue`), `gradientExpr`
+  and `fractionExpr` (mixed; without one, or with `"0"` or `"1"`, the value
+  fraction is 1 as in OpenFOAM v1912). Field names give the field's values
+  on the patch (the run's vol fields, the condition's own field, and
+  surface scalar fields such as `phi`). The `variables` are evaluated
+  again before each update; `name{patch} = expr` evaluates `expr` on
+  another patch (`{internalField}`: on the cells) and takes the plain
+  average, as v1912. `storedVariables`, `delayedVariables`, `globalScopes`,
+  `timelines`, lookup tables and `evalOnConstruct` are refused, and so is a
+  condition without a `value` entry. VelaCFD writes the mixed
+  coefficients it read, while OpenFOAM writes the current ones, so right
+  after a restart the boundary values can differ until the first update.
 - `phaseHydrostaticPressure`: mixed with value fraction = the face's
   `phaseFraction` (default alpha) bounded to [0, 1] and reference value
   `pRefValue + rho g.(Cf - pRefPoint)`; the file's `value` at the start.
