@@ -13,6 +13,13 @@
 #                     -withZero (no files at 0), a missing processor file,
 #                     triggers and numbers missing on one processor,
 #                     writePrecision 10; no processor directories.
+#   foamHelp          lists VelaCFD's own types in v1912's layout: the log
+#                     around the lists must match; -constraint lists a
+#                     subset of v1912's constraint types in its order;
+#                     -field U/p list sorted names under v1912's heading
+#                     (names v1912's foamHelp does not list, from solver
+#                     libraries it does not load, are printed as info);
+#                     no tool given and an unreadable field fail as v1912.
 #
 # Must-fail controls: each section has one (named "*_control") that
 # changes the input for VelaCFD only and must FAIL. Determinism: two
@@ -135,6 +142,55 @@ if selected profilingSummary; then
             echo "ok   profilingSummary_determinism (identical bytes)"
         else echo "FAIL profilingSummary_determinism"; fail=1; fi
     fi
+fi
+
+# ---------------------------------------------------------------- foamHelp
+if selected foamHelp; then
+    fh=$WORK/fh
+    rm -rf "$fh" && cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$fh"
+    (cd "$fh" && blockMesh >log.blockMesh 2>&1)
+    # Lines outside the indented lists must match; list entries are checked below.
+    fh_frame() { grep -v '^    ' "$1" | grep -v '^\(Valid types\|No Doxygen\|[0-9]*$\|(\|)\|"\)' || true; }
+    fh_pair() {  # name args...
+        local name=$1
+        shift
+        (cd "$fh" && foamHelp "$@" >"$name.of" 2>&1) || true
+        (cd "$fh" && "$BUILD/vela" foamHelp "$@" >"$name.vela" 2>&1) || true
+    }
+    fh_pair fh_none
+    st=0; msg=$($CMP log <(grep -v '^  *what\|^terminate' "$fh/fh_none.vela") <(grep -v '^  *what\|^terminate' "$fh/fh_none.of")) || st=1
+    result foamHelp_noTool pass $st "$msg"
+    fh_pair fh_constraint boundary -constraint
+    st=0
+    msg=$($CMP log <(fh_frame "$fh/fh_constraint.vela") <(fh_frame "$fh/fh_constraint.of")) || st=1
+    if [ $st = 0 ]; then
+        ofl=$(grep '^    ' "$fh/fh_constraint.of" | tr -d ' ' | tr '\n' ' ')
+        vl=$(grep '^    ' "$fh/fh_constraint.vela" | tr -d ' ' | tr '\n' ' ')
+        # VelaCFD's list must be v1912's with some names left out, in order.
+        python3 -c "import sys; o=sys.argv[1].split(); v=sys.argv[2].split(); it=iter(o); sys.exit(0 if v and all(x in it for x in v) else 1)" "$ofl" "$vl" \
+            && msg="$msg, $(echo $vl | wc -w) of $(echo $ofl | wc -w) constraint types in v1912 order" || { st=1; msg="constraint types not a v1912 subsequence: $vl"; }
+    fi
+    result foamHelp_constraint pass $st "$msg"
+    for f in U p; do
+        fh_pair "fh_field_$f" boundary -field "$f"
+        st=0
+        msg=$($CMP log <(fh_frame "$fh/fh_field_$f.vela") <(fh_frame "$fh/fh_field_$f.of")) || st=1
+        if [ $st = 0 ]; then
+            grep '^    ' "$fh/fh_field_$f.vela" | sed 's/^ *//' >"$fh/v.$f"
+            LC_ALL=C sort -c "$fh/v.$f" 2>/dev/null && [ -z "$(uniq -d "$fh/v.$f")" ] || { st=1; msg="list not sorted and unique"; }
+            extra=$(grep '^    ' "$fh/fh_field_$f.of" | sed 's/^ *//' | LC_ALL=C sort | LC_ALL=C comm -23 <(LC_ALL=C sort "$fh/v.$f") - | tr '\n' ' ')
+            [ $st = 0 ] && msg="$msg, $(wc -l <"$fh/v.$f") types; not in v1912's foamHelp list: ${extra:-none}"
+        fi
+        result "foamHelp_field_$f" pass $st "$msg"
+    done
+    fh_pair fh_missing boundary -field nothere
+    if grep -q '^Unable to read field nothere$' "$fh/fh_missing.of" && grep -q '^Unable to read field nothere$' "$fh/fh_missing.vela"; then
+        echo "ok   foamHelp_missingField (both fail: Unable to read field nothere)"
+    else echo "FAIL foamHelp_missingField"; fail=1; fi
+    # Must-fail control: VelaCFD asked for p, OpenFOAM for U (heading differs).
+    (cd "$fh" && "$BUILD/vela" foamHelp boundary -field p >fh_control.vela 2>&1) || true
+    st=0; msg=$($CMP log <(fh_frame "$fh/fh_control.vela") <(fh_frame "$fh/fh_field_U.of")) || st=1
+    result foamHelp_control fail $st "$msg"
 fi
 
 if [ $fail = 0 ]; then echo "== all post-processing utility checks passed"; else echo "== FAILED"; fi
