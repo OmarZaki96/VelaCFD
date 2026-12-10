@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "vela/fv/mules.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -40,6 +41,7 @@ public:
     // One time step (all outer and pressure correctors), after the time
     // increment.
     virtual void step();
+    bool crankNicolsonOnMovingMesh() const override;
 
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
@@ -101,12 +103,19 @@ public:
     // Further explicit momentum terms, before the stress (driftFluxFoam's
     // fvc::div(tauDm)).
     virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
+    // The stress divergence of the momentum equation from a model per phase
+    // (compressibleInterFoam twoPhaseTransport): added to UEqn in place of
+    // the mixture's divDevRhoReff when this returns true.
+    virtual bool addPhaseStresses(fv::fvVectorMatrix& /*UEqn*/, const fv::volTensorField& /*gradU*/) { return false; }
 
 protected:
     // rhoPhi for the function objects (surfaceFieldValue of rhoPhi).
     void registerFunctionObjectFields() override {
         if (rhoPhi_) ctx_->registry().add(*rhoPhi_);
     }
+    // overInterDyMFoam (OverInterSolver): the same set-up on a
+    // dynamicOversetFvMesh.
+    InterSolver(const std::string& caseDir, std::ostream& log, bool overset);
     // For a derived solver that reads its own phase properties and fields:
     // only the common set-up (support checks) runs here.
     // How an application applies MRF zones: not at all, or interFoam's
@@ -135,7 +144,9 @@ protected:
     };
     // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
     // correction and, on a dynamic mesh, the motion set-up and rAU.
-    void setupCorrectPhiAndMotion();
+    // initialCorrectPhi false: no initCorrectPhi.H, and rAU is created
+    // whether or not correctPhi is on (interPhaseChangeDyMFoam).
+    void setupCorrectPhiAndMotion(bool initialCorrectPhi = true);
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
@@ -210,7 +221,6 @@ protected:
     // the stored derivative ddt0(rho,U) with this step's coefficients.
     Array<scalar> rho00_;
     Array<Vec3> ddt0RhoU_;
-    scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
     long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
@@ -221,6 +231,10 @@ protected:
     // Crank-Nicolson ddt(alpha): off-centring coefficient (0 = Euler) and
     // the old boundary values of alpha1.
     scalar alphaOcCoeff_ = 0;
+    // A moving mesh's flux has no old level until phiCN first asks for it
+    // (the mesh-face velocity replaces it in ddtCorr): it is then a copy of
+    // the current flux, kept for the rest of that time step.
+    bool phiOldRequested_ = false;
     Array<scalar> alphaOldB_;
     bool hasAlphaPhiCorr0_ = false;
     // Local time stepping: 1/deltaT per cell (and times nAlphaSubCycles for
@@ -233,6 +247,40 @@ protected:
     // The per-cell 1/deltaT of the alpha equation, or null without LTS.
     const scalar* alphaRDeltaT() const;
     bool restartAlphaPhi_ = false;
+
+    // Overset (overInterDyMFoam): the interpolation, cellMask (0 in hole
+    // cells, current and previous step's), interpolatedCells (0 in
+    // interpolated cells).
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_;
+    bool masksSet_ = false;
+};
+
+// overInterDyMFoam: interFoam on overset meshes (dynamicOversetFvMesh).
+class OverInterSolver : public InterSolver {
+public:
+    OverInterSolver(const std::string& caseDir, std::ostream& log);
+    void step() override;
+    // Building blocks (public for nvcc's device lambdas).
+    // The overset updates after mesh.update() on the first outer corrector;
+    void updateOverset();
+    void correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
+                      Array<scalar>& divU) override;
+    // CourantNo.H / alphaCourantNo.H: surfaceSum(|localMin(cellMask) phi|),
+    // a field whose evaluation interpolates the acceptor cells.
+    void courantNumber(scalar& mean, scalar& max) const override;
+    void alphaCourantNumber(scalar& mean, scalar& max) const override;
+    Array<scalar> maskedFluxSum() const;
+
+protected:
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    Array<scalar> divRhoPhi_;
+    bool firstOversetUpdate_ = true;
+    std::unique_ptr<fv::volScalarField> lastRAU_;  // rAU of the last corrector at a write time
 };
 
 }  // namespace vela::solvers

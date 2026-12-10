@@ -51,9 +51,24 @@ static void run() {
     CHECK_NEAR(q.maxSkewness, 0, tol(1e-12, 1e-5));
     CHECK(q.maxCellOpenness < tol(1e-14, 1e-6));
 
-    // Validation catches broken ordering.
+    // Neighbours out of order within one owner are accepted (as OpenFOAM).
+    PolyMesh unsorted = m;
+    CHECK(unsorted.owner[0] == unsorted.owner[1]);
+    std::swap(unsorted.neighbour[0], unsorted.neighbour[1]);
+    bool unsortedOk = true;
+    try {
+        unsorted.validate();
+    } catch (const std::exception&) {
+        unsortedOk = false;
+    }
+    CHECK(unsortedOk);
+
+    // Validation catches internal faces not sorted by owner.
     PolyMesh bad = m;
-    std::swap(bad.neighbour[0], bad.neighbour[1]);
+    const label last = bad.nInternalFaces() - 1;
+    CHECK(bad.owner[0] < bad.owner[last]);
+    std::swap(bad.owner[0], bad.owner[last]);
+    std::swap(bad.neighbour[0], bad.neighbour[last]);
     bool threw = false;
     try {
         bad.validate();

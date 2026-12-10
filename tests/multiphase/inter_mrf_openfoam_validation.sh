@@ -23,6 +23,10 @@
 #   compressibleInterBox   compressibleInterFoam depthCharge2D physics
 #                          (no MRF.correctBoundaryVelocity in v1912), 0.05 s
 #   mixerVessel2D          the interFoam tutorial itself, two steps of 1e-4 s
+#   multiphaseInterMovingBox  multiphaseInterBox without the MRF zone on a
+#                          moving mesh (solid-body oscillatingLinearMotion,
+#                          movingWallVelocity walls; v1912's
+#                          multiphaseInterFoam reads dynamicMeshDict), 0.05 s
 # The v1912 tutorials on the curved mixerVessel2D mesh do not run in the
 # Debian v1912 build: its tensor & vector product (fvc::reconstruct) writes
 # into its own input in odd cells, and the velocities blow up within the
@@ -296,6 +300,28 @@ controls "$c" 0.0001 0.05 500
 # to its full value.
 cases+=("compressibleInterBox compressibleInterFoam 0.05 1e-8 U p_rgh@1e5 p@1e5 phi alpha.water rho T")
 
+# multiphaseInterFoam on a moving mesh: the same box translating as a solid
+# body (amplitude (0.1 0.05) m, omega 10 rad/s), no MRF zone. v1912's
+# multiphaseInterFoam is the DyM-capable solver (correctPhi with pcorr,
+# moveMeshOuterCorrectors).
+m="$WORK/multiphaseInterMovingBox"
+rm -rf "$m"
+cp -r "$WORK/multiphaseInterBox" "$m"
+rm -f "$m/constant/MRFProperties"
+sed -i 's/type noSlip;/type movingWallVelocity; value uniform (0 0 0);/' "$m/0/U"
+grep -q movingWallVelocity "$m/0/U" || { echo "multiphaseInterMovingBox: U walls not set"; exit 1; }
+{ hdr dictionary dynamicMeshDict; cat <<'EOF'
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver    solidBody;
+solidBodyMotionFunction oscillatingLinearMotion;
+amplitude (0.1 0.05 0);
+omega 10;
+EOF
+} > "$m/constant/dynamicMeshDict"
+sed -i -e "s/^endTime .*/endTime 0.05;/" -e "s/^writeInterval .*/writeInterval 50;/" "$m/system/controlDict"
+cases+=("multiphaseInterMovingBox multiphaseInterFoam 0.05 1e-9 U p_rgh p phi alpha.air alpha.water alpha.oil alpha.mercury")
+
 # The interFoam tutorial on its own mesh (m4 blockMesh, topoSet,
 # setsToZones -noFlipMap, alpha.water.orig, setFields).
 c="$WORK/mixerVessel2D"
@@ -328,10 +354,15 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
     echo "== $name ($app, t = $tEnd, tolerance $t)"
     python3 "$COMPARE" "$v/$tEnd" "$c/$tEnd" "$t" $fields || fail=1
-    # Must-fail control: omega x 1.001.
-    sed -i -e 's/omega       constant 4;/omega       constant 4.004;/' \
-        -e 's/omega     constant 6.2831853;/omega     constant 6.2894684853;/' "${v}_control/constant/MRFProperties"
-    grep -q "4.004\|6.2894684853" "${v}_control/constant/MRFProperties" || { echo "$name: control did not apply"; fail=1; continue; }
+    # Must-fail control: omega x 1.001 (MRF zone, or mesh motion).
+    if [ -f "${v}_control/constant/MRFProperties" ]; then
+        sed -i -e 's/omega       constant 4;/omega       constant 4.004;/' \
+            -e 's/omega     constant 6.2831853;/omega     constant 6.2894684853;/' "${v}_control/constant/MRFProperties"
+        grep -q "4.004\|6.2894684853" "${v}_control/constant/MRFProperties" || { echo "$name: control did not apply"; fail=1; continue; }
+    else
+        sed -i 's/^omega 10;/omega 10.01;/' "${v}_control/constant/dynamicMeshDict"
+        grep -q "^omega 10.01;" "${v}_control/constant/dynamicMeshDict" || { echo "$name: control did not apply"; fail=1; continue; }
+    fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" "$t" $fields > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change of omega"

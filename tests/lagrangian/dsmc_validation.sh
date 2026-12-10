@@ -17,10 +17,14 @@
 #   wedge     wedge15Ma5 (2-D: empty patches, Larsen-Borgnakke VHS), 40 steps
 #   restart   wedge15Ma5 restarted at step 20 by both codes from OpenFOAM's
 #             output (the random generator is reseeded on restart)
-# The dsmcFoam runs start from OpenFOAM's own initial state.
+# The dsmcFoam runs start from OpenFOAM's own initial state and keep the
+# tutorials' function objects: fieldAverage of the cloud fields, dsmcFields
+# (UMean, translationalT, internalT, overallT, p) and, on wedge15Ma5, forces
+# with directForceDensity; their fields and tables must agree too.
 #
 # Must-fail control: the wedge comparison is repeated with the N2 mass
-# changed by 1e-6 relative in the VelaCFD copy, and it must FAIL.
+# changed by 1e-6 relative in the VelaCFD copy, and it must FAIL, for the
+# cloud and for the dsmcFields fields.
 # Determinism: the wedge run is repeated and must give the same files.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/lagrangian/dsmc_validation.sh <build-dir> [work-dir]
@@ -37,6 +41,21 @@ command -v dsmcFoam >/dev/null || { echo "OpenFOAM is not sourced (dsmcFoam not 
 CLOUD="python3 $HERE/compare_dsmc.py"
 FIELDS="python3 $HERE/../solvers/compare_fields.py"
 FIELD_LIST="rhoN rhoM dsmcRhoN linearKE internalE iDof momentum q fD boundaryT boundaryU dsmcSigmaTcRMax"
+FO_LIST="rhoNMean rhoMMean dsmcRhoNMean momentumMean linearKEMean internalEMean iDofMean qMean fDMean UMean translationalT internalT overallT p"
+
+# OpenFOAM v1912 as packaged for Ubuntu aborts when a case has function
+# objects (dictionary::digest() fails on its SHA1 stream; see
+# tests/functionObjects/openfoam_validation.sh): a small LD_PRELOAD library
+# returns a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -62,8 +81,7 @@ PY
 }
 
 # prepare <tutorial> <dir> <endTime> <writeInterval>: copies a tutorial,
-# drops its function objects (the Debian build's includeFunc digest bug
-# aborts them), writes at 17 digits and meshes it.
+# writes at 17 digits and meshes it.
 prepare() {
     rm -rf "$2"
     cp -r "$TUT/$1" "$2"
@@ -73,15 +91,6 @@ prepare() {
 import re, sys
 p, end, interval = sys.argv[1:4]
 s = open(p).read()
-i = s.find("\nfunctions")
-if i >= 0:
-    j = s.index("{", i)
-    depth = 0
-    for k in range(j, len(s)):
-        depth += {"{": 1, "}": -1}.get(s[k], 0)
-        if depth == 0:
-            break
-    s = s[:i] + s[k + 1:]
 for key, val in (("endTime", end), ("writeInterval", interval), ("writePrecision", "17"),
                  ("writeControl", "runTime")):
     s = re.sub(r"\n" + key + r"\s+[^;]*;", "\n" + key + " " + val + ";", s)
@@ -91,14 +100,29 @@ PY
 }
 
 fail=0
+nFo=0
 check() {  # <label> <reference time dir> <vela time dir> <cloud name>
     echo "-- $1"
     $CLOUD "$2/lagrangian/$4" "$3/lagrangian/$4" || fail=1
     $FIELDS "$2" "$3" 0 $FIELD_LIST || fail=1
+    # Function-object fields: written by both codes or by neither.
+    local fo=()
+    for f in $FO_LIST; do
+        if [ -f "$2/$f" ]; then
+            fo+=("$f")
+        elif [ -f "$3/$f" ]; then
+            echo "  $f written by VelaCFD only  FAILED"
+            fail=1
+        fi
+    done
+    if [ ${#fo[@]} -gt 0 ]; then
+        nFo=$((nFo + 1))
+        $FIELDS "$2" "$3" 0 "${fo[@]}" || fail=1
+    fi
 }
 
 runOF() {  # <dir> <app>
-    (cd "$1" && "$2" > "log.$2" 2>&1) || { echo "$2 failed in $1"; tail -20 "$1/log.$2"; exit 1; }
+    (cd "$1" && LD_PRELOAD="$PRELOAD" "$2" > "log.$2" 2>&1) || { echo "$2 failed in $1"; tail -20 "$1/log.$2"; exit 1; }
 }
 runVela() {  # <dir> [vela arguments]
     local d=$1
@@ -128,7 +152,14 @@ for t in freeSpaceStream supersonicCorner wedge15Ma5; do
     for w in $(cd "$of" && ls -d [0-9]* | grep -v '^0$'); do
         check "$t at $w" "$of/$w" "$vela/$w" dsmc
     done
+    if [ -d "$of/postProcessing" ]; then
+        python3 "$HERE/../functionObjects/compare_postprocessing.py" "$vela" "$of" 1e-12 || fail=1
+    fi
 done
+if [ "$nFo" -eq 0 ]; then
+    echo "  no function-object fields were compared  FAILED"
+    fail=1
+fi
 
 # -- restart ---------------------------------------------------------------
 for c in of vela; do
@@ -137,6 +168,9 @@ for c in of vela; do
     mkdir -p "$d"
     cp -r "$WORK/wedge15Ma5.of/constant" "$WORK/wedge15Ma5.of/system" "$WORK/wedge15Ma5.of/4e-05" "$d/"
     edit "$d/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\nstartFrom latestTime;', s)"
+    # Without the function objects: VelaCFD's fieldAverage does not continue
+    # averages stored by an earlier run.
+    edit "$d/system/controlDict" "s[:s.index(chr(10) + 'functions')] + chr(10)"
 done
 runOF "$WORK/restart.of" dsmcFoam
 runVela "$WORK/restart.vela"
@@ -162,6 +196,14 @@ edit "$ctl/constant/dsmcProperties" "s.replace('46.5e-27', '46.500047e-27', 1)"
 runVela "$ctl"
 echo "-- must-fail control (N2 mass changed by 1e-6)"
 if $CLOUD "$WORK/wedge15Ma5.of/8e-05/lagrangian/dsmc" "$ctl/8e-05/lagrangian/dsmc" > "$ctl/compare.log"; then
+    echo "  the control matched OpenFOAM: the comparison cannot detect a change  FAILED"
+    fail=1
+else
+    echo "  differs as expected"
+fi
+
+echo "-- must-fail control: dsmcFields output of the same run"
+if $FIELDS "$WORK/wedge15Ma5.of/8e-05" "$ctl/8e-05" 0 translationalT overallT p > "$ctl/compare_fo.log"; then
     echo "  the control matched OpenFOAM: the comparison cannot detect a change  FAILED"
     fail=1
 else

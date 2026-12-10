@@ -369,10 +369,19 @@ bool Lexer::next(Token& tok) {
 void Lexer::lexWord(Token& tok, std::size_t start) {
     const std::size_t n = buf_.size();
     std::size_t p = start;
-    int depth = 0;
+    int depth = 0, sqDepth = 0;
     while (p < n) {
         const char c = buf_[p];
-        if (isWordTerminator(c)) break;
+        // '[' inside a word belongs to it, as in OpenFOAM (the thermoData
+        // specie H3PO3__[P(OH)3]), and so does the ']' closing it; any other
+        // ']' ends the word (dimension sets such as [m^2/s]).
+        if (c == '[' && p > start) {
+            ++sqDepth;
+        } else if (c == ']' && sqDepth > 0) {
+            --sqDepth;
+        } else if (isWordTerminator(c)) {
+            break;
+        }
         if (c == '/' && p + 1 < n && (buf_[p + 1] == '/' || buf_[p + 1] == '*')) break;
         if (c == '(') {
             ++depth;

@@ -252,6 +252,21 @@ void tvdWeightsVector(const FvView v, const scalar* phi, const Vec3* vi, const T
         });
 }
 
+// interfaceCompression: limiter from the owner and neighbour values.
+void interfaceCompressionWeights(const FvView v, const scalar* phi, const scalar* vi, scalar* w) {
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (f >= v.m.nInternalFaces) {
+                w[f] = 1;
+                return;
+            }
+            const scalar pP = vi[v.m.owner[f]], pN = vi[v.m.neighbour[f]];
+            const scalar a = 1 - 4 * pP * (1 - pP), b = 1 - 4 * pN * (1 - pN);
+            const scalar lim = minS(maxS(1 - maxS(a * a, b * b), scalar(0)), scalar(1));
+            w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
+        });
+}
+
 void simpleWeights(const FvView v, const scalar* phi, scalar linearFrac, scalar* w) {
     // w = a*linear + (1-a)*upwind
     parallel_for(
@@ -379,6 +394,14 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         case Interp::upwind:
             simpleWeights(v, pphi, 0, w.data());
             return;
+        case Interp::interfaceCompression:
+            if constexpr (std::is_same_v<T, scalar>) {
+                interfaceCompressionWeights(v, pphi, vf.internal().data(), w.data());
+                return;
+            } else {
+                throw std::runtime_error("interfaceCompression interpolation applies to scalar fields (field " +
+                                         vf.name() + ")");
+            }
         case Interp::cubic: {
             linalg::copy(w.span(), Span<const scalar>(v.m.weights, ctx.nFaces()));
             if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
@@ -579,6 +602,21 @@ void gradConstraintPatchKernel(const FvView v, label start, label n, const T* sn
             const T sn = snb ? snb[bf] : (vb[bf] - vi[v.m.owner[f]]) * v.m.deltaCoeffs[f];
             const GradType<T> base = gb[bf];
             gb[bf] = base + outerProduct(nf, sn - dotGrad(nf, base));
+        });
+}
+
+// Boundary gradient on a patch whose snGrad is zero (zeroGradient), as
+// OpenFOAM: the cell gradient minus its normal component, whatever the face
+// values (they may be stale, e.g. after an overset interpolation).
+template <class T>
+void gradZeroSnGradPatchKernel(const FvView v, label start, label n, const GradType<T>* g, GradType<T>* gb) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const label bf = f - v.m.nInternalFaces;
+            const Vec3 nf = v.m.Sf[f] / v.m.magSf[f];
+            const GradType<T>& gc = g[v.m.owner[f]];
+            gb[bf] = gc + outerProduct(nf, T{} - dotGrad(nf, gc));
         });
 }
 
@@ -817,6 +855,10 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         if (pf.size() == 0 || pf.snGradFromValue() || pf.isEmpty()) continue;
         const std::string t = g.patchField(i).type();
         if (t == "symmetryPlane" || t == "symmetry" || t == "wedge") continue;
+        if (pf.snGradZero()) {
+            gradZeroSnGradPatchKernel<T>(v, pf.start(), pf.size(), g.internal().data(), g.boundary().data());
+            continue;
+        }
         if (!snb) snb = std::make_unique<Array<T>>(ctx.nBoundaryFaces());
         pf.snGrad(vi, snb->data());
         gradConstraintPatchKernel(v, pf.start(), pf.size(), snb->data(), vi, vb, g.boundary().data());
@@ -1282,6 +1324,30 @@ void advanceDdt0(Array<T>& ddt0, const Array<T>& o, const Array<T>& oo, scalar c
     const T* b = oo.data();
     parallel_for(n, VELA_LAMBDA(label i) { d[i] = coef * rDt0 * (a[i] - b[i]) - offCentre * d[i]; });
 }
+// Moving mesh (OpenFOAM's CrankNicolsonDdtScheme with mesh.moving()):
+// ddt0 = (coef*rDt0*(V0 o - V00 oo) - V00 offCentre ddt0)/V0 on the first
+// nCells values (the rest as on a static mesh).
+template <class T>
+void advanceDdt0Moving(Array<T>& ddt0, const Array<T>& o, const Array<T>& oo, scalar coef, scalar offCentre,
+                       scalar rDt0, const scalar* V0, const scalar* V00, label nCells) {
+    const label n = o.size();
+    if (ddt0.size() != n) {
+        ddt0 = Array<T>(n);
+        T* d = ddt0.data();
+        parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
+    }
+    if (oo.size() != n) return;
+    T* d = ddt0.data();
+    const T* a = o.data();
+    const T* b = oo.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            if (i < nCells)
+                d[i] = (coef * rDt0 * (V0[i] * a[i] - V00[i] * b[i]) - V00[i] * offCentre * d[i]) / V0[i];
+            else
+                d[i] = coef * rDt0 * (a[i] - b[i]) - offCentre * d[i];
+        });
+}
 template <class T>
 void zeroArray(Array<T>& a, label n) {
     a = Array<T>(n);
@@ -1304,6 +1370,9 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         ++cn_.steps;
         cn_.index = timeIndex_;
     }
+    // OpenFOAM's scheme asks for V00 on every call on a moving mesh (it is
+    // created from V0 on the first one).
+    if (f.context().mesh().moving()) f.context().mesh().requestV00();
     if (cn_.steps == 1 || f.nOldTimes() < 2 || dt0 <= 0) {
         zeroArray(cn_.ddt0, f.internal().size());
         zeroArray(cn_.ddt0Boundary, f.boundary().size());
@@ -1313,7 +1382,13 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     }
     const scalar rDt0 = scalar(1) / dt0;
     const scalar coef0 = cn_.steps == 2 ? scalar(1) : 1 + psi;
-    advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0);
+    const FvMesh& mesh = f.context().mesh();
+    if (mesh.moving()) {
+        const FvMeshView mv = mesh.view();
+        advanceDdt0Moving(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0, mv.V0, mv.V00, mv.nCells);
+    } else {
+        advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0);
+    }
     advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldOldTimeBoundary(), coef0, psi, rDt0);
     cn_.coef = 1 + psi;
     cn_.offCentre = psi;
@@ -1336,8 +1411,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     if (psi.context().mesh().moving() &&
-        (s.kind != DdtScheme::Kind::Euler || rDeltaT)) {
-        io::refuse("dynamicMesh", "ddt(" + psi.name() + "): only the Euler scheme is supported on a moving mesh so far");
+        ((s.kind != DdtScheme::Kind::Euler &&
+          (s.kind != DdtScheme::Kind::CrankNicolson || !psi.context().mesh().crankNicolsonMotionAllowed())) ||
+         rDeltaT)) {
+        io::refuse("dynamicMesh", "ddt(" + psi.name() +
+                                      "): only the Euler scheme (and CrankNicolson in pimpleFoam, interFoam, multiphaseInterFoam and "
+                                      "interIsoFoam) is supported on a moving mesh so far");
     }
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
@@ -1359,11 +1438,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
         const auto& cn = crankNicolsonState(psi, s.psi, dt0);
         const scalar c = cn.coef * rDt, oc = cn.offCentre;
         const T* d0 = cn.ddt0.data();
+        // Moving mesh: the old part fills the old volume (V0 is V on a
+        // static mesh).
         parallel_for(
             v.m.nCells, VELA_LAMBDA(label i) {
-                const scalar V = v.m.V[i];
-                d[i] = c * V;
-                src[i] = V * (c * o[i] + oc * d0[i]);
+                d[i] = c * v.m.V[i];
+                src[i] = v.m.V0[i] * (c * o[i] + oc * d0[i]);
             });
         return M;
     }

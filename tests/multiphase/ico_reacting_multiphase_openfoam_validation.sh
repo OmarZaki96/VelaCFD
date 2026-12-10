@@ -10,6 +10,9 @@
 #                   gas and liquid with species, surface tension), to 0.02 s
 #   inertPredictor  the same with the momentum predictor, to 0.005 s
 #   inertLES        the same with Smagorinsky LES, to 0.005 s
+#   inertClosed     the same with the top closed (wall, fixedFluxPressure:
+#                   no fixed pressure level, pRefCell 0 / pRefValue 1e5),
+#                   to 0.005 s
 #   evaporation     the evaporationMultiComponent tutorial (Lee liquid to
 #                   vapour.gas, kEpsilon), to 1.2 ms: the top patch is
 #                   zeroGradient for U, k, epsilon and T with p_rgh fixed,
@@ -34,6 +37,9 @@
 # inert to 0.005 s twice with binary output and requires identical bytes; its
 # control changes the density of oil by one unit in the last place and
 # requires different bytes.
+# Decomposed runs: inert to 0.005 s on 4 processors and solidMelting to
+# 0.5 s on 2, against OpenFOAM's decomposed runs (reconstructed), with the
+# same controls.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh <build-dir> [work-dir]
 
@@ -171,6 +177,28 @@ EOF
     ) || { echo "evaporation: case setup failed"; exit 1; }
 }
 
+# The inert tutorial in a closed box: every top patch a wall.
+inertClosedCase() {
+    inertCase "$1" "$2"
+    python3 - "$1/0" <<'PY2'
+import os, re, sys
+d = sys.argv[1]
+for f in os.listdir(d):
+    p = os.path.join(d, f)
+    s = open(p).read()
+    m = re.search(r'\n    top\s*\{[^}]*\}', s)
+    if not m:
+        continue
+    t = {'U': 'fixedValue; value uniform (0 0 0)', 'p_rgh': 'fixedFluxPressure; value $internalField',
+         'p': 'calculated; value $internalField', 'alphat': 'calculated; value $internalField'}.get(f, 'zeroGradient')
+    open(p, 'w').write(s[:m.start()] + '\n    top { type %s; }' % t + s[m.end():])
+PY2
+    fd -entry PIMPLE/pRefCell -add 0 "$1/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -add 1e5 "$1/system/fvSolution"
+    grep -q pressureInletOutletVelocity "$1/0/U" && { echo "inertClosed: top not closed"; exit 1; }
+    return 0
+}
+
 meltingCase() {
     tutorialCase solidMelting2D "$1" "$2"
 }
@@ -179,6 +207,7 @@ cases=(
     "inert 0.02 inert 1e-8"
     "inertPredictor 0.005 inert 1e-8"
     "inertLES 0.005 inert 1e-8"
+    "inertClosed 0.005 inert 1e-8"
     "evaporation 0.0012 evaporation 1e-7"
     "solidMelting 2 melting 1e-6"
 )
@@ -199,6 +228,7 @@ for entry in "${cases[@]}"; do
             fd -entry PIMPLE/momentumPredictor -set yes "$c/system/fvSolution"
             ;;
         inertLES) inertLESCase "$c" "$tEnd" ;;
+        inertClosed) inertClosedCase "$c" "$tEnd" ;;
         evaporation) evaporationCase "$c" "$tEnd" ;;
         solidMelting) meltingCase "$c" "$tEnd" ;;
     esac
@@ -244,6 +274,68 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# --- decomposed runs -------------------------------------------------------------
+# decomposePar (simple), OpenFOAM and VelaCFD each with mpirun -np N
+# -parallel, reconstructPar, compared with OpenFOAM's decomposed run; the
+# control as for the serial case. Skipped without mpirun or an MPI build.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+parCases=("inert 0.005 4 2_2_1 1e-8" "solidMelting 0.5 2 2_1_1 1e-6")
+if ! command -v mpirun > /dev/null || ! command -v decomposePar > /dev/null; then
+    echo "== decomposed runs: SKIPPED (mpirun or decomposePar not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== decomposed runs: SKIPPED (VelaCFD built without MPI)"
+else
+    for entry in "${parCases[@]}"; do
+        read -r name tEnd n split tol <<<"$entry"
+        if [ -n "${VELA_CASES:-}" ] && ! [[ parallel_$name =~ $VELA_CASES ]]; then continue; fi
+        o="$WORK/${name}_par"
+        case "$name" in
+            inert)
+                inertCase "$o" "$tEnd"
+                fields="U p_rgh p T rho phi alpha.mercury alpha.gas alpha.liquid alpha.oil vapour.gas CO2.gas O2.liquid"
+                ;;
+            solidMelting)
+                meltingCase "$o" "$tEnd"
+                fields="U p_rgh p T rho phi alpha.solid alpha.liquid dmdt.solidToLiquid"
+                ;;
+        esac
+        cat > "$o/system/decomposeParDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $n;
+method simple;
+simpleCoeffs { n (${split//_/ }); delta 0.001; }
+EOF
+        for k in _vela _control; do rm -rf "${o:?}$k" && cp -r "$o" "$o$k"; done
+        case "$name" in
+            inert) fd -entry mixture/equationOfState/rho -set 501.5 "${o}_control/constant/thermophysicalProperties.oil" ;;
+            solidMelting) sed -i -E 's/^( *C +)40;/\140.04;/' "${o}_control/constant/phaseProperties" ;;
+        esac
+        for k in "" _vela _control; do
+            (cd "$o$k" && of decomposePar > log.decomposePar 2>&1) || { echo "${name}_par: decomposePar failed"; fail=1; continue 2; }
+        done
+        (cd "$o" && $MPIRUN -np "$n" -x LD_PRELOAD="$PRELOAD" $APP -parallel > log.$APP 2>&1 < /dev/null &&
+            reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { echo "${name}_par: OpenFOAM decomposed run failed"; tail "$o/log.$APP"; fail=1; continue; }
+        echo "== ${name}_par ($n processors, t = $tEnd, tolerance $tol)"
+        for k in _vela _control; do
+            (cd "$o$k" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+                reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+                { echo "${name}_par: vela decomposed run ($k) failed"; tail -3 "$o$k/log.vela"; fail=1; continue 2; }
+        done
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" "${o}_vela/$tEnd" "$o/$tEnd" "$tol" $fields || fail=1
+        # shellcheck disable=SC2086
+        if python3 "$COMPARE" "${o}_control/$tEnd" "$o/$tEnd" "$tol" $fields > "${o}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison"; cat "${o}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    done
+fi
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

@@ -156,7 +156,15 @@ public:
     double deltaT() const override { return s_.time_->deltaT(); }
     double deltaT0() const override { return s_.time_->deltaT0(); }
     long long timeIndex() const override { return s_.time_->timeIndex(); }
-    void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
+    // An incompressible model (no density field) takes the kinematic
+    // sources even where the momentum sources are density-weighted
+    // (interFoam: fvOptions(k) of the mixture's incompressible model).
+    void addSources(fv::fvScalarMatrix& eqn) override {
+        if (s_.densityField())
+            s_.fvOptions_->addSup(eqn);
+        else
+            s_.fvOptions_->addSupKinematic(eqn);
+    }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
     const fv::volScalarField* rho() const override { return s_.densityField(); }
@@ -167,7 +175,7 @@ public:
     }
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
     Vec3 gravity() const override { return s_.g_; }
-    const scalar* meshPhi() const override { return s_.motion_ ? s_.meshPhi_.data() : nullptr; }
+    const scalar* meshPhi() const override { return s_.motion_ ? s_.ddtMeshPhi().data() : nullptr; }
     const fv::surfaceScalarField* volumetricFlux() const override { return s_.turbulenceVolumetricFlux(); }
 
 private:
@@ -190,6 +198,7 @@ public:
         start_ = true;
     }
     const io::Case& caseRef() const override { return s().case_; }
+    const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
     const fv::FvContext& context() const override { return *s().ctx_; }
     const PolyMesh& polyMesh() const override { return *s().polyMesh_; }
     const fv::FvSchemes& schemes() const override { return s().schemes_; }
@@ -221,8 +230,19 @@ public:
     }
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
+    const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
+    std::vector<const lagrangian::KinematicCloud*> clouds() const override {
+        std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
+        v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());
+        return v;
+    }
     bool postProcessing() const override { return s().postProcessing_; }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    bool setDeltaT(double dt) override {
+        s().time_->setDeltaT(dt, true);
+        return true;
+    }
+    double endTime() const override { return s().time_->endTime(); }
     void requestStop(StopAt when) override {
         if (s().stopRequested_ && when != StopAt::now) return;
         s().stopRequested_ = true;
@@ -324,6 +344,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    ctx_->registry().setPolyMesh(polyMesh_);
+    ctx_->registry().setStartTime(case_.dataDir(), t0.name);
+    ctx_->setFaceZones(&case_.meshExtras().faceZones);
     if (!procPatches.empty()) {
         ctx_->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
                                    procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),
@@ -474,6 +497,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         fv::OptionsHost{*ctx_, pm, case_.meshExtras(), caseDir, t0.name, log_, [this] { return time_->value(); },
                         [this] { return time_->writeTime(); }, [this](double x) { return num(x); }, nu_});
     optionsHost_->region = setup.region;
+    optionsHost_->phi = [this]() -> const fv::surfaceScalarField* { return phi_.get(); };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
     mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
@@ -622,10 +646,19 @@ functionObjects::Host& IncompressibleSolver::functionObjectHost() {
     return *foHost_;
 }
 
-void IncompressibleSolver::startFunctionObjects() {
+fv::volScalarField* IncompressibleSolver::functionObjectScalar(const std::string& name) {
+    if (!foHost_) return nullptr;
+    const auto& m = static_cast<functionObjects::Host&>(*foHost_).functionObjectScalars;
+    const auto it = m.find(name);
+    return it == m.end() ? nullptr : const_cast<fv::volScalarField*>(it->second);
+}
+
+void IncompressibleSolver::startFunctionObjects() { startFunctionObjects(case_.control().dict); }
+
+void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDict) {
     registerFunctionObjectFields();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
-    functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
+    functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
     if (refinement_) {
         std::string list;
         for (const auto& n : functionObjects_->withoutMeshChange()) list += (list.empty() ? "" : ", ") + n;
@@ -836,6 +869,7 @@ void IncompressibleSolver::logTimingSummary() {
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
+    refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
     const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
     std::unique_ptr<fv::fvVectorMatrix> M;
@@ -871,13 +905,18 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
     const std::string name = finalIter ? U_->name() + "Final" : U_->name();
     profileMark("momentum assembly");
     logSolve(UEqn.solve(linearSolver(name), g));
+    // fvMatrix::solve ends with U.correctBoundaryConditions().
+    refreshMovingWallsCN(true);
     fvOptions_->correct(*U_);
     profileMark("momentum solve");
 }
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic()) UfOld_ = Uf_.clone();
+    if (meshDynamic()) {
+        UfOldOld_ = std::move(UfOld_);
+        UfOld_ = Uf_.clone();
+    }
     turbulence_->storeOldTimes();
     if (!UoldB_.empty()) UoldOldB_ = std::move(UoldB_);
     UoldB_ = U_->boundary().clone();
@@ -930,6 +969,7 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
             zeroedArray(cnCorrU_, nc);
             zeroedArray(cnCorrUB_, nb);
             zeroedArray(cnCorrPhi_, nf);
+            if (meshDynamic()) zeroedArray(cnCorrUf_, nf);
         }
     }
     if (cnCorrSteps_ == 1) return;
@@ -953,6 +993,32 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
         const scalar* oo = real ? phiOldOld_.data() : o;
         parallel_for(nf, VELA_LAMBDA(label f) { d[f] = cp * (o[f] - oo[f]) + keep * d[f]; });
     }
+    if (meshDynamic()) {
+        // ddtCorrDdt0(Uf), the same way: Uf's old-old level is first
+        // requested in the second step (a copy of its old level then).
+        if (cnCorrUf_.size() != nf) zeroedArray(cnCorrUf_, nf);
+        const bool real = cnCorrSteps_ >= 3 && UfOldOld_.size() == nf;
+        const scalar cp = real ? c : scalar(0);
+        Vec3* d = cnCorrUf_.data();
+        const Vec3* o = UfOld_.data();
+        const Vec3* oo = real ? UfOldOld_.data() : o;
+        parallel_for(nf, VELA_LAMBDA(label f) { d[f] = cp * (o[f] - oo[f]) + keep * d[f]; });
+    }
+}
+
+namespace {
+// Sf . d on active faces, 0 elsewhere (free function: nvcc device lambdas
+// cannot sit in protected members).
+Array<scalar> activeFaceFlux(const fv::FvView& v, const Vec3* d, label nf) {
+    Array<scalar> r(nf);
+    scalar* pr = r.data();
+    parallel_for(nf, VELA_LAMBDA(label f) { pr[f] = v.active(f) != 0 ? dot(v.m.Sf[f], d[f]) : scalar(0); });
+    return r;
+}
+}  // namespace
+
+Array<scalar> IncompressibleSolver::cnCorrPhiUf() const {
+    return activeFaceFlux(ctx_->view(), cnCorrUf_.data(), ctx_->nFaces());
 }
 
 namespace {
@@ -1093,6 +1159,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         const Vec3* d0 = nullptr;
         const Vec3* d0b = nullptr;
         const scalar* pd0 = nullptr;
+        Array<scalar> phiDUf0;
         if (cn) {
             advanceDdtCorrCrankNicolson(ddtU.psi, dt0);
             cnCoef = cnCorrSteps_ == 1 ? scalar(1) : 1 + ddtU.psi;
@@ -1100,6 +1167,12 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             d0 = cnCorrU_.data();
             d0b = cnCorrUB_.data();
             pd0 = cnCorrPhi_.data();
+            // Moving mesh (fvcDdtUfCorr): Sf & ddtCorrDdt0(Uf) in place of
+            // ddtCorrDdt0(phi).
+            if (meshDynamic()) {
+                phiDUf0 = cnCorrPhiUf();
+                pd0 = phiDUf0.data();
+            }
         }
         const Vec3* uo = U.oldTime().data();
         const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
@@ -1109,7 +1182,9 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
         if (meshDynamic()) {
-            if (backward || cn) io::refuse("dynamicMesh", "ddt(U): only Euler is supported on a moving mesh so far");
+            if (backward || (cn && !crankNicolsonOnMovingMesh()))
+                io::refuse("dynamicMesh", "ddt(U): " + std::string(backward ? "backward" : "CrankNicolson") +
+                                              " is not supported on a moving mesh in this solver yet");
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
@@ -1170,7 +1245,6 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     fv::volScalarField& p = *p_;
     const std::string pName = p.name();
     const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
-
     // rAU = 1/A, boundary extrapolated (OpenFOAM extrapolatedCalculated).
     fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
     {
@@ -1436,6 +1510,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                 pf.assign(r, ub);
             }
         }
+        refreshMovingWallsCN(true);
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
     }
@@ -1477,6 +1552,10 @@ void IncompressibleSolver::writeFields() {
     writeRefinedMesh();
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     writeExtraFiles(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    {
+        const std::string tn = io::timeName(time_->value(), case_.control());
+        ctx_->registry().writeObjects(case_.dir() + "/" + tn, tn, case_.control().writePrecision);
+    }
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();

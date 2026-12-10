@@ -34,6 +34,9 @@ struct FvMeshView {
     // Cell volumes at the old time level: those before the last
     // FvMesh::movePoints, the same array as V on a static mesh.
     const scalar* V0{nullptr};  // nCells
+    // Cell volumes two levels back (OpenFOAM's V00, kept once requested with
+    // FvMesh::requestV00, else the same array as V0).
+    const scalar* V00{nullptr};  // nCells
 
     // Linear interpolation weight of the owner value: phi_f = w*phi_O + (1-w)*phi_N.
     // Boundary faces: 1.
@@ -128,6 +131,14 @@ public:
                     const Couplings* couplings = nullptr);
     // True once movePoints has been called.
     bool moving() const { return moving_; }
+    // OpenFOAM's fvMesh::V00(): created on first request as a copy of V0;
+    // from then on each new time step's movePoints copies V0 into it before
+    // V0 takes the current volumes (fvMesh::storeOldVol).
+    void requestV00() const;
+    // Crank-Nicolson time derivatives on this moving mesh: only solvers
+    // validated against OpenFOAM's moving-mesh Crank-Nicolson set it.
+    void allowCrankNicolsonMotion(bool on) const { crankNicolsonMotion_ = on; }
+    bool crankNicolsonMotionAllowed() const { return crankNicolsonMotion_; }
     // Volume swept by each face in the last movePoints (zero before).
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
     // Face centres before the last movePoints (host, this face numbering).
@@ -149,6 +160,9 @@ private:
     Array<Vec3> Sf_, Cf_, C_;
     Array<scalar> magSf_, V_, weights_, deltaCoeffs_, nonOrthDeltaCoeffs_;
     Array<scalar> V0_, sweptVolumes_;
+    mutable Array<scalar> V00_;
+    mutable bool hasV00_ = false;
+    mutable bool crankNicolsonMotion_ = false;
     std::vector<Vec3> oldFaceCentres_;
     std::vector<label> polyFace_;
     bool moving_ = false;

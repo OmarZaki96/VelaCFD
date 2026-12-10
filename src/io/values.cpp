@@ -298,6 +298,8 @@ void readTuple(TokenStream& ts, int nComp, std::vector<double>& out) {
 
 }  // namespace
 
+void readValueTuple(TokenStream& ts, int nComp, std::vector<double>& out) { readTuple(ts, nComp, out); }
+
 void readFieldValue(TokenStream& ts, int nComp, bool& uniform, std::vector<double>& values) {
     values.clear();
     const Token& first = ts.peek();

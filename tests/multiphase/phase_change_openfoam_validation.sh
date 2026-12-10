@@ -22,6 +22,9 @@
 #   inflowRAS         the same with kOmegaSST and wall functions, 20 steps
 #   inflowAdjustable  maxCo time-step control: the deltaT sequence must be
 #                     identical
+#   inflowMoving      inflow on a moving mesh with interPhaseChangeDyMFoam
+#                     (solid-body oscillatingLinearMotion, 300 rad/s;
+#                     correctPhi with pcorr), 20 steps
 # The linear solvers are converged to 1e-13 (p_rgh with DIC-PCG), so that
 # the comparison checks the discretisation and the algorithm rather than
 # solver iteration paths.
@@ -151,6 +154,7 @@ PY
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A extraFields=()
+declare -A caseApp=()
 for m in SchnerrSauer Kunz Merkle; do
     tank "$WORK/tank$m" $m
     cases+=("tank$m 1e-05 0.001")
@@ -216,6 +220,30 @@ fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
 fd -entry writeInterval -set 0.005 "$c/system/controlDict"
 cases+=("inflowAdjustable - 0.02")
 
+# interPhaseChangeDyMFoam: the inflow tank translating as a solid body.
+c="$WORK/inflowMoving"
+tank "$c" SchnerrSauer inflow
+fd -entry "solvers/$alphaKey/icAlpha" -set 0.5 "$c/system/fvSolution"
+fd -entry endTime -set 0.0002 "$c/system/controlDict"
+sed -i 's/^application .*/application interPhaseChangeDyMFoam;/' "$c/system/controlDict"
+grep -q "interPhaseChangeDyMFoam" "$c/system/controlDict" || { echo "inflowMoving: application not set"; exit 1; }
+python3 - "$c" <<'PY2'
+import sys
+c = sys.argv[1]
+H = 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n'
+open(c + "/constant/dynamicMeshDict", "w").write(
+    H % ("dictionary", "dynamicMeshDict") + "dynamicFvMesh dynamicMotionSolverFvMesh;\n"
+    "motionSolverLibs (fvMotionSolvers);\nmotionSolver solidBody;\n"
+    "solidBodyMotionFunction oscillatingLinearMotion;\namplitude (0.002 0.001 0);\nomega 300;\n")
+p = c + "/system/fvSolution"
+s = open(p).read()
+i = s.index('"p_rgh.*"')
+s = s[:i] + '"pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }\n    ' + s[i:]
+open(p, "w").write(s)
+PY2
+cases+=("inflowMoving 1e-05 0.0002")
+caseApp[inflowMoving]=interPhaseChangeDyMFoam
+
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.water p_rgh p U phi"
 pSatUp='s/^pSat 2300;/pSat 2302.3;/'
@@ -232,11 +260,12 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && of interPhaseChangeFoam > log.interPhaseChangeFoam 2>&1) ||
-        { echo "$name: interPhaseChangeFoam failed"; tail "$c/log.interPhaseChangeFoam"; exit 1; }
+    app=${caseApp[$name]:-interPhaseChangeFoam}
+    (cd "$c" && of "$app" > log.interPhaseChangeFoam 2>&1) ||
+        { echo "$name: $app failed"; tail "$c/log.interPhaseChangeFoam"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela (interPhaseChangeFoam)" "$v/log.vela" ||
-        { echo "$name: vela did not run interPhaseChangeFoam"; fail=1; }
+    grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" ||
+        { echo "$name: vela did not run $app"; fail=1; }
     echo "== $name"
     if [ "$t1" != "-" ]; then
         echo " first time step (t = $t1)"

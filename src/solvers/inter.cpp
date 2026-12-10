@@ -11,6 +11,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/functionObjects/function_object.hpp"
@@ -21,8 +22,12 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/mesh/coupling.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/inter_iso.hpp"
+#include "vela/solvers/multiphase_inter.hpp"
 
 namespace vela::solvers {
 
@@ -108,16 +113,29 @@ VELA_HD inline Tensor muDev2T(scalar mu, const Tensor& g) {
 
 // ============================================================== set-up
 
-InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log) : InterSolver(caseDir, log, false) {}
+
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool overset)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [overset] {
+          allowOversetPatches(overset);
           Setup s{"p_rgh", true};
           s.movingMesh = true;
-          s.refiningMesh = true;
+          s.refiningMesh = !overset;
+          s.overset = overset;
           return s;
       }()) {
     checkSupport();
     readProperties();
     initFields();
+    if (overset) {
+        if (!meshMoving())
+            io::refuse("dynamicMesh", "overInterDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
+        overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
+        ctx_->setOverset(overset_);
+        const label n = ctx_->nCells();
+        cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+        interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+    }
     startTimeIndex_ = time_->timeIndex();
     if (lts_) {
         fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
@@ -126,7 +144,18 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         ctx_->registry().add(*rDeltaTField_);
         log_ << "Using LTS\n";
     }
-    createTurbulence();
+    if (overset_) {
+        createTurbulence(nullptr, false);
+        detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
+        if (turbulence_->type() != "Stokes") {
+            // The stencil exists before turbulence->validate() (which
+            // interpolates nut in the interpolated cells).
+            overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
+            turbulence_->validate();
+        }
+    } else {
+        createTurbulence();
+    }
     setupCorrectPhiAndMotion();
     reportNotices(false);
     mem::synchronize();
@@ -147,23 +176,32 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
     checkSupport();
 }
 
-void InterSolver::setupCorrectPhiAndMotion() {
+void InterSolver::setupCorrectPhiAndMotion(bool initialCorrectPhi) {
     // initCorrectPhi.H, at the start of the run only (not in a solver
     // rebuilt on a refined mesh).
-    if (!io::caseOverlay()) correctPhiInitial();
+    if (initialCorrectPhi && !io::caseOverlay()) {
+        // Overset: no stencil exists yet (OpenFOAM builds it at the first
+        // mesh update), so pcorr is solved as on a plain mesh.
+        if (overset_) ctx_->setOverset(nullptr);
+        correctPhiInitial();
+        if (overset_) ctx_->setOverset(overset_);
+    }
     if (meshDynamic()) {
         // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
         // stored rAU (1 until the first pressure corrector).
         setupMeshMotion();
         if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
         for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
-            if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler) {
-                io::refuse("dynamicMesh",
-                           std::string("ddtSchemes ") + term + ": only Euler is supported on a moving mesh so far");
+            const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
+            if (k != fv::DdtScheme::Kind::Euler &&
+                (k != fv::DdtScheme::Kind::CrankNicolson || !meshMoving() || !crankNicolsonOnMovingMesh())) {
+                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
+                                              ": only Euler (or CrankNicolson in interFoam, interIsoFoam and multiphaseInterFoam without "
+                                              "refinement) is supported on a moving mesh so far");
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-        if (!pd || pd->getOrDefault<bool>("correctPhi", true)) {
+        if (!initialCorrectPhi || !pd || pd->getOrDefault<bool>("correctPhi", true)) {
             if (case_.hasField("rAU", startTimeName_)) {
                 // A restart, or a solver rebuilt on a refined mesh.
                 motionRAU_ = std::make_unique<fv::volScalarField>(
@@ -180,7 +218,9 @@ void InterSolver::setupCorrectPhiAndMotion() {
     }
 }
 
-InterSolver::~InterSolver() = default;
+InterSolver::~InterSolver() {
+    if (overset_) ctx_->setOverset(nullptr);
+}
 
 void InterSolver::checkSupport() {
     // Of the interFoam family, OpenFOAM v1912 applies MRF zones in interFoam,
@@ -348,6 +388,9 @@ void InterSolver::initFields() {
         const scalar* ph = phi_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? r[f] * ph[f] : scalar(0); });
     }
+    // Conditions may name the mass flux (totalPressure with "phi rhoPhi").
+    ctx_->registry().add(*rhoPhi_);
+    ctx_->registry().setMassFlux(rhoPhi_->name());
 
     makeGh();
 
@@ -431,7 +474,14 @@ void InterSolver::correctInterface() {
     // interpolated cell gradient, nHatf = nHat . Sf, K = -div(nHatf).
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
+    // Overset: OpenFOAM's "nHat" gradient field is never interpolated at the
+    // acceptor cells (Vela names it grad(alpha), which the TVD limiter's
+    // gradient shares and which is interpolated).
+    const std::string gName = "grad(" + alpha1_->name() + ")";
+    const bool holdGrad = overset_ && !overset_->suppressed(gName);
+    if (holdGrad) overset_->suppress(gName);
     const auto gradAlpha = fv::fvc::grad(*alpha1_, schemes_.grad(nHatGradName_));
+    if (holdGrad) overset_->unsuppress(gName);
     const auto gradAlphaf = fv::fvc::interpolate(gradAlpha);
     {
         const Vec3* gf = gradAlphaf.values().data();
@@ -526,11 +576,13 @@ void InterSolver::logPhaseFraction() {
     // over (non-empty) boundary faces, as OpenFOAM's min(volField); the
     // same values as separate reductions.
     const scalar big = std::numeric_limits<scalar>::max();
+    // alpha1.weightedAverage(mesh.Vsc()): sub-cycle volumes on a moving mesh.
+    const scalar* Vw = fv::mules::Vsc(*ctx_);
     const SumsMaxes<2> cr = parallel_sum<SumsMaxes<2>>(
         nc, VELA_LAMBDA(label c) {
             SumsMaxes<2> e;
-            e.v[0] = a[c] * v.m.V[c];
-            e.v[1] = v.m.V[c];
+            e.v[0] = a[c] * Vw[c];
+            e.v[1] = Vw[c];
             e.v[2] = a[c];
             e.v[3] = -a[c];
             return e;
@@ -571,12 +623,28 @@ void InterSolver::solveAlpha(bool finalIter) {
         // the step's start plus the sub-steps so far.
         const double dtsd = time_->deltaT() / static_cast<double>(nAlphaSubCycles_);
         double ts = time_->value() - time_->deltaT();
+        // Boundary conditions see the sub-cycle's time and time index too
+        // (OpenFOAM's Time::subCycle: indices (index - 1) n + 1 .. n, then the
+        // step's own index again), so time-dependent conditions (wave
+        // models) update once per sub-cycle.
+        fv::FieldRegistry& reg = ctx.registry();
+        const long long n = nAlphaSubCycles_;
         for (label i = 0; i < nAlphaSubCycles_; ++i) {
             // Each sub-cycle starts from the previous one (subCycleField).
             if (i > 0) alphaOld_ = alpha1_->internal().clone();
             ts += dtsd;
             interfaceTime_ = ts;
-            alphaEqn(dts, finalIter);
+            reg.setTime(ts);
+            reg.setTimeStep(dtsd, time_->deltaT0() / static_cast<double>(n), (time_->timeIndex() - 1) * n + i + 1,
+                            time_->timeName());
+            {
+                // fvMesh::Vsc()/Vsc0(): on a moving mesh the sub-cycle's
+                // volumes lie between V0 and V.
+                const double t0 = time_->value() - time_->deltaT();
+                const fv::mules::SubCycleVolumes vsc(ctx, (ts - t0) / time_->deltaT(),
+                                                     ((ts - dtsd) - t0) / time_->deltaT());
+                alphaEqn(dts, finalIter);
+            }
             const scalar w = dts / dt;
             if (trackAlphaPhiMean_) {
                 scalar* m = alphaPhiMean_.data();
@@ -588,6 +656,8 @@ void InterSolver::solveAlpha(bool finalIter) {
             parallel_for(nf, VELA_LAMBDA(label f) { s[f] += w * r[f]; });
         }
         interfaceTime_.reset();
+        reg.setTime(time_->value());
+        reg.setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         rhoPhi_->values() = std::move(sum.values());
         // The step's old time is the value at its start again.
         alphaOld_ = alphaStepOld_.clone();
@@ -667,6 +737,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     // flux the off-centred alpha; the time derivative stays Euler.
     const scalar oc = alphaOcCoeff_, cnCoeff = scalar(1) / (scalar(1) + oc);
     std::unique_ptr<fv::surfaceScalarField> phiCNp;
+    if (oc > 0 && meshDynamic() && !phiOldRequested_) phiOld_ = phi.values().clone();
+    if (oc > 0) phiOldRequested_ = true;
     if (oc > 0) {
         phiCNp = std::make_unique<fv::surfaceScalarField>(ctx, "phiCN", scalar(0));
         scalar* o = phiCNp->values().data();
@@ -837,7 +909,19 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 const scalar* a10 = alpha10.data();
                 const scalar* a10b = alpha10B.data();
                 parallel_for(nc, VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
-                parallel_for(nb, VELA_LAMBDA(label i) { ab[i] = scalar(0.5) * ab[i] + scalar(0.5) * a10b[i]; });
+                // GeometricField assignment: v1912's mixedFvPatchField (and
+                // the conditions derived from it, e.g. variableHeightFlowRate)
+                // ignores it and keeps its last evaluated values;
+                // inletOutlet and the other patch types take the blend.
+                for (label pi = 0; pi < alpha1.nPatches(); ++pi) {
+                    const fv::PatchField<scalar>& pf = alpha1.patchField(pi);
+                    const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf);
+                    if (pf.size() == 0 || (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::mixed)) continue;
+                    const label b0 = pf.boundaryStart();
+                    parallel_for(
+                        pf.size(),
+                        VELA_LAMBDA(label k) { ab[b0 + k] = scalar(0.5) * ab[b0 + k] + scalar(0.5) * a10b[b0 + k]; });
+                }
                 if (ctx.nGhosts() > 0) alpha1.updateGhosts();
                 parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += scalar(0.5) * c[f]; });
             }
@@ -944,8 +1028,14 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
     return out;
 }
 
+bool InterSolver::crankNicolsonOnMovingMesh() const {
+    return typeid(*this) == typeid(InterSolver) || typeid(*this) == typeid(InterIsoSolver) ||
+           typeid(*this) == typeid(MultiphaseInterSolver);
+}
+
 std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     fv::volVectorField& U = *U_;
+    refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
@@ -982,32 +1072,45 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*rhoPhi_, U, ds, dg));
         // fvm::ddt(rho, U), Euler, localEuler or Crank-Nicolson:
         //   D = coef (rho U - rho0 U0)/dt - offCentre ddt0(rho,U),
-        // with ddt0(rho,U) = coef0 (rho0 U0 - rho00 U00)/dt0 - offCentre0 ddt0
-        // advanced once per step (zero, coef 1 and offCentre 0 in the first).
+        // with ddt0(rho,U) = coef0 (rho0 U0 - rho00 U00)/dt0 - offCentre ddt0.
         const fv::DdtScheme ddtRhoU = schemes_.ddt("ddt(rho,U)");
         if (ddtRhoU.kind == fv::DdtScheme::Kind::CrankNicolson) {
+            // V00 exists from the first call on a moving mesh (a copy of V0).
+            if (mesh_->moving()) mesh_->requestV00();
+            // ddt0(rho,U) is created (zero) in the first step and evaluated
+            // on every later call (each outer corrector), as OpenFOAM's
+            // DDt0Field: its time index stays that of its creation.
             if (rhoUCnIndex_ != U.timeIndex()) {
-                const scalar dt0 = static_cast<scalar>(time_->deltaT0());
-                if (rhoUCnSteps_ == 0 || dt0 <= 0 || rho00_.size() != nc || U.nOldTimes() < 2) {
-                    zeroedArray(ddt0RhoU_, nc);
-                    rhoUCoef_ = 1;
-                    rhoUOffCentre_ = 0;
-                } else {
-                    const scalar c = rhoUCoef_ / dt0, k = rhoUOffCentre_;
-                    Vec3* d = ddt0RhoU_.data();
-                    const scalar* r0 = rho0_.data();
-                    const scalar* r00 = rho00_.data();
-                    const Vec3* u0 = U.oldTime().data();
-                    const Vec3* u00 = U.oldOldTime().data();
-                    parallel_for(
-                        nc, VELA_LAMBDA(label c_) { d[c_] = c * (r0[c_] * u0[c_] - r00[c_] * u00[c_]) - k * d[c_]; });
-                    rhoUCoef_ = 1 + ddtRhoU.psi;
-                    rhoUOffCentre_ = ddtRhoU.psi;
-                }
                 ++rhoUCnSteps_;
                 rhoUCnIndex_ = U.timeIndex();
+                if (rhoUCnSteps_ == 1) zeroedArray(ddt0RhoU_, nc);
             }
-            const scalar c = rhoUCoef_ / static_cast<scalar>(time_->deltaT()), k = rhoUOffCentre_;
+            const scalar oc = ddtRhoU.psi;
+            const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+            if (rhoUCnSteps_ >= 2 && dt0 > 0 && rho00_.size() == nc && U.nOldTimes() >= 2) {
+                const scalar c = (rhoUCnSteps_ >= 3 ? 1 + oc : scalar(1)) / dt0, k = oc;
+                Vec3* d = ddt0RhoU_.data();
+                const scalar* r0 = rho0_.data();
+                const scalar* r00 = rho00_.data();
+                const Vec3* u0 = U.oldTime().data();
+                const Vec3* u00 = U.oldOldTime().data();
+                if (mesh_->moving()) {
+                    // Moving mesh: the old levels in their own volumes,
+                    // ddt0 = (c (V0 rho0 U0 - V00 rho00 U00) - V00 k ddt0)/V0.
+                    const FvMeshView mv = mesh_->view();
+                    const scalar* V0 = mv.V0;
+                    const scalar* V00 = mv.V00;
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c_) {
+                            d[c_] = (c * (V0[c_] * r0[c_] * u0[c_] - V00[c_] * r00[c_] * u00[c_]) - V00[c_] * k * d[c_]) /
+                                    V0[c_];
+                        });
+                } else {
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c_) { d[c_] = c * (r0[c_] * u0[c_] - r00[c_] * u00[c_]) - k * d[c_]; });
+                }
+            }
+            const scalar c = (rhoUCnSteps_ >= 2 ? 1 + oc : scalar(1)) / static_cast<scalar>(time_->deltaT()), k = oc;
             const scalar* r = rho_->internal().data();
             const scalar* r0 = rho0_.data();
             const Vec3* u0 = U.oldTime().data();
@@ -1018,7 +1121,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 nc, VELA_LAMBDA(label c_) {
                     const scalar V = v.m.V[c_];
                     D[c_] += c * r[c_] * V;
-                    S[c_] += (c * r0[c_] * u0[c_] + k * d0[c_]) * V;
+                    S[c_] += (c * r0[c_] * u0[c_] + k * d0[c_]) * v.m.V0[c_];  // V0 is V on a static mesh
                 });
         } else {
             const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
@@ -1045,23 +1148,25 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         // divDevRhoReff: - div((rho nuEff) dev2(T(grad(U)))) - laplacian(rho nuEff, U).
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
-        fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
-        {
-            const scalar* mi = rhoNu_->internal().data();
-            const scalar* mb = rhoNu_->boundary().data();
-            const Tensor* gi = gradU.internal().data();
-            const Tensor* gb = gradU.boundary().data();
-            Tensor* ti = tau.internal().data();
-            Tensor* tb = tau.boundary().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
-            parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
-            if (ctx.nGhosts() > 0) tau.updateGhosts();
+        if (!addPhaseStresses(*M, gradU)) {
+            fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
+            {
+                const scalar* mi = rhoNu_->internal().data();
+                const scalar* mb = rhoNu_->boundary().data();
+                const Tensor* gi = gradU.internal().data();
+                const Tensor* gb = gradU.boundary().data();
+                Tensor* ti = tau.internal().data();
+                Tensor* tb = tau.boundary().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
+                parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
+                if (ctx.nGhosts() > 0) tau.updateGhosts();
+            }
+            auto divTau = fv::fvc::div(tau);
+            fv::fvVectorMatrix L =
+                -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
+            L.addSource(divTau.internal(), 1);
+            *M += L;
         }
-        auto divTau = fv::fvc::div(tau);
-        fv::fvVectorMatrix L =
-            -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
-        L.addSource(divTau.internal(), 1);
-        *M += L;
     }
     fvOptions_->addSup(*M);  // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), finalIter);

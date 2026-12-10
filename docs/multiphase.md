@@ -163,8 +163,10 @@ variants of it, and the capillaryRise tutorial:
 | damBreakShaken | closed tank (noSlip lid, pRefPoint) shaken by oscillatingLinearMotion; meshPhi and Uf compared too | 0.05 | ~2e-8 |
 | damBreakStretched | displacementLaplacian: open tank without the obstacle, right wall moving out at 0.2 m/s | 0.05 | ~1.4e-8 |
 | damBreakStretchedRAS | the same with the RAS tutorial's kEpsilon | 0.05 | ~1e-8 |
+| damBreakStretchedCN | damBreakStretched with `CrankNicolson 0.5` (movingWallVelocity walls) | 0.05 | ~1.2e-8 |
 | sloshingTank2D | tutorial: solidBody SDA, 3 alpha sub-cycles, correctPhi off (with the v1912 reconstruct defect emulated) | 0.5 | ~1e-11 |
 | floatingObject | RAS tutorial (kEpsilon): a box floating under `sixDoFRigidBodyMotion` (Newmark, line and axis constraints, 3 outer correctors with `moveMeshOuterCorrectors`), Euler ddt, closed at the top (with the open atmosphere the moving mesh's round-off flux switches `totalPressure` between inflow and outflow differently in the two codes); v1912 reconstruct defect emulated (`=3d`) | 0.1 | ~5e-9 (body state ~1e-11) |
+| floatingObjectCN | floatingObject with the tutorial's own `CrankNicolson 0.5` (mesh flux, body patch, ddtCorr, momentum, alpha and kEpsilon off-centred on the moving mesh) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectRigidBody | the same with the tutorial's default `rigidBodyMotion` (a cuboid on Py and Ry joints, Newmark, 3 outer correctors with `moveMeshOuterCorrectors`) | 0.1 | ~5e-9 (joint state ~1e-11) |
 | testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
@@ -304,10 +306,45 @@ coefficients, default 1; `compressible::alphatWallFunction` walls with their
 own `Prt`) adds to each phase's diffusivity in the temperature equation.
 The case needs `0/alphat`.
 
-Refused: `simulationType twoPhaseTransport` (a model per phase, as
-climbingRod's viscoelastic liquid) and climbingRod's `rotatingWallVelocity`,
-`transonic yes`, fvOptions, local time stepping, and any ddt scheme other
-than Euler.
+`simulationType twoPhaseTransport` (OpenFOAM's
+`compressibleInterPhaseTransportModel` with a model per phase, as in the
+climbingRod tutorial) reads `constant/turbulenceProperties.<phase>` for each
+phase. Each phase is laminar `Stokes` or `Maxwell` (viscoelastic, `nuM` and
+`lambda`, stress field `0/sigma.<phase>`). The phase models work on the
+phase's fraction, its thermo density and its mass flux
+`alphaRhoPhi.<phase>`, set right after the alpha solve:
+`interpolate(rho1) alphaPhi10` for the first phase and
+`interpolate(rho2) (phi - alphaPhi10)` for the second. The momentum
+equation takes the sum of the phases' stresses. The Maxwell stress equation
+`ddt(alpha rho sigma) + div(alphaRhoPhi, sigma) + alpha rho sigma/lambda =
+alpha rho (twoSymm(sigma & grad(U)) - nuM/lambda twoSymm(grad(U)))` is
+solved after the pressure correctors on the final outer corrector
+(`sigma.<phase>` / `sigma.<phase>Final` solver settings). The only fvOption
+allowed with it is `(scalar|vector|symmTensor)PhaseLimitStabilization` on a
+Maxwell stress (`-Sp(max(residualAlpha - alpha, 0) rho rate, sigma)`, with
+`rate` the `rLambda.<phase>` field). The explicit divergence terms of the
+phase stresses must be `Gauss linear`; the stress convection scheme
+`div(alphaRhoPhi.<phase>,sigma.<phase>)` can be any supported one.
+Turbulent phase models (RAS/LES per phase) are refused.
+
+Refused: `transonic yes`, fvOptions (other than the stabilisation above),
+local time stepping, and any ddt scheme other than Euler.
+
+MULES on wedge patches: OpenFOAM v1912's limiter sets lambda to 0 on wedge
+faces through a sliced field whose assignment does nothing, so wedge faces
+keep lambda 1 and are never limited. VelaCFD does the same. It matters only
+when there is flux through the wedge faces (swirl, as climbingRod's
+rotating rod).
+
+`tests/multiphase/two_phase_transport_openfoam_validation.sh <build-dir>`
+runs climbingRod (80x80 wedge cells, rotating rod, Maxwell liquid with the
+stabilisation, 0.05 s with adjustable time steps), the same with 2 outer
+correctors, and with both phases Stokes. Phase fraction, pressure, density
+and the Maxwell stress agree to about 1e-11 and the time-step sequences are
+identical. U agrees to about 1e-5 of its largest value: at the start the
+flux through the atmosphere patch is round-off with different signs in the
+two codes, which switches a few top faces of `pressureInletOutletVelocity`
+to inflow in one code only.
 
 `tests/multiphase/compressible_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `compressibleInterFoam` and `vela -strict` on the depthCharge
@@ -375,6 +412,20 @@ of interFoam cases applies, with these differences:
 Turbulence works as in interFoam cases (the validation runs kOmegaSST with
 wall functions). Refused: fvOptions, local time stepping and any ddt scheme
 other than Euler.
+
+**interPhaseChangeDyMFoam.** A case naming `application
+interPhaseChangeDyMFoam;` runs the same model on a moving mesh
+(`constant/dynamicMeshDict`, as in interFoam cases; topology changes are
+refused). As in v1912 there is no start-up flux correction; `rAU` is always
+created (1 until the first pressure corrector) and `Uf` is kept. The
+divergence of the absolute flux is taken at the start of each step, before
+the motion, and the correction after the motion (`correctPhi`, on by
+default) solves `laplacian(rAUf, pcorr) == div(phi) - divU`, so it needs a
+`pcorr` solver. `moveMeshOuterCorrectors` moves the mesh in every outer
+corrector. The validation's `inflowMoving` case translates the inflow tank
+as a solid body (oscillatingLinearMotion); it agrees to about 1e-11 (p to
+1e-8, the level of the static cases). The v1912 propeller tutorial needs
+snappyHexMesh and is not run.
 
 `tests/multiphase/phase_change_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `interPhaseChangeFoam` and `vela -strict` on generated cases.
@@ -526,8 +577,27 @@ A closed domain (no boundary fixes `p_rgh`) is anchored with `pRefCell` or
 `pRefPoint` and `pRefValue`, as in interFoam. MRF zones work as in interFoam
 (see [MRF zones in the interFoam family](#mrf-zones-in-the-interfoam-family)).
 
-Refused: fvOptions, local time stepping, ddt schemes other than Euler,
-and alpha sub-cycles together with more than one outer corrector.
+**Moving meshes.** v1912's `multiphaseInterFoam` runs on a `dynamicFvMesh`
+(there is no separate multiphaseInterDyMFoam; the name in the
+mixerVesselAMI2D tutorial's `controlDict` is accepted as an alias). Mesh
+motion works as in interFoam cases: the mesh moves at the start of the
+first outer corrector (every one with `moveMeshOuterCorrectors`), followed
+by the flux correction with `pcorr` when `correctPhi` is on (the default).
+Adaptive refinement is refused. The `multiphaseInterMovingBox` case of
+`tests/multiphase/inter_mrf_openfoam_validation.sh` (the four-layer box
+translating as a solid body, movingWallVelocity walls) agrees to about
+1e-11 at 0.05 s. The mixerVesselAMI2D tutorial does not run in v1912 itself:
+its `"(U|alpha)"` solver entry hides `"alpha.*"`, so `nAlphaSubCycles` is
+not found; VelaCFD stops the same way.
+
+**Crank-Nicolson.** `ddt(U)`/`ddt(rho,U)` may be `CrankNicolson`, on
+static and moving meshes. v1912 never reads `ddt(alpha)` here (the phase
+fractions are explicit MULES), so only the momentum equation and `ddtCorr`
+follow the scheme; on a moving mesh the mesh flux and moving-wall velocities
+are off-centred as in pimpleFoam (see [numerics](numerics.md)).
+
+Refused: fvOptions, local time stepping, ddt schemes other than Euler and
+CrankNicolson, and alpha sub-cycles together with more than one outer corrector.
 
 `tests/multiphase/multiphase_openfoam_validation.sh <build-dir>` runs OpenFOAM
 v1912 `multiphaseInterFoam` and `vela -strict` on the damBreak4phase
@@ -542,6 +612,9 @@ tutorial (water, oil, mercury and air; 2268 cells), with linear solvers at
 | damBreak4phaseSigmas | a different sigma for each pair | 20 | ~6e-11 |
 | damBreak4phaseInlet | oil flowing in through the left wall (fixedValue fractions) | 50 | ~9e-11 |
 | damBreak4phaseContactAngle | alphaContactAngle on water, oil and mercury, static and dynamic | 50 | ~8e-11 |
+| damBreak4phaseCN | `CrankNicolson 0.5` | 20 | ~2e-11 |
+| damBreak4phaseShaken | tank shaken as a solid body (oscillatingLinearMotion), movingWallVelocity walls, no sub-cycles | 20 | ~6e-12 |
+| damBreak4phaseShakenCN | the same with `CrankNicolson 0.5` | 20 | ~5e-12 |
 
 The numbers are the largest difference of every phase fraction, `alphas`,
 `p_rgh`, `p`, `U` and `phi` relative to their largest values, over all
@@ -679,6 +752,12 @@ cells), with linear solvers at 1e-13, writing every step:
 | dahlGeneral | general relative velocity (residualAlpha 5e-4) | 20 | ~3e-10 |
 | dahlExplicit | explicit MULES, 3 alpha sub-cycles | 20 | ~3e-10 |
 | dahlPredictor | momentum predictor, 2 outer correctors | 20 | ~8e-12 |
+| tank3D | the 3-D tutorial (19166 cells, translatingWallVelocity walls, neighbours unsorted within an owner), reconstruct defect emulated (`tensor`) | 2 | ~5e-11 |
+
+The tank3D tutorial does not run in the Debian v1912 build: its
+`fvc::reconstruct` defect makes the velocities blow up from the first step
+of 0.5 s, so only those two steps are compared (VelaCFD without the
+emulation runs the tutorial normally).
 
 The numbers are the largest difference of `alpha.sludge`, `p_rgh`, `p`, `U`,
 `phi`, `Udm` (and `k`, `epsilon`, `nut` when turbulent) relative to their
@@ -1686,9 +1765,13 @@ MULES.
   distances of its points from the plane through its centre, and the
   isosurface is cut from those. Refused with symmetry, symmetryPlane and
   wedge patches (OpenFOAM constrains the point normals there).
+- **Time schemes.** Momentum and the `ddtCorr` flux correction take Euler or
+  Crank-Nicolson (`CrankNicolson <psi>`, as in interFoam cases; the
+  standingWave tutorial uses 0.5 and agrees with v1912 to 1e-9 at 0.3 s on
+  its adjustable time step). The isoAdvector has no ddt scheme of its own.
 - **Not yet:** `writeIsoFaces` / `writeSurfCells` / `writeBoundedCells`,
-  other coupled patches (cyclicAMI, rotational cyclics), LTS and ddt
-  schemes other than Euler are refused. The
+  other coupled patches (cyclicAMI, rotational cyclics), LTS and backward
+  are refused. The
   advection runs on the host (the interface cells are few and irregular); the
   flow solution stays on the device.
 
@@ -1761,15 +1844,20 @@ multi-component phases, Lee phase change and melting solids.
   `maxAlphaDdt` and `maxDi` (diffusion number of static phases).
 - **Turbulence:** laminar, kEpsilon (RAS), Smagorinsky and kEqn (LES), the
   models OpenFOAM v1912 builds for this solver.
+- **Closed domains:** when no boundary fixes `p_rgh`, the level is set with
+  `pRefCell`/`pRefPoint` and `pRefValue` (PIMPLE), as in interFoam cases.
 - **Not yet:** other mass transfer models, more than one model per specie,
   `nYiSubCycles` > 1, `nOuterCorrectors` > 1, fvOptions, LTS and ddt schemes
-  other than Euler, decomposed runs and coupled patches are refused.
+  other than Euler and coupled patches other than processor patches are
+  refused. Decomposed runs (`-parallel`) match OpenFOAM v1912's decomposed
+  runs.
 
 `tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `icoReactingMultiphaseInterFoam` and `vela -strict` with
 the linear solvers converged to round-off: the inertMultiphaseMultiComponent
 tutorial (4 phases, species, surface tension) to 0.02 s, also with the
-momentum predictor and with Smagorinsky LES; the evaporationMultiComponent
+momentum predictor, with Smagorinsky LES and closed at the top (pRefCell);
+the evaporationMultiComponent
 tutorial (Lee evaporation into vapour.gas, kEpsilon) for 7 steps; and the
 solidMelting2D tutorial (static solid, Boussinesq melt, porosity) to 2 s.
 They agree to 1e-9 (melting: 5e-7) with identical time steps. The
@@ -1782,4 +1870,68 @@ from the first step. The melt convection grows OpenFOAM's own round-off
 tenfold per second, so that case stops at 2 s and is compared to 1e-6. Each
 comparison is repeated with the density of oil or the Lee coefficient raised
 by 0.1% and must fail, and a determinism gate requires identical bytes from
-two runs (and different bytes after a one-ULP change of a density).
+two runs (and different bytes after a one-ULP change of a density). The
+same script runs inert to 0.005 s on 4 processors and solidMelting2D to
+0.5 s on 2 against OpenFOAM's decomposed runs (reconstructed), with the
+same controls.
+## overInterDyMFoam cases
+
+A case whose `system/controlDict` names `application overInterDyMFoam;`
+runs interFoam on overset meshes (`src/solvers/over_inter.cpp`): the
+`dynamicOversetFvMesh` setup, stencils and overset matrices of
+[overPimpleDyMFoam](solvers.md#overpimpledymfoam-overset-meshes) combined
+with the VOF algorithm above. What v1912 does, and VelaCFD follows:
+
+- **After each mesh motion** (first outer corrector) the registered fields
+  are interpolated at the acceptor cells: U and its old level, p_rgh, p,
+  alpha and alpha2, rho, nu and the turbulence fields. alpha's old level is
+  interpolated on the first time step only: afterwards OpenFOAM's
+  registry visits `alpha.water_0` before `alpha.water`, whose first change
+  of the step overwrites it again. `Uf` and `phi` are blended with the old
+  and new face masks, `phi` is masked and made relative, and U is zero in
+  hole cells.
+- **The alpha equation** has the divergence source of a non-solenoidal
+  flux, `divU = div(phiCN + meshPhi)`, interpolated at the acceptors (the
+  overset leaves `phi` divergent next to the moving walls). The TVD
+  limiter's gradient of alpha is interpolated; the interface normal's
+  (`nHat`) is not. Every alpha corrector ends with alpha interpolated.
+- **The momentum equation** adds `- Sp(ddt(rho) + div(rhoPhi), U)`, with
+  `div(rhoPhi)` interpolated. `rAU = 1/A` and `H` are interpolated; `H` is
+  kept in hole cells (its flux enters `phiHbyA` on their faces) and U is
+  zeroed there instead. The buoyancy flux `phig` is zero on the faces of
+  hole cells. In the velocity reconstruction the two face sums (of
+  `n Sf` and `n phi`) are interpolated at the acceptors, but not the
+  reconstructed velocity itself (this shows where acceptors are each
+  other's donors). `Uf` is corrected with the unmasked flux; `phi` is
+  masked after it, at the end of each pressure corrector.
+- **The reference level** is set on `p_rgh` (`p_rgh = pRefValue` in the
+  reference cell, `p = p_rgh + rho gh`), not on `p` as in interFoam.
+- **Courant numbers** (also the interface Courant number) sum the masked
+  face fluxes and interpolate the sums at the acceptors, so `maxCo` and
+  `maxAlphaCo` time-step control picks OpenFOAM's time steps.
+
+Refused by name: `correctPhi yes` (and a missing `correctPhi`, which
+defaults to yes), `massFluxInterpolation`, `moveMeshOuterCorrectors`, the
+momentum predictor, Crank-Nicolson alpha, MRF, turbulence models other than
+`kEpsilon`, `oversetAdjustPhi yes` (it matches v1912 on the first time
+step only), and the refusals of overPimpleDyMFoam. Overset zones may move
+with `solidBody` or `sixDoFRigidBodyMotion` (floatingBody); as in
+OpenFOAM, a six-DoF body moves only the points that its patches reach
+through the mesh, so the other zones stay put. The boatAndPropeller
+tutorial (rigidBodyMotion with several bodies) is not run yet.
+
+`tests/multiphase/over_inter_openfoam_validation.sh` runs the twoSimpleRotors
+tutorial (two counter-rotating rotors, cellVolumeWeight, a water/air
+interface across both rotors and the background) against v1912 with the
+linear solvers tightened: laminar with the tutorial's PIMPLE loop (2 outer
+and 3 pressure correctors, MULESCorr, 3 alpha correctors, 2 subcycles) and
+with explicit MULES, 3 steps each, and the tutorial's kEpsilon with its
+`maxCo`/`maxAlphaCo` time-step control and probes to 0.03 s (identical time
+steps). alpha, p_rgh, p, U, phi, k, epsilon, nut and the probes agree to
+about 1e-10 of their largest values, cell types exactly; each comparison is
+repeated with one rotor turning 0.1% faster in the VelaCFD copy and must
+fail. It also runs the floatingBody tutorial on a coarsened mesh (a
+six-DoF box held to a vertical line, Newmark, kEpsilon, the tutorial's
+PIMPLE loop and time-step control to 0.1 s): fields agree to about 2e-11,
+the moved mesh points to 2e-14, with identical time steps; its control
+raises the body's density by 0.1%.

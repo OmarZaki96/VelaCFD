@@ -57,6 +57,17 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   the pressure equation keeps OpenFOAM's off-centred history of U and phi,
   advanced on every pressure corrector, so U, p and phi match OpenFOAM to
   round-off as well (1e-12 on the developing cavity flow).
+  On a moving mesh (pimpleFoam, interFoam and interIsoFoam; other solvers
+  refuse it) CrankNicolson also follows v1912: the old levels sit in their
+  own volumes (`V0`, `V00`, the latter created as a copy of `V0` on first
+  use), `ddtCorr` uses the mesh-face velocity `Uf` and its off-centred
+  history, and the mesh flux seen through `fvc::meshPhi(U)` (relative and
+  absolute fluxes, `movingWallVelocity`, kEpsilon's divU) is itself
+  off-centred: `(1 + psi) meshPhi - psi meshPhiCN_0`, where `meshPhiCN_0`
+  is advanced from the previous step's mesh flux on every such use, not
+  once per step. Like every stored `ddt0` field, it is created in the first
+  step and not evaluated there. A restart with a written `meshPhiCN_0` is
+  refused.
 
 ## Boundary conditions
 
@@ -64,6 +75,8 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue on a static mesh; the wall's motion on a moving mesh),
 `rotatingWallVelocity` (`origin`, `axis`, `omega` as a function of time),
+`translatingWallVelocity` (`U` as a function of time, its component normal to
+each face removed; evaluated when read, so the file's `value` is unused),
 `fixedShearStress` (wall velocity t (t . (tau/(nuEff deltaCoeff) + U_P)),
 t = tau/|tau|, with the momentum transport model's nuEff),
 `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
@@ -111,6 +124,24 @@ OpenFOAM v1912 unless noted:
   of it, else raised by the missing rate over the patch area, as v1912.
   Evaluated at construction when the file has no `value`. `massFlowRate`
   is refused.
+- `variableHeightFlowRateInletVelocity` (interFoam weirOverflow): the
+  inlet flow rate `flowRate` (Function1 of time) carried by the wetted part
+  of the patch, `U = n avgU alpha` with alpha the face values of the phase
+  fraction named by `alpha` clipped to [0, 1] and `avgU = -flowRate/sum(|Sf|
+  alpha)`.
+- `variableHeightFlowRate` (phase fraction): where the flux enters (phi <
+  -SMALL) the value is the cell value clipped to [`lowerBound`,
+  `upperBound`] (0 below the lower bound, 1 above the upper bound),
+  elsewhere zero gradient. Like every v1912 mixed condition it ignores
+  field assignment: interFoam's under-relaxed MULES correction leaves its
+  last evaluated values.
+- `outletPhaseMeanVelocity` (interFoam DTCHull): mixed condition that sets
+  the alpha-weighted mean normal velocity of the zero-gradient values to
+  `Umean`: refValue 0 and valueFraction 1 - Umean/Uzg when that mean Uzg
+  is at least Umean, else refValue (Umean + Uzg) n and valueFraction 1 -
+  Uzg/Umean. These three are validated against v1912 interFoam in
+  `tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh` (the
+  weirOverflow tutorial and a 2-D channel, ~1e-13 to 1e-9).
 - Field files: `referenceLevel` is added to the internal values and to
   every patch value, as OpenFOAM does when reading (the RAS fluidisedBed's
   `Theta.particles`).
@@ -141,6 +172,15 @@ OpenFOAM v1912 unless noted:
   `tangentialVelocity`, Function1s of the face's distance `r` from the
   axis through `origin` (not of time): `U = axial a + radial d/r +
   tangential a x d/r`.
+- `atmBoundaryLayerInletVelocity`, `atmBoundaryLayerInletK`,
+  `atmBoundaryLayerInletEpsilon`: inletOutlet conditions whose inlet value
+  is the neutral atmospheric boundary layer (Hargreaves and Wright), with
+  `U* = kappa Uref/ln((Zref + z0)/z0)` and `z = zDir . Cf`:
+  `U = flowDir U*/kappa ln((z - zGround + z0)/z0)`, `k = U*^2/sqrt(Cmu)`,
+  `epsilon = U*^3/(kappa (z - zGround + z0))`. `flowDir`, `zDir`, `Uref`
+  and `Zref` are Function1s of time; `z0` and `zGround` per-face values
+  (`uniform`, `nonuniform` or `constant`); `kappa` 0.41 and `Cmu` 0.09 by
+  default. Without a `value` entry the patch starts at the profile.
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).
@@ -188,6 +228,30 @@ OpenFOAM v1912 unless noted:
   start-up, and the sampled values are sent each time the condition is
   updated (checked on pitzDailyMapped cut between the inlet and the sampled
   cells).
+- `mappedVelocityFlux` (OpenFOAM's mappedVelocityFluxFixedValue, velocity
+  only, serial runs): the boundary velocity of the faces sampled by the
+  mapped patch (`sampleMode nearestPatchFace` or `nearestFace`; nearestCell
+  is an error, as in OpenFOAM), and each time it updates the patch's own
+  flux (`phi`) is overwritten with the sampled faces' flux, keeping the sign
+  it has there (an outlet's outflow flux stays positive on the inlet; faces
+  sampling internal faces get zero). Checked on the two pitzDailyMapped
+  variants above (pitzDailyMappedFluxPatchFace, pitzDailyMappedFluxFace).
+- `pressurePIDControlInletVelocity` (serial runs): a uniform inlet
+  velocity -n Q/A. Q is the flow rate that a lossless analysis of the duct
+  between the faceZones `upstream` and `downstream` gives for the target drop
+  `deltaP` (transient: the quadratic with the L/A inertia term,
+  `shapeFactor` blending a linear and a step area change; steady when the
+  default ddt scheme is steadyState: sqrt(deltaP/a)), corrected by a PID
+  controller (gains `P`, `I`, `D`) on the difference from the flow rate
+  the measured drop gives. The measured drop is the area-weighted mean of
+  the linearly interpolated pressure over each zone. As in OpenFOAM only
+  internal faces are averaged (a zone with no internal faces is an error here;
+  OpenFOAM divides by a zero area). The old flow rate and errors advance
+  once per time step. `error` and `errorIntegral` are read from the file
+  but not written back, so a restart begins from the file's values.
+  Checked on pitzDaily with the zones at x = 0.206 and inside the
+  contraction (pitzDailyPIDControl on pimpleFoam, pitzDailyPIDControlSteady
+  on simpleFoam).
 - `codedFixedValue` and `codedMixed`: values (or mixed parameters) from C++
   in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
