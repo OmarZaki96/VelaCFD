@@ -96,6 +96,11 @@ void laplacianFluxKernel(label nFaces, const scalar* gf, const scalar* magSf, sc
 }
 
 // a = b*c (cells or faces).
+// o = a u (a free function: CUDA allows no device lambda in a constructor).
+void scaleVectorKernel(label n, const scalar* a, const Vec3* u, Vec3* o) {
+    parallel_for(n, VELA_LAMBDA(label i) { o[i] = a[i] * u[i]; });
+}
+
 void productKernel(label n, const scalar* b, const scalar* c, scalar* a) {
     parallel_for(n, VELA_LAMBDA(label i) { a[i] = b[i] * c[i]; });
 }
@@ -1202,8 +1207,8 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         const Vec3* ub = im.U->boundary().data();
         Vec3* o = dRU.internal().data();
         Vec3* ob = dRU.boundary().data();
-        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { o[c] = dr[c] * u[c]; });
-        parallel_for(im.nb(), VELA_LAMBDA(label b) { ob[b] = drb[b] * ub[b]; });
+        scaleVectorKernel(ctx.nCells(), dr, u, o);
+        scaleVectorKernel(im.nb(), drb, ub, ob);
         *im.phi = fv::fvc::flux(dRU);
         im.phi->setName("phi");
         // phi0 is READ_IF_PRESENT: a restart takes the written flux.
