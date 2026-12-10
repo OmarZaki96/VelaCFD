@@ -50,6 +50,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
 | `vela tetgenToFoam` | tetgenToFoam | done |
 | `vela mshToFoam` | mshToFoam | done |
+| `vela plot3dToFoam` | plot3dToFoam | done (no collapsed cells) |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1789,6 +1790,40 @@ triangles, `-noFaceFile`; the box's hexahedra with `-hex`). Must-fail
 controls move a point in VelaCFD's
 copy; duplicated triangles must be refused; two runs must write identical
 files.
+
+## plot3dToFoam
+
+```bash
+vela plot3dToFoam [-case <dir>] [-scale <f>] [-noBlank] [-singleBlock]
+                  [-2D <thickness>] <PLOT3D geom file>
+```
+
+Converts an ASCII (formatted) multi-block PLOT3D grid to the same
+`constant/polyMesh` as OpenFOAM v1912's plot3dToFoam:
+
+- the file holds the block count (left out with `-singleBlock`), the
+  sizes of every block, then per block all x, all y and all z coordinates
+  and one blanking value per point (left out with `-noBlank`); `//` and
+  `/* */` comments are skipped. With `-2D` the sizes and coordinates are
+  2-D and each block is extruded by the thickness in z;
+- a block is left-handed when its first non-degenerate cell is, and its
+  cells are then built with the k+1 layer as the bottom;
+- coincident points (within 1e-15) are merged across blocks, and the
+  points are numbered by their distance from the origin, as OpenFOAM's
+  mergePoints does; `-scale` applies after merging;
+- every boundary face goes to one `defaultFaces` patch of type wall.
+
+Refused: cells with coincident corners (OpenFOAM collapses them to
+prisms, pyramids, wedges, ...).
+
+### Validation
+
+The `plot3dToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares the whole `constant/` tree with OpenFOAM's for grids written by
+`tests/utilities/make_plot3d_grid.py` (two curved blocks sharing a face,
+one left-handed, with `-scale`; `-singleBlock -noBlank`; `-2D`). A
+must-fail control scales VelaCFD's copy, and a grid with collapsed cells
+must be refused.
 
 ## foamMeshToFluent
 

@@ -75,6 +75,7 @@
 #include "vela/utilities/kiva_to_foam.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
+#include "vela/utilities/plot3d_to_foam.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
@@ -339,6 +340,7 @@ void printHelp() {
               << "  netgenNeutralToFoam convert a Netgen neutral tetrahedral mesh to polyMesh\n"
               << "  tetgenToFoam        convert TetGen .node/.ele/.face files to polyMesh\n"
               << "  mshToFoam           convert an Adventure .msh mesh to polyMesh\n"
+              << "  plot3dToFoam        convert an ASCII PLOT3D grid to polyMesh\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
@@ -464,6 +466,8 @@ int main(int argc, char** argv) {
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "netgenNeutralToFoam")
         return utilities::runNetgenNeutralToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "plot3dToFoam")
+        return utilities::runPlot3dToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mshToFoam")
         return utilities::runMshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "tetgenToFoam")

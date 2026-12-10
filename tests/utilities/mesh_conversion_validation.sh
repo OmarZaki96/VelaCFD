@@ -44,6 +44,10 @@
 #                 -noFaceFile
 #   mshToFoam     the same tetrahedra and the hexahedra of the box in the
 #                 Adventure layout (-hex)
+#   plot3dToFoam  synthetic grids (tests/utilities/make_plot3d_grid.py):
+#                 two curved blocks sharing a face (merged points), one
+#                 left-handed, comments and blanking values, -scale,
+#                 -singleBlock -noBlank, -2D; collapsed cells refused
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -359,6 +363,20 @@ if selected mshToFoam; then
     awk '{ if (NF == 3 && !done) { $3 = $3 + 1e-3; done = 1 } print }' "$M/tet.msh" >"$M/ctl.msh"
     VELA_FILE=$M/ctl.msh conv_pair mshToFoam_control fail mshToFoam "$M/tet.msh"
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${M:?}"
+fi
+
+if selected plot3dToFoam; then
+    P=$WORK/plot3d
+    rm -rf "${P:?}" && mkdir -p "$P"
+    mp() { python3 "$HERE/make_plot3d_grid.py" "$P/$1.xyz" "${@:2}"; }
+    mp two; mp single single noblank; mp flat 2d; mp collapsed collapsed
+    conv_pair plot3dToFoam_twoBlocks pass plot3dToFoam "$P/two.xyz"
+    conv_pair plot3dToFoam_scaled pass plot3dToFoam "$P/two.xyz" -scale 0.001
+    conv_pair plot3dToFoam_single pass plot3dToFoam "$P/single.xyz" -singleBlock -noBlank
+    conv_pair plot3dToFoam_2D pass plot3dToFoam "$P/flat.xyz" -2D 0.05
+    VELA_EXTRA="-scale 1.001" conv_pair plot3dToFoam_control fail plot3dToFoam "$P/two.xyz"
+    refused plot3dToFoam_collapsed plot3dToFoam "$P/collapsed.xyz"
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${P:?}"
 fi
 
 if selected ansysToFoam; then
