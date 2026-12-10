@@ -66,6 +66,10 @@ struct OptionsHost {
     // Compressible solvers: the density's old-time level on the cells (null
     // before it exists), for fvc::ddt(rho, f) in options.
     std::function<const scalar*()> rhoOld = {};
+    // Euler-Euler solvers: the thermophysical model of a phase (options
+    // with a "phase" entry: limitTemperature, fixedTemperatureConstraint);
+    // null for an unknown phase.
+    std::function<const thermo::FluidThermo*(const std::string&)> phaseThermo = {};
     // Multi-region cases: the region whose files the options read
     // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
     std::string region = {};
@@ -176,6 +180,9 @@ public:
         host_.nut = std::move(nut);
     }
     const volScalarField* density() const { return rho_; }
+    void setPhaseThermo(std::function<const thermo::FluidThermo*(const std::string&)> f) {
+        host_.phaseThermo = std::move(f);
+    }
     void setOldDensity(std::function<const scalar*()> rhoOld) { host_.rhoOld = std::move(rhoOld); }
 
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
@@ -185,6 +192,10 @@ public:
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
     void correct(volScalarField& psi);
+    // The same for a field whose options name it differently from its own
+    // name (the Euler-Euler phases' energy, e.<phase>).
+    void constrain(fvScalarMatrix& eqn, const std::string& field);
+    void correct(volScalarField& psi, const std::string& field);
     // State files at a write time.
     void write(const std::string& timeDir) const;
     std::vector<const volVectorField*> outputFields() const;

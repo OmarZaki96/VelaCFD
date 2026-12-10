@@ -104,10 +104,12 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     // fvOptions: the semi-implicit sources (other option types weight their
     // sources by the phase fraction and density in ways not implemented).
     for (const auto& o : fvOptions_->options())
-        if (o->type() != "scalarSemiImplicitSource" && o->type() != "vectorSemiImplicitSource")
+        if (o->type() != "scalarSemiImplicitSource" && o->type() != "vectorSemiImplicitSource" &&
+            o->type() != "limitTemperature")
             io::refuse("twoPhaseEulerFoamFvOptions", "fvOptions " + o->name() + ": type " + o->type() +
                                                          " in twoPhaseEulerFoam cases is not implemented yet "
-                                                         "(scalarSemiImplicitSource, vectorSemiImplicitSource)");
+                                                         "(scalarSemiImplicitSource, vectorSemiImplicitSource, "
+                                                         "limitTemperature with phase)");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         faceMomentum_ = d->getOrDefault<bool>("faceMomentum", false);
         transonic_ = d->getOrDefault<bool>("transonic", false);
@@ -117,6 +119,12 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     makeGh();
     log_ << "Creating twoPhaseSystem\n\n";
     readPhaseProperties();
+    // limitTemperature's phase: that phase's thermophysical model.
+    fvOptions_->setPhaseThermo([this](const std::string& n) -> const thermo::FluidThermo* {
+        for (const Phase& ph : phases_)
+            if (ph.name == n) return ph.thermo.get();
+        return nullptr;
+    });
     if (faceMomentum_) refuseFaceMomentum();
     initFields();
     // createMRF.H: the rotating walls of the zones move with them.
@@ -4983,9 +4991,12 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         const thermo::FluidThermo& thi = *phases_[static_cast<std::size_t>(i)].thermo;
         const std::string hn = (thi.properties().energy == thermo::ThermoProperties::sensibleEnthalpy ? "h." : "e.") +
                                phases_[static_cast<std::size_t>(i)].name;
+        // fvOptions.constrain(EEqn); solve; fvOptions.correct(he)
+        if (!fvOptions_->empty()) fvOptions_->constrain(*Eq[static_cast<std::size_t>(i)], hn);
         auto perf = Eq[static_cast<std::size_t>(i)]->solve(linearSolver(finalIter ? hn + "Final" : hn));
         for (auto& sp : perf) sp.fieldName = hn;  // the phase's energy, e.<phase> or h.<phase>
         logSolve(perf);
+        if (!fvOptions_->empty()) fvOptions_->correct(phases_[static_cast<std::size_t>(i)].thermo->he(), hn);
     }
     for (int i = 0; i < np; ++i) {
         thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(i)].thermo;

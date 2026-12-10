@@ -40,6 +40,7 @@
 #                           equations, face drag and virtual mass), as the
 #                           tutorial runs
 #   steamInjectionTransonic(Face)  the same (pU and pUf) with PIMPLE transonic yes
+#   bubbleColumnLimitT      bubbleColumnLinear with phase limitTemperature options
 #   injection               the laminar injection tutorial with its
 #                           fvOptions sources from time 0 (see below)
 #   steamInjectionSource, steamInjectionSourceFace
@@ -165,6 +166,18 @@ c="$WORK/bubbleColumnLinear"
 columnCase "$c" 0.1 0.025
 linearEnergy "$c"
 cases+=("bubbleColumnLinear 0.1")
+
+# fvOptions limitTemperature with phase (the air heats from 300 K and is held
+# at 320 K; the water is held above 345 K).
+c="$WORK/bubbleColumnLimitT"
+columnCase "$c" 0.1 0.025
+linearEnergy "$c"
+cat > "$c/constant/fvOptions" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }
+limitAir { type limitTemperature; selectionMode all; min 290; max 320; phase air; }
+limitWater { type limitTemperature; selectionMode all; min 345; max 400; phase water; }
+EOF2
+cases+=("bubbleColumnLimitT 0.1")
 
 c="$WORK/bubbleColumnAdjustable"
 columnCase "$c" 0.1 0.025

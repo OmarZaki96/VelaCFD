@@ -14,6 +14,7 @@
 #                           and the pressure work
 #   bubbleColumnEnthalpy    as bubbleColumnLinear with h phases (dpdt)
 #   bubbleColumnTransonic   as bubbleColumnLinear with PIMPLE transonic yes
+#   bubbleColumnLimitT      as bubbleColumnLinear with phase limitTemperature options
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1 (the
 #                           relative-velocity Courant number included): the
 #                           deltaT sequence must be identical
@@ -165,6 +166,18 @@ for ph in air water; do
     fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c/system/fvSchemes"
 done
 cases+=("bubbleColumnTransonic 0.1")
+
+# fvOptions limitTemperature with phase (the air heats from 300 K towards
+# the water's 350 K and is held at 320 K; the water is held above 345 K).
+c="$WORK/bubbleColumnLimitT"
+columnCase "$c" 0.1
+linearEnergy "$c"
+cat > "$c/constant/fvOptions" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }
+limitAir { type limitTemperature; selectionMode all; min 290; max 320; phase air; }
+limitWater { type limitTemperature; selectionMode all; min 345; max 400; phase water; }
+EOF2
+cases+=("bubbleColumnLimitT 0.1")
 
 c="$WORK/bubbleColumnAdjustable"
 columnCase "$c" 0.1

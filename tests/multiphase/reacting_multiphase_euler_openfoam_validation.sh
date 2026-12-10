@@ -36,6 +36,7 @@
 #   column3PhasePartialElimination
 #                           column3Phase with partialElimination yes
 #   column3PhaseTransonic(Face)  column3Phase (pU and pUf) with transonic yes
+#   bubbleColumnLimitT      bubbleColumnLinear with phase limitTemperature options
 #   column3PhaseStationary(PE)  column3Phase with a stationary oil bed
 #                     (pureStationaryIsothermalPhaseModel), and with
 #                     partialElimination; (PE)Face: with faceMomentum
@@ -237,6 +238,18 @@ c="$WORK/bubbleColumnLinear"
 columnCase "$c" 0.1 0.025
 linearEnergy "$c"
 cases+=("bubbleColumnLinear 0.1")
+
+# fvOptions limitTemperature with phase (the air heats from 300 K and is held
+# at 320 K; the water is held above 345 K).
+c="$WORK/bubbleColumnLimitT"
+columnCase "$c" 0.1 0.025
+linearEnergy "$c"
+cat > "$c/constant/fvOptions" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }
+limitAir { type limitTemperature; selectionMode all; min 290; max 320; phase air; }
+limitWater { type limitTemperature; selectionMode all; min 345; max 400; phase water; }
+EOF2
+cases+=("bubbleColumnLimitT 0.1")
 
 # bubbleColumnCyclic: cyclic side walls (euler_cyclic_variant.py: the walls
 # patch becomes the cyclic pair left/right), 0.02 s; also with faceMomentum

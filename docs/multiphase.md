@@ -910,6 +910,11 @@ thermophysical model, one dispersed in the other
   matrices too). Cyclic and decomposed meshes work (gates
   bubbleColumnCyclicTransonic and the parallel bubbleColumnReactingTransonic).
   multiphaseEulerFoam has no transonic form in v1912.
+- **`limitTemperature` with `phase`** (fvOptions; all three Euler solvers
+  with fvOptions): clips the phase's energy after its solve to the values of
+  `min`/`max` at the phase's pressure (`selectionMode all` also the boundary
+  values); the energy equations also take the options' constraints before
+  their solves. Gates bubbleColumnLimitT in the three scripts (~5e-10).
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
   when the momentum equations are constructed (before the drag) and
@@ -917,7 +922,8 @@ thermophysical model, one dispersed in the other
 
 Refused: other phase turbulence models (other LES models),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
-and diameter models, fvOptions other than the semi-implicit sources,
+and diameter models, fvOptions other than the semi-implicit sources and
+`limitTemperature` (which needs its `phase` entry, as in v1912),
 ddt schemes other than Euler, and coupled patches other than `cyclic`
 (cyclicAMI and the like). Plain `cyclic` patches and decomposed runs
 (`mpirun -np N vela -parallel`, processor and processorCyclic patches) work
@@ -952,6 +958,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnFace, TomiyamaFace, BurnsFace, MRFFace | faceMomentum yes on bubbleColumnLinear (0.025 s), Tomiyama lift/wall lubrication (0.02), Burns dispersion with kEpsilon (0.01), MRF (0.01) | | ~1e-9..1e-8 |
 | fluidisedBedFace, fluidisedBedKineticTheoryFace | faceMomentum yes on the fluidised beds | 0.002, 0.001 | ~1e-7, ~2e-8 |
 | bubbleColumnTransonic(Face) | as bubbleColumnLinear (Face: 0.025 s) with transonic yes, div(phid.*,p_rgh) upwind, PBiCGStab p_rgh | 0.1, 0.025 | ~1e-8 |
+| bubbleColumnLimitT | as bubbleColumnLinear with limitTemperature on both phases (air held at 320 K, water above 345 K) | 0.1 | ~5e-10 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hConst sensible-enthalpy air (dpdt) and water (dpdt no) | 0.1 | ~1e-11 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
