@@ -15,7 +15,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `uncoupledKinematicParcelFoam` | done: a kinematic cloud in a given compressible flow (`hePsiThermo`), with `stochasticDispersionRAS` or `gradientDispersionRAS` from the kEpsilon-family or kOmegaSST fields; validated on the hopper tutorial with a compressible carrier |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
-| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
+| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16), kinematic surface films; validated on the parcelInBox and rivuletPanel tutorials |
 | `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with a heterogeneous reacting cloud: solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`, e.g. magnetite to hematite); validated on the rectangularDuct tutorial |
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `simpleSprayFoam` | simpleReactingParcelFoam with a steady spray cloud (`sprayCloud1`: patch or manual injection, evaporation, ReitzDiwakar breakup); validated on the verticalChannel tutorial's physics (v1912 has no tutorial for it) |
@@ -345,7 +345,50 @@ The cloud (`reactingCloud1`, or `-cloud <name>`) is a
   after the other).
 
 Cloud radiation, devolatilisation and surface reactions run in
-coalChemistryFoam only (below). Not yet: surface films.
+coalChemistryFoam only (below). Not yet: parcels hitting a surface film.
+
+An inactive cloud (`solution { active no; }`) is read no further, as in
+OpenFOAM. With `solvePrimaryRegion no` in `PIMPLE` only the cloud and the
+surface film are solved; the gas stays as read.
+
+### Surface films
+
+A liquid film on walls (`constant/surfaceFilmProperties`, OpenFOAM v1912's
+`regionModels::surfaceFilmModels`) evolves after the cloud in each time
+step, on its own region mesh: a single layer of cells made by
+`extrudeToRegionMesh` from the wall patches, each cell coupled through a
+`mappedWall` patch (`sampleMode nearestPatchFace`) to the primary face it
+was extruded from. Supported so far:
+
+- `surfaceFilmModel kinematicSingleLayer`: film continuity, momentum with
+  the film's own pressure (primary `p` minus the surface tension term
+  `laplacian(sigma, delta)`, the hydrostatic pressure of the wall-normal
+  gravity) and gravity along the wall, and the thickness equation, with
+  `PISO { momentumPredictor; nOuterCorr; nCorr; nNonOrthCorr; }` and
+  `deltaCoLimit` from `system/<region>/fvSolution`. The time step adapts to
+  the larger of the gas and the film Courant numbers (`adjustTimeStep`);
+- `filmThermoModel constant` (`rho0`, `mu0`, `sigma0`);
+- `turbulence laminar` (`Cf`: surface shear against the gas next to the
+  wall, wall shear `mu/(delta/3)` limited to 5000);
+- forces `thermocapillary`, `contactAngle` (`Ccf`, `theta`) and
+  `distributionContactAngle` (a `normal` distribution of angles drawn per
+  cell and boundary face with OpenFOAM's random sequence);
+- `snGrad` and laplacian schemes `orthogonal` or `uncorrected`, `Euler`
+  time derivatives, `linear` interpolation;
+- restart from a written time (`deltaf`, `Uf` and the flux `phi`).
+
+The film writes `deltaf`, `Uf`, `phi`, `alpha`, `rhof`, `muf`, `sigmaf`,
+`contactAngle:contactForce` and
+`uniform/regionModels/<region>/<region>OutputProperties`. It samples the
+gas `U`, `p` and `rho` next to the wall; a kinematic film gives nothing back
+to the gas. Refused for now: `thermoSingleLayer` and other film models,
+injection and transfer models, other film turbulence models and forces,
+`zeroForcePatches`, more than one coupled patch and decomposed runs.
+
+The gate `tests/film/film_validation.sh` runs the rivuletPanel tutorial
+(0.005 s, and a restart from OpenFOAM's 0.0025 s output) against OpenFOAM:
+the film fields agree to ~1e-8 of their largest values, the time steps are
+the same.
 
 ## simpleReactingParcelFoam cases
 
