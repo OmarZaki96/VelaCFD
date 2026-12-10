@@ -4480,6 +4480,19 @@ WFEOF
     cp -r "$TUT/heatTransfer/buoyantPimpleFoam/hotRoom" "$S/hotRoom"
     prepare "$S/hotRoom" && dpdict "$S/hotRoom" 2 simple "1 2 1"
     rd_pair hotRoom "$S/hotRoom" 2 pass -decompose
+    # writeCompression on with zones (blockMesh mergePatchPairs): every
+    # file but boundary gzipped, the zones kept; file names must match too.
+    cp -r "$TUT/multiphase/reactingTwoPhaseEulerFoam/RAS/LBend" "$S/LBend"
+    prepare "$S/LBend" && dpdict "$S/LBend" 2 simple "2 1 1"
+    rd_pair LBendCompressed "$S/LBend" 2 pass -decompose
+    if [ -d "$S/LBendCompressed.of/processor0" ]; then
+        if diff <(cd "$S/LBendCompressed.of" && find processor* -type f | sort) \
+            <(cd "$S/LBendCompressed.vela" && find processor* -type f | sort) >/dev/null; then
+            echo "ok   redistributePar_LBendCompressedNames"
+        else
+            echo "FAIL redistributePar_LBendCompressedNames: file names differ"; fail=1
+        fi
+    fi
     # uniformFixedValue constant: Zero on every processor but the master
     # (and when reconstructed), a table kept.
     cp -r "$S/cavity" "$S/cavityUfv" && ufv_cavity "$S/cavityUfv" && dpdict "$S/cavityUfv" 3 simple "1 3 1"

@@ -575,7 +575,7 @@ std::vector<std::string> procAddressing(const PolyMesh& mesh, const io::MeshExtr
 void writeProcAddressing(const fs::path& path, const std::string& body, const io::WriteOptions& wo) {
     std::string s = io::fileHeader("mapDistributePolyMesh", "constant/polyMesh", "procAddressing", wo);
     s += "\n" + body + io::fileFooter();
-    io::writeFileContents(path.string(), s, false);
+    io::writeFileContents(path.string(), s, wo.compress);
 }
 
 // processorCyclic patches get the tag v1912 derives from the cyclic name:
@@ -697,7 +697,6 @@ int runRedistributePar(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         gBinary = wo.binary;
-        if (wo.compress) io::refuse(kTool, "writeCompression on");
 
         ParHooks hooks;
         io::WriteOptions fieldOpts = wo;
@@ -747,7 +746,7 @@ int runRedistributePar(const std::vector<std::string>& argv) {
                              {"cellZones", "regIOobject", "cellLabels"},
                              {"faceZones", "regIOobject", "faceLabels"},
                              {"pointZones", "regIOobject", "pointLabels"}})
-                        if (!fs::exists(pm / file, ec))
+                        if (!fs::exists(pm / file, ec) && !fs::exists(pm / (std::string(file) + ".gz"), ec))
                             io::writeZones({}, (pm / file).string(), cls, key, wo, "constant/polyMesh");
                     // processorCyclic tags.
                     std::vector<std::uint32_t> tags;
