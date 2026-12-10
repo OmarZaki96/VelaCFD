@@ -29,6 +29,10 @@
 #   foDeltaT  pimpleFoam channel: a coded codeExecute halving the time step
 #             from t = 0.01 (setDeltaT); OpenFOAM is restarted at 0.01 with
 #             the smaller step
+#   cylinder, rutland  the coded function objects of the v1912 tutorials
+#             potentialFoam cylinder and rhoPimpleAdiabaticFoam
+#             rutlandVortex2D, unchanged; check_tutorial_code.py evaluates
+#             their formulas from OpenFOAM's cell centres
 #
 # Must-fail control: each case runs again with one constant in the code
 # changed by 0.1%, and that comparison must FAIL. A last check gives code
@@ -467,6 +471,69 @@ for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
     if cmp -s "${v}_control/$ctlFile" "$v/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-6 $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+# --- tutorials: the coded function objects of two v1912 tutorials, unchanged ------------
+# potentialFoam cylinder (codeEnd: analytic UA and the error field, whole-field
+# algebra on volume fields) and rhoPimpleAdiabaticFoam rutlandVortex2D
+# (system/preProcess run with -postProcess -dict: codeWrite overwrites the
+# solver's U, p and T, corrects their boundaries and writes them). OpenFOAM
+# cannot compile them, so check_tutorial_code.py evaluates the same formulas
+# from OpenFOAM's cell centres. Control: one constant of the code x1.001.
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/basic/potentialFoam/cylinder" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+tutCase() {  # src dst
+    rm -rf "$2" && cp -r "$1" "$2" && chmod -R u+w "$2"
+    rm -rf "$2/0" && cp -r "$2/0.orig" "$2/0"
+    fd -entry writeFormat -set ascii "$2/system/controlDict"
+    fd -entry writePrecision -set 17 "$2/system/controlDict"
+}
+v="$WORK/cylinder_vela"
+tutCase "$TUT/basic/potentialFoam/cylinder" "$v"
+# The tutorial's blockMeshDict computes its vertices with #codeStream, which
+# OpenFOAM's package cannot compile either: write them out.
+python3 - "$v/system/blockMeshDict" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+pts = [tuple(float(v) for v in m.split(",")) for m in re.findall(r"points\[\d+\]\s*=\s*point\(([^)]*)\)", s)]
+pts += [(x, y, -z) for x, y, z in pts]
+i = s.index("vertices #codeStream")
+j = s.index("};", s.index("os  << points")) + 2
+j = s.index("};", j) + 2
+s = s[:i] + "vertices\n(\n" + "".join("    (%r %r %r)\n" % q for q in pts) + ");" + s[j:]
+open(p, "w").write(s)
+PYEOF
+(cd "$v" && blockMesh > log.blockMesh 2>&1) || { echo "cylinder: blockMesh failed"; tail "$v/log.blockMesh"; exit 1; }
+v="$WORK/rutland_vela"
+tutCase "$TUT/compressible/rhoPimpleAdiabaticFoam/rutlandVortex2D" "$v"
+(cd "$v" && blockMesh > log.blockMesh 2>&1) || { echo "rutland: blockMesh failed"; tail "$v/log.blockMesh"; exit 1; }
+for entry in "cylinder|system/controlDict|s/pow((radius\/magCentres),2)/pow((1.001*radius\/magCentres),2)/|-withFunctionObjects -writePhi -writep" \
+             "rutland|system/preProcess|s/scalar UInf = 50;/scalar UInf = 50.05;/|-postProcess -dict system/preProcess"; do
+    IFS="|" read -r name ctlFile ctlSed opts <<<"$entry"
+    v="$WORK/${name}_vela"
+    m="$WORK/${name}_centres"
+    rm -rf "$m" && mkdir -p "$m" && cp -r "$v/constant" "$v/system" "$v/0" "$m/"
+    (cd "$m" && of postProcess -func writeCellCentres > log.postProcess 2>&1) ||
+        { echo "$name: writeCellCentres failed"; tail "$m/log.postProcess"; exit 1; }
+    rm -rf "${v}_control" && cp -r "$v" "${v}_control"
+    # shellcheck disable=SC2086
+    "$BUILD/vela" -strict -case "$v" $opts > "$v/log.vela" 2>&1 || { echo "$name: vela failed"; tail -30 "$v/log.vela"; fail=1; continue; }
+    echo "== $name (tutorial coded function object, vela $opts)"
+    python3 "$HERE/check_tutorial_code.py" "$name" "$v" "$m/0/C" 1e-12 || fail=1
+    sed -i "$ctlSed" "${v}_control/$ctlFile"
+    if cmp -s "${v}_control/$ctlFile" "$v/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
+    # shellcheck disable=SC2086
+    "$BUILD/vela" -strict -case "${v}_control" $opts > "${v}_control/log.vela" 2>&1 || { echo "$name: control run failed"; fail=1; continue; }
+    if python3 "$HERE/check_tutorial_code.py" "$name" "${v}_control" "$m/0/C" 1e-12 > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change"
         cat "${v}_control/compare.txt"; fail=1
     else

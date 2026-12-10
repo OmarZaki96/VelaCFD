@@ -171,6 +171,14 @@ EntryFunction load(const Source& src, std::ostream& log) {
         fs::create_directories(dir);
         writeIfChanged(dir / "vela_coded_abi.h", abiHeaderText);
         writeIfChanged(dir / "vela_coded_api.H", apiHeaderText);
+        // OpenFOAM headers that codeInclude commonly names, all covered by
+        // vela_coded_api.H (others fail to compile with a clear message).
+        for (const char* h : {"fvCFD.H", "volFields.H", "surfaceFields.H", "pointField.H", "vectorField.H",
+                              "scalarField.H", "fvPatchFields.H", "fixedValueFvPatchFields.H", "fvMesh.H", "Time.H",
+                              "dictionary.H", "mathematicalConstants.H", "unitConversion.H", "OSspecific.H",
+                              "dimensionedScalar.H", "dimensionedVector.H", "fvPatch.H", "polyPatch.H",
+                              "fvMatrices.H", "fvMatrix.H"})
+            writeIfChanged(dir / h, "#include \"vela_coded_api.H\"\n");
         writeIfChanged(dir / "code.C", source);
         log << "Creating new library in \"" << lib.string() << "\"\n";
         const fs::path tmp = lib.string() + ".tmp" + std::to_string(::getpid());

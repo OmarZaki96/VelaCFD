@@ -1727,11 +1727,14 @@ private:
     void call(int kind);
     void updateGeometry();
     int lookup(const char* name, int* nc, const double** cells, const double** boundary, const double** dims);
-    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims);
+    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims,
+              bool runField);
     static int lookupField(void* host, const char* name, int* nc, const double** cells, const double** boundary,
                            const double** dims);
     static int writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
-                            const double* dims);
+                            const double* dims, int runField);
+    static int storeFieldCb(void* host, const char* name, int nc, const double* cells, double* boundary);
+    int store(const char* name, int nc, const double* cells, double* boundary);
     static void setDeltaTCb(void* host, double dt);
     static double userTimeCb(void* host, double t, int toUser);
     static const char* dictEntryCb(void* host, const char* key);

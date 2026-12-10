@@ -33,7 +33,9 @@ CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io:
     src.codeEnd = codeEntry(dict, "codeEnd");
     src.codeInclude = codeEntry(dict, "codeInclude");
     src.localCode = codeEntry(dict, "localCode");
-    src.where = "system/controlDict, functions/" + name_;
+    std::string file = dict.sourceName().empty() ? std::string("system/controlDict") : dict.sourceName();
+    if (const std::string dir = host.caseRef().dir() + "/"; file.rfind(dir, 0) == 0) file.erase(0, dir.size());
+    src.where = file + ", functions/" + name_;
     src.caseDir = host.caseRef().dir();
     io::notices().ignored(dict, "codeOptions",
                           "VelaCFD compiles the code against its own interface header; compiler options for "
@@ -132,9 +134,13 @@ int CodedFunctionObject::lookupField(void* host, const char* name, int* nc, cons
     return self(host)->lookup(name, nc, cells, boundary, dims);
 }
 
-int CodedFunctionObject::writeFieldCb(void* host, const char* name, int nc, const double* cells,
-                                      const double* boundary, const double* dims) {
-    return self(host)->write(name, nc, cells, boundary, dims);
+int CodedFunctionObject::writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
+                                      const double* dims, int runField) {
+    return self(host)->write(name, nc, cells, boundary, dims, runField != 0);
+}
+
+int CodedFunctionObject::storeFieldCb(void* host, const char* name, int nc, const double* cells, double* boundary) {
+    return self(host)->store(name, nc, cells, boundary);
 }
 
 void CodedFunctionObject::setDeltaTCb(void* host, double dt) {
@@ -195,9 +201,83 @@ int CodedFunctionObject::lookup(const char* name, int* nc, const double** cells,
     return 0;
 }
 
+namespace {
+template <class F>
+struct ValueOf;
+template <class T>
+struct ValueOf<const fv::VolField<T>*> {
+    using type = T;
+};
+template <class T>
+std::vector<T> unflatten(const double* x, std::size_t n) {
+    std::vector<T> r(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if constexpr (std::is_same_v<T, Vec3>)
+            r[i] = Vec3{static_cast<scalar>(x[3 * i]), static_cast<scalar>(x[3 * i + 1]),
+                        static_cast<scalar>(x[3 * i + 2])};
+        else
+            r[i] = static_cast<scalar>(x[i]);
+    }
+    return r;
+}
+template <class T>
+void flatten(const std::vector<T>& v, double* out) {
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if constexpr (std::is_same_v<T, Vec3>) {
+            out[3 * i] = v[i].x;
+            out[3 * i + 1] = v[i].y;
+            out[3 * i + 2] = v[i].z;
+        } else {
+            out[i] = v[i];
+        }
+    }
+}
+}  // namespace
+
+int CodedFunctionObject::store(const char* name, int nc, const double* cells, double* boundary) {
+    const std::size_t nCells = static_cast<std::size_t>(host_.context().nCells());
+    // A field of the run that the code changes (OpenFOAM's primitiveFieldRef
+    // + correctBoundaryConditions): the solver sees the new values.
+    auto apply = [&](auto* f) {
+        using T = typename ValueOf<decltype(f)>::type;
+        auto& m = const_cast<fv::VolField<T>&>(*f);
+        m.setInternal(unflatten<T>(cells, nCells));
+        m.correctBoundaryConditions();
+        flatten(m.boundaryToHost(), boundary);
+        return 1;
+    };
+    if (nc == 1) {
+        if (const fv::volScalarField* f = scalarField(name)) return apply(f);
+    } else if (const fv::volVectorField* f = vectorField(name)) {
+        return apply(f);
+    }
+    return 0;
+}
+
 int CodedFunctionObject::write(const char* name, int nc, const double* cells, const double* boundary,
-                               const double* dims) {
+                               const double* dims, bool runField) {
     const fv::FvContext& ctx = host_.context();
+    if (runField) {
+        // Written with its own boundary conditions (types of the start
+        // time's file when there is one).
+        const bool hasFile = host_.caseRef().hasField(name, host_.startTimeName());
+        auto put = [&](const auto* f) {
+            using T = typename ValueOf<decltype(f)>::type;
+            auto& m = const_cast<fv::VolField<T>&>(*f);
+            m.setInternal(unflatten<T>(cells, static_cast<std::size_t>(ctx.nCells())));
+            m.boundary().assign(unflatten<T>(boundary, static_cast<std::size_t>(ctx.nBoundaryFaces())));
+            if (hasFile)
+                writeField(solvers::toFieldData(m, readStartField(name)));
+            else
+                writeField(solvers::toFieldData(m, dimensionsOf(name)));
+            return 1;
+        };
+        if (nc == 1) {
+            if (const fv::volScalarField* f = scalarField(name)) return put(f);
+        } else if (const fv::volVectorField* f = vectorField(name)) {
+            return put(f);
+        }
+    }
     const std::size_t nCells = static_cast<std::size_t>(ctx.nCells());
     const std::size_t nB = static_cast<std::size_t>(ctx.nBoundaryFaces());
     io::DimensionSet d;
@@ -252,14 +332,15 @@ void CodedFunctionObject::call(int kind) {
     c.patchSize = patchSize_.data();
     c.lookupField = &CodedFunctionObject::lookupField;
     c.writeField = &CodedFunctionObject::writeFieldCb;
+    c.storeField = &CodedFunctionObject::storeFieldCb;
     c.setDeltaT = &CodedFunctionObject::setDeltaTCb;
     c.userTime = &CodedFunctionObject::userTimeCb;
     c.dictEntry = &CodedFunctionObject::dictEntryCb;
     c.endTime = host_.endTime();
     const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
     try {
-        fv::coded::run(entry_, c, "function object " + name_ + " (" + what[kind] + ")", host_.time(),
-                       host_.deltaT(), host_.deltaT0(), host_.timeIndex(), host_.timeName());
+        fv::coded::run(entry_, c, "function object " + name_ + " (" + what[kind] + ")", host_.time(), host_.deltaT(),
+                       host_.deltaT0(), host_.timeIndex(), host_.timeName());
     } catch (...) {
         buffers_ = nullptr;
         throw;

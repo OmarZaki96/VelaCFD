@@ -82,12 +82,18 @@ struct VelaCodedContext {
     // A field of the run: 0 if absent; else nComponents (1, 3), the cell
     // values (nCells), the boundary values (nBoundaryFaces) and the 7
     // dimension exponents. The pointers stay valid until the call returns.
-    int (*lookupField)(void* host, const char* name, int* nComponents, const double** cells,
-                       const double** boundary, const double** dims);
+    int (*lookupField)(void* host, const char* name, int* nComponents, const double** cells, const double** boundary,
+                       const double** dims);
     // Writes a volume field to the current time directory (calculated
     // patches, constraint patches keep their type); 0 on failure.
+    // runField 1: a field of the run, stored there (cells and boundary)
+    // and written with its own boundary conditions.
     int (*writeField)(void* host, const char* name, int nComponents, const double* cells, const double* boundary,
-                      const double* dims);
+                      const double* dims, int runField);
+    // Stores cell values in a field of the run and evaluates its boundary
+    // conditions; the new boundary values (nBoundaryFaces) go to boundary.
+    // 0 if there is no such field.
+    int (*storeField)(void* host, const char* name, int nComponents, const double* cells, double* boundary);
     void (*setDeltaT)(void* host, double deltaT);
     // Time to user time (toUser 1) or back (0): crank angle in engines.
     double (*userTime)(void* host, double t, int toUser);

@@ -209,6 +209,49 @@ inline Ostream& flush(Ostream& os) {
 inline Ostream Info(true);
 inline Ostream Pout(false);
 inline Ostream Warning(true);
+
+// FatalError: `FatalErrorInFunction << ... << exit(FatalError);` stops the
+// run with the message (OpenFOAM's FOAM FATAL ERROR).
+class error {
+public:
+    template <class T>
+    error& operator<<(const T& x) {
+        buf_ << x;
+        return *this;
+    }
+    error& operator<<(Ostream& (*)(Ostream&)) {
+        buf_ << '\n';
+        return *this;
+    }
+    error& operator()(const char* function) {
+        buf_.str("");
+        function_ = function;
+        return *this;
+    }
+    [[noreturn]] void raise() {
+        const std::string m = buf_.str();
+        buf_.str("");
+        throw std::runtime_error("FatalError in " + function_ + ": " + m);
+    }
+
+private:
+    std::ostringstream buf_;
+    std::string function_;
+};
+inline error FatalError;
+inline error FatalIOError;
+struct errorExit {
+    error* e;
+};
+inline errorExit exit(error& e, int = 1) { return {&e}; }
+inline error& operator<<(error&, errorExit x) { x.e->raise(); }
+inline Ostream& warningIn(const char* function) {
+    Warning << "\n--> FOAM Warning : \n    From " << function << "\n";
+    return Warning;
+}
+#define FatalErrorInFunction ::Foam::FatalError(__func__)
+#define FatalIOErrorInFunction(ios) ::Foam::FatalIOError(__func__)
+#define WarningInFunction ::Foam::warningIn(__func__)
 inline constexpr char nl = '\n';
 inline constexpr char tab = '\t';
 
@@ -685,6 +728,21 @@ struct dimensionSet {
             for (int i = 0; i < 7; ++i) e[i] = d[i];
     }
 };
+inline dimensionSet operator*(const dimensionSet& a, const dimensionSet& b) {
+    dimensionSet r;
+    for (int i = 0; i < 7; ++i) r.e[i] = a.e[i] + b.e[i];
+    return r;
+}
+inline dimensionSet operator/(const dimensionSet& a, const dimensionSet& b) {
+    dimensionSet r;
+    for (int i = 0; i < 7; ++i) r.e[i] = a.e[i] - b.e[i];
+    return r;
+}
+inline dimensionSet pow(const dimensionSet& a, scalar p) {
+    dimensionSet r;
+    for (int i = 0; i < 7; ++i) r.e[i] = a.e[i] * p;
+    return r;
+}
 inline const dimensionSet dimless(0, 0, 0);
 inline const dimensionSet dimMass(1, 0, 0);
 inline const dimensionSet dimLength(0, 1, 0);
@@ -705,6 +763,8 @@ class dimensioned {
 public:
     dimensioned(word name, const dimensionSet& d, const T& v) : name_(std::move(name)), dims_(d), value_(v) {}
     dimensioned(word name, const T& v) : name_(std::move(name)), value_(v) {}
+    // An unnamed dimensionless value.
+    explicit dimensioned(const T& v) : name_("constant"), value_(v) {}
     const word& name() const { return name_; }
     const dimensionSet& dimensions() const { return dims_; }
     const T& value() const { return value_; }
@@ -768,22 +828,42 @@ class volField : public Field<T> {
 public:
     using Boundary = GeometricBoundaryField<T>;
     volField(Field<T> v, word name) : Field<T>(std::move(v)), name_(std::move(name)) {}
-    volField(Field<T> v, word name, Boundary b, const dimensionSet& d)
-        : Field<T>(std::move(v)), name_(std::move(name)), boundary_(std::move(b)), dims_(d) {}
+    volField(Field<T> v, word name, Boundary b, const dimensionSet& d, const fvMesh* mesh = nullptr)
+        : Field<T>(std::move(v)), name_(std::move(name)), boundary_(std::move(b)), dims_(d), mesh_(mesh) {}
+    volField(const volField&) = default;
+    volField(volField&&) = default;
     // A copy under another name.
     volField(const IOobject& io, const volField& f)
-        : Field<T>(f), name_(io.name()), boundary_(f.boundary_), dims_(f.dims_) {}
+        : Field<T>(f), name_(io.name()), boundary_(f.boundary_), dims_(f.dims_), mesh_(f.mesh_) {}
+    volField(const word& name, const volField& f)
+        : Field<T>(f), name_(name), boundary_(f.boundary_), dims_(f.dims_), mesh_(f.mesh_) {}
     // A uniform field on the mesh (defined after fvMesh).
     volField(const IOobject& io, const fvMesh& mesh, const dimensioned<T>& v);
 
     const word& name() const { return name_; }
     const dimensionSet& dimensions() const { return dims_; }
+    const fvMesh& mesh() const {
+        if (!mesh_) throw std::runtime_error("field " + name_ + " has no mesh");
+        return *mesh_;
+    }
+    bool hasMesh() const { return mesh_ != nullptr; }
+    const fvMesh* meshPtr() const { return mesh_; }
     Field<T>& primitiveFieldRef() { return *this; }
     const Field<T>& primitiveField() const { return *this; }
     Field<T>& ref() { return *this; }
     const Field<T>& internalField() const { return *this; }
+    const Field<T>& operator()() const { return *this; }
     const Boundary& boundaryField() const { return boundary_; }
     Boundary& boundaryFieldRef() { return boundary_; }
+    // Assignment of values (cells and boundary); the name stays.
+    volField& operator=(const volField& f) {
+        if (this == &f) return *this;
+        checkSizes(*this, f, "=");
+        Field<T>::operator=(static_cast<const Field<T>&>(f));
+        boundary_ = f.boundary_;
+        dims_ = f.dims_;
+        return *this;
+    }
     volField& operator=(const Field<T>& v) {
         Field<T>::operator=(v);
         return *this;
@@ -792,18 +872,33 @@ public:
         Field<T>::operator=(v);
         return *this;
     }
+    volField& operator==(const volField& f) { return *this = f; }
     // gSum(w*field)/gSum(w) over the cells (OpenFOAM's
     // DimensionedField::weightedAverage).
     dimensioned<T> weightedAverage(const Field<scalar>& w) const {
-        return dimensioned<T>("weightedAverage(" + name_ + ")", dims_, gSum(w * static_cast<const Field<T>&>(*this)) / gSum(w));
+        return dimensioned<T>("weightedAverage(" + name_ + ")", dims_,
+                              gSum(w * static_cast<const Field<T>&>(*this)) / gSum(w));
     }
-    // Writes the field to the current time directory (calculated patches).
+    // A field of the run (looked up): its cell values go back to the run
+    // with correctBoundaryConditions() and write().
+    void setRunField(bool r) { runField_ = r; }
+    void setMesh(const fvMesh* m) { mesh_ = m; }
+    // Boundary values from the cell values: for a field of the run, its own
+    // boundary conditions (the cell values are stored in the run first);
+    // calculated values otherwise stay.
+    void correctBoundaryConditions();
+    // Writes the field to the current time directory: a field of the run
+    // with its own boundary conditions (and its values stored in the run),
+    // another field with calculated patches.
     bool write() const;
+    word objectPath() const;
 
 private:
     word name_;
     Boundary boundary_;
     dimensionSet dims_;
+    const fvMesh* mesh_ = nullptr;
+    bool runField_ = false;
 };
 using volScalarField = volField<scalar>;
 using volVectorField = volField<vector>;
@@ -863,8 +958,10 @@ public:
             Cb.push_back(Cf);
             boundary_.emplace_back(c.patchNames[i], c.patchTypes[i], std::move(Cf), std::move(Sf));
         }
-        C_ = volVectorField(Field<vector>(C_), "C", GeometricBoundaryField<vector>(std::move(Cb)), dimLength);
+        C_ = volVectorField(Field<vector>(C_), "C", GeometricBoundaryField<vector>(std::move(Cb)), dimLength, this);
     }
+    fvMesh(const fvMesh&) = delete;
+    fvMesh& operator=(const fvMesh&) = delete;
     const volVectorField& C() const { return C_; }
     const scalarField& V() const { return V_; }
     const scalarField& Vsc() const { return V_; }
@@ -914,7 +1011,8 @@ private:
         for (int i = 0; i < c_->nPatches; ++i)
             b.push_back(detail::readField<T>(bnd ? bnd + nc * c_->patchStart[i] : nullptr, c_->patchSize[i]));
         auto* f = new F(detail::readField<T>(cells, c_->nCells), name, GeometricBoundaryField<T>(std::move(b)),
-                        dimensionSet(dims));
+                        dimensionSet(dims), this);
+        f->setRunField(true);
         cache_.emplace_back(key, std::shared_ptr<void>(f, [](void* p) { delete static_cast<F*>(p); }));
         return f;
     }
@@ -930,28 +1028,289 @@ private:
 
 template <class T>
 volField<T>::volField(const IOobject& io, const fvMesh& mesh, const dimensioned<T>& v)
-    : Field<T>(mesh.nCells(), v.value()), name_(io.name()), dims_(v.dimensions()) {
+    : Field<T>(mesh.nCells(), v.value()), name_(io.name()), dims_(v.dimensions()), mesh_(&mesh) {
     std::vector<Field<T>> b;
     for (label i = 0; i < mesh.boundaryMesh().size(); ++i) b.emplace_back(mesh.boundaryMesh()[i].size(), v.value());
     boundary_ = Boundary(std::move(b));
 }
 
+namespace detail {
+template <class T>
+std::vector<double> flatBoundary(const VelaCodedContext& c, const GeometricBoundaryField<T>& bf, const word& name) {
+    constexpr int nc = nComponents<T>();
+    std::vector<double> bnd(static_cast<std::size_t>(nc * c.nBoundaryFaces), 0.0);
+    for (int i = 0; i < c.nPatches && i < bf.size(); ++i) {
+        if (bf[i].size() != c.patchSize[i])
+            throw std::runtime_error("patch " + word(c.patchNames[i]) + " of " + name + " has " +
+                                     std::to_string(bf[i].size()) + " values for " + std::to_string(c.patchSize[i]) +
+                                     " faces");
+        writeField(bnd.data() + nc * c.patchStart[i], bf[i]);
+    }
+    return bnd;
+}
+inline VelaCodedContext& foContext(const char* what) {
+    VelaCodedContext* c = context();
+    if (!c || !c->writeField) throw std::runtime_error(std::string(what) + ": only in function objects");
+    return *c;
+}
+}  // namespace detail
+
 template <class T>
 bool volField<T>::write() const {
-    VelaCodedContext* c = detail::context();
-    if (!c || !c->writeField) throw std::runtime_error("write(): only function objects can write fields");
-    if (this->size() != c->nCells) throw std::runtime_error("write(): field " + name_ + " is not a cell field");
+    VelaCodedContext& c = detail::foContext("write()");
+    if (this->size() != c.nCells) throw std::runtime_error("write(): field " + name_ + " is not a cell field");
     constexpr int nc = detail::nComponents<T>();
-    std::vector<double> cells(static_cast<std::size_t>(nc * c->nCells)), bnd(static_cast<std::size_t>(nc * c->nBoundaryFaces), 0.0);
+    std::vector<double> cells(static_cast<std::size_t>(nc * c.nCells));
     detail::writeField(cells.data(), static_cast<const Field<T>&>(*this));
-    for (int i = 0; i < c->nPatches && i < boundary_.size(); ++i) {
-        if (boundary_[i].size() != c->patchSize[i])
-            throw std::runtime_error("write(): patch " + word(c->patchNames[i]) + " of " + name_ + " has " +
-                                     std::to_string(boundary_[i].size()) + " values for " +
-                                     std::to_string(c->patchSize[i]) + " faces");
-        detail::writeField(bnd.data() + nc * c->patchStart[i], boundary_[i]);
+    const std::vector<double> bnd = detail::flatBoundary(c, boundary_, name_);
+    return c.writeField(c.host, name_.c_str(), nc, cells.data(), bnd.data(), dims_.e, runField_ ? 1 : 0) != 0;
+}
+
+template <class T>
+void volField<T>::correctBoundaryConditions() {
+    if (!runField_) return;  // calculated patches keep their values
+    VelaCodedContext& c = detail::foContext("correctBoundaryConditions()");
+    constexpr int nc = detail::nComponents<T>();
+    std::vector<double> cells(static_cast<std::size_t>(nc * c.nCells));
+    detail::writeField(cells.data(), static_cast<const Field<T>&>(*this));
+    std::vector<double> bnd(static_cast<std::size_t>(nc * c.nBoundaryFaces), 0.0);
+    if (!c.storeField || !c.storeField(c.host, name_.c_str(), nc, cells.data(), bnd.data()))
+        throw std::runtime_error("correctBoundaryConditions(): no field " + name_ + " in the run");
+    for (int i = 0; i < c.nPatches && i < boundary_.size(); ++i)
+        boundary_[i] = detail::readField<T>(bnd.data() + nc * c.patchStart[i], c.patchSize[i]);
+}
+
+template <class T>
+word volField<T>::objectPath() const {
+    VelaCodedContext* c = detail::context();
+    return word(c && c->timeName ? c->timeName : "") + "/" + name_;
+}
+
+// ------------------------------------------------ volume field arithmetic
+// Results take the values of the operation on the cells and on every
+// boundary face (OpenFOAM's calculated patches), the dimensions of the
+// operation and an expression name.
+namespace detail {
+template <class X>
+struct isVol : std::false_type {};
+template <class T>
+struct isVol<volField<T>> : std::true_type {};
+template <class X>
+struct isDim : std::false_type {};
+template <class T>
+struct isDim<dimensioned<T>> : std::true_type {};
+template <class X>
+constexpr bool isPlain = std::is_arithmetic_v<X> || std::is_same_v<X, vector>;
+
+template <class X>
+decltype(auto) val(const X& x) {
+    if constexpr (isDim<X>::value)
+        return x.value();
+    else
+        return (x);
+}
+template <class X>
+dimensionSet dimsOf(const X& x) {
+    if constexpr (isDim<X>::value || isVol<X>::value)
+        return x.dimensions();
+    else
+        return dimless;
+}
+template <class X>
+word nameOf(const X& x) {
+    if constexpr (isDim<X>::value || isVol<X>::value) {
+        return x.name();
+    } else if constexpr (std::is_arithmetic_v<X>) {
+        std::ostringstream os;
+        os << x;
+        return os.str();
+    } else {
+        return "vector";
     }
-    return c->writeField(c->host, name_.c_str(), nc, cells.data(), bnd.data(), dims_.e) != 0;
+}
+inline dimensionSet opDims(char op, const dimensionSet& a, const dimensionSet& b) {
+    if (op == '*' || op == '&' || op == '^') return a * b;
+    if (op == '/') return a / b;
+    return a;
+}
+template <class X>
+const fvMesh* meshOf(const X& x) {
+    if constexpr (isVol<X>::value)
+        return x.hasMesh() ? &x.mesh() : nullptr;
+    else
+        return nullptr;
+}
+}  // namespace detail
+
+#define VELA_CODED_VOL_BINARY(OP, CH)                                                                         \
+    template <class A, class B>                                                                               \
+    auto operator OP(const volField<A>& a, const volField<B>& b) {                                            \
+        using R = decltype(a[0] OP b[0]);                                                                     \
+        const Field<A>& fa = a;                                                                               \
+        const Field<B>& fb = b;                                                                               \
+        std::vector<Field<R>> bf;                                                                             \
+        for (label i = 0; i < a.boundaryField().size(); ++i)                                                  \
+            bf.push_back(a.boundaryField()[i] OP b.boundaryField()[i]);                                       \
+        return volField<R>(fa OP fb, "(" + a.name() + #CH + b.name() + ")",                                    \
+                           GeometricBoundaryField<R>(std::move(bf)),                                          \
+                           detail::opDims(#CH[0], a.dimensions(), b.dimensions()), a.meshPtr());              \
+    }                                                                                                         \
+    template <class A, class B, class = std::enable_if_t<detail::isPlain<B> || detail::isDim<B>::value>>       \
+    auto operator OP(const volField<A>& a, const B& b) {                                                      \
+        const auto& v = detail::val(b);                                                                       \
+        using R = decltype(a[0] OP v);                                                                        \
+        const Field<A>& fa = a;                                                                               \
+        std::vector<Field<R>> bf;                                                                             \
+        for (label i = 0; i < a.boundaryField().size(); ++i) bf.push_back(a.boundaryField()[i] OP v);         \
+        return volField<R>(fa OP v, "(" + a.name() + #CH + detail::nameOf(b) + ")",                            \
+                           GeometricBoundaryField<R>(std::move(bf)),                                          \
+                           detail::opDims(#CH[0], a.dimensions(), detail::dimsOf(b)), a.meshPtr());           \
+    }                                                                                                         \
+    template <class A, class B, class = std::enable_if_t<detail::isPlain<A> || detail::isDim<A>::value>>       \
+    auto operator OP(const A& a, const volField<B>& b) {                                                      \
+        const auto& v = detail::val(a);                                                                       \
+        using R = decltype(v OP b[0]);                                                                        \
+        const Field<B>& fb = b;                                                                               \
+        std::vector<Field<R>> bf;                                                                             \
+        for (label i = 0; i < b.boundaryField().size(); ++i) bf.push_back(v OP b.boundaryField()[i]);         \
+        return volField<R>(v OP fb, "(" + detail::nameOf(a) + #CH + b.name() + ")",                            \
+                           GeometricBoundaryField<R>(std::move(bf)),                                          \
+                           detail::opDims(#CH[0], detail::dimsOf(a), b.dimensions()), b.meshPtr());           \
+    }
+VELA_CODED_VOL_BINARY(+, +)
+VELA_CODED_VOL_BINARY(-, -)
+VELA_CODED_VOL_BINARY(*, *)
+VELA_CODED_VOL_BINARY(/, |)
+VELA_CODED_VOL_BINARY(&, &)
+VELA_CODED_VOL_BINARY(^, ^)
+#undef VELA_CODED_VOL_BINARY
+
+template <class A>
+volField<A> operator-(const volField<A>& a) {
+    std::vector<Field<A>> bf;
+    for (label i = 0; i < a.boundaryField().size(); ++i) bf.push_back(-a.boundaryField()[i]);
+    return volField<A>(-static_cast<const Field<A>&>(a), "-" + a.name(), GeometricBoundaryField<A>(std::move(bf)),
+                       a.dimensions(), a.meshPtr());
+}
+
+// Functions of volume fields; P: power of the dimensions (0: dimensionless).
+#define VELA_CODED_VOL_UNARY(F, P)                                                                           \
+    template <class A>                                                                                       \
+    auto F(const volField<A>& a) {                                                                           \
+        const Field<A>& fa = a;                                                                              \
+        using R = typename decltype(F(fa))::value_type;                                                      \
+        std::vector<Field<R>> bf;                                                                            \
+        for (label i = 0; i < a.boundaryField().size(); ++i) bf.push_back(F(a.boundaryField()[i]));          \
+        return volField<R>(F(fa), #F "(" + a.name() + ")", GeometricBoundaryField<R>(std::move(bf)),         \
+                           pow(a.dimensions(), P), a.meshPtr());                                             \
+    }
+VELA_CODED_VOL_UNARY(mag, 1)
+VELA_CODED_VOL_UNARY(magSqr, 2)
+VELA_CODED_VOL_UNARY(sqr, 2)
+VELA_CODED_VOL_UNARY(sqrt, 0.5)
+VELA_CODED_VOL_UNARY(cbrt, 1.0 / 3.0)
+VELA_CODED_VOL_UNARY(exp, 0)
+VELA_CODED_VOL_UNARY(log, 0)
+VELA_CODED_VOL_UNARY(log10, 0)
+VELA_CODED_VOL_UNARY(sin, 0)
+VELA_CODED_VOL_UNARY(cos, 0)
+VELA_CODED_VOL_UNARY(tan, 0)
+VELA_CODED_VOL_UNARY(asin, 0)
+VELA_CODED_VOL_UNARY(acos, 0)
+VELA_CODED_VOL_UNARY(atan, 0)
+VELA_CODED_VOL_UNARY(sinh, 0)
+VELA_CODED_VOL_UNARY(cosh, 0)
+VELA_CODED_VOL_UNARY(tanh, 0)
+VELA_CODED_VOL_UNARY(sign, 0)
+VELA_CODED_VOL_UNARY(pos, 0)
+VELA_CODED_VOL_UNARY(pos0, 0)
+VELA_CODED_VOL_UNARY(neg, 0)
+VELA_CODED_VOL_UNARY(normalised, 0)
+#undef VELA_CODED_VOL_UNARY
+
+inline volField<scalar> pow(const volField<scalar>& a, scalar e) {
+    std::vector<Field<scalar>> bf;
+    for (label i = 0; i < a.boundaryField().size(); ++i) bf.push_back(pow(a.boundaryField()[i], e));
+    return volField<scalar>(pow(static_cast<const Field<scalar>&>(a), e), "pow(" + a.name() + ")",
+                            GeometricBoundaryField<scalar>(std::move(bf)), pow(a.dimensions(), e), a.meshPtr());
+}
+
+// dimensioned values: arithmetic with values, dimensioned values and
+// fields (Field results).
+#define VELA_CODED_DIM_BINARY(OP, CH)                                                                        \
+    template <class A, class B>                                                                              \
+    auto operator OP(const dimensioned<A>& a, const dimensioned<B>& b) {                                     \
+        using R = decltype(a.value() OP b.value());                                                          \
+        return dimensioned<R>("(" + a.name() + #CH + b.name() + ")",                                          \
+                              detail::opDims(#CH[0], a.dimensions(), b.dimensions()), a.value() OP b.value()); \
+    }                                                                                                        \
+    template <class A, class B, class = std::enable_if_t<detail::isPlain<B>>>                                 \
+    auto operator OP(const dimensioned<A>& a, const B& b) {                                                  \
+        using R = decltype(a.value() OP b);                                                                  \
+        return dimensioned<R>("(" + a.name() + #CH + detail::nameOf(b) + ")", a.dimensions(), a.value() OP b); \
+    }                                                                                                        \
+    template <class A, class B, class = std::enable_if_t<detail::isPlain<A>>>                                 \
+    auto operator OP(const A& a, const dimensioned<B>& b) {                                                  \
+        using R = decltype(a OP b.value());                                                                  \
+        const dimensionSet d = (#CH[0] == '|') ? dimless / b.dimensions() : b.dimensions();                  \
+        return dimensioned<R>("(" + detail::nameOf(a) + #CH + b.name() + ")", d, a OP b.value());             \
+    }                                                                                                        \
+    template <class A, class B>                                                                              \
+    auto operator OP(const dimensioned<A>& a, const Field<B>& b) {                                           \
+        return a.value() OP b;                                                                               \
+    }                                                                                                        \
+    template <class A, class B>                                                                              \
+    auto operator OP(const Field<A>& a, const dimensioned<B>& b) {                                           \
+        return a OP b.value();                                                                               \
+    }
+VELA_CODED_DIM_BINARY(+, +)
+VELA_CODED_DIM_BINARY(-, -)
+VELA_CODED_DIM_BINARY(*, *)
+VELA_CODED_DIM_BINARY(/, |)
+VELA_CODED_DIM_BINARY(&, &)
+VELA_CODED_DIM_BINARY(^, ^)
+#undef VELA_CODED_DIM_BINARY
+template <class A>
+dimensioned<A> operator-(const dimensioned<A>& a) {
+    return dimensioned<A>("-" + a.name(), a.dimensions(), -a.value());
+}
+inline dimensioned<scalar> sqr(const dimensioned<scalar>& a) {
+    return dimensioned<scalar>("sqr(" + a.name() + ")", pow(a.dimensions(), 2), a.value() * a.value());
+}
+inline dimensioned<scalar> sqrt(const dimensioned<scalar>& a) {
+    return dimensioned<scalar>("sqrt(" + a.name() + ")", pow(a.dimensions(), 0.5), std::sqrt(a.value()));
+}
+inline dimensioned<scalar> pow(const dimensioned<scalar>& a, scalar e) {
+    return dimensioned<scalar>("pow(" + a.name() + ")", pow(a.dimensions(), e), std::pow(a.value(), e));
+}
+template <class A>
+dimensioned<scalar> mag(const dimensioned<A>& a) {
+    return dimensioned<scalar>("mag(" + a.name() + ")", a.dimensions(), mag(a.value()));
+}
+
+// Reductions with an operation object, as OpenFOAM's reduce(x, maxOp<T>()).
+template <class T>
+struct sumOp {};
+template <class T>
+struct minOp {};
+template <class T>
+struct maxOp {};
+template <class T>
+void reduce(T& v, sumOp<T>) {
+    detail::reduce(v, 0);
+}
+template <class T>
+void reduce(T& v, minOp<T>) {
+    detail::reduce(v, 1);
+}
+template <class T>
+void reduce(T& v, maxOp<T>) {
+    detail::reduce(v, 2);
+}
+template <class T, class Op>
+T returnReduce(T v, Op op) {
+    reduce(v, op);
+    return v;
 }
 
 // The equation of a field: diagonal and source of its matrix (source on
