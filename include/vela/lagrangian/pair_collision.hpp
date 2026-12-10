@@ -86,7 +86,7 @@ private:
     // Wall face geometry: centre (face::centre) and unit normal.
     Array<Vec3> faceCentre_, faceNormal_;
     // Cell occupancy (parcel indices by cell, in parcel order).
-    Array<label> occOffsets_, occ_;
+    Array<label> occOffsets_, occ_, occFill_, occTot_;
     Array<label> failed_;
 };
 

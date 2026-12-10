@@ -167,6 +167,38 @@ private:
     scalar gamma_ = 1;
 };
 
+// outletMappedUniformInletHeatAddition (temperature): a fixed value equal
+// to the flux-weighted mean T of `outletPatch` plus Q/(sum(phi) <Cp>)
+// (<Cp> the plain mean over the outlet faces), clipped to [TMin, TMax];
+// the area-weighted outlet mean while the outlet flux is not positive.
+class OutletMappedUniformInletHeatAdditionPatchField : public MixedPatchField<scalar> {
+public:
+    OutletMappedUniformInletHeatAdditionPatchField(const FvContext& ctx, label patchi,
+                                                   const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    label outlet_ = -1;
+    std::string phiName_;
+    double Q_ = 0, TMin_ = 0, TMax_ = 0;
+};
+
+// wallHeatTransfer (temperature): a mixed condition towards the ambient
+// temperature Tinf through a wall heat transfer coefficient alphaWall:
+// refValue = Tinf, refGradient 0, valueFraction = 1/(1 + kappaEff
+// deltaCoeffs/alphaWall), kappaEff = Cp (alpha + alphat) on the face.
+class WallHeatTransferPatchField : public MixedPatchField<scalar> {
+public:
+    WallHeatTransferPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool valueGiven_ = false;
+    Array<scalar> alphaWall_;
+};
+
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
 // valueFraction)*(I - nn).U_P, a blend of a fixed value and slip; the
 // coefficients are those of OpenFOAM's transformFvPatchField with
@@ -529,6 +561,31 @@ public:
 private:
     Vec3 origin_{}, axis_{};
     std::unique_ptr<Function1<scalar>> axial_, radial_, rpm_;
+};
+
+// atmBoundaryLayerInletVelocity / K / Epsilon: inletOutlet conditions whose
+// inlet value is the neutral atmospheric boundary layer profile of
+// Hargreaves and Wright (OpenFOAM's atmBoundaryLayer): with
+// U* = kappa Uref/ln((Zref + z0)/z0) and z = zDir . Cf,
+// U = flowDir U*/kappa ln((z - zGround + z0)/z0), k = U*^2/sqrt(Cmu),
+// epsilon = U*^3/(kappa (z - zGround + z0)). flowDir, zDir, Uref and Zref
+// are Function1s of time, z0 and zGround patch values.
+template <class T>
+class AtmBoundaryLayerInletPatchField : public MixedPatchField<T> {
+public:
+    enum class Quantity { velocity, k, epsilon };
+    AtmBoundaryLayerInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, Quantity q);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::vector<T> profile() const;
+    Quantity q_;
+    std::unique_ptr<Function1<Vec3>> flowDir_, zDir_;
+    std::unique_ptr<Function1<scalar>> Uref_, Zref_;
+    scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09);
+    std::vector<double> z0_, zGround_;
+    std::vector<Vec3> Cf_;
+    bool constant_ = false;
 };
 
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.
@@ -905,6 +962,31 @@ std::vector<T> readPatchValues(const io::Dictionary& dict, const std::string& ke
 // Geometry of a wedge patch from its unit normal: the centre-plane normal
 // is the coordinate axis the wedge normal leans towards, and faceT rotates
 // it onto the wedge normal.
+namespace waves {
+class WaveModel;
+}
+// waveVelocity / waveAlpha (interFoam family): fixed values from the wave
+// model of the patch (vela/fv/wave_models.hpp, constant/waveProperties or
+// the dictionary named by waveDict), updated once per time index.
+class WaveVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    WaveVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    ~WaveVelocityPatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string dictName_;
+};
+class WaveAlphaPatchField : public MixedPatchField<scalar> {
+public:
+    WaveAlphaPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    ~WaveAlphaPatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string dictName_;
+};
+
 void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);
 // Rotation tensor taking unit vector a to unit vector b (R . a = b).
 Tensor rotationTensor(const Vec3& a, const Vec3& b);

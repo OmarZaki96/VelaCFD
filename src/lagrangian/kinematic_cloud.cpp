@@ -17,6 +17,7 @@
 #include <tuple>
 #include <type_traits>
 
+#include "buckets.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -311,6 +312,71 @@ void ParcelArrays::upload(const HostParcels& h) {
     nWall.assign(h.nWall);
     wallPRel.assign(h.wallPRel);
     wallData.assign(h.wallData);
+}
+
+namespace {
+
+// dst becomes dst followed by the records idx[k] (stride values each) of src.
+template <class T>
+void appendRecords(Array<T>& dst, const Array<T>& src, const Array<label>& idx, label m, label stride) {
+    const label n = dst.size();
+    const label add = m * stride;
+    if (add == 0) return;
+    Array<T> out(n + add);
+    if (n > 0) mem::copyBackendToBackend(out.data(), dst.data(), sizeof(T) * static_cast<std::size_t>(n));
+    T* po = out.data() + n;
+    const T* ps = src.data();
+    const label* pi = idx.data();
+    parallel_for(
+        add, VELA_LAMBDA(label e) {
+            const label k = e / stride, j = e - k * stride;
+            po[e] = ps[pi[k] * stride + j];
+        });
+    dst = std::move(out);
+}
+
+}  // namespace
+
+void ParcelArrays::appendKept(const ParcelArrays& o, const std::vector<label>& keepHost) {
+    std::vector<label> sel;
+    for (std::size_t k = 0; k < keepHost.size(); ++k)
+        if (keepHost[k]) sel.push_back(static_cast<label>(k));
+    const label m = static_cast<label>(sel.size());
+    const label total = size() + m;
+    if (m > 0) {
+        if (size() == 0) {
+            nY = o.nY;
+            nSpray = o.nSpray;
+        }
+        const Array<label> idx(sel);
+        appendRecords(state, o.state, idx, m, 1);
+        appendRecords(U, o.U, idx, m, 1);
+        appendRecords(f, o.f, idx, m, 1);
+        appendRecords(angularMomentum, o.angularMomentum, idx, m, 1);
+        appendRecords(torque, o.torque, idx, m, 1);
+        appendRecords(UCorrect, o.UCorrect, idx, m, 1);
+        appendRecords(d, o.d, idx, m, 1);
+        appendRecords(rho, o.rho, idx, m, 1);
+        appendRecords(nParticle, o.nParticle, idx, m, 1);
+        appendRecords(age, o.age, idx, m, 1);
+        appendRecords(T, o.T, idx, m, 1);
+        appendRecords(Cp, o.Cp, idx, m, 1);
+        appendRecords(mass0, o.mass0, idx, m, 1);
+        appendRecords(Y, o.Y, idx, m, o.nY);
+        appendRecords(spray, o.spray, idx, m, o.nSpray);
+        appendRecords(origId, o.origId, idx, m, 1);
+        appendRecords(typeId, o.typeId, idx, m, 1);
+        appendRecords(active, o.active, idx, m, 1);
+        appendRecords(nPair, o.nPair, idx, m, 1);
+        appendRecords(pairId, o.pairId, idx, m, kPairRecords);
+        appendRecords(pairData, o.pairData, idx, m, kPairRecords);
+        appendRecords(nWall, o.nWall, idx, m, 1);
+        appendRecords(wallPRel, o.wallPRel, idx, m, kWallRecords);
+        appendRecords(wallData, o.wallData, idx, m, kWallRecords);
+    }
+    if (keep.size() != total) keep.resize(total);
+    label* pk = keep.data();
+    parallel_for(total, VELA_LAMBDA(label i) { pk[i] = 1; });
 }
 
 // A new parcel's host data (no collision state).
@@ -885,6 +951,11 @@ void KinematicCloud::readProperties() {
     const std::string rel = "constant/" + name_ + "Properties";
     const io::Dictionary& sol = dict.subDict("solution");
     active_ = sol.getOrDefault<bool>("active", true);
+    if (!active_) {
+        // OpenFOAM reads nothing else of an inactive cloud (no models).
+        coupled_ = false;
+        return;
+    }
     coupled_ = sol.get<bool>("coupled");
     if (coupled_) {
         // sourceTerms schemes: U semiImplicit|explicit <relaxation>.
@@ -1590,25 +1661,17 @@ void KinematicCloud::accumulateSources(const ParcelArrays& P) {
     // KinematicParcel::calc adds each sub-step's source to its cell as the
     // parcels move one after the other: per cell, in parcel order and then
     // sub-step order.
-    const auto nh = P.srcN.toHost();
-    std::size_t total = 0;
-    for (label k : nh) total += static_cast<std::size_t>(k);
-    if (total == 0) return;
-    const auto ch = P.srcCell.toHost();
-    std::vector<label> cellOf, entry;
-    cellOf.reserve(total);
-    entry.reserve(total);
-    for (std::size_t i = 0; i < nh.size(); ++i)
-        for (label k = 0; k < nh[i]; ++k) {
-            const std::size_t at = i * kSourceSlots + static_cast<std::size_t>(k);
-            cellOf.push_back(ch[at]);
-            entry.push_back(static_cast<label>(at));
-        }
+    // The lists are built on the device: slot at = i*kSourceSlots + k (k <
+    // srcN[i]) under cell srcCell[at], ascending slots per cell.
     const label nc = mesh_.mesh().nCells;
-    std::vector<label> off, list;
-    cellLists(cellOf, nc, off, list, &entry);
-    srcOffsets_.assign(off);
-    srcList_.assign(list);
+    {
+        const label* sn = P.srcN.data();
+        const label* sc = P.srcCell.data();
+        detail::deviceBuckets(
+            P.size() * kSourceSlots, nc,
+            VELA_LAMBDA(label at) { return at % kSourceSlots < sn[at / kSourceSlots] ? sc[at] : label(-1); },
+            srcOffsets_, srcList_, srcFill_, srcTot_);
+    }
     const label* o = srcOffsets_.data();
     const label* l = srcList_.data();
     const Vec3* su = P.srcU.data();
@@ -2393,12 +2456,9 @@ void KinematicCloud::inject(double time, double deltaT) {
         Array<scalar> tt(lagDt);
         move(np, 0, true, false, &tt);
         // Kept parcels join the cloud (typeId = injector id).
-        const HostParcels moved = np.download();
-        const auto kp = np.keep.toHost();
-        HostParcels all = parcels_.download();
-        for (std::size_t k = 0; k < moved.size(); ++k)
-            if (kp[k]) all.append(moved, k);
-        parcels_.upload(all);
+        // Kept parcels are appended on the device (no round trip of the
+        // whole cloud).
+        parcels_.appendKept(np, np.keep.toHost());
     }
     for (std::size_t ii = 0; ii < injectors_.size(); ++ii)
         if (injAdded[ii] > 0)
@@ -2742,6 +2802,134 @@ void writeList(const std::string& path, const std::string& cls, const std::strin
 
 }  // namespace
 
+std::vector<Vec3> KinematicCloud::cartesianPositions(const std::vector<TrackState>& st) const {
+    const TrackMesh& tm = mesh_;
+    const PolyMesh& pm = tm.mesh();
+    std::vector<Vec3> out;
+    out.reserve(st.size());
+    for (const TrackState& s : st) {
+        const label* f = pm.face(s.tetFace);
+        const label nfv = pm.faceSize(s.tetFace);
+        label base = tm.tetBasePtIs()[static_cast<std::size_t>(s.tetFace)];
+        if (base < 0) base = 0;
+        label fp = (s.tetPt + base) % nfv, op = fp == nfv - 1 ? 0 : fp + 1;
+        if (pm.owner[static_cast<std::size_t>(s.tetFace)] != s.cell) std::swap(fp, op);
+        const Vec3 c = tm.geometry().cellCentres[static_cast<std::size_t>(s.cell)];
+        const Vec3 b = pm.points[static_cast<std::size_t>(f[base])], v1 = pm.points[static_cast<std::size_t>(f[fp])],
+                   v2 = pm.points[static_cast<std::size_t>(f[op])];
+        out.push_back(Vec3{baryDot(c.x, b.x, v1.x, v2.x, s.y), baryDot(c.y, b.y, v1.y, v2.y, s.y),
+                           baryDot(c.z, b.z, v1.z, v2.z, s.y)});
+    }
+    return out;
+}
+
+// v1912 KinematicCloud::writeObjects (what dataCloud and vtkCloud read):
+// particle (origProc, origId; position), KinematicParcel, CollidingParcel,
+// MPPICParcel, ThermoParcel, ReactingParcel (mass0 and the mass fractions,
+// only when the cloud has parcels), ReactingMultiphaseParcel (the
+// component fractions times their phase fraction; no mass0) and
+// SprayParcel fields.
+KinematicCloud::Objects KinematicCloud::objects() const {
+    Objects o;
+    const HostParcels h = parcels_.download();
+    const std::size_t np = h.size();
+    o.positions = cartesianPositions(h.state);
+    auto dbl = [](const std::vector<scalar>& v) { return std::vector<double>(v.begin(), v.end()); };
+    o.labels.push_back({"origProc", std::vector<label>(np, 0)});
+    o.labels.push_back({"origId", h.origId});
+    o.labels.push_back({"active", h.active});
+    o.labels.push_back({"typeId", h.typeId});
+    o.scalars.push_back({"nParticle", dbl(h.nParticle)});
+    o.scalars.push_back({"d", dbl(h.d)});
+    o.scalars.push_back({"dTarget", std::vector<double>(np, 0.0)});
+    o.vectors.push_back({"U", h.U});
+    o.scalars.push_back({"rho", dbl(h.rho)});
+    o.scalars.push_back({"age", dbl(h.age)});
+    o.scalars.push_back({"tTurb", std::vector<double>(np, 0.0)});
+    o.vectors.push_back({"UTurb", std::vector<Vec3>(np)});
+    if (colliding_) {
+        o.vectors.push_back({"f", h.f});
+        o.vectors.push_back({"angularMomentum", h.angularMomentum});
+        o.vectors.push_back({"torque", h.torque});
+    }
+    if (mppic_) o.vectors.push_back({"UCorrect", h.UCorrect});
+    if (reacting_.kind != CloudKind::kinematic) {
+        o.scalars.push_back({"T", dbl(h.T)});
+        o.scalars.push_back({"Cp", dbl(h.Cp)});
+        const std::size_t nY = static_cast<std::size_t>(h.nY);
+        auto column = [&](std::size_t j) {
+            std::vector<double> v(np);
+            for (std::size_t k = 0; k < np; ++k) v[k] = h.Y[k * nY + j];
+            return v;
+        };
+        if (reacting_.kind == CloudKind::reactingMultiphase) {
+            if (np > 0)
+                for (std::size_t ph = 0; ph < reacting_.phases.size(); ++ph) {
+                    const CompositionPhase& p = reacting_.phases[ph];
+                    const auto o0 = static_cast<std::size_t>(reacting_.phaseOffset(static_cast<int>(ph)));
+                    const std::vector<double> phase = column(ph);
+                    for (std::size_t i = 0; i < p.names.size(); ++i) {
+                        std::vector<double> v = column(o0 + i);
+                        for (std::size_t k = 0; k < np; ++k) v[k] = v[k] * phase[k];
+                        o.scalars.push_back({"Y" + p.names[i] + p.stateLabel(), std::move(v)});
+                    }
+                }
+        } else if (np > 0) {
+            o.scalars.push_back({"mass0", dbl(h.mass0)});
+            for (std::size_t ph = 0; ph < reacting_.phases.size(); ++ph) {
+                const CompositionPhase& p = reacting_.phases[ph];
+                const auto o0 = static_cast<std::size_t>(reacting_.phaseOffset(static_cast<int>(ph)));
+                for (std::size_t i = 0; i < p.names.size(); ++i)
+                    o.scalars.push_back({"Y" + p.names[i] + p.stateLabel(), column(o0 + i)});
+            }
+        }
+    }
+    if (reacting_.spray) {
+        auto column = [&](int j) {
+            std::vector<double> v(np);
+            for (std::size_t k = 0; k < np; ++k) v[k] = h.spray[k * kSprayFields + static_cast<std::size_t>(j)];
+            return v;
+        };
+        const std::pair<const char*, int> cols[] = {{"d0", spD0},           {"sigma", spSigma},
+                                                    {"mu", spMu},           {"liquidCore", spLiquidCore},
+                                                    {"KHindex", spKHindex}, {"y", spY},
+                                                    {"yDot", spYDot},       {"tc", spTc},
+                                                    {"ms", spMs},           {"injector", spInjector},
+                                                    {"tMom", spTMom},       {"user", spUser}};
+        for (const auto& [n, j] : cols) o.scalars.push_back({n, column(j)});
+        std::vector<Vec3> p0(np);
+        for (std::size_t k = 0; k < np; ++k)
+            p0[k] = Vec3{h.spray[k * kSprayFields + spPos0x], h.spray[k * kSprayFields + spPos0y],
+                         h.spray[k * kSprayFields + spPos0z]};
+        o.vectors.push_back({"position0", std::move(p0)});
+    }
+    return o;
+}
+
+// KinematicCloud::nParcels, massInSystem, Dmax and Dij (cloudInfo).
+KinematicCloud::Summary KinematicCloud::summary() const {
+    const auto nP = parcels_.nParticle.toHost();
+    const auto d = parcels_.d.toHost();
+    const auto rho = parcels_.rho.toHost();
+    Summary s;
+    s.nParcels = static_cast<label>(nP.size());
+    double dmax = -1e300, s1 = 0, s0 = 0, s3 = 0, s2 = 0;
+    for (std::size_t k = 0; k < nP.size(); ++k) {
+        const double dk = d[k], n = nP[k];
+        s.mass += n * (double(rho[k]) * (kPi / 6 * (dk * dk * dk)));
+        dmax = std::max(dmax, dk);
+        s1 += n * std::pow(dk, 1.0);
+        s0 += n * std::pow(dk, 0.0);
+        s3 += n * std::pow(dk, 3.0);
+        s2 += n * std::pow(dk, 2.0);
+    }
+    constexpr double kVSmall = 1e-300;
+    s.Dmax = std::max(0.0, dmax);
+    s.D10 = s1 / std::max(s0, kVSmall);
+    s.D32 = s3 / std::max(s2, kVSmall);
+    return s;
+}
+
 void KinematicCloud::write(const std::string& dir, int prec) const {
     const std::string loc = dir.substr(dir.find_last_of('/') + 1) + "/lagrangian/" + name_;
     const std::string out = dir + "/lagrangian/" + name_;
@@ -2755,7 +2943,6 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     const auto oid = parcels_.origId.toHost();
     const auto tid = parcels_.typeId.toHost();
     const auto act = parcels_.active.toHost();
-    const TrackMesh& tm = mesh_;
     const std::string cls = "Cloud<basicKinematicCollidingParcel>";
     auto vec = [prec](const Vec3& v) {
         return "(" + fmt(v.x, prec) + " " + fmt(v.y, prec) + " " + fmt(v.z, prec) + ")";
@@ -2766,21 +2953,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     {
         // positions need the Cartesian position: computed on the host.
         std::vector<std::string> pos;
-        const PolyMesh& pm = tm.mesh();
-        for (const TrackState& s : st) {
-            const label* f = pm.face(s.tetFace);
-            const label nfv = pm.faceSize(s.tetFace);
-            label base = tm.tetBasePtIs()[static_cast<std::size_t>(s.tetFace)];
-            if (base < 0) base = 0;
-            label fp = (s.tetPt + base) % nfv, op = fp == nfv - 1 ? 0 : fp + 1;
-            if (pm.owner[static_cast<std::size_t>(s.tetFace)] != s.cell) std::swap(fp, op);
-            const Vec3 c = tm.geometry().cellCentres[static_cast<std::size_t>(s.cell)];
-            const Vec3 b = pm.points[static_cast<std::size_t>(f[base])],
-                       v1 = pm.points[static_cast<std::size_t>(f[fp])], v2 = pm.points[static_cast<std::size_t>(f[op])];
-            const Vec3 x{baryDot(c.x, b.x, v1.x, v2.x, s.y), baryDot(c.y, b.y, v1.y, v2.y, s.y),
-                         baryDot(c.z, b.z, v1.z, v2.z, s.y)};
-            pos.push_back(vec(x) + " " + std::to_string(s.cell));
-        }
+        const std::vector<Vec3> xs = cartesianPositions(st);
+        for (std::size_t k = 0; k < st.size(); ++k) pos.push_back(vec(xs[k]) + " " + std::to_string(st[k].cell));
         writeList(out + "/positions", cls, loc, "positions", pos, [](const std::string& x) { return x; });
         std::vector<std::string> co;
         for (const TrackState& s : st)

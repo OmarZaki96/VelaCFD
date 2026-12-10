@@ -19,6 +19,7 @@
 
 #include "types.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::functionObjects {
@@ -374,6 +375,7 @@ FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
     host_.functionObjectsByName.clear();
+    host_.functionObjectClouds.clear();
 }
 
 void FunctionObjectList::execute() {
@@ -384,6 +386,28 @@ void FunctionObjectList::execute() {
         if (it->writeControl.check(host_)) it->fo->write();
     }
     for (auto& it : items_) it->fo->afterStep();
+    if (host_.writeTime()) writeState();
+}
+
+void FunctionObjectList::writeState() const {
+    std::string body;
+    for (const auto& it : items_) {
+        const std::string e = it->fo->stateEntry();
+        if (e.empty()) continue;
+        if (!body.empty()) body += "\n";
+        body += e;
+    }
+    if (body.empty() || !parallel::master()) return;
+    const std::string& tn = host_.timeName();
+    io::WriteOptions opts;
+    opts.precision = std::max(1, host_.caseRef().control().writePrecision);
+    const std::string dir = host_.caseRef().dataDir() + "/" + tn + "/uniform/functionObjects";
+    std::filesystem::create_directories(dir);
+    io::writeFileContents(
+        dir + "/functionObjectProperties",
+        io::fileHeader("dictionary", tn + "/uniform/functionObjects", "functionObjectProperties", opts) + body +
+            io::fileFooter(),
+        false);
 }
 
 void FunctionObjectList::end() {
@@ -444,20 +468,25 @@ std::vector<std::string> availableTypes() {
                                   "mapFields",
                                   "PecletNo",
                                   "Q",
+                                  "XiReactionRate",
                                   "abort",
                                   "add",
                                   "blendingFactor",
+                                  "cloudInfo",
                                   "columnAverage",
                                   "components",
                                   "continuityError",
+                                  "dataCloud",
                                   "ddt",
                                   "ddt2",
                                   "derivedFields",
+                                  "dsmcFields",
                                   "div",
                                   "energySpectrum",
                                   "energyTransport",
                                   "ensightWrite",
                                   "enstrophy",
+                                  "extractEulerianParticles",
                                   "fieldAverage",
                                   "fieldCoordinateSystemTransform",
                                   "fieldExtents",
@@ -471,6 +500,7 @@ std::vector<std::string> availableTypes() {
                                   "grad",
                                   "heatTransferCoeff",
                                   "histogram",
+                                  "icoUncoupledKinematicCloud",
                                   "lambVector",
                                   "limitFields",
                                   "patchProbes",
@@ -478,21 +508,27 @@ std::vector<std::string> availableTypes() {
                                   "magSqr",
                                   "momentum",
                                   "nearWallFields",
+                                  "particleDistribution",
                                   "pressure",
                                   "probes",
                                   "processorField",
                                   "proudmanAcousticPower",
+                                  "psiReactionThermoMoleFractions",
+                                  "psiSpecieReactionRates",
                                   "randomise",
                                   "readFields",
                                   "removeRegisteredObject",
                                   "reference",
                                   "regionSizeDistribution",
                                   "residuals",
+                                  "rhoReactionThermoMoleFractions",
+                                  "rhoSpecieReactionRates",
                                   "runTimeControl",
                                   "scalarTransport",
                                   "setFlow",
                                   "setTimeStep",
                                   "sets",
+                                  "sixDoFRigidBodyState",
                                   "solverInfo",
                                   "stabilityBlendingFactor",
                                   "streamLine",
@@ -510,6 +546,7 @@ std::vector<std::string> availableTypes() {
                                   "valueAverage",
                                   "volFieldValue",
                                   "vorticity",
+                                  "vtkCloud",
                                   "vtkWrite",
                                   "wallBoundedStreamLine",
                                   "wallHeatFlux",
@@ -556,6 +593,18 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "DESModelRegions") return std::make_unique<DESModelRegions>(host, name, dict);
     if (type == "fluxSummary") return std::make_unique<FluxSummary>(host, name, dict);
     if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
+    if (type == "psiReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, false);
+    if (type == "rhoReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, true);
+    if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
+    if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
+    if (type == "cloudInfo") return std::make_unique<CloudInfo>(host, name, dict);
+    if (type == "dsmcFields") return std::make_unique<DsmcFields>(host, name, dict);
+    if (type == "dataCloud") return std::make_unique<DataCloud>(host, name, dict);
+    if (type == "vtkCloud") return std::make_unique<VtkCloud>(host, name, dict);
+    if (type == "particleDistribution") return std::make_unique<ParticleDistribution>(host, name, dict);
+    if (type == "icoUncoupledKinematicCloud") return std::make_unique<IcoUncoupledKinematicCloud>(host, name, dict);
+    if (type == "psiSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, false);
+    if (type == "rhoSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, true);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
     if (type == "removeRegisteredObject") return std::make_unique<RemoveRegisteredObject>(host, name, dict);
     if (type == "fieldValueDelta") return std::make_unique<FieldValueDelta>(host, name, dict);
@@ -574,6 +623,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
+    if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
     if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
