@@ -43,6 +43,7 @@ struct PatchRule {
     scalar e = 1, mu = 0;
     int wall = 0;        // wallPolyPatch
     int constraint = 0;  // symmetry, wedge, cyclic
+    int symmetry = 0;    // symmetry, symmetryPlane: particle::hitSymmetryPatch
     int handled = 0;
     int group = -1;  // statistics entry of the interaction model
 };

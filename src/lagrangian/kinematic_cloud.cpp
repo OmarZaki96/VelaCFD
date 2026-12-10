@@ -2527,6 +2527,9 @@ void KinematicCloud::readProperties() {
         rulesHost_[i].wall = t == "wall";
         rulesHost_[i].constraint = t == "empty" || t == "processor" || t == "symmetry" || t == "symmetryPlane" ||
                                    t == "wedge" || t.rfind("cyclic", 0) == 0 || t.rfind("processor", 0) == 0;
+        // particle::hitSymmetryPatch reflects U (a colliding parcel's force,
+        // angular momentum and torque too: not done, refused on a hit).
+        rulesHost_[i].symmetry = (t == "symmetry" || t == "symmetryPlane") && !colliding_;
     }
     auto interactionKind = [&](const std::string& type, const std::string& where) {
         if (type == "rebound") return 2;
@@ -3337,8 +3340,20 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     if (!ok) break;
                                     continue;
                                 }
+                                if (r.symmetry) {
+                                    // particle::hitSymmetryPatch: U = (I - 2 nf nf) & U
+                                    // with the face triangle's unit normal.
+                                    const Vec3 nf = faceTriUnitNormal(m, s);
+                                    const Vec3 n2{scalar(2.0) * nf.x, scalar(2.0) * nf.y, scalar(2.0) * nf.z};
+                                    const scalar txx = 1 - n2.x * nf.x, txy = 0 - n2.x * nf.y, txz = 0 - n2.x * nf.z;
+                                    const scalar tyx = 0 - n2.y * nf.x, tyy = 1 - n2.y * nf.y, tyz = 0 - n2.y * nf.z;
+                                    const scalar tzx = 0 - n2.z * nf.x, tzy = 0 - n2.z * nf.y, tzz = 1 - n2.z * nf.z;
+                                    Up = Vec3{txx * Up.x + txy * Up.y + txz * Up.z, tyx * Up.x + tyy * Up.y + tyz * Up.z,
+                                              tzx * Up.x + tzy * Up.y + tzz * Up.z};
+                                    continue;
+                                }
                                 if (r.constraint) {
-                                    ok = false;  // symmetry, wedge, cyclic: not implemented
+                                    ok = false;  // wedge, cyclic: not implemented
                                     break;
                                 }
                                 if (!r.wall) keepP = false;
@@ -3426,7 +3441,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     if (disp || brkRnd) rnd_ = rndDevice_.toHost()[0];
     if (failCode)
         throw std::runtime_error("cloud " + name_ +
-                                 ": particle tracking failed (a parcel reached a constraint patch, which is not "
+                                 ": particle tracking failed (a parcel reached a wedge or cyclic patch, which is not "
                                  "supported yet, or the mesh topology is broken)");
     // Patch interaction statistics (PatchInteractionModel escapes, and the
     // interaction model's escape and stick counters), in parcel order.

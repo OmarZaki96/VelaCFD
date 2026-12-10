@@ -85,7 +85,7 @@ private:
     // coalChemistryFoam: the limestone cloud (basicThermoCloud).
     std::unique_ptr<lagrangian::KinematicCloud> limestone_;
     std::unique_ptr<fv::volScalarField> rhoEffL_, pDyn_;
-    Array<scalar> aDisp_, EDisp_, rhoEffTmp_;
+    Array<scalar> aDisp_, EDisp_, rhoEffTmp_, hsSum_;
     Array<scalar> Cpc_, kappac_, rhoP_, muP_;
     // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
     Array<scalar> rhoSrc_, Srho_;

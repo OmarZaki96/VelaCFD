@@ -101,6 +101,10 @@ point constraints: on symmetry and symmetryPlane patches a point value is
 replaced by the mean of itself and its mirror image, and the points on the
 edges between those and other patches take the combined constraint.
 
+A parcel that reaches a symmetry or symmetryPlane patch is reflected
+(`U = (I - 2 n n) & U` with the face's normal, as OpenFOAM's
+`hitSymmetryPatch`) and tracks on; colliding parcels are not (refused).
+
 Refused by name (`unsupported [...]`): steady clouds,
 other forces, injection models, size distributions and interaction models,
 the `particleTrap` cloud function and `particleCollector` with
@@ -421,6 +425,11 @@ The pressure equation is the legacy transonic form (`transonic yes`):
 `ddt(psi, p) + div(phid, p) - laplacian(rho rAU, p) == Srho`, with the
 coal's mass source; non-transonic cases use sprayFoam's.
 
+Local time stepping (`ddtSchemes { default localEuler; }`) follows v1912's
+coalChemistryFoam `setRDeltaT.H`, reactingParcelFoam's with the enthalpy
+sources of both clouds; the clouds then track as steady clouds
+(`calcFrequency`, `maxTrackTime`, a `massFlowRate` for the injectors).
+
 - `coalCloud1` is a reacting multiphase cloud (gas, liquid and solid
   phases, the solids from `SLGThermo`: `C`, `ash`, `CaCO3` or a
   `solids` dictionary) with `constantRateDevolatilisation` (volatiles
@@ -627,7 +636,10 @@ round-off). With devolatilisation 400 times faster the char burns from
 round-off reaches it at 5e-7, everything else stays within 1e-7. A
 restart from OpenFOAM's 2 ms output matches as well, and a 0.1% change of
 the limestone's heat capacity or a 0.5% change of the burnout rate
-constant must fail the comparison.
+constant must fail the comparison. The ignition case with local time
+stepping and steady clouds (parcels reflected at the symmetry plane)
+matches for 10 iterations to about 1e-12, the logged time scales
+included.
 
 `tests/lagrangian/simple_coal_validation.sh <build-dir>` runs
 simpleCoalParcelFoam on a case the gate builds, as v1912 has no tutorial

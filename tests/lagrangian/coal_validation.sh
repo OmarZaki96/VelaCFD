@@ -30,6 +30,8 @@
 #             round-off reaches it at 1e-8: everything to 1e-5 (Qdot and
 #             the species 1e-4).
 #   restart   burnout restarted at 2 ms from OpenFOAM's output, to 4 ms.
+#   lts       ignition with local time stepping (localEuler) and steady
+#             cloud tracking, 10 iterations (see below).
 #
 # Must-fail controls (VelaCFD copies): limestone Cp0 900 -> 900.9 against
 # ignition, and the surface reaction's C2 0.002 -> 0.00201 against burnout.
@@ -247,6 +249,77 @@ done
 runOF "$WORK/restart"
 runVela "$WORK/restart_vela"
 compareCase restart 1e-5 1e-4 1e-5 1e-5 1e-5
+
+# Local time stepping (ddtSchemes localEuler, coalChemistryFoam's
+# setRDeltaT.H: flow scale with maxCo 1 and maxDeltaT 1e-4, temperature
+# scale from Qdot and both clouds' hsTrans, smoothing 0.1, damping 0.2):
+# the ignition case with steady cloud tracking (forced by LTS;
+# calcFrequency 1, maxTrackTime 4 ms so the coal devolatilises, steady
+# injection 1e-4 kg/s), the ignition source on throughout, 10 iterations.
+# Parcels reach the symmetry plane (reflected). Later iterations are not
+# compared: from the 12th a threshold event in a parcel (VelaCFD alone
+# moves devolatilisation 1% there for a 2.5e-11 change of the initial T)
+# makes the codes part. Steady clouds keep no parcels, so the carrier
+# fields (rDeltaT included), the cloud sources, the cloud summaries and
+# the "Time scales" lines are compared, to 1e-9 (typical 1e-12).
+mk lts "$base"
+edit "$WORK/lts/system/fvSchemes" "re.sub(r'(ddtSchemes\s*\{\s*default\s+)\w+;', r'\g<1>localEuler;', s)"
+edit "$WORK/lts/system/fvSolution" "re.sub(r'(\nPIMPLE\s*\{)', r'\1\n    maxCo 1;\n    maxDeltaT 1e-4;', s)"
+cd_=$WORK/lts/system/controlDict
+edit "$cd_" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime 10;', s)"
+edit "$cd_" "re.sub(r'\ndeltaT\s+[^;]*;', '\ndeltaT 1;', s)"
+edit "$cd_" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval 5;', s)"
+edit "$WORK/lts/constant/fvOptions" "re.sub(r'(\n\s*duration\s+)0\.4;', r'\g<1>1e6;', s)"
+for c in coalCloud1 limestoneCloud1; do
+    p=$WORK/lts/constant/${c}Properties
+    edit "$p" "re.sub(r'(\n\s*sourceTerms\s*\{)', r'\n    calcFrequency 1;\n    maxTrackTime 4e-3;\1\n        resetOnStartup false;', s, count=1)"
+    edit "$p" "re.sub(r'(\n\s*parcelBasisType\s+mass;)', r'\1\n            massFlowRate constant 1e-4;', s)"
+done
+mk lts_vela "$WORK/lts"
+mk control_lts "$WORK/lts"
+edit "$WORK/control_lts/constant/limestoneCloud1Properties" "re.sub(r'(\n\s*Cp0\s+)900;', r'\g<1>900.9;', s)"
+runOF "$WORK/lts"
+runVela "$WORK/lts_vela"
+runVela "$WORK/control_lts"
+nonzero "$WORK/lts/log.of" "Mass transfer devolatilisation"
+timeScales() {  # of-log vela-log tol: the Flow/Temperature/Overall lines of every iteration
+    python3 - "$@" <<'PY2'
+import re, sys
+num = r"-?\d+\.?\d*(?:e[-+]?\d+)?"
+def lines(p):
+    # The Temperature maximum comes from cells with Qdot near zero (1e-120):
+    # only its minimum is compared.
+    out = []
+    for l in open(p):
+        m = re.match(r"\s+(Flow|Temperature|Overall)\s+=", l)
+        if m:
+            x = [float(v) for v in re.findall(num, l.split("=", 1)[1])]
+            out.append(x[:1] if m.group(1) == "Temperature" else x)
+    return out
+a, b = lines(sys.argv[1]), lines(sys.argv[2])
+if len(a) != len(b) or not a:
+    sys.exit("  time scales: %d vs %d lines" % (len(a), len(b)))
+w = max(abs(u - v) / max(abs(u), 1e-300) for x, y in zip(a, b) for u, v in zip(x, y))
+print("  time scales: %d lines, max relative difference %.3e" % (len(a), w))
+sys.exit(0 if w <= float(sys.argv[3]) else 1)
+PY2
+}
+ok=1
+for t in 5 10; do
+    echo "-- lts, iteration $t"
+    compareFields "$WORK/lts/$t" "$WORK/lts_vela/$t" 1e-9 1e-9 1e-9 || ok=0
+done
+compareLog "$WORK/lts/log.of" "$WORK/lts_vela/log.vela" 1e-9 || ok=0
+timeScales "$WORK/lts/log.of" "$WORK/lts_vela/log.vela" 1e-9 || ok=0
+[ "$ok" = 1 ] && echo "== lts: PASS" || { echo "== lts: FAIL"; fail=1; }
+echo "-- control_lts (VelaCFD), must FAIL"
+if compareFields "$WORK/lts/10" "$WORK/control_lts/10" 1e-9 1e-9 1e-9 >/dev/null &&
+    compareLog "$WORK/lts/log.of" "$WORK/control_lts/log.vela" 1e-9 >/dev/null; then
+    echo "== control_lts: the comparison did not detect the change"
+    fail=1
+else
+    echo "== control_lts: detected (PASS)"
+fi
 
 for c in control_Cp0:ignition control_C2:burnout; do
     ctl=${c%%:*} ref=${c#*:}

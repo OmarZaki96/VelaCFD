@@ -48,7 +48,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                             : heterogeneous() ? "reactingHeterogenousParcelFoam"
                                           : "reactingParcelFoam";
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
-    if (lts_ && (!parcelFoam || heterogeneous()))
+    if (lts_ && ((!parcelFoam && !(coal && !simple)) || heterogeneous()))
         io::refuse("ddtSchemes", app + ": local time stepping (localEuler) is not supported yet");
     if (parallel::active())
         io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
@@ -797,9 +797,21 @@ int ReactingParcelSolver::run() {
     while (time_->running()) {
         if (lts_) {
             // reactingParcelFoam's setRDeltaT.H (the cloud's enthalpy source
-            // of its last evolve).
+            // of its last evolve); coalChemistryFoam's adds the limestone
+            // cloud's.
+            const label nc = ctx_->nCells();
             const Array<scalar>& hs = cloud_->hsTrans();
-            setRDeltaTReacting(true, hs.size() == ctx_->nCells() ? hs.data() : nullptr);
+            const Array<scalar>* hs2 = limestone_ ? &limestone_->hsTrans() : nullptr;
+            if (hs2 && hs2->size() == nc) {
+                if (hsSum_.size() != nc) hsSum_ = Array<scalar>(nc);
+                scalar* o = hsSum_.data();
+                const scalar* a = hs.size() == nc ? hs.data() : nullptr;
+                const scalar* b = hs2->data();
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (a ? a[c] : scalar(0)) + b[c]; });
+                setRDeltaTReacting(true, hsSum_.data());
+            } else {
+                setRDeltaTReacting(true, hs.size() == nc ? hs.data() : nullptr);
+            }
         } else {
             courantNumberRho(mean, co);
             log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
