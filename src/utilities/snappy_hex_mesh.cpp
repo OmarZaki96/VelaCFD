@@ -2460,6 +2460,128 @@ MeshEdges meshEdgesOf(const PolyMesh& m) {
     return me;
 }
 
+// motionSmootherAlgo::modifyMotionPoints: twoDPointCorrector on 2-D meshes
+// (empty patches; nGeometricD 2). Plane normal and normal edges come from the
+// mesh at the first call.
+struct TwoDCorrector {
+    int twoDRequired = -1;  // -1: not yet known
+    Vec3 twoDNormal{};
+    std::vector<label> twoDEdges;
+    static void geometricD(const PolyMesh& mesh, std::array<int, 3>& dirs) {
+        dirs = {1, 1, 1};
+        Vec3 emptyDir{0, 0, 0};
+        bool anyEmpty = false;
+        const MeshGeometry g = computeGeometry(mesh);
+        for (const Patch& pt : mesh.patches) {
+            if (pt.size == 0) continue;
+            if (pt.type == "wedge") io::refuse(kTool, "snapping meshes with wedge patches");
+            if (pt.type != "empty") continue;
+            anyEmpty = true;
+            Vec3 sum{0, 0, 0};
+            for (label i = 0; i < pt.size; ++i) {
+                const Vec3& a = g.faceAreas[static_cast<std::size_t>(pt.start + i)];
+                sum = sum + Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
+            }
+            emptyDir = emptyDir + sum;
+        }
+        if (!anyEmpty) return;
+        const double m = magV(emptyDir);
+        emptyDir = m < 1e-150 ? Vec3{0, 0, 0} : emptyDir / m;
+        dirs = {emptyDir.x > 1e-6 ? -1 : 1, emptyDir.y > 1e-6 ? -1 : 1, emptyDir.z > 1e-6 ? -1 : 1};
+    }
+    void modify(const PolyMesh& mesh, const std::vector<std::pair<label, label>>& edges, std::vector<Vec3>& newPts) {
+        std::array<int, 3> dirs{};
+        if (twoDRequired == -1) {
+            geometricD(mesh, dirs);
+            twoDRequired = (dirs[0] + 1) / 2 + (dirs[1] + 1) / 2 + (dirs[2] + 1) / 2 == 2 ? 1 : 0;
+        }
+        if (twoDRequired == 0) return;
+        std::cout << "Correcting 2-D mesh motion";
+        if (twoDEdges.empty()) {
+            // twoDPointCorrector::calcAddressing
+            const MeshGeometry g = computeGeometry(mesh);
+            Vec3 pn{0, 0, 0};
+            for (const Patch& pt : mesh.patches)
+                if (pt.type == "empty" && pt.size > 0) {
+                    pn = g.faceAreas[static_cast<std::size_t>(pt.start)];
+                    break;
+                }
+            const double m = magV(pn);
+            if (m < 1e-300) fatal("Cannot determine normal vector from patches.");
+            twoDNormal = pn / m;
+            for (std::size_t e = 0; e < edges.size(); ++e) {
+                const Vec3 v = mesh.points[static_cast<std::size_t>(edges[e].second)] -
+                               mesh.points[static_cast<std::size_t>(edges[e].first)];
+                const double sv = magV(v);
+                const Vec3 u = sv < 1e-150 ? Vec3{0, 0, 0} : v / sv;
+                if (std::abs(dotV(u, twoDNormal)) > 1.0 - 1e-4) twoDEdges.push_back(static_cast<label>(e));
+            }
+            const std::size_t nPts = mesh.points.size();
+            if (nPts % 2 != 0) {
+                std::cout << "--> FOAM Warning : \n    From function void Foam::twoDPointCorrector::calcAddressing() const\n"
+                             "    in file twoDPointCorrector/twoDPointCorrector.C at line 150\n"
+                             "    the number of vertices in the geometry is odd - this should not be the case for a "
+                             "2-D case. Please check the geometry.\n";
+            }
+            if (2 * twoDEdges.size() != nPts) {
+                std::cout << "--> FOAM Warning : \n    From function void Foam::twoDPointCorrector::calcAddressing() const\n"
+                             "    in file twoDPointCorrector/twoDPointCorrector.C at line 162\n"
+                             "    The number of points in the mesh is not equal to twice the number of edges normal "
+                             "to the plane - this may be OK only for wedge geometries.\n"
+                             "    Please check the geometry or adjust the orthogonality tolerance.\n\n"
+                             "Number of normal edges: "
+                          << twoDEdges.size() << " number of points: " << nPts << "\n";
+            }
+        }
+        const Vec3& pn = twoDNormal;
+        // The normal projection is written as a loop over the normal
+        // edges nested in another one (v1912): each end point gets it
+        // (number of normal edges) times per edge it is on; repeating
+        // it stops changing after a few rounds (period-2 handled).
+        const std::size_t nRepeat = twoDEdges.size();
+        auto project = [&](label q) {
+            Vec3& p = newPts[static_cast<std::size_t>(q)];
+            const Vec3& o = mesh.points[static_cast<std::size_t>(q)];
+            auto f = [&](const Vec3& x) { return x + pn * dotV(pn, o - x); };
+            Vec3 prev2 = p;
+            for (std::size_t it = 0; it < nRepeat; ++it) {
+                const Vec3 nx = f(p);
+                if (nx.x == p.x && nx.y == p.y && nx.z == p.z) return;
+                if (it > 0 && nx.x == prev2.x && nx.y == prev2.y && nx.z == prev2.z) {
+                    // period 2: the remaining count decides
+                    if ((nRepeat - it) % 2 == 1) p = nx;
+                    return;
+                }
+                prev2 = p;
+                p = nx;
+            }
+        };
+        for (label e : twoDEdges) {
+            project(edges[static_cast<std::size_t>(e)].first);
+            project(edges[static_cast<std::size_t>(e)].second);
+        }
+        // twoDPointCorrector::correctPoints (A held at the mesh centre
+        // in the empty directions, bounds of the current points).
+        geometricD(mesh, dirs);
+        Vec3 bMin = mesh.points[0], bMax = mesh.points[0];
+        for (const Vec3& q : mesh.points) {
+            bMin = Vec3{std::min(bMin.x, q.x), std::min(bMin.y, q.y), std::min(bMin.z, q.z)};
+            bMax = Vec3{std::max(bMax.x, q.x), std::max(bMax.y, q.y), std::max(bMax.z, q.z)};
+        }
+        for (label e : twoDEdges) {
+            Vec3& pS = newPts[static_cast<std::size_t>(edges[static_cast<std::size_t>(e)].first)];
+            Vec3& pE = newPts[static_cast<std::size_t>(edges[static_cast<std::size_t>(e)].second)];
+            Vec3 A = 0.5 * (pS + pE);
+            if (dirs[0] == -1) A.x = 0.5 * (bMin.x + bMax.x);
+            if (dirs[1] == -1) A.y = 0.5 * (bMin.y + bMax.y);
+            if (dirs[2] == -1) A.z = 0.5 * (bMin.z + bMax.z);
+            pS = A + pn * dotV(pn, pS - A);
+            pE = A + pn * dotV(pn, pE - A);
+        }
+        std::cout << " ...done\n";
+    }
+};
+
 // indirectPrimitivePatch with the addressing the layer code uses.
 struct LayerPatch {
     std::vector<label> faces;  // mesh faces (addressing)
@@ -4481,7 +4603,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool wantRefine = dict.get<bool>("castellatedMesh");
         const bool wantSnap = dict.get<bool>("snap");
         const bool wantLayers = dict.get<bool>("addLayers");
-        if (!wantRefine) io::refuse(kTool, "castellatedMesh false");
         // mergePatchFaces false: FaceMergeType NONE (castellation merges only
         // sets of 4 faces, without undo; nothing merged after snapping).
         const bool mergePatchFacesOn = dict.getOrDefault<bool>("mergePatchFaces", true);
@@ -4810,7 +4931,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         HexRefinement& hex = *hexPtr;
 
         // ------------------------------------------------------------ refinement
-        std::cout << "\nRefinement phase\n----------------\n\n";
+        if (wantRefine) std::cout << "\nRefinement phase\n----------------\n\n";
         auto findLocation = [&](const Vec3& loc) {
             const MeshGeometry g = computeGeometry(mesh);
             const auto cells = quality::cellFaces(mesh);
@@ -4821,8 +4942,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                       " " + out.vec(bbMax));
             return c;
         };
+        if (wantRefine) {
         for (const Vec3& loc : locations)
             std::cout << "Found point " << out.vec(loc) << " in cell " << findLocation(loc) << " on processor 0\n";
+        }  // wantRefine
         // meshRefinement::findRegion: the cell, else the cell of the point
         // moved by mergeDistance in every direction.
         auto findCellAt = [&](const Vec3& pt) {
@@ -4942,6 +5065,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // locationInMesh to the feature points with other than two edges
         // (and the first point of each closed loop), then along the feature
         // edges; the cells they pass get the feature level.
+        if (wantRefine) {
         if (!features.empty()) {
             for (label iter = 0; iter < 100; ++iter) {
                 std::cout << "\nFeature refinement iteration " << iter << "\n------------------------------\n\n";
@@ -5249,6 +5373,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 refineCells(toRefine, "surface refinement iteration " + std::to_string(iter));
             }
         }
+        }  // wantRefine
 
         // ------------------------------------------------------------ removal
         // Per global surface region (one per surface) its patch.
@@ -5730,6 +5855,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (label f : exposed) changed.push_back(r.reverseFaceMap[static_cast<std::size_t>(f)]);
             applyChange(r, changed, engineOn);
         };
+        if (wantRefine) {
         std::cout << "\nRemoving mesh beyond surface intersections\n------------------------------------------\n\n";
         {
             // removeLimitShells (no limit shells: nothing goes; v1912 passes
@@ -5971,6 +6097,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 refineCells(toRefine, "interface cell refinement iteration " + std::to_string(iter));
             }
         }
+        }  // wantRefine
 
         // ------------------------------------------------------------ baffles and zones
         // meshRefinement::createBaffles: an internal face with ownPatch
@@ -6252,7 +6379,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         };
         // meshRefinement::mergeBaffles: each pair becomes one internal face
         // (the face of the lower owner); the kept faces are retested.
-        auto mergeBaffles = [&](const std::vector<std::pair<label, label>>& couples) {
+        auto mergeBaffles = [&](const std::vector<std::pair<label, label>>& couples, TopoResult* rOut = nullptr) {
             std::vector<TopoFace> faces = topoFaces(mesh);
             for (const auto& [f0, f1] : couples) {
                 const label o0 = mesh.owner[static_cast<std::size_t>(f0)],
@@ -6270,6 +6397,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label f : {f0, f1})
                     if (r.reverseFaceMap[static_cast<std::size_t>(f)] != -1)
                         changed.push_back(r.reverseFaceMap[static_cast<std::size_t>(f)]);
+            if (rOut) *rOut = r;
             applyChange(r, changed, false);
         };
         // meshRefinement::freeStandingBaffles: baffles with an edge used by
@@ -6369,6 +6497,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             std::cout << "Merged free-standing baffles in = " << timer.increment() << " s\n\n\n";
         };
+        if (wantRefine) {
         std::cout << "\nSplitting mesh at surface intersections\n---------------------------------------\n\n";
         baffleAndSplit(handleSnapProblems);
         if (!handleSnapProblems) mergeFreeStanding();
@@ -6602,6 +6731,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (const std::string& fz : newZoneOrder.keys()) names.emplace_back(fz, newZoneSlave[fz]);
             addFaceZonePatches(names);
         }
+        }  // wantRefine
 
         // meshRefinement::dupNonManifoldPoints (localPointRegion +
         // duplicatePoints): a boundary point whose cells fall apart into
@@ -6611,7 +6741,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // the level of their point.
         // With `given` the candidate points are those (localPointRegion(mesh,
         // candidatePoints)) and the "Found" line is printed here.
-        auto dupNonManifoldPoints = [&](const std::vector<char>* given = nullptr) {
+        // pointToMaster (optional): per new point -1, or for duplicated
+        // points and their originals the new index of the original;
+        // reverseFaceMap (optional): old face -> new face.
+        auto dupNonManifoldPoints = [&](const std::vector<char>* given = nullptr,
+                                        std::vector<label>* pointToMaster = nullptr,
+                                        std::vector<label>* reverseFaceMapOut = nullptr,
+                                        const std::vector<std::pair<label, label>>* nonDupBaffles = nullptr) {
             const label nInt = mesh.nInternalFaces(), nBnd = mesh.nFaces() - nInt;
             const auto cells = quality::cellFaces(mesh);
             std::vector<char> candidatePoint(static_cast<std::size_t>(mesh.nPoints()), 0);
@@ -6675,6 +6811,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
                 if (nChanged == 0) break;
+                // Baffles treated as connected: minEqOpFace (y walked in
+                // reverse from its first point), then the second face takes
+                // the first's list as it is (v1912).
+                if (nonDupBaffles)
+                    for (const auto& [f0, f1] : *nonDupBaffles) {
+                        auto& x = minRegion[static_cast<std::size_t>(f0)];
+                        const auto& y = minRegion[static_cast<std::size_t>(f1)];
+                        if (!x.empty()) {
+                            std::size_t j = 0;
+                            for (std::size_t i = 0; i < x.size(); ++i) {
+                                x[i] = std::min(x[i], y[j]);
+                                j = j == 0 ? y.size() - 1 : j - 1;
+                            }
+                        }
+                        minRegion[static_cast<std::size_t>(f1)] = x;
+                    }
             }
             // countPointRegions
             std::vector<label> minPointRegion(static_cast<std::size_t>(mesh.nPoints()), -1);
@@ -6756,8 +6908,23 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             const TopoResult r = changeMesh(ext, tf, std::vector<char>(static_cast<std::size_t>(ext.nCells), 0),
                                             std::vector<char>(ext.points.size(), 0));
+            if (pointToMaster) {
+                std::vector<label> reversePointMap(ext.points.size(), -1);
+                for (std::size_t q = 0; q < r.pointMap.size(); ++q)
+                    reversePointMap[static_cast<std::size_t>(r.pointMap[q])] = static_cast<label>(q);
+                pointToMaster->assign(r.pointMap.size(), -1);
+                for (std::size_t q = 0; q < r.pointMap.size(); ++q) {
+                    const label o = r.pointMap[q];
+                    if (o < nP) continue;
+                    const label m = reversePointMap[static_cast<std::size_t>(newMaster[static_cast<std::size_t>(o - nP)])];
+                    (*pointToMaster)[q] = m;
+                    (*pointToMaster)[static_cast<std::size_t>(m)] = m;
+                }
+            }
+            if (reverseFaceMapOut) *reverseFaceMapOut = r.reverseFaceMap;
             applyChange(r, {}, false);
         };
+        if (wantRefine) {
         std::cout << "\nHandling cells with snap problems\n---------------------------------\n\n";
         baffleAndSplit(handleSnapProblems);
         mergeFreeStanding();
@@ -6776,6 +6943,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Merged free-standing baffles in = " << timer.increment() << " s.\n";
             }
         }
+        }  // wantRefine
 
         // meshRefinement::mergePatchFacesUndo + mergeEdgesUndo (after
         // castellation with cos 45, after snapping with the feature cos).
@@ -7309,7 +7477,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
         };
         // mergePatchFaces only when preparing for snapping.
-        if (handleSnapProblems)
+        if (wantRefine && handleSnapProblems)
             mergeFacesAndEdges(std::cos(45.0 * 3.14159265358979323846 / 180.0), true, nullptr, !mergePatchFacesOn);
 
         // Remove patches without faces (after snapping when snapping).
@@ -7324,11 +7492,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             mesh.patches = keptPatches;
             st.extras.patches = keptInfo;
         };
-        if (!keepPatches && !wantSnap && !wantLayers) removeEmptyPatches();
+        if (wantRefine && !keepPatches && !wantSnap && !wantLayers) removeEmptyPatches();
 
         // ------------------------------------------------------------ write
         double timeValue = control.startTime;
-        if (!overwrite) timeValue += control.deltaT;
+        if (wantRefine && !overwrite) timeValue += control.deltaT;
         fs::path outDir;
         std::string location0;
         // A scalar field file in time directory tdir: zero dimensions,
@@ -7437,12 +7605,48 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             std::cout << "Wrote mesh in = " << timer.increment() << " s.\n";
         };
+        if (wantRefine) {
         writeMesh("Refined mesh");
         std::cout << "Mesh refined in = " << timer.increment() << " s.\n";
+        }  // wantRefine
         // ------------------------------------------------------------ snap
         // snappySnapDriver::doSnap without feature snapping (motionSmoother
         // with fixedValue displacement on the meshed patches and slip on the
         // others).
+        // meshRefinement::createZoneBaffles over every faceZone: each zone
+        // face becomes a baffle pair (master patch on the side the zone
+        // points away from).
+        auto createAllZoneBaffles = [&]() {
+            const std::size_t nFaceZones = st.extras.faceZones.size();
+            if (nFaceZones > 0) {
+                std::cout << "Converting zoned faces into baffles ...\n";
+                std::vector<label> ownPatch(static_cast<std::size_t>(mesh.nFaces()), -1), neiPatch(ownPatch);
+                std::vector<label> nBaffles(nFaceZones, 0);
+                for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                    const label z = st.faceZone[static_cast<std::size_t>(f)];
+                    if (z < 0) continue;
+                    const label mp = zoneMasterPatch[static_cast<std::size_t>(z)], sp = zoneSlavePatch[static_cast<std::size_t>(z)];
+                    const bool flip = st.faceFlip[static_cast<std::size_t>(f)] != 0;
+                    ownPatch[static_cast<std::size_t>(f)] = flip ? sp : mp;
+                    neiPatch[static_cast<std::size_t>(f)] = flip ? mp : sp;
+                    ++nBaffles[static_cast<std::size_t>(z)];
+                }
+                label nTotal = 0;
+                for (label n : nBaffles) nTotal += n;
+                if (nTotal > 0) {
+                    std::cout << "\n" << std::left << std::setw(30) << "FaceZone" << std::setw(10) << "FaceType"
+                              << std::setw(10) << "nBaffles" << "\n"
+                              << std::setw(30) << "--------" << std::setw(10) << "--------" << std::setw(10)
+                              << "--------" << "\n";
+                    for (std::size_t z = 0; z < nFaceZones; ++z)
+                        std::cout << std::setw(30) << st.extras.faceZones[z].name << std::setw(10) << zoneFaceType[z]
+                                  << std::setw(10) << nBaffles[z] << "\n";
+                    std::cout << "\n";
+                    createBaffles(ownPatch, neiPatch);
+                    std::cout << "Created " << nTotal << " baffles in = " << timer.increment() << " s\n\n\n";
+                }
+            }
+        };
         auto doSnap = [&]() {
             const io::Dictionary& snapDict = sub(dict, "snapControls");
             const label nSmoothPatch = snapDict.get<label>("nSmoothPatch");
@@ -7518,35 +7722,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // meshRefinement::createZoneBaffles: every faceZone face becomes
             // a baffle pair (master patch on the side the zone points away
             // from).
-            const std::size_t nFaceZones = st.extras.faceZones.size();
-            if (nFaceZones > 0) {
-                std::cout << "Converting zoned faces into baffles ...\n";
-                std::vector<label> ownPatch(static_cast<std::size_t>(mesh.nFaces()), -1), neiPatch(ownPatch);
-                std::vector<label> nBaffles(nFaceZones, 0);
-                for (label f = 0; f < mesh.nInternalFaces(); ++f) {
-                    const label z = st.faceZone[static_cast<std::size_t>(f)];
-                    if (z < 0) continue;
-                    const label mp = zoneMasterPatch[static_cast<std::size_t>(z)], sp = zoneSlavePatch[static_cast<std::size_t>(z)];
-                    const bool flip = st.faceFlip[static_cast<std::size_t>(f)] != 0;
-                    ownPatch[static_cast<std::size_t>(f)] = flip ? sp : mp;
-                    neiPatch[static_cast<std::size_t>(f)] = flip ? mp : sp;
-                    ++nBaffles[static_cast<std::size_t>(z)];
-                }
-                label nTotal = 0;
-                for (label n : nBaffles) nTotal += n;
-                if (nTotal > 0) {
-                    std::cout << "\n" << std::left << std::setw(30) << "FaceZone" << std::setw(10) << "FaceType"
-                              << std::setw(10) << "nBaffles" << "\n"
-                              << std::setw(30) << "--------" << std::setw(10) << "--------" << std::setw(10)
-                              << "--------" << "\n";
-                    for (std::size_t z = 0; z < nFaceZones; ++z)
-                        std::cout << std::setw(30) << st.extras.faceZones[z].name << std::setw(10) << zoneFaceType[z]
-                                  << std::setw(10) << nBaffles[z] << "\n";
-                    std::cout << "\n";
-                    createBaffles(ownPatch, neiPatch);
-                    std::cout << "Created " << nTotal << " baffles in = " << timer.increment() << " s\n\n\n";
-                }
-            }
+            createAllZoneBaffles();
             // The baffle pairs of the faceZones of type internal, checked
             // across (meshRefinement::subsetBaffles).
             auto zoneBaffles = [&]() {
@@ -7838,125 +8014,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 slipPatches(res, false, true);
                 return res;
             };
-            // motionSmootherAlgo::modifyMotionPoints: twoDPointCorrector on
-            // 2-D meshes (empty patches; nGeometricD 2). Plane normal and
-            // normal edges come from the mesh at the first call.
-            int twoDRequired = -1;  // -1: not yet known
-            Vec3 twoDNormal{};
-            std::vector<label> twoDEdges;
-            auto geometricD = [&](std::array<int, 3>& dirs) {
-                dirs = {1, 1, 1};
-                Vec3 emptyDir{0, 0, 0};
-                bool anyEmpty = false;
-                const MeshGeometry g = computeGeometry(mesh);
-                for (const Patch& pt : mesh.patches) {
-                    if (pt.size == 0) continue;
-                    if (pt.type == "wedge") io::refuse(kTool, "snapping meshes with wedge patches");
-                    if (pt.type != "empty") continue;
-                    anyEmpty = true;
-                    Vec3 sum{0, 0, 0};
-                    for (label i = 0; i < pt.size; ++i) {
-                        const Vec3& a = g.faceAreas[static_cast<std::size_t>(pt.start + i)];
-                        sum = sum + Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
-                    }
-                    emptyDir = emptyDir + sum;
-                }
-                if (!anyEmpty) return;
-                const double m = magV(emptyDir);
-                emptyDir = m < 1e-150 ? Vec3{0, 0, 0} : emptyDir / m;
-                dirs = {emptyDir.x > 1e-6 ? -1 : 1, emptyDir.y > 1e-6 ? -1 : 1, emptyDir.z > 1e-6 ? -1 : 1};
-            };
-            auto modifyMotionPoints = [&](std::vector<Vec3>& newPts) {
-                std::array<int, 3> dirs{};
-                if (twoDRequired == -1) {
-                    geometricD(dirs);
-                    twoDRequired = (dirs[0] + 1) / 2 + (dirs[1] + 1) / 2 + (dirs[2] + 1) / 2 == 2 ? 1 : 0;
-                }
-                if (twoDRequired == 0) return;
-                std::cout << "Correcting 2-D mesh motion";
-                if (twoDEdges.empty()) {
-                    // twoDPointCorrector::calcAddressing
-                    const MeshGeometry g = computeGeometry(mesh);
-                    Vec3 pn{0, 0, 0};
-                    for (const Patch& pt : mesh.patches)
-                        if (pt.type == "empty" && pt.size > 0) {
-                            pn = g.faceAreas[static_cast<std::size_t>(pt.start)];
-                            break;
-                        }
-                    const double m = magV(pn);
-                    if (m < 1e-300) fatal("Cannot determine normal vector from patches.");
-                    twoDNormal = pn / m;
-                    for (std::size_t e = 0; e < edges.size(); ++e) {
-                        const Vec3 v = mesh.points[static_cast<std::size_t>(edges[e].second)] -
-                                       mesh.points[static_cast<std::size_t>(edges[e].first)];
-                        const double sv = magV(v);
-                        const Vec3 u = sv < 1e-150 ? Vec3{0, 0, 0} : v / sv;
-                        if (std::abs(dotV(u, twoDNormal)) > 1.0 - 1e-4) twoDEdges.push_back(static_cast<label>(e));
-                    }
-                    const std::size_t nPts = mesh.points.size();
-                    if (nPts % 2 != 0) {
-                        std::cout << "--> FOAM Warning : \n    From function void Foam::twoDPointCorrector::calcAddressing() const\n"
-                                     "    in file twoDPointCorrector/twoDPointCorrector.C at line 150\n"
-                                     "    the number of vertices in the geometry is odd - this should not be the case for a "
-                                     "2-D case. Please check the geometry.\n";
-                    }
-                    if (2 * twoDEdges.size() != nPts) {
-                        std::cout << "--> FOAM Warning : \n    From function void Foam::twoDPointCorrector::calcAddressing() const\n"
-                                     "    in file twoDPointCorrector/twoDPointCorrector.C at line 162\n"
-                                     "    The number of points in the mesh is not equal to twice the number of edges normal "
-                                     "to the plane - this may be OK only for wedge geometries.\n"
-                                     "    Please check the geometry or adjust the orthogonality tolerance.\n\n"
-                                     "Number of normal edges: "
-                                  << twoDEdges.size() << " number of points: " << nPts << "\n";
-                    }
-                }
-                const Vec3& pn = twoDNormal;
-                // The normal projection is written as a loop over the normal
-                // edges nested in another one (v1912): each end point gets it
-                // (number of normal edges) times per edge it is on; repeating
-                // it stops changing after a few rounds (period-2 handled).
-                const std::size_t nRepeat = twoDEdges.size();
-                auto project = [&](label q) {
-                    Vec3& p = newPts[static_cast<std::size_t>(q)];
-                    const Vec3& o = mesh.points[static_cast<std::size_t>(q)];
-                    auto f = [&](const Vec3& x) { return x + pn * dotV(pn, o - x); };
-                    Vec3 prev2 = p;
-                    for (std::size_t it = 0; it < nRepeat; ++it) {
-                        const Vec3 nx = f(p);
-                        if (nx.x == p.x && nx.y == p.y && nx.z == p.z) return;
-                        if (it > 0 && nx.x == prev2.x && nx.y == prev2.y && nx.z == prev2.z) {
-                            // period 2: the remaining count decides
-                            if ((nRepeat - it) % 2 == 1) p = nx;
-                            return;
-                        }
-                        prev2 = p;
-                        p = nx;
-                    }
-                };
-                for (label e : twoDEdges) {
-                    project(edges[static_cast<std::size_t>(e)].first);
-                    project(edges[static_cast<std::size_t>(e)].second);
-                }
-                // twoDPointCorrector::correctPoints (A held at the mesh centre
-                // in the empty directions, bounds of the current points).
-                geometricD(dirs);
-                Vec3 bMin = mesh.points[0], bMax = mesh.points[0];
-                for (const Vec3& q : mesh.points) {
-                    bMin = Vec3{std::min(bMin.x, q.x), std::min(bMin.y, q.y), std::min(bMin.z, q.z)};
-                    bMax = Vec3{std::max(bMax.x, q.x), std::max(bMax.y, q.y), std::max(bMax.z, q.z)};
-                }
-                for (label e : twoDEdges) {
-                    Vec3& pS = newPts[static_cast<std::size_t>(edges[static_cast<std::size_t>(e)].first)];
-                    Vec3& pE = newPts[static_cast<std::size_t>(edges[static_cast<std::size_t>(e)].second)];
-                    Vec3 A = 0.5 * (pS + pE);
-                    if (dirs[0] == -1) A.x = 0.5 * (bMin.x + bMax.x);
-                    if (dirs[1] == -1) A.y = 0.5 * (bMin.y + bMax.y);
-                    if (dirs[2] == -1) A.z = 0.5 * (bMin.z + bMax.z);
-                    pS = A + pn * dotV(pn, pS - A);
-                    pE = A + pn * dotV(pn, pE - A);
-                }
-                std::cout << " ...done\n";
-            };
+            TwoDCorrector twoD;
+            auto modifyMotionPoints = [&](std::vector<Vec3>& newPts) { twoD.modify(mesh, edges, newPts); };
             // motionSmootherAlgo::scaleMesh.
             auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
                 std::cout << "Moving mesh using displacement scaling : min:"
@@ -9348,10 +9407,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // ---- snappyLayerDriver::doLayers (continued).
             for (const Patch& pt : mesh.patches) {
                 if (isCoupledPatchType(pt.type)) io::refuse(kTool, "layers on meshes with coupled patches");
-                if (pt.type == "empty" || pt.type == "wedge")
-                    io::refuse(kTool, "layers on meshes with " + pt.type + " patches");
+                if (pt.type == "wedge") io::refuse(kTool, "layers on meshes with " + pt.type + " patches");
             }
-            if (!st.extras.faceZones.empty()) io::refuse(kTool, "layers on meshes with faceZones");
             if (lp.meshShrinker != "displacementMedialAxis")
                 io::refuse(kTool, "meshShrinker " + lp.meshShrinker);
             for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
@@ -9419,8 +9476,39 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Detected " << nInitErrors
                           << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
             }
-            // addLayers: zone baffles (none), dupNonManifoldBoundaryPoints.
+            // addLayers: every faceZone becomes baffles (createZoneBaffles).
+            for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z)
+                if (z >= zoneMasterPatch.size() || zoneMasterPatch[z] == -1)
+                    io::refuse(kTool, "layers on meshes with faceZones that have no patches (" +
+                                          st.extras.faceZones[z].name + ")");
+            zoneFaceType.resize(st.extras.faceZones.size(), "internal");
+            for (const std::string& t : zoneFaceType)
+                if (t != "internal") io::refuse(kTool, "layers on meshes with faceZones of type " + t);
+            if (engineOn) {
+                fixedCellLevel = hexPtr->cellLevel();
+                fixedPointLevel = hexPtr->pointLevel();
+                engineOn = false;
+            }
+            createAllZoneBaffles();
+            // The baffle pairs (owner side face, other side face).
+            std::vector<std::pair<label, label>> baffles;
+            for (const auto& pr : duplicateFaces(mesh)) {
+                const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
+                if (z0 != -1 && z0 == st.faceZone[static_cast<std::size_t>(pr.second)]) baffles.push_back(pr);
+            }
+            // dupNonManifoldBoundaryPoints (no faceZones of type boundary).
             std::cout << "Duplicating 0 points on faceZones of type boundary\n";
+            // Layers on one side of a faceZone only freeze the other side.
+            std::vector<char> nonDupZone(st.extras.faceZones.size(), 0);
+            for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z) {
+                const bool m = numLayers[static_cast<std::size_t>(zoneMasterPatch[z])] > 0;
+                const bool sl = numLayers[static_cast<std::size_t>(zoneSlavePatch[z])] > 0;
+                if (m != sl) io::refuse(kTool, "layers on one side of a faceZone only");
+                nonDupZone[z] = !m;
+            }
+            // Duplicate the layer patch points that are not manifold
+            // (localPointRegion), remembering the copies to merge them back.
+            std::vector<label> pointToMaster;
             {
                 const MeshEdges me0 = meshEdgesOf(mesh);
                 const LayerPatch pp0 = makeLayerPatch(mesh, patchFaces(), me0);
@@ -9428,11 +9516,30 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 setNumLayers(mesh, numLayers, patchIDs, pp0, nl);
                 std::vector<char> cand(static_cast<std::size_t>(mesh.nPoints()), 0);
                 for (label q : pp0.meshPoints) cand[static_cast<std::size_t>(q)] = 1;
-                const label nBefore = mesh.nPoints();
-                dupNonManifoldPoints(&cand);
-                if (mesh.nPoints() != nBefore) io::refuse(kTool, "layers on non-manifold patch points");
+                // Baffles of faceZones without layers stay connected.
+                std::vector<std::pair<label, label>> nonDup;
+                for (const auto& pr : duplicateFaces(mesh)) {
+                    const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
+                    if (z0 != -1 && nonDupZone[static_cast<std::size_t>(z0)] &&
+                        z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
+                        nonDup.push_back(pr);
+                }
+                std::vector<label> rfm;
+                dupNonManifoldPoints(&cand, &pointToMaster, &rfm, &nonDup);
+                if (!rfm.empty())
+                    for (auto& [a, b] : baffles) {
+                        a = rfm[static_cast<std::size_t>(a)];
+                        b = rfm[static_cast<std::size_t>(b)];
+                    }
             }
 
+            // The mover checks across the baffles still sharing points
+            // (subsetBaffles of findDuplicateFacePairs, internal zones).
+            std::vector<std::pair<label, label>> moverBaffles;
+            for (const auto& pr : duplicateFaces(mesh)) {
+                const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
+                if (z0 != -1 && z0 == st.faceZone[static_cast<std::size_t>(pr.second)]) moverBaffles.push_back(pr);
+            }
             MeshEdges me = meshEdgesOf(mesh);
             LayerPatch pp = makeLayerPatch(mesh, patchFaces(), me);
             const std::size_t nPP = pp.nPoints();
@@ -9442,6 +9549,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label f : pp.edgeFaces[e]) edgeGlobalFaces[e].push_back(pp.faces[static_cast<std::size_t>(f)]);
             // determineSidePatches (addPatchCellLayer::calcExtrudeInfo).
             std::vector<label> edgePatchID(pp.edges.size(), -1), inflateFaceID(pp.edges.size(), -1);
+            std::vector<label> edgeZoneID(pp.edges.size(), -1);
+            std::vector<char> edgeFlip(pp.edges.size(), 0);
             {
                 std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
                 for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
@@ -9477,11 +9586,28 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (ppFaces.count(f)) continue;
                         const bool internal = f < mesh.nInternalFaces();
                         if (internal && !twoFaces) continue;  // useInternalFaces only for 2-face edges
-                        // setFaceProps: patch (or zone; none here)
+                        // setFaceProps: patch and zone (flip corrected
+                        // for the patch edge direction in the face).
                         const label patchI = facePatch[static_cast<std::size_t>(f)];
-                        if (patchI != -1) {
+                        const label zoneI = st.faceZone[static_cast<std::size_t>(f)];
+                        if (patchI != -1 || zoneI != -1) {
                             inflateFaceID[e] = f;
                             if (!twoFaces) edgePatchID[e] = patchI;
+                            edgeZoneID[e] = zoneI;
+                            if (zoneI != -1) {
+                                bool flip = st.faceFlip[static_cast<std::size_t>(f)] != 0;
+                                const label n = mesh.faceSize(f);
+                                const label* v = mesh.face(f);
+                                for (label k = 0; k < n; ++k) {
+                                    const label pv = v[k], qv = v[(k + 1) % n];
+                                    if (pv == a && qv == b) break;
+                                    if (pv == b && qv == a) {
+                                        flip = !flip;
+                                        break;
+                                    }
+                                }
+                                edgeFlip[e] = flip;
+                            }
                             break;
                         }
                     }
@@ -9743,6 +9869,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (std::size_t q = 0; q < res.size(); ++q) res[q] = std::abs(sumW[q]) < 1e-300 ? fld[q] : res[q] / sumW[q];
                 return res;
             };
+            TwoDCorrector twoDL;
             // motionSmootherAlgo::scaleMesh (smoothMesh true).
             auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
                 std::cout << "Moving mesh using displacement scaling : min:"
@@ -9751,12 +9878,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<Vec3> total(static_cast<std::size_t>(nP));
                 for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                 slipOthers(total);
-                for (std::size_t q = 0; q < total.size(); ++q) mesh.points[q] = oldPoints[q] + total[q];
+                {
+                    std::vector<Vec3> newPts(total.size());
+                    for (std::size_t q = 0; q < total.size(); ++q) newPts[q] = oldPoints[q] + total[q];
+                    twoDL.modify(mesh, me.edges, newPts);
+                    mesh.points = std::move(newPts);
+                }
                 const MeshGeometry g = computeGeometry(mesh);
                 const auto cellsF = quality::cellFaces(mesh);
                 std::vector<char> wrong;
                 std::string log;
-                const label nWrong = quality::checkMesh(mesh, g, cellsF, qc, checkFaces, {}, wrong, log);
+                const label nWrong = quality::checkMesh(mesh, g, cellsF, qc, checkFaces, moverBaffles, wrong, log);
                 std::cout << log;
                 if (nWrong <= nAllowable) return true;
                 if (std::abs(errorReduction) < 1e-15) {
@@ -9833,6 +9965,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<std::vector<label>> layerFaces;  // per pp face, new mesh faces
                 std::vector<label> cellNLayers;
                 std::vector<double> faceRealThickness;
+                std::vector<label> faceZone;  // per new face
+                std::vector<char> faceFlip;
             };
             Extrusion saved;
             bool haveSaved = false;
@@ -9893,6 +10027,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 {
                     PolyMesh ext = mesh;
                     std::vector<TopoFace> faces = topoFaces(mesh);
+                    // faceZone and flip per TopoFace (setRefinement rules).
+                    std::vector<label> tZone = st.faceZone;
+                    std::vector<char> tFlip = st.faceFlip;
                     std::vector<label> pointMaster(static_cast<std::size_t>(mesh.nPoints()));
                     std::iota(pointMaster.begin(), pointMaster.end(), 0);
                     std::vector<label> cellMaster(static_cast<std::size_t>(mesh.nCells));
@@ -9938,9 +10075,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     t.v.push_back(ap[static_cast<std::size_t>(i + static_cast<label>(ap.size()) - nAdd)]);
                             }
                             t.own = addedCells[f][static_cast<std::size_t>(i)];
+                            label tz = -1;
+                            char tfl = 0;
                             if (i == nAdd - 1) {
                                 t.nei = -1;
                                 t.patch = fPatch[f];
+                                tz = st.faceZone[static_cast<std::size_t>(pp.faces[f])];
+                                if (tz != -1) tfl = st.faceFlip[static_cast<std::size_t>(pp.faces[f])];
                             } else {
                                 t.nei = addedCells[f][static_cast<std::size_t>(i + 1)];
                                 t.patch = -1;
@@ -9948,6 +10089,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             t.master = pp.faces[f];
                             layerFacesT[f][static_cast<std::size_t>(i + 1)] = static_cast<label>(faces.size());
                             faces.push_back(std::move(t));
+                            tZone.push_back(tz);
+                            tFlip.push_back(tfl);
                         }
                     }
                     for (std::size_t f = 0; f < pp.size(); ++f) {
@@ -9957,6 +10100,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         TopoFace& t = faces[static_cast<std::size_t>(mf)];
                         t.nei = addedCells[f][0];
                         t.patch = -1;
+                        tZone[static_cast<std::size_t>(mf)] = -1;
+                        tFlip[static_cast<std::size_t>(mf)] = 0;
                     }
                     // edgeLayers
                     std::vector<label> edgeLayers(pp.edges.size(), 0);
@@ -10119,6 +10264,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     if (t.own > t.nei) fatal("addPatchCellLayer: side face owner above neighbour");
                                 }
                                 faces.push_back(std::move(t));
+                                const label ez = edgeZoneID[static_cast<std::size_t>(startEdge)];
+                                tZone.push_back(ez);
+                                tFlip.push_back(ez != -1 && !edgeFlip[static_cast<std::size_t>(startEdge)] ? 1 : 0);
                             }
                         }
                     }
@@ -10134,6 +10282,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     // maps to the masters (cells: owner; points: patch point)
                     for (label& c : ex.r.cellMap) c = cellMaster[static_cast<std::size_t>(c)];
                     for (label& p : ex.r.pointMap) p = pointMaster[static_cast<std::size_t>(p)];
+                    ex.faceZone.assign(ex.r.faceMap.size(), -1);
+                    ex.faceFlip.assign(ex.r.faceMap.size(), 0);
+                    for (std::size_t i = 0; i < faces.size(); ++i) {
+                        const label nf = ex.r.reverseFaceMap[i];
+                        if (nf < 0) continue;
+                        ex.faceZone[static_cast<std::size_t>(nf)] = tZone[i];
+                        ex.faceFlip[static_cast<std::size_t>(nf)] = tFlip[i];
+                    }
                     ex.layerFaces.resize(pp.size());
                     for (std::size_t f = 0; f < pp.size(); ++f)
                         for (label lfI : layerFacesT[f]) ex.layerFaces[f].push_back(ex.r.reverseFaceMap[static_cast<std::size_t>(lfI)]);
@@ -10159,7 +10315,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 label nAddedCells = 0;
                 for (label n : ex.cellNLayers)
                     if (n > 0) ++nAddedCells;
-                std::cout << "Detected 0 baffles across faceZones of type internal\n\n";
+                // The createZoneBaffles pairs in the new mesh (old face ->
+                // new boundary face; later faces win), both in one zone.
+                std::vector<std::pair<label, label>> iterBaffles;
+                {
+                    const PolyMesh& nm = ex.r.mesh;
+                    std::vector<label> meshToNew(static_cast<std::size_t>(mesh.nFaces()), -1);
+                    for (label f = nm.nInternalFaces(); f < nm.nFaces(); ++f) {
+                        const label o = ex.r.faceMap[static_cast<std::size_t>(f)];
+                        if (o != -1) meshToNew[static_cast<std::size_t>(o)] = f;
+                    }
+                    for (const auto& [b0, b1] : baffles) {
+                        const label n0 = meshToNew[static_cast<std::size_t>(b0)], n1 = meshToNew[static_cast<std::size_t>(b1)];
+                        if (n0 == -1 || n1 == -1) continue;
+                        const label z0 = ex.faceZone[static_cast<std::size_t>(n0)];
+                        if (z0 != -1 && z0 == ex.faceZone[static_cast<std::size_t>(n1)]) iterBaffles.emplace_back(n0, n1);
+                    }
+                }
+                std::cout << "Detected " << iterBaffles.size() << " baffles across faceZones of type internal\n\n";
                 // checkAndUnmark
                 label nTotChanged = 0;
                 {
@@ -10171,7 +10344,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::iota(all.begin(), all.end(), 0);
                     std::vector<char> wrong;
                     std::string log;
-                    const label nWrong = quality::checkMesh(nm, g, cellsF, qc, all, {}, wrong, log);
+                    const label nWrong = quality::checkMesh(nm, g, cellsF, qc, all, iterBaffles, wrong, log);
                     std::cout << log;
                     std::cout << "Detected " << nWrong
                               << " illegal faces (concave, zero area or negative cell pyramid volume)\n";
@@ -10225,8 +10398,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     pl.push_back(fixedPointLevel[static_cast<std::size_t>(p)]);
                     pz.push_back(st.pointZone[static_cast<std::size_t>(p)]);
                 }
-                std::vector<label> fz(r.faceMap.size(), -1);
-                std::vector<char> ff(r.faceMap.size(), 0);
+                std::vector<label> fz = saved.faceZone;
+                std::vector<char> ff = saved.faceFlip;
                 for (label f : r.faceMap) si.push_back(f >= 0 ? surfaceIndex[static_cast<std::size_t>(f)] : -1);
                 fixedCellLevel = std::move(cl);
                 fixedPointLevel = std::move(pl);
@@ -10279,6 +10452,115 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                               << padL(num3(100 * avgFraction), 8) << "\n";
                 }
                 std::cout << "\n";
+                // Merge the points duplicated for the faceZones back: the
+                // candidates are points of boundary faces from baffle faces
+                // whose layer master point was duplicated, grouped
+                // geometrically (mergePoints, mergeDistance); the master of a
+                // group is its lowest point.
+                std::vector<label> p2m;
+                if (!pointToMaster.empty()) {
+                    std::vector<char> oldBaffleFace(r.reverseFaceMap.size(), 0);
+                    for (const auto& [b0, b1] : baffles) {
+                        oldBaffleFace[static_cast<std::size_t>(b0)] = 1;
+                        oldBaffleFace[static_cast<std::size_t>(b1)] = 1;
+                    }
+                    std::vector<label> cand;
+                    for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f) {
+                        const label o = r.faceMap[static_cast<std::size_t>(f)];
+                        if (o == -1 || !oldBaffleFace[static_cast<std::size_t>(o)]) continue;
+                        for (label k = 0; k < mesh.faceSize(f); ++k) {
+                            const label q = mesh.face(f)[k];
+                            if (pointToMaster[static_cast<std::size_t>(r.pointMap[static_cast<std::size_t>(q)])] != -1)
+                                cand.push_back(q);
+                        }
+                    }
+                    // Groups of candidates within mergeDistance (sweep on x).
+                    std::vector<std::size_t> order(cand.size());
+                    std::iota(order.begin(), order.end(), 0);
+                    auto px = [&](std::size_t i) { return mesh.points[static_cast<std::size_t>(cand[i])]; };
+                    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return px(x).x < px(y).x; });
+                    std::vector<label> group(cand.size(), -1);
+                    std::vector<std::vector<std::size_t>> groups;
+                    const double tol2 = mergeDist * mergeDist;
+                    for (std::size_t oi = 0; oi < order.size(); ++oi) {
+                        const std::size_t i = order[oi];
+                        for (std::size_t oj = oi; oj-- > 0;) {
+                            const std::size_t j = order[oj];
+                            if (px(i).x - px(j).x > mergeDist) break;
+                            const Vec3 d = px(i) - px(j);
+                            if (dotV(d, d) <= tol2) {
+                                group[i] = group[j];
+                                break;
+                            }
+                        }
+                        if (group[i] == -1) {
+                            group[i] = static_cast<label>(groups.size());
+                            groups.emplace_back();
+                        }
+                        groups[static_cast<std::size_t>(group[i])].push_back(i);
+                    }
+                    p2m.assign(static_cast<std::size_t>(mesh.nPoints()), -1);
+                    for (const auto& g : groups) {
+                        if (g.size() < 2) continue;
+                        label m = cand[g[0]];
+                        for (std::size_t i : g) m = std::min(m, cand[i]);
+                        for (std::size_t i : g) p2m[static_cast<std::size_t>(cand[i])] = m;
+                    }
+                }
+                label nPointPairs = 0;
+                for (label m : p2m)
+                    if (m != -1) ++nPointPairs;
+                if (nPointPairs > 0) {
+                    std::cout << "Merging " << nPointPairs << " duplicated points ...\n";
+                    // meshRefinement::mergePoints (polyMeshAdder::mergePoints)
+                    std::vector<TopoFace> faces = topoFaces(mesh);
+                    std::vector<char> pointRemoved(static_cast<std::size_t>(mesh.nPoints()), 0);
+                    for (std::size_t q = 0; q < p2m.size(); ++q)
+                        if (p2m[q] != -1 && p2m[q] != static_cast<label>(q)) pointRemoved[q] = 1;
+                    for (TopoFace& t : faces)
+                        for (label& v : t.v)
+                            if (p2m[static_cast<std::size_t>(v)] != -1) v = p2m[static_cast<std::size_t>(v)];
+                    const TopoResult mr =
+                        changeMesh(mesh, faces, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0), pointRemoved);
+                    std::vector<label> cn(mr.cellMap.size());
+                    std::vector<double> fr(mr.faceMap.size()), fw(mr.faceMap.size());
+                    for (std::size_t c = 0; c < cn.size(); ++c) cn[c] = saved.cellNLayers[static_cast<std::size_t>(mr.cellMap[c])];
+                    for (std::size_t f = 0; f < fr.size(); ++f) {
+                        fr[f] = saved.faceRealThickness[static_cast<std::size_t>(mr.faceMap[f])];
+                        fw[f] = wanted[static_cast<std::size_t>(mr.faceMap[f])];
+                    }
+                    saved.cellNLayers = std::move(cn);
+                    saved.faceRealThickness = std::move(fr);
+                    wanted = std::move(fw);
+                    applyChange(mr, {}, false);
+                    std::cout << "Merged points in = " << timer.increment() << " s\n\n\n";
+                }
+                if (!st.extras.faceZones.empty()) {
+                    std::cout << "Converting baffles back into zoned faces ...\n";
+                    std::vector<std::pair<label, label>> zb;
+                    for (const auto& pr : duplicateFaces(mesh)) {
+                        const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
+                        if (z0 != -1 && zoneFaceType[static_cast<std::size_t>(z0)] == "internal" &&
+                            z0 == st.faceZone[static_cast<std::size_t>(pr.second)])
+                            zb.push_back(pr);
+                    }
+                    if (!zb.empty()) {
+                        TopoResult mr;
+                        mergeBaffles(zb, &mr);
+                        std::vector<label> cn(mr.cellMap.size());
+                        std::vector<double> fr(mr.faceMap.size()), fw(mr.faceMap.size());
+                        for (std::size_t c = 0; c < cn.size(); ++c)
+                            cn[c] = saved.cellNLayers[static_cast<std::size_t>(mr.cellMap[c])];
+                        for (std::size_t f = 0; f < fr.size(); ++f) {
+                            fr[f] = saved.faceRealThickness[static_cast<std::size_t>(mr.faceMap[f])];
+                            fw[f] = wanted[static_cast<std::size_t>(mr.faceMap[f])];
+                        }
+                        saved.cellNLayers = std::move(cn);
+                        saved.faceRealThickness = std::move(fr);
+                        wanted = std::move(fw);
+                    }
+                    std::cout << "Converted baffles in = " << timer.increment() << " s\n\n\n";
+                }
                 // snappyLayerDriver::writeLayerData.
                 if (writeLayerSets) {
                     const std::string tname = overwrite ? "constant" : io::timeName(timeValue, control);

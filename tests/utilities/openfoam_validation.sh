@@ -4494,6 +4494,25 @@ if selected snappyHexMesh; then
         (cd "$S/box2d" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_box2D "$S/box2d" -overwrite
     fi
+    # addLayersToFaceZone: no castellation (castellatedMesh false), the
+    # topoSet faceZones A (layers on both sides: zone baffles, duplicated
+    # points merged back) and B (no layers) on a 2-D mesh.
+    AZ=$TUT/mesh/snappyHexMesh/addLayersToFaceZone
+    if [ -d "$AZ" ]; then
+        cp -r "$AZ" "$S/alfz" && chmod -R u+w "$S/alfz"
+        (cd "$S/alfz" && blockMesh >log.blockMesh 2>&1 && topoSet >log.topoSet 2>&1)
+        shm_pair snappyHexMesh_addLayersToFaceZone "$S/alfz" -overwrite
+    fi
+    # flange: gzipped STL with multi-region explicit feature snapping;
+    # layers switched on (one layer on the flange_.* patches).
+    FL=$TUT/mesh/snappyHexMesh/flange
+    if [ -d "$FL" ] && [ -f "$TUT/resources/geometry/flange.stl.gz" ]; then
+        cp -r "$FL" "$S/flange" && chmod -R u+w "$S/flange"
+        mkdir -p "$S/flange/constant/triSurface" && cp "$TUT/resources/geometry/flange.stl.gz" "$S/flange/constant/triSurface/"
+        sed -i 's/^addLayers .*/addLayers true;/' "$S/flange/system/snappyHexMeshDict"
+        (cd "$S/flange" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_flange "$S/flange" -overwrite
+    fi
     # membrane (reactingFoam): a named surface with cellZoneInside
     # insidePoint, regions renamed with patchInfo groups, snapped.
     MB=$TUT/combustion/reactingFoam/RAS/membrane
