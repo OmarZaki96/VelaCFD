@@ -1479,3 +1479,64 @@ comparison is repeated with the box amplitude raised by 0.1% in the VelaCFD
 copy and must fail, and a determinism gate requires identical bytes from two
 runs (and different bytes after a one-ULP amplitude change).
 
+## overInterDyMFoam cases
+
+A case whose `system/controlDict` names `application overInterDyMFoam;`
+runs interFoam on overset meshes (`src/solvers/over_inter.cpp`): the
+`dynamicOversetFvMesh` setup, stencils and overset matrices of
+[overPimpleDyMFoam](solvers.md#overpimpledymfoam-overset-meshes) combined
+with the VOF algorithm above. What v1912 does, and VelaCFD follows:
+
+- **After each mesh motion** (first outer corrector) the registered fields
+  are interpolated at the acceptor cells: U and its old level, p_rgh, p,
+  alpha and alpha2, rho, nu and the turbulence fields. alpha's old level is
+  interpolated on the first time step only: afterwards OpenFOAM's
+  registry visits `alpha.water_0` before `alpha.water`, whose first change
+  of the step overwrites it again. `Uf` and `phi` are blended with the old
+  and new face masks, `phi` is masked and made relative, and U is zero in
+  hole cells.
+- **The alpha equation** has the divergence source of a non-solenoidal
+  flux, `divU = div(phiCN + meshPhi)`, interpolated at the acceptors (the
+  overset leaves `phi` divergent next to the moving walls). The TVD
+  limiter's gradient of alpha is interpolated; the interface normal's
+  (`nHat`) is not. Every alpha corrector ends with alpha interpolated.
+- **The momentum equation** adds `- Sp(ddt(rho) + div(rhoPhi), U)`, with
+  `div(rhoPhi)` interpolated. `rAU = 1/A` and `H` are interpolated; `H` is
+  kept in hole cells (its flux enters `phiHbyA` on their faces) and U is
+  zeroed there instead. The buoyancy flux `phig` is zero on the faces of
+  hole cells. In the velocity reconstruction the two face sums (of
+  `n Sf` and `n phi`) are interpolated at the acceptors, but not the
+  reconstructed velocity itself (this shows where acceptors are each
+  other's donors). `Uf` is corrected with the unmasked flux; `phi` is
+  masked after it, at the end of each pressure corrector.
+- **The reference level** is set on `p_rgh` (`p_rgh = pRefValue` in the
+  reference cell, `p = p_rgh + rho gh`), not on `p` as in interFoam.
+- **Courant numbers** (also the interface Courant number) sum the masked
+  face fluxes and interpolate the sums at the acceptors, so `maxCo` and
+  `maxAlphaCo` time-step control picks OpenFOAM's time steps.
+
+Refused by name: `correctPhi yes` (and a missing `correctPhi`, which
+defaults to yes), `massFluxInterpolation`, `moveMeshOuterCorrectors`, the
+momentum predictor, Crank-Nicolson alpha, MRF, turbulence models other than
+`kEpsilon`, `oversetAdjustPhi yes` (it matches v1912 on the first time
+step only), and the refusals of overPimpleDyMFoam. Overset zones may move
+with `solidBody` or `sixDoFRigidBodyMotion` (floatingBody); as in
+OpenFOAM, a six-DoF body moves only the points that its patches reach
+through the mesh, so the other zones stay put. The boatAndPropeller
+tutorial (rigidBodyMotion with several bodies) is not run yet.
+
+`tests/multiphase/over_inter_openfoam_validation.sh` runs the twoSimpleRotors
+tutorial (two counter-rotating rotors, cellVolumeWeight, a water/air
+interface across both rotors and the background) against v1912 with the
+linear solvers tightened: laminar with the tutorial's PIMPLE loop (2 outer
+and 3 pressure correctors, MULESCorr, 3 alpha correctors, 2 subcycles) and
+with explicit MULES, 3 steps each, and the tutorial's kEpsilon with its
+`maxCo`/`maxAlphaCo` time-step control and probes to 0.03 s (identical time
+steps). alpha, p_rgh, p, U, phi, k, epsilon, nut and the probes agree to
+about 1e-10 of their largest values, cell types exactly; each comparison is
+repeated with one rotor turning 0.1% faster in the VelaCFD copy and must
+fail. It also runs the floatingBody tutorial on a coarsened mesh (a
+six-DoF box held to a vertical line, Newmark, kEpsilon, the tutorial's
+PIMPLE loop and time-step control to 0.1 s): fields agree to about 2e-11,
+the moved mesh points to 2e-14, with identical time steps; its control
+raises the body's density by 0.1%.

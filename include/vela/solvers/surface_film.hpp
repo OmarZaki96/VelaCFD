@@ -39,6 +39,7 @@
 // film temperature of the previous step. Behaviour derived by experiment
 // against OpenFOAM v1912.
 
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -65,6 +66,11 @@ public:
         // The primary mixture (thermo:mu and the vapour mass fraction of
         // standardPhaseChange).
         const thermo::FluidThermo* thermo = nullptr;
+        // A Tf mappedField on the coupled patch samples the T of this
+        // region (fireFoam: the pyrolysis region) through wallT: its
+        // values on the primary patch faces (patch order).
+        std::string mappedRegion;
+        std::function<std::vector<double>()> wallT;
     };
 
     // The film of constant/surfaceFilmProperties, or null when the file is
@@ -105,6 +111,15 @@ public:
     // primaryMassTrans on the primary patch (patch order): the mass that
     // left each face's film cell in the last step (film wall functions).
     std::vector<scalar> primaryPatchMassTransfer() const;
+    // filmPyrolysisRadiativeCoupledMixed's view of the film on the primary
+    // patch faces (patch order): the surface temperature Ts (the film
+    // temperature when its energy was last solved), the lower-surface heat
+    // transfer coefficient htcw and the thickness.
+    struct WallData {
+        std::vector<double> Ts, htcw, delta;
+    };
+    WallData wallData() const;
+    bool thermal() const;
 
     struct Impl;
 

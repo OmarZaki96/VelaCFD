@@ -171,6 +171,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
+  src/solvers/over_inter.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
@@ -222,6 +223,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/species.cpp
   src/solvers/chem.cpp
   src/solvers/fire.cpp
+  src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp

@@ -18,6 +18,7 @@
 
 namespace vela::io {
 class Dictionary;
+struct Zone;
 }
 
 namespace vela::parallel {
@@ -183,12 +184,20 @@ public:
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
     const VolField<Tensor>* tensorField(const std::string& name) const;
 
+    // The flux of a coupled region on the patch sampled by a mapped patch
+    // (mappedFlowRate's nbrPhi): one value per face of `patchi`, host
+    // values. Set by the solver that owns the coupled region.
+    using MappedFluxFn = std::function<std::vector<double>(label patchi, const std::string& nbrPhi)>;
+    void setMappedFlux(MappedFluxFn f) { mappedFlux_ = std::move(f); }
+    const MappedFluxFn& mappedFlux() const { return mappedFlux_; }
+
     // The thermophysicalProperties dictionary of the solver's thermo, for
     // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
     void setThermoDict(const io::Dictionary* d) { thermoDict_ = d; }
     const io::Dictionary* thermoDict() const { return thermoDict_; }
 
 private:
+    MappedFluxFn mappedFlux_;
     const io::Dictionary* thermoDict_ = nullptr;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
@@ -266,6 +275,11 @@ public:
     void leastSquares() const;
     // Registered fields and the current time, for boundary conditions.
     FieldRegistry& registry() const { return registry_; }
+    // The mesh's faceZones (PolyMesh face labels), for conditions that
+    // average over them (pressurePIDControlInletVelocity). Null until the
+    // solver sets them.
+    void setFaceZones(const std::vector<io::Zone>* z) { faceZones_ = z; }
+    const std::vector<io::Zone>* faceZones() const { return faceZones_; }
     // Wedge transforms (faceT, cellT) by patch, computed once per mesh
     // (they need a global average over the patch faces); cleared when the
     // mesh moves.
@@ -283,6 +297,7 @@ public:
     const Overset* overset() const { return overset_.get(); }
 
 private:
+    const std::vector<io::Zone>* faceZones_ = nullptr;
     long meshMoves_ = 0;
     std::shared_ptr<Overset> overset_;
     void buildAddressing();

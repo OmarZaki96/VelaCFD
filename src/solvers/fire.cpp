@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 
@@ -23,6 +24,7 @@
 #include "vela/models/les.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/pyrolysis.hpp"
 #include "vela/solvers/radiation.hpp"
 #include "vela/thermo/chemistry.hpp"
 
@@ -245,7 +247,18 @@ SingleStepReaction singleStepReaction(const thermo::ThermoSettings& ts) {
 
 }  // namespace
 
-FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : ReactingSolver(caseDir, log, false, true) {
+namespace {
+// The pyrolysis region's coupled temperature condition sits on the gas's T
+// too: allowed while a fire solver exists.
+const std::string& allowRegionCoupling(const std::string& caseDir) {
+    fv::setRegionCouplingActive(true);
+    fv::setFilmPyrolysisCouplingActive(true);
+    return caseDir;
+}
+}  // namespace
+
+FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
+    : ReactingSolver(allowRegionCoupling(caseDir), log, false, true) {
     const fv::FvContext& ctx = *ctx_;
     const thermo::ThermoSettings& ts = thermo_->settings();
     if (ts.mixture != "singleStepReactingMixture")
@@ -268,25 +281,32 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
         if (sol && sol->getOrDefault<bool>("active", true))
             io::refuse("fireFoam", "reactingCloud1Properties: active Lagrangian clouds in fireFoam are not supported yet");
     }
-    if (const io::Dictionary* d = readConstantDict(case_, "surfaceFilmProperties", keep)) {
-        const std::string m = d->getOrDefault<std::string>("surfaceFilmModel", "none");
-        if (m != "none" && d->getOrDefault<bool>("active", true))
-            io::refuse("fireFoam", "surfaceFilmProperties: surface film model " + m + " is not supported yet");
-        for (const char* k : {"region", "active"})
-            if (d->found(k)) d->findEntry(k)->markUsed();
-    }
-    if (const io::Dictionary* d = readConstantDict(case_, "pyrolysisZones", keep)) {
-        for (const std::string& key : d->keys()) {
-            const io::Dictionary* z = d->findDict(key);
-            if (!z) continue;
-            if (z->getOrDefault<bool>("active", true))
-                io::refuse("fireFoam", "pyrolysisZones " + key + ": pyrolysis regions are not supported yet");
-        }
-    }
+    // createPyrolysisModel.H
+    pyrolysis_ = Pyrolysis::New(case_, startTimeName_, log_);
     if (const io::Dictionary* d = readConstantDict(case_, "additionalControls", keep)) {
-        if (!d->getOrDefault<bool>("solvePrimaryRegion", true))
-            io::refuse("fireFoam", "additionalControls: solvePrimaryRegion false");
-        (void)d->getOrDefault<bool>("solvePyrolysisRegion", true);
+        solvePrimary_ = d->getOrDefault<bool>("solvePrimaryRegion", true);
+        solvePyrolysis_ = d->getOrDefault<bool>("solvePyrolysisRegion", true);
+    }
+    if (!solvePrimary_) {
+        // The gas is not solved: its solution controls stay unused.
+        const std::function<void(const io::Dictionary&)> mark = [&](const io::Dictionary& dd) {
+            for (const io::Entry* e : dd.entries()) {
+                e->markUsed();
+                if (e->isDict()) mark(e->dict());
+            }
+        };
+        mark(case_.fvSolution());
+    }
+    if (pyrolysis_ && solvePrimary_) coupleToPyrolysis();
+    if (!pyrolysis_ || !solvePrimary_) {
+        const fv::volScalarField& T = thermo_->T();
+        for (label i = 0; i < T.nPatches(); ++i)
+            if (fv::isCoupledTemperatureType(T.patchField(i).type()) ||
+                T.patchField(i).type() == fv::filmPyrolysisTemperatureType())
+                io::refuse("coupledTemperature", "patch " + ctx.patches()[static_cast<std::size_t>(i)].name + ": " +
+                                                     T.patchField(i).type() +
+                                                     " in fireFoam needs an active pyrolysis region coupled to the "
+                                                     "solved gas");
     }
 
     // The combustion model (constant/combustionProperties).
@@ -339,6 +359,8 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
         radiation_->setHeatRelease(&Qdot());
     }
     radiationBeforeEnergy_ = true;
+    if (radiation_ && pyrolysis_ && solvePrimary_)
+        radiation_->setWallEmissivity([this](label patchi) { return pyrolysis_->sampledEmissivity(patchi); });
     readGravity();
     makeGh();
     // readpRef.H
@@ -351,6 +373,38 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
         }
     }
     hydrostaticInitialisation();
+    // createSurfaceFilmModel.H (after the hydrostatic initialisation); a Tf
+    // mappedField on its wall samples the pyrolysis region's T.
+    {
+        SurfaceFilm::Primary pf{U_.get(), pt_, rho_.get(), &thermo_->T(), thermo_.get(), {}, {}};
+        if (pyrolysis_ && solvePrimary_) {
+            pf.mappedRegion = pyrolysis_->regionName();
+            pf.wallT = [this] { return pyrolysis_->boundaryTemperature(film_->primaryPatch()); };
+        }
+        film_ = SurfaceFilm::New(case_, ctx, g_, pf, startTimeName_, log_);
+        if (film_) {
+            // SLGThermo: the film reads the liquids and solids of the gas's
+            // thermophysicalProperties (its own copy of the file).
+            for (const char* k : {"liquids", "solids"})
+                if (const io::Entry* e = thermo_->settings().dict.findEntry(k)) {
+                    e->markUsed();
+                    if (e->isDict())
+                        for (const std::string& key : e->dict().keys())
+                            if (const io::Entry* c = e->dict().findEntry(key)) c->markUsed();
+                }
+        }
+        if (film_ && !solvePrimary_)
+            io::refuse("surfaceFilmProperties", "fireFoam: a surface film with solvePrimaryRegion false");
+        if (pyrolysis_ && solvePrimary_) {
+            const std::string fr = pyrolysis_->filmRegionName();
+            if (!fr.empty()) {
+                if (!film_)
+                    io::refuse("surfaceFilmProperties", "fireFoam: filmPyrolysisRadiativeCoupledMixed needs an active "
+                                                        "surface film (filmRegion " + fr + ")");
+                pyrolysis_->coupleFilm([this](label gp) { return filmPatchData(gp); });
+            }
+        }
+    }
     // turbulence->validate() runs after createFields (and so after the
     // hydrostatic initialisation changed rho): alphat = rho nut/Prt.
     if (alphat_) updateAlphat();
@@ -358,6 +412,214 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
     pt0_.ensure0(pt_->internal(), pt_->boundary());
     reportNotices(false);
     mem::synchronize();
+}
+
+FireSolver::~FireSolver() {
+    fv::setRegionCouplingActive(false);
+    fv::setFilmPyrolysisCouplingActive(false);
+}
+
+namespace {
+// Host copy of a face array of the device mesh on a patch's faces.
+template <class T>
+std::vector<T> patchHost(const T* faces, const Patch& p) {
+    std::vector<T> v(static_cast<std::size_t>(p.size));
+    if (p.size > 0) mem::copyBackendToHost(v.data(), faces + p.start, v.size() * sizeof(T));
+    return v;
+}
+}  // namespace
+
+// The gas side of the pyrolysis coupling: the coupled temperature condition
+// on the gas's T (updated whenever the energy equation is assembled, from
+// the region's face-cell T and kappa*deltaCoeffs, the gas's own kappaEff and
+// radiative flux), the region's flux for mappedFlowRate, thermo:alpha and
+// alphat for totalFlowRateAdvectiveDiffusive.
+void FireSolver::coupleToPyrolysis() {
+    fv::FvContext& ctx = *ctx_;
+    pyrolysis_->coupleGas(ctx, [this](label gp) { return gasPatchData(gp); });
+    const fv::volScalarField& T = thermo_->T();
+    const std::vector<label> linked = pyrolysis_->coupledGasPatches();
+    for (label i = 0; i < T.nPatches(); ++i) {
+        const std::string& type = T.patchField(i).type();
+        const bool filmType = type == fv::filmPyrolysisTemperatureType();
+        if (!fv::isCoupledTemperatureType(type) && !filmType) continue;
+        const std::string& name = ctx.patches()[static_cast<std::size_t>(i)].name;
+        const std::string where = "patch " + name + ": " + type + ": ";
+        if (std::find(linked.begin(), linked.end(), i) == linked.end())
+            io::refuse("coupledTemperature", where + "the gas patch is not coupled to the pyrolysis region's "
+                                                     "coupled temperature condition");
+        const io::Dictionary& d = thermo_->Tdata().patches[static_cast<std::size_t>(i)].dict;
+        if (d.getOrDefault<std::string>("Tnbr", "T") != "T")
+            io::refuse("coupledTemperature", where + "Tnbr " + d.get<std::string>("Tnbr") + " (T is supported)");
+        const std::string km = d.getOrDefault<std::string>("kappaMethod", "fluidThermo");
+        if (km != "fluidThermo") io::refuse("coupledTemperature", where + "kappaMethod " + km + " (fluidThermo is supported)");
+        GasCoupling g;
+        g.patch = i;
+        if (filmType) {
+            // qr: the gas's own radiative flux on the dry part; qrNbr is not
+            // read by this condition.
+            const std::string q = d.get<std::string>("qr");
+            if (q != "none" && q != "qr") io::refuse("coupledTemperature", where + "qr " + q + " (qr or none is supported)");
+            g.qr = q != "none";
+            g.film = true;
+            g.dry = d.get<double>("filmDeltaDry");
+            g.wet = d.get<double>("filmDeltaWet");
+            g.scaling = d.getOrDefault<double>("convectiveScaling", 1.0);
+            const std::size_t n = static_cast<std::size_t>(ctx.patches()[static_cast<std::size_t>(i)].size);
+            g.refGrad = d.found("refValue") ? io::readPatchEntry(d, "refGradient", 1, n) : std::vector<double>(n, 0.0);
+            const std::string pr = d.getOrDefault<std::string>("pyrolysisRegion", "pyrolysisProperties");
+            if (pr != pyrolysis_->regionName())
+                io::refuse("coupledTemperature", where + "pyrolysisRegion " + pr + " is not the pyrolysis region " +
+                                                     pyrolysis_->regionName());
+            const std::string fr = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
+            if (fr != pyrolysis_->filmRegionName())
+                io::refuse("coupledTemperature", where + "filmRegion " + fr +
+                                                     " differs from the pyrolysis region's film region");
+            for (const char* k : {"qrNbr", "pyrolysisRegion", "filmRegion"})
+                if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+        } else if (type == fv::radCoupledTemperatureType()) {
+            const std::string q = d.getOrDefault<std::string>("qr", "none");
+            if (q != "none" && q != "qr") io::refuse("coupledTemperature", where + "qr " + q + " (qr or none is supported)");
+            g.qr = q != "none";
+            if (d.getOrDefault<std::string>("qrNbr", "none") != "none")
+                io::refuse("coupledTemperature", where + "qrNbr " + d.get<std::string>("qrNbr") +
+                                                     " (the pyrolysis region has no radiative flux of its own: none)");
+            if (d.getOrDefault<bool>("thermalInertia", false))
+                io::refuse("coupledTemperature", where + "thermalInertia true is not supported in fireFoam");
+        }
+        if (d.found("thicknessLayers") || d.found("kappaLayers"))
+            io::refuse("coupledTemperature", where + "thicknessLayers/kappaLayers are not supported in fireFoam");
+        for (const char* k : {"kappa", "alphaAni", "alpha"})
+            if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+        gasCouplings_.push_back(g);
+    }
+    setBeforeEnergy([this] { updateGasCoupling(); });
+    ctx.registry().setMappedFlux(
+        [this](label patchi, const std::string& name) { return pyrolysis_->sampledFlux(patchi, name); });
+    if (!ctx.registry().scalarField("thermo:alpha")) ctx.registry().add("thermo:alpha", thermo_->alpha());
+    if (alphat_ && !ctx.registry().scalarField("alphat")) ctx.registry().add(*alphat_);
+}
+
+// kappaEff = Cp(p, T)*(alpha + alphat) on a gas patch (the compressible
+// turbulence model's kappaEff(patchi)).
+std::vector<double> FireSolver::gasKappaEff(label patchi) const {
+    const Patch& p = ctx_->patches()[static_cast<std::size_t>(patchi)];
+    const auto& cpFn = ctx_->registry().thermoPatchCp();
+    if (!cpFn) throw std::runtime_error("fireFoam: the thermo gives no patch Cp");
+    const std::vector<double> Cp = cpFn(patchi, "Cp");
+    const label b0 = p.start - ctx_->nInternalFaces();
+    const std::vector<scalar> a = thermo_->alpha().boundaryToHost();
+    std::vector<scalar> at;
+    if (alphat_) at = alphat_->boundaryToHost();
+    std::vector<double> k(static_cast<std::size_t>(p.size));
+    for (label j = 0; j < p.size; ++j) {
+        const std::size_t b = static_cast<std::size_t>(b0 + j);
+        k[static_cast<std::size_t>(j)] = Cp[static_cast<std::size_t>(j)] * (a[b] + (at.empty() ? scalar(0) : at[b]));
+    }
+    return k;
+}
+
+Pyrolysis::GasPatchData FireSolver::gasPatchData(label patchi) const {
+    const Patch& p = ctx_->patches()[static_cast<std::size_t>(patchi)];
+    const std::vector<scalar> Tc = thermo_->T().internalToHost();
+    const std::vector<label> own = patchHost(ctx_->mesh().view().owner, p);
+    const std::vector<scalar> dc = patchHost(ctx_->mesh().view().deltaCoeffs, p);
+    Pyrolysis::GasPatchData d;
+    d.KDelta = gasKappaEff(patchi);
+    d.Tc.resize(static_cast<std::size_t>(p.size));
+    for (std::size_t j = 0; j < static_cast<std::size_t>(p.size); ++j) {
+        d.Tc[j] = Tc[static_cast<std::size_t>(own[j])];
+        d.KDelta[j] *= dc[j];
+    }
+    if (radiation_) {
+        const std::vector<scalar> q = radiation_->qr().boundaryToHost();
+        const label b0 = p.start - ctx_->nInternalFaces();
+        d.qr.assign(q.begin() + b0, q.begin() + b0 + p.size);
+    }
+    return d;
+}
+
+// The gas's coupled temperature conditions (OpenFOAM updateCoeffs when the
+// energy equation is assembled): valueFraction = KDeltaNbr/(KDeltaNbr +
+// KDelta), refValue = the region's face-cell T, refGrad = qr/kappa.
+void FireSolver::updateGasCoupling() {
+    if (gasCouplings_.empty()) return;
+    fv::volScalarField& T = thermo_->T();
+    std::vector<scalar> qb, Tb;
+    for (const GasCoupling& g : gasCouplings_) {
+        const Patch& p = ctx_->patches()[static_cast<std::size_t>(g.patch)];
+        if (p.size == 0) continue;
+        const Pyrolysis::GasPatchData nbr = pyrolysis_->regionSide(g.patch);
+        const std::vector<double> kappa = gasKappaEff(g.patch);
+        if (g.qr && !radiation_)
+            throw std::runtime_error("patch " + p.name + ": the coupled temperature condition's qr needs radiation");
+        if (g.qr && qb.empty()) qb = radiation_->qr().boundaryToHost();
+        const std::vector<scalar> dc = patchHost(ctx_->mesh().view().deltaCoeffs, p);
+        const label b0 = p.start - ctx_->nInternalFaces();
+        const std::size_t n = static_cast<std::size_t>(p.size);
+        std::vector<scalar> vf(n), rv(n), rg(n);
+        if (g.film) {
+            // filmPyrolysisRadiativeCoupledMixed: the film's convection on the
+            // wet part, the gas's radiative flux on the dry part.
+            if (Tb.empty()) Tb = T.boundaryToHost();
+            const Pyrolysis::FilmPatchData f = filmPatchData(g.patch);
+            for (std::size_t j = 0; j < n; ++j) {
+                const double Tp = Tb[static_cast<std::size_t>(b0) + j];
+                const double myKDelta = kappa[j] * dc[j];
+                const double KDeltaNbr = nbr.KDelta[j];
+                const double ratio = std::min(std::max((f.delta[j] - g.dry) / (g.wet - g.dry), 0.0), 1.0);
+                const double qConv = ratio * f.htcw[j] * (f.Ts[j] - Tp) * g.scaling;
+                const double qRad = (1.0 - ratio) * (g.qr ? static_cast<double>(qb[static_cast<std::size_t>(b0) + j]) : 0.0);
+                const double alpha = KDeltaNbr - (qRad + qConv) / Tp;
+                vf[j] = static_cast<scalar>(alpha / (alpha + (1.0 - ratio) * myKDelta));
+                rv[j] = static_cast<scalar>(ratio * f.Ts[j] + (1.0 - ratio) * (KDeltaNbr * nbr.Tc[j]) / alpha);
+                rg[j] = static_cast<scalar>(g.refGrad[j]);
+            }
+        }
+        for (std::size_t j = 0; j < n && !g.film; ++j) {
+            const double KDelta = kappa[j] * dc[j];
+            vf[j] = static_cast<scalar>(nbr.KDelta[j] / (nbr.KDelta[j] + KDelta));
+            rv[j] = static_cast<scalar>(nbr.Tc[j]);
+            rg[j] = static_cast<scalar>((g.qr ? static_cast<double>(qb[static_cast<std::size_t>(b0) + j]) : 0.0) / kappa[j]);
+        }
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(g.patch));
+        mp.valueFraction().assign(vf);
+        mp.refValue().assign(rv);
+        mp.refGrad().assign(rg);
+    }
+}
+
+Pyrolysis::FilmPatchData FireSolver::filmPatchData(label gasPatch) const {
+    if (!film_ || gasPatch != film_->primaryPatch())
+        throw std::runtime_error("patch " + ctx_->patches()[static_cast<std::size_t>(gasPatch)].name +
+                                 ": filmPyrolysisRadiativeCoupledMixed needs the surface film on this patch");
+    if (!film_->thermal())
+        io::refuse("surfaceFilmProperties", "filmPyrolysisRadiativeCoupledMixed needs a thermal film (thermoSingleLayer)");
+    const SurfaceFilm::WallData w = film_->wallData();
+    return Pyrolysis::FilmPatchData{w.Ts, w.htcw, w.delta};
+}
+
+// thermoSingleLayer::Srho() and Sh() of the film's last step (cells, per
+// unit volume and time); V Srho for rhoEqn.
+void FireSolver::updateFilmSources() {
+    continuitySource_ = nullptr;
+    if (!film_->phaseChange()) return;
+    const label nc = ctx_->nCells();
+    std::vector<double> sr(static_cast<std::size_t>(nc), 0.0), sh(static_cast<std::size_t>(nc), 0.0);
+    film_->addPrimarySources(time_->deltaT(), sr, sh);
+    std::vector<scalar> a(sr.begin(), sr.end()), b(sh.begin(), sh.end());
+    filmSrho_.assign(a);
+    filmSh_.assign(b);
+    if (filmSrcV_.size() != nc) filmSrcV_ = Array<scalar>(nc);
+    const FvMeshView m = ctx_->mesh().view();
+    const scalar* fs = filmSrho_.data();
+    scalar* v = filmSrcV_.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { v[c] = m.V[c] * fs[c]; });
+    continuitySource_ = filmSrcV_.data();
+}
+
+void FireSolver::addFilmSource(fv::fvScalarMatrix& eqn, const Array<scalar>& src) const {
+    addCellSource(eqn, src.data());
 }
 
 void FireSolver::thermoPressureFromPRgh(const fv::volScalarField& pRgh) {
@@ -487,6 +749,8 @@ void FireSolver::correctCombustion() {
 }
 
 void FireSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
+    // == surfaceFilm.Srho(i) + combustion->R(Yi)
+    if (film_ && filmSrho_.size() && specie == film_->vapourSpecie()) addFilmSource(eqn, filmSrho_);
     const auto i = static_cast<std::size_t>(specie);
     speciesRateKernel(ctx_->nCells(), ctx_->mesh().view(), wFuel_.data(), reaction_.stoich[i], semiImplicit_,
                       static_cast<scalar>(reaction_.specieProd[i]), thermo_->Y(specie).internal().data(),
@@ -494,8 +758,9 @@ void FireSolver::addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) {
 }
 
 void FireSolver::addEnergySource(fv::fvScalarMatrix& E) {
-    // == Qdot
+    // == Qdot (+ surfaceFilm.Sh())
     addCellSource(E, Qdot().internal().data());
+    if (filmSh_.size()) addFilmSource(E, filmSh_);
 }
 
 void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
@@ -617,6 +882,7 @@ void FireSolver::correctPressureFire(fv::fvVectorMatrix& UEqn, const PressureCor
                 });
         }
         pEqn -= fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP);
+        if (filmSrho_.size()) addFilmSource(pEqn, filmSrho_);  // == surfaceFilm.Srho()
         const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
@@ -721,11 +987,17 @@ int FireSolver::run() {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
         if (adjust) {
-            // setMultiRegionDeltaT.H without film or pyrolysis regions
-            // (their factors are unbounded), then setDeltaT.H.
+            // setMultiRegionDeltaT.H, then setDeltaT.H.
             const double dt0 = time_->deltaT();
+            double diNum = pyrolysis_ ? pyrolysis_->solidRegionDiffNo(dt0) : -1e300;
+            if (diNum == -1e300) diNum = 1e-15;
             const double fluid = maxCo / (static_cast<double>(co) + 1e-15);
-            time_->setDeltaT(std::min(dt0 * std::min(fluid, 1.2), maxDeltaT));
+            // maxDi: the pyrolysis region's (read from controlDict), else
+            // controlDict's own (TFactorSolid is then huge: no limit).
+            const double maxDi = pyrolysis_ ? pyrolysis_->maxDiff() : c.dict.getOrDefault<double>("maxDi", 10.0);
+            const double solid = maxDi / (diNum + 1e-15);
+            const double filmF = maxCo / ((film_ ? film_->courantNumber(dt0) : 0.0) + 1e-15);
+            time_->setDeltaT(std::min(dt0 * std::min(std::min(fluid, std::min(filmF, solid)), 1.2), maxDeltaT));
         }
         adjustDeltaT(false, co);
         time_->increment();
@@ -734,12 +1006,26 @@ int FireSolver::run() {
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();
-        step();
+        if (film_) {
+            film_->evolve(time_->deltaT(), time_->writeTime());
+            updateFilmSources();
+        }
+        if (pyrolysis_ && solvePyrolysis_) pyrolysis_->evolve(time_->deltaT());
+        if (solvePrimary_) step();
         ++nIterations_;
-        if (time_->writeTime()) writeFieldsRho();
+        if (time_->writeTime()) {
+            writeFieldsRho();
+            if (pyrolysis_) pyrolysis_->write(time_->value(), time_->timeIndex(), time_->deltaT());
+            if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
+        }
         logExecutionTime();
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
+        if (stopAfterFunctionObjects(false, [this] {
+                writeFieldsRho();
+                if (pyrolysis_) pyrolysis_->write(time_->value(), time_->timeIndex(), time_->deltaT());
+                if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
+            }))
+            break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();
