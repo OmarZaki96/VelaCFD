@@ -14,7 +14,11 @@
 #       header are compared whole;
 #   compare_foam_outputs.py tree <vela-dir> <openfoam-dir>
 #       the same set of files below both directories, each compared as
-#       `file`.
+#       `file`;
+#   compare_foam_outputs.py numbers <vela-dir> <openfoam-dir> <rtol>
+#       the same set of files, with the same words and the same numbers to
+#       a relative tolerance (|a - b| <= rtol max(|a|, |b|)), for outputs
+#       whose last digits depend on summation order (FFTW, ...).
 # Prints a one-line summary and exits 1 on the first difference.
 import os
 import re
@@ -99,6 +103,45 @@ def main():
                 print(err)
                 return 1
         print(f"{len(fa)} files identical")
+        return 0
+    if mode == "numbers":
+        rtol = float(sys.argv[4])
+
+        def files(root):
+            out = set()
+            for d, _, fs in os.walk(root):
+                for f in fs:
+                    out.add(os.path.relpath(os.path.join(d, f), root))
+            return out
+        fa, fb = files(a), files(b)
+        if fa != fb:
+            print(f"files differ: only vela {sorted(fa - fb)[:5]}, only OpenFOAM {sorted(fb - fa)[:5]}")
+            return 1
+        worst, nnum, nexact = 0.0, 0, 0
+        for f in sorted(fa):
+            ta = open(os.path.join(a, f)).read().split()
+            tb = open(os.path.join(b, f)).read().split()
+            if len(ta) != len(tb):
+                print(f"{f}: {len(ta)} tokens, OpenFOAM {len(tb)}")
+                return 1
+            for x, y in zip(ta, tb):
+                try:
+                    vx, vy = float(x), float(y)
+                except ValueError:
+                    if x != y:
+                        print(f"{f}: {x!r} != {y!r}")
+                        return 1
+                    continue
+                nnum += 1
+                nexact += x == y
+                d = abs(vx - vy)
+                m = max(abs(vx), abs(vy))
+                if d > rtol * m:
+                    print(f"{f}: {x} != {y} (rtol {rtol})")
+                    return 1
+                if m > 0:
+                    worst = max(worst, d / m)
+        print(f"{len(fa)} files, {nnum} numbers ({nexact} identical as written), max rel diff {worst:.2g}")
         return 0
     print(f"unknown mode {mode}")
     return 2

@@ -34,6 +34,14 @@
 #                     mesh motion needs dictionary::digest(), which fails on
 #                     Ubuntu 24.04: a small LD_PRELOAD library returns a
 #                     fixed digest (as tests/functionObjects does).
+#   noise             pointNoise on generated probe files: Hanning windows
+#                     (N 4096, rhoRef), two files with outputPrefix, fl/fu
+#                     bounds, some writeOptions off and writePrecision 12;
+#                     a uniform window with nWindow, N 3001 (not a power of
+#                     2) and startTime; pressures outside maxPressure; a
+#                     variable time step fails as v1912. The graphs must
+#                     agree to 1e-5 relative (1e-9 at writePrecision 12):
+#                     v1912 sums with FFTW, VelaCFD with its own transform.
 #
 # Must-fail controls: each section has one (named "*_control") that
 # changes the input for VelaCFD only and must FAIL. Determinism: two
@@ -312,6 +320,83 @@ if selected engineCompRatio; then
     ECR_PREP='' ECR_EDIT='foamDictionary -entry stroke -set "stroke [0 1 0 0 0 0 0] 0.0843" constant/engineGeometry >/dev/null' \
         ecr_pair engineCompRatio_control fail "$kiva"
     ECR_EDIT=''
+fi
+
+# ---------------------------------------------------------------- noise
+if selected noise; then
+    nz=$WORK/nz_base
+    if [ ! -d "$nz" ]; then
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$nz"
+        mkdir -p "$nz/postProcessing/probes/0" "$nz/postProcessing/probes/0.1"
+        python3 - "$nz" <<'PYEOF'
+import math, random, sys
+random.seed(3)
+root = sys.argv[1]
+def probes(path, n, dt, t0=0.0, jitter=False):
+    with open(path, "w") as f:
+        f.write("# Probe 0 (0 0 0)\n# Probe 1 (1 0 0)\n#\n#\n#\n#       Time\n")
+        for i in range(n):
+            t = t0 + i * dt
+            if jitter and i == n // 2:
+                t += 0.3 * dt
+            p = 101325 + 3 * math.sin(2 * math.pi * 440 * t) + 0.5 * math.sin(2 * math.pi * 1250 * t + 0.3) \
+                + random.gauss(0, 0.2)
+            f.write(f"{t:.8g} {p:.10g} {0.5 * p:.10g}\n")
+probes(f"{root}/postProcessing/probes/0/p", 20000, 1e-4)
+probes(f"{root}/postProcessing/probes/0.1/Curle.dat", 9000, 2e-5, 0.1)
+probes(f"{root}/postProcessing/probes/0/jitter", 6000, 1e-4, jitter=True)
+PYEOF
+    fi
+    nz_dict() {  # coeff lines...
+        {
+            echo 'FoamFile { version 2.0; format ascii; class dictionary; object noiseDict; }'
+            echo 'noiseModel pointNoise;'
+            echo 'pointNoiseCoeffs {'
+            echo 'nHeaderLine 6; refColumn 0; componentColumns (1); mergeSeparators yes; separator " ";'
+            printf '%s\n' "$@"
+            echo '}'
+        }
+    }
+    nz_pair() {  # name expect rtol ; NZ_DICT (both) and NZ_VDICT (VelaCFD only), NZ_PREP
+        local name=$1 expect=$2 rtol=$3
+        selected "$name" || return 0
+        rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        cp -r "$nz" "$WORK/$name.of"
+        printf '%s\n' "$NZ_DICT" >"$WORK/$name.of/system/noiseDict"
+        [ -n "${NZ_PREP:-}" ] && (cd "$WORK/$name.of" && eval "$NZ_PREP")
+        cp -r "$WORK/$name.of" "$WORK/$name.vela"
+        [ -n "${NZ_VDICT:-}" ] && printf '%s\n' "$NZ_VDICT" >"$WORK/$name.vela/system/noiseDict"
+        (cd "$WORK/$name.of" && noise >log.noise 2>&1) || true
+        (cd "$WORK/$name.vela" && "$BUILD/vela" noise >log.noise 2>&1) || true
+        sed -i "s#$WORK/$name.vela/#$WORK/$name.of/#" "$WORK/$name.vela/log.noise"
+        local st=0 msg
+        msg=$($CMP log "$WORK/$name.vela/log.noise" "$WORK/$name.of/log.noise") || st=1
+        if [ $st = 0 ] && [ -d "$WORK/$name.of/postProcessing/noise" ]; then
+            msg="$msg, $($CMP numbers "$WORK/$name.vela/postProcessing/noise" "$WORK/$name.of/postProcessing/noise" "$rtol")" || st=1
+        elif [ $st = 0 ] && [ -d "$WORK/$name.vela/postProcessing/noise" ]; then
+            msg="vela wrote postProcessing/noise, OpenFOAM did not"; st=1
+        fi
+        result "$name" "$expect" $st "$msg"
+    }
+    hanning='windowModel Hanning; HanningCoeffs { overlapPercent 50; symmetric yes; extended yes; }'
+    NZ_PREP='' NZ_VDICT='' NZ_DICT=$(nz_dict "$hanning" 'file "postProcessing/probes/0/p";' 'N 4096;' 'rhoRef 1.205;') \
+        nz_pair noise_hanning pass 1e-5
+    NZ_PREP='foamDictionary -entry writePrecision -set 12 system/controlDict >/dev/null' \
+    NZ_DICT=$(nz_dict 'windowModel Hanning; HanningCoeffs { overlapPercent 25; symmetric no; extended no; alpha 0.54; }' \
+        'files ( "postProcessing/probes/0/p" "$FOAM_CASE/postProcessing/probes/0.1/Curle.dat" );' 'N 2048;' \
+        'outputPrefix run1;' 'fl 100;' 'fu 3000;' 'writeOptions { writePSD no; writePrmsf off; }') \
+        nz_pair noise_twoFiles pass 1e-9
+    NZ_PREP='' NZ_DICT=$(nz_dict 'windowModel uniform; uniformCoeffs { overlapPercent 10; value 1; nWindow 4; }' \
+        'file "postProcessing/probes/0/p";' 'N 3001;' 'startTime 0.5;') \
+        nz_pair noise_uniform pass 1e-5
+    NZ_DICT=$(nz_dict "$hanning" 'file "postProcessing/probes/0/p";' 'N 4096;' 'maxPressure 101327;') \
+        nz_pair noise_bounds pass 1e-5
+    NZ_DICT=$(nz_dict "$hanning" 'file "postProcessing/probes/0/jitter";' 'N 1024;') nz_pair noise_variableStep pass 1e-5
+    NZ_DICT=$(nz_dict "$hanning" 'file "postProcessing/probes/0/p";' 'N 4096;' 'fl 1;' 'fu 18;') nz_pair noise_noOctaves pass 1e-5
+    NZ_DICT=$(nz_dict "$hanning" 'file "postProcessing/probes/0/p";' 'N 4096;' 'rhoRef 1.205;') \
+    NZ_VDICT=$(nz_dict "$hanning" 'file "postProcessing/probes/0/p";' 'N 4096;' 'rhoRef 1.2051;') \
+        nz_pair noise_control fail 1e-5
+    NZ_VDICT=''
 fi
 
 if [ $fail = 0 ]; then echo "== all post-processing utility checks passed"; else echo "== FAILED"; fi
