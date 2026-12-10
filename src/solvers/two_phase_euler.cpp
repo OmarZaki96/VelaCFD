@@ -380,11 +380,14 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
 void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     if (reacting_) {
         const std::string t = d.get<std::string>("type");
-        const bool mc = t == "multiComponentPhaseModel" || t == "reactingPhaseModel";
-        if (t != "purePhaseModel" && !mc)
+        const bool mc =
+            t == "multiComponentPhaseModel" || t == "reactingPhaseModel" || t == "multiComponentIsothermalPhaseModel";
+        if (t != "purePhaseModel" && t != "pureIsothermalPhaseModel" && !mc)
             io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
                                                  " is not implemented yet (purePhaseModel, "
-                                                 "multiComponentPhaseModel, reactingPhaseModel)");
+                                                 "pureIsothermalPhaseModel, multiComponentPhaseModel, "
+                                                 "multiComponentIsothermalPhaseModel, reactingPhaseModel)");
+        ph.isothermalPhase = t == "pureIsothermalPhaseModel" || t == "multiComponentIsothermalPhaseModel";
         ph.multiComponent = mc;
         ph.reactingPhase = t == "reactingPhaseModel";
         // Sct: the turbulent Schmidt number of multi-component phases; pure
@@ -4532,6 +4535,8 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
     std::vector<std::unique_ptr<fv::fvScalarMatrix>> Eq(static_cast<std::size_t>(np));
     for (int i = 0; i < np; ++i) {
         Phase& ph = phases_[static_cast<std::size_t>(i)];
+        // Isothermal phases have no energy equation.
+        if (ph.isothermalPhase) continue;
         const Phase& po = phases_[static_cast<std::size_t>(multiphaseSystem_ ? i : 1 - i)];
         thermo::FluidThermo& th = *ph.thermo;
         fv::volScalarField& he = th.he();
@@ -4677,6 +4682,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         Eq[static_cast<std::size_t>(i)] = std::move(M);
     }
     for (int i = 0; i < np; ++i) {
+        if (!Eq[static_cast<std::size_t>(i)]) continue;
         const thermo::FluidThermo& thi = *phases_[static_cast<std::size_t>(i)].thermo;
         const std::string hn = (thi.properties().energy == thermo::ThermoProperties::sensibleEnthalpy ? "h." : "e.") +
                                phases_[static_cast<std::size_t>(i)].name;
@@ -4697,7 +4703,20 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         // thermo, i.e. with the temperature, density and viscosity of the
         // previous thermo correction.
         if (phases_[static_cast<std::size_t>(i)].chemistry) correctPhaseReaction(i);
-        th.correct();
+        if (!phases_[static_cast<std::size_t>(i)].isothermalPhase) th.correct();
+        if (phases_[static_cast<std::size_t>(i)].isothermalPhase) {
+            // IsothermalPhaseModel::correctThermo (its base corrects only the
+            // composition): he = he(p, T), the thermo, then T back.
+            const Array<scalar> Tc = th.T().internal().clone();
+            const Array<scalar> Tb = th.T().boundary().clone();
+            th.setEnergyFrom(th.T());
+            th.correct();
+            th.T().setInternal(Tc);
+            Array<scalar>& tb = th.T().boundary();
+            const scalar* src = Tb.data();
+            scalar* dst = tb.data();
+            parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { dst[b] = src[b]; });
+        }
         const scalar* T = th.T().internal().data();
         scalar mn = minOf(nc, T);
         if (ctx.nBoundaryFaces() > 0) {

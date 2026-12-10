@@ -1085,6 +1085,11 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   stabilisation from `solvers/Yi/residualAlpha`). Before each thermo update
   the inert specie takes the remainder `1 - sum Y` (or, without one, every
   fraction is normalised), then the fractions are clipped at zero.
+- **Isothermal phases** (`pureIsothermalPhaseModel`,
+  `multiComponentIsothermalPhaseModel`): no energy equation; after the
+  composition the energy is reset to `he(p, T)` and the thermo corrected
+  with the temperature kept (v1912's IsothermalPhaseModel), so T stays at
+  its start values while the other phases exchange heat with the phase.
 - **Reacting phases** (`reactingPhaseModel`): a
   multi-component phase with finite-rate chemistry from
   `chemistryProperties.<phase>` (the reactingFoam reactions, EulerImplicit

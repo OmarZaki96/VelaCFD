@@ -37,6 +37,7 @@
 #                           every pair
 #   column3PhaseAttou       column3Phase with the AttouFerschneider drag
 #   column3PhaseSpecies     column3Phase with a multi-component air (H2O)
+#   column3PhaseIsothermal  column3PhaseSpecies with isothermal air and water
 #   column3PhaseEvaporating column3PhaseSpecies with interface-composition
 #                           phase change (water evaporating into the air),
 #                           pU and faceMomentum
@@ -423,6 +424,26 @@ python3 "$HERE/euler_species_variant.py" "$c" "$TUT/multiphase/reactingTwoPhaseE
 cases+=("column3PhaseSpecies 0.01")
 gate[column3PhaseSpecies]=3e-7
 fieldsOf[column3PhaseSpecies]="$threeFields H2O.air air.air"
+
+# column3PhaseSpecies with isothermal phase models: the air a
+# multiComponentIsothermalPhaseModel, the water a pureIsothermalPhaseModel
+# (no energy equations; their temperatures stay at the start values while
+# the oil exchanges heat with them).
+c="$WORK/column3PhaseIsothermal"
+rm -rf "$c"
+cp -r "$WORK/column3PhaseSpecies" "$c"
+sed -i 's/type multiComponentPhaseModel;/type multiComponentIsothermalPhaseModel;/' "$c/constant/phaseProperties"
+python3 - "$c/constant/phaseProperties" <<'EOP'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+t = re.sub(r"(\nwater\n\{\n\s*type\s+)purePhaseModel;", r"\1pureIsothermalPhaseModel;", s, count=1)
+assert t != s and t.count("IsothermalPhaseModel") == 2
+open(f, "w").write(t)
+EOP
+cases+=("column3PhaseIsothermal 0.01")
+gate[column3PhaseIsothermal]=3e-7
+fieldsOf[column3PhaseIsothermal]="$threeFields H2O.air air.air"
 
 # column3PhaseSpecies as an interfaceCompositionPhaseChangeMultiphaseSystem
 # (euler_species_variant.py evaporating): two-resistance heat transfer on

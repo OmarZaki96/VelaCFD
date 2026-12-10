@@ -144,6 +144,9 @@ public:
         // multiComponentPhaseModel: the turbulent Schmidt number and the
         // inert specie (-1: none; the mass fractions are then normalised).
         bool multiComponent = false;
+        // pureIsothermalPhaseModel, multiComponentIsothermalPhaseModel: no
+        // energy equation; the thermo keeps T (IsothermalPhaseModel).
+        bool isothermalPhase = false;
         scalar Sct = 1;
         label inert = -1;
         // reactingPhaseModel: the phase's combustion model (laminar or PaSR,
