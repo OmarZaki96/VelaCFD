@@ -146,6 +146,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     MotionSolveServices services;
     services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
     services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    services.host = &functionObjectHost();
     if (motion_->multi()) {
         // Each part moves its zone's points, in order, all from the mesh at
         // its current points.

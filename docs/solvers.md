@@ -264,6 +264,38 @@ motionSolver    displacementLaplacian;
 displacementLaplacianCoeffs { diffusivity inverseDistance (movingWall); }
 ```
 
+The point conditions of `displacementLaplacian` are `fixedValue`,
+`uniformFixedValue`, `oscillatingDisplacement`, `slip`, `fixedNormalSlip`,
+`zeroGradient` and `lumpedPointDisplacement`. `lumpedPointDisplacement`
+(OpenFOAM v1912's lumpedPointMotion, tutorial
+incompressible/lumpedPointMotion/building) couples a structure modelled as
+lumped points with an external program through files, set up in
+`system/lumpedPointMovement`: the lumped points lie along `axis` at
+`locations`, and the patch faces are split into one zone per lumped point
+by their initial centre's position along the axis (thresholds at
+`division` of the way to the next location). Once per time step, before
+the displacement solve, the pressure force (`forces { p; pRef; rhoRef; }`,
+rhoRef times the kinematic pressure for incompressible solvers) and its
+moment about the lumped point (relative to `centre`, by default the
+centre of the patches' bounding box projected off the axis) on each zone
+are written to `<commsDir>/<outputName>` (`dictionary` or `plain`
+`outputFormat`, scaled by `scaleOutput`) and appended to `logName`; the
+lock file `<commsDir>/OpenFOAM.lock` is removed, and the run waits (up to
+`timeOut` seconds) until the external program has written the new
+positions and Euler angles (`order`, default `zxz`, `degrees`) of the
+lumped points to `<commsDir>/<inputName>` (`inputFormat`, scaled by
+`scaleInput`, relaxed by `relax`) and created the lock file again
+(`initByExternal yes`: the external program answers first). A lock file
+containing `action=writeNow`, `noWriteNow` or `nextWrite` stops the run
+that way. Each patch point then moves with the lumped points interpolated
+linearly along the axis (rotated by the interpolated rotation about the
+interpolated point; beyond the end locations, the end point's motion).
+`lumpedPointMovement -slave` (OpenFOAM's utility, which replays a
+response table) can drive VelaCFD unchanged; `interpolationScheme` must be
+`linear`, and decomposed runs are refused for now. A relative `commsDir`
+is relative to the working directory, as in OpenFOAM, so run VelaCFD from
+the case directory or use `<case>/comms`.
+
 `velocityLaplacian` solves the same equation for the point velocity vector
 (`cellMotionU`, `0/pointMotionU`, scheme `laplacian(diffusivity,cellMotionU)`)
 and moves the current points by `deltaT` times it, with the point

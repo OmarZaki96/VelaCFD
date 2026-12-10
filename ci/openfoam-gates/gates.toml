@@ -361,3 +361,10 @@ title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation 
 shard = "multiphase-b"
 script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "lumpedPoint"
+title = "Lumped point motion (lumpedPointDisplacement) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/solvers/lumped_point_validation.sh"
+estimate = 90
