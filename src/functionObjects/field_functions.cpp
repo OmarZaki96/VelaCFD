@@ -509,10 +509,17 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
                                            s);
         }
     }
-    if (!dict.getOrDefault<bool>("fixedLocations", true)) {
-        io::notices().ignored(file, scope + "/fixedLocations",
-                              "probes keep the cells found at the start (they move with a moving mesh, but interpolate "
-                              "as on the initial mesh)");
+    fixedLocations_ = dict.getOrDefault<bool>("fixedLocations", true);
+    // fixedLocations false keeps the start cells, as OpenFOAM: exact for
+    // cell values; cellPoint weights stay those of the start mesh.
+    if (!fixedLocations_ && cellPoint_ && host.meshMoving()) {
+        io::notices().approximated(file, scope + "/fixedLocations",
+                                   "probes with fixedLocations false and cellPoint interpolation keep the start "
+                                   "mesh's interpolation weights on a moving mesh");
+    }
+    if (fixedLocations_ && patch_ && host.meshMoving()) {
+        io::notices().approximated(file, scope + "/fixedLocations",
+                                   "patchProbes keep the faces found at the start on a moving mesh");
     }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
@@ -630,6 +637,12 @@ std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
 }
 
 void Probes::write() {
+    // OpenFOAM probes::movePoints: with fixedLocations the cells holding the
+    // points are found again on the moved mesh.
+    if (!patch_ && fixedLocations_ && host_.meshMoving() && locatedAt_ != host_.timeIndex()) {
+        locate(true);
+        locatedAt_ = host_.timeIndex();
+    }
     const int P = host_.caseRef().control().writePrecision;
     const int w = P + 7;
     const double vGreat = 1e300;
@@ -1014,7 +1027,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         bool internalFace = false;
         for (label f : zoneFaces_) internalFace = internalFace || f < ctx.nInternalFaces();
         for (const auto& f : fields_) {
-            if (f != host.phi().name() && internalFace) {
+            if (f != host.phi().name() && !host.findSurfaceField(f) && internalFace) {
                 throw std::runtime_error(dict.path() + ": faceZone values of " + f +
                                          " on internal faces (volume fields have no values there; OpenFOAM v1912 "
                                          "stops too): use the flux " +
@@ -1062,6 +1075,12 @@ void SurfaceFieldValue::attachMesh() {
     headerWritten_ = false;
 }
 
+// phi, or another face flux of the solver (rhoPhi).
+const fv::surfaceScalarField* SurfaceFieldValue::fluxField(const std::string& field) const {
+    if (field == host_.phi().name()) return &host_.phi();
+    return host_.findSurfaceField(field);
+}
+
 std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int& nComponents) const {
     std::vector<double> out;
     const label nInt = host_.context().nInternalFaces();
@@ -1084,7 +1103,8 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
     if (patch_ < 0) {
         // faceZone: the flux, signed by flipMap; volume fields on boundary
         // faces (checked at construction), unsigned.
-        nComponents = field == host_.phi().name() ? 1 : 0;
+        const fv::surfaceScalarField* flux = fluxField(field);
+        nComponents = flux ? 1 : 0;
         if (nComponents == 0) {
             std::vector<label> bf;
             for (label f : zoneFaces_) bf.push_back(f - nInt);
@@ -1102,16 +1122,16 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
             }
             return out;
         }
-        const std::vector<scalar> phi = host_.phi().values().toHost();
+        const std::vector<scalar> phi = flux->values().toHost();
         for (std::size_t k = 0; k < zoneFaces_.size(); ++k) {
             out.push_back(zoneSign_[k] * static_cast<double>(phi[static_cast<std::size_t>(zoneFaces_[k])]));
         }
         return out;
     }
-    if (field == host_.phi().name()) {
+    if (const fv::surfaceScalarField* flux = fluxField(field)) {
         nComponents = 1;
-        // phi holds every face; boundary faces follow the internal ones.
-        for (scalar x : gatherToHost<scalar>(deviceFaces_, host_.phi().values().data() + nInt)) out.push_back(x);
+        // A flux holds every face; boundary faces follow the internal ones.
+        for (scalar x : gatherToHost<scalar>(deviceFaces_, flux->values().data() + nInt)) out.push_back(x);
         return out;
     }
     if (const fv::volScalarField* s = scalarField(field)) {

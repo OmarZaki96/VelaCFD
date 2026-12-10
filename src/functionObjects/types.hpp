@@ -246,6 +246,10 @@ protected:
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
     bool patch_ = false;
+    // OpenFOAM fixedLocations (default true): on a moving mesh the probe
+    // cells are found again after each motion; false keeps the start cells.
+    bool fixedLocations_ = true;
+    long long locatedAt_ = -1;  // time index of the last search on a moving mesh
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
@@ -310,6 +314,7 @@ private:
     void setPatchFaces();
     // Patch values of a field: 1 or 3 components per face, or empty if the
     // field does not exist.
+    const fv::surfaceScalarField* fluxField(const std::string& field) const;
     std::vector<double> patchValues(const std::string& field, int& nComponents) const;
 
     bool disabled_ = false;
@@ -648,8 +653,12 @@ private:
         std::vector<label> conn, offsets;      // vtk: its polygons
     };
     std::vector<std::string> fields_;
+    void build();
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    io::Dictionary surfacesDict_;  // the surfaces, cut again on moving meshes
+    std::string scheme_;
+    long long builtAt_ = -1;
     bool disabled_ = false;
     bool noFormat_ = false;  // surfaceFormat none: sampled, never written
     bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw

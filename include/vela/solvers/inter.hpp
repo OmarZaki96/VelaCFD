@@ -130,6 +130,10 @@ protected:
     void readSigma(const io::Dictionary& d, const std::string& file);
 
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    // v1912 registers the mass flux rhoPhi (surfaceFieldValue on it).
+    const fv::surfaceScalarField* findExtraSurfaceField(const std::string& name) const override {
+        return name == "rhoPhi" ? rhoPhi_.get() : nullptr;
+    }
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }

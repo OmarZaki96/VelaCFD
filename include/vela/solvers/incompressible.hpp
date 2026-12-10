@@ -548,6 +548,10 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // Further face-flux fields for function objects (rhoPhi).
+    virtual const fv::surfaceScalarField* findExtraSurfaceField(const std::string& /*name*/) const {
+        return nullptr;
+    }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
     // Further files written into the time directory at write times

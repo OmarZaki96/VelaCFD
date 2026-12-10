@@ -235,6 +235,9 @@ public:
         if (const fv::volScalarField* f = s().findExtraScalarField(name)) return f;
         return s().turbulence_->findField(name);
     }
+    const fv::surfaceScalarField* findSurfaceField(const std::string& name) const override {
+        return s().findExtraSurfaceField(name);
+    }
     bool compressible() const override { return s().compressible_; }
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
@@ -261,6 +264,7 @@ public:
     const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
     const fv::OptionsHost* optionsHost() const override { return s().optionsHost_.get(); }
+    bool meshMoving() const override { return s().meshMoving(); }
     const fv::volScalarField* mixtureNu() const override { return s().laminarViscosityField(); }
     bool zeroFluxField(const std::string& name) const override { return s().zeroFluxField(name); }
     std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
