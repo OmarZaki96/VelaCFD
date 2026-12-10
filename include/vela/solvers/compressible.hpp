@@ -277,6 +277,9 @@ public:
     void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
     // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
     void correctReaction();
+    // diffusionMulticomponent::correct (the chemistry's species rates).
+    void correctDiffusionMulticomponent();
+    std::vector<label> dmcFuel_, dmcOx_;  // diffusionMulticomponent: per reaction
     // combustion->correct() and Qdot before the species equations (the
     // chemistry, when on).
     virtual void correctCombustion() {

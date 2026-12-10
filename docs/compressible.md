@@ -86,9 +86,9 @@ pressure of 1e5 Pa and the pressure solver stalls.
 |---|---|
 | `type` | `hePsiThermo`, `heRhoThermo` |
 | `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
-| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`), `polynomial` (`muCoeffs<8>`, `kappaCoeffs<8>`) |
+| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`), `polynomial` (`muCoeffs<8>`, `kappaCoeffs<8>`), `WLF` (`mu0`, `Tr`, `C1`, `C2`, `Pr`: `mu = mu0 exp(-C1 (T - Tr)/(C2 + T - Tr))`; v1912 builds it only with `eConst`, `rhoConst` and `e` in `heRhoThermo`) |
 | `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration), `hPolynomial` (`CpCoeffs<8>`, `Hf`; the sensible enthalpy is the integral of Cp from 298.15 K) |
-| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`), `rPolynomial` (`C`, five coefficients) and `icoPolynomial` (`rhoCoeffs<8>`, rho a polynomial in T) |
+| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`), `rPolynomial` (`C`, five coefficients), `icoPolynomial` (`rhoCoeffs<8>`, rho a polynomial in T), `Boussinesq` (`rho0`, `T0`, `beta`: `rho0 (1 - beta (T - T0))`) and `adiabaticPerfectFluid` (`p0`, `rho0`, `gamma`, `B`: `rho0 ((p + B)/(p0 + B))^(1/gamma)`); `PengRobinsonGas` (`Tc`, `Vc`, `Pc`, `omega`) in both: the compressibility Z from the cubic and its departure functions added to H, Cp and Cp - Cv, in the combinations v1912 builds |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 

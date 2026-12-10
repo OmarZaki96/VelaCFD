@@ -38,6 +38,8 @@
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
 #   hotRoomBuoyantKEpsilon  hotRoomCompressible with buoyantKEpsilon
+#   hotRoomBoussinesqEoS hotRoomCompressible with the Boussinesq equation of
+#                        state (sutherland/janaf)
 #   hotRoomCompressibleRefined  hotRoomCompressible with the cells around
 #                        the heater refined (non-orthogonal faces, corrected
 #                        schemes): stale fixedFluxPressure values
@@ -271,6 +273,25 @@ fd -entry RAS/RASModel -set buoyantKEpsilon "$c/constant/turbulenceProperties"
 cases+=("hotRoomBuoyantKEpsilon 20")
 app[hotRoomBuoyantKEpsilon]=buoyantPimpleFoam
 fieldList[hotRoomBuoyantKEpsilon]=${fieldList[hotRoomCompressible]}
+
+# Equations of state without a gas law: hotRoomCompressible with Boussinesq
+# (rho = rho0 (1 - beta (T - T0)), sutherland transport, janaf thermo) and
+# with adiabaticPerfectFluid (rho = rho0 ((p + B)/(p0 + B))^(1/gamma), a
+# water-like liquid, const/eConst with internal energy).
+c="$WORK/hotRoomBoussinesqEoS"
+cp -r "$WORK/hotRoomCompressible" "$c"
+P="$c/constant/thermophysicalProperties"
+fd -entry thermoType/equationOfState -set Boussinesq "$P"
+fd -entry thermoType/transport -set sutherland "$P"
+fd -entry thermoType/thermo -set janaf "$P"
+fd -entry mixture/equationOfState -add "{ rho0 1.16; T0 300; beta 3.3e-3; }" "$P"
+fd -entry mixture/transport -set "{ As 1.4792e-06; Ts 116; }" "$P"
+fd -entry mixture/thermodynamics -set "{ Tlow 200; Thigh 3500; Tcommon 1000;
+    highCpCoeffs (3.0879 0.0012459 -4.2372e-07 6.7477e-11 -3.9708e-15 -995.26 5.9597);
+    lowCpCoeffs (3.5684 -0.00067873 1.5537e-06 -3.2994e-12 -4.6639e-13 -1062.35 3.7158); }" "$P"
+cases+=("hotRoomBoussinesqEoS 20")
+app[hotRoomBoussinesqEoS]=buoyantPimpleFoam
+fieldList[hotRoomBoussinesqEoS]=${fieldList[hotRoomCompressible]}
 
 # Before Vela kept the stale values, this case differed by 6e-3 in U.
 c="$WORK/hotRoomCompressibleRefined"
@@ -563,7 +584,7 @@ fieldList[hotRoomWallHeatTransfer]=${fieldList[hotRoomCompressible]}
 tol[hotRoomWallHeatTransfer]=1e-6
 sedControl[hotRoomWallHeatTransfer]="0/T s/(alphaWall +uniform +)5;/\\15.005;/"
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRoomBoussinesqEoS hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"

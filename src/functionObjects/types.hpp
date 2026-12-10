@@ -11,13 +11,13 @@
 #include <memory>
 #include <set>
 
-#include "point_interpolation.hpp"
 #include "../fv/coded/coded_library.hpp"
+#include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
-#include "vela/fv/function1.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -80,6 +80,7 @@ private:
 class ScalarTransport : public FunctionObject {
 public:
     ScalarTransport(Host& host, std::string name, const io::Dictionary& dict);
+    ~ScalarTransport() override;
     std::string type() const override { return "scalarTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
@@ -92,6 +93,7 @@ private:
     bool constantD_ = false;
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
+    bool registered_ = false;  // s_ is in the field registry
 };
 
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +
@@ -100,9 +102,13 @@ private:
 class EnergyTransport : public FunctionObject {
 public:
     EnergyTransport(Host& host, std::string name, const io::Dictionary& dict);
+    ~EnergyTransport() override;
     std::string type() const override { return "energyTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
+    // Public because nvcc does not allow device lambdas in private member
+    // functions.
+    void addViscousDissipation(fv::fvScalarMatrix& M, const std::string& UName, scalar rho) const;
 
 private:
     std::string fieldName_, phiName_, schemesField_;
@@ -110,6 +116,10 @@ private:
     std::unique_ptr<fv::volScalarField> s_;
     scalar Cp_ = 0, kappa_ = 0, rhoInf_ = 0, Prt_ = 1;
     label nCorr_ = 0;
+    // fvOptions viscousDissipation sources: their velocity name and rhoInf.
+    std::vector<std::pair<std::string, scalar>> dissipation_;
+    double relax_ = 0;         // the field's equation relaxation factor
+    bool registered_ = false;  // s_ is in the field registry
 };
 
 // solverInfo (OpenFOAM v1912 solverInfo.dat: solver name, initial and final
@@ -1760,8 +1770,7 @@ private:
     void call(int kind);
     void updateGeometry();
     int lookup(const char* name, int* nc, const double** cells, const double** boundary, const double** dims);
-    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims,
-              bool runField);
+    int write(const char* name, int nc, const double* cells, const double* boundary, const double* dims, bool runField);
     static int lookupField(void* host, const char* name, int* nc, const double** cells, const double** boundary,
                            const double** dims);
     static int writeFieldCb(void* host, const char* name, int nc, const double* cells, const double* boundary,

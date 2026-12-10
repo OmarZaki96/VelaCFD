@@ -4,11 +4,14 @@
 // Species transport and combustion of a multi-component mixture (YEqn.H of
 // OpenFOAM v1912's reactingFoam, fireFoam and chtMultiRegionFoam fluid
 // regions): one equation per specie but the inert one, the chemistry and
-// the laminar / PaSR / EDC combustion models.
+// the laminar / PaSR / EDC / diffusionMulticomponent combustion models.
 
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -26,6 +29,36 @@ void CompressibleSolver::setupSpecies(bool rhoThermo, bool fire) {
     chem_ = thermo::readChemistrySettings(case_);
     const thermo::ChemistrySettings& chem = chem_;
     if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
+    if (chem.combustionModel == "diffusionMulticomponent") {
+        // v1912 sets the rates with the chemistry off too, but its Qdot is
+        // then 0.
+        if (!chemistry_)
+            io::refuse("combustionModel", "diffusionMulticomponent with the chemistry off is not supported");
+        const auto& sp = thermo_->settings().species;
+        const label nr = chemistry_->nReactions();
+        const auto idx = [&](const std::string& n) {
+            const auto it = std::find(sp.begin(), sp.end(), n);
+            if (it == sp.end()) throw std::runtime_error("diffusionMulticomponent: specie " + n + " not found");
+            return static_cast<label>(it - sp.begin());
+        };
+        const auto sized = [&](const std::vector<scalar>& v, const char* k, bool req) {
+            if ((req || !v.empty()) && static_cast<label>(v.size()) != nr)
+                throw std::runtime_error(std::string("diffusionMulticomponent: ") + k +
+                                         " needs one value per reaction");
+        };
+        if (static_cast<label>(chem.dmcFuels.size()) != nr || static_cast<label>(chem.dmcOxidants.size()) != nr)
+            throw std::runtime_error("diffusionMulticomponent: fuels and oxidants need one entry per reaction");
+        sized(chem.dmcOxidantRes, "oxidantRes", true);
+        sized(chem.dmcCi, "Ci", false);
+        sized(chem.dmcYoxStream, "YoxStream", false);
+        sized(chem.dmcYfStream, "YfStream", false);
+        sized(chem.dmcSigma, "sigma", false);
+        sized(chem.dmcFtCorr, "ftCorr", false);
+        for (label k = 0; k < nr; ++k) {
+            dmcFuel_.push_back(idx(chem.dmcFuels[static_cast<std::size_t>(k)]));
+            dmcOx_.push_back(idx(chem.dmcOxidants[static_cast<std::size_t>(k)]));
+        }
+    }
     if (chem.combustionModel == "PaSR" || chem.combustionModel == "EDC") {
         if (!turbulence_ || !turbulence_->findField("k") || !turbulence_->findField("epsilon"))
             io::refuse("combustionModel",
@@ -179,7 +212,9 @@ void CompressibleSolver::correctReaction() {
     const scalar* rhoS = rho_->internal().data();
     const scalar* eps = kappa_ ? turbulence_->findField("epsilon")->internal().data() : nullptr;
     scalar* kap = kappa_ ? kappa_->internal().data() : nullptr;
-    if (model == "EDC") {
+    if (model == "diffusionMulticomponent") {
+        correctDiffusionMulticomponent();
+    } else if (model == "EDC") {
         // EDC::correct: kappa and the fine-structure residence time tauStar,
         // then the chemistry over tauStar.
         const scalar* kc = turbulence_->findField("k")->internal().data();
@@ -249,6 +284,73 @@ void CompressibleSolver::correctReaction() {
     chemistry_->Qdot(q);
     if (kap) parallel_for(nc, VELA_LAMBDA(label i) { q[i] = kap[i] * q[i]; });
     profileMark("chemistry");
+}
+
+void CompressibleSolver::correctDiffusionMulticomponent() {
+    // diffusionMulticomponent::correct (laminarIgn off): per reaction k the
+    // mixture fraction ft, a Gaussian filter around the stoichiometric ft
+    // and the fuel rate Ci muEff prob |grad(YF) & grad(YOx)| where both
+    // are positive, relaxed against its (zero) stored iteration.
+    const label nc = ctx_->nCells();
+    const thermo::ChemistrySettings& ch = chem_;
+    const auto& rs = chemistry_->hostReactions();
+    const label nr = static_cast<label>(rs.size());
+    const fv::volScalarField me = muEff();
+    std::vector<Array<scalar>> Rijk;
+    std::vector<const scalar*> ptrs;
+    const auto pick = [](const std::vector<scalar>& v, label k, scalar def) {
+        return v.empty() ? def : v[static_cast<std::size_t>(k)];
+    };
+    for (label k = 0; k < nr; ++k) {
+        const thermo::ReactionData& r = rs[static_cast<std::size_t>(k)];
+        const label fi = dmcFuel_[static_cast<std::size_t>(k)], oi = dmcOx_[static_cast<std::size_t>(k)];
+        // init(): specieStoichCoeffs (lhs negative, then rhs), s and the
+        // stoichiometric air-fuel ratio.
+        scalar cF = 0, cO = 0;
+        for (int side = 0; side < 2; ++side)
+            for (int l = 0; l < (side == 0 ? r.nl : r.nr); ++l) {
+                const thermo::ReactionTerm& t = side == 0 ? r.lhs[l] : r.rhs[l];
+                const scalar v = side == 0 ? -t.stoich : t.stoich;
+                if (t.index == fi) cF = v;
+                if (t.index == oi) cO = v;
+            }
+        const scalar YoxS = pick(ch.dmcYoxStream, k, scalar(0.23)), YfS = pick(ch.dmcYfStream, k, scalar(1));
+        const scalar s = (chemistry_->W(oi) * std::abs(cO)) / (chemistry_->W(fi) * std::abs(cF));
+        const scalar stoicRatio = s * YfS / YoxS;
+        const scalar fStoich = scalar(1.0) / (scalar(1.0) + stoicRatio) + pick(ch.dmcFtCorr, k, scalar(0));
+        const scalar sigma = pick(ch.dmcSigma, k, scalar(0.02));
+        const scalar oxRes = ch.dmcOxidantRes[static_cast<std::size_t>(k)];
+        const scalar oxResM = oxRes > scalar(1e-3) ? oxRes : scalar(1e-3);
+        const scalar Ci = pick(ch.dmcCi, k, scalar(1)), alpha = ch.dmcAlpha;
+        const scalar fNorm = scalar(1.0) / (sigma * std::sqrt(scalar(2.0) * scalar(3.14159265358979323846)));
+        const scalar twoS2 = 2 * (sigma * sigma);
+        const fv::volScalarField& Yf = thermo_->Y(fi);
+        const fv::volScalarField& Yo = thermo_->Y(oi);
+        const auto gF = fv::fvc::grad(Yf, schemes_.grad("grad(" + Yf.name() + ")"));
+        const auto gO = fv::fvc::grad(Yo, schemes_.grad("grad(" + Yo.name() + ")"));
+        Rijk.emplace_back(nc);
+        scalar* R = Rijk.back().data();
+        const scalar* yf = Yf.internal().data();
+        const scalar* yo = Yo.internal().data();
+        const Vec3* pf = gF.internal().data();
+        const Vec3* po = gO.internal().data();
+        const scalar* mu = me.internal().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar ft = (s * yf[c] - (yo[c] - YoxS)) / (s * YfS + YoxS);
+                const scalar oav = yo[c] / oxResM;
+                const scalar preExp = scalar(1.0) + oav * oav;
+                const scalar d = ft - fStoich;
+                const scalar filter = fNorm * std::exp(-(d * d) / twoS2);
+                const scalar prob = preExp * filter;
+                const scalar g = dot(pf[c], po[c]);
+                const scalar v = Ci * mu[c] * prob * (g < 0 ? -g : g) * (yo[c] > 0 ? scalar(1) : scalar(0)) *
+                                 (yf[c] > 0 ? scalar(1) : scalar(0));
+                R[c] = scalar(0) + alpha * (v - scalar(0));  // Rijk.relax(alpha), prevIter 0
+            });
+    }
+    for (const Array<scalar>& a : Rijk) ptrs.push_back(a.data());
+    chemistry_->setReactionRatesFromFuel(ptrs, dmcFuel_);
 }
 
 void CompressibleSolver::addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa) const {

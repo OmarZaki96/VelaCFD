@@ -44,15 +44,37 @@ recomputed, as in v1912.
 | --- | --- |
 | `EDM` (eddyDissipationDiffusionModel) | `rho min(Y_fuel, Y_O2/s) max(CEDC epsilon/k, Cd nuEff/delta^2)`, delta the cube root of the cell volume |
 | `infinitelyFastChemistry` | `rho min(Y_fuel, Y_O2/s) / (C dt)` |
+| `diffusion` | `C muEff |grad(Y_fuel) & grad(Y_oxidant)|` where both are >= 0 (`oxidant` defaults to O2; 0 if it is not a specie) |
+| `FSD` | flame surface density (LES kEqn only): `|grad ft| pc omegaFuelBar`, below |
+| `zoneCombustion` | another of these models (named in `constant/zoneCombustionProperties`) acting only in the cell zones `zones` of `zoneCombustionCoeffs` |
 
 `EDMCoeffs` reads `semiImplicit`, `CEDC` and `Cd` (all required);
-`infinitelyFastChemistryCoeffs` reads `semiImplicit` and `C`. `active false`
+`infinitelyFastChemistryCoeffs` reads `semiImplicit` and `C`;
+`diffusionCoeffs` reads `semiImplicit`, `C` and `oxidant`. With
+`zoneCombustion`, v1912 takes only the model type from
+`zoneCombustionProperties`: `active` and the `<model>Coeffs` still come
+from `combustionProperties`, and the species sources and Qdot are zeroed
+outside the zones. `active false`
 turns the combustion off. With `semiImplicit no` the specie sources are the
 explicit `wFuel * stoich`; with `yes` they are split as in v1912 into an
 implicit part on the specie and an explicit part on its residual
 (`fresCorrect`). The heat release `Qdot = -qFuel R(Y_fuel)` feeds the
 energy equation and is written as `Qdot`. EDM needs k and epsilon: the
 kEpsilon family, or the LES model kEqn (epsilon = Ce k^1.5/delta).
+
+`FSDCoeffs` reads `semiImplicit`, `Cv`, `ftVarMin`, `fuel` and
+`reactionRateFlameArea relaxation` with `relaxationCoeffs` (`C`, `alpha`
+and a sub-dictionary named by `fuel` with `omega0`, `eta`, `sigmaExt`,
+`omegaMin`). Each outer iteration it computes the mixture fraction `ft =
+(s Y_fuel - (Y_O2 - 0.23))/(s + 0.23)`, the strain rate along its gradient
+plus `alpha epsilon/k`, and solves the flame-area rate `FSDomega` (read
+from `0/FSDomega`, solvers `FSDomega` and `FSDomegaFinal`, scheme
+`div(phi,FSDomega)`, then clipped to [0, omega0]) with v1912's relaxation
+source. The fuel rate integrates `FSDomega` over a beta pdf of ft (300
+bins, variance `Cv delta^2 |grad ft|^2`) and a progress variable from the
+first two product species (an inert specie on both sides of the reaction,
+such as N2, counts, as in v1912). It needs `div(U)` (Gauss linear) in
+fvSchemes. `ft` and `FSDomega` are written.
 
 ## Radiation
 

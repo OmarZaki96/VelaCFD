@@ -23,6 +23,7 @@
 // on the device; temperature follows from the energy by the same Newton
 // iteration as OpenFOAM's species::thermo::T (relative tolerance 1e-4).
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -52,14 +53,17 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1, absoluteEnthalpy = 2 };
     enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3 };
-    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2, polynomial = 3 };
+    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2, polynomial = 3, WLF = 4 };
     enum EquationOfState : int {
         perfectGas = 0,
         rhoConst = 1,
         incompressiblePerfectGas = 2,
         perfectFluid = 3,
         rPolynomial = 4,
-        icoPolynomial = 5
+        icoPolynomial = 5,
+        Boussinesq = 6,
+        adiabaticPerfectFluid = 7,
+        PengRobinsonGas = 8
     };
     static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
 
@@ -75,13 +79,21 @@ struct ThermoProperties {
     // Eref); hConst / eConst have Tref = heRef = 0.
     scalar Tref = 0;
     scalar heRef = 0;
-    scalar Hf = 0;      // heat of formation [J/kg]
-    scalar mu0 = 0;     // const: dynamic viscosity [kg/(m s)]
-    scalar rPr = 1;     // const: 1/Pr
-    scalar As = 0;      // sutherland coefficient
-    scalar Ts = 0;      // sutherland temperature [K]
-    scalar rho0 = 0;    // rhoConst density, perfectFluid reference density [kg/m^3]
-    scalar pRef = 0;    // incompressiblePerfectGas reference pressure [Pa]
+    scalar Hf = 0;   // heat of formation [J/kg]
+    scalar mu0 = 0;  // const: dynamic viscosity; WLF: mu at Tr [kg/(m s)]
+    scalar rPr = 1;  // const, WLF: 1/Pr
+    // WLF: mu = mu0 exp(-C1 (T - Tr)/(C2 + T - Tr)).
+    scalar Tr = 0, C1 = 0, C2 = 0;
+    scalar As = 0;    // sutherland coefficient
+    scalar Ts = 0;    // sutherland temperature [K]
+    scalar rho0 = 0;  // rhoConst density, perfectFluid reference density [kg/m^3]
+    scalar pRef = 0;  // incompressiblePerfectGas reference pressure [Pa]
+    // Boussinesq rho = rho0 (1 - beta (T - T0)); adiabaticPerfectFluid
+    // rho = rho0 ((p + B)/(p0 + B))^(1/gammaEos).
+    scalar T0 = 0, beta = 0;
+    scalar p0 = 0, gammaEos = 1, Beos = 0;
+    // PengRobinsonGas: critical temperature and pressure, acentric factor.
+    scalar Tc = 0, Pc = 0, omega = 0;
     scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
 
     // rPolynomial coefficients C0..C4.
@@ -144,12 +156,107 @@ struct ThermoProperties {
     // perfectGas rho = p/(R T); rhoConst rho = rho0; incompressiblePerfectGas
     // rho = pRef/(R T); perfectFluid rho = rho0 + p/(R T) (R its own
     // constant); rPolynomial 1/rho = C0 + C1 T + C2 T^2 - C3 p - C4 p T.
-    // rhoConst, incompressiblePerfectGas and rPolynomial have Cp - Cv = 0,
+    // Boussinesq rho = rho0 (1 - beta (T - T0)) (psi = 0); adiabaticPerfectFluid
+    // rho = rho0 ((p + B)/(p0 + B))^(1/gamma), psi its derivative.
+    // rhoConst, incompressiblePerfectGas, rPolynomial, Boussinesq and
+    // adiabaticPerfectFluid have Cp - Cv = 0,
     // the first two psi = 0; none adds to H and E (OpenFOAM's equations of
     // state).
+    // PengRobinsonGas (OpenFOAM v1912's formulas): the compressibility Z,
+    // the largest real root of the cubic, and the departure functions of
+    // H, Cp and Cp - Cv added to the thermo.
+    VELA_HD scalar prKappa() const {
+        return scalar(0.37464) + scalar(1.54226) * omega - scalar(0.26992) * (omega * omega);
+    }
+    VELA_HD scalar prZ(scalar p, scalar T) const {
+        const scalar Tr_ = T / Tc;
+        const scalar a = scalar(0.45724) * ((RR * Tc) * (RR * Tc)) / Pc;
+        const scalar b = scalar(0.07780) * RR * Tc / Pc;
+        const scalar kap = prKappa();
+        const scalar s1 = 1 + kap * (1 - std::sqrt(Tr_));
+        const scalar alpha = s1 * s1;
+        const scalar A = a * alpha * p / ((RR * T) * (RR * T));
+        const scalar B = b * p / (RR * T);
+        const scalar a2 = B - 1;
+        const scalar a1 = A - 2 * B - 3 * (B * B);
+        const scalar a0 = -A * B + (B * B) + (B * B * B);
+        const scalar Q = (3 * a1 - a2 * a2) / scalar(9.0);
+        const scalar Rl = (9 * a2 * a1 - 27 * a0 - 2 * a2 * a2 * a2) / scalar(54.0);
+        const scalar Q3 = Q * Q * Q;
+        const scalar D = Q3 + Rl * Rl;
+        if (D <= 0) {
+            const scalar pi = scalar(3.14159265358979323846);
+            const scalar th = std::acos(Rl / std::sqrt(-Q3));
+            const scalar qm = 2 * std::sqrt(-Q);
+            const scalar r1 = qm * std::cos(th / scalar(3.0)) - a2 / scalar(3.0);
+            const scalar r2 = qm * std::cos((th + 2 * pi) / scalar(3.0)) - a2 / scalar(3.0);
+            const scalar r3 = qm * std::cos((th + 4 * pi) / scalar(3.0)) - a2 / scalar(3.0);
+            const scalar m23 = r2 > r3 ? r2 : r3;
+            return r1 > m23 ? r1 : m23;
+        }
+        const scalar D05 = std::sqrt(D);
+        const scalar S = std::cbrt(Rl + D05);
+        const scalar d = Rl - D05;
+        const scalar Tl = D05 > Rl ? -std::cbrt(d < 0 ? -d : d) : std::cbrt(d);
+        return S + Tl - a2 / scalar(3.0);
+    }
+    // Departure of H [J/kg] (0 for the other equations of state).
+    VELA_HD scalar eosH(scalar p, scalar T) const {
+        if (eos != PengRobinsonGas) return scalar(0);
+        const scalar Pr_ = p / Pc;
+        const scalar Tr_ = T / Tc;
+        const scalar B = scalar(0.07780) * Pr_ / Tr_;
+        const scalar kap = prKappa();
+        const scalar s1 = 1 + kap * (1 - std::sqrt(Tr_));
+        const scalar alpha = s1 * s1;
+        const scalar Z = prZ(p, T);
+        return R * Tc *
+               (Tr_ * (Z - 1) - scalar(2.078) * (1 + kap) * std::sqrt(alpha) *
+                                    std::log((Z + scalar(2.414) * B) / (Z - scalar(0.414) * B)));
+    }
+    // Departure of Cp [J/(kg K)].
+    VELA_HD scalar eosCp(scalar p, scalar T) const {
+        if (eos != PengRobinsonGas) return scalar(0);
+        const scalar Tr_ = T / Tc;
+        const scalar a = scalar(0.45724) * ((RR * Tc) * (RR * Tc)) / Pc;
+        const scalar b = scalar(0.07780) * RR * Tc / Pc;
+        const scalar kap = prKappa();
+        const scalar s1 = 1 + kap * (1 - std::sqrt(Tr_));
+        const scalar alpha = s1 * s1;
+        const scalar A = a * alpha * p / ((RR * T) * (RR * T));
+        const scalar B = b * p / (RR * T);
+        const scalar Z = prZ(p, T);
+        const scalar ap = kap * a * (kap / Tc - (1 + kap) / std::sqrt(T * Tc));
+        const scalar app = kap * a * (1 + kap) / (2 * std::sqrt((T * T * T) * Tc));
+        const scalar M = ((Z * Z) + 2 * B * Z - (B * B)) / (Z - B);
+        const scalar N = ap * B / (b * RR);
+        const scalar root2 = std::sqrt(scalar(2.0));
+        return (app * (T / (2 * root2 * b)) * std::log((Z + (root2 + 1) * B) / (Z - (root2 - 1) * B)) +
+                RR * ((M - N) * (M - N)) / ((M * M) - 2 * A * (Z + B)) - RR) /
+               W;
+    }
+    VELA_HD scalar prCpMCv(scalar p, scalar T) const {
+        const scalar Tr_ = T / Tc;
+        const scalar a = scalar(0.45724) * ((RR * Tc) * (RR * Tc)) / Pc;
+        const scalar b = scalar(0.07780) * RR * Tc / Pc;
+        const scalar kap = prKappa();
+        const scalar s1 = 1 + kap * (1 - std::sqrt(Tr_));
+        const scalar alpha = s1 * s1;
+        const scalar A = alpha * a * p / ((RR * T) * (RR * T));
+        const scalar B = b * p / (RR * T);
+        const scalar Z = prZ(p, T);
+        const scalar ap = kap * a * (kap / Tc - (1 + kap) / std::sqrt(T * Tc));
+        const scalar M = ((Z * Z) + 2 * B * Z - (B * B)) / (Z - B);
+        const scalar N = ap * B / (b * RR);
+        return R * ((M - N) * (M - N)) / ((M * M) - 2 * A * (Z + B));
+    }
+
     VELA_HD scalar rho(scalar p, scalar T) const {
         if (eos == rPolynomial) return scalar(1) / (C[0] + (C[1] + C[2] * T - C[4] * p) * T - C[3] * p);
         if (eos == icoPolynomial) return poly(rhoC, T);
+        if (eos == Boussinesq) return rho0 * (scalar(1) - beta * (T - T0));
+        if (eos == PengRobinsonGas) return p / (prZ(p, T) * R * T);
+        if (eos == adiabaticPerfectFluid) return rho0 * std::pow((p + Beos) / (p0 + Beos), scalar(1) / gammaEos);
         return eos == perfectGas     ? p / (R * T)
                : eos == rhoConst     ? rho0
                : eos == perfectFluid ? rho0 + p / (R * T)
@@ -160,9 +267,14 @@ struct ThermoProperties {
             const scalar r = rho(p, T);
             return (r * r) * (C[3] + C[4] * T);
         }
+        if (eos == PengRobinsonGas) return scalar(1) / (prZ(p, T) * R * T);
+        if (eos == adiabaticPerfectFluid)
+            return (rho0 / (gammaEos * (p0 + Beos))) *
+                   std::pow((p + Beos) / (p0 + Beos), scalar(1) / gammaEos - scalar(1));
         return eos == perfectGas || eos == perfectFluid ? scalar(1) / (R * T) : scalar(0);
     }
     VELA_HD scalar CpMCv(scalar p, scalar T) const {
+        if (eos == PengRobinsonGas) return prCpMCv(p, T);
         if (eos == perfectFluid) {
             const scalar r = rho(p, T);
             const scalar x = p / (r * R * T);
@@ -176,15 +288,15 @@ struct ThermoProperties {
     // janaf and hPolynomial (Cp polynomials) behave as hConst: E = H - p/rho.
     VELA_HD scalar Cv(scalar p, scalar T) const { return capacity == eConst ? c : Cp(p, T) - CpMCv(p, T); }
     VELA_HD scalar Cp(scalar p, scalar T) const {
-        return capacity == hConst        ? c
-               : capacity == janaf       ? janafCp(T)
-               : capacity == hPolynomial ? poly(CpC, T)
+        return capacity == hConst        ? c + eosCp(p, T)
+               : capacity == janaf       ? janafCp(T) + eosCp(p, T)
+               : capacity == hPolynomial ? poly(CpC, T) + eosCp(p, T)
                                          : c + CpMCv(p, T);
     }
     VELA_HD scalar Hs(scalar p, scalar T) const {
-        return capacity == hConst        ? c * (T - Tref) + heRef
-               : capacity == janaf       ? janafHa(T) - janafHc()
-               : capacity == hPolynomial ? poly(hC, T) - Hf
+        return capacity == hConst        ? (c * (T - Tref) + heRef) + eosH(p, T)
+               : capacity == janaf       ? (janafHa(T) + eosH(p, T)) - janafHc()
+               : capacity == hPolynomial ? (poly(hC, T) + eosH(p, T)) - Hf
                                          : (c * (T - Tref) + heRef) + p / rho(p, T);
     }
     VELA_HD scalar Es(scalar p, scalar T) const {
@@ -193,8 +305,8 @@ struct ThermoProperties {
     // Absolute enthalpy: the sensible enthalpy plus the heat of formation
     // (eConst: (Es + Hf) + p/rho; janaf and hPolynomial: their polynomials).
     VELA_HD scalar Ha(scalar p, scalar T) const {
-        return capacity == janaf         ? janafHa(T)
-               : capacity == hPolynomial ? poly(hC, T)
+        return capacity == janaf         ? janafHa(T) + eosH(p, T)
+               : capacity == hPolynomial ? poly(hC, T) + eosH(p, T)
                : capacity == eConst      ? ((c * (T - Tref) + heRef) + Hf) + p / rho(p, T)
                                          : Hs(p, T) + Hf;
     }
@@ -218,18 +330,19 @@ struct ThermoProperties {
     VELA_HD scalar mu(scalar /*p*/, scalar T) const {
         if (transport == constIso) return scalar(0);
         if (transport == polynomial) return poly(muC, T);
+        if (transport == WLF) return mu0 * std::exp(-C1 * (T - Tr) / (C2 + T - Tr));
         return transport == constTransport ? mu0 : As * thermoSqrt(T) / (scalar(1) + Ts / T);
     }
     VELA_HD scalar kappa(scalar p, scalar T) const {
         if (transport == constIso) return kappa0;
         if (transport == polynomial) return poly(kappaC, T);
-        if (transport == constTransport) return Cp(p, T) * mu(p, T) * rPr;
+        if (transport == constTransport || transport == WLF) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);
         return mu(p, T) * cv * (scalar(1.32) + scalar(1.77) * R / cv);
     }
     // Thermal diffusivity of enthalpy kappa/Cp [kg/(m s)].
     VELA_HD scalar alphah(scalar p, scalar T) const {
-        return transport == constTransport ? mu(p, T) * rPr : kappa(p, T) / Cp(p, T);
+        return transport == constTransport || transport == WLF ? mu(p, T) * rPr : kappa(p, T) / Cp(p, T);
     }
 
     // Temperature from the energy, Newton iteration from T0 (OpenFOAM
@@ -272,6 +385,10 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
             m.rho0 = a * m.rho0 + b * s.rho0;
         } else if (m.eos == ThermoProperties::incompressiblePerfectGas) {
             m.pRef = a * m.pRef + b * s.pRef;
+        } else if (m.eos == ThermoProperties::Boussinesq) {
+            m.rho0 = a * m.rho0 + b * s.rho0;
+            m.T0 = a * m.T0 + b * s.T0;
+            m.beta = a * m.beta + b * s.beta;
         }
         if (m.capacity == ThermoProperties::janaf) {
             // janafThermo::operator+=

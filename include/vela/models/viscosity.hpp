@@ -5,7 +5,10 @@
 // Generalised-Newtonian (strain-rate dependent) kinematic viscosity, OpenFOAM
 // v1912 singlePhaseTransportModel viscosity models selected by
 // `transportModel` in constant/transportProperties: CrossPowerLaw,
-// BirdCarreau, HerschelBulkley, powerLaw and Casson.
+// BirdCarreau, HerschelBulkley, powerLaw and Casson, and the Arrhenius
+// variants (ArrheniusNewtonian, ArrheniusBirdCarreau, ArrheniusCasson,
+// ArrheniusCrossPowerLaw, ArrheniusHerschelBulkley), which multiply nu by
+// exp(-alpha (T - Talpha)) when the field T (`field`) exists.
 
 #include <string>
 
@@ -24,12 +27,18 @@ public:
     const std::string& type() const { return type_; }
     // nu from the strain rate sqrt(2)|symm(grad U)| on cells and boundary
     // faces (OpenFOAM viscosityModel::correct()).
-    void correct(const fv::volVectorField& U, const fv::FvSchemes& schemes, fv::volScalarField& nu) const;
+    // Arrhenius models multiply by the temperature factor when the field is
+    // registered and `arrhenius` is set (OpenFOAM's constructor finds no
+    // field made by a function object: they are created later). As v1912,
+    // ArrheniusNewtonian multiplies the current nu again at every call
+    // (Newtonian::correct() leaves nu as it is).
+    void correct(const fv::volVectorField& U, const fv::FvSchemes& schemes, fv::volScalarField& nu,
+                 bool arrhenius = true) const;
 
     // Whether `model` (transportModel) is a generalised-Newtonian model.
     static bool isGeneralisedNewtonian(const std::string& model);
 
-    enum class Kind { CrossPowerLaw, BirdCarreau, HerschelBulkley, powerLaw, Casson };
+    enum class Kind { CrossPowerLaw, BirdCarreau, HerschelBulkley, powerLaw, Casson, Newtonian };
     struct Coeffs {
         Kind kind = Kind::CrossPowerLaw;
         scalar nu0 = 0, nuInf = 0, m = 0, n = 0, k = 0, a = 2, tau0 = 0, nuMin = 0, nuMax = 0;
@@ -38,6 +47,9 @@ public:
 private:
     std::string type_;
     Coeffs c_;
+    bool arrhenius_ = false;
+    scalar alpha_ = 0, Talpha_ = 0;
+    std::string field_ = "T";
 };
 
 }  // namespace vela::models
