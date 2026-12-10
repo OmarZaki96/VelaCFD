@@ -339,7 +339,7 @@ name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_validation.sh"
-estimate = 300
+estimate = 450
 
 [[gate]]
 name = "spray"

@@ -1477,6 +1477,20 @@ void SurfaceFilm::addPrimarySources(double deltaT, std::vector<double>& srho, st
     }
 }
 
+std::vector<scalar> SurfaceFilm::primaryPatchMassTransfer() const {
+    const Impl& im = *impl_;
+    const Patch& cp = im.patch(im.coupled);
+    const Patch& pp = im.pctx.patches()[static_cast<std::size_t>(im.primPatch)];
+    std::vector<scalar> out(static_cast<std::size_t>(pp.size), scalar(0));
+    if (!im.phaseChange) return out;
+    const std::vector<scalar> m = im.pmt.toHost();
+    const std::vector<label> pf = im.primFace.toHost();
+    for (label k = 0; k < cp.size; ++k)
+        out[static_cast<std::size_t>(pf[static_cast<std::size_t>(k)] - pp.start)] =
+            m[static_cast<std::size_t>(im.hOwner[static_cast<std::size_t>(cp.start + k)])];
+    return out;
+}
+
 std::vector<scalar> SurfaceFilm::primaryPatchDelta() const {
     const Impl& im = *impl_;
     const Patch& cp = im.patch(im.coupled);

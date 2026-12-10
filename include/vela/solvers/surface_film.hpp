@@ -102,6 +102,9 @@ public:
     bool phaseChange() const;
     label vapourSpecie() const;
     void addPrimarySources(double deltaT, std::vector<double>& srho, std::vector<double>& sh) const;
+    // primaryMassTrans on the primary patch (patch order): the mass that
+    // left each face's film cell in the last step (film wall functions).
+    std::vector<scalar> primaryPatchMassTransfer() const;
 
     struct Impl;
 

@@ -290,6 +290,10 @@ was extruded from. Supported so far:
   continuity, pressure, vapour specie and energy equations (with the
   film's sensible enthalpy, as OpenFOAM does), and pushes back on the film
   (vapour recoil pressure);
+- the gas wall functions of the film patch `nutkFilmWallFunction` (`B`,
+  `yPlusCrit`) and `alphatFilmWallFunction` (`B`, `yPlusCrit`, `Cmu`,
+  `kappa`, `Prt`): the momentum and thermal log laws blown by the film's
+  evaporated mass (zero without phase change);
 - `turbulence laminar` (`Cf`: surface shear against the gas next to the
   wall, wall shear `mu/(delta/3)` limited to 5000);
 - forces `thermocapillary`, `contactAngle` (`Ccf`, `theta`) and
@@ -313,7 +317,8 @@ coupled patch and decomposed runs.
 The gate `tests/film/film_validation.sh` runs the rivuletPanel tutorial
 (0.005 s, and a restart from OpenFOAM's 0.0025 s output), kinematic and
 with a thermo film entering warmer than the gas, and an evaporating film
-with the gas solved, against OpenFOAM: the film fields agree to ~1e-7 of
+with the gas solved (laminar, and kEpsilon with the film wall
+functions), against OpenFOAM: the film fields agree to ~1e-7 of
 their largest values (the evaporating case and its gas to ~1e-9), the time
 steps are the same.
 

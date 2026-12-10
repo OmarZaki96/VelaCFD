@@ -276,6 +276,19 @@ void ReactingParcelSolver::updateFilmSources() {
     // thermoSingleLayer::Srho() and Sh() of the film's last step (cells,
     // per unit volume and time).
     if (!film_->phaseChange()) return;
+    {
+        // primaryMassTrans on the film's primary patch for the film wall
+        // functions (nutkFilmWallFunction, alphatFilmWallFunction).
+        const label nIn = ctx_->nInternalFaces();
+        const Patch& pp = ctx_->patches()[static_cast<std::size_t>(film_->primaryPatch())];
+        const std::vector<scalar> pm = film_->primaryPatchMassTransfer();
+        std::vector<scalar> mb(static_cast<std::size_t>(ctx_->nBoundaryFaces()), scalar(0));
+        for (label j = 0; j < pp.size; ++j)
+            mb[static_cast<std::size_t>(pp.start + j - nIn)] = pm[static_cast<std::size_t>(j)];
+        Array<scalar> a;
+        a.assign(mb);
+        setWallMassTransfer(a);
+    }
     const label nc = ctx_->nCells();
     std::vector<double> sr(static_cast<std::size_t>(nc), 0.0), sh(static_cast<std::size_t>(nc), 0.0);
     film_->addPrimarySources(time_->deltaT(), sr, sh);
