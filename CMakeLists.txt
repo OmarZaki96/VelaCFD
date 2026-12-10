@@ -324,6 +324,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp
   src/parallel/device_comm.cpp

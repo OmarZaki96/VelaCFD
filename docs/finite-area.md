@@ -73,7 +73,7 @@ Each time step solves
 with `Ds` from `constant/transportProperties` (sphereSurfactantFoam: `Ds = 1`,
 `Cs = 1 + x/|x|` and the potential flow round the sphere for `Us`, on a
 closed area mesh). It logs the total mass `sum(Cs*S)` and writes `Cs`, `Cvf`
-and `U`. Function objects (the tutorial's `areaWrite`) are refused.
+and `U`.
 
 ## liquidFilmFoam
 
@@ -102,13 +102,57 @@ normals; the loop's `convergence` dictionary never ends the loop (it looks
 at the volume mesh's solver performance, which finite-area solves never
 fill).
 
+## Function objects: areaWrite
+
+The finite-area solvers run v1912's `areaWrite` function object (any other
+function object type is refused). It writes the registered area fields of
+the area mesh as a surface:
+
+    functions
+    {
+        areaWrite
+        {
+            type            areaWrite;
+            libs            (utilityFunctionObjects);
+            writeControl    writeTime;     // timeStep, writeTime, runTime, onEnd, none
+            fields          (".*");        // names or regular expressions
+            surfaceFormat   ensight;       // ensight or vtk
+            formatOptions { ensight { format ascii; } vtk { format ascii; } }
+        }
+    }
+
+- `ensight`: collated times, as v1912 writes them:
+  `postProcessing/<name>/faMesh/faMesh.case`, `fieldsDict` and
+  `data/<index>/{geometry,<field>,time}` (`format ascii` or `binary`;
+  `collateTimes false` is refused). A restarted run reads `fieldsDict` back
+  and continues the time list, and, like v1912, lists the geometry again at
+  the restart (time set 2 in the case file).
+- `vtk`: `postProcessing/<name>/<time>/faMesh.vtp` (XML PolyData, `format
+  ascii` or `binary`, `precision`; `legacy true` is refused).
+- Field names are v1912's registered ones, including old times and the
+  unnamed fields named by their expressions. surfactantFoam: `Cs`, `Cs_0`,
+  `Us`, `centres`, `faceAreaNormals`. liquidFilmFoam: `h`, `h_0`, `Us`,
+  `Us_0`, `ps`, `manningField`, `frictionFactor`, `Sm`, `Sd`, `Sg`,
+  `(faceAreaNormals&(g|mag(g)))`,
+  `(g-(faceAreaNormals*(faceAreaNormals&g)))`,
+  `mag((g-(g-(faceAreaNormals*(faceAreaNormals&g)))))`, `centres`,
+  `faceAreaNormals`. EnSight variable names drop the characters EnSight
+  does not allow (`magggfaceAreaNormalsfaceAreaNormals&g`).
+- The files written are recorded in
+  `<time>/uniform/functionObjects/functionObjectProperties`.
+
+As in v1912 the function objects run after each time step's output, so a
+field such as `Cs_0` holds the previous step's values.
+
 ## Validation
 
 `tests/finiteArea/finite_area_validation.sh` (CI gate `finiteArea`) runs
 OpenFOAM v1912 and VelaCFD on the three finiteArea tutorials:
 
-- makeFaMesh/checkFaMesh on planeTransport, sphereTransport and cylinder:
-  identical `faceLabels`, `faBoundary` and reports;
+- makeFaMesh/checkFaMesh on planeTransport, sphereTransport and cylinder
+  and on the 2-D area meshes (with empty area patches) of the
+  free-surface tutorials sloshing2D, contaminatedDroplet2D and
+  contactAngleCavity: identical `faceLabels`, `faBoundary` and reports;
 - planeTransport and sphereTransport with `Cs` solved to 1e-15: `Cs` agrees
   to about 2e-14 at t = 3 and 6;
 - cylinder (liquidFilmFoam) with tight solvers, 50 steps: `h`, `Us`, `ps`,
@@ -121,7 +165,14 @@ OpenFOAM v1912 and VelaCFD on the three finiteArea tutorials:
   in the tutorial the film is so sensitive that v1912's two Krylov solvers
   disagree by 10% in `ps` at t = 0.1 s, and VelaCFD differs by as much.
 
+- areaWrite: the planeTransport tutorial's own (ensight ascii, all
+  fields), vtk ascii on sphereTransport and ensight binary on cylinder
+  (all 15 liquidFilmFoam fields), every file compared with v1912's (the
+  float values to 2e-5, as printed), plus the functionObjectProperties;
+  and a cylinder run restarted half way, compared with v1912's restart.
+
 Each comparison has a must-fail control (a property changed by 0.1%, or the
 mesh scaled by 1.001), a determinism check (binary output, identical bytes
-on a repeated run, different bytes after one ULP in `rhol`) and two refusal
-checks.
+on a repeated run, different bytes after one ULP in `rhol`) and refusal
+checks (a fieldMinMax function object, areaWrite `surfaceFormat raw`, an
+unsupported convection scheme).

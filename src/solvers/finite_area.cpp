@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <ostream>
@@ -12,6 +13,7 @@
 #include "vela/fa/fa_io.hpp"
 #include "vela/fa/fa_operators.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 
 namespace vela::solvers {
@@ -35,9 +37,14 @@ io::DimensionSet dimsOf(std::initializer_list<double> e) {
     return d;
 }
 
-void refuseFunctions(const io::ControlDict& control, const char* app) {
-    if (const io::Entry* e = control.dict.findEntry("functions"); e && e->isDict() && !e->dict().empty())
-        io::refuse(app, "function objects (controlDict functions) in finiteArea solvers");
+functionObjects::AreaFieldValues scalarValues(const std::string& name, const std::vector<double>& v) {
+    return {name, 1, v};
+}
+functionObjects::AreaFieldValues vectorValues(const std::string& name, const std::vector<fa::P3>& v) {
+    functionObjects::AreaFieldValues f{name, 3, {}};
+    f.values.reserve(3 * v.size());
+    for (const fa::P3& x : v) f.values.insert(f.values.end(), x.begin(), x.end());
+    return f;
 }
 
 // After the first time step: entries no code has read are reported (and
@@ -81,6 +88,27 @@ void readSystemDict(const io::Case& c, const char* name, io::Dictionary& d) {
     io::notices().watch(d, path);
 }
 
+// Time at the start time: a restart continues OpenFOAM's time index (and,
+// with adjustTimeStep, the written time step) from <time>/uniform/time.
+std::unique_ptr<RunTime> startRunTime(const io::Case& c, const io::TimeDir& t0) {
+    const io::ControlDict& control = c.control();
+    long long index = 0;
+    double dt = 0, dt0 = 0;
+    const std::string tf = c.dataDir() + "/" + t0.name + "/uniform/time";
+    if (io::fileExists(tf)) {
+        io::ParseOptions po;
+        po.caseDir = c.dir();
+        const io::Dictionary d = io::readDictionary(tf, po);
+        std::int64_t idx = 0;
+        if (d.readIfPresent("index", idx)) index = std::max<long long>(0, idx);
+        d.readIfPresent("deltaT", dt);
+        d.readIfPresent("deltaT0", dt0);
+    }
+    auto t = std::make_unique<RunTime>(control, t0.value, index);
+    if (control.dict.getOrDefault<bool>("adjustTimeStep", false) && dt > 0) t->setRestartDeltaT(dt, dt0 > 0 ? dt0 : dt);
+    return t;
+}
+
 }  // namespace
 
 SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log, bool sphere)
@@ -89,10 +117,11 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
     const char* app = sphere ? "sphereSurfactantFoam" : "surfactantFoam";
     const io::ControlDict& control = case_.control();
     precision_ = control.writePrecision;
-    refuseFunctions(control, app);
+    functions_ = std::make_unique<functionObjects::AreaFunctionObjects>(case_, app, false);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
+    startTime_ = t0.value;
     log_ << "Create time\n\n";
-    time_ = std::make_unique<RunTime>(control, t0.value, 0);
+    time_ = startRunTime(case_, t0);
     log_ << "Create mesh for time = " << t0.name << "\n\n";
     polyMesh_ = &case_.readMesh(false);
     mesh_ = std::make_unique<fa::FaMesh>(fa::FaMesh::read(case_.dataDir()));
@@ -178,6 +207,23 @@ void SurfactantSolver::write() {
     case_.writeTime(time_->value(), {&cs, &cvf, &u}, time_->timeIndex(), time_->deltaT());
 }
 
+// Function objects run where OpenFOAM's Time::run runs them: after the
+// time step's output, before the next step (and after the last one).
+void SurfactantSolver::runFunctionObjects() {
+    if (functions_->empty()) return;
+    const fa::FaMesh& m = *mesh_;
+    functionObjects::AreaFunctionObjects::Step st{time_->value(),    time_->deltaT(),    startTime_,
+                                                  time_->timeName(), time_->timeIndex(), time_->writeTime()};
+    functions_->afterStep(m, st,
+                          [&]() {
+                              return std::vector<functionObjects::AreaFieldValues>{
+                                  scalarValues("Cs", Cs_.internal), scalarValues("Cs_0", Cs_.oldInternal),
+                                  vectorValues("Us", Us_.internal), vectorValues("centres", m.Cf),
+                                  vectorValues("faceAreaNormals", m.Nf)};
+                          },
+                          {"phis", "Cvf", "U"});
+}
+
 int SurfactantSolver::run() {
     log_ << "\nStarting time loop\n\n";
     const fa::FaMesh& m = *mesh_;
@@ -198,6 +244,7 @@ int SurfactantSolver::run() {
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuNow() - cpu0_, 0);
         log_ << buf;
+        runFunctionObjects();
     }
     log_ << "End\n\n";
     io::notices().printSummary(log_);
@@ -282,10 +329,12 @@ LiquidFilmSolver::LiquidFilmSolver(const std::string& caseDir, std::ostream& log
     cpu0_ = cpuNow();
     const io::ControlDict& control = case_.control();
     precision_ = control.writePrecision;
-    refuseFunctions(control, kFilm);
+    functions_ = std::make_unique<functionObjects::AreaFunctionObjects>(
+        case_, kFilm, control.dict.getOrDefault<bool>("adjustTimeStep", false));
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
+    startTime_ = t0.value;
     log_ << "Create time\n\n";
-    time_ = std::make_unique<RunTime>(control, t0.value, 0);
+    time_ = startRunTime(case_, t0);
     log_ << "Create mesh for time = " << t0.name << "\n\n";
     polyMesh_ = &case_.readMesh(false);
     mesh_ = std::make_unique<fa::FaMesh>(fa::FaMesh::read(case_.dataDir()));
@@ -451,7 +500,8 @@ int LiquidFilmSolver::run() {
     const linalg::SolverControls hControls = fa::faSolverControls(faSolution_, "h");
     const double alphaUs = equationRelaxation(faSolution_, "Us");
     const double alphaH = equationRelaxation(faSolution_, "h");
-    std::vector<double> frictionFactor(nf, 0.01);
+    frictionFactor_.assign(nf, 0.01);
+    std::vector<double>& frictionFactor = frictionFactor_;
     bool scanned = false;
     while (time_->running()) {
         const int nIter = loopIterations(faSolution_, time_->value(), time_->deltaT());
@@ -499,6 +549,7 @@ int LiquidFilmSolver::run() {
         Us_.oldInternal = Us_.internal;
         const double dt = time_->deltaT();
         for (int iter = 0; iter < nIter; ++iter) {
+            solvedOnce_ = true;
             {
                 const fa::EdgeField<double> he = fa::interpolate(h_);
                 for (std::size_t e = 0; e < ne; ++e) phi2s_[e] = he[e] * phis_[e];
@@ -596,10 +647,47 @@ int LiquidFilmSolver::run() {
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuNow() - cpu0_, 0);
         log_ << buf;
+        runFunctionObjects();
     }
     log_ << "End\n\n";
     io::notices().printSummary(log_);
     return 0;
+}
+
+// The area fields liquidFilmFoam registers, under OpenFOAM's names (the
+// unnamed ones are named by their expressions).
+void LiquidFilmSolver::runFunctionObjects() {
+    if (functions_->empty()) return;
+    const fa::FaMesh& m = *mesh_;
+    functionObjects::AreaFunctionObjects::Step st{time_->value(),    time_->deltaT(),    startTime_,
+                                                  time_->timeName(), time_->timeIndex(), time_->writeTime()};
+    functions_->afterStep(m, st,
+                          [&]() {
+                              const std::size_t nf = m.Nf.size();
+                              const fa::P3 gHat = g_ / fa::mag(g_);
+                              std::vector<double> view(nf);
+                              for (std::size_t i = 0; i < nf; ++i) view[i] = fa::dot(m.Nf[i], gHat);
+                              std::vector<functionObjects::AreaFieldValues> f{
+                                  scalarValues("(faceAreaNormals&(g|mag(g)))", view),
+                                  scalarValues("Sd", std::vector<double>(nf, 0.0)),
+                                  scalarValues("Sm", std::vector<double>(nf, 0.0)),
+                                  scalarValues("frictionFactor", frictionFactor_),
+                                  scalarValues("h", h_.internal),
+                                  scalarValues("mag((g-(g-(faceAreaNormals*(faceAreaNormals&g)))))", Gn_.internal),
+                                  scalarValues("manningField", manning_.internal),
+                                  scalarValues("ps", ps_.internal),
+                                  vectorValues("(g-(faceAreaNormals*(faceAreaNormals&g)))", Gs_),
+                                  vectorValues("Sg", std::vector<fa::P3>(nf, fa::P3{0, 0, 0})),
+                                  vectorValues("Us", Us_.internal),
+                                  vectorValues("centres", m.Cf),
+                                  vectorValues("faceAreaNormals", m.Nf)};
+                              if (solvedOnce_) {
+                                  f.push_back(scalarValues("h_0", h_.oldInternal));
+                                  f.push_back(vectorValues("Us_0", Us_.oldInternal));
+                              }
+                              return f;
+                          },
+                          {"phis", "phi2s", "H", "U"});
 }
 
 void LiquidFilmSolver::postProcess(const std::vector<std::string>&) { io::refuse(kFilm, "-postProcess"); }

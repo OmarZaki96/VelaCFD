@@ -35,11 +35,13 @@ class FaMesh {
 public:
     // `meshPointCoords`: the volume mesh's points; `areaFaces`: the vertex
     // lists (volume mesh point labels) of the volume mesh faces `faceLabels`.
+    // `emptyEdges`: accept empty patches that hold edges (2-D area meshes;
+    // only checkFaMesh, the operators have no empty-patch handling).
     FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::vector<label>>& areaFaces,
-           std::vector<label> faceLabels, std::vector<FaPatch> patches);
+           std::vector<label> faceLabels, std::vector<FaPatch> patches, bool emptyEdges = false);
     // Reads <case>/constant/faMesh/{faceLabels,faBoundary} for the mesh in
     // <case>/constant/polyMesh.
-    static FaMesh read(const std::string& caseDir);
+    static FaMesh read(const std::string& caseDir, bool emptyEdges = false);
 
     label nFaces() const { return static_cast<label>(faces.size()); }
     label nEdges() const { return static_cast<label>(edges.size()); }

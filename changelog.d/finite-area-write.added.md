@@ -1,0 +1,1 @@
+- finiteArea solvers: the `areaWrite` function object (ensight and vtk surfaces of the area fields, laid out as OpenFOAM v1912 writes them, including restarts). `vela checkFaMesh` now also handles 2-D area meshes with empty patches.

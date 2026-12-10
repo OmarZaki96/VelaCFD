@@ -16,6 +16,7 @@
 #include "vela/fa/fa_fields.hpp"
 #include "vela/fa/fa_mesh.hpp"
 #include "vela/fa/fa_operators.hpp"
+#include "vela/functionObjects/area_write.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -33,6 +34,7 @@ public:
 private:
     void write();
     void logMass();
+    void runFunctionObjects();
 
     std::ostream& log_;
     io::Case case_;
@@ -48,6 +50,8 @@ private:
     bool laplacianCorrected_ = true;
     int precision_ = 6;
     double cpu0_ = 0;
+    double startTime_ = 0;
+    std::unique_ptr<functionObjects::AreaFunctionObjects> functions_;
 };
 
 class SphereSurfactantSolver : public SurfactantSolver {
@@ -68,6 +72,7 @@ private:
     void computePs(bool correct);
     fa::AreaField<double> psTimesH() const;
     void write();
+    void runFunctionObjects();
     std::ostream& log_;
     io::Case case_;
     const PolyMesh* polyMesh_ = nullptr;
@@ -78,6 +83,8 @@ private:
     fa::AreaField<fa::P3> Us_;
     std::vector<fa::P3> Gs_;
     std::vector<double> phis_, phi2s_;
+    std::vector<double> frictionFactor_;
+    bool solvedOnce_ = false;  // h_0 and Us_0 exist (an equation was solved)
     fa::P3 g_{0, 0, 0};
     double rhol_ = 0, sigma_ = 0, h0_ = 0;
     fa::ConvectionScheme divH_, divUs_;
@@ -86,6 +93,8 @@ private:
     double maxCo_ = 1, maxDeltaT_ = 1e300;
     int precision_ = 6;
     double cpu0_ = 0;
+    double startTime_ = 0;
+    std::unique_ptr<functionObjects::AreaFunctionObjects> functions_;
 };
 
 }  // namespace vela::solvers

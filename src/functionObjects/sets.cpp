@@ -24,6 +24,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vtk_xml.hpp"
+#include "vtp_surface.hpp"
 
 namespace vela::functionObjects {
 
@@ -1109,21 +1110,14 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
     }
 }
 
+// XML PolyData writer: see vtp_surface.hpp.
+
 namespace {
-
-// XML PolyData (.vtp) as OpenFOAM v1912's vtk surface writer: Float32
-// points and values, Int32 polygons, six numbers to a line in ascii, one
-// base64 block (8-byte size, then the data) in binary.
-struct VtpArray {
-    std::string name;
-    std::size_t nc;
-    std::vector<double> values;
-};
-
 template <class T>
 void writeVtpData(std::ostream& os, const std::vector<T>& v, bool ascii, int P) {
     vtkxml::writeData(os, v, ascii, P);
 }
+}  // namespace
 
 void writeVtp(const fs::path& path, const std::string& timeName, double time, int P, bool ascii,
               const std::vector<Vec3>& points, const std::vector<label>& conn, const std::vector<label>& offsets,
@@ -1172,6 +1166,8 @@ void writeVtp(const fs::path& path, const std::string& timeName, double time, in
     }
     os << "    </Piece>\n  </PolyData>\n</VTKFile>\n";
 }
+
+namespace {
 
 // Every processor's part, in processor order (as one list on all of them).
 template <class T>

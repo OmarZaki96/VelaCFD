@@ -6,8 +6,10 @@
 # against a real OpenFOAM v1912 installation, on the three finiteArea
 # tutorials.
 #   - makeFaMesh / checkFaMesh on planeTransport, sphereTransport and
-#     cylinder: constant/faMesh/{faceLabels,faBoundary} byte-identical after
-#     the banner, checkFaMesh's report identical line by line;
+#     cylinder, and on the 2-D area meshes (empty area patches) of the
+#     pimpleFoam free-surface tutorials: constant/faMesh/{faceLabels,
+#     faBoundary} byte-identical after the banner, checkFaMesh's report
+#     identical line by line;
 #   - planeTransport (surfactantFoam) and sphereTransport
 #     (sphereSurfactantFoam): the tutorials' 60 steps with Cs solved to
 #     1e-15, compared at 1e-10 at two times;
@@ -20,20 +22,23 @@
 #     compared at 1e-4 at t = 0.02 and 0.04 (after about 0.05 s the
 #     tutorial is so sensitive that OpenFOAM's two Krylov solvers disagree
 #     by 10% in ps).
+#   - areaWrite function objects: planeTransport's own (ensight ascii),
+#     vtk ascii on sphereTransport, ensight binary with all fields on
+#     cylinder, each output file compared (floats to 2e-5, as printed) and
+#     the functionObjectProperties; a cylinder run restarted half way
+#     against v1912's restart.
 # VelaCFD runs with -strict, so the entries OpenFOAM does not read either
 # (faSchemes snGradSchemes, faSolution PISO/SIMPLE, unused grad entries)
-# are removed from the cases, and the planeTransport areaWrite function
-# object is dropped.
+# are removed from the cases.
 #
 # Must-fail controls: each comparison is repeated with a property changed
 # by 0.1% in the VelaCFD copy (sphereTransport: the mesh scaled by 1.001),
 # and that comparison must FAIL; makeFaMesh's control swaps two boundary
 # entries of faMeshDefinition. A determinism gate runs 10 cylinder steps
 # twice with binary output and requires identical bytes; its control
-# changes rhol by one unit in the last place. Two refusal checks: the
-# planeTransport tutorial as given (areaWrite function object) and a
-# cylinder with an unsupported convection scheme must stop with an
-# "unsupported" error.
+# changes rhol by one unit in the last place. Refusal checks: a fieldMinMax
+# function object, areaWrite surfaceFormat raw and a cylinder with an
+# unsupported convection scheme must stop with an "unsupported" error.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/finiteArea/finite_area_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases (and skips the
@@ -58,6 +63,18 @@ done
 TUT="$TUT/finiteArea"
 echo "== OpenFOAM: $(command -v liquidFilmFoam), tutorials: $TUT, work dir: $WORK"
 
+# Ubuntu's v1912 package aborts in dictionary::digest() (SHA1 stream) when
+# a function object is loaded; a one-function shim library replaces it.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+
 fd() { foamDictionary "$@" >/dev/null; }
 fdRemove() {  # file entry...: removes the entries that exist
     local f=$1 e
@@ -71,6 +88,9 @@ copyTutorial() {  # dst tutorial
     cp -r "$TUT/$2" "$1"
     chmod -R u+w "$1"
     rm -rf "$1"/[1-9]* "$1"/0.[0-9]* "$1"/log.* "$1"/Allrun* "$1"/Allclean
+    if [ -f "$1/system/blockMeshDict.m4" ] && [ ! -f "$1/system/blockMeshDict" ]; then
+        m4 < "$1/system/blockMeshDict.m4" > "$1/system/blockMeshDict" || { echo "$1: m4 failed"; exit 1; }
+    fi
     if [ -f "$1/system/blockMeshDict" ]; then
         (cd "$1" && blockMesh > log.blockMesh 2>&1) || { echo "$1: blockMesh failed"; exit 1; }
     fi
@@ -125,7 +145,7 @@ meshCase() {  # name tutorial
         { echo "mesh_$name: OpenFOAM makeFaMesh/checkFaMesh failed"; exit 1; }
     echo "== mesh_$name (makeFaMesh, checkFaMesh)"
     if ! (cd "${c}_vela" && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1 && "$BUILD/vela" checkFaMesh > log.checkFaMesh 2>&1); then
-        echo "  vela makeFaMesh/checkFaMesh failed"; tail -3 "${c}_vela"/log.*FaMesh; fail=1; return 0
+        echo "  vela makeFaMesh/checkFaMesh failed"; tail -n 3 "${c}_vela"/log.*FaMesh; fail=1; return 0
     fi
     for f in faceLabels faBoundary; do
         if diff <(afterBanner "$c/constant/faMesh/$f") <(afterBanner "${c}_vela/constant/faMesh/$f") > /dev/null; then
@@ -173,21 +193,33 @@ PY
 meshCase planeTransport surfactantFoam/planeTransport
 meshCase sphereTransport sphereSurfactantFoam/sphereTransport
 meshCase cylinder liquidFilmFoam/cylinder
+# The free-surface (interfaceTracking) tutorials' 2-D area meshes, with
+# empty area patches.
+for t in sloshing2D contaminatedDroplet2D contactAngleCavity; do
+    meshCase "$t" "../incompressible/pimpleFoam/laminar/$t"
+done
 
 # --- solver cases ------------------------------------------------------------------
-# name tolerance control-file control-keyword times fields
+# name tolerance control-file control-keyword times fields areaWrite-output
+# (areaWrite-output: ascii or binary when the case runs an areaWrite
+# function object, compared file by file; - when it does not.)
 cases=()
+areaWrite() {  # case dictionary-body: sets the controlDict functions to one areaWrite
+    fd -entry functions -set "{ areaWrite { type areaWrite; libs (utilityFunctionObjects); $2 } }" \
+        "$1/system/controlDict"
+}
 
+# The tutorial's own areaWrite: ensight (ascii), every write time, all fields.
 c="$WORK/planeTransport"
 newCase "$c" surfactantFoam/planeTransport
-fdRemove "$c/system/controlDict" functions
 tight "$c" 1e-15 Cs
-cases+=("planeTransport 1e-10 constant/transportProperties Ds 3,6 Cs")
+cases+=("planeTransport 1e-10 scale 1.001 3,6 Cs ascii")
 
 c="$WORK/sphereTransport"
 newCase "$c" sphereSurfactantFoam/sphereTransport
 tight "$c" 1e-15 Cs
-cases+=("sphereTransport 1e-10 scale 1.001 3,6 Cs")
+areaWrite "$c" 'writeControl writeTime; writeInterval 3; fields ("C.*" Us); surfaceFormat vtk; formatOptions { vtk { format ascii; } }'
+cases+=("sphereTransport 1e-10 scale 1.001 3,6 Cs ascii")
 
 c="$WORK/cylinder"
 newCase "$c" liquidFilmFoam/cylinder
@@ -195,26 +227,38 @@ cp -r "$c" "$WORK/cylinderTutorial"
 fd -entry endTime -set 0.01 "$c/system/controlDict"
 fd -entry writeInterval -set 25 "$c/system/controlDict"
 tight "$c" 1e-30 Us h
-cases+=("cylinder 1e-5 constant/transportProperties rhol 0.005,0.01 h,Us,ps,phis,phi2s")
+areaWrite "$c" 'writeControl timeStep; writeInterval 10; fields (".*"); surfaceFormat ensight; formatOptions { ensight { format binary; } }'
+cases+=("cylinder 1e-5 constant/transportProperties rhol 0.005,0.01 h,Us,ps,phis,phi2s binary")
 
 c="$WORK/cylinderTutorial"
 fd -entry endTime -set 0.04 "$c/system/controlDict"
-cases+=("cylinderTutorial 1e-4 constant/transportProperties sigma 0.02,0.04 h,Us,ps")
+cases+=("cylinderTutorial 1e-4 constant/transportProperties sigma 0.02,0.04 h,Us,ps -")
 
 vela() {  # case-dir log-file
     "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 app() { foamDictionary -entry application -value "$1/system/controlDict"; }
-compareTimes() {  # vela-dir openfoam-dir tolerance times fields
-    local v=$1 o=$2 tol=$3 rc=0 t
+compareTimes() {  # vela-dir openfoam-dir tolerance times fields area-output
+    local v=$1 o=$2 tol=$3 rc=0 t f
     for t in ${4//,/ }; do
         # shellcheck disable=SC2086
         python3 "$COMPARE" "$v/$t" "$o/$t" "$tol" ${5//,/ } || rc=1
     done
+    if [ "$6" != - ]; then
+        # The surface files hold float32 values printed with 5 or 6 digits.
+        python3 "$HERE/compare_area_write.py" "$v/postProcessing/areaWrite" "$o/postProcessing/areaWrite" 2e-5 "$6" ||
+            rc=1
+        for t in ${4//,/ }; do
+            f=$t/uniform/functionObjects/functionObjectProperties
+            if ! diff <(afterBanner "$v/$f") <(afterBanner "$o/$f") > /dev/null 2>&1; then
+                echo "  $f differs"; rc=1
+            fi
+        done
+    fi
     return $rc
 }
 for entry in "${cases[@]}"; do
-    read -r name tol cfile ckey times fields <<<"$entry"
+    read -r name tol cfile ckey times fields area <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     v="$WORK/${name}_vela"
@@ -222,11 +266,11 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && "$a" > "log.$a" 2>&1) || { echo "$name: $a failed"; tail "$c/log.$a"; exit 1; }
+    (cd "$c" && LD_PRELOAD="$PRELOAD" "$a" > "log.$a" 2>&1) || { echo "$name: $a failed"; tail "$c/log.$a"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($a)" "$v/log.vela" || { echo "$name: vela did not run $a"; fail=1; }
     echo "== $name ($a, t = $times)"
-    compareTimes "$v" "$c" "$tol" "$times" "$fields" || fail=1
+    compareTimes "$v" "$c" "$tol" "$times" "$fields" "$area" || fail=1
     if [ "$cfile" = scale ]; then
         (cd "${v}_control" && transformPoints -scale "($ckey $ckey $ckey)" > log.transformPoints 2>&1) ||
             { echo "$name: transformPoints failed"; fail=1; continue; }
@@ -235,11 +279,19 @@ for entry in "${cases[@]}"; do
         perturb "${v}_control/$cfile" "$ckey" 1.001
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if compareTimes "${v}_control" "$c" "$tol" "$times" "$fields" > "${v}_control/compare.txt"; then
+    if compareTimes "${v}_control" "$c" "$tol" "$times" "$fields" - > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"
+    fi
+    if [ "$area" != - ]; then
+        if python3 "$HERE/compare_area_write.py" "${v}_control/postProcessing/areaWrite" \
+            "$c/postProcessing/areaWrite" 2e-5 "$area" > "${v}_control/compare_area.txt"; then
+            echo "  must-fail control (areaWrite files): PASSED the comparison"; fail=1
+        else
+            echo "  must-fail control (areaWrite files): detected (as required)"
+        fi
     fi
 done
 
@@ -254,7 +306,7 @@ fi
 d="$WORK/cylinder_determinism"
 for k in 1 2 ulp; do
     rm -rf "$d$k" && cp -r "$WORK/cylinder" "$d$k"
-    rm -rf "$d$k"/0.[0-9]* "$d$k"/log.liquidFilmFoam
+    rm -rf "$d$k"/0.[0-9]* "$d$k"/log.liquidFilmFoam "$d$k"/postProcessing
     fd -entry writeFormat -set binary "$d$k/system/controlDict"
     fd -entry endTime -set 0.002 "$d$k/system/controlDict"
     fd -entry writeInterval -set 10 "$d$k/system/controlDict"
@@ -276,6 +328,37 @@ else
     echo "  1-ULP control: different bytes (as required)"
 fi
 
+# --- areaWrite across a restart ---------------------------------------------------
+# cylinder to 0.005 s, then restarted to 0.01 s: the time index continues
+# from <time>/uniform/time and the ensight writer reads its fieldsDict back
+# (v1912 then lists the geometry as changing at the restart, time set 2).
+# The fields are h and Us*: OpenFOAM cannot read its own
+# functionObjectProperties back when a field name holds parentheses.
+echo "== areaWrite across a restart (cylinder)"
+restartRun() {  # case-dir openfoam|vela
+    local k
+    for k in 0.005:startTime 0.01:latestTime; do
+        fd -entry endTime -set "${k%:*}" "$1/system/controlDict"
+        fd -entry startFrom -set "${k#*:}" "$1/system/controlDict"
+        if [ "$2" = openfoam ]; then
+            (cd "$1" && LD_PRELOAD="$PRELOAD" liquidFilmFoam >> log.liquidFilmFoam 2>&1) || return 1
+        else
+            vela "$1" "$1/log.vela.${k#*:}" || return 1
+        fi
+    done
+}
+r="$WORK/restart"
+for k in openfoam vela; do
+    rm -rf "${r:?}_$k" && cp -r "$WORK/cylinder" "${r}_$k"
+    rm -rf "${r}_$k"/0.[0-9]* "${r}_$k"/postProcessing "${r}_$k"/log.*
+    fd -entry functions/areaWrite/fields -set '(h "Us.*")' "${r}_$k/system/controlDict"
+    restartRun "${r}_$k" $k || { echo "  restart: $k run failed"; fail=1; }
+done
+python3 "$HERE/compare_area_write.py" "${r}_vela/postProcessing/areaWrite" "${r}_openfoam/postProcessing/areaWrite" \
+    2e-5 binary || fail=1
+grep -q "^model:  2 " "${r}_openfoam/postProcessing/areaWrite/faMesh/faMesh.case" ||
+    { echo "  restart: OpenFOAM did not list a second geometry (the check no longer covers it)"; fail=1; }
+
 # --- refusals ----------------------------------------------------------------------
 refused() {  # name case-dir: vela must stop with an "unsupported" error
     if "$BUILD/vela" -case "$2" > "$2/log.vela" 2>&1; then
@@ -287,10 +370,16 @@ refused() {  # name case-dir: vela must stop with an "unsupported" error
     fi
 }
 echo "== refusals"
-r="$WORK/refuse_areaWrite"
-copyTutorial "$r" surfactantFoam/planeTransport
-(cd "$r" && makeFaMesh > log.makeFaMesh 2>&1)
-refused "planeTransport tutorial (areaWrite function object)" "$r"
+r="$WORK/refuse_fieldMinMax"
+rm -rf "$r" && cp -r "$WORK/planeTransport" "$r"
+rm -rf "$r"/[1-9]* "$r"/0.[0-9]* "$r"/postProcessing
+fd -entry functions -set "{ minMax { type fieldMinMax; libs (fieldFunctionObjects); fields (U); } }" "$r/system/controlDict"
+refused "planeTransport with a fieldMinMax function object" "$r"
+r="$WORK/refuse_raw"
+rm -rf "$r" && cp -r "$WORK/planeTransport" "$r"
+rm -rf "$r"/[1-9]* "$r"/0.[0-9]* "$r"/postProcessing
+fd -entry functions/areaWrite/surfaceFormat -set raw "$r/system/controlDict"
+refused "planeTransport with areaWrite surfaceFormat raw" "$r"
 r="$WORK/refuse_vanLeer"
 rm -rf "$r" && cp -r "$WORK/cylinder" "$r"
 rm -rf "$r"/0.[0-9]*

@@ -33,7 +33,7 @@ T33 frame(const P3& E, const P3& from, const P3& n, bool fromE) {
 }  // namespace
 
 FaMesh::FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::vector<label>>& areaFaces,
-               std::vector<label> labels, std::vector<FaPatch> bnd)
+               std::vector<label> labels, std::vector<FaPatch> bnd, bool emptyEdges)
     : faceLabels(std::move(labels)), patches(std::move(bnd)) {
     const utilities::PrimitivePatch pp(areaFaces);
     meshPoints = pp.meshPoints;
@@ -48,7 +48,7 @@ FaMesh::FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::ve
     for (const FaPatch& p : patches) {
         if (p.type != "patch" && p.type != "symmetry" && p.type != "empty")
             unsupported("faPatch type " + p.type + " (patch " + p.name + ")");
-        if (p.type == "empty" && p.size() > 0) unsupported("empty faPatch " + p.name + " with edges");
+        if (p.type == "empty" && p.size() > 0 && !emptyEdges) unsupported("empty faPatch " + p.name + " with edges");
     }
     // Edges: internal PrimitivePatch edges, then each patch's edges.
     const label nPp = static_cast<label>(ppEdges.size());
@@ -329,7 +329,7 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
     io::writeFileContents((fs::path(faMeshDir) / "faBoundary").string(), fb, false);
 }
 
-FaMesh FaMesh::read(const std::string& caseDir) {
+FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
     const std::string polyDir = io::polyMeshDir(caseDir);
     const PolyMesh mesh = io::readPolyMesh(polyDir, nullptr, false);
     const auto pts = utilities::readMeshPointsDouble(polyDir);
@@ -346,7 +346,7 @@ FaMesh FaMesh::read(const std::string& caseDir) {
         faces.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
     }
     std::vector<P3> p3(pts.begin(), pts.end());
-    return FaMesh(p3, faces, std::move(labels), std::move(patches));
+    return FaMesh(p3, faces, std::move(labels), std::move(patches), emptyEdges);
 }
 
 }  // namespace vela::fa

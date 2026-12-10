@@ -1,0 +1,629 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// areaWrite (OpenFOAM v1912 src/functionObjects/utilities/areaWrite): the
+// area fields of the finite-area solvers written as a surface, with the
+// ensight (collated) and vtk surface writers laid out as v1912 lays them
+// out.
+#include "vela/functionObjects/area_write.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <regex>
+#include <sstream>
+#include <stdexcept>
+
+#include "ensight_file.hpp"
+#include "vela/fa/fa_mesh.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/writer.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vtp_surface.hpp"
+
+namespace vela::functionObjects {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr double kRootSmall = 1.0e-7 * 0.316227766016838;  // sqrt(1e-15), as v1912 ROOTSMALL
+constexpr double kVGreat = 1.0e300;
+
+std::string num(double v, int precision) {
+    std::string s;
+    io::appendScalar(s, v, precision);
+    return s;
+}
+
+// "keyword" padded to OpenFOAM's 16-character keyword column.
+std::string pad(const std::string& key) { return key + std::string(key.size() < 16 ? 16 - key.size() : 1, ' '); }
+
+bool isRegex(const std::string& n) { return n.find_first_of(".*+?[](){}|^$\\") != std::string::npos; }
+
+bool matches(const std::vector<std::string>& sel, const std::string& name) {
+    for (const std::string& n : sel) {
+        if (n == name) return true;
+        if (isRegex(n) && std::regex_match(name, std::regex(n))) return true;
+    }
+    return false;
+}
+
+// ensight::VarName: the field name without the characters EnSight variable
+// names cannot hold (and not starting with a digit).
+std::string ensightVarName(const std::string& name) {
+    std::string out;
+    for (char c : name) {
+        const bool wordChar = !std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' &&
+                              c != ';' && c != '{' && c != '}';
+        if (!wordChar) continue;
+        if (std::string("!#%()*+,-.@[]^").find(c) != std::string::npos) continue;
+        out += c;
+    }
+    if (out.empty()) throw std::runtime_error("areaWrite: field name " + name + " is empty as an EnSight variable");
+    if (std::isdigit(static_cast<unsigned char>(out[0]))) out.insert(out.begin(), '_');
+    return out;
+}
+
+std::string dirName(long long n) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%08lld", n);
+    return buf;
+}
+
+// The writeControl of one function object (timeControl in v1912).
+struct WriteControl {
+    enum class Kind { timeStep, writeTime, runTime, onEnd, none } kind = Kind::timeStep;
+    double interval = 1;
+    long long counter = 0, lastIndex = 0;
+
+    bool check(double time, double startTime, double deltaT, long long timeIndex, bool writeTime) {
+        switch (kind) {
+            case Kind::timeStep: {
+                const long long n = static_cast<long long>(interval);
+                return n <= 1 || timeIndex % n == 0;
+            }
+            case Kind::writeTime: {
+                if (!writeTime) return false;
+                const long long n = std::max<long long>(1, static_cast<long long>(interval));
+                return ++counter % n == 0;
+            }
+            case Kind::runTime: {
+                const long long idx = static_cast<long long>((time - startTime + 0.5 * deltaT) / interval);
+                if (idx > lastIndex) {
+                    lastIndex = idx;
+                    return true;
+                }
+                return false;
+            }
+            case Kind::onEnd:
+            case Kind::none:
+                return false;
+        }
+        return false;
+    }
+};
+
+void markTree(const io::Entry& e) {
+    e.markUsed();
+    if (e.isDict())
+        for (const io::Entry* x : e.dict().entries()) markTree(*x);
+}
+
+}  // namespace
+
+struct AreaFunctionObjects::Item {
+    std::string name;
+    std::string sourceFile;
+    WriteControl control;
+    double timeStart = -kVGreat, timeEnd = kVGreat;
+    std::vector<std::string> fields;
+    bool active = true;  // false: the selected area is not the faMesh
+    bool ensight = true;
+    bool binary = false;  // ensight format binary
+    bool vtkAscii = false;
+    int vtkPrecision = 6;
+    bool verbose = false;
+    bool missingReported = false;
+
+    // Ensight collated state (ensightSurfaceWriter).
+    bool upToDate = false;
+    bool readPrevious = false;
+    std::vector<double> times;
+    std::vector<bool> meshes;
+    std::vector<std::pair<std::string, std::string>> fieldTypes;  // name, ensight type
+
+    // functionObjectProperties: per field its output file.
+    std::vector<std::pair<std::string, std::string>> props;
+};
+
+AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, bool adjustTimeStep) : case_(c) {
+    const io::ControlDict& control = c.control();
+    const io::Entry* fe = control.dict.findEntry("functions");
+    if (!fe || !fe->isDict()) return;
+    for (const io::Entry* e : fe->dict().entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& d = e->dict();
+        const std::string type = d.get<std::string>("type");
+        if (type != "areaWrite")
+            io::refuse(app, "function object " + e->keyword() + " of type " + type +
+                                " (finiteArea solvers run areaWrite only)");
+        e->markUsed();
+        if (!d.getOrDefault<bool>("enabled", true)) continue;
+        auto item = std::make_unique<Item>();
+        item->name = e->keyword();
+        item->sourceFile = d.sourceName();
+        const std::string scope = "functions/" + item->name;
+        for (const char* k : {"libs", "log"}) {
+            if (const io::Entry* x = d.findEntry(k)) x->markUsed();
+        }
+        if (const io::Entry* x = d.findEntry("region")) {
+            if (d.get<std::string>("region") != "region0") io::refuse(app, d.path() + ": areaWrite region");
+            x->markUsed();
+        }
+        // executeControl: execute() does nothing.
+        for (const char* k : {"executeControl", "executeInterval"}) {
+            if (const io::Entry* x = d.findEntry(k)) x->markUsed();
+        }
+        std::string wc = "timeStep";
+        if (!d.readIfPresent("writeControl", wc)) d.readIfPresent("outputControl", wc);
+        if (!d.readIfPresent("writeInterval", item->control.interval))
+            d.readIfPresent("outputInterval", item->control.interval);
+        using K = WriteControl::Kind;
+        if (wc == "timeStep") {
+            item->control.kind = K::timeStep;
+        } else if (wc == "writeTime" || wc == "outputTime") {
+            item->control.kind = K::writeTime;
+        } else if (wc == "runTime" || (wc == "adjustableRunTime" && !adjustTimeStep)) {
+            item->control.kind = K::runTime;
+            if (item->control.interval <= 0)
+                io::refuse(app, d.path() + ": writeInterval " + num(item->control.interval, 6));
+        } else if (wc == "onEnd") {
+            item->control.kind = K::onEnd;
+        } else if (wc == "none") {
+            item->control.kind = K::none;
+        } else {
+            io::refuse(app, d.path() + ": areaWrite writeControl " + wc +
+                                (wc == "adjustableRunTime" ? " with adjustTimeStep" : "") +
+                                " (timeStep, writeTime, runTime, onEnd or none)");
+        }
+        d.readIfPresent("timeStart", item->timeStart);
+        d.readIfPresent("timeEnd", item->timeEnd);
+        item->verbose = d.getOrDefault<bool>("verbose", false);
+        if (item->verbose)
+            io::notices().approximated(item->sourceFile, scope + "/verbose",
+                                       "areaWrite: verbose writes no log lines in Vela");
+
+        // areas / area: the faMesh (v1912 has one area mesh, "faMesh").
+        std::vector<std::string> areas;
+        if (!d.readIfPresent("areas", areas) || areas.empty()) {
+            std::string a = "faMesh";
+            d.readIfPresent("area", a);
+            areas = {a};
+        }
+        item->active = matches(areas, "faMesh");
+        if (!item->active)
+            io::notices().ignored(item->sourceFile, scope + "/area",
+                                  "areaWrite: no area mesh of that name (the area mesh is faMesh); nothing is written");
+
+        item->fields = d.get<std::vector<std::string>>("fields");
+        {
+            std::vector<std::string> u;
+            for (const std::string& f : item->fields)
+                if (std::find(u.begin(), u.end(), f) == u.end()) u.push_back(f);
+            item->fields = u;
+        }
+        const std::string format = d.get<std::string>("surfaceFormat");
+        const io::Dictionary* fo = d.findDict("formatOptions");
+        const io::Dictionary* opts = fo ? fo->findDict(format) : nullptr;
+        if (const io::Entry* x = d.findEntry("formatOptions")) markTree(*x);
+        if (format == "ensight") {
+            item->ensight = true;
+            const std::string f = opts ? opts->getOrDefault<std::string>("format", "ascii") : "ascii";
+            if (f != "ascii" && f != "binary")
+                io::refuse(app, d.path() + ": ensight format " + f + " (ascii or binary)");
+            item->binary = f == "binary";
+            if (opts && !opts->getOrDefault<bool>("collateTimes", true))
+                io::refuse(app, d.path() + ": ensight collateTimes false");
+        } else if (format == "vtk") {
+            item->ensight = false;
+            item->vtkPrecision = control.writePrecision;
+            std::string f = "binary";
+            if (opts) {
+                opts->readIfPresent("format", f);
+                if (opts->getOrDefault<bool>("legacy", false))
+                    io::refuse(app, d.path() + ": vtk legacy (XML .vtp only)");
+                if (!opts->readIfPresent("precision", item->vtkPrecision))
+                    opts->readIfPresent("writePrecision", item->vtkPrecision);
+            }
+            if (f != "ascii" && f != "binary") io::refuse(app, d.path() + ": vtk format " + f + " (ascii or binary)");
+            item->vtkAscii = f == "ascii";
+        } else {
+            io::refuse(app, d.path() + ": areaWrite surfaceFormat " + format + " (ensight or vtk)");
+        }
+        if (parallel::nRanks() > 1) io::refuse(app, "areaWrite in a decomposed run");
+        items_.push_back(std::move(item));
+    }
+}
+
+AreaFunctionObjects::~AreaFunctionObjects() = default;
+
+namespace {
+
+// fieldsDict of an earlier run (ensightSurfaceWriter::readPreviousTimes):
+// its times, geometry indices and fields, as this writer writes them.
+bool readFieldsDict(const fs::path& path, std::vector<double>& times, std::vector<bool>& meshes,
+                    std::vector<std::pair<std::string, std::string>>& fields) {
+    std::ifstream is(path);
+    if (!is) return false;
+    std::vector<std::string> lines;
+    for (std::string l; std::getline(is, l);) {
+        const std::size_t c = l.find("//");
+        if (c != std::string::npos) l.erase(c);
+        const std::size_t a = l.find_first_not_of(" \t\r");
+        if (a == std::string::npos) continue;
+        l = l.substr(a, l.find_last_not_of(" \t\r") + 1 - a);
+        lines.push_back(l);
+    }
+    // "key N ( a b ... );"
+    const auto list = [](const std::string& l, const std::string& key, std::vector<std::string>& out) {
+        if (l.compare(0, key.size(), key) != 0 || l.size() == key.size() || !std::isspace((unsigned char)l[key.size()]))
+            return false;
+        std::istringstream ss(l.substr(key.size()));
+        std::string n, t;
+        ss >> n >> t;
+        if (t != "(") throw std::runtime_error("cannot read " + key);
+        while (ss >> t && t != ");" && t != ")") out.push_back(t);
+        if (static_cast<long long>(out.size()) != std::stoll(n)) throw std::runtime_error("cannot read " + key);
+        return true;
+    };
+    std::vector<label> geom;
+    bool inFields = false;
+    int depth = 0;
+    std::string current;
+    for (const std::string& l : lines) {
+        if (!inFields) {
+            std::vector<std::string> v;
+            if (list(l, "times", v)) {
+                for (const std::string& x : v) times.push_back(std::stod(x));
+            } else if (list(l, "geometry", v)) {
+                for (const std::string& x : v) geom.push_back(static_cast<label>(std::stol(x)));
+            } else if (l.compare(0, 6, "meshes") == 0) {
+                throw std::runtime_error("fieldsDict of OpenFOAM 1906 or older (meshes)");
+            } else if (l == "fields") {
+                inFields = true;
+            } else {
+                throw std::runtime_error("unexpected line: " + l);
+            }
+            continue;
+        }
+        if (l == "{") {
+            ++depth;
+        } else if (l == "}") {
+            if (--depth == 0) inFields = false;
+        } else if (depth == 1) {
+            current = l;
+            fields.emplace_back(current, "");
+        } else if (depth == 2 && l.compare(0, 4, "type") == 0) {
+            std::string t = l.substr(4);
+            t = t.substr(t.find_first_not_of(' '));
+            if (!t.empty() && t.back() == ';') t.pop_back();
+            fields.back().second = t;
+        }
+    }
+    meshes.assign(times.size(), false);
+    for (label g : geom)
+        if (g >= 0 && static_cast<std::size_t>(g) < meshes.size()) meshes[static_cast<std::size_t>(g)] = true;
+    return true;
+}
+
+// findTimeIndex: the number of stored times below `t` (beyond ROOTSMALL).
+std::size_t timeIndexOf(const std::vector<double>& times, double t) {
+    std::size_t i = 0;
+    while (i < times.size() && times[i] < t && std::fabs(t - times[i]) > kRootSmall) ++i;
+    return i;
+}
+
+void printTimes(std::ostream& os, int set, const std::vector<double>& times, const std::vector<bool>* indices) {
+    char buf[64];
+    std::vector<std::size_t> idx;
+    for (std::size_t i = 0; i < times.size(); ++i)
+        if (!indices || (*indices)[i]) idx.push_back(i);
+    const bool all = idx.size() == times.size();
+    os << "time set:               " << set << "\nnumber of steps:        " << idx.size() << "\n";
+    if (all) {
+        os << "filename start number:  0\nfilename increment:     1\n";
+    } else {
+        os << "filename numbers:\n";
+        int pos = 0;
+        for (std::size_t i : idx) {
+            if (pos == 6) {
+                os << "\n";
+                pos = 0;
+            }
+            ++pos;
+            std::snprintf(buf, sizeof(buf), " %8zu", i);
+            os << buf;
+        }
+        os << "\n";
+    }
+    os << "time values:\n";
+    int pos = 0;
+    for (std::size_t i : idx) {
+        if (pos == 6) {
+            os << "\n";
+            pos = 0;
+        }
+        ++pos;
+        std::snprintf(buf, sizeof(buf), " %12.5e", times[i]);
+        os << buf;
+    }
+    os << "\n\n";
+}
+
+}  // namespace
+
+void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, const FieldSource& fields,
+                                    const std::vector<std::string>& otherNames) {
+    const io::ControlDict& control = case_.control();
+    const double time = step.time;
+    const std::string& timeName = step.timeName;
+    std::vector<AreaFieldValues> values;
+    bool made = false;
+    for (auto& itp : items_) {
+        Item& it = *itp;
+        if (time < it.timeStart || time > it.timeEnd) continue;
+        if (!it.control.check(time, step.startTime, step.deltaT, step.timeIndex, step.writeTime)) continue;
+        if (!made) {
+            values = fields();
+            made = true;
+        }
+        // areaWrite::write
+        if (!it.active) continue;
+        std::vector<const AreaFieldValues*> selected;
+        for (const AreaFieldValues& f : values)
+            if (matches(it.fields, f.name)) selected.push_back(&f);
+        std::stable_sort(selected.begin(), selected.end(), [](const AreaFieldValues* a, const AreaFieldValues* b) {
+            return a->nComponents != b->nComponents ? a->nComponents < b->nComponents : a->name < b->name;
+        });
+        if (!it.missingReported) {
+            for (const std::string& s : it.fields) {
+                bool any = false;
+                for (const AreaFieldValues& f : values) any = any || matches({s}, f.name);
+                for (const std::string& n : otherNames) any = any || matches({s}, n);
+                if (!any) {
+                    io::notices().ignored(it.sourceFile, "functions/" + it.name + "/fields/" + s,
+                                          "areaWrite: no registered field matches " + s);
+                    it.missingReported = true;
+                }
+            }
+        }
+        const fs::path root = fs::path(case_.dir()) / "postProcessing" / it.name;
+        const int P = std::max(1, control.writePrecision);
+        std::vector<Vec3> points;
+        points.reserve(mesh.points.size());
+        for (const fa::P3& p : mesh.points) points.emplace_back(scalar(p[0]), scalar(p[1]), scalar(p[2]));
+
+        if (!it.ensight) {
+            // vtk: postProcessing/<name>/<time>/faMesh.vtp, geometry even
+            // without fields.
+            const fs::path dir = root / timeName;
+            fs::create_directories(dir);
+            const fs::path file = dir / "faMesh.vtp";
+            std::vector<label> conn, offsets;
+            for (const std::vector<label>& f : mesh.faces) {
+                conn.insert(conn.end(), f.begin(), f.end());
+                offsets.push_back(static_cast<label>(conn.size()));
+            }
+            std::vector<VtpArray> arrays;
+            for (const AreaFieldValues* f : selected)
+                arrays.push_back(VtpArray{f->name, static_cast<std::size_t>(f->nComponents), f->values});
+            writeVtp(file, timeName, time, it.vtkPrecision, it.vtkAscii, points, conn, offsets, false, arrays);
+            const std::string rel = "<case>/" + fs::relative(file, case_.dir()).generic_string();
+            for (const AreaFieldValues* f : selected) {
+                auto p =
+                    std::find_if(it.props.begin(), it.props.end(), [&](const auto& x) { return x.first == f->name; });
+                if (p == it.props.end())
+                    it.props.emplace_back(f->name, rel);
+                else
+                    p->second = rel;
+            }
+            continue;
+        }
+
+        // ensight, collated times: nothing at all without fields.
+        if (selected.empty()) continue;
+        const fs::path dir = root / "faMesh";
+        fs::create_directories(dir);
+        std::size_t ti;
+        if (!it.readPrevious) {
+            it.readPrevious = true;
+            it.times.clear();
+            it.meshes.clear();
+            it.fieldTypes.clear();
+            try {
+                readFieldsDict(dir / "fieldsDict", it.times, it.meshes, it.fieldTypes);
+            } catch (const std::exception& e) {
+                io::refuse("areaWrite", (dir / "fieldsDict").string() + ": " + e.what());
+            }
+        }
+        ti = timeIndexOf(it.times, time);
+        const bool meshChanged = !it.upToDate;
+        it.upToDate = true;
+        if (!it.meshes.empty() && ti + 1 < it.meshes.size()) it.meshes[ti] = false;
+        it.meshes.resize(ti + 1, false);
+        it.times.resize(ti + 1, kVGreat);
+        if (meshChanged) it.meshes[ti] = true;
+        if (!(std::fabs(it.times[ti] - time) <= kRootSmall)) it.times[ti] = time;
+        std::size_t geomIndex = 0;
+        for (std::size_t i = 0; i < it.meshes.size(); ++i)
+            if (it.meshes[i]) geomIndex = i;
+        for (const AreaFieldValues* f : selected) {
+            const bool known = std::any_of(it.fieldTypes.begin(), it.fieldTypes.end(),
+                                           [&](const auto& x) { return x.first == f->name; });
+            if (!known) it.fieldTypes.emplace_back(f->name, f->nComponents == 1 ? "scalar" : "vector");
+        }
+
+        // fieldsDict
+        {
+            std::string s = "// Summary of Ensight fields, times\n\n";
+            std::string g;
+            long long ng = 0;
+            for (std::size_t i = 0; i < it.meshes.size(); ++i)
+                if (it.meshes[i]) {
+                    g += " " + std::to_string(i);
+                    ++ng;
+                }
+            s += pad("geometry") + std::to_string(ng) + " (" + g + " );\n\n";
+            s += pad("times") + std::to_string(it.times.size()) + " (";
+            for (double t : it.times) s += " " + num(t, P);
+            s += " );\n\nfields\n{\n";
+            for (const auto& [name, type] : it.fieldTypes) {
+                s += "    " + name + "\n    {\n        " + pad("type") + type + ";\n        " + pad("name") +
+                     ensightVarName(name) + ";\n    }\n";
+            }
+            s += "}\n";
+            std::ofstream os(dir / "fieldsDict");
+            os << s;
+        }
+        // faMesh.case
+        {
+            std::ostringstream os;
+            const std::string mask = "data/********/";
+            long long nGeom = std::count(it.meshes.begin(), it.meshes.end(), true);
+            const bool allGeom = std::all_of(it.meshes.begin(), it.meshes.end(), [](bool b) { return b; });
+            const int tsGeom = nGeom <= 1 ? 0 : (it.meshes.size() == it.times.size() && allGeom) ? 1 : 2;
+            os << "FORMAT\ntype: ensight gold\n\nGEOMETRY\n";
+            if (tsGeom)
+                os << "model:  " << tsGeom << "   " << mask << "geometry\n";
+            else
+                os << "model:  data/" << dirName(static_cast<long long>(geomIndex)) << "/geometry\n";
+            os << "\nVARIABLE\n";
+            char buf[512];
+            for (const auto& [name, type] : it.fieldTypes) {
+                const std::string v = ensightVarName(name);
+                std::snprintf(buf, sizeof(buf), "%s per element: 1  %-15s %s%s\n", type.c_str(), v.c_str(),
+                              mask.c_str(), v.c_str());
+                os << buf;
+            }
+            os << "\nTIME\n";
+            printTimes(os, 1, it.times, nullptr);
+            if (tsGeom == 2) printTimes(os, 2, it.times, &it.meshes);
+            os << "# end\n";
+            std::ofstream f(dir / "faMesh.case");
+            f << os.str();
+        }
+        const fs::path dataDir = dir / "data" / dirName(static_cast<long long>(ti));
+        fs::create_directories(dataDir);
+        // Faces by shape (tria3, quad4, nsided), each in face order.
+        std::vector<std::vector<std::size_t>> byType(3);
+        for (std::size_t i = 0; i < mesh.faces.size(); ++i) {
+            const std::size_t n = mesh.faces[i].size();
+            byType[n == 3 ? 0 : n == 4 ? 1 : 2].push_back(i);
+        }
+        static const char* typeNames[] = {"tria3", "quad4", "nsided"};
+        const fs::path geomFile = dir / "data" / dirName(static_cast<long long>(geomIndex)) / "geometry";
+        if (!fs::exists(geomFile)) {
+            fs::create_directories(geomFile.parent_path());
+            EnsightFile os(geomFile, it.binary);
+            if (it.binary) os.str("C Binary");
+            os.str("Ensight Geometry File");
+            os.str("Written by OpenFOAM 1912");
+            os.str("node id assign");
+            os.str("element id assign");
+            if (!mesh.faces.empty()) {
+                os.str("part");
+                os.integer(1);
+                os.str("geometry");
+                os.str("coordinates");
+                os.integer(static_cast<long long>(mesh.points.size()));
+                for (int d = 0; d < 3; ++d)
+                    for (const fa::P3& p : mesh.points) os.value(p[static_cast<std::size_t>(d)]);
+                for (int k = 0; k < 3; ++k) {
+                    if (byType[static_cast<std::size_t>(k)].empty()) continue;
+                    os.str(typeNames[k]);
+                    os.integer(static_cast<long long>(byType[static_cast<std::size_t>(k)].size()));
+                    if (k == 2)
+                        for (std::size_t i : byType[2]) os.integer(static_cast<long long>(mesh.faces[i].size()));
+                    for (std::size_t i : byType[static_cast<std::size_t>(k)]) {
+                        std::vector<label> l = mesh.faces[i];
+                        for (label& x : l) ++x;
+                        os.line(l);
+                    }
+                }
+            }
+        }
+        for (const AreaFieldValues* f : selected) {
+            EnsightFile os(dataDir / ensightVarName(f->name), it.binary);
+            os.str(f->nComponents == 1 ? "scalar" : "vector");
+            if (!mesh.faces.empty() && !f->values.empty()) {
+                os.str("part");
+                os.integer(1);
+                for (int k = 0; k < 3; ++k) {
+                    if (byType[static_cast<std::size_t>(k)].empty()) continue;
+                    os.str(typeNames[k]);
+                    for (int c = 0; c < f->nComponents; ++c)
+                        for (std::size_t i : byType[static_cast<std::size_t>(k)])
+                            os.value(
+                                f->values[i * static_cast<std::size_t>(f->nComponents) + static_cast<std::size_t>(c)]);
+                }
+            }
+        }
+        {
+            std::ofstream os(dataDir / "time");
+            os << "#   timestep time\n" << dirName(static_cast<long long>(ti)) << " " << num(time, P) << "\n";
+        }
+        const std::string rel = "<case>/" + fs::relative(dir / "faMesh.case", case_.dir()).generic_string();
+        for (const AreaFieldValues* f : selected) {
+            auto p = std::find_if(it.props.begin(), it.props.end(), [&](const auto& x) { return x.first == f->name; });
+            if (p == it.props.end()) it.props.emplace_back(f->name, rel);
+        }
+    }
+    if (step.writeTime) writeState(timeName);
+}
+
+void AreaFunctionObjects::end(const fa::FaMesh& mesh, const Step& step, const FieldSource& fields,
+                              const std::vector<std::string>& otherNames) {
+    bool any = false;
+    for (auto& itp : items_) any = any || itp->control.kind == WriteControl::Kind::onEnd;
+    if (!any) return;
+    // Only the onEnd items write: make the others skip this call.
+    std::vector<WriteControl::Kind> kinds;
+    for (auto& itp : items_) {
+        kinds.push_back(itp->control.kind);
+        itp->control.kind =
+            itp->control.kind == WriteControl::Kind::onEnd ? WriteControl::Kind::timeStep : WriteControl::Kind::none;
+    }
+    Step s = step;
+    s.timeIndex = 0;
+    s.writeTime = false;
+    afterStep(mesh, s, fields, otherNames);
+    for (std::size_t i = 0; i < items_.size(); ++i) items_[i]->control.kind = kinds[i];
+}
+
+void AreaFunctionObjects::writeState(const std::string& timeName) const {
+    std::string body;
+    for (const auto& itp : items_) {
+        if (itp->props.empty()) continue;
+        if (!body.empty()) body += "\n";
+        body += itp->name + "\n{\n";
+        for (const auto& [field, file] : itp->props)
+            body += "    " + field + "\n    {\n        " + pad("file") + "\"" + file + "\";\n    }\n";
+        body += "}\n";
+    }
+    if (body.empty()) return;
+    io::WriteOptions opts;
+    opts.precision = std::max(1, case_.control().writePrecision);
+    const std::string dir = case_.dataDir() + "/" + timeName + "/uniform/functionObjects";
+    fs::create_directories(dir);
+    io::writeFileContents(
+        dir + "/functionObjectProperties",
+        io::fileHeader("dictionary", timeName + "/uniform/functionObjects", "functionObjectProperties", opts) + body +
+            io::fileFooter(),
+        false);
+}
+
+}  // namespace vela::functionObjects

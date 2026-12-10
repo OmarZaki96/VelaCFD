@@ -195,7 +195,7 @@ int runCheckFaMesh(const std::vector<std::string>& argv) {
         if (!parseCaseArgs(argv, "checkFaMesh", caseDir, nullptr)) return 0;
         const io::ControlDict control = io::readControlDict(caseDir);
         const int prec = control.writePrecision;
-        const fa::FaMesh m = fa::FaMesh::read(caseDir);
+        const fa::FaMesh m = fa::FaMesh::read(caseDir, true);
         std::cout << "Time = " << io::timeName(control.startTime, control.timeFormat, control.timePrecision) << "\n\n";
         std::cout << "Number of points: " << m.nPoints() << "\n"
                   << "Number of internal edges: " << m.nInternalEdges() << "\n"
@@ -212,7 +212,16 @@ int runCheckFaMesh(const std::vector<std::string>& argv) {
         double sMin, sMax, iMin, iMax, eMin, eMax;
         minMax(m.S, 0, m.S.size(), sMin, sMax);
         minMax(m.magLe, 0, static_cast<std::size_t>(m.nInternalEdges()), iMin, iMax);
-        minMax(m.magLe, 0, m.magLe.size(), eMin, eMax);
+        // All edges but those of empty patches (an empty patch field holds
+        // no values).
+        minMax(m.magLe, 0, static_cast<std::size_t>(m.nInternalEdges()), eMin, eMax);
+        for (const fa::FaPatch& p : m.patches) {
+            if (p.type == "empty") continue;
+            double lo, hi;
+            minMax(m.magLe, static_cast<std::size_t>(p.start), static_cast<std::size_t>(p.start + p.size()), lo, hi);
+            eMin = std::min(eMin, lo);
+            eMax = std::max(eMax, hi);
+        }
         fa::P3 nMin{1e300, 1e300, 1e300}, nMax{-1e300, -1e300, -1e300};
         for (const fa::P3& n : m.Nf)
             for (int d = 0; d < 3; ++d) {
