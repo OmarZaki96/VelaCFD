@@ -1,1 +1,0 @@
-- `vela surfaceTransformPoints` translates, rotates and scales the points of an OBJ or STL surface into an OBJ, identical to OpenFOAM v1912.

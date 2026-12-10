@@ -6,6 +6,7 @@
 // sixDoFRigidBodyMotion or rigidBodyMotion): the bodies move under the fluid
 // force and moment on their patches, and the mesh points follow them.
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -68,6 +69,16 @@ public:
         return none;
     }
     virtual Vec3 velocity() const { return Vec3{}; }
+
+    // The state OpenFOAM's sixDoFRigidBodyState function object reports
+    // (sixDoFRigidBodyMotion only; false for other motions): centre of
+    // rotation, centre of mass, orientation (row-major), velocity and
+    // angular velocity (global).
+    struct SixDoFState {
+        std::array<double, 3> centreOfRotation{}, centreOfMass{}, velocity{}, omega{};
+        std::array<double, 9> orientation{};
+    };
+    virtual bool sixDoFState(SixDoFState& /*out*/) const { return false; }
 };
 
 }  // namespace vela::solvers

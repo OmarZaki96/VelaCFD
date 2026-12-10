@@ -18,6 +18,7 @@
 
 namespace vela::io {
 class Dictionary;
+struct Zone;
 }
 
 namespace vela::parallel {
@@ -187,9 +188,19 @@ public:
     // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
     void setThermoDict(const io::Dictionary* d) { thermoDict_ = d; }
     const io::Dictionary* thermoDict() const { return thermoDict_; }
+    // Cp of the solver's thermo at the boundary faces' p and T (all
+    // boundary faces), for conditions that need it
+    // (outletMappedUniformInletHeatAddition). Unset without a thermo.
+    void setBoundaryCp(std::function<Array<scalar>()> f) { boundaryCp_ = std::move(f); }
+    const std::function<Array<scalar>()>& boundaryCp() const { return boundaryCp_; }
+    // Effective conductivity Cp (alpha + alphat) of the solver's thermo and
+    // turbulence on all boundary faces (wallHeatTransfer). Unset without.
+    void setBoundaryKappaEff(std::function<Array<scalar>()> f) { boundaryKappaEff_ = std::move(f); }
+    const std::function<Array<scalar>()>& boundaryKappaEff() const { return boundaryKappaEff_; }
 
 private:
     const io::Dictionary* thermoDict_ = nullptr;
+    std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     const VolField<scalar>* turbulenceNuField_ = nullptr;
@@ -266,6 +277,11 @@ public:
     void leastSquares() const;
     // Registered fields and the current time, for boundary conditions.
     FieldRegistry& registry() const { return registry_; }
+    // The mesh's faceZones (PolyMesh face labels), for conditions that
+    // average over them (pressurePIDControlInletVelocity). Null until the
+    // solver sets them.
+    void setFaceZones(const std::vector<io::Zone>* z) { faceZones_ = z; }
+    const std::vector<io::Zone>* faceZones() const { return faceZones_; }
     // Wedge transforms (faceT, cellT) by patch, computed once per mesh
     // (they need a global average over the patch faces); cleared when the
     // mesh moves.
@@ -287,6 +303,7 @@ public:
     const Overset* overset() const { return overset_.get(); }
 
 private:
+    const std::vector<io::Zone>* faceZones_ = nullptr;
     long meshMoves_ = 0;
     bool backwardMoving_ = false;
     std::shared_ptr<Overset> overset_;

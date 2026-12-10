@@ -468,4 +468,13 @@ std::string SixDoFMotion::description() const {
            std::to_string(d.restraints.size()) + " restraint(s), " + std::to_string(n) + " points moving)";
 }
 
+bool SixDoFMotion::sixDoFState(SixDoFState& out) const {
+    out.centreOfRotation = d_->x;
+    out.centreOfMass = d_->centreOfMass();
+    out.velocity = d_->v;
+    out.omega = d_->omega();
+    out.orientation = d_->Q;
+    return true;
+}
+
 }  // namespace vela::solvers
