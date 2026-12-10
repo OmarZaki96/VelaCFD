@@ -26,10 +26,16 @@ public:
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void writeExtraFiles(const std::string& timeDir) const override;
+    // The cloud's cell fields as fields of the run (rhoN, momentum, fD, ...),
+    // for function objects (fieldAverage, dsmcFields, forces); refreshed
+    // after every evolve.
+    void publishFields();
 
     MeshGeometry polyGeometry_;
     std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
     std::unique_ptr<lagrangian::DsmcCloud> cloud_;
+    std::vector<std::unique_ptr<fv::volScalarField>> scalarFields_;
+    std::vector<std::unique_ptr<fv::volVectorField>> vectorFields_;
 };
 
 class DsmcInitialiseSolver : public DsmcSolver {
