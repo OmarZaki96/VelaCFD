@@ -299,18 +299,35 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 pd0 = cnCorrPhi_.data();
             }
         }
+        // backward ddt(U) (v1912 backwardDdtScheme::fvcDdtPhiCorr): Euler
+        // weights on the first time step only; after a restart without
+        // U_0/phi_0 the old-old levels are copies of the old ones.
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
+                              ((U.nOldTimes() >= 2 && nOldPhi_ >= 2) || time_->timeIndex() >= 2);
+        scalar c0 = 1, c00 = 0;
+        if (backward) {
+            const scalar dt = static_cast<scalar>(time_->deltaT());
+            const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+            const scalar ct = 1 + dt / (dt + dt0);
+            c00 = dt * dt / (dt0 * (dt + dt0));
+            c0 = ct + c00;
+        }
         const Vec3* uo = U.oldTime().data();
         const Vec3* uob = UoldB_.data();
+        const Vec3* uoo = backward && U.nOldTimes() >= 2 ? U.oldOldTime().data() : uo;
+        const Vec3* uoob = backward && !UoldOldB_.empty() ? UoldOldB_.data() : uob;
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
         if (meshDynamic()) {
+            if (backward) io::refuse("dynamicMesh", "ddt(U): backward is not supported on a moving mesh so far");
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
         const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
+        const scalar* poo = backward && nOldPhi_ >= 2 && !meshDynamic() ? phiOldOld_.data() : po;
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
         // With MRF zones the correction is zeroed on the zone faces
@@ -345,6 +362,16 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                     }
                 }
                 scalar corr = cnCoef * rdf * corrOld;
+                if (backward) {
+                    Vec3 u00f;
+                    if (f < v.m.nInternalFaces) {
+                        const scalar w = v.m.weights[f];
+                        u00f = w * (uoo[v.m.owner[f]] - uoo[v.m.neighbour[f]]) + uoo[v.m.neighbour[f]];
+                    } else {
+                        u00f = uoob[f - v.m.nInternalFaces];
+                    }
+                    corr = rdf * ((c0 * po[f] - c00 * poo[f]) - dot(Sf, c0 * u0f - c00 * u00f));
+                }
                 if (d0) {
                     Vec3 d0f;
                     if (f < v.m.nInternalFaces) {

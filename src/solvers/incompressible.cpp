@@ -279,6 +279,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             d.readIfPresent("deltaT0", restartDt0);
         }
     }
+    restartDeltaT0_ = restartDt0;
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
     // With adjustTimeStep, OpenFOAM continues from the written time step
     // (a fixed time step comes from controlDict, as edited).
@@ -632,6 +633,7 @@ fv::volScalarField* IncompressibleSolver::functionObjectScalar(const std::string
 void IncompressibleSolver::startFunctionObjects() { startFunctionObjects(case_.control().dict); }
 
 void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDict) {
+    readRestartOldTimes();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
     if (refinement_) {
@@ -882,6 +884,73 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
     profileMark("momentum solve");
 }
 
+void IncompressibleSolver::readRestartOldTimes() {
+    if (restartOldTimesRead_) return;
+    restartOldTimesRead_ = true;
+    const std::string& t = startTimeName_;
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const auto seed = [&](auto& fields) {
+        for (const auto& [name, f] : fields) {
+            if (!f || f->name() != name || !case_.hasField(name + "_0", t)) continue;
+            using F = std::remove_const_t<std::remove_pointer_t<std::decay_t<decltype(f)>>>;
+            seedOldTime(const_cast<F&>(*f), case_.readField(name + "_0", t));
+        }
+    };
+    seed(reg.scalarFields());
+    seed(reg.vectorFields());
+    if (U_) {
+        if (const auto* b = static_cast<const Array<Vec3>*>(ctx_->registry().restartOldBoundary(U_->name())))
+            UoldB_ = b->clone();
+    }
+    if (phi_ && case_.hasField(phi_->name() + "_0", t)) {
+        phiOld_ = makeSurfaceField(*ctx_, case_.readField(phi_->name() + "_0", t)).values().clone();
+        nOldPhi_ = 1;
+    }
+    readExtraRestartOldTimes();
+}
+
+bool IncompressibleSolver::ddtBackward(const std::string& field) const {
+    const io::Dictionary* d = schemes_.dict().findDict("ddtSchemes");
+    if (!d) return false;
+    bool explicitEntry = false, backward = false;
+    for (const std::string& key : d->keys()) {
+        if (key == "default" || key.rfind("ddt(", 0) != 0 || key.back() != ')') continue;
+        const std::string args = key.substr(4, key.size() - 5);
+        const std::size_t c = args.rfind(',');
+        if ((c == std::string::npos ? args : args.substr(c + 1)) != field) continue;
+        explicitEntry = true;
+        backward = backward || schemes_.ddt(key).kind == fv::DdtScheme::Kind::backward;
+    }
+    if (explicitEntry) return backward;
+    return d->found("default") && schemes_.ddt("default").kind == fv::DdtScheme::Kind::backward;
+}
+
+void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const std::size_t n = data.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::string name = data[i].name;
+        if (!ddtBackward(name)) continue;
+        if (const auto* f = reg.scalarField(name); f && f->name() == name && f->nOldTimes() >= 1) {
+            data.push_back(toOldTimeFieldData(*f, data[i]));
+        } else if (const auto* v = reg.vectorField(name); v && v->name() == name && v->nOldTimes() >= 1) {
+            data.push_back(toOldTimeFieldData(*v, data[i]));
+        }
+    }
+    // ddtCorr keeps two old fluxes with a backward ddt(U).
+    if (phi_ && U_ && nOldPhi_ >= 1 && ddtBackward(U_->name())) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (data[i].name != phi_->name()) continue;
+            fv::surfaceScalarField phi0(*ctx_, phi_->name() + "_0");
+            phi0.values() = phiOld_.clone();
+            io::FieldData d0 = toFieldData(phi0, data[i].dimensions);
+            d0.name = phi_->name() + "_0";
+            data.push_back(std::move(d0));
+            break;
+        }
+    }
+}
+
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
     if (meshDynamic()) UfOld_ = Uf_.clone();
@@ -1083,7 +1152,10 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     const fv::volVectorField& U = *U_;
     const fv::DdtScheme ddtU = transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 && nOldPhi_ >= 2;
+        // Euler weights on the first time step only (see fvm::ddt): after a
+        // restart without U_0/phi_0 the old-old levels are the old ones.
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward &&
+                              ((U.nOldTimes() >= 2 && nOldPhi_ >= 2) || time_->timeIndex() >= 2);
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         const scalar rDt = scalar(1) / dt;
@@ -1109,9 +1181,9 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             pd0 = cnCorrPhi_.data();
         }
         const Vec3* uo = U.oldTime().data();
-        const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
+        const Vec3* uoo = backward && U.nOldTimes() >= 2 ? U.oldOldTime().data() : uo;
         const Vec3* uob = UoldB_.data();
-        const Vec3* uoob = backward ? UoldOldB_.data() : uob;
+        const Vec3* uoob = backward && !UoldOldB_.empty() ? UoldOldB_.data() : uob;
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
@@ -1123,7 +1195,7 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
         const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
-        const scalar* poo = backward ? phiOldOld_.data() : po;
+        const scalar* poo = backward && nOldPhi_ >= 2 && !meshDynamic() ? phiOldOld_.data() : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
         // Faces of patches where U fixes the value, and cyclicAMI faces,
@@ -1466,8 +1538,10 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     extraWriteData(data);
     if (snapshot) {
         snapshotExtraData(data);
-    } else if (functionObjects_) {
-        for (auto& d : functionObjects_->writeData()) data.push_back(std::move(d));
+    } else {
+        appendOldTimeData(data);
+        if (functionObjects_)
+            for (auto& d : functionObjects_->writeData()) data.push_back(std::move(d));
     }
     return data;
 }

@@ -28,6 +28,19 @@ template <class T>
 io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& dims,
                           const std::string& patchType = "calculated");
 
+// Restart old-time levels (OpenFOAM's <name>_0 files, which v1912 reads
+// whenever present and writes for fields that keep two old levels, as the
+// backward scheme does). seedOldTime makes data0 the old level of `field`;
+// toOldTimeFieldData is `written` (the field's own written data) with the
+// old level's values, named <name>_0.
+template <class T>
+void seedOldTime(fv::VolField<T>& field, const io::FieldData& data0);
+// The <name>_0 file as a field (written patch values kept as they are).
+template <class T>
+fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& data0);
+template <class T>
+io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written);
+
 // Face flux field (phi): read values from a surfaceScalarField file, and
 // write them back with "calculated" patches.
 fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::FieldData& data);

@@ -2345,7 +2345,9 @@ void AdvectivePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
             old_.resize(n);
             oldOld_.resize(n);
             copyKernel(n, current, old_.data());
-            copyKernel(n, current, oldOld_.data());
+            // A restart's <field>_0 is the old-old level of the first step.
+            const auto* r = static_cast<const Array<T>*>(reg.restartOldBoundary(fieldName_));
+            copyKernel(n, r ? r->data() + this->bstart_ : current, oldOld_.data());
         } else {
             std::swap(old_, oldOld_);
             copyKernel(n, current, old_.data());

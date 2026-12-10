@@ -294,7 +294,95 @@ io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, con
     return surfaceFieldData<Vec3>(ctx, name, faceValues.toHost(), dims);
 }
 
+namespace {
+// The old level takes only values: settings its patch entries repeat
+// (wall-function coefficients, ...) are not unread.
+void markAllUsed(const io::Dictionary& d) {
+    for (const io::Entry* e : d.entries()) {
+        e->markUsed();
+        if (e->isDict()) markAllUsed(e->dict());
+    }
+}
+}  // namespace
+
+template <class T>
+fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& data0) {
+    fv::VolField<T> f0 = makeVolField<T>(ctx, data0);
+    markAllUsed(data0.boundaryField);
+    for (const io::PatchFieldData& pd : data0.patches) markAllUsed(pd.dict);
+    // OpenFOAM's old level keeps the written patch values as they are
+    // (a condition's construction may compute others, e.g. from the flux).
+    std::vector<T> b = f0.boundaryToHost();
+    const auto& patches = ctx.patches();
+    const label nInt = ctx.nInternalFaces();
+    for (std::size_t i = 0; i < patches.size() && i < data0.patches.size(); ++i) {
+        const io::PatchFieldData& pd = data0.patches[i];
+        if (!pd.hasValue || patches[i].type == "processor" || patches[i].type == "processorCyclic") continue;
+        const std::vector<T> v = toValues<T>(data0.patchValues(i, static_cast<std::size_t>(patches[i].size)));
+        for (std::size_t f = 0; f < v.size() && f < static_cast<std::size_t>(patches[i].size); ++f)
+            b[static_cast<std::size_t>(patches[i].start - nInt) + f] = v[f];
+    }
+    f0.boundary().assign(b);
+    f0.updateGhosts();
+    return f0;
+}
+
+template <class T>
+void seedOldTime(fv::VolField<T>& field, const io::FieldData& data0) {
+    const fv::VolField<T> f0 = makeOldTimeField<T>(field.context(), data0);
+    field.setRestartOldTime(f0.internal(), f0.boundary());
+    field.context().registry().setRestartOldBoundary(field.name(),
+                                                     std::make_shared<const Array<T>>(f0.boundary().clone()));
+}
+
+template <class T>
+io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written) {
+    const fv::FvContext& ctx = field.context();
+    io::FieldData out = written;
+    out.name = field.name() + "_0";
+    out.internalUniform = false;
+    out.internal.clear();
+    std::vector<T> x = field.oldTime().toHost();
+    x.resize(static_cast<std::size_t>(ctx.nCells()));
+    for (const T& v : x) appendDoubles(out.internal, v);
+    std::vector<T> b = field.oldTimeBoundary().toHost();
+    const auto& patches = ctx.patches();
+    bool processor = false;
+    for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
+    if (processor) {
+        // Processor faces carry the neighbour's old value (writtenBoundary).
+        x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
+        Array<T> a;
+        a.assign(x);
+        ctx.fillGhosts(a.data());
+        x = a.toHost();
+        const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
+        const label nInt0 = ctx.nInternalFaces();
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            if (patches[i].type != "processor" && patches[i].type != "processorCyclic") continue;
+            const std::size_t g0 = static_cast<std::size_t>(ctx.nCells() + ghostStart[i]);
+            for (label f = 0; f < patches[i].size; ++f)
+                b[static_cast<std::size_t>(patches[i].start - nInt0 + f)] = x[g0 + static_cast<std::size_t>(f)];
+        }
+    }
+    const label nInt = ctx.nInternalFaces();
+    for (std::size_t i = 0; i < patches.size() && i < out.patches.size(); ++i) {
+        io::PatchFieldData& pd = out.patches[i];
+        if (!pd.hasValue) continue;
+        pd.valueUniform = false;
+        pd.value.clear();
+        for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+    }
+    return out;
+}
+
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
+template fv::VolField<scalar> makeOldTimeField<scalar>(const fv::FvContext&, const io::FieldData&);
+template fv::VolField<Vec3> makeOldTimeField<Vec3>(const fv::FvContext&, const io::FieldData&);
+template void seedOldTime<scalar>(fv::VolField<scalar>&, const io::FieldData&);
+template void seedOldTime<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
 template fv::VolField<Vec3> makeVolField<Vec3>(const fv::FvContext&, const io::FieldData&);
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
