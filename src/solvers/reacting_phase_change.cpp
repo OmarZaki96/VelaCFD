@@ -318,10 +318,6 @@ void TwoPhaseEulerSolver::initPairInterfaceThermo() {
 }
 
 void TwoPhaseEulerSolver::correctInterfaceThermo() {
-    if (interfaceComposition_) {
-        correctCompositionInterfaceThermo();
-        return;
-    }
     for (pcCur_ = 0; pcCur_ < pcPairs_.size(); ++pcCur_) correctPairInterfaceThermo();
     pcCur_ = 0;
 }

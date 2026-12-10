@@ -69,13 +69,50 @@ struct SatModel {
 void TwoPhaseEulerSolver::readInterfaceComposition(const io::Dictionary& pp, const std::string& src) {
     nInterfaceCorrectors_ = static_cast<int>(pp.getOrDefault<label>("nInterfaceCorrectors", 1));
     const auto index = [&](const std::string& n) {
-        for (int i = 0; i < 2; ++i)
-            if (phases_[static_cast<std::size_t>(i)].name == n) return i;
+        for (std::size_t i = 0; i < phases_.size(); ++i)
+            if (phases_[i].name == n) return static_cast<int>(i);
         throw std::runtime_error(src + ": unknown phase " + n);
     };
+    // The phase-change pair (heatTransfer.<phase> tables) of two phases.
+    const auto pairOf = [&](int x, int y) {
+        for (std::size_t q = 0; q < pcPairs_.size(); ++q) {
+            const PcPair& pr = pcPairs_[q];
+            if ((pr.a == x && pr.b == y) || (pr.a == y && pr.b == x)) return q;
+        }
+        throw std::runtime_error(src + ": the (" + phases_[static_cast<std::size_t>(x)].name + " and " +
+                                 phases_[static_cast<std::size_t>(y)].name +
+                                 ") pair has no heatTransfer.<phase> models; interface composition needs them");
+    };
+    // massTransfer blending (multiphase systems; two-phase systems read it
+    // with the other methods).
+    if (multiphaseSystem_) {
+        const io::Dictionary& bd = pp.subDict("blending");
+        const io::Dictionary* d = bd.findDict("massTransfer");
+        if (!d) d = bd.findDict("default");
+        if (!d) throw std::runtime_error(src + ": blending: no massTransfer or default method");
+        const std::string type = d->get<std::string>("type");
+        MBlending b;
+        if (type == "none") {
+            b.none = true;
+            b.continuous = index(d->get<std::string>("continuousPhase"));
+        } else if (type == "hyperbolic") {
+            b.hyperbolic = true;
+            b.scale = entryValue(*d, "transitionAlphaScale");
+            for (const Phase& ph : phases_) b.full.push_back(entryValue(*d, "minContinuousAlpha." + ph.name));
+        } else if (type == "linear") {
+            for (const Phase& ph : phases_) {
+                b.full.push_back(entryValue(*d, "minFullyContinuousAlpha." + ph.name));
+                b.part.push_back(entryValue(*d, "minPartlyContinuousAlpha." + ph.name));
+            }
+        } else {
+            io::refuse("blendingMethod",
+                       src + ": blending type " + type + " is not implemented (linear, hyperbolic, none)");
+        }
+        mblending_[6] = b;
+    }
     // massTransfer.<phase>: the mass transfer coefficient of that phase's
     // side, per dispersed phase.
-    for (int side = 0; side < 2; ++side) {
+    for (int side = 0; side < static_cast<int>(phases_.size()); ++side) {
         const std::string key = "massTransfer." + phases_[static_cast<std::size_t>(side)].name;
         if (!pp.findEntry(key)) continue;
         for (const PairEntry& p : pairTable(pp, key, false)) {
@@ -86,7 +123,12 @@ void TwoPhaseEulerSolver::readInterfaceComposition(const io::Dictionary& pp, con
                                                     p.first + " " + p.kind + " " + p.second +
                                                     ") is not implemented (spherical, Frossling for an ordered "
                                                     "pair)");
-            SideMassTransfer& m = sideMT_[static_cast<std::size_t>(side)][static_cast<std::size_t>(index(p.first))];
+            const int d = index(p.first), c = index(p.second);
+            PcPair& pr = pcPairs_[pairOf(d, c)];
+            if (side != d && side != c)
+                throw std::runtime_error(src + ": " + key + ": the (" + p.first + " in " + p.second + ") pair has no " +
+                                         phases_[static_cast<std::size_t>(side)].name + " side");
+            SideMassTransfer& m = pr.sideMT[side == pr.a ? 0 : 1][d == pr.a ? 0 : 1];
             m.present = true;
             m.type = t;
             m.Le = entryValue(p.dict, "Le");
@@ -101,7 +143,8 @@ void TwoPhaseEulerSolver::readInterfaceComposition(const io::Dictionary& pp, con
                                      ") pair; composition models only apply to ordered pairs");
         CompositionModel m;
         m.phase = index(p.first);
-        (void)index(p.second);
+        m.other = index(p.second);
+        m.pair = pairOf(m.phase, m.other);
         const std::string type = p.dict.get<std::string>("type");
         // Raoult and nonRandomTwoLiquid hold per-specie models on a liquid's
         // side, which v1912 only builds for liquid-liquid pairs: refused.
@@ -149,10 +192,12 @@ void TwoPhaseEulerSolver::readInterfaceComposition(const io::Dictionary& pp, con
                                                   "AntoineExtended, constant)");
             }
         }
-        const auto& mt = sideMT_[static_cast<std::size_t>(m.phase)];
+        const PcPair& mpr = pcPairs_[m.pair];
+        const auto& mt = mpr.sideMT[m.phase == mpr.a ? 0 : 1];
         if (!mt[0].present && !mt[1].present)
             throw std::runtime_error(src + ": a mass transfer model for the " + p.first + " side of the (" +
-                                     phases_[0].name + " and " + phases_[1].name +
+                                     phases_[static_cast<std::size_t>(mpr.a)].name + " and " +
+                                     phases_[static_cast<std::size_t>(mpr.b)].name +
                                      ") pair is not specified; the interface composition model needs it");
         compModels_.push_back(std::move(m));
     }
@@ -162,7 +207,7 @@ void TwoPhaseEulerSolver::resolveCompositionSpecies() {
     const label nc = ctx_->nCells();
     for (CompositionModel& m : compModels_) {
         const Phase& ph = phases_[static_cast<std::size_t>(m.phase)];
-        const Phase& po = phases_[static_cast<std::size_t>(1 - m.phase)];
+        const Phase& po = phases_[static_cast<std::size_t>(m.other)];
         const auto find = [](const thermo::FluidThermo& th, const std::string& n) {
             const auto& sp = th.settings().species;
             for (std::size_t j = 0; j < sp.size(); ++j)
@@ -201,22 +246,33 @@ void TwoPhaseEulerSolver::resolveCompositionSpecies() {
     }
 }
 
-void TwoPhaseEulerSolver::massTransferK(int side, Array<scalar>& K) const {
-    // BlendedInterfacialModel::K() of the side's massTransfer models with the
-    // massTransfer blending (cells):
+void TwoPhaseEulerSolver::massTransferK(std::size_t pair, int side, Array<scalar>& K) const {
+    // BlendedInterfacialModel::K() of the side's massTransfer models of the
+    // pair with the massTransfer blending (cells):
     //   spherical 60 alpha_d/d^2,
     //   Frossling 6 alpha_d Sh/d^2, Sh = 2 + 0.552 Re^1/2 (Le Pr)^1/3,
-    // Re = |Ur| d/nu_c, Pr = nu_c Cpv_c rho_c/kappa_c.
+    // Re = |Ur| d/nu_c, Pr = nu_c Cpv_c rho_c/kappa_c; K_(1 in 2) f1 +
+    // K_(2 in 1) f2 in the blending pair's order.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
+    const PcPair& pr = pcPairs_[pair];
     fv::volScalarField f1 = calculated(ctx, "f1");
     fv::volScalarField f2 = calculated(ctx, "f2");
-    blending(6, f1, f2);
+    int first = 0;
+    if (multiphaseSystem_) {
+        const MPair& mp = mpairs_[static_cast<std::size_t>(pr.mpair)];
+        pairBlending(6, mp, f1, f2);
+        first = mp.a;
+    } else {
+        blending(6, f1, f2);
+    }
+    const int second = first == pr.a ? pr.b : pr.a;
+    const std::size_t sp = side == pr.a ? 0 : 1;
     zeroedArrayS(K, nc);
-    for (int disp = 0; disp < 2; ++disp) {
-        const SideMassTransfer& m = sideMT_[static_cast<std::size_t>(side)][static_cast<std::size_t>(disp)];
+    for (int disp : {first, second}) {
+        const SideMassTransfer& m = pr.sideMT[sp][disp == pr.a ? 0 : 1];
         if (!m.present) continue;
-        const int cont = 1 - disp;
+        const int cont = disp == pr.a ? pr.b : pr.a;
         const Phase& pd = phases_[static_cast<std::size_t>(disp)];
         const Phase& pc = phases_[static_cast<std::size_t>(cont)];
         fv::volScalarField d = calculated(ctx, "d");
@@ -237,7 +293,7 @@ void TwoPhaseEulerSolver::massTransferK(int side, Array<scalar>& K) const {
         const scalar* ad = pd.alpha->internal().data();
         const Vec3* Ud = pd.U->internal().data();
         const Vec3* Uc = pc.U->internal().data();
-        const scalar* w = disp == 0 ? f1.internal().data() : f2.internal().data();
+        const scalar* w = disp == first ? f1.internal().data() : f2.internal().data();
         const int type = m.type;
         const scalar Le = m.Le;
         scalar* o = K.data();
@@ -307,7 +363,7 @@ void TwoPhaseEulerSolver::compositionSources() {
         const Phase& ph = phases_[static_cast<std::size_t>(m.phase)];
         const thermo::FluidThermo& th = *ph.thermo;
         Array<scalar> K;
-        massTransferK(m.phase, K);
+        massTransferK(m.pair, m.phase, K);
         for (std::size_t j = 0; j < m.species.size(); ++j) {
             CompositionKernel ck;
             ck.mv = th.mixtureView();
@@ -319,9 +375,9 @@ void TwoPhaseEulerSolver::compositionSources() {
             ck.T = th.T().internal().data();
             ck.rho = th.rhoField()->internal().data();
             setOtherSideImpl(ck, m.kind, m.kind == 1 ? m.k[j] : scalar(0),
-                             *phases_[static_cast<std::size_t>(1 - m.phase)].thermo, m.otherSpecies[j]);
+                             *phases_[static_cast<std::size_t>(m.other)].thermo, m.otherSpecies[j]);
             const scalar* kk = K.data();
-            const scalar* tf = pcp().Tf.data();
+            const scalar* tf = pcPairs_[m.pair].Tf.data();
             const scalar* y = th.Y(m.species[j]).internal().data();
             scalar* su = m.Su[j].data();
             scalar* sp = m.Sp[j].data();
@@ -356,7 +412,7 @@ void TwoPhaseEulerSolver::addCompositionTransfer(int i, label k, fv::fvScalarMat
                         D[c] = D[c] - v.m.V[c] * sp[c];
                         S[c] = S[c] + v.m.V[c] * su[c];
                     });
-            } else if (m.phase != i && m.otherSpecies[j] == k) {
+            } else if (m.other == i && m.otherSpecies[j] == k) {
                 const scalar* ex = m.Ex[j].data();
                 parallel_for(nc, VELA_LAMBDA(label c) { S[c] = S[c] - v.m.V[c] * ex[c]; });
             }
@@ -365,13 +421,14 @@ void TwoPhaseEulerSolver::addCompositionTransfer(int i, label k, fv::fvScalarMat
 }
 
 void TwoPhaseEulerSolver::updateCompositionDmdt() {
-    // iDmdt(pair) = sum over the models of sign (Su + Sp Y_phase), the sign
-    // + for models on pcp().a's side.
+    // iDmdt(pair) = sum over the pair's models of sign (Su + Sp Y_phase),
+    // the sign + for models on the pair's first phase's side.
     const label nc = ctx_->nCells();
-    zeroedArrayS(pcp().iDmdt, nc);
-    scalar* o = pcp().iDmdt.data();
+    for (PcPair& pr : pcPairs_) zeroedArrayS(pr.iDmdt, nc);
     for (const CompositionModel& m : compModels_) {
-        const scalar sign = m.phase == pcp().a ? scalar(1) : scalar(-1);
+        PcPair& pr = pcPairs_[m.pair];
+        scalar* o = pr.iDmdt.data();
+        const scalar sign = m.phase == pr.a ? scalar(1) : scalar(-1);
         const thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(m.phase)].thermo;
         for (std::size_t j = 0; j < m.species.size(); ++j) {
             const scalar* su = m.Su[j].data();
@@ -394,8 +451,8 @@ void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
     sideHeatTransferK(a, scalar(-1), H1);
     sideHeatTransferK(b, scalar(-1), H2);
     Array<scalar> Ka, Kb;
-    massTransferK(a, Ka);
-    massTransferK(b, Kb);
+    massTransferK(pcCur_, a, Ka);
+    massTransferK(pcCur_, b, Kb);
     const scalar* T1 = phases_[static_cast<std::size_t>(a)].thermo->T().internal().data();
     const scalar* T2 = phases_[static_cast<std::size_t>(b)].thermo->T().internal().data();
     for (int it = 0; it < nInterfaceCorrectors_; ++it) {
@@ -407,9 +464,9 @@ void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
         const scalar* tf = pcp().Tf.data();
         for (int side : {a, b}) {
             for (const CompositionModel& m : compModels_) {
-                if (m.phase != side) continue;
+                if (m.pair != pcCur_ || m.phase != side) continue;
                 const Phase& ph = phases_[static_cast<std::size_t>(m.phase)];
-                const Phase& po = phases_[static_cast<std::size_t>(1 - m.phase)];
+                const Phase& po = phases_[static_cast<std::size_t>(m.other)];
                 const thermo::FluidThermo& th = *ph.thermo;
                 const scalar* kk = side == a ? Ka.data() : Kb.data();
                 for (std::size_t j = 0; j < m.species.size(); ++j) {
@@ -423,7 +480,7 @@ void TwoPhaseEulerSolver::correctCompositionInterfaceThermo() {
                     ck.T = th.T().internal().data();
                     ck.rho = th.rhoField()->internal().data();
                     setOtherSideImpl(ck, m.kind, m.kind == 1 ? m.k[j] : scalar(0),
-                                     *phases_[static_cast<std::size_t>(1 - m.phase)].thermo, m.otherSpecies[j]);
+                                     *phases_[static_cast<std::size_t>(m.other)].thermo, m.otherSpecies[j]);
                     // L = Ha_specie(p, Tf) - Ha_other(p_other, Tf): the
                     // other phase's specie, or a pure phase's own thermo.
                     const thermo::ThermoProperties op =

@@ -331,7 +331,11 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
     }
     if (thermalPhaseChange_) {
         readThermalPhaseChange(pp, src);
-        (void)pp.findEntry("interfaceComposition");
+        // interfaceComposition is not read by thermal phase change systems.
+        if (interfaceComposition_)
+            readInterfaceComposition(pp, src);
+        else
+            (void)pp.findEntry("interfaceComposition");
     }
     // deltaN = 1e-8/average(V)^(1/3) (the interface normals).
     {

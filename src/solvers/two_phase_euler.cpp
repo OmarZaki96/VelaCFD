@@ -158,14 +158,16 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
         const std::string t = pp.get<std::string>("type");
         if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem" &&
             t != "interfaceCompositionPhaseChangeTwoPhaseSystem" && t != "thermalPhaseChangeMultiphaseSystem" &&
-            t != "populationBalanceTwoPhaseSystem" && t != "populationBalanceMultiphaseSystem")
+            t != "populationBalanceTwoPhaseSystem" && t != "populationBalanceMultiphaseSystem" &&
+            t != "interfaceCompositionPhaseChangeMultiphaseSystem")
             io::refuse("reactingTwoPhaseSystem", file + ": phase system " + t +
                                                      " is not implemented yet (basicTwoPhaseSystem, "
                                                      "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem, "
                                                      "interfaceCompositionPhaseChangeTwoPhaseSystem, "
                                                      "thermalPhaseChangeMultiphaseSystem, "
                                                      "populationBalanceTwoPhaseSystem, "
-                                                     "populationBalanceMultiphaseSystem)");
+                                                     "populationBalanceMultiphaseSystem, "
+                                                     "interfaceCompositionPhaseChangeMultiphaseSystem)");
         reacting_ = true;
         // populationBalanceTwoPhaseSystem: the one-resistance heat transfer,
         // phase transfer (refused below unless none) and the population
@@ -174,11 +176,13 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
         // Both phase-change systems have the two-resistance heat transfer
         // and the interface temperature (thermalPhaseChange_); the interface
         // composition one takes its mass transfer from the species.
-        interfaceComposition_ = t == "interfaceCompositionPhaseChangeTwoPhaseSystem";
+        interfaceComposition_ = t == "interfaceCompositionPhaseChangeTwoPhaseSystem" ||
+                                t == "interfaceCompositionPhaseChangeMultiphaseSystem";
         thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem" || interfaceComposition_ ||
                               t == "thermalPhaseChangeMultiphaseSystem";
         multiphaseSystem_ = t == "basicMultiphaseSystem" || t == "thermalPhaseChangeMultiphaseSystem" ||
-                            t == "populationBalanceMultiphaseSystem";
+                            t == "populationBalanceMultiphaseSystem" ||
+                            t == "interfaceCompositionPhaseChangeMultiphaseSystem";
         if (multiphaseSystem_) {
             if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
                 if (d->getOrDefault<bool>("partialElimination", false))
@@ -808,6 +812,10 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
                 std::swap(sd[0], sd[1]);
                 std::swap(sd[0][0], sd[0][1]);
                 std::swap(sd[1][0], sd[1][1]);
+                auto& sm = pcp().sideMT;
+                std::swap(sm[0], sm[1]);
+                std::swap(sm[0][0], sm[0][1]);
+                std::swap(sm[1][0], sm[1][1]);
             }
             std::string n2 = phases_[static_cast<std::size_t>(pcp().b)].name;
             if (!n2.empty()) n2[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(n2[0])));

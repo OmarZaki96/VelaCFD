@@ -1124,7 +1124,9 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   velocity groups, the `phaseChange` drift and `wallBoiling` nucleation
   (thermal phase change with a population balance) are refused.
 - **Interface-composition phase change**
-  (`type interfaceCompositionPhaseChangeTwoPhaseSystem`): the `saturated`
+  (`type interfaceCompositionPhaseChangeTwoPhaseSystem`, or
+  `interfaceCompositionPhaseChangeMultiphaseSystem` with any number of
+  phases, one interface temperature per pair): the `saturated`
   interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
   `constant` vapour pressure, `Yf = W_i/W pSat(Tf)/p`) and the `Henry`
   dissolution (`Yf = k Y_other rho_other/rho`, one `k` per specie, no
@@ -1200,7 +1202,7 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated and Henry
 interface-composition phase change. Refused:
-other phase systems (interface-composition phase change with more than two phases), the `Raoult` and
+other phase systems, the `Raoult` and
 `nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
 only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
 `phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, and everything

@@ -37,6 +37,9 @@
 #                           every pair
 #   column3PhaseAttou       column3Phase with the AttouFerschneider drag
 #   column3PhaseSpecies     column3Phase with a multi-component air (H2O)
+#   column3PhaseEvaporating column3PhaseSpecies with interface-composition
+#                           phase change (water evaporating into the air),
+#                           pU and faceMomentum
 #   column3PhaseCompression column3Phase with interface compression
 #   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
 #                           middle of the column; 0.06 s
@@ -420,6 +423,27 @@ python3 "$HERE/euler_species_variant.py" "$c" "$TUT/multiphase/reactingTwoPhaseE
 cases+=("column3PhaseSpecies 0.01")
 gate[column3PhaseSpecies]=3e-7
 fieldsOf[column3PhaseSpecies]="$threeFields H2O.air air.air"
+
+# column3PhaseSpecies as an interfaceCompositionPhaseChangeMultiphaseSystem
+# (euler_species_variant.py evaporating): two-resistance heat transfer on
+# all three pairs, saturated H2O (Arden Buck) on the air side of the
+# air-water pair, so the water evaporates into the unsaturated air; traces
+# of 0.01 of every phase everywhere. 6 steps of 1e-3 s, pU and faceMomentum:
+# the evaporation drives the gas to 20 m/s within two steps, and from there
+# the column is chaotic (a tighter Yi tolerance moves OpenFOAM's own U.air
+# by 2e-8 relative at 0.008 s and 4e-7 at 0.01 s).
+c="$WORK/column3PhaseEvaporating"
+columnCase "$c" 0.006 0.002 3
+linearEnergy "$c"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+python3 "$HERE/euler_species_variant.py" "$c" "$TUT/multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating" evaporating
+cases+=("column3PhaseEvaporating 0.006")
+fieldsOf[column3PhaseEvaporating]="$threeFields H2O.air air.air"
+rm -rf "$WORK/column3PhaseEvaporatingFace"
+cp -r "$c" "$WORK/column3PhaseEvaporatingFace"
+fd -entry PIMPLE/faceMomentum -set yes "$WORK/column3PhaseEvaporatingFace/system/fvSolution"
+cases+=("column3PhaseEvaporatingFace 0.006")
+fieldsOf[column3PhaseEvaporatingFace]="$threeFields H2O.air air.air"
 
 # The other v1912 drag models, the Tomiyama swarm correction and the aspect
 # ratio models on the two-phase column (interfacial_variant.py a, b, d, f),

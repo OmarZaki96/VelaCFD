@@ -499,7 +499,7 @@ public:
     // the species sources of massTransfer() (Su + Sp Y, kept per model and
     // specie), the Newton update of Tf and iDmdt = sum (Su + Sp Y).
     void readInterfaceComposition(const io::Dictionary& pp, const std::string& src);
-    void massTransferK(int side, Array<scalar>& K) const;
+    void massTransferK(std::size_t pair, int side, Array<scalar>& K) const;
     void compositionSources();
     void addCompositionTransfer(int i, label k, fv::fvScalarMatrix& M) const;
     void updateCompositionDmdt();
@@ -570,8 +570,9 @@ private:
 
     std::vector<Phase> phases_ = std::vector<Phase>(2);
     std::vector<MPair> mpairs_;
-    // 0 drag, 1 virtual mass, 2 heat transfer, 3 lift, 4 wall lubrication.
-    MBlending mblending_[6];
+    // 0 drag, 1 virtual mass, 2 heat transfer, 3 lift, 4 wall lubrication,
+    // 5 turbulent dispersion, 6 mass transfer.
+    MBlending mblending_[7];
     scalar deltaN_ = 0;
     bool reacting_ = false;
     // populationBalanceTwoPhaseSystem: one population balance with one
@@ -736,11 +737,19 @@ private:
     // iDmdt (into a), the wall-boiling wDmdt and wMDotL (wall: a boiling wall
     // feeds the pair) and dmdt = iDmdt + wDmdt. The per-pair functions work
     // on pcPairs_[pcCur_].
+    struct SideMassTransfer {
+        bool present = false;
+        int type = 0;  // 0 spherical, 1 Frossling
+        scalar Le = 1;
+    };
     struct PcPair {
         int a = 0, b = 1;
         int mpair = -1;
         std::string name;
         std::array<std::array<SideHeatTransfer, 2>, 2> side{};
+        // Interface composition: massTransfer.<phase> models, [side (0 a,
+        // 1 b)][dispersed phase (0 a, 1 b)].
+        std::array<std::array<SideMassTransfer, 2>, 2> sideMT{};
         Array<scalar> iDmdt, Tf, wDmdt, wMDotL, dmdt;
         bool wall = false;
     };
@@ -755,15 +764,10 @@ private:
     // interfaceCompositionPhaseChangeTwoPhaseSystem.
     bool interfaceComposition_ = false;
     int nInterfaceCorrectors_ = 1;
-    struct SideMassTransfer {
-        bool present = false;
-        int type = 0;  // 0 spherical, 1 Frossling
-        scalar Le = 1;
-    };
-    std::array<std::array<SideMassTransfer, 2>, 2> sideMT_{};  // [side][dispersed phase]
     // One model of an ordered pair "(phase in other)": the phase's side.
     struct CompositionModel {
-        int phase = 0;
+        int phase = 0, other = 1;
+        std::size_t pair = 0;             // in pcPairs_
         std::vector<std::string> names;   // the species
         std::vector<label> species;       // in the phase's thermo
         std::vector<label> otherSpecies;  // in the other phase's thermo, or -1
