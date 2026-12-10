@@ -436,6 +436,13 @@ script = "tests/compressible/overset_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "pressureInlet"
+title = "Pressure-driven inlet velocities, rotatingTotalPressure and plenumPressure against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/pressure_inlet_validation.sh"
+estimate = 120
+
+[[gate]]
 name = "generalBC"
 title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
 shard = "solvers-1"

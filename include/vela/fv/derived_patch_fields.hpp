@@ -25,8 +25,10 @@ namespace vela::fv {
 class TotalPressurePatchField : public MixedPatchField<scalar> {
 public:
     // uniform: uniformTotalPressure, p0 a Function1 of time.
+    // rotating: rotatingTotalPressure, the velocity seen by the total
+    // pressure is U + omega x (Cf - a (a.Cf)), omega a Function1 of time.
     TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
-                            bool uniform = false, const char* typeName = nullptr);
+                            bool uniform = false, const char* typeName = nullptr, bool rotating = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     const Array<scalar>& p0() const { return p0_; }
@@ -45,6 +47,8 @@ protected:
 private:
     Array<scalar> p0_;
     std::unique_ptr<Function1<scalar>> p0Fn_;  // uniformTotalPressure
+    std::unique_ptr<Function1<Vec3>> omega_;   // rotatingTotalPressure
+    Array<Vec3> Urot_;
     std::string UName_, phiName_, rhoName_, psiName_;
     scalar gamma_ = 1;
     bool density_ = false;
@@ -425,6 +429,67 @@ private:
     Array<Vec3> refValue_;
     Array<scalar> inflow_;
     std::string phiName_;
+};
+
+// rotatingPressureInletOutletVelocity: pressureInletOutletVelocity whose
+// inflow tangential velocity is that of the rotation omega (a Function1 of
+// time, evaluated when the condition is built, as v1912's):
+// t = (-omega) x (Cf - a (a.Cf)), refValue = t - n (n.t).
+class RotatingPressureInletOutletVelocityPatchField : public PressureInletOutletVelocityPatchField {
+public:
+    RotatingPressureInletOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    std::string type() const override { return "rotatingPressureInletOutletVelocity"; }
+};
+
+// The velocity from the flux of the pressure solution (v1912):
+//   pressureInletVelocity             U = n phi/(|Sf| [rho])
+//   pressureInletUniformVelocity      U = n sum(Sf.Uf)/sum(|Sf|) with Uf the above
+//   pressureDirectedInletVelocity     U = d phi/((n.d) |Sf| [rho])
+//   pressureDirectedInletOutletVelocity, pressureNormalInletOutletVelocity
+//     mixed: refValue as the directed/normal inlet, valueFraction
+//     1 - pos0(phi) (zero gradient where the flux leaves).
+// rho divides when phi is a mass flux. All are altered by assignment
+// (U = HbyA - rAU grad p) with the projection of the assigned value on n or
+// d (the mixed ones only where valueFraction is 1).
+class PressureInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    enum class Mode { inlet, uniformInlet, directedInlet, directedInletOutlet, normalInletOutlet };
+    PressureInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec, Mode mode);
+    bool assignable() const override { return true; }
+    void assign(const Vec3* values, Vec3* boundary) const override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    // Public for nvcc.
+    Mode mode_;
+    Array<Vec3> dir_;  // inletDirection (directed modes)
+    std::string phiName_ = "phi", rhoName_ = "rho";
+
+private:
+    bool directed() const { return mode_ == Mode::directedInlet || mode_ == Mode::directedInletOutlet; }
+    bool mixed() const { return mode_ == Mode::directedInletOutlet || mode_ == Mode::normalInletOutlet; }
+};
+
+// plenumPressure (v1912): the pressure of a lumped plenum fed with
+// supplyMassFlowRate at supplyTotalTemperature and drained through the
+// patch (mass flow -sum(phi), or -sum(rho phi) with a volumetric flux);
+// isentropic inflow from the plenum where phi < 0, max(p, plenum pressure)
+// elsewhere, relaxed towards the old-time p with timeScale. The plenum
+// state advances once per time step and is written back.
+class PlenumPressurePatchField : public MixedPatchField<scalar> {
+public:
+    PlenumPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    scalar plenumDensity() const { return rho_; }
+    scalar plenumTemperature() const { return T_; }
+
+private:
+    scalar gamma_, R_, supplyMassFlowRate_, supplyTotalTemperature_, plenumVolume_;
+    scalar rho_, T_, rhoOld_ = 0, TOld_ = 0;
+    scalar rhoFixed_ = 1;
+    bool hasRho_ = false;
+    scalar inletAreaRatio_, inletDischargeCoefficient_, timeScale_ = 0;
+    std::string phiName_ = "phi", UName_ = "U", fieldName_;
+    long long timeIndex_ = -1;
 };
 
 // flowRateInletVelocity: velocity normal to the patch giving the flow rate

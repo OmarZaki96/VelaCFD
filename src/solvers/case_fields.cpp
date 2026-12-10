@@ -5,8 +5,10 @@
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 
 namespace vela::solvers {
 
@@ -151,6 +153,16 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         pd.value.clear();
         if (pd.hasValue) {
             for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+        }
+        // The plenum state of plenumPressure (v1912 writes it back).
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (const auto* pp = dynamic_cast<const fv::PlenumPressurePatchField*>(&pf)) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(pp->plenumDensity()));
+                pd.dict.setText("plenumDensity", buf);
+                std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(pp->plenumTemperature()));
+                pd.dict.setText("plenumTemperature", buf);
+            }
         }
         // Gradient set by the solver (fixedFluxPressure) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "constantAlphaContactAngle" ||
