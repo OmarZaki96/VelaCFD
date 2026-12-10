@@ -110,6 +110,13 @@ public:
     // Every time step size the solver sets is replaced by f(time)
     // (setTimeStep).
     virtual void setDeltaTFunction(std::function<double(double)> /*f*/) {}
+    // The time step of the next step (OpenFOAM's Time::setDeltaT with
+    // adjustment to the write times); false where the run cannot change it.
+    virtual bool setDeltaT(double /*dt*/) { return false; }
+    virtual double endTime() const { return 0; }
+    // User time (crank angle in engine solvers) and back.
+    virtual double timeToUserTime(double t) const { return t; }
+    virtual double userTimeToTime(double t) const { return t; }
     // True for a field whose old-time level the solver keeps (one with a
     // time derivative in its equations). OpenFOAM makes the old time of any
     // other field when it is first asked for, so its first ddt is zero.

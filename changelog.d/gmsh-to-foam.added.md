@@ -1,0 +1,1 @@
+- `vela gmshToFoam` converts Gmsh `.msh` meshes (ASCII formats 1, 2 and 4.1) to `constant/polyMesh` with the same points, faces, patches, zones and sets as OpenFOAM v1912's gmshToFoam, including its inside-out cell correction and `-keepOrientation`; gate `tests/utilities/mesh_conversion_validation.sh`.
