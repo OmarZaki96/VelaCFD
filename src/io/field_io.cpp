@@ -223,6 +223,10 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
             // createBaffles copies the patch's coupleGroup into the patch
             // fields; OpenFOAM's conditions do not read it.
             if (const Entry* cg = pd->findEntry("coupleGroup")) cg->markUsed();
+            // patchType naming the mesh patch's own type (e.g. fixedFluxPressure
+            // on an overset patch) changes nothing: it counts as read.
+            if (const Entry* pt = pd->findEntry("patchType"))
+                if (pd->getOrDefault<std::string>("patchType", "") == pi.type) pt->markUsed();
             // A generic condition on an empty patch (checkMesh -writeFields:
             // "calculated" with "patchType empty") acts as empty.
             if (pi.type == "empty" && pd->getOrDefault<std::string>("patchType", "") == "empty") {

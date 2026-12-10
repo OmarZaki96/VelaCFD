@@ -185,6 +185,7 @@ public:
         start_ = true;
     }
     const io::Case& caseRef() const override { return s().case_; }
+    const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
     const fv::FvContext& context() const override { return *s().ctx_; }
     const PolyMesh& polyMesh() const override { return *s().polyMesh_; }
     const fv::FvSchemes& schemes() const override { return s().schemes_; }
@@ -333,6 +334,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    ctx_->setFaceZones(&case_.meshExtras().faceZones);
     if (!procPatches.empty()) {
         ctx_->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
                                    procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),

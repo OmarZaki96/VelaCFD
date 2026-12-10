@@ -61,7 +61,19 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=()
+declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=() postCheck=()
+# Cases with function objects (postCheck): Ubuntu's OpenFOAM v1912 aborts
+# in functionObjectList::read() (dictionary::digest() fails on its SHA1
+# stream), so those runs preload a library returning a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -250,6 +262,43 @@ tight "$c5" p pFinal '"(U|k|epsilon)"' '"(U|k|epsilon)Final"'
 fd -entry endTime -set 0.002 "$c5/system/controlDict"
 fd -entry writeInterval -set 0.002 "$c5/system/controlDict"
 cases+=("pitzDailyKEpsilonPimple pimpleFoam velaPimple 0.002 U p phi k epsilon nut")
+
+# pressurePIDControlInletVelocity on the same transient pitzDaily: the inlet
+# flow rate is driven by the pressure difference between two faceZones made
+# by topoSet: the full channel at x = 0.206 and a plane of faces inside the
+# contraction (x = 0.26626, where the channel has narrowed). OpenFOAM
+# averages internal faces only, so a zone of patch faces would give NaN.
+pidCase() {  # name source solver-endTime
+    local c="$WORK/$1"
+    newCase "$2" "$c"
+    cat > "$c/system/topoSetDict" <<'TOPO'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name upF; type faceSet; action new; source boxToFace;
+      sourceInfo { box (0.205999 -1 -1) (0.206001 1 1); } }
+    { name up; type faceZoneSet; action new; source setToFaceZone;
+      sourceInfo { faceSet upF; } }
+    { name downF; type faceSet; action new; source boxToFace;
+      sourceInfo { box (0.26625 -1 -1) (0.26628 1 1); } }
+    { name down; type faceZoneSet; action new; source setToFaceZone;
+      sourceInfo { faceSet downF; } }
+);
+TOPO
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1) ||
+        { echo "$1: mesh preparation failed"; exit 1; }
+    rm -rf "$c/constant/polyMesh/sets"
+    bc "$c" U inlet "type pressurePIDControlInletVelocity; upstream up; downstream down; deltaP 10; shapeFactor 0.2; P 0.5; I 0.5; D 0.1; value uniform (10 0 0);"
+}
+pidCase pitzDailyPIDControl "$c5"
+cases+=("pitzDailyPIDControl pimpleFoam velaPimple 0.002 U p phi k epsilon nut")
+# Steady (simpleFoam, ddt steadyState): the flow rates come from the
+# steady lossless formula sqrt(deltaP/a). SIMPLE's early iterations swing
+# the measured drop widely (OpenFOAM takes the square root of a negative
+# drop with the transient gains), so a gentle proportional gain only.
+pidCase pitzDailyPIDControlSteady "$c4"
+bc "$WORK/pitzDailyPIDControlSteady" U inlet "type pressurePIDControlInletVelocity; upstream up; downstream down; deltaP 13; shapeFactor 0.2; P 0.05; I 0; D 0; value uniform (10 0 0);"
+cases+=("pitzDailyPIDControlSteady simpleFoam velaSimple 10 U p phi k epsilon nut")
 
 # pitzDaily with k-omega SST (the simpleFoam tutorial ships 0/omega and the
 # wallDist scheme), from the same kind of non-uniform start.
@@ -734,6 +783,16 @@ sed -i "/^    inlet\$/,/^    }\$/{s/nearestCell;/nearestFace;/;s/samplePatch .*;
     "$c25/constant/polyMesh/boundary"
 grep -q "nearestFace;" "$c25/constant/polyMesh/boundary" || { echo "pitzDailyMappedFace: boundary edit failed"; exit 1; }
 cases+=("pitzDailyMappedFace pisoFoam velaPimple 0.0002 U p phi nut k")
+# mappedVelocityFlux on the same two inlets: the sampled boundary velocity,
+# and the inlet flux overwritten by the sampled faces' flux (outflow-signed
+# outlet fluxes, or zero for faces sampling internal faces) each time the
+# condition updates, as OpenFOAM does.
+for m in PatchFace Face; do
+    cf="$WORK/pitzDailyMappedFlux$m"
+    newCase "$WORK/pitzDailyMapped$m" "$cf"
+    bc "$cf" U inlet "type mappedVelocityFlux; value uniform (10 0 0);"
+    cases+=("pitzDailyMappedFlux$m pisoFoam velaPimple 0.0002 U p phi nut k")
+done
 
 # Detached-eddy simulation on the same LES pitzDaily set-up: Spalart-Allmaras
 # DES/DDES/IDDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega
@@ -2343,6 +2402,15 @@ fd -entry PIMPLE/nOuterCorrectors -set 2 "$WORK/sixDoFNewmark/system/fvSolution"
 fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/sixDoFNewmark/system/fvSolution"
 sixDoFCase sixDoFSymplectic "solver { type symplectic; }" "$spring $axial $damper $sdamper $sspring"
 sixDoFCase sixDoFCrankNicolson "solver { type CrankNicolson; }" "$axial $damper"
+# OpenFOAM's sixDoFRigidBodyState function object (its own library) on two
+# of them: the body's centres, Euler angles, velocity and angular velocity
+# at every step, in degrees and in radians.
+for b in sixDoFNewmark sixDoFCrankNicolson; do
+    u=degrees; [ $b = sixDoFCrankNicolson ] && u=radians
+    printf 'functions { state { type sixDoFRigidBodyState; libs (sixDoFRigidBodyState); angleFormat %s; } }\n' "$u" \
+        >> "$WORK/$b/system/controlDict"
+    postCheck[$b]=1
+done
 # Restart from the state written at the middle time (uniform/sixDoFRigidBodyMotionState).
 restartGate sixDoFRestart sixDoFSymplectic 0.025 0.05 Uf pointDisplacement
 tolerance[sixDoFRestart]=1e-9
@@ -2700,7 +2768,8 @@ for entry in "${cases[@]}"; do
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     runEnv=${velaEnv[$name]:-}
-    (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
+    pre=""; [ -n "${postCheck[$name]:-}" ] && pre=$PRELOAD
+    (cd "$c" && LD_PRELOAD="$pre" $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela ($velaSolver) failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"
@@ -2712,6 +2781,10 @@ for entry in "${cases[@]}"; do
     fi
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
         python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
+    fi
+    # Function-object tables (postProcessing), where a case asks for it.
+    if [ -n "${postCheck[$name]:-}" ]; then
+        python3 "$HERE/../functionObjects/compare_postprocessing.py" "$v" "$c" "$tol" || fail=1
     fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)

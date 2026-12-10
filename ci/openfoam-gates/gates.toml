@@ -28,7 +28,8 @@
 utilities = 3
 solvers-1 = 1
 solvers-2 = 1
-compressible = 1
+compressible-1 = 1
+compressible-2 = 1
 heat-a = 1
 heat-b = 1
 multiphase-a = 1
@@ -59,11 +60,20 @@ env = { VELA_SKIP_CASES = "^(pitzDaily.*|simpleRotor|twoSimpleRotors|overCylinde
 estimate = 1010
 
 [[gate]]
-name = "compressible"
-title = "Compressible solver validation against OpenFOAM"
-shard = "compressible"
+name = "compressible-1"
+title = "Compressible solver validation against OpenFOAM (part 1)"
+shard = "compressible-1"
 script = "tests/compressible/openfoam_validation.sh"
-estimate = 1376
+env = { VELA_CASES = "^(TJunctionMachNumber)$" }
+estimate = 3000
+
+[[gate]]
+name = "compressible-2"
+title = "Compressible solver validation against OpenFOAM (part 2)"
+shard = "compressible-2"
+script = "tests/compressible/openfoam_validation.sh"
+env = { VELA_SKIP_CASES = "^(TJunctionMachNumber)$" }
+estimate = 1300
 
 [[gate]]
 name = "rhoCentral"
@@ -347,6 +357,13 @@ title = "Compressible N-phase VOF (compressibleMultiphaseInterFoam) validation a
 shard = "multiphase-b"
 script = "tests/multiphase/compressible_multiphase_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "overInter"
+title = "Overset VOF (overInterDyMFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/over_inter_openfoam_validation.sh"
+estimate = 400
 
 [[gate]]
 name = "engine"
