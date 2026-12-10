@@ -1184,6 +1184,22 @@ header. Moving meshes and clouds are refused. The log and the files match
 OpenFOAM's byte for byte. Validated in the `foamToGMV` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## foamDataToFluent
+
+```bash
+vela foamDataToFluent [-case <dir>] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Writes `fluentInterface/<caseName><time>.dat` for every selected time, as
+OpenFOAM's foamDataToFluent does: the cell and patch values of the
+volScalarFields and volVectorFields that `system/foamDataToFluentDict`
+gives a positive Fluent unit number, at the controlDict writePrecision.
+v1912's numbering quirks are kept (scalar empty patches repeat their cell
+values; the face numbering of other scalar patches restarts after the
+cells). Coupled patches, vector fields on symmetry or wedge patches and
+moving meshes are refused. The log and files match OpenFOAM's. Validated in
+the `foamDataToFluent` section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

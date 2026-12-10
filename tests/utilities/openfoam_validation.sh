@@ -246,6 +246,11 @@
 #                 ascii and ieeei4r8), pitzDaily (wall-function types,
 #                 writePrecision 8), a refined cavity (polyhedra left out)
 #                 and blockMesh prisms, a tetrahedron and a pyramid; control
+#   foamDataToFluent  `vela foamDataToFluent` against foamDataToFluent: log
+#                 and every .dat file, for pitzDaily (four fields with
+#                 wall-function types, an empty patch, a zero unit) and the
+#                 solved cavity with symmetry walls (writePrecision 8,
+#                 -latestTime, -time); control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4717,6 +4722,66 @@ PY
     gm tet tet tet
     gm pyramid pyramid pyramid
     gm control cavity cavityChanged
+    rm -rf "${S:?}"
+fi
+
+if selected foamDataToFluent; then
+    S=$WORK/dtf-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    python3 - "$S/pitzDaily/system/controlDict" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p).read()
+s = s[:s.index('functions')]
+s = re.sub(r'(?m)^endTime .*$', 'endTime 4;', s)
+s = re.sub(r'(?m)^writeInterval .*$', 'writeInterval 2;', s)
+open(p, 'w').write(s)
+PY
+    (cd "$S/pitzDaily" && blockMesh >/dev/null 2>&1 && simpleFoam >/dev/null 2>&1)
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object foamDataToFluentDict; }\np 1;\nU 2;\nk 3;\nnut 0;\nepsilon 4;\n' \
+        >"$S/pitzDaily/system/foamDataToFluentDict"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/symmetry"
+    (cd "$S/symmetry" && blockMesh >/dev/null 2>&1 &&
+        sed -i '/fixedWalls/,/}/s/type *wall;/type symmetry;/; /inGroups/d' constant/polyMesh/boundary &&
+        sed -i '/fixedWalls/,/}/s/type *zeroGradient;/type symmetry;/' 0/p &&
+        sed -i '/fixedWalls/,/}/s/type *noSlip;/type symmetry;/' 0/U &&
+        sed -i 's/^writePrecision .*/writePrecision 8;/' system/controlDict && icoFoam >/dev/null 2>&1)
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object foamDataToFluentDict; }\np 7;\nU -1;\n' \
+        >"$S/symmetry/system/foamDataToFluentDict"
+    # Control: VelaCFD's copy has another pressure at the last time.
+    cp -r "$S/pitzDaily" "$S/pitzDailyChanged"
+    python3 - "$S/pitzDailyChanged/4/p" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index('(\n', s.index('internalField')) + 2
+open(p, 'w').write(s[:i] + '1' + s[i:])
+PY
+    df() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && foamDataToFluent "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamDataToFluent_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" foamDataToFluent "$@" >../$n.log 2>&1) ||
+            { echo "FAIL foamDataToFluent_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        diff -r "$S/of/$n/fluentInterface" "$S/vela/$n/fluentInterface" >/dev/null 2>&1 || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   foamDataToFluent_$n (must-fail control failed as it should)"
+            else echo "FAIL foamDataToFluent_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   foamDataToFluent_$n"
+        else echo "FAIL foamDataToFluent_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    df pitzDaily pitzDaily pitzDaily
+    df symmetry symmetry symmetry
+    df latest symmetry symmetry -latestTime
+    df range symmetry symmetry -time '0.1:0.3' -noZero
+    df control pitzDaily pitzDailyChanged
     rm -rf "${S:?}"
 fi
 
