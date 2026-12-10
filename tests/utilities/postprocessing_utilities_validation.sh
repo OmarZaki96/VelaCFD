@@ -20,6 +20,12 @@
 #                     (names v1912's foamHelp does not list, from solver
 #                     libraries it does not load, are printed as info);
 #                     no tool given and an unreadable field fail as v1912.
+#   smapToFoam        pitzDaily with a generated SMAP file of two blocks
+#                     (U from SU SV SW, p, k, epsilon, an unmapped column),
+#                     U, p, k, epsilon and nut compared to 1e-12
+#                     (compare_set_fields.py: internal and patch values);
+#                     a case without U (SU columns skipped); a non-zero
+#                     dummy row and a file without CELL fail as v1912.
 #
 # Must-fail controls: each section has one (named "*_control") that
 # changes the input for VelaCFD only and must FAIL. Determinism: two
@@ -191,6 +197,61 @@ if selected foamHelp; then
     (cd "$fh" && "$BUILD/vela" foamHelp boundary -field p >fh_control.vela 2>&1) || true
     st=0; msg=$($CMP log <(fh_frame "$fh/fh_control.vela") <(fh_frame "$fh/fh_field_U.of")) || st=1
     result foamHelp_control fail $st "$msg"
+fi
+
+# ---------------------------------------------------------------- smapToFoam
+# make_smap file n seed blocks... ; each block "COL COL ..." gets n rows.
+make_smap() {
+    python3 - "$@" <<'PYEOF'
+import random, sys
+path, n, seed, *blocks = sys.argv[1:]
+n = int(n)
+random.seed(int(seed))
+with open(path, "w") as f:
+    for b in blocks:
+        dummy = "0"
+        if b.startswith("!"):  # a block whose dummy row is not cell 0
+            b, dummy = b[1:], "7"
+        cols = b.split()
+        f.write("CELL " + " ".join(cols) + "\n")
+        for c in range(n):
+            f.write(f"{c + 1} " + " ".join(f"{random.uniform(-1, 1):.12g}" for _ in cols) + "\n")
+        f.write(dummy + " " + " ".join("0" for _ in cols) + "\n")
+PYEOF
+}
+sm_pair() {  # name expect base smap fields [VELA smap]
+    local name=$1 expect=$2 base=$3 smap=$4 fields=$5 vsmap=${6:-$4}
+    selected "$name" || return 0
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$base" "$WORK/$name.of" && cp -r "$base" "$WORK/$name.vela"
+    (cd "$WORK/$name.of" && smapToFoam "$smap" >log.smap 2>&1) || true
+    (cd "$WORK/$name.vela" && "$BUILD/vela" smapToFoam "$vsmap" >log.smap 2>&1) || true
+    local st=0 msg
+    msg=$($CMP log "$WORK/$name.vela/log.smap" "$WORK/$name.of/log.smap") || st=1
+    if [ $st = 0 ]; then
+        # shellcheck disable=SC2086
+        msg="$msg, $(python3 "$HERE/compare_set_fields.py" "$WORK/$name.vela/0" "$WORK/$name.of/0" $fields | tr -s ' \n' ' ')" || st=1
+    fi
+    result "$name" "$expect" $st "$msg"
+}
+if selected smapToFoam; then
+    sm=$WORK/sm_base
+    if [ ! -d "$sm" ]; then
+        cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$sm"
+        (cd "$sm" && blockMesh >log.blockMesh 2>&1)
+    fi
+    sm_noU=$WORK/sm_noU
+    rm -rf "$sm_noU" && cp -r "$sm" "$sm_noU" && rm "$sm_noU/0/U"
+    make_smap "$WORK/two.smap" 12225 1 "SU SV SW P TE XX" "ED P"
+    make_smap "$WORK/two_b.smap" 12225 1 "SU SV SW P TE XX" "ED P"
+    sed -i '6s/^5 [^ ]*/5 0.123456789/' "$WORK/two_b.smap"
+    make_smap "$WORK/bad_dummy.smap" 12225 2 "!P"
+    printf 'P 1 2\n' >"$WORK/no_cell.smap"
+    sm_pair smapToFoam_pitzDaily pass "$sm" "$WORK/two.smap" "U p k epsilon nut"
+    sm_pair smapToFoam_noU pass "$sm_noU" "$WORK/two.smap" "p k epsilon nut"
+    sm_pair smapToFoam_badDummy pass "$sm" "$WORK/bad_dummy.smap" "p"
+    sm_pair smapToFoam_noCell pass "$sm" "$WORK/no_cell.smap" "U p"
+    sm_pair smapToFoam_control fail "$sm" "$WORK/two.smap" "U p" "$WORK/two_b.smap"
 fi
 
 if [ $fail = 0 ]; then echo "== all post-processing utility checks passed"; else echo "== FAILED"; fi
