@@ -67,6 +67,7 @@
 #include "vela/utilities/fluent_mesh_to_foam.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/gmsh_to_foam.hpp"
+#include "vela/utilities/kiva_to_foam.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
 #include "vela/utilities/merge_meshes.hpp"
@@ -330,6 +331,7 @@ void printHelp() {
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  ansysToFoam         convert an ANSYS input mesh to polyMesh\n"
               << "  gmshToFoam          convert a Gmsh .msh mesh to polyMesh\n"
+              << "  kivaToFoam          convert a KIVA-3V grid (otape17) to polyMesh\n"
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
@@ -449,6 +451,8 @@ int main(int argc, char** argv) {
         return utilities::runDatToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "ansysToFoam")
         return utilities::runAnsysToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "kivaToFoam")
+        return utilities::runKivaToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "gmshToFoam")
         return utilities::runGmshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mirrorMesh")

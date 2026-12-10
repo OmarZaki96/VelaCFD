@@ -45,6 +45,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 | `vela datToFoam` | datToFoam | done |
 | `vela ansysToFoam` | ansysToFoam | done (not over an existing mesh) |
+| `vela kivaToFoam` | kivaToFoam | done (no collocated points, no cyclic wedge) |
 
 ## setFields
 
@@ -1686,3 +1687,35 @@ compares `constant/` with OpenFOAM v1912 for the flange tutorial and
 synthetic files (`tests/utilities/make_ansys_mesh.py`) with every element
 shape, numbering gaps, unused nodes, cell zones and an internal face set.
 A must-fail control scales VelaCFD's flange by 1.001 more.
+
+## kivaToFoam
+
+```bash
+vela kivaToFoam [-case <dir>] [-file <name>] [-version kiva3|kiva3v] [-zHeadMin <z>]
+```
+
+Converts a KIVA-3/KIVA-3V grid (`otape17` in the case directory by
+default) to `constant/polyMesh` as OpenFOAM v1912 does: points from cm to
+m, one hexahedron per point with `f > 0`, boundary faces from the
+left/front/bottom flags of each cell's points (bc 4: no face; bc 0 is an
+error). Patches, in this order and only when they have faces: piston,
+valve<n> (KIVA-3V idface), liner, cylinderHead (liner faces touching an
+`fv = 6` point, and liner faces above the lowest of those), axis (bc 3),
+wedge (bc 5 and 6), inflow, outflow, presin, presout and symmetryPlane
+(liner faces on y = 0). `-zHeadMin` moves cylinder-head faces below it
+back to the liner. A 2-D wedge (one face pair per cell) is opened to
+±2.5°. Unused points are dropped and leftover faces go to `defaultFaces`
+(empty). Like v1912, the cell zoning list is written to
+`constant/region0/cellZoning` only when that directory exists. Refused:
+collocated points (v1912 collapses those cells to other shapes), wedge
+faces that do not pair up (v1912 makes an oldCyclic patch) and an existing
+`constant/polyMesh/boundary`.
+
+### Validation
+
+The `kivaToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares `constant/` with OpenFOAM v1912 for the kivaTest tutorial and
+synthetic grids (`tests/utilities/make_kiva_grid.py`) with every bc kind,
+KIVA-3 files, `-zHeadMin`, a 2-D wedge and the cellZoning file. A must-fail
+control gives VelaCFD alone `-zHeadMin`; unpaired wedge faces must be
+refused.

@@ -31,16 +31,24 @@
 #                 (cellZones, one empty, cells before any TYPE), SFE sets on
 #                 the outside, an internal SFE set (faceZone only) and an
 #                 empty patch
+#   kivaToFoam    the kivaTest tutorial grid and synthetic grids
+#                 (tests/utilities/make_kiva_grid.py): every bc kind
+#                 (piston, two valves, liner, cylinder head from fv 6, liner
+#                 faces moved to the head, symmetryPlane, axis, inflow,
+#                 outflow, presin, presout, bc 4 holes), KIVA-3 files,
+#                 -zHeadMin, a 2-D wedge opened to 2.5 degrees, and
+#                 constant/region0/cellZoning
 #   datToFoam     the biconic25-55Run35 tutorial grid (constant/points.tmp
 #                 byte for byte), with writePrecision 6, and a 3x3 grid
 #                 (one-line list)
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
-# VelaCFD with -scale 1.001, the flange with -scale 0.001001, and the biconic grid with one coordinate
+# VelaCFD with -scale 1.001, the flange with -scale 0.001001, the KIVA box
+# with -zHeadMin in VelaCFD only, and the biconic grid with one coordinate
 # changed in VelaCFD's copy, must FAIL. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
-# polyhedral Fluent cells, and SFE labels that are not four characters long
+# polyhedral Fluent cells, KIVA wedge faces that do not pair up, and SFE labels that are not four characters long
 # must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
@@ -85,13 +93,15 @@ timePrecision   6;
 EOF
 
 # Runs both converters on copies <name>.of / <name>.vela of the empty case and
-# compares constant/. expect = pass | fail. VELA_EXTRA adds VelaCFD-only args.
+# compares constant/. expect = pass | fail. VELA_EXTRA adds VelaCFD-only args;
+# CONV_BASE replaces the empty case.
 conv_pair() {  # name expect converter args...
     local name=$1 expect=$2 conv=$3
     shift 3
     rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
-    cp -r "$BASE" "$WORK/$name.of"
-    cp -r "$BASE" "$WORK/$name.vela"
+    cp -r "${CONV_BASE:-$BASE}" "$WORK/$name.of"
+    cp -r "${CONV_BASE:-$BASE}" "$WORK/$name.vela"
+    chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
     # shellcheck disable=SC2086
     (cd "$WORK/$name.vela" && "$BUILD/vela" "$conv" "$@" ${VELA_EXTRA:-} >log.conv 2>&1) || {
         echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
@@ -111,7 +121,7 @@ conv_pair() {  # name expect converter args...
 refused() {  # name converter args...
     local name=$1 conv=$2
     shift 2
-    rm -rf "${WORK:?}/${name:?}.vela" && cp -r "$BASE" "$WORK/$name.vela"
+    rm -rf "${WORK:?}/${name:?}.vela" && cp -r "${CONV_BASE:-$BASE}" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.vela"
     if (cd "$WORK/$name.vela" && "$BUILD/vela" "$conv" "$@" >log.conv 2>&1); then
         echo "FAIL $name: vela accepted it"; fail=1
     elif grep -q unsupported "$WORK/$name.vela/log.conv"; then
@@ -213,6 +223,35 @@ if selected ansysToFoam; then
     (cd "$D/b" && "$BUILD/vela" ansysToFoam "$A/mixed.ans" >log 2>&1)
     if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   ansysToFoam_determinism"; else echo "FAIL ansysToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${A:?}" "${D:?}"
+fi
+
+if selected kivaToFoam; then
+    K=$WORK/kiva
+    rm -rf "${K:?}" && mkdir -p "$K"
+    kv() {  # name grid generator-args...
+        mkdir -p "$K/$1" && cp -r "$BASE/system" "$BASE/constant" "$K/$1/"
+        python3 "$HERE/make_kiva_grid.py" "$K/$1/otape17" "${@:2}" >/dev/null
+    }
+    KT=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/combustion/XiEngineFoam/kivaTest/otape17" ]; then KT=$d/combustion/XiEngineFoam/kivaTest; break; fi
+    done
+    if [ -n "$KT" ]; then
+        CONV_BASE=$KT conv_pair kivaToFoam_kivaTest pass kivaToFoam -file otape17
+    else
+        echo "FAIL kivaToFoam: kivaTest tutorial not found"; fail=1
+    fi
+    kv box box; kv kiva3 box kiva3; kv wedge wedge; kv cyclic wedge cyclic
+    CONV_BASE=$K/box conv_pair kivaToFoam_box pass kivaToFoam
+    CONV_BASE=$K/box conv_pair kivaToFoam_zHeadMin pass kivaToFoam -zHeadMin 0.0145
+    CONV_BASE=$K/kiva3 conv_pair kivaToFoam_kiva3 pass kivaToFoam -version kiva3
+    CONV_BASE=$K/wedge conv_pair kivaToFoam_wedge pass kivaToFoam
+    mkdir -p "$K/box/constant/region0"
+    CONV_BASE=$K/box conv_pair kivaToFoam_cellZoning pass kivaToFoam
+    rmdir "$K/box/constant/region0"
+    CONV_BASE=$K/box VELA_EXTRA="-zHeadMin 0.0145" conv_pair kivaToFoam_control fail kivaToFoam
+    CONV_BASE=$K/cyclic refused kivaToFoam_cyclic kivaToFoam
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${K:?}"
 fi
 
 # Runs both datToFoam on copies of <dir> and compares constant/points.tmp
