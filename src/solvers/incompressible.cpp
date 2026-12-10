@@ -973,14 +973,19 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     }
 }
 
-Array<scalar> IncompressibleSolver::cnCorrPhiUf() const {
-    const fv::FvView v = ctx_->view();
-    const label nf = ctx_->nFaces();
+namespace {
+// Sf . d on active faces, 0 elsewhere (free function: nvcc device lambdas
+// cannot sit in protected members).
+Array<scalar> activeFaceFlux(const fv::FvView& v, const Vec3* d, label nf) {
     Array<scalar> r(nf);
     scalar* pr = r.data();
-    const Vec3* d = cnCorrUf_.data();
     parallel_for(nf, VELA_LAMBDA(label f) { pr[f] = v.active(f) != 0 ? dot(v.m.Sf[f], d[f]) : scalar(0); });
     return r;
+}
+}  // namespace
+
+Array<scalar> IncompressibleSolver::cnCorrPhiUf() const {
+    return activeFaceFlux(ctx_->view(), cnCorrUf_.data(), ctx_->nFaces());
 }
 
 namespace {
@@ -1198,7 +1203,6 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         }
     }
 }
-
 
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
     const fv::FvContext& ctx = *ctx_;
