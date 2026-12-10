@@ -206,7 +206,11 @@ Motion functions: `rotatingMotion` (constant `omega`), `linearMotion`
 (`velocity`), `oscillatingLinearMotion` (`amplitude`, `omega`),
 `oscillatingRotatingMotion` (`origin`, `omega`, `amplitude` in degrees about
 x, y and z, applied as Rx Ry Rz), `SDA` (ship roll about x through `CofG`
-with sway and heave, scaled by `lamda`) and `multiMotion` (sub-dictionaries
+with sway and heave, scaled by `lamda`), `tabulated6DoFMotion` (`CofG`, and
+a `timeDataFileName` table of `(t ((x y z) (rx ry rz)))` translations and
+Euler angles in degrees, spline interpolated as OpenFOAM's
+interpolateSplineXY; times outside the table stop the run) and
+`multiMotion` (sub-dictionaries
 each naming a function, composed so that the last listed acts first). The
 coefficients may sit in a `<function>Coeffs` sub-dictionary. The moved points
 of the sloshingTank2D (SDA) and testTubeMixer (multiMotion) tutorials match
@@ -1506,6 +1510,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kEpsilon | nutkRoughWallFunction (transitional and fully rough Ks+), nutUWallFunction, nutURoughWallFunction and nutTabulatedWallFunction (wallFunctionTable Spalding table) on the walls; 10 iterations from the non-uniform start | fields agree to about 1e-8 (nut 3e-8); each law changes nut by 2 to 37% against nutkWallFunction |
 | pitzDaily, simpleFoam, kEpsilon | kLowReWallFunction for k on both walls (default and custom coefficients); fixedShearStress (tau = -0.05 along x) on the upper wall; 10 iterations from the non-uniform start | fields agree to about 1e-9 |
 | TJunctionFan, pimpleFoam, kEpsilon | the tutorial's fan cyclic (jumpTable polynomial), wall baffles and fanPressure inlet from createBaffles; linearUpwind U (limitedLinearV follows round-off even without the fan); adjustable step, 19 steps to 0.02 s | identical time steps; fields agree to about 1e-9 (k, nut 7e-9) |
+| TJunctionSwirlFan, pimpleFoam, kEpsilon | TJunctionFan with a `swirlFanVelocity` U on the fan (rpm 200000, rEff 0.005: about 1 m/s of swirl against 12 m/s through-flow) | identical time steps; fields agree to about 1e-10 (nut 3e-9) |
 | atmBoundaryLayer and atmBoundaryLayerRestart, simpleFoam, kEpsilon | the turbineSiting tutorial's conditions on a block mesh: `atmBoundaryLayerInletVelocity`/`K`/`Epsilon` inlet, `nutkAtmRoughWallFunction` (z0 0.1) on the rough floor; 20 iterations, then a restart from OpenFOAM's time 10 (its written `z0 constant 0.1` form) | fields agree to about 1e-10 |
 | pipeSwirlInlet and pipeScaledInlet, simpleFoam, realizableKE | the pipe sector with cyclic sides and a `swirlInletVelocity` inlet (tangential velocity tabulated against the radius), then the same as the `refValue` of a `scaledFixedValue` scaled 0.5 to 1.5 over the iterations; the tutorial's `cache { grad(U); }` is removed (v1912 reuses the grad(U) the turbulence model cached before the inlet first updated) | fields agree to about 1e-11 |
 | planarContraction and planarPoiseuille, pimpleFoam, Maxwell | tutorial schemes (vanAlbada sigma), 100 and 400 steps, solver tolerance 1e-14; must-fail control scales nuM by 1.001 | identical time steps; U, p and sigma agree to about 1e-11 |

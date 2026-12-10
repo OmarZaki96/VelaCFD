@@ -7,6 +7,7 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -53,6 +54,32 @@ void effectiveDiffusivityRho(fv::volScalarField& D, scalar alphaD, const fv::vol
         VELA_LAMBDA(label b) { db[b] = alphaD * mb[b] + (nb ? alphaDt * (rb[b] * nb[b]) : scalar(0)); });
 }
 
+// D *= pos(alpha - 0.99) (v1912 pos: > 0), cells and boundary faces.
+void diffusiveInPhase(fv::volScalarField& D, const fv::volScalarField& alpha) {
+    scalar* di = D.internal().data();
+    scalar* db = D.boundary().data();
+    const scalar* ai = alpha.internal().data();
+    const scalar* ab = alpha.boundary().data();
+    parallel_for(
+        D.internal().size(), VELA_LAMBDA(label c) { di[c] = ai[c] - scalar(0.99) > 0 ? di[c] : di[c] * scalar(0); });
+    parallel_for(
+        D.boundary().size(), VELA_LAMBDA(label b) { db[b] = ab[b] - scalar(0.99) > 0 ? db[b] : db[b] * scalar(0); });
+}
+
+// alpha*eqn (OpenFOAM volScalarField::Internal * fvMatrix) for a matrix of
+// sources only (diagonal and source; the fvOptions of a scalar).
+void scaleByCells(fv::fvScalarMatrix& M, const fv::volScalarField& alpha) {
+    const label n = alpha.internal().size();
+    const scalar* a = alpha.internal().data();
+    scalar* d = M.ldu().diag().data();
+    scalar* src = M.source().data();
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            d[c] *= a[c];
+            src[c] *= a[c];
+        });
+}
+
 void setZero(fv::volScalarField& s) {
     scalar* si = s.internal().data();
     parallel_for(s.internal().size(), VELA_LAMBDA(label i) { si[i] = 0; });
@@ -75,11 +102,39 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);
     }
+    (void)dict.getOrDefault<std::string>("rho", "rho");  // the density of a mass flux (looked up by name)
+    if (dict.getOrDefault<std::string>("nut", "none") != "none")
+        io::refuse("functionObjects", dict.path() + ": scalarTransport with a nut field for the diffusivity");
+    phaseName_ = dict.getOrDefault<std::string>("phase", "none");
+    phasePhiName_ = dict.getOrDefault<std::string>("phasePhiCompressed", "alphaPhiUn");
+    const bool bounded01 = dict.getOrDefault<bool>("bounded01", true);
+    if (phaseName_ != "none") {
+        // v1912: ddt(s) + div(phasePhiCompressed, s) - laplacian(D pos(alpha
+        // - 0.99), s) == alpha fvOptions(s), with the flux interFoam
+        // registers as alphaPhiUn and never sets (zero).
+        if (host.compressible() || !host.mixtureNu())
+            io::refuse("functionObjects", dict.path() + ": scalarTransport with phase in this solver (interFoam is "
+                                                         "supported)");
+        if (!host.zeroFluxField(phasePhiName_))
+            io::refuse("functionObjects", dict.path() + ": scalarTransport phasePhiCompressed " + phasePhiName_ +
+                                              " (interFoam's alphaPhiUn is supported)");
+        if (!host.findScalarField(phaseName_))
+            throw std::runtime_error("function object " + name_ + ": no phase fraction field " + phaseName_);
+        if (bounded01)
+            io::refuse("functionObjects", dict.path() + ": scalarTransport with phase and bounded01 (MULES "
+                                                         "bounding of the scalar); set bounded01 false");
+    }
     // An empty fvOptions dictionary (windshieldCondensation) adds nothing.
-    const io::Dictionary* fvo = dict.findDict("fvOptions");
-    if (dict.found("fvOptions") && !(fvo && fvo->entries().empty())) {
-        io::refuse("scalarTransportFvOptions",
-                   "functions/" + name_ + ": fvOptions sources of scalarTransport are not supported yet");
+    if (const io::Entry* fe = dict.findEntry("fvOptions"); fe && fe->isDict() && fe->dict().entries().empty()) {
+        fe->markUsed();
+    } else if (fe && fe->isDict()) {
+        if (host.compressible() || !host.optionsHost())
+            io::refuse("scalarTransportFvOptions",
+                       "functions/" + name_ + ": fvOptions sources of scalarTransport in this solver");
+        fe->markUsed();
+        fvOptions_ = std::make_unique<fv::FvOptions>(*host.optionsHost(), fe->dict(), dict.path() + "/fvOptions");
+    } else if (fe) {
+        throw std::runtime_error(dict.path() + "/fvOptions: expected a dictionary");
     }
     const io::Case& c = host.caseRef();
     if (!c.hasField(fieldName_, host.startTimeName())) {
@@ -102,11 +157,20 @@ void ScalarTransport::execute() {
         effectiveDiffusivity(D, 1, D_, 0, nullptr);
     } else if (rhoForm) {
         effectiveDiffusivityRho(D, alphaD_, *host_.mu(), alphaDt_, *host_.rho(), host_.findScalarField("nut"));
+    } else if (const fv::volScalarField* nuMix = host_.mixtureNu()) {
+        // The mixture's incompressible model: alphaD nu() + alphaDt nut().
+        effectiveDiffusivity(D, alphaD_, 0, alphaDt_, host_.findScalarField("nut"), nuMix);
     } else {
         effectiveDiffusivity(D, alphaD_, host_.nu(), alphaDt_, host_.findScalarField("nut"),
                              host_.nuIsField() ? host_.findScalarField("nu") : nullptr);
     }
-    const fv::surfaceScalarField& phi = host_.phi();
+    const bool phase = phaseName_ != "none";
+    const fv::volScalarField* alpha = phase ? host_.findScalarField(phaseName_) : nullptr;
+    if (phase) diffusiveInPhase(D, *alpha);
+    // The phase form convects with alphaPhiUn (zero in v1912 interFoam).
+    std::unique_ptr<fv::surfaceScalarField> zeroPhi;
+    if (phase) zeroPhi = std::make_unique<fv::surfaceScalarField>(ctx, phasePhiName_, scalar(0));
+    const fv::surfaceScalarField& phi = phase ? *zeroPhi : host_.phi();
     fv::volScalarField& s = *s_;
     const fv::DivScheme ds = schemes.div("div(" + phiName_ + "," + schemesField_ + ")");
     const fv::GradScheme gs =
@@ -123,7 +187,16 @@ void ScalarTransport::execute() {
         }
         M -= fv::fvm::laplacian(D, s, schemes.laplacian("laplacian(" + D.name() + "," + schemesField_ + ")"),
                                 schemes.grad("grad(" + schemesField_ + ")"));
+        if (fvOptions_) {
+            // == fvOptions(s), times alpha in the phase form (addSup adds
+            // the sources as the right-hand side of the equation).
+            fv::fvScalarMatrix S(s);
+            fvOptions_->addSup(S);
+            if (phase) scaleByCells(S, *alpha);
+            M += S;
+        }
         if (relax > 0) M.relax(static_cast<scalar>(relax));
+        if (fvOptions_) fvOptions_->constrain(M);
         host_.logSolve(M.solve(host_.linearSolver(schemesField_)));
     }
     if (log_) host_.log() << "\n";

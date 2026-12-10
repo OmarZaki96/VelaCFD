@@ -29,6 +29,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela faceAgglomerate` | faceAgglomerate | done |
 | `vela viewFactorsGen` | viewFactorsGen | done |
 | `vela mirrorMesh` | mirrorMesh | done |
+| `vela polyDualMesh` | polyDualMesh | done (no coupled patches; volume fields only) |
 | `vela refineHexMesh` | refineHexMesh | done |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela reconstructParMesh` | reconstructParMesh | done (no processorCyclic patches) |
@@ -1051,6 +1052,37 @@ compares the mesh with OpenFOAM v1912 for ellipsekkLOmega (its X then Y
 mirrors, as its Allrun.pre, and a new time) and the cavity with a cell
 zone mirrored about a plane equation, embedded points, a plane inside the
 mesh and in binary format. A must-fail control changes the plane tolerance.
+
+## polyDualMesh
+
+```bash
+vela polyDualMesh [-case <dir>] [-overwrite] [-splitAllFaces] [-concaveMultiCells] [-doNotPreserveFaceZones] <featureAngle>
+```
+
+Converts the mesh to its polyhedral dual, as OpenFOAM v1912 does: one cell
+per mesh point, so a tetrahedral mesh becomes a polyhedral one with about a
+fifth of the cells. Boundary edges between patches, non-manifold boundary
+points and boundary edges whose faces meet at more than `featureAngle`
+degrees are kept as features, so the dual keeps the domain's shape and its
+patches. `-concaveMultiCells` gives points on concave feature edges one cell
+per original cell, `-splitAllFaces` makes one dual face per original face
+crossed. faceZones are preserved by treating their faces, edges and points
+as features (unless `-doNotPreserveFaceZones`); cellZones, faceZones and
+pointZones carry over as OpenFOAM's topology change keeps them. The points,
+faces, cells, their numbering and the debugging `.obj` files are the same as
+OpenFOAM's. Volume fields of the start time are mapped (a dual cell takes
+the average of the cells around its point, a patch face the value of the
+face it was made from) and written to the new time, or the start time with
+`-overwrite`. Surface and point fields and coupled patches are refused.
+
+### Validation
+
+The `polyDualMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the mesh, zones, fields, `.obj` files and log with OpenFOAM v1912
+on perturbed tetrahedral, hexahedral and L-shaped meshes
+(`tests/utilities/poly_dual_cases.py`) with zones from topoSet and
+nonuniform fields, every option, a binary case and pitzDaily with its
+tutorial fields. A must-fail control changes the feature angle.
 
 ## refineHexMesh
 

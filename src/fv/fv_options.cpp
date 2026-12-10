@@ -427,8 +427,12 @@ public:
     void addSup(fvVectorMatrix& eqn, label fi) override {
         if constexpr (std::is_same_v<T, Vec3>) apply(eqn, fi);
     }
+    void addSup(FvMatrix<SymmTensor>& eqn, label fi) override {
+        if constexpr (std::is_same_v<T, SymmTensor>) apply(eqn, fi);
+    }
 
 private:
+    static void readOne(io::TokenStream& ts, SymmTensor& v) { io::readValue(ts, v); }
     static void readOne(io::TokenStream& ts, scalar& v) {
         double d = 0;
         io::readValue(ts, d);
@@ -469,6 +473,9 @@ public:
     }
     void constrain(fvVectorMatrix& eqn, label fi) override {
         if constexpr (std::is_same_v<T, Vec3>) apply(eqn, fi);
+    }
+    void constrain(FvMatrix<SymmTensor>& eqn, label fi) override {
+        if constexpr (std::is_same_v<T, SymmTensor>) apply(eqn, fi);
     }
 
 private:
@@ -613,6 +620,8 @@ std::vector<std::string> supportedFvOptionTypes() {
             "vectorSemiImplicitSource",
             "scalarFixedValueConstraint",
             "vectorFixedValueConstraint",
+            "symmTensorSemiImplicitSource",
+            "symmTensorFixedValueConstraint",
             "meanVelocityForce",
             "patchMeanVelocityForce",
             "limitVelocity",
@@ -678,6 +687,17 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         oe->markUsed();
         od = &oe->dict();
     }
+    build(*od, where);
+}
+
+FvOptions::FvOptions(const OptionsHost& host, const io::Dictionary& options, const std::string& where)
+    : host_(host) {
+    if (!host_.extraOptions) host_.extraOptions = scopedFactory;
+    build(options, where);
+}
+
+void FvOptions::build(const io::Dictionary& options, const std::string& where) {
+    const io::Dictionary* od = &options;
     for (const io::Entry* e : od->entries()) {
         if (!e->isDict()) continue;
         e->markUsed();
@@ -704,6 +724,10 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
             o = std::make_unique<FixedValueConstraint<scalar>>(n, type, d, host_);
         } else if (type == "vectorFixedValueConstraint") {
             o = std::make_unique<FixedValueConstraint<Vec3>>(n, type, d, host_);
+        } else if (type == "symmTensorSemiImplicitSource") {
+            o = std::make_unique<SemiImplicitSource<SymmTensor>>(n, type, d, host_);
+        } else if (type == "symmTensorFixedValueConstraint") {
+            o = std::make_unique<FixedValueConstraint<SymmTensor>>(n, type, d, host_);
         } else if (type == "scalarPhaseLimitStabilization" || type == "vectorPhaseLimitStabilization" ||
                    type == "symmTensorPhaseLimitStabilization") {
             o = std::make_unique<PhaseLimitStabilization>(n, type, d, host_);
@@ -782,6 +806,23 @@ void FvOptions::correct(volVectorField& psi) {
     forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });
 }
 void FvOptions::correct(volScalarField& psi) {
+    forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });
+}
+void FvOptions::addSup(FvMatrix<SymmTensor>& eqn) {
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {
+        if (rho_)
+            o.addSup(*rho_, eqn, fi);
+        else
+            o.addSup(eqn, fi);
+    });
+}
+void FvOptions::addSupKinematic(FvMatrix<SymmTensor>& eqn) {
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });
+}
+void FvOptions::constrain(FvMatrix<SymmTensor>& eqn) {
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.constrain(eqn, fi); });
+}
+void FvOptions::correct(VolField<SymmTensor>& psi) {
     forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });
 }
 
