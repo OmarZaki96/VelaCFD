@@ -75,7 +75,9 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);
     }
-    if (dict.found("fvOptions")) {
+    // An empty fvOptions dictionary (windshieldCondensation) adds nothing.
+    const io::Dictionary* fvo = dict.findDict("fvOptions");
+    if (dict.found("fvOptions") && !(fvo && fvo->entries().empty())) {
         io::refuse("scalarTransportFvOptions",
                    "functions/" + name_ + ": fvOptions sources of scalarTransport are not supported yet");
     }

@@ -1,2 +1,0 @@
-- Maxwell viscoelastic laminar model (`laminarModel Maxwell`, transported polymer stress `sigma`) for the incompressible solvers, validated against OpenFOAM v1912 on the planarContraction and planarPoiseuille tutorials.
-- Wall functions `nutkRoughWallFunction`, `nutUWallFunction`, `nutURoughWallFunction` and `nutTabulatedWallFunction` (tables from `wallFunctionTable`), with their y+ in the `yPlus` function object.

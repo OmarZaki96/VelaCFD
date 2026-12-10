@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.4.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.5.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -108,6 +108,8 @@ set(VELA_CUDA_SOURCES
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
+  src/fv/wave_models.cpp
+  src/fv/wave_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
@@ -120,6 +122,7 @@ set(VELA_CUDA_SOURCES
   src/fv/mules.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp
   src/fv/overset.cpp
@@ -163,6 +166,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
   src/solvers/sixdof_motion.cpp
@@ -171,10 +175,14 @@ set(VELA_CUDA_SOURCES
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
+  src/solvers/over_inter.cpp
+  src/solvers/over_rho_pimple.cpp
+  src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/cavitating.cpp
+  src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/inter_condensating_evaporating.cpp
@@ -198,6 +206,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
   src/solvers/radiation.cpp
+  src/solvers/surface_film.cpp
   src/solvers/thermal_baffle.cpp
   src/solvers/external_coupled.cpp
   src/solvers/solid_displacement.cpp
@@ -236,6 +245,9 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_utilities.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
+  src/functionObjects/reaction_function_objects.cpp
+  src/functionObjects/extract_eulerian_particles.cpp
+  src/functionObjects/cloud_function_objects.cpp
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
@@ -252,6 +264,34 @@ set(VELA_CUDA_SOURCES
   src/utilities/primitive_patch.cpp
   src/utilities/view_factors_gen.cpp
   src/utilities/mirror_mesh.cpp
+  src/utilities/shape_mesh.cpp
+  src/utilities/gmsh_to_foam.cpp
+  src/utilities/kiva_to_foam.cpp
+  src/utilities/ansys_to_foam.cpp
+  src/utilities/dat_to_foam.cpp
+  src/utilities/box_turb.cpp
+  src/utilities/foam_mesh_to_fluent.cpp
+  src/utilities/thermo_tools.cpp
+  src/utilities/fluent_mesh_to_foam.cpp
+  src/utilities/fluent_reader.cpp
+  src/utilities/fluent_3d_mesh_to_foam.cpp
+  src/utilities/ideas_unv_to_foam.cpp
+  src/utilities/tet_mesh_converters.cpp
+  src/utilities/plot3d_to_foam.cpp
+  src/utilities/gambit_to_foam.cpp
+  src/utilities/star4_to_foam.cpp
+  src/utilities/vtk_unstructured_to_foam.cpp
+  src/utilities/foam_to_fire_mesh.cpp
+  src/utilities/foam_to_star_mesh.cpp
+  src/utilities/apply_boundary_layer.cpp
+  src/utilities/engine_swirl.cpp
+  src/utilities/wall_function_table.cpp
+  src/utilities/foam_upgrade_cyclics.cpp
+  src/utilities/set_expr_boundary_fields.cpp
+  src/utilities/set_expr_fields.cpp
+  src/utilities/write_mesh_obj.cpp
+  src/utilities/map_fields_par.cpp
+  src/utilities/vol_expr.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp
@@ -268,6 +308,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_zero_directory.cpp
   src/utilities/chemkin_to_foam.cpp
   src/utilities/pdr_block_mesh.cpp
+    src/utilities/pdr_set_fields.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

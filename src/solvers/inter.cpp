@@ -11,6 +11,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/functionObjects/function_object.hpp"
@@ -21,6 +22,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/mesh/coupling.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -108,16 +111,29 @@ VELA_HD inline Tensor muDev2T(scalar mu, const Tensor& g) {
 
 // ============================================================== set-up
 
-InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log) : InterSolver(caseDir, log, false) {}
+
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool overset)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [overset] {
+          allowOversetPatches(overset);
           Setup s{"p_rgh", true};
           s.movingMesh = true;
-          s.refiningMesh = true;
+          s.refiningMesh = !overset;
+          s.overset = overset;
           return s;
       }()) {
     checkSupport();
     readProperties();
     initFields();
+    if (overset) {
+        if (!meshMoving())
+            io::refuse("dynamicMesh", "overInterDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
+        overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
+        ctx_->setOverset(overset_);
+        const label n = ctx_->nCells();
+        cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+        interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+    }
     startTimeIndex_ = time_->timeIndex();
     if (lts_) {
         fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
@@ -126,10 +142,27 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         ctx_->registry().add(*rDeltaTField_);
         log_ << "Using LTS\n";
     }
-    createTurbulence();
+    if (overset_) {
+        createTurbulence(nullptr, false);
+        detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
+        if (turbulence_->type() != "Stokes") {
+            // The stencil exists before turbulence->validate() (which
+            // interpolates nut in the interpolated cells).
+            overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
+            turbulence_->validate();
+        }
+    } else {
+        createTurbulence();
+    }
     // initCorrectPhi.H, at the start of the run only (not in a solver
     // rebuilt on a refined mesh).
-    if (!io::caseOverlay()) correctPhiInitial();
+    if (!io::caseOverlay()) {
+        // Overset: no stencil exists yet (OpenFOAM builds it at the first
+        // mesh update), so pcorr is solved as on a plain mesh.
+        if (overset_) ctx_->setOverset(nullptr);
+        correctPhiInitial();
+        if (overset_) ctx_->setOverset(overset_);
+    }
     if (meshDynamic()) {
         // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
         // stored rAU (1 until the first pressure corrector).
@@ -173,7 +206,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
     checkSupport();
 }
 
-InterSolver::~InterSolver() = default;
+InterSolver::~InterSolver() {
+    if (overset_) ctx_->setOverset(nullptr);
+}
 
 void InterSolver::checkSupport() {
     // The MRF terms below follow interFoam, but OpenFOAM v1912's interFoam
@@ -340,6 +375,9 @@ void InterSolver::initFields() {
         const scalar* ph = phi_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? r[f] * ph[f] : scalar(0); });
     }
+    // Conditions may name the mass flux (totalPressure with "phi rhoPhi").
+    ctx_->registry().add(*rhoPhi_);
+    ctx_->registry().setMassFlux(rhoPhi_->name());
 
     makeGh();
 
@@ -423,7 +461,14 @@ void InterSolver::correctInterface() {
     // interpolated cell gradient, nHatf = nHat . Sf, K = -div(nHatf).
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
+    // Overset: OpenFOAM's "nHat" gradient field is never interpolated at the
+    // acceptor cells (Vela names it grad(alpha), which the TVD limiter's
+    // gradient shares and which is interpolated).
+    const std::string gName = "grad(" + alpha1_->name() + ")";
+    const bool holdGrad = overset_ && !overset_->suppressed(gName);
+    if (holdGrad) overset_->suppress(gName);
     const auto gradAlpha = fv::fvc::grad(*alpha1_, schemes_.grad(nHatGradName_));
+    if (holdGrad) overset_->unsuppress(gName);
     const auto gradAlphaf = fv::fvc::interpolate(gradAlpha);
     {
         const Vec3* gf = gradAlphaf.values().data();
@@ -518,11 +563,13 @@ void InterSolver::logPhaseFraction() {
     // over (non-empty) boundary faces, as OpenFOAM's min(volField); the
     // same values as separate reductions.
     const scalar big = std::numeric_limits<scalar>::max();
+    // alpha1.weightedAverage(mesh.Vsc()): sub-cycle volumes on a moving mesh.
+    const scalar* Vw = fv::mules::Vsc(*ctx_);
     const SumsMaxes<2> cr = parallel_sum<SumsMaxes<2>>(
         nc, VELA_LAMBDA(label c) {
             SumsMaxes<2> e;
-            e.v[0] = a[c] * v.m.V[c];
-            e.v[1] = v.m.V[c];
+            e.v[0] = a[c] * Vw[c];
+            e.v[1] = Vw[c];
             e.v[2] = a[c];
             e.v[3] = -a[c];
             return e;
@@ -563,12 +610,28 @@ void InterSolver::solveAlpha(bool finalIter) {
         // the step's start plus the sub-steps so far.
         const double dtsd = time_->deltaT() / static_cast<double>(nAlphaSubCycles_);
         double ts = time_->value() - time_->deltaT();
+        // Boundary conditions see the sub-cycle's time and time index too
+        // (OpenFOAM's Time::subCycle: indices (index - 1) n + 1 .. n, then the
+        // step's own index again), so time-dependent conditions (wave
+        // models) update once per sub-cycle.
+        fv::FieldRegistry& reg = ctx.registry();
+        const long long n = nAlphaSubCycles_;
         for (label i = 0; i < nAlphaSubCycles_; ++i) {
             // Each sub-cycle starts from the previous one (subCycleField).
             if (i > 0) alphaOld_ = alpha1_->internal().clone();
             ts += dtsd;
             interfaceTime_ = ts;
-            alphaEqn(dts, finalIter);
+            reg.setTime(ts);
+            reg.setTimeStep(dtsd, time_->deltaT0() / static_cast<double>(n), (time_->timeIndex() - 1) * n + i + 1,
+                            time_->timeName());
+            {
+                // fvMesh::Vsc()/Vsc0(): on a moving mesh the sub-cycle's
+                // volumes lie between V0 and V.
+                const double t0 = time_->value() - time_->deltaT();
+                const fv::mules::SubCycleVolumes vsc(ctx, (ts - t0) / time_->deltaT(),
+                                                     ((ts - dtsd) - t0) / time_->deltaT());
+                alphaEqn(dts, finalIter);
+            }
             const scalar w = dts / dt;
             if (trackAlphaPhiMean_) {
                 scalar* m = alphaPhiMean_.data();
@@ -580,6 +643,8 @@ void InterSolver::solveAlpha(bool finalIter) {
             parallel_for(nf, VELA_LAMBDA(label f) { s[f] += w * r[f]; });
         }
         interfaceTime_.reset();
+        reg.setTime(time_->value());
+        reg.setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         rhoPhi_->values() = std::move(sum.values());
         // The step's old time is the value at its start again.
         alphaOld_ = alphaStepOld_.clone();
@@ -1037,23 +1102,25 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         // divDevRhoReff: - div((rho nuEff) dev2(T(grad(U)))) - laplacian(rho nuEff, U).
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
-        fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
-        {
-            const scalar* mi = rhoNu_->internal().data();
-            const scalar* mb = rhoNu_->boundary().data();
-            const Tensor* gi = gradU.internal().data();
-            const Tensor* gb = gradU.boundary().data();
-            Tensor* ti = tau.internal().data();
-            Tensor* tb = tau.boundary().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
-            parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
-            if (ctx.nGhosts() > 0) tau.updateGhosts();
+        if (!addPhaseStresses(*M, gradU)) {
+            fv::volTensorField tau(ctx, "((rho*nuEff)*dev2(T(grad(U))))", Tensor{}, "calculated");
+            {
+                const scalar* mi = rhoNu_->internal().data();
+                const scalar* mb = rhoNu_->boundary().data();
+                const Tensor* gi = gradU.internal().data();
+                const Tensor* gb = gradU.boundary().data();
+                Tensor* ti = tau.internal().data();
+                Tensor* tb = tau.boundary().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
+                parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
+                if (ctx.nGhosts() > 0) tau.updateGhosts();
+            }
+            auto divTau = fv::fvc::div(tau);
+            fv::fvVectorMatrix L =
+                -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
+            L.addSource(divTau.internal(), 1);
+            *M += L;
         }
-        auto divTau = fv::fvc::div(tau);
-        fv::fvVectorMatrix L =
-            -fv::fvm::laplacian(*rhoNu_, U, schemes_.laplacian("laplacian((rho*nuEff)," + U.name() + ")"), gs);
-        L.addSource(divTau.internal(), 1);
-        *M += L;
     }
     fvOptions_->addSup(*M);  // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), finalIter);
