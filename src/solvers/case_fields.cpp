@@ -376,6 +376,68 @@ io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldDa
     return out;
 }
 
+template <class T>
+io::FieldData cellFieldData(const fv::FvContext& ctx, const std::string& name, const io::DimensionSet& dims,
+                            const std::vector<T>& cells, const std::vector<T>& boundary) {
+    io::FieldData out;
+    out.name = name;
+    out.className = FieldTraits<T>::nComponents == 1 ? "volScalarField" : "volVectorField";
+    out.nComponents = FieldTraits<T>::nComponents;
+    out.dimensions = dims;
+    out.internalUniform = false;
+    for (label c = 0; c < ctx.nCells(); ++c) appendDoubles(out.internal, cells[static_cast<std::size_t>(c)]);
+    const auto& patches = ctx.patches();
+    const label nInt = ctx.nInternalFaces();
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        io::PatchFieldData pd;
+        pd.name = patches[i].name;
+        pd.type = isConstraint(patches[i].type) ? patches[i].type : "calculated";
+        pd.hasValue = writesValue(pd.type);
+        pd.valueUniform = false;
+        if (pd.hasValue) {
+            for (label f = 0; f < patches[i].size; ++f) {
+                const auto k = static_cast<std::size_t>(patches[i].start - nInt + f);
+                appendDoubles(pd.value, k < boundary.size() ? boundary[k] : T{});
+            }
+        }
+        out.patches.push_back(std::move(pd));
+    }
+    return out;
+}
+
+template <class T>
+void readCellFieldValues(const fv::FvContext& ctx, const io::FieldData& data, std::vector<T>& cells,
+                         std::vector<T>& boundary) {
+    constexpr int nc = FieldTraits<T>::nComponents;
+    if (data.nComponents != nc) throw std::runtime_error("field " + data.name + ": wrong number of components");
+    const auto at = [](const std::vector<double>& d, std::size_t k) {
+        T v{};
+        scalar* x = reinterpret_cast<scalar*>(&v);
+        for (int j = 0; j < nc; ++j) x[j] = static_cast<scalar>(d[nc * k + static_cast<std::size_t>(j)]);
+        return v;
+    };
+    const auto in = data.internalValues(static_cast<std::size_t>(ctx.nCells()));
+    cells.assign(static_cast<std::size_t>(ctx.nCells()), T{});
+    for (std::size_t c = 0; c < cells.size(); ++c) cells[c] = at(in, c);
+    const label nInt = ctx.nInternalFaces();
+    boundary.assign(static_cast<std::size_t>(ctx.nBoundaryFaces()), T{});
+    const auto& patches = ctx.patches();
+    for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
+        if (patches[i].type == "empty") continue;
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
+        for (std::size_t k = 0; k < pv.size() / nc; ++k)
+            boundary[static_cast<std::size_t>(patches[i].start - nInt) + k] = at(pv, k);
+    }
+}
+
+template io::FieldData cellFieldData<scalar>(const fv::FvContext&, const std::string&, const io::DimensionSet&,
+                                             const std::vector<scalar>&, const std::vector<scalar>&);
+template io::FieldData cellFieldData<Vec3>(const fv::FvContext&, const std::string&, const io::DimensionSet&,
+                                           const std::vector<Vec3>&, const std::vector<Vec3>&);
+template void readCellFieldValues<scalar>(const fv::FvContext&, const io::FieldData&, std::vector<scalar>&,
+                                          std::vector<scalar>&);
+template void readCellFieldValues<Vec3>(const fv::FvContext&, const io::FieldData&, std::vector<Vec3>&,
+                                        std::vector<Vec3>&);
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<scalar> makeOldTimeField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<Vec3> makeOldTimeField<Vec3>(const fv::FvContext&, const io::FieldData&);

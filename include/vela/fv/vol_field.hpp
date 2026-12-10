@@ -130,7 +130,19 @@ public:
         scalar coef = 1, offCentre = 0;
         long long index = -1;  // timeIndex() of the last update
         long long steps = 0;
+        // Read from a restart's ddt0(<name>) file (OpenFOAM's DDt0Field read
+        // constructor: full off-centring from the first step, ddt0 advanced
+        // at its first use).
+        bool restarted = false;
     };
+    // Restart state: ddt0 values on the cells and boundary faces.
+    void setCrankNicolsonRestart(Array<T> ddt0, Array<T> ddt0Boundary) {
+        cn_.ddt0 = std::move(ddt0);
+        cn_.ddt0Boundary = std::move(ddt0Boundary);
+        cn_.steps = 2;
+        cn_.index = -1;
+        cn_.restarted = true;
+    }
     // Advanced by fvm::crankNicolsonState() (on every call from the second
     // step on, as OpenFOAM v1912 does).
     CrankNicolson& crankNicolsonState() { return cn_; }

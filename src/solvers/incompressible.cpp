@@ -913,13 +913,18 @@ void IncompressibleSolver::readRestartOldTimes() {
     if (phi_ && case_.hasField(phi_->name() + "_0", t)) {
         phiOld_ = makeSurfaceField(*ctx_, case_.readField(phi_->name() + "_0", t)).values().clone();
         nOldPhi_ = 1;
+        cnCorrFirstAdvance_ = 0;  // v1912 writes a phi_0 it read from the first step on
     }
+    readCrankNicolsonRestart();
     readExtraRestartOldTimes();
 }
 
 bool IncompressibleSolver::ddtBackward(const std::string& field) const {
     const io::Dictionary* d = schemes_.dict().findDict("ddtSchemes");
     if (!d) return false;
+    const auto twoLevels = [](fv::DdtScheme::Kind k) {
+        return k == fv::DdtScheme::Kind::backward || k == fv::DdtScheme::Kind::CrankNicolson;
+    };
     bool explicitEntry = false, backward = false;
     for (const std::string& key : d->keys()) {
         if (key == "default" || key.rfind("ddt(", 0) != 0 || key.back() != ')') continue;
@@ -927,10 +932,104 @@ bool IncompressibleSolver::ddtBackward(const std::string& field) const {
         const std::size_t c = args.rfind(',');
         if ((c == std::string::npos ? args : args.substr(c + 1)) != field) continue;
         explicitEntry = true;
-        backward = backward || schemes_.ddt(key).kind == fv::DdtScheme::Kind::backward;
+        backward = backward || twoLevels(schemes_.ddt(key).kind);
     }
     if (explicitEntry) return backward;
-    return d->found("default") && schemes_.ddt("default").kind == fv::DdtScheme::Kind::backward;
+    return d->found("default") && twoLevels(schemes_.ddt("default").kind);
+}
+
+bool IncompressibleSolver::ddtCrankNicolson(const std::string& field) const {
+    const io::Dictionary* d = schemes_.dict().findDict("ddtSchemes");
+    if (!d) return false;
+    bool explicitEntry = false, cn = false;
+    for (const std::string& key : d->keys()) {
+        if (key == "default" || key.rfind("ddt(", 0) != 0 || key.back() != ')') continue;
+        const std::string args = key.substr(4, key.size() - 5);
+        const std::size_t c = args.rfind(',');
+        if ((c == std::string::npos ? args : args.substr(c + 1)) != field) continue;
+        explicitEntry = true;
+        cn = cn || schemes_.ddt(key).kind == fv::DdtScheme::Kind::CrankNicolson;
+    }
+    if (explicitEntry) return cn;
+    return d->found("default") && schemes_.ddt("default").kind == fv::DdtScheme::Kind::CrankNicolson;
+}
+
+namespace {
+io::DimensionSet perTime(io::DimensionSet d) {
+    d.exponents[2] -= 1;
+    return d;
+}
+}  // namespace
+
+void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& data) const {
+    // DDt0Field: AUTO_WRITE from the step that creates it (zero in that
+    // step), cell and boundary values.
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const std::size_t n = data.size();
+    std::vector<std::string> have;
+    for (const io::FieldData& d : data) have.push_back(d.name);
+    const auto add = [&](io::FieldData d) {
+        if (std::find(have.begin(), have.end(), d.name) != have.end()) return;
+        have.push_back(d.name);
+        data.push_back(std::move(d));
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::string name = data[i].name;
+        const std::string key = "ddt0(" + name + ")";
+        if (const auto* f = reg.scalarField(name); f && f->name() == name && f->crankNicolsonState().steps > 0) {
+            const auto& cn = f->crankNicolsonState();
+            add(cellFieldData<scalar>(*ctx_, key, perTime(data[i].dimensions), cn.ddt0.toHost(),
+                                      cn.ddt0Boundary.toHost()));
+        } else if (const auto* v = reg.vectorField(name);
+                   v && v->name() == name && v->crankNicolsonState().steps > 0) {
+            const auto& cn = v->crankNicolsonState();
+            add(cellFieldData<Vec3>(*ctx_, key, perTime(data[i].dimensions), cn.ddt0.toHost(),
+                                    cn.ddt0Boundary.toHost()));
+        }
+    }
+    if (cnCorrSteps_ > 0 && U_ && phi_) {
+        const io::DimensionSet dU = perTime(Udata_.dimensions);
+        add(cellFieldData<Vec3>(*ctx_, "ddtCorrDdt0(" + U_->name() + ")", dU, cnCorrU_.toHost(), cnCorrUB_.toHost()));
+        fv::surfaceScalarField d(*ctx_, "ddtCorrDdt0(" + phi_->name() + ")");
+        d.values() = cnCorrPhi_.clone();
+        io::DimensionSet dp = dimensions(0, 3, -1);
+        for (const io::FieldData& x : data)
+            if (x.name == phi_->name()) dp = x.dimensions;
+        add(toFieldData(d, perTime(dp)));
+    }
+}
+
+void IncompressibleSolver::readCrankNicolsonRestart() {
+    const std::string& t = startTimeName_;
+    const fv::FieldRegistry& reg = ctx_->registry();
+    const auto seed = [&](auto& fields, auto tag) {
+        for (const auto& [name, f] : fields) {
+            if (!f || f->name() != name || !case_.hasField("ddt0(" + name + ")", t)) continue;
+            using F = std::remove_const_t<std::remove_pointer_t<std::decay_t<decltype(f)>>>;
+            using T = decltype(tag);
+            std::vector<T> c, b;
+            readCellFieldValues<T>(*ctx_, case_.readField("ddt0(" + name + ")", t), c, b);
+            Array<T> ca, ba;
+            ca.assign(c);
+            ba.assign(b);
+            const_cast<F&>(*f).setCrankNicolsonRestart(std::move(ca), std::move(ba));
+        }
+    };
+    seed(reg.scalarFields(), scalar{});
+    seed(reg.vectorFields(), Vec3{});
+    if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) &&
+        case_.hasField("ddtCorrDdt0(" + phi_->name() + ")", t)) {
+        std::vector<Vec3> c, b;
+        readCellFieldValues<Vec3>(*ctx_, case_.readField("ddtCorrDdt0(" + U_->name() + ")", t), c, b);
+        cnCorrU_.assign(c);
+        cnCorrUB_.assign(b);
+        cnCorrPhi_ = makeSurfaceField(*ctx_, case_.readField("ddtCorrDdt0(" + phi_->name() + ")", t)).values().clone();
+        // The read DDt0Field: full off-centring from the first step, advanced
+        // at its first use.
+        cnCorrSteps_ = 2;
+        cnCorrIndex_ = -1;
+        cnCorrRestarted_ = true;
+    }
 }
 
 void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
@@ -945,8 +1044,13 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
             data.push_back(toOldTimeFieldData(*v, data[i]));
         }
     }
-    // ddtCorr keeps two old fluxes with a backward ddt(U).
-    if (phi_ && U_ && nOldPhi_ >= 1 && ddtBackward(U_->name())) {
+    // ddtCorr keeps two old fluxes with a backward ddt(U); with
+    // Crank-Nicolson phi's old-old level appears at the flux correction's
+    // first advance, and phi_0 is written from the step after it.
+    const bool cnPhi0 = ddtCrankNicolson(U_ ? U_->name() : std::string()) && cnCorrFirstAdvance_ >= 0 &&
+                        time_->timeIndex() > cnCorrFirstAdvance_;
+    if (phi_ && U_ && nOldPhi_ >= 1 && ddtBackward(U_->name()) &&
+        (!ddtCrankNicolson(U_->name()) || cnPhi0)) {
         for (std::size_t i = 0; i < n; ++i) {
             if (data[i].name != phi_->name()) continue;
             fv::surfaceScalarField phi0(*ctx_, phi_->name() + "_0");
@@ -957,6 +1061,7 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
             break;
         }
     }
+    appendCrankNicolsonData(data);
 }
 
 void IncompressibleSolver::storeOldTimes() {
@@ -1017,16 +1122,19 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
         }
     }
     if (cnCorrSteps_ == 1) return;
+    if (cnCorrFirstAdvance_ < 0) cnCorrFirstAdvance_ = U.timeIndex();
     const scalar c = dt0 > 0 ? (cnCorrSteps_ == 2 ? scalar(1) : 1 + psi) / dt0 : scalar(0);
     const scalar keep = -psi;
     {
         Vec3* d = cnCorrU_.data();
+        // After a restart without U_0 the old-old level is a copy of the old.
+        const bool two = U.nOldTimes() >= 2;
         const Vec3* o = U.oldTime().data();
-        const Vec3* oo = U.oldOldTime().data();
+        const Vec3* oo = two ? U.oldOldTime().data() : o;
         parallel_for(nc, VELA_LAMBDA(label i) { d[i] = c * (o[i] - oo[i]) + keep * d[i]; });
         Vec3* db = cnCorrUB_.data();
         const Vec3* ob = U.oldTimeBoundary().data();
-        const Vec3* oob = U.oldOldTimeBoundary().data();
+        const Vec3* oob = two ? U.oldOldTimeBoundary().data() : ob;
         parallel_for(nb, VELA_LAMBDA(label i) { db[i] = c * (ob[i] - oob[i]) + keep * db[i]; });
     }
     {

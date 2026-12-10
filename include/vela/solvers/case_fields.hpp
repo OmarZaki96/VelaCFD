@@ -41,6 +41,17 @@ fv::VolField<T> makeOldTimeField(const fv::FvContext& ctx, const io::FieldData& 
 template <class T>
 io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written);
 
+// Crank-Nicolson restart state (OpenFOAM's DDt0Field "ddt0(...)" files): a
+// volume field with "calculated" patches from cell and boundary values (one
+// per FvMesh boundary face; empty: the patch values are written as zero),
+// and the cell and boundary values of such a file.
+template <class T>
+io::FieldData cellFieldData(const fv::FvContext& ctx, const std::string& name, const io::DimensionSet& dims,
+                            const std::vector<T>& cells, const std::vector<T>& boundary);
+template <class T>
+void readCellFieldValues(const fv::FvContext& ctx, const io::FieldData& data, std::vector<T>& cells,
+                         std::vector<T>& boundary);
+
 // Face flux field (phi): read values from a surfaceScalarField file, and
 // write them back with "calculated" patches.
 fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::FieldData& data);

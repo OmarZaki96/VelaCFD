@@ -292,9 +292,15 @@ public:
     void readRestartOldTimes();
     // For solvers that keep old levels outside the registered fields.
     virtual void readExtraRestartOldTimes() {}
-    // True if a ddt term of `field` uses the backward scheme (OpenFOAM then
-    // keeps two old levels and writes <field>_0).
+    // True if a ddt term of `field` uses the backward or the Crank-Nicolson
+    // scheme (OpenFOAM then keeps two old levels and writes <field>_0).
     bool ddtBackward(const std::string& field) const;
+    bool ddtCrankNicolson(const std::string& field) const;
+    // Crank-Nicolson restart state (OpenFOAM's ddt0(<field>),
+    // ddtCorrDdt0(U), ddtCorrDdt0(phi)): written with the fields and read
+    // back by readRestartOldTimes.
+    void appendCrankNicolsonData(std::vector<io::FieldData>& data) const;
+    void readCrankNicolsonRestart();
     // The <name>_0 files of the written fields that keep two old levels.
     virtual void appendOldTimeData(std::vector<io::FieldData>& data) const;
     // Crank-Nicolson history of the pressure equation's flux correction
@@ -581,6 +587,11 @@ protected:
     Array<Vec3> cnCorrU_, cnCorrUB_;
     Array<scalar> cnCorrPhi_;
     long long cnCorrIndex_ = -1, cnCorrSteps_ = 0;
+    // Crank-Nicolson flux correction: the time index of its first advance
+    // (v1912 creates phi's old-old level there, and writes phi_0 from the
+    // next step on), or 0 after a restart that read phi_0.
+    long long cnCorrFirstAdvance_ = -1;
+    bool cnCorrRestarted_ = false;
     std::unique_ptr<fv::FvContext> ctx_;
     fv::FvSchemes schemes_;
     std::unique_ptr<RunTime> time_;

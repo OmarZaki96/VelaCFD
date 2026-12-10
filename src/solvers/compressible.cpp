@@ -568,7 +568,7 @@ bool CompressibleSolver::crankNicolson(const std::string& term) const {
     return schemes_.ddt(term).kind == fv::DdtScheme::Kind::CrankNicolson;
 }
 
-CnStep CompressibleSolver::cnStep(const std::string& term, long long start) const {
+CnStep CompressibleSolver::cnStep(const std::string& term, long long start, long long index) const {
     // CrankNicolsonDdtScheme: coef_ = 1 + ocCoeff after the step that
     // created ddt0 (1 in it), coef0_ = 1 + ocCoeff from the second step
     // after it. evaluate(ddt0) compares the time index of ddt0 with the
@@ -583,7 +583,7 @@ CnStep CompressibleSolver::cnStep(const std::string& term, long long start) cons
     const scalar dt0 = static_cast<scalar>(time_->deltaT0());
     st.rDtCoef0 = (ti > start + 1 ? 1 + oc : scalar(1)) / (dt0 > 0 ? dt0 : static_cast<scalar>(time_->deltaT()));
     st.oc = oc;
-    st.evaluate = ti != start;
+    st.evaluate = ti != index;
     return st;
 }
 
@@ -596,6 +596,7 @@ CnDdt0<T>& cnState(std::map<std::string, CnDdt0<T>>& m, const std::string& key, 
     fillArray(z.c, nc, T{});
     fillArray(z.b, nb, T{});
     z.start = ti;
+    z.index = ti;
     return z;
 }
 }  // namespace
@@ -717,6 +718,7 @@ io::FieldData oldLevelData(const fv::FvContext& ctx, const TimeLevels<T>& levels
 
 void CompressibleSolver::readExtraRestartOldTimes() {
     const std::string& t = startTimeName_;
+    readCrankNicolsonMaps();
     const bool hasU0 = seedLevels(*ctx_, case_, t, U0_, *U_);
     if (hasU0 && K_) {
         // createK.H: K's old levels are 0.5*magSqr of U's (both U_0 here).
@@ -748,10 +750,124 @@ void CompressibleSolver::readExtraRestartOldTimes() {
         scaledDifference(f, pt_->internal(), l.c0, ctx_->nCells(), dpdt_->internal());
         scaledDifference(f, pt_->boundary(), l.b0, ctx_->nBoundaryFaces(), dpdt_->boundary());
     }
+    // Crank-Nicolson: dpdt = rDtCoef*(p - p_0) - oc*ddt0(p) at creation, no
+    // advance of ddt0(p) in the start step (a read ddt0(p) is off-centred).
+    if (transient_ && dpdt_ && thermo_->dpdt() && !meshDynamic() && setup_.region.empty() &&
+        crankNicolson("ddt(p)") && (hasPt0 || case_.hasField("ddt0(p)", t))) {
+        const CnDdt0<scalar>& z = cnScalar("ddt0(p)", ctx_->nBoundaryFaces());
+        const CnStep st = cnStep("ddt(p)", z.start, z.index);
+        const TimeLevels<scalar>& l = ptLevels();
+        const bool old = hasPt0;
+        const auto set = [&](const Array<scalar>& x, const Array<scalar>& x0, const Array<scalar>& d0, label n,
+                             Array<scalar>& out) {
+            const scalar* px = x.data();
+            const scalar* p0 = old ? x0.data() : px;
+            const scalar* pd = d0.size() >= n ? d0.data() : nullptr;
+            scalar* po = out.data();
+            const scalar a = st.rDtCoef, oc = st.oc;
+            parallel_for(n, VELA_LAMBDA(label i) { po[i] = a * (px[i] - p0[i]) - (pd ? oc * pd[i] : scalar(0)); });
+        };
+        set(pt_->internal(), l.c0, z.c, ctx_->nCells(), dpdt_->internal());
+        set(pt_->boundary(), l.b0, z.b, ctx_->nBoundaryFaces(), dpdt_->boundary());
+    }
     if (case_.hasField(phi_->name() + "_0", t)) {
         phi0_ = makeSurfaceField(*ctx_, case_.readField(phi_->name() + "_0", t)).values().clone();
         phi00_ = phi0_.clone();
         hasPhi0_ = hasPhi00_ = true;
+    }
+}
+
+namespace {
+// Dimensions of a Crank-Nicolson state "ddt0(a)", "ddt0(a,b)" or
+// "ddtCorrDdt0(...)": the product of its arguments' dimensions per second.
+io::DimensionSet cnDimensions(const std::string& key, const std::vector<io::FieldData>& data) {
+    const std::size_t a = key.find('('), e = key.rfind(')');
+    const std::string args = key.substr(a + 1, e - a - 1);
+    const auto of = [&](const std::string& name) {
+        for (const io::FieldData& d : data)
+            if (d.name == name) return d.dimensions;
+        if (name == "rho") return dimensions(1, -3, 0);
+        if (name == "K" || name == "h" || name == "e") return dimensions(0, 2, -2);
+        if (name == "phi") return dimensions(1, 0, -1);
+        if (name == "U") return dimensions(0, 1, -1);
+        if (name == "p") return dimensions(1, -1, -2);
+        return io::DimensionSet{};
+    };
+    io::DimensionSet out;
+    std::size_t b = 0;
+    while (b <= args.size()) {
+        std::size_t c = args.find(',', b);
+        if (c == std::string::npos) c = args.size();
+        const io::DimensionSet d = of(args.substr(b, c - b));
+        for (std::size_t i = 0; i < out.exponents.size(); ++i) out.exponents[i] += d.exponents[i];
+        b = c + 1;
+    }
+    out.exponents[2] -= 1;
+    return out;
+}
+}  // namespace
+
+void CompressibleSolver::appendCrankNicolsonMaps(std::vector<io::FieldData>& data) const {
+    // DDt0Field: AUTO_WRITE from its creation (OpenFOAM writes the boundary
+    // values too; those Vela does not track are written as zero: they are
+    // not read back by either code). These replace any generic ddt0 entry
+    // of the same name (a field seeded from a file but never advanced).
+    const std::vector<io::FieldData> base = data;
+    const auto put = [&](io::FieldData d) {
+        for (io::FieldData& x : data)
+            if (x.name == d.name) {
+                x = std::move(d);
+                return;
+            }
+        data.push_back(std::move(d));
+    };
+    for (const auto& [key, z] : cnScalar_) {
+        if (key == "ddtCorrDdt0(phi)") {
+            fv::surfaceScalarField d(*ctx_, key);
+            d.values() = z.c.clone();
+            put(toFieldData(d, cnDimensions(key, base)));
+        } else {
+            put(cellFieldData<scalar>(*ctx_, key, cnDimensions(key, base), z.c.toHost(), z.b.toHost()));
+        }
+    }
+    for (const auto& [key, z] : cnVector_)
+        put(cellFieldData<Vec3>(*ctx_, key, cnDimensions(key, base), z.c.toHost(), z.b.toHost()));
+}
+
+void CompressibleSolver::readCrankNicolsonMaps() {
+    // A DDt0Field read on a restart: off-centred from the first step (start
+    // -2), advanced at every use except in the start step itself.
+    const std::string& t = startTimeName_;
+    const long long run = time_->startTimeIndex();
+    std::vector<std::string> scalars = {"ddt0(rho)", "ddt0(p)", "ddt0(rho,K)", "ddt0(rho,h)", "ddt0(rho,e)",
+                                        "ddtCorrDdt0(phi)"};
+    for (const auto& [name, f] : ctx_->registry().scalarFields())
+        if (f && f->name() == name) scalars.push_back("ddt0(rho," + name + ")");
+    for (const std::string& key : scalars) {
+        if (!case_.hasField(key, t)) continue;
+        CnDdt0<scalar>& z = cnScalar_[key];
+        if (key == "ddtCorrDdt0(phi)") {
+            z.c = makeSurfaceField(*ctx_, case_.readField(key, t)).values().clone();
+        } else {
+            std::vector<scalar> c, b;
+            readCellFieldValues<scalar>(*ctx_, case_.readField(key, t), c, b);
+            z.c.assign(c);
+            // Only ddt0(p) keeps boundary values (dpdt).
+            if (key == "ddt0(p)") z.b.assign(b);
+            else z.b = Array<scalar>();
+        }
+        z.start = -2;
+        z.index = run;
+    }
+    for (const char* key : {"ddt0(rho,U)", "ddtCorrDdt0(rho,U)"}) {
+        if (!case_.hasField(key, t)) continue;
+        CnDdt0<Vec3>& z = cnVector_[key];
+        std::vector<Vec3> c, b;
+        readCellFieldValues<Vec3>(*ctx_, case_.readField(key, t), c, b);
+        z.c.assign(c);
+        z.b = Array<Vec3>();
+        z.start = -2;
+        z.index = run;
     }
 }
 
@@ -782,6 +898,7 @@ void CompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) con
             data.push_back(std::move(d));
         }
     }
+    appendCrankNicolsonMaps(data);
 }
 
 void CompressibleSolver::reloadExtraFields(const std::string& t) {
@@ -942,7 +1059,7 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
             const Vec3* d0 = nullptr;
             if (cn) {
                 CnDdt0<Vec3>& z = cnVector("ddt0(rho,U)", 0);
-                st = cnStep("ddt(rho,U)", z.start);
+                st = cnStep("ddt(rho,U)", z.start, z.index);
                 if (st.evaluate)
                     cnAdvance(z.c, ctx.nCells(), st.rDtCoef0, st.oc, r0, u0, rho0_.c00.data(), U0_.c00.data());
                 d0 = z.c.data();
@@ -1032,7 +1149,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                 const scalar* d0 = nullptr;
                 if (cn) {
                     CnDdt0<scalar>& z = cnScalar("ddt0(rho," + hn + ")", 0);
-                    st = cnStep(hTerm, z.start);
+                    st = cnStep(hTerm, z.start, z.index);
                     if (st.evaluate) cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, h0, rho0_.c00.data(), he0_.c00.data());
                     d0 = z.c.data();
                 }
@@ -1071,7 +1188,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                     // fvc form: the old-old levels are first needed (and
                     // created) when ddt0 is first advanced.
                     CnDdt0<scalar>& z = cnScalar("ddt0(rho,K)", 0);
-                    st = cnStep("ddt(rho,K)", z.start);
+                    st = cnStep("ddt(rho,K)", z.start, z.index);
                     if (st.evaluate) {
                         rho0_.ensure00();
                         K0_.ensure00();
@@ -1194,7 +1311,7 @@ void CompressibleSolver::solveContinuity() {
     const scalar* d0 = nullptr;
     if (cn) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho)", 0);
-        st = cnStep("ddt(rho)", z.start);
+        st = cnStep("ddt(rho)", z.start, z.index);
         if (st.evaluate) cnAdvance<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, r0, nullptr, rho0_.c00.data());
         d0 = z.c.data();
     }
@@ -1810,8 +1927,8 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     if (cn) {
         CnDdt0<Vec3>& z = cnVector("ddtCorrDdt0(rho,U)", 0);
         CnDdt0<scalar>& zp = cnScalar("ddtCorrDdt0(phi)", 0);
-        st = cnStep("ddt(rho,U)", z.start);
-        const CnStep sp = cnStep("ddt(rho,U)", zp.start);
+        st = cnStep("ddt(rho,U)", z.start, z.index);
+        const CnStep sp = cnStep("ddt(rho,U)", zp.start, zp.index);
         if (st.evaluate) {
             U0_.ensure00();
             rho0_.ensure00();
@@ -1989,7 +2106,7 @@ void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& 
     const scalar* d0p = nullptr;
     if (cnr) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho)", 0);
-        sr = cnStep("ddt(rho)", z.start);
+        sr = cnStep("ddt(rho)", z.start, z.index);
         if (sr.evaluate) {
             rho0_.ensure00();
             cnAdvance<scalar>(z.c, nc, sr.rDtCoef0, sr.oc, nullptr, r0, nullptr, rho0_.c00.data());
@@ -1998,7 +2115,7 @@ void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& 
     }
     if (cnp) {
         CnDdt0<scalar>& z = cnScalar("ddt0(p)", nb);
-        sp = cnStep("ddt(p)", z.start);
+        sp = cnStep("ddt(p)", z.start, z.index);
         if (sp.evaluate) {
             cnAdvance<scalar>(z.c, nc, sp.rDtCoef0, sp.oc, nullptr, pp0, nullptr, p0_.c00.data());
             cnAdvance<scalar>(z.b, nb, sp.rDtCoef0, sp.oc, nullptr, p0_.b0.data(), nullptr, p0_.b00.data());
@@ -2080,7 +2197,7 @@ void CompressibleSolver::updateDpdt() {
     if (crankNicolson("ddt(p)")) {
         // fvc::ddt(p) = rDtCoef*(p - p0) - oc*ddt0(p), cells and boundary.
         CnDdt0<scalar>& z = cnScalar("ddt0(p)", nb);
-        const CnStep st = cnStep("ddt(p)", z.start);
+        const CnStep st = cnStep("ddt(p)", z.start, z.index);
         if (st.evaluate) {
             pt0.ensure00();
             cnAdvance<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, pp0, nullptr, pt0.c00.data());
@@ -2432,7 +2549,7 @@ void CompressibleSolver::addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<
                                          "localEuler are)");
     } else if (cn) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho," + psi.name() + ")", 0);
-        st = cnStep(term, z.start);
+        st = cnStep(term, z.start, z.index);
         if (st.evaluate) cnAdvance(z.c, ctx_->nCells(), st.rDtCoef0, st.oc, r0, f0, rho0_.c00.data(), f00);
         d0 = z.c.data();
     }

@@ -120,8 +120,28 @@ turbulence fields with backward ddt, and p, rho and p_rgh in the compressible
 and buoyant solvers), so either code can restart from the other's output.
 `tests/solvers/restart_validation.sh` checks this on pimpleFoam (laminar and
 kEpsilon), rhoPimpleFoam, buoyantPimpleFoam and buoyantBoussinesqPimpleFoam.
-The VOF and Euler-Euler solvers accept only Euler and Crank-Nicolson ddt, so
-they have no `_0` files to read.
+The Euler-Euler solvers accept only Euler ddt, so they have no `_0` files to
+read.
+
+Restarts with a `CrankNicolson` time scheme follow v1912 too. Besides the
+`_0` files, the scheme keeps its off-centred time derivative of each term in
+a `ddt0(...)` field, written from the step that creates it: `ddt0(U)`,
+`ddt0(k)` and the flux correction's `ddtCorrDdt0(U)` and `ddtCorrDdt0(phi)` in
+pimpleFoam and buoyantBoussinesqPimpleFoam; `ddt0(rho,U)`, `ddt0(rho,h)`,
+`ddt0(rho,K)`, `ddt0(rho)`, `ddt0(p)` and `ddtCorrDdt0(rho,U)` in
+rhoPimpleFoam; `ddt0(rho,U)` in interFoam (whose alpha equation restarts from
+`alphaPhi0.<phase>`). A `ddt0` field read on a restart is off-centred from
+the first step and advanced at its first use in it, as v1912's read
+`DDt0Field` (without the file the scheme starts afresh: coefficient 1 and a
+zero derivative). rhoPimpleFoam's `dpdt` at the start is `fvc::ddt(p)` with
+the read `ddt0(p)`, not advanced in the start step. Boundary values of the
+`ddt0` fields that no term uses are written as zero. v1912's Crank-Nicolson
+restart is not always identical to its uninterrupted run (pimpleFoam
+restarted at its second step: `phi_0` is first written at the third), so the
+gate compares both codes' restarts with each other. The same script covers
+the Crank-Nicolson cases (channel laminar and kEpsilon, sineWaveDamping,
+hotRoom Boussinesq, damBreak). buoyantPimpleFoam does not accept
+Crank-Nicolson in VelaCFD.
 
 ## Compatibility testing
 

@@ -61,10 +61,10 @@ estimate = 1010
 
 [[gate]]
 name = "restart"
-title = "Restarts with backward ddt (old-time _0 files) against OpenFOAM"
+title = "Restarts with backward and Crank-Nicolson ddt (_0 and ddt0 files) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/restart_validation.sh"
-estimate = 120
+estimate = 200
 
 [[gate]]
 name = "compressible-1"

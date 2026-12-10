@@ -87,6 +87,10 @@ template <class T>
 struct CnDdt0 {
     Array<T> c, b;
     long long start = -1;
+    // OpenFOAM's timeIndex() of the DDt0Field: ddt0 is advanced at every
+    // use in a step other than this one (the creation step; the run's start
+    // step for a field read on a restart, whose start is -2).
+    long long index = -1;
 };
 // Coefficients of one Crank-Nicolson term in the current step:
 //   ddt(x) = rDtCoef*(x - x0) - oc*ddt0, with ddt0 first advanced (when
@@ -245,7 +249,10 @@ public:
     // Crank-Nicolson: the state of term key (created zero at its first use)
     // and the coefficients of a use of ddt scheme `term` in this step.
     bool crankNicolson(const std::string& term) const;
-    CnStep cnStep(const std::string& term, long long start) const;
+    CnStep cnStep(const std::string& term, long long start, long long index) const;
+    // Crank-Nicolson restart state: written ddt0 fields, read back on a restart.
+    void appendCrankNicolsonMaps(std::vector<io::FieldData>& data) const;
+    void readCrankNicolsonMaps();
     CnDdt0<scalar>& cnScalar(const std::string& key, label nb);
     CnDdt0<Vec3>& cnVector(const std::string& key, label nb);
     // fvm::ddt(rho, psi) of a model equation (Euler, backward or localEuler).

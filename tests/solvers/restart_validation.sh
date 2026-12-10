@@ -2,7 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Restart gate: restarting from a written time with the backward ddt scheme.
+# Restart gate: restarting from a written time with the backward or the
+# Crank-Nicolson ddt scheme.
 # OpenFOAM v1912 writes the old time level of every field that keeps two
 # (<field>_0: U_0, phi_0, p_0, rho_0, k_0, ...) and reads them back on a
 # restart, so the first step after it is the same second-order step as in
@@ -22,9 +23,11 @@
 #
 # Cases: a laminar channel and the same channel with kEpsilon (pimpleFoam),
 # rhoPimpleFoam sineWaveDamping, buoyantPimpleFoam and
-# buoyantBoussinesqPimpleFoam hotRoom (backward everywhere). The VOF and
-# Euler multiphase solvers support only Euler/Crank-Nicolson so far, where
-# OpenFOAM writes no _0 fields.
+# buoyantBoussinesqPimpleFoam hotRoom (backward everywhere). The *CN cases
+# (KIND=cn) use CrankNicolson 0.9 everywhere: there the scheme's state is in
+# the ddt0(...)/ddtCorrDdt0(...) fields, which step 4 removes instead
+# (channel, channelKEpsilon, sineWaveDamping, hotRoom Boussinesq, interFoam
+# damBreak).
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/restart_validation.sh <build-dir> [work-dir]
 
@@ -78,10 +81,13 @@ restart_case() {
     fd -entry startTime -set 0 "$c/system/controlDict"
     fd -entry endTime -set "$te" "$c/system/controlDict"
     (cd "$c" && $app > log.$app 2>&1) || { echo "  $app failed"; tail "$c/log.$app"; fail=1; return; }
-    local n0
-    n0=$(cd "$c/$tr" && ls -- *_0 2>/dev/null | tr '\n' ' ')
-    echo "  OpenFOAM's old-time files at $tr: ${n0:-none}"
-    [ -n "$n0" ] || { echo "  no _0 files written: the case does not test anything"; fail=1; }
+    # KIND=cn: the Crank-Nicolson ddt0 fields are what the restart must
+    # read (the must-fail control removes them; the _0 files stay).
+    local n0 pat='*_0' what='_0'
+    [ "${KIND:-}" = cn ] && pat='ddt0(* *Ddt0(*' && what='ddt0'
+    n0=$(cd "$c/$tr" && ls -d -- $pat 2>/dev/null | tr '\n' ' ')
+    echo "  OpenFOAM's $what files at $tr: ${n0:-none}"
+    [ -n "$n0" ] || { echo "  no $what files written: the case does not test anything"; fail=1; }
 
     local o="${c}_ofRestart" v="${c}_velaRestart" n="${c}_velaNo0" vc="${c}_vela" vr="${c}_velaSelf" ov="${c}_ofFromVela"
     restart_copy "$c" "$o" "$tr"
@@ -96,14 +102,14 @@ restart_case() {
     done
 
     restart_copy "$c" "$n" "$tr"
-    rm -f "$n/$tr"/*_0
+    (cd "$n/$tr" && rm -f -- $pat)
     "$BUILD/vela" -strict -case "$n" > "$n/log.vela" 2>&1 || { echo "  control run failed"; fail=1; return; }
     if python3 "$COMPARE" "$o/$te" "$n/$te" "$tol" $fields > "$n/compare.txt"; then
-        echo "  must-fail control (no _0 files): PASSED the comparison, so the gate cannot see them"
+        echo "  must-fail control (no $what files): PASSED the comparison, so the gate cannot see them"
         cat "$n/compare.txt"
         fail=1
     else
-        echo "  must-fail control (no _0 files): detected (as required)"
+        echo "  must-fail control (no $what files): detected (as required)"
     fi
 
     rm -rf "${vc:?}"
@@ -213,10 +219,23 @@ if case_on channelKEpsilon; then
     channel "$WORK/channelKEpsilon" 1
     restart_case channelKEpsilon "$WORK/channelKEpsilon" pimpleFoam 0.02 0.05 1e-10 U p k epsilon nut
 fi
+# Crank-Nicolson: ddt0(<field>) and ddtCorrDdt0(U|phi) carry the scheme's
+# state. Restart at step 3 or later (phi_0 is first written at step 3).
+cn() { fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$1/system/fvSchemes"; }
+if case_on channelCN; then
+    channel "$WORK/channelCN" 0
+    cn "$WORK/channelCN"
+    KIND=cn restart_case channelCN "$WORK/channelCN" pimpleFoam 0.03 0.05 1e-10 U p
+fi
+if case_on channelKEpsilonCN; then
+    channel "$WORK/channelKEpsilonCN" 1
+    cn "$WORK/channelKEpsilonCN"
+    KIND=cn restart_case channelKEpsilonCN "$WORK/channelKEpsilonCN" pimpleFoam 0.03 0.05 1e-10 U p k epsilon nut
+fi
 
 # ----------------------------------------------- rhoPimpleFoam sineWaveDamping
-if case_on sineWaveDamping; then
-    c="$WORK/sineWaveDamping"
+sine_wave() { # dir
+    local c=$1
     rm -rf "${c:?}"
     cp -r "$TUT/compressible/rhoPimpleFoam/laminar/sineWaveDamping" "$c"
     chmod -R u+w "$c"
@@ -230,8 +249,46 @@ if case_on sineWaveDamping; then
     fd -entry 'solvers/"(U|h)"' -set "{ solver PBiCGStab; preconditioner DILU; }" "$c/system/fvSolution"
     tight "$c" p pFinal '"rho.*"' '"(U|h)"' '"(U|h)Final"'
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
-    # 250 steps to the restart (a developed wave), 10 after it.
-    restart_case sineWaveDamping "$c" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+}
+# 250 steps to the restart (a developed wave), 10 after it.
+if case_on sineWaveDamping; then
+    sine_wave "$WORK/sineWaveDamping"
+    restart_case sineWaveDamping "$WORK/sineWaveDamping" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+fi
+if case_on sineWaveDampingCN; then
+    sine_wave "$WORK/sineWaveDampingCN"
+    cn "$WORK/sineWaveDampingCN"
+    KIND=cn restart_case sineWaveDampingCN "$WORK/sineWaveDampingCN" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+fi
+
+# ----------------------------------------- interFoam damBreak, Crank-Nicolson
+# ddt0(rho,U), ddtCorrDdt0(U|phi), and the alpha equation's off-centring
+# (fixed time step: 30 steps to the restart, 20 after it).
+dam_break() { # dir
+    local c=$1 k
+    rm -rf "${c:?}"
+    cp -r "$TUT/multiphase/interFoam/laminar/damBreak/damBreak" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/0/alpha.water"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water &&
+        setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    sed -i '/#sinclude/d' "$c/system/controlDict"
+    fd -entry deltaT -set 0.001 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    for k in '"alpha.water.*"' '"pcorr.*"' p_rgh p_rghFinal U; do
+        foamDictionary -entry solvers -keywords "$c/system/fvSolution" 2> /dev/null | grep -qxF -- "$k" || continue
+        fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+}
+if case_on damBreakCN; then
+    dam_break "$WORK/damBreakCN"
+    cn "$WORK/damBreakCN"
+    KIND=cn restart_case damBreakCN "$WORK/damBreakCN" interFoam 0.03 0.05 1e-8 U p_rgh alpha.water
 fi
 
 # -------------------------------------------- buoyant solvers, hotRoom (RAS)
@@ -269,6 +326,11 @@ fi
 if case_on hotRoomBoussinesq; then
     hot_room "$WORK/hotRoomBoussinesq" buoyantBoussinesqPimpleFoam
     restart_case hotRoomBoussinesq "$WORK/hotRoomBoussinesq" buoyantBoussinesqPimpleFoam 10 20 1e-8 U p_rgh T k epsilon
+fi
+if case_on hotRoomBoussinesqCN; then
+    hot_room "$WORK/hotRoomBoussinesqCN" buoyantBoussinesqPimpleFoam
+    cn "$WORK/hotRoomBoussinesqCN"
+    KIND=cn restart_case hotRoomBoussinesqCN "$WORK/hotRoomBoussinesqCN" buoyantBoussinesqPimpleFoam 10 20 1e-8 U p_rgh T k epsilon
 fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

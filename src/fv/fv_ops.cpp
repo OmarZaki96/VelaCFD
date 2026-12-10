@@ -1346,6 +1346,16 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         ++cn_.steps;
         cn_.index = timeIndex_;
     }
+    if (cn_.restarted && f.nOldTimes() < 2 && dt0 > 0) {
+        // A restart without <name>_0: the old-old level is a copy of the
+        // old one, so ddt0 = -offCentre ddt0.
+        const scalar rDt0r = scalar(1) / dt0;
+        advanceDdt0(cn_.ddt0, f.oldTime(), f.oldTime(), 1 + psi, psi, rDt0r);
+        advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldTimeBoundary(), 1 + psi, psi, rDt0r);
+        cn_.coef = 1 + psi;
+        cn_.offCentre = psi;
+        return cn_;
+    }
     if (cn_.steps == 1 || f.nOldTimes() < 2 || dt0 <= 0) {
         zeroArray(cn_.ddt0, f.internal().size());
         zeroArray(cn_.ddt0Boundary, f.boundary().size());

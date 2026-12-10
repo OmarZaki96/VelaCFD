@@ -408,6 +408,19 @@ void InterSolver::initFields() {
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ph[f] * a[f] : scalar(0); });
     }
     alphaPhiCorr0_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi1Corr0", scalar(0));
+
+    // Crank-Nicolson ddt0(rho,U) read on a restart: off-centred from the
+    // first step, advanced in it.
+    const fv::DdtScheme ddtRhoU = schemes_.ddt("ddt(rho,U)");
+    if (ddtRhoU.kind == fv::DdtScheme::Kind::CrankNicolson && case_.hasField("ddt0(rho,U)", startTimeName_)) {
+        std::vector<Vec3> c, b;
+        readCellFieldValues<Vec3>(ctx, case_.readField("ddt0(rho,U)", startTimeName_), c, b);
+        ddt0RhoU_.assign(c);
+        rhoUCoef_ = 1 + ddtRhoU.psi;
+        rhoUOffCentre_ = ddtRhoU.psi;
+        rhoUCnSteps_ = 1;
+        rhoUCnIndex_ = -1;
+    }
 }
 
 const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& name) const {
@@ -429,6 +442,10 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     io::FieldData ap = toFieldData(*alphaPhi10_, dimensions(0, 3, -1));
     ap.name = "alphaPhi0." + phase1_;
     data.push_back(std::move(ap));
+    // Crank-Nicolson ddt(rho,U): its DDt0Field (boundary values untracked:
+    // written as zero, not read back).
+    if (rhoUCnSteps_ > 0)
+        data.push_back(cellFieldData<Vec3>(*ctx_, "ddt0(rho,U)", dimensions(1, -2, -2), ddt0RhoU_.toHost(), {}));
     // initCorrectPhi.H: rAU is written (and read on a restart, or after a
     // refinement, mapped).
     if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
