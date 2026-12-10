@@ -345,6 +345,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_hook_up.cpp
   src/utilities/modify_mesh.cpp
   src/utilities/select_cells.cpp
+  src/utilities/surface_inflate.cpp
   src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp

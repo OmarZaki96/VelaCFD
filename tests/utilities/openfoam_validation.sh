@@ -154,6 +154,12 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   surfaceInflate  `vela surfaceInflate <surface> <distance> <factor>` vs
+#            v1912 surfaceInflate: icospheres, a pair of spheres (OBJ, STL
+#            with two solids), cube pairs with feature edges, an open channel
+#            and a two-region sheet; -featureAngle, -nSmooth,
+#            -checkSelfIntersection, -debug, an endTime cut-off; refusals;
+#            a negative distance and a bad factor stop both; control.
 #   selectCells  `vela selectCells` vs v1912 selectCells: a sphere and a
 #            tetrahedron in fine and coarse boxes, every combination of cut,
 #            inside and outside, nearDistance, several outside points; cellSets
@@ -4042,6 +4048,180 @@ EOF
     echo "ok   steadyParticleTracks: $spt_ok track sets identical"
     spt refuse noAge noAge
     spt control control tracks
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceInflate; then
+    S=$WORK/surface-inflate-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base/system" "$S/base/constant/triSurface"
+    sed -e 's/^endTime .*/endTime 0.05;/' -e 's/^writeInterval .*/writeInterval 2;/' \
+        "$TUT/incompressible/icoFoam/cavity/cavity/system/controlDict" >"$S/base/system/controlDict"
+    # Icospheres (one, and a close pair as OBJ and as STL with two solids),
+    # cube pairs, a two-region sheet and an open U channel.
+    python3 - "$S/base/constant/triSurface" <<'EOF'
+import sys, math, random
+d = sys.argv[1]
+def ico(level, c, r, rot=0.0):
+    t = (1 + 5 ** 0.5) / 2
+    V = [(-1,t,0),(1,t,0),(-1,-t,0),(1,-t,0),(0,-1,t),(0,1,t),(0,-1,-t),(0,1,-t),(t,0,-1),(t,0,1),(-t,0,-1),(-t,0,1)]
+    F = [(0,11,5),(0,5,1),(0,1,7),(0,7,10),(0,10,11),(1,5,9),(5,11,4),(11,10,2),(10,7,6),(7,1,8),
+         (3,9,4),(3,4,2),(3,2,6),(3,6,8),(3,8,9),(4,9,5),(2,4,11),(6,2,10),(8,6,7),(9,8,1)]
+    V = [tuple(x / math.sqrt(sum(y*y for y in v)) for x in v) for v in V]
+    for _ in range(level):
+        mid = {}
+        def m(a, b):
+            k = (min(a,b), max(a,b))
+            if k not in mid:
+                p = [(V[a][i]+V[b][i])/2 for i in range(3)]
+                n = math.sqrt(sum(x*x for x in p)); V.append(tuple(x/n for x in p)); mid[k] = len(V)-1
+            return mid[k]
+        G = []
+        for a,b,cc in F:
+            ab, bc, ca = m(a,b), m(b,cc), m(cc,a)
+            G += [(a,ab,ca),(b,bc,ab),(cc,ca,bc),(ab,bc,ca)]
+        F = G
+    cs, sn = math.cos(rot), math.sin(rot)
+    P = []
+    for x,y,z in V:
+        x, y = cs*x - sn*y, sn*x + cs*y
+        P.append((c[0]+r*x, c[1]+r*y, c[2]+r*z))
+    return P, F
+def box(c, h, n):
+    # closed cube surface, n x n per face, triangulated
+    P, F, idx = [], [], {}
+    def pt(p):
+        k = tuple(round(x, 12) for x in p)
+        if k not in idx: idx[k] = len(P); P.append(p)
+        return idx[k]
+    for ax in range(3):
+        for s in (-1, 1):
+            u, v = [a for a in range(3) if a != ax]
+            for i in range(n):
+                for j in range(n):
+                    q = []
+                    for di, dj in ((0,0),(1,0),(1,1),(0,1)):
+                        p = [0,0,0]; p[ax] = c[ax] + s*h
+                        p[u] = c[u] - h + 2*h*(i+di)/n; p[v] = c[v] - h + 2*h*(j+dj)/n
+                        q.append(pt(tuple(p)))
+                    if (s > 0) == (ax == 1): q = q[::-1]
+                    F += [(q[0],q[1],q[2]),(q[0],q[2],q[3])]
+    return P, F
+def grid(nx, ny, seed):
+    random.seed(seed)
+    P = []
+    for j in range(ny+1):
+        for i in range(nx+1):
+            x, y = i/nx, j/ny
+            P.append((x + 0.01*random.uniform(-1,1)*(0<i<nx), y, 0.15*math.sin(3*x)*math.cos(2*y) + 0.02*random.uniform(-1,1)))
+    F = []
+    for j in range(ny):
+        for i in range(nx):
+            a = j*(nx+1)+i
+            F += [(a,a+1,a+nx+2),(a,a+nx+2,a+nx+1)]
+    return P, F
+def wobj(fn, P, F, groups=None):
+    with open(d+'/'+fn,'w') as f:
+        for p in P: f.write('v %.10g %.10g %.10g\n' % p)
+        if groups is None:
+            for t in F: f.write('f %d %d %d\n' % tuple(x+1 for x in t))
+        else:
+            for g, name in enumerate(groups[0]):
+                f.write('g %s\n' % name)
+                for t, gg in zip(F, groups[1]):
+                    if gg == g: f.write('f %d %d %d\n' % tuple(x+1 for x in t))
+def wstl(fn, P, F, names, reg):
+    with open(d+'/'+fn,'w') as f:
+        for g, name in enumerate(names):
+            f.write('solid %s\n' % name)
+            for t, gg in zip(F, reg):
+                if gg != g: continue
+                f.write(' facet normal 0 0 0\n  outer loop\n')
+                for k in t: f.write('   vertex %.7g %.7g %.7g\n' % P[k])
+                f.write('  endloop\n endfacet\n')
+            f.write('endsolid %s\n' % name)
+P, F = ico(2, (0.5, 0.4, 0.3), 0.25, 0.1); wobj('ball.obj', P, F)
+P1, F1 = ico(2, (0.5, 0.4, 0.3), 0.25, 0.1); P2, F2 = ico(2, (1.0, 0.43, 0.31), 0.24, 0.4)
+n = len(P1); wobj('two.obj', P1 + P2, F1 + [(a+n,b+n,c+n) for a,b,c in F2])
+reg = [0]*len(F1) + [1]*len(F2)
+wstl('two.stl', P1 + P2, F1 + [(a+n,b+n,c+n) for a,b,c in F2], ['left', 'right'], reg)
+P, F = box((0.1, 0.2, 0.3), 0.5, 4); wobj('box.obj', P, F)
+P, F = grid(8, 6, 3); wobj('sheet.obj', P, F, (['lo','hi'], [int(i >= len(F)//2) for i in range(len(F))]))
+Pa, Fa = box((0.0, 0.0, 0.0), 0.3, 3); Pb, Fb = box((0.68, 0.05, 0.02), 0.3, 4)
+n = len(Pa); wobj('boxes.obj', Pa + Pb, Fa + [(a+n,b+n,c+n) for a,b,c in Fb])
+# a U-shaped open channel: inflating pushes the walls into each other
+random.seed(9)
+P = []; nx, ny = 10, 5
+for j in range(ny+1):
+    for i in range(nx+1):
+        s = i/nx; ang = math.pi*s
+        P.append((0.3*math.cos(ang) + 0.005*random.uniform(-1,1)*(0<i<nx), j/ny, -0.3*math.sin(ang)))
+F = []
+for j in range(ny):
+    for i in range(nx):
+        a = j*(nx+1)+i
+        F += [(a,a+nx+2,a+1),(a,a+nx+1,a+nx+2)]
+wobj('channel.obj', P, F)
+EOF
+    cp -r "$S/base" "$S/short"
+    sed -i -e 's/^endTime .*/endTime 0.01;/' -e 's/^writeInterval .*/writeInterval 1;/' "$S/short/system/controlDict"
+    cp -r "$S/base" "$S/runTime"
+    sed -i 's/^writeControl .*/writeControl runTime;/' "$S/runTime/system/controlDict"
+    cp -r "$S/base" "$S/scaled"
+    mkdir -p "$S/scaled/0/triSurface" && echo "dummy" >"$S/scaled/0/triSurface/scale"
+    sfi_ok=0
+    sfi() {  # expect(pass|fail|refuse|control) name base args...
+        local expect=$1 n=$2 base=$3 rc=0 orc=0
+        shift 3
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/$base" "$S/of_$n"
+        cp -r "$S/$base" "$S/vela_$n"
+        local vargs=("$@")
+        [ "$expect" = control ] && vargs[1]=$(python3 -c "print(${2}*1.01)")
+        (cd "$S/vela_$n" && "$BUILD/vela" surfaceInflate "${vargs[@]}" >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   surfaceInflate_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL surfaceInflate_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && surfaceInflate "$@" >../of_$n.log 2>&1) || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   surfaceInflate_$n (both stop)"
+            else echo "FAIL surfaceInflate_$n: expected both to stop, OpenFOAM $orc vela $rc"; fail=1; fi
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL surfaceInflate_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL surfaceInflate_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log" | grep -v '^ExecutionTime') \
+            <(grep -v '^ExecutionTime' "$S/vela_$n.log") >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   surfaceInflate_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceInflate_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then sfi_ok=$((sfi_ok + 1))
+        else echo "$res" | head -5; echo "FAIL surfaceInflate_$n differs"; fail=1; fi
+    }
+    sfi pass ball base ball.obj 0.05 1.5
+    sfi pass ballBig base ball.obj 0.3 1.5
+    sfi pass two base two.obj 0.05 1.5
+    sfi pass twoSmooth base two.obj 0.05 1.5 -nSmooth 2
+    sfi pass twoStl base two.stl 0.06 1.2 -nSmooth 3
+    sfi pass twoSelf base two.obj 0.05 1.5 -checkSelfIntersection -nSmooth 2
+    sfi pass twoDebug base two.obj 0.08 3 -debug
+    sfi pass box base box.obj 0.1 1.5 -featureAngle 30
+    sfi pass boxes base boxes.obj 0.12 1.5
+    sfi pass boxesFeat base boxes.obj 0.12 1.5 -featureAngle 45
+    sfi pass boxesSelf base boxes.obj 0.12 1.5 -featureAngle 45 -checkSelfIntersection
+    sfi pass sheet base sheet.obj 0.08 2 -featureAngle 20 -nSmooth 4
+    sfi pass channel base channel.obj 0.2 1.5 -featureAngle 60 -nSmooth 1
+    sfi pass endTime short two.obj 0.05 1.5 -nSmooth 2
+    echo "ok   surfaceInflate: $sfi_ok inflations identical"
+    sfi refuse runTime runTime two.obj 0.05 1.5
+    sfi refuse scaleField scaled two.obj 0.05 1.5
+    sfi fail negative base two.obj -0.05 1.5
+    sfi fail badFactor base two.obj 0.05 11
+    sfi fail missing base nothere.obj 0.05 1.5
+    sfi control control base two.obj 0.05 1.5 -nSmooth 2
     rm -rf "${S:?}"
 fi
 

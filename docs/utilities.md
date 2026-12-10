@@ -669,6 +669,27 @@ the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
 `-overwrite`) with at least 10 digits. Sliding-interface matches
 (`integral`, the command-line default, and `partial`) are refused.
 
+## surfaceInflate
+
+```bash
+vela surfaceInflate <surface> <distance> <factor> [-case <dir>]
+    [-checkSelfIntersection] [-nSmooth <n>] [-featureAngle <deg>] [-debug]
+```
+
+Runs OpenFOAM's surfaceInflate on `constant/triSurface/<surface>` (OBJ,
+STL or VTK). The points are pushed out by `distance` along OpenFOAM's
+weighted point normals (feature edges use their face normals); each time
+step of `system/controlDict` checks every point's path, extended by the
+safety `factor` (1 to 10), against the moved surface, lowers the scale of
+points that hit it, smooths the scale and the surface around the hits
+and goes on until nothing intersects or `endTime` is reached. The moved
+surface is written to `<time>/triSurface/<surface>` at write times, with
+`uniform/time`; `-debug` writes `isScaledPoint.obj`. The log matches
+OpenFOAM's (except the timing lines). Write controls other than
+`timeStep`, a `scale` field in the start time and surfaces with unused
+points are refused. Validated in the `surfaceInflate` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## selectCells
 
 ```bash

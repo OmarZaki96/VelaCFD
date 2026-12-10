@@ -130,6 +130,7 @@
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_hook_up.hpp"
 #include "vela/utilities/surface_inertia.hpp"
+#include "vela/utilities/surface_inflate.hpp"
 #include "vela/utilities/surface_mesh_extract.hpp"
 #include "vela/utilities/surface_mesh_import.hpp"
 #include "vela/utilities/surface_patch.hpp"
@@ -431,6 +432,7 @@ void printHelp() {
               << "  surfaceHookUp    stitch surfaces along close open edges (surfaceHookUpDict)\n"
               << "  modifyMesh       move, split or collapse mesh elements (modifyMeshDict)\n"
               << "  selectCells      cellSets of cells cut by, inside or outside a surface (selectCellsDict)\n"
+              << "  surfaceInflate   push a surface out along its point normals without self-intersection\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -625,6 +627,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceLambdaMuSmooth(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "selectCells")
         return utilities::runSelectCells(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceInflate")
+        return utilities::runSurfaceInflate(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "modifyMesh")
         return utilities::runModifyMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")
