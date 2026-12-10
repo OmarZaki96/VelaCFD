@@ -72,11 +72,11 @@ std::vector<T> gatherHost(const Array<label>& idx, const T* src) {
 // All objects of this type, in creation order: they share OpenFOAM's
 // static particle counter and the functionObjectProperties file.
 std::vector<const ExtractEulerianParticles*>& instances() {
-    static std::vector<const ExtractEulerianParticles*> v;
+    static thread_local std::vector<const ExtractEulerianParticles*> v;
     return v;
 }
 label& particleCounter() {
-    static label n = 0;
+    static thread_local label n = 0;
     return n;
 }
 
