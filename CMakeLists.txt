@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
+  src/mesh/hexcore_octree.cpp
   src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
@@ -304,6 +305,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/write_mesh_obj.cpp
   src/utilities/map_fields_par.cpp
   src/utilities/vol_expr.cpp
+  src/utilities/poly_hexcore_mesh.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp

@@ -87,6 +87,7 @@
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
 #include "vela/utilities/poly_dual_mesh.hpp"
+#include "vela/utilities/poly_hexcore_mesh.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
@@ -419,6 +420,7 @@ void printHelp() {
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
               << "  polyDualMesh        convert the mesh to its polyhedral dual\n"
+              << "  polyHexcoreMesh     mesh surfaces with an octree hex core (VelaCFD mesher)\n"
               << "  refineHexMesh       refine the cells of a cellSet 2x2x2 (hexRef8)\n"
               << "  extrudeToRegionMesh extrude face zones into a new region mesh (film, baffle layers)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -819,6 +821,8 @@ int main(int argc, char** argv) {
         return utilities::runMirrorMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "polyDualMesh")
         return utilities::runPolyDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "polyHexcoreMesh")
+        return utilities::runPolyHexcoreMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")

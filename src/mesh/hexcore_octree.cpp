@@ -1,0 +1,326 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/mesh/hexcore_octree.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+#include <tuple>
+
+namespace vela::mesher {
+
+namespace {
+
+constexpr std::int64_t kIndexLimit = std::int64_t{1} << 20;
+
+struct LatticeHash {
+    std::size_t operator()(const Lattice& p) const {
+        return static_cast<std::size_t>((static_cast<std::uint64_t>(p[0]) << 42) ^
+                                        (static_cast<std::uint64_t>(p[1]) << 21) ^ static_cast<std::uint64_t>(p[2]));
+    }
+};
+
+}  // namespace
+
+Octree::Octree(const std::array<double, 3>& origin, double h0, const std::array<int, 3>& n0)
+    : origin_(origin), h0_(h0), n0_(n0) {
+    for (int a = 0; a < 3; ++a)
+        if (n0[a] < 1 || static_cast<std::int64_t>(n0[a]) > (kIndexLimit >> kMaxLevel))
+            throw std::runtime_error("octree: level-0 cube count out of range");
+    if (!(h0 > 0)) throw std::runtime_error("octree: the cube size must be positive");
+    for (std::int64_t k = 0; k < n0[2]; ++k)
+        for (std::int64_t j = 0; j < n0[1]; ++j)
+            for (std::int64_t i = 0; i < n0[0]; ++i) {
+                index_[key(0, {i, j, k})] = leaves_.size();
+                leaves_.push_back({0, {i, j, k}});
+            }
+}
+
+std::uint64_t Octree::key(int level, const std::array<std::int64_t, 3>& ijk) const {
+    return (static_cast<std::uint64_t>(level) << 60) | (static_cast<std::uint64_t>(ijk[0]) << 40) |
+           (static_cast<std::uint64_t>(ijk[1]) << 20) | static_cast<std::uint64_t>(ijk[2]);
+}
+
+long Octree::find(int level, const std::array<std::int64_t, 3>& ijk) const {
+    const auto it = index_.find(key(level, ijk));
+    return it == index_.end() ? -1 : static_cast<long>(it->second);
+}
+
+long Octree::findAtOrAbove(int level, std::array<std::int64_t, 3> ijk) const {
+    for (int a = 0; a < 3; ++a)
+        if (ijk[a] < 0 || ijk[a] >= (static_cast<std::int64_t>(n0_[a]) << level)) return -1;
+    for (int l = level; l >= 0; --l) {
+        const long r = find(l, ijk);
+        if (r >= 0) return r;
+        for (auto& v : ijk) v >>= 1;
+    }
+    return -1;
+}
+
+std::array<double, 3> Octree::lower(std::size_t leaf) const {
+    const Leaf& c = leaves_[leaf];
+    const double h = cellSize(c.level);
+    return {origin_[0] + static_cast<double>(c.ijk[0]) * h, origin_[1] + static_cast<double>(c.ijk[1]) * h,
+            origin_[2] + static_cast<double>(c.ijk[2]) * h};
+}
+
+std::array<double, 3> Octree::upper(std::size_t leaf) const {
+    const Leaf& c = leaves_[leaf];
+    const double h = cellSize(c.level);
+    return {origin_[0] + static_cast<double>(c.ijk[0] + 1) * h, origin_[1] + static_cast<double>(c.ijk[1] + 1) * h,
+            origin_[2] + static_cast<double>(c.ijk[2] + 1) * h};
+}
+
+std::array<double, 3> Octree::centre(std::size_t leaf) const {
+    const Leaf& c = leaves_[leaf];
+    const double h = cellSize(c.level);
+    return {origin_[0] + (static_cast<double>(c.ijk[0]) + 0.5) * h,
+            origin_[1] + (static_cast<double>(c.ijk[1]) + 0.5) * h,
+            origin_[2] + (static_cast<double>(c.ijk[2]) + 0.5) * h};
+}
+
+std::array<double, 3> Octree::point(const Lattice& p) const {
+    const double h = cellSize(kMaxLevel);
+    return {origin_[0] + static_cast<double>(p[0]) * h, origin_[1] + static_cast<double>(p[1]) * h,
+            origin_[2] + static_cast<double>(p[2]) * h};
+}
+
+long Octree::findLeaf(const std::array<double, 3>& x) const {
+    std::array<std::int64_t, 3> ijk{};
+    for (int a = 0; a < 3; ++a) {
+        const double t = (x[a] - origin_[a]) / cellSize(kMaxLevel);
+        if (!(t >= 0) || t > static_cast<double>(static_cast<std::int64_t>(n0_[a]) << kMaxLevel)) return -1;
+        ijk[a] = std::min(static_cast<std::int64_t>(t), (static_cast<std::int64_t>(n0_[a]) << kMaxLevel) - 1);
+    }
+    return findAtOrAbove(kMaxLevel, ijk);
+}
+
+void Octree::neighbours(std::size_t leaf, int d, std::vector<std::size_t>& out) const {
+    out.clear();
+    const Leaf& c = leaves_[leaf];
+    const int a = d / 2;
+    const std::int64_t s = (d % 2) ? 1 : -1;
+    std::array<std::int64_t, 3> nb = c.ijk;
+    nb[a] += s;
+    if (nb[a] < 0 || nb[a] >= (static_cast<std::int64_t>(n0_[a]) << c.level)) return;
+    const long r = findAtOrAbove(c.level, nb);
+    if (r >= 0) {
+        out.push_back(static_cast<std::size_t>(r));
+        return;
+    }
+    // Finer leaves: the children of the neighbour cube on the side facing
+    // this leaf, recursively.
+    const int b = (a + 1) % 3, e = (a + 2) % 3;
+    std::function<void(int, std::array<std::int64_t, 3>)> collect = [&](int level, std::array<std::int64_t, 3> ijk) {
+        const long f = find(level, ijk);
+        if (f >= 0) {
+            out.push_back(static_cast<std::size_t>(f));
+            return;
+        }
+        if (level >= kMaxLevel) throw std::runtime_error("octree: missing leaf");
+        for (int q = 0; q < 4; ++q) {
+            std::array<std::int64_t, 3> ch{2 * ijk[0], 2 * ijk[1], 2 * ijk[2]};
+            ch[a] += s > 0 ? 0 : 1;
+            ch[b] += q & 1;
+            ch[e] += (q >> 1) & 1;
+            collect(level + 1, ch);
+        }
+    };
+    collect(c.level, nb);
+}
+
+std::size_t Octree::refine(std::vector<char> flags, int buffer) {
+    flags.resize(leaves_.size(), 0);
+    std::vector<std::size_t> nb;
+    // Buffer layers at the same level.
+    for (int b = 0; b < buffer; ++b) {
+        std::vector<char> grown = flags;
+        for (std::size_t l = 0; l < leaves_.size(); ++l) {
+            if (!flags[l]) continue;
+            for (int d = 0; d < 6; ++d) {
+                neighbours(l, d, nb);
+                for (std::size_t n : nb)
+                    if (leaves_[n].level == leaves_[l].level) grown[n] = 1;
+            }
+        }
+        flags.swap(grown);
+    }
+    // At most one level between face neighbours after the split.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t l = 0; l < leaves_.size(); ++l) {
+            if (!flags[l]) continue;
+            for (int d = 0; d < 6; ++d) {
+                neighbours(l, d, nb);
+                for (std::size_t n : nb)
+                    if (!flags[n] && leaves_[n].level < leaves_[l].level) {
+                        flags[n] = 1;
+                        changed = true;
+                    }
+            }
+        }
+    }
+    std::size_t nSplit = 0;
+    const std::size_t n = leaves_.size();
+    for (std::size_t l = 0; l < n; ++l) {
+        if (!flags[l]) continue;
+        const Leaf c = leaves_[l];
+        if (c.level >= kMaxLevel) throw std::runtime_error("octree: refinement beyond the maximum level");
+        index_.erase(key(c.level, c.ijk));
+        for (int q = 0; q < 8; ++q) {
+            const Leaf ch{c.level + 1,
+                          {2 * c.ijk[0] + (q & 1), 2 * c.ijk[1] + ((q >> 1) & 1), 2 * c.ijk[2] + (q >> 2)}};
+            std::size_t at = q == 0 ? l : leaves_.size();
+            if (q == 0)
+                leaves_[l] = ch;
+            else
+                leaves_.push_back(ch);
+            index_[key(ch.level, ch.ijk)] = at;
+        }
+        ++nSplit;
+    }
+    return nSplit;
+}
+
+PolyMesh Octree::toPolyMesh(const std::vector<char>& keep, const std::vector<std::string>& patchNames,
+                            const PatchOf& patchOf, std::vector<long>* cellOfLeaf) const {
+    const std::size_t nLeaves = leaves_.size();
+    std::vector<long> cell(nLeaves, -1);
+    label nCells = 0;
+    for (std::size_t l = 0; l < nLeaves; ++l)
+        if (keep[l]) cell[l] = nCells++;
+    // Lattice points: the corners of every leaf (so that a point on an edge
+    // implies the points of the coarser subdivisions of that edge).
+    std::unordered_map<Lattice, char, LatticeHash> exists;
+    exists.reserve(nLeaves * 2);
+    auto cornerOf = [&](const Leaf& c, int q) {
+        const std::int64_t s = std::int64_t{1} << (kMaxLevel - c.level);
+        return Lattice{(c.ijk[0] + (q & 1)) * s, (c.ijk[1] + ((q >> 1) & 1)) * s, (c.ijk[2] + (q >> 2)) * s};
+    };
+    for (const Leaf& c : leaves_)
+        for (int q = 0; q < 8; ++q) exists.emplace(cornerOf(c, q), 1);
+
+    std::unordered_map<Lattice, label, LatticeHash> pointId;
+    std::vector<Lattice> pointLattice;
+    auto pid = [&](const Lattice& p) {
+        const auto [it, added] = pointId.emplace(p, static_cast<label>(pointLattice.size()));
+        if (added) pointLattice.push_back(p);
+        return it->second;
+    };
+    // Points strictly between a and b (lattice-aligned edge), in order.
+    std::function<void(const Lattice&, const Lattice&, std::vector<label>&)> edgePoints =
+        [&](const Lattice& a, const Lattice& b, std::vector<label>& out) {
+            Lattice m;
+            for (int k = 0; k < 3; ++k) {
+                if ((a[k] + b[k]) % 2 != 0) return;
+                m[k] = (a[k] + b[k]) / 2;
+            }
+            if (m == a || m == b || !exists.count(m)) return;
+            edgePoints(a, m, out);
+            out.push_back(pid(m));
+            edgePoints(m, b, out);
+        };
+    // The face of leaf c in direction d, outward, with its hanging points.
+    auto faceOf = [&](const Leaf& c, int d) {
+        const int a = d / 2, b = (a + 1) % 3, e = (a + 2) % 3;
+        const std::int64_t s = std::int64_t{1} << (kMaxLevel - c.level);
+        Lattice base{c.ijk[0] * s, c.ijk[1] * s, c.ijk[2] * s};
+        if (d % 2) base[a] += s;
+        std::array<Lattice, 4> q{base, base, base, base};
+        q[1][b] += s;
+        q[2][b] += s;
+        q[2][e] += s;
+        q[3][e] += s;
+        if (d % 2 == 0) std::swap(q[1], q[3]);  // normal -a
+        std::vector<label> f;
+        for (int k = 0; k < 4; ++k) {
+            f.push_back(pid(q[k]));
+            edgePoints(q[k], q[(k + 1) % 4], f);
+        }
+        return f;
+    };
+
+    struct OutFace {
+        std::vector<label> v;
+        label own, nei, patch;
+    };
+    std::vector<OutFace> faces;
+    std::vector<std::size_t> nb;
+    for (std::size_t l = 0; l < nLeaves; ++l) {
+        if (!keep[l]) continue;
+        const Leaf& c = leaves_[l];
+        for (int d = 0; d < 6; ++d) {
+            neighbours(l, d, nb);
+            if (nb.empty()) {
+                faces.push_back({faceOf(c, d), static_cast<label>(cell[l]), -1, patchOf(l, d, d, -1)});
+                continue;
+            }
+            if (nb.size() == 1 && leaves_[nb[0]].level <= c.level) {
+                const std::size_t n = nb[0];
+                if (!keep[n]) {
+                    faces.push_back(
+                        {faceOf(c, d), static_cast<label>(cell[l]), -1, patchOf(l, d, -1, static_cast<long>(n))});
+                    continue;
+                }
+                if (leaves_[n].level == c.level && cell[n] < cell[l]) continue;  // emitted by n
+                std::vector<label> f = faceOf(c, d);
+                label own = static_cast<label>(cell[l]), nei = static_cast<label>(cell[n]);
+                if (nei < own) {
+                    std::swap(own, nei);
+                    std::reverse(f.begin() + 1, f.end());
+                }
+                faces.push_back({f, own, nei, -1});
+                continue;
+            }
+            // Finer neighbours emit the internal faces; removed ones leave
+            // their face as a boundary face of this leaf.
+            for (std::size_t n : nb) {
+                if (keep[n]) continue;
+                std::vector<label> f = faceOf(leaves_[n], d ^ 1);
+                std::reverse(f.begin() + 1, f.end());
+                faces.push_back({f, static_cast<label>(cell[l]), -1, patchOf(l, d, -1, static_cast<long>(n))});
+            }
+        }
+    }
+    std::vector<std::size_t> order(faces.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        const OutFace& p = faces[x];
+        const OutFace& q = faces[y];
+        const bool pi = p.nei >= 0, qi = q.nei >= 0;
+        if (pi != qi) return pi;
+        if (pi) return std::tie(p.own, p.nei) < std::tie(q.own, q.nei);
+        return std::tie(p.patch, p.own, x) < std::tie(q.patch, q.own, y);
+    });
+    PolyMesh m;
+    m.nCells = nCells;
+    m.faceOffsets.push_back(0);
+    for (std::size_t i : order) {
+        const OutFace& f = faces[i];
+        for (label v : f.v) m.faceVertices.push_back(v);
+        m.faceOffsets.push_back(static_cast<label>(m.faceVertices.size()));
+        m.owner.push_back(f.own);
+        if (f.nei >= 0) m.neighbour.push_back(f.nei);
+    }
+    label start = static_cast<label>(m.neighbour.size());
+    for (std::size_t p = 0; p < patchNames.size(); ++p) {
+        Patch pp;
+        pp.name = patchNames[p];
+        pp.type = "patch";
+        pp.start = start;
+        pp.size = 0;
+        for (const OutFace& f : faces)
+            if (f.nei < 0 && f.patch == static_cast<label>(p)) ++pp.size;
+        start += pp.size;
+        m.patches.push_back(pp);
+    }
+    if (start != m.nFaces()) throw std::runtime_error("octree: boundary face without a valid patch");
+    m.points.reserve(pointLattice.size());
+    for (const Lattice& p : pointLattice) {
+        const auto x = point(p);
+        m.points.push_back(Vec3{static_cast<scalar>(x[0]), static_cast<scalar>(x[1]), static_cast<scalar>(x[2])});
+    }
+    if (cellOfLeaf) *cellOfLeaf = cell;
+    return m;
+}
+
+}  // namespace vela::mesher
