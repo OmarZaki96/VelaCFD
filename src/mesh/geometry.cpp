@@ -52,18 +52,37 @@ void faceCentreAndArea(const PolyMesh& mesh, label f, Vec3& centre, Vec3& area) 
 }
 
 namespace {
-// Volume swept by triangle (a, b, c) moving linearly to (A, B, C): the
-// integral over the motion of the (linear) velocity's flux through the
-// triangle. The area vector is quadratic in the motion parameter, so
-// Simpson's rule integrates it exactly.
+// Volume swept by triangle (a, b, c) moving linearly to (A, B, C), with the
+// arithmetic of OpenFOAM v1912 (bit for bit, so mesh fluxes agree to the
+// last place): the prism between the two triangles split into three
+// tetrahedra in two ways, the two sums averaged. (The swept volume is exact
+// either way; only the round-off depends on the formula, and on meshes with
+// rigidly moving layers that round-off decides the relative flux.)
 scalar triangleSweptVolume(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& A, const Vec3& B, const Vec3& C) {
-    const Vec3 am = scalar(0.5) * (a + A), bm = scalar(0.5) * (b + B), cm = scalar(0.5) * (c + C);
-    const Vec3 n0 = cross(b - a, c - a);
-    const Vec3 nh = cross(bm - am, cm - am);
-    const Vec3 n1 = cross(B - A, C - A);
-    const Vec3 meanArea = (scalar(0.5) / scalar(6)) * (n0 + scalar(4) * nh + n1);
-    const Vec3 meanMove = (scalar(1) / scalar(3)) * ((A - a) + (B - b) + (C - c));
-    return dot(meanMove, meanArea);
+    const scalar s = dot(A - a, cross(b - a, c - a)) + dot(B - b, cross(c - b, A - b)) +
+                     dot(c - C, cross(B - C, A - C)) + dot(A - a, cross(b - a, c - a)) +
+                     dot(b - B, cross(A - B, C - B)) + dot(c - C, cross(b - C, A - C));
+    return scalar(1.0 / 12.0) * s;
+}
+
+// The decomposition point of a face: the area-weighted centre of the
+// triangles (point, next point, point average), as v1912 face::centre.
+Vec3 decompositionCentre(const label* v, label n, const std::vector<Vec3>& p) {
+    if (n == 3) return scalar(1.0 / 3.0) * (p[v[0]] + p[v[1]] + p[v[2]]);
+    Vec3 mid{};
+    for (label k = 0; k < n; ++k) mid += p[v[k]];
+    mid /= scalar(n);
+    scalar sumA = 0;
+    Vec3 sumAc{};
+    for (label k = 0; k < n; ++k) {
+        const Vec3& q = p[v[k]];
+        const Vec3& r = p[v[(k + 1) % n]];
+        const Vec3 c3 = q + r + mid;
+        const scalar a2 = mag(cross(q - mid, r - mid));
+        sumA += a2;
+        sumAc += a2 * c3;
+    }
+    return sumA > scalar(1e-300) ? sumAc / (scalar(3) * sumA) : mid;
 }
 }  // namespace
 
@@ -72,24 +91,16 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
     const label nF = mesh.nFaces();
     std::vector<scalar> sv(static_cast<std::size_t>(nF), scalar(0));
     hostParallelFor(nF, [&](label f) {
+        // Every face (triangles too) is split into triangles from its
+        // centre to its edges, the centre last.
         const label n = mesh.faceSize(f);
         const label* v = mesh.face(f);
-        if (n == 3) {
-            sv[f] = triangleSweptVolume(oldPoints[v[0]], oldPoints[v[1]], oldPoints[v[2]], newPoints[v[0]],
-                                        newPoints[v[1]], newPoints[v[2]]);
-            return;
-        }
-        Vec3 c0{}, c1{};
-        for (label k = 0; k < n; ++k) {
-            c0 += oldPoints[v[k]];
-            c1 += newPoints[v[k]];
-        }
-        c0 /= scalar(n);
-        c1 /= scalar(n);
+        const Vec3 c0 = decompositionCentre(v, n, oldPoints);
+        const Vec3 c1 = decompositionCentre(v, n, newPoints);
         scalar s = 0;
         for (label k = 0; k < n; ++k) {
             const label p = v[k], q = v[(k + 1) % n];
-            s += triangleSweptVolume(oldPoints[p], oldPoints[q], c0, newPoints[p], newPoints[q], c1);
+            s += triangleSweptVolume(c0, oldPoints[p], oldPoints[q], c1, newPoints[p], newPoints[q]);
         }
         sv[f] = s;
     });

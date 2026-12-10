@@ -144,6 +144,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/combustion/xi_validation.sh build "$RUNNER_TEMP/xi"
+      - name: Engine (coldEngineFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/combustion/engine_validation.sh build "$RUNNER_TEMP/engine"
       - name: Fire (fireFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
