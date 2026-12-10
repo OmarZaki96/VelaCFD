@@ -24,6 +24,7 @@
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::solvers {
 
@@ -265,6 +266,103 @@ void sumMagPhiKernel(const FvMeshView m, const scalar* phi, scalar* out) {
         });
 }
 
+// surfaceFilmModel::Tref.
+constexpr double kTref = 298.15;
+
+// alpha == pos0(delta - deltaWet) (thermoSingleLayer, not hydrophilic).
+void alphaWetKernel(label n, scalar deltaWet, const scalar* delta, scalar* alpha) {
+    parallel_for(n, VELA_LAMBDA(label i) { alpha[i] = delta[i] - deltaWet >= 0 ? scalar(1) : scalar(0); });
+}
+
+// Hydrophilic wetting: dry cells wet above hydrophilicWet, wet cells dry
+// below hydrophilicDry (cells only).
+void alphaHydrophilicKernel(label n, scalar dry, scalar wet, const scalar* delta, scalar* alpha) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            if (alpha[i] < scalar(0.5) && delta[i] > wet)
+                alpha[i] = scalar(1);
+            else if (alpha[i] > scalar(0.5) && delta[i] < dry)
+                alpha[i] = scalar(0);
+        });
+}
+
+// liquidFilmThermo: rho, sigma, Cp and kappa per cell at the film
+// temperature (or the reference temperature); the boundary faces take
+// their face cells' values (extrapolatedCalculated).
+void liquidPropsKernel(const FvMeshView m, label nBoundary, thermo::LiquidProperties liq, bool useRef, double TRef,
+                       const scalar* T, scalar* rho, scalar* sigma, scalar* Cp, scalar* kappa, scalar* rhoB,
+                       scalar* sigmaB, scalar* CpB, scalar* kappaB) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            const double t = useRef ? TRef : static_cast<double>(T[c]);
+            rho[c] = static_cast<scalar>(liq.rho(t));
+            sigma[c] = static_cast<scalar>(liq.sigma(t));
+            Cp[c] = static_cast<scalar>(liq.Cp(t));
+            kappa[c] = static_cast<scalar>(liq.kappa(t));
+        });
+    parallel_for(
+        nBoundary, VELA_LAMBDA(label b) {
+            const label c = m.owner[m.nInternalFaces + b];
+            rhoB[b] = rho[c];
+            sigmaB[b] = sigma[c];
+            CpB[b] = Cp[c];
+            kappaB[b] = kappa[c];
+        });
+}
+
+// liquidViscosity: mu per cell at the film temperature, boundary from the
+// face cells.
+void liquidMuKernel(const FvMeshView m, label nBoundary, thermo::LiquidProperties liq, bool useRef, double TRef,
+                    const scalar* T, scalar* mu, scalar* muB) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            const double t = useRef ? TRef : static_cast<double>(T[c]);
+            mu[c] = static_cast<scalar>(liq.mu(t));
+        });
+    parallel_for(nBoundary, VELA_LAMBDA(label b) { muB[b] = mu[m.owner[m.nInternalFaces + b]]; });
+}
+
+// hs = Cp (T - Tref) (count n: cells or boundary faces).
+void hsKernel(label n, const scalar* Cp, const scalar* T, scalar* hs) {
+    parallel_for(n, VELA_LAMBDA(label i) { hs[i] = Cp[i] * (T[i] - static_cast<scalar>(kTref)); });
+}
+
+// T = hs/Cp + Tref, limited to [Tmin, Tmax] (count n).
+void tFromHsKernel(label n, scalar Tmin, scalar Tmax, const scalar* hs, const scalar* Cp, scalar* T) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            scalar t = hs[i] / Cp[i] + static_cast<scalar>(kTref);
+            t = t < Tmax ? t : Tmax;
+            t = t > Tmin ? t : Tmin;
+            T[i] = t;
+        });
+}
+
+// The energy equation's own terms on top of fvm::div(phi, hs):
+//   fvm::ddt(deltaRho, hs) + div == -hsSp + q(hs)
+//   q = -Sp(hS/Cp) + hS (hs/Cp + alpha (TPrimary - T))
+//       -Sp(hW/Cp) + hW (hs/Cp + alpha (Tw - T))
+// with hs the value at the start of the step (also its old time).
+struct EnergyTerms {
+    scalar rDt, hS, hW;
+    const scalar *dR, *dR0, *hs, *Cp, *alpha, *TP, *T, *Tw, *hsSp;
+};
+void energyKernel(const FvMeshView m, EnergyTerms t, scalar* diag, scalar* src) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            const scalar ddtD = t.rDt * t.dR[c] * V;
+            const scalar ddtS = t.rDt * t.dR0[c] * t.hs[c] * V;
+            const scalar hsCp = t.hs[c] / t.Cp[c];
+            const scalar qS = t.hS * (hsCp + t.alpha[c] * (t.TP[c] - t.T[c]));
+            const scalar qW = t.hW * (hsCp + t.alpha[c] * (t.Tw[c] - t.T[c]));
+            const scalar qD = -(V * (t.hS / t.Cp[c])) - V * (t.hW / t.Cp[c]);
+            const scalar qSrc = (-(V * (-t.hsSp[c])) - V * qS) - V * qW;
+            diag[c] = (ddtD + diag[c]) - qD;
+            src[c] = (ddtS + src[c]) - qSrc;
+        });
+}
+
 // face::areaNormal (triangles from the vertex average) of a polyMesh face.
 Vec3 areaNormal(const PolyMesh& m, label f) {
     const label n = m.faceSize(f);
@@ -345,6 +443,21 @@ struct SurfaceFilm::Impl {
     std::vector<label> hOwner, hNeighbour;  // film mesh, host
     std::vector<scalar> hDeltaCoeffs, hMagSf;
     std::vector<Array<scalar>> zeros;
+    // thermoSingleLayer.
+    std::string model = "kinematicSingleLayer";
+    bool thermo = false;
+    thermo::LiquidProperties liq;
+    bool useRef = false;
+    double TRef = 0;
+    scalar deltaWet = 0;
+    bool hydrophilic = false;
+    scalar hDry = 0, hWet = 0;
+    scalar hS = 0, hW = 0;  // constant heat transfer coefficients (upper, lower surface)
+    scalar Tmin = std::numeric_limits<scalar>::lowest(), Tmax = std::numeric_limits<scalar>::max();
+    io::FieldData Tdata;
+    std::unique_ptr<fv::volScalarField> T, hs, Cp, kappa, TP;
+    Array<scalar> Tw, hsSp;
+    std::unique_ptr<linalg::LinearSolver> hsSolver;
 
     Impl(const fv::FvContext& c, const Primary& p, std::ostream& l) : pctx(c), prim(p), log(l) {}
 
@@ -377,8 +490,80 @@ struct SurfaceFilm::Impl {
     }
 
     void updateAlpha() {
-        alphaKernel(ctx->nCells(), delta->internal().data(), alpha->internal().data());
-        alphaKernel(nb(), delta->boundary().data(), alpha->boundary().data());
+        if (!thermo) {
+            alphaKernel(ctx->nCells(), delta->internal().data(), alpha->internal().data());
+            alphaKernel(nb(), delta->boundary().data(), alpha->boundary().data());
+        } else if (hydrophilic) {
+            alphaHydrophilicKernel(ctx->nCells(), hDry, hWet, delta->internal().data(), alpha->internal().data());
+            allFaceCellsKernel(view(), nb(), alpha->internal().data(), alpha->boundary().data());
+        } else {
+            alphaWetKernel(ctx->nCells(), deltaWet, delta->internal().data(), alpha->internal().data());
+            alphaWetKernel(nb(), deltaWet, delta->boundary().data(), alpha->boundary().data());
+        }
+    }
+
+    // The fixed values of a field's fixedValue patches from its boundary
+    // values (a forced assignment, OpenFOAM's ==).
+    void setFixedValues(fv::volScalarField& f) {
+        for (label i = 0; i < f.nPatches(); ++i) {
+            auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&f.patchField(i));
+            if (!mp || mp->kind() != fv::MixedPatchField<scalar>::Kind::fixedValue) continue;
+            const Patch& p = patch(i);
+            if (p.size == 0) continue;
+            mem::copyBackendToBackend(mp->refValue().data(), f.boundary().data() + (p.start - ctx->nInternalFaces()),
+                                      static_cast<std::size_t>(p.size) * sizeof(scalar));
+        }
+    }
+
+    // correctThermoFields (thermoSingleLayer): rho, sigma, Cp, kappa at the
+    // film temperature.
+    void thermoProps() {
+        liquidPropsKernel(view(), nb(), liq, useRef, TRef, T->internal().data(), rho->internal().data(),
+                          sigma->internal().data(), Cp->internal().data(), kappa->internal().data(),
+                          rho->boundary().data(), sigma->boundary().data(), Cp->boundary().data(),
+                          kappa->boundary().data());
+    }
+    // filmViscosityModel liquid.
+    void updateMu() {
+        liquidMuKernel(view(), nb(), liq, useRef, TRef, T->internal().data(), mu->internal().data(),
+                       mu->boundary().data());
+    }
+    // updateSurfaceTemperatures: T's boundary evaluated, Tw = T on the
+    // coupled patch.
+    void updateSurfaceTemperatures() {
+        T->correctBoundaryConditions();
+        const Patch& p = patch(coupled);
+        const FvMeshView m = view();
+        scalar* tw = Tw.data();
+        const scalar* tb = T->boundary().data();
+        parallel_for(
+            p.size, VELA_LAMBDA(label k) {
+                const label f = p.start + k;
+                tw[m.owner[f]] = tb[f - m.nInternalFaces];
+            });
+    }
+    // solveEnergy.
+    void solveEnergy(scalar rDt) {
+        fv::fvScalarMatrix hEqn = fv::fvm::div(*phi, *hs, schemes->div("div(phi,hf)"));
+        EnergyTerms t;
+        t.rDt = rDt;
+        t.hS = hS;
+        t.hW = hW;
+        t.dR = deltaRho->internal().data();
+        t.dR0 = dR0.data();
+        t.hs = hs->internal().data();
+        t.Cp = Cp->internal().data();
+        t.alpha = alpha->internal().data();
+        t.TP = TP->internal().data();
+        t.T = T->internal().data();
+        t.Tw = Tw.data();
+        t.hsSp = hsSp.data();
+        energyKernel(view(), t, hEqn.ldu().diag().data(), hEqn.source().data());
+        for (const auto& perf : hEqn.solve(*hsSolver)) log << perf.str(precision) << "\n";
+        hs->correctBoundaryConditions();
+        // correctThermoFields: T has not changed, nor have the properties.
+        updateMu();
+        updateSurfaceTemperatures();
     }
 
     // Uw on the cells: U's values on the coupled patch, projected.
@@ -426,6 +611,8 @@ struct SurfaceFilm::Impl {
             }
             const std::vector<scalar> a = alpha->internal().toHost();
             const std::vector<scalar> aB = alpha->boundary().toHost();
+            const std::vector<scalar> sg = sigma->internal().toHost();
+            const std::vector<scalar> sgB = sigma->boundary().toHost();
             const fv::volVectorField gA = fv::fvc::grad(*alpha, schemes->grad("grad(alpha)"));
             const std::vector<Vec3> gradAlpha = gA.internal().toHost();
             constexpr double kPi = 3.14159265358979323846;
@@ -447,7 +634,8 @@ struct SurfaceFilm::Impl {
                 else if (ao < scalar(0.5) && an > scalar(0.5))
                     c = nn;
                 if (c != -1)
-                    add(c, theta[static_cast<std::size_t>(c)], sigma0, hDeltaCoeffs[static_cast<std::size_t>(f)]);
+                    add(c, theta[static_cast<std::size_t>(c)], sg[static_cast<std::size_t>(c)],
+                        hDeltaCoeffs[static_cast<std::size_t>(f)]);
             }
             for (label i = 0; i < static_cast<label>(ctx->patches().size()); ++i) {
                 if (i == coupled) continue;
@@ -457,7 +645,7 @@ struct SurfaceFilm::Impl {
                     const label o = hOwner[static_cast<std::size_t>(f)];
                     const std::size_t b = static_cast<std::size_t>(f - nif);
                     if (a[static_cast<std::size_t>(o)] > scalar(0.5) && aB[b] < scalar(0.5))
-                        add(o, thetaB[b], sigma0, hDeltaCoeffs[static_cast<std::size_t>(f)]);
+                        add(o, thetaB[b], sgB[b], hDeltaCoeffs[static_cast<std::size_t>(f)]);
                 }
             }
             const std::vector<scalar> ms = magSfC.toHost();
@@ -484,9 +672,10 @@ std::unique_ptr<SurfaceFilm> SurfaceFilm::New(const io::Case& primary, const fv:
         markAllUsed(sf);
         return nullptr;
     }
-    if (m != "kinematicSingleLayer")
-        io::refuse("surfaceFilmProperties",
-                   "surface film model " + m + " is not supported yet (kinematicSingleLayer is supported)");
+    if (m != "kinematicSingleLayer" && m != "thermoSingleLayer")
+        io::refuse("surfaceFilmProperties", "surface film model " + m +
+                                                " is not supported yet (kinematicSingleLayer and thermoSingleLayer "
+                                                "are supported)");
     return std::make_unique<SurfaceFilm>(primary, ctx, g, fields, startTime, log);
 }
 
@@ -507,15 +696,16 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     const std::string where = "surfaceFilmProperties: ";
     im.region = sf.get<std::string>("region");
     sf.getOrDefault<bool>("active", true);
-    sf.get<std::string>("surfaceFilmModel");
+    im.model = sf.get<std::string>("surfaceFilmModel");
+    im.thermo = im.model == "thermoSingleLayer";
     sf.getOrDefault<bool>("infoOutput", true);
     if (const io::Entry* e = sf.findEntry("regionModelFunctions")) {
         e->markUsed();
         if (!e->isDict() || !e->dict().keys().empty())
             io::refuse("surfaceFilmProperties", where + "regionModelFunctions are not supported yet");
     }
-    const io::Dictionary& co = sf.subDict("kinematicSingleLayerCoeffs");
-    log << "\nConstructing surface film model\nSelecting surfaceFilmModel kinematicSingleLayer\n";
+    const io::Dictionary& co = sf.subDict(im.model + "Coeffs");
+    log << "\nConstructing surface film model\nSelecting surfaceFilmModel " << im.model << "\n";
 
     // Region mesh, fields and dictionaries.
     im.rc = std::make_unique<io::Case>(primary.dir(), im.region);
@@ -707,13 +897,65 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
         im.magSfC.assign(a);
     }
 
-    // Film thermo (constant).
+    // Film thermo: constant (kinematic film) or liquid (thermo film).
     const std::string thermoModel = co.get<std::string>("filmThermoModel");
-    if (thermoModel != "constant")
-        io::refuse("surfaceFilmProperties",
-                   where + "filmThermoModel " + thermoModel + " is not supported yet (constant is supported)");
-    log << "    Selecting filmThermoModel constant\n";
-    {
+    if (thermoModel != (im.thermo ? "liquid" : "constant"))
+        io::refuse("surfaceFilmProperties", where + "filmThermoModel " + thermoModel + " is not supported yet with " +
+                                                im.model + " (" + (im.thermo ? "liquid" : "constant") +
+                                                " is supported)");
+    log << "    Selecting filmThermoModel " << thermoModel << "\n";
+    if (im.thermo) {
+        const io::Dictionary& lc = co.subDict("liquidCoeffs");
+        const std::string name = lc.get<std::string>("liquid");
+        im.useRef = lc.get<bool>("useReferenceValues");
+        if (im.useRef) {
+            lc.get<double>("pRef");
+            im.TRef = lc.get<double>("TRef");
+        }
+        // The liquid of the primary thermo (SLGThermo), with its coefficients.
+        const io::Dictionary th =
+            io::readDictionary(primary.constantDir() + "/thermophysicalProperties", primary.parseOptions());
+        const io::Dictionary* lq = th.findDict("liquids");
+        bool found = false;
+        if (lq) {
+            const thermo::LiquidMixture mix = thermo::readLiquidMixture(*lq);
+            for (std::size_t i = 0; i < mix.names.size(); ++i)
+                if (mix.names[i] == name) {
+                    im.liq = mix.liquids[i];
+                    found = true;
+                }
+        }
+        if (!found)
+            io::refuse("surfaceFilmProperties",
+                       where + "film liquid " + name + " is not a liquid of thermophysicalProperties");
+        const std::string visc = co.get<std::string>("filmViscosityModel");
+        if (visc != "liquid")
+            io::refuse("surfaceFilmProperties",
+                       where + "filmViscosityModel " + visc + " is not supported yet (liquid is supported)");
+        im.deltaWet = static_cast<scalar>(co.get<double>("deltaWet"));
+        im.hydrophilic = co.get<bool>("hydrophilic");
+        if (im.hydrophilic) {
+            im.hDry = static_cast<scalar>(co.get<double>("hydrophilicDryScale")) * im.deltaWet;
+            im.hWet = static_cast<scalar>(co.get<double>("hydrophilicWetScale")) * im.deltaWet;
+        }
+        for (const char* k : {"phaseChangeModel", "radiationModel"}) {
+            const std::string v = co.get<std::string>(k);
+            if (v != "none") io::refuse("surfaceFilmProperties", where + k + " " + v + " is not supported yet");
+        }
+        const auto htc = [&](const char* k) {
+            const io::Dictionary& d = co.subDict(k);
+            const std::string t = d.get<std::string>("heatTransferModel");
+            if (t != "constant")
+                io::refuse("surfaceFilmProperties",
+                           where + k + ": heatTransferModel " + t + " is not supported yet (constant is supported)");
+            return static_cast<scalar>(d.subDict("constantCoeffs").get<double>("c0"));
+        };
+        im.hS = htc("upperSurfaceModels");
+        im.hW = htc("lowerSurfaceModels");
+        if (co.found("Tmin")) im.Tmin = static_cast<scalar>(co.get<double>("Tmin"));
+        if (co.found("Tmax")) im.Tmax = static_cast<scalar>(co.get<double>("Tmax"));
+        if (!fields.T) io::refuse("surfaceFilmProperties", where + "thermoSingleLayer needs the primary temperature");
+    } else {
         const io::Dictionary& cc = co.subDict("constantCoeffs");
         markAllUsed(cc);
         im.rho0 = static_cast<scalar>(cc.get<double>("rho0"));
@@ -806,6 +1048,27 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     im.dR0 = Array<scalar>(ctx.nCells());
     im.rhoB0 = Array<scalar>(ctx.nCells());
     im.USolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "Uf")));
+    if (im.thermo) {
+        im.Tdata = im.rc->readField("Tf", startTime);
+        for (const io::PatchFieldData& pd : im.Tdata.patches)
+            if (pd.type != "fixedValue" && pd.type != "zeroGradient")
+                io::refuse("Tf", "region " + im.region + ": patch " + pd.name + " of type " + pd.type +
+                                     " (fixedValue and zeroGradient are supported for the film temperature)");
+        im.T = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, im.Tdata));
+        // hs: fixedValue where Tf fixes its value, Tf's type elsewhere.
+        io::FieldData hd = im.Tdata;
+        hd.name = "hf";
+        im.hs = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, hd));
+        im.Cp = std::make_unique<fv::volScalarField>(ctx, "Cp", scalar(0), "zeroGradient");
+        im.kappa = std::make_unique<fv::volScalarField>(ctx, "kappa", scalar(0), "zeroGradient");
+        im.TP = calc("T");
+        im.Tw = Array<scalar>(ctx.nCells());
+        mem::copyBackendToBackend(im.Tw.data(), im.T->internal().data(),
+                                  static_cast<std::size_t>(ctx.nCells()) * sizeof(scalar));
+        im.hsSp = Array<scalar>(ctx.nCells());
+        fillKernel(ctx.nCells(), scalar(0), im.hsSp.data());
+        im.hsSolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "hf")));
+    }
     im.deltaSolver = linalg::makeSolver(fv::solverControls(io::solverDict(sol, "deltaf")));
 
     // Constructor: transferPrimaryRegionThermoFields, correctAlpha,
@@ -813,10 +1076,19 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
     im.transfer(*fields.U, *im.Up);
     im.transfer(*fields.p, *im.pP);
     im.transfer(*fields.rho, *im.rhoP);
+    if (im.thermo) im.transfer(*fields.T, *im.TP);
     im.updateAlpha();
-    im.setUniform(*im.rho, im.rho0);
-    im.setUniform(*im.mu, im.mu0);
-    im.setUniform(*im.sigma, im.sigma0);
+    if (im.thermo) {
+        im.thermoProps();
+        // hs == hs(T), boundary values included (the fixed ones keep them).
+        hsKernel(ctx.nCells(), im.Cp->internal().data(), im.T->internal().data(), im.hs->internal().data());
+        hsKernel(im.nb(), im.Cp->boundary().data(), im.T->boundary().data(), im.hs->boundary().data());
+        im.setFixedValues(*im.hs);
+    } else {
+        im.setUniform(*im.rho, im.rho0);
+        im.setUniform(*im.mu, im.mu0);
+        im.setUniform(*im.sigma, im.sigma0);
+    }
     productKernel(ctx.nCells(), im.delta->internal().data(), im.rho->internal().data(), im.deltaRho->internal().data());
     productKernel(im.nb(), im.delta->boundary().data(), im.rho->boundary().data(), im.deltaRho->boundary().data());
     {
@@ -837,6 +1109,7 @@ SurfaceFilm::SurfaceFilm(const io::Case& primary, const fv::FvContext& pctx, con
             im.phi->setName("phi");
         }
     }
+    if (im.thermo) im.updateMu();
     mem::synchronize();
 }
 
@@ -865,7 +1138,7 @@ void SurfaceFilm::evolve(double deltaT, bool /*writeTime*/) {
     const label nf = ctx.nFaces();
     const FvMeshView m = im.view();
     const scalar rDt = static_cast<scalar>(1.0 / deltaT);
-    im.log << "\nEvolving kinematicSingleLayer for region " << im.region << "\n";
+    im.log << "\nEvolving " << im.model << " for region " << im.region << "\n";
     // Old-time levels: the values at the start of the step.
     mem::copyBackendToBackend(im.U0.data(), im.U->internal().data(), static_cast<std::size_t>(nc) * sizeof(Vec3));
     mem::copyBackendToBackend(im.delta0.data(), im.delta->internal().data(),
@@ -879,14 +1152,21 @@ void SurfaceFilm::evolve(double deltaT, bool /*writeTime*/) {
     im.transfer(*im.prim.U, *im.Up);
     im.transfer(*im.prim.p, *im.pP);
     im.transfer(*im.prim.rho, *im.rhoP);
-    im.setUniform(*im.rho, im.rho0);
-    im.setUniform(*im.mu, im.mu0);
-    im.setUniform(*im.sigma, im.sigma0);
+    if (im.thermo) {
+        im.transfer(*im.prim.T, *im.TP);
+        im.thermoProps();
+    } else {
+        im.setUniform(*im.rho, im.rho0);
+        im.setUniform(*im.mu, im.mu0);
+        im.setUniform(*im.sigma, im.sigma0);
+    }
     im.updateSurfaceVelocities();
     im.updateAlpha();
 
-    // evolveRegion.
+    // evolveRegion (thermoSingleLayer: continuity before and after the
+    // submodels).
     im.solveContinuity(rDt);
+    if (im.thermo) im.solveContinuity(rDt);
     gravityKernel(nc, im.g, im.rho->internal().data(), im.nHat.data(), im.pp->internal().data(),
                   im.rhoGTan->internal().data());
     gravityKernel(nb, im.g, im.rho->boundary().data(), im.nHatB.data(), im.pp->boundary().data(),
@@ -952,6 +1232,7 @@ void SurfaceFilm::evolve(double deltaT, bool /*writeTime*/) {
             projectKernel(nc, im.nHat.data(), im.U->internal().data());
             im.U->correctBoundaryConditions();
         }
+        if (im.thermo) im.solveEnergy(rDt);
         for (label corr = 1; corr <= im.nCorr; ++corr) {
             // solveThickness.
             const Array<scalar> A = UEqn.A();
@@ -1021,6 +1302,14 @@ void SurfaceFilm::evolve(double deltaT, bool /*writeTime*/) {
     }
     productKernel(nc, im.delta->internal().data(), im.rho->internal().data(), im.deltaRho->internal().data());
     productKernel(nb, im.delta->boundary().data(), im.rho->boundary().data(), im.deltaRho->boundary().data());
+    if (im.thermo) {
+        // T == T(hs), boundary values included.
+        tFromHsKernel(nc, im.Tmin, im.Tmax, im.hs->internal().data(), im.Cp->internal().data(),
+                      im.T->internal().data());
+        tFromHsKernel(nb, im.Tmin, im.Tmax, im.hs->boundary().data(), im.Cp->boundary().data(),
+                      im.T->boundary().data());
+        im.setFixedValues(*im.T);
+    }
 
     // info().
     {
@@ -1043,7 +1332,7 @@ void SurfaceFilm::evolve(double deltaT, bool /*writeTime*/) {
         }
         const int p = im.precision;
         const std::string cname = im.patch(im.coupled).name;
-        im.log << "\nSurface film: kinematicSingleLayer\n"
+        im.log << "\nSurface film: " << im.model << "\n"
                << "    added mass         = 0\n"
                << "    current mass       = " << fmt(mass, p) << "\n"
                << "    min/max(mag(U))    = " << fmt(umin, p) << ", " << fmt(umax, p) << "\n"
@@ -1052,7 +1341,21 @@ void SurfaceFilm::evolve(double deltaT, bool /*writeTime*/) {
                << "    injected mass      = 0\n"
                << "      - patch: " << cname << ": 0\n"
                << "    transferred mass      = 0\n"
-               << "      - patch: " << cname << ": 0\n\n";
+               << "      - patch: " << cname << ": 0\n";
+        if (im.thermo) {
+            const std::vector<scalar> t = im.T->internal().toHost();
+            double tmin = 1e300, tmax = -1e300, tsum = 0;
+            for (scalar v : t) {
+                tmin = std::min(tmin, static_cast<double>(v));
+                tmax = std::max(tmax, static_cast<double>(v));
+                tsum += static_cast<double>(v);
+            }
+            im.log << "    min/mean/max(T)    = " << fmt(tmin, p) << ", "
+                   << fmt(tsum / static_cast<double>(t.size()), p) << ", " << fmt(tmax, p) << "\n"
+                   << "    mass phase change  = 0\n"
+                   << "    vapourisation rate = 0\n";
+        }
+        im.log << "\n";
     }
     mem::synchronize();
 }
@@ -1068,7 +1371,18 @@ void SurfaceFilm::write(double time, long long timeIndex, double deltaT) {
     const io::FieldData sd = toFieldData(*im.sigma, dimensions(1, 0, -2), "zeroGradient");
     const io::FieldData cd = toFieldData(*im.contactForce, dimensions(1, -1, -2), "calculated");
     const io::FieldData pd = toFieldData(*im.phi, dimensions(1, 1, -1));
-    im.rc->writeTime(time, {&Ud, &dd, &ad, &rd, &md, &sd, &cd, &pd}, timeIndex, deltaT);
+    std::vector<const io::FieldData*> out{&Ud, &dd, &ad, &rd, &md, &sd, &cd, &pd};
+    io::FieldData Td, Cpd, kd;
+    if (im.thermo) {
+        Td = toFieldData(*im.T, im.Tdata);
+        io::DimensionSet cpDims = dimensions(0, 2, -2), kDims = dimensions(1, 1, -3);
+        cpDims.exponents[3] = -1;
+        kDims.exponents[3] = -1;
+        Cpd = toFieldData(*im.Cp, cpDims, "zeroGradient");
+        kd = toFieldData(*im.kappa, kDims, "zeroGradient");
+        out.insert(out.end(), {&Td, &Cpd, &kd});
+    }
+    im.rc->writeTime(time, out, timeIndex, deltaT);
     // uniform/regionModels/<region>/<region>OutputProperties.
     const std::string tn = io::timeName(time, im.rc->control());
     const std::string dir = im.rc->dir() + "/" + tn + "/uniform/regionModels/" + im.region;

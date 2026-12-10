@@ -21,7 +21,16 @@
 // contactAngle and distributionContactAngle, and no injection or transfer
 // models. The film samples the primary U, p and rho next to the wall and
 // returns nothing to it (without parcels hitting it, a kinematic film has
-// no sources). Behaviour derived by experiment against OpenFOAM v1912.
+// no sources).
+//
+// thermoSingleLayer adds the film energy
+//   ddt(delta rho, hs) + div(phi, hs) = q
+// with hs = Cp (T - 298.15) and q the heat exchanged with the primary gas
+// (upper surface) and the wall (lower surface) through constant heat
+// transfer coefficients, and liquid properties (filmThermoModel liquid,
+// filmViscosityModel liquid: the thermophysicalProperties liquid) at the
+// film temperature of the previous step. Behaviour derived by experiment
+// against OpenFOAM v1912.
 
 #include <memory>
 #include <ostream>
@@ -40,6 +49,7 @@ public:
         const fv::volVectorField* U = nullptr;
         const fv::volScalarField* p = nullptr;
         const fv::volScalarField* rho = nullptr;
+        const fv::volScalarField* T = nullptr;  // thermoSingleLayer
     };
 
     // The film of constant/surfaceFilmProperties, or null when the file is
