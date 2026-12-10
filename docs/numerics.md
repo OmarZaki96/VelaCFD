@@ -170,6 +170,28 @@ OpenFOAM v1912 unless noted:
   (kinematic form; compressible forms in docs/compressible.md).
   `uniformTotalPressure` is the same with `p0` a Function1 of time.
 - `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
+- `fixedMeanOutletInlet`: the `fixedMean` values where the flux leaves,
+  zero gradient where it enters (outletInlet).
+- `uniformFixedGradient`: the gradient `uniformGradient`, a Function1 of
+  time.
+- `fixedProfile`: `profile(direction . Cf - origin)`, a Function1 of the
+  distance along the unit `direction`, set at start-up.
+- `uniformNormalFixedValue`: `uniformValue` times the face normal, times
+  the optional `ramp` (Function1 of time); `uniformValue` is uniform,
+  nonuniform or constant per face, or a Function1 of time. Without a
+  `value` entry it is evaluated at start-up, as in v1912.
+- `outletMappedUniformInlet`: the flux-weighted mean of the field on
+  `outletPatch` (area-weighted while the outlet flux is not positive).
+- `matchedFlowRateOutletVelocity`: the cells' velocity with its outflow
+  normal component scaled (or shifted) so that the flow rate equals the
+  inflow through `inletPatch` (volumetric, or mass with `rho` when
+  `volumetric no`). As in v1912 it updates the inlet condition itself, so
+  after the last corrector the inlet keeps that time's value through the
+  next step's momentum equation.
+- `inletOutletTotalTemperature`: inletOutlet whose inflow value is the
+  total-temperature value `T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)`.
+- `uniformDensityHydrostaticPressure`: `pRefValue + rho g.(Cf - pRefPoint)`
+  (solvers with gravity).
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,
