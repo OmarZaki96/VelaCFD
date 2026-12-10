@@ -1,0 +1,1 @@
+- Cell-to-point interpolation (isoAdvector, and `cellPoint` in the sets and surfaces function objects) now adds the cells on both sides of translational cyclic patches, as OpenFOAM's volPointInterpolation, instead of using one side only (which was flagged as an approximation).

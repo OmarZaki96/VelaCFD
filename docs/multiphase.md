@@ -1520,9 +1520,17 @@ MULES.
 - **Adaptive refinement** (`dynamicRefineFvMesh`): as interFoam's (the
   solver is rebuilt on each refined mesh with the mapped fields; with
   `correctPhi` the flux of the mapped Uf is corrected).
+- **Cyclic patches** (translational `cyclic`): the upwind start of the face
+  volumes takes the neighbour cell across the patch, and the interpolated
+  point values add both sides of the patch, as OpenFOAM's (no isoface flux
+  crosses a cyclic in v1912 either).
+- **Decomposed runs** (`-parallel`): the face volumes of processor faces are
+  computed by the side whose cell sends the flow out and copied (negated)
+  to the other side after the isosurface fluxes and after each bounding
+  pass, and the bounds and statistics are global, as OpenFOAM v1912's.
 - **Not yet:** `gradAlphaNormal`, `writeIsoFaces` / `writeSurfCells` /
-  `writeBoundedCells`, decomposed runs and coupled
-  (cyclic) patches, LTS and ddt schemes other than Euler are refused. The
+  `writeBoundedCells`, other coupled patches (cyclicAMI, rotational
+  cyclics), LTS and ddt schemes other than Euler are refused. The
   advection runs on the host (the interface cells are few and irregular); the
   flow solution stays on the device.
 
@@ -1538,7 +1546,8 @@ uniform flow through a 3-D box whose interior points are moved at random
 0.5 s; and damBreakSqueezed, the damBreak tank whose right wall moves in
 (displacementLaplacian, correctPhi, 3 sub-cycles) to 0.05 s; and the
 damBreakWithObstacle tutorial (adaptive refinement, serial) for 25 steps of
-0.001 s. They agree to
+0.001 s; and the discInConstantFlowCyclicBCs tutorial (cyclic patches,
+frozen flow) to 10 s. They agree to
 1e-10 or better, with identical time steps, except damBreakSqueezed (1e-8,
 compared to 1e-7): in its first step the flux through the atmosphere is
 round-off, so the inflow switch of pressureInletOutletVelocity at the top
@@ -1550,6 +1559,10 @@ cells of OpenFOAM's own alpha by 1e-5 at the fifth step. Each comparison is
 repeated with rho of water (frozen flow: the velocity) raised by 0.1% in the
 VelaCFD copy and must fail, and a determinism gate requires identical bytes
 from two runs (and different bytes after a one-ULP change of rho).
+`tests/parallel/parallel_validation.sh` runs the damBreak tutorial with
+interIsoFoam to 0.1 s on 4 (2 2 1) and 3 (1 3 1) processors against
+OpenFOAM v1912 `interIsoFoam -parallel` (agreement ~1e-12) and against
+VelaCFD's serial run.
 
 ## icoReactingMultiphaseInterFoam cases
 
