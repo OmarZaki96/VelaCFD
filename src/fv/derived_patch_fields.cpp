@@ -20,6 +20,7 @@
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -1497,6 +1498,228 @@ void MappedPatchField<T>::mapFlux() {
     const scalar* src = fluxBuf_.data();
     scalar* dst = pb + this->bstart_;
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
+}
+
+// ------------------------------------------ pressurePIDControlInletVelocity
+PressurePIDControlInletVelocityPatchField::PressurePIDControlInletVelocityPatchField(const FvContext& ctx,
+                                                                                     label patchi,
+                                                                                     const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, withValue(spec),
+                            "pressurePIDControlInletVelocity") {
+    const char* type = "pressurePIDControlInletVelocity";
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
+    if (parallel::active()) {
+        io::refuse("pressurePIDControlParallel",
+                   "patch " + patchName(ctx, patchi) + ": " + type + " is supported in serial runs only");
+    }
+    upstream_ = d.get<std::string>("upstream");
+    downstream_ = d.get<std::string>("downstream");
+    deltaP_ = d.get<scalar>("deltaP");
+    shapeFactor_ = d.getOrDefault<scalar>("shapeFactor", 0);
+    pName_ = word(d, "p", "p");
+    phiName_ = word(d, "phi", "phi");
+    rhoName_ = word(d, "rho", "none");
+    P_ = d.get<scalar>("P");
+    I_ = d.get<scalar>("I");
+    D_ = d.get<scalar>("D");
+    error_ = d.getOrDefault<scalar>("error", 0);
+    errorIntegral_ = d.getOrDefault<scalar>("errorIntegral", 0);
+    timeIndex_ = ctx.registry().timeIndex();
+    // The flow rate of the file's value.
+    if (size_ > 0) {
+        const std::vector<Vec3> v = refValue().toHost();
+        std::vector<Vec3> Sf(static_cast<std::size_t>(size_));
+        mem::copyBackendToHost(Sf.data(), ctx.mesh().view().Sf + start_, sizeof(Vec3) * Sf.size());
+        scalar q = 0;
+        for (label i = 0; i < size_; ++i) q += dot(v[i], Sf[i]);
+        Q_ = -q;
+    }
+}
+
+void PressurePIDControlInletVelocityPatchField::resolveZones() {
+    const char* type = "pressurePIDControlInletVelocity";
+    const std::vector<io::Zone>* zones = ctx_.faceZones();
+    const FvMesh& mesh = ctx_.mesh();
+    const FvMeshView m = mesh.view();
+    // PolyMesh face -> FvMesh face.
+    const std::vector<label>& polyOf = mesh.polyFaces();
+    label nPoly = 0;
+    for (label f : polyOf) nPoly = std::max(nPoly, f + 1);
+    std::vector<label> fvOf(static_cast<std::size_t>(nPoly), -1);
+    for (std::size_t f = 0; f < polyOf.size(); ++f) {
+        if (polyOf[f] >= 0) fvOf[static_cast<std::size_t>(polyOf[f])] = static_cast<label>(f);
+    }
+    const label nIntPoly = mesh.nPolyInternalFaces();
+    const label nInt = mesh.nInternalFaces();
+    const auto build = [&](const std::string& name, ZoneFaces& z) {
+        const io::Zone* zone = nullptr;
+        if (zones) {
+            for (const auto& fz : *zones)
+                if (fz.name == name) zone = &fz;
+        }
+        if (!zone) {
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) + " (" + type + "): cannot find faceZone " +
+                                     name);
+        }
+        for (label pf : zone->labels) {
+            const label f = pf < nPoly ? fvOf[static_cast<std::size_t>(pf)] : -1;
+            if (f < 0) throw std::runtime_error(std::string(type) + ": faceZone " + name + " face out of range");
+            // OpenFOAM averages internal faces and the owner side of
+            // coupled faces only (syncTools::getInternalOrMasterFaces):
+            // faces on ordinary patches are skipped.
+            if (pf >= nIntPoly && f >= nInt) continue;
+            if (pf >= nIntPoly && f < nInt) {
+                io::refuse("pressurePIDControlCoupledZone", "patch " + patchName(ctx_, patchi_) + ": " + type +
+                                                                " faceZone " + name +
+                                                                " has faces on a coupled patch (not supported)");
+            }
+            z.faces.push_back(f);
+        }
+        const std::size_t n = z.faces.size();
+        z.owner.resize(n);
+        z.neighbour.assign(n, -1);
+        z.weight.assign(n, 0);
+        z.magSf.resize(n);
+        z.Cf.resize(n);
+        std::vector<label> own(n), nei(n, 0);
+        for (std::size_t k = 0; k < n; ++k) {
+            const label f = z.faces[k];
+            mem::copyBackendToHost(&z.magSf[k], m.magSf + f, sizeof(scalar));
+            mem::copyBackendToHost(&z.Cf[k], m.Cf + f, sizeof(Vec3));
+            mem::copyBackendToHost(&own[k], m.owner + f, sizeof(label));
+            mem::copyBackendToHost(&nei[k], m.neighbour + f, sizeof(label));
+            mem::copyBackendToHost(&z.weight[k], m.weights + f, sizeof(scalar));
+        }
+        if (n == 0) {
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) + " (" + type + "): faceZone " + name +
+                                     " has no internal faces (faces on patches are not averaged)");
+        }
+        z.cellsOwn.assign(own);
+        z.cellsNei.assign(nei);
+        z.pOwn.resize(static_cast<label>(n));
+        z.pNei.resize(static_cast<label>(n));
+    };
+    build(upstream_, up_);
+    build(downstream_, down_);
+    resolved_ = true;
+}
+
+// faceZoneAverage: area and area-weighted mean of the face centres and (if
+// p is given) of the linearly interpolated pressure, summed in zone order.
+void PressurePIDControlInletVelocityPatchField::zoneAverage(ZoneFaces& z, scalar& area, Vec3* x, scalar* p) {
+    const std::size_t n = z.faces.size();
+    std::vector<scalar> po, pn;
+    if (p) {
+        const VolField<scalar>* pf = ctx_.registry().scalarField(pName_);
+        const label nn = static_cast<label>(n);
+        if (nn > 0) {
+            gatherKernel(nn, z.cellsOwn.data(), pf->internal().data(), z.pOwn.data());
+            gatherKernel(nn, z.cellsNei.data(), pf->internal().data(), z.pNei.data());
+        }
+        po = z.pOwn.toHost();
+        pn = z.pNei.toHost();
+    }
+    area = 0;
+    Vec3 xs{0, 0, 0};
+    scalar ps = 0;
+    for (std::size_t k = 0; k < n; ++k) {
+        const scalar da = z.magSf[k];
+        area += da;
+        if (x) xs = xs + z.Cf[k] * da;
+        if (p) {
+            // linearInterpolate: w (p_P - p_N) + p_N.
+            const scalar v = z.weight[k] * (po[k] - pn[k]) + pn[k];
+            ps += da * v;
+        }
+    }
+    if (x) *x = xs / area;
+    if (p) *p = ps / area;
+}
+
+void PressurePIDControlInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (!resolved_) resolveZones();
+    const FieldRegistry& reg = ctx_.registry();
+    const scalar deltaT = static_cast<scalar>(reg.deltaT());
+    if (timeIndex_ != reg.timeIndex()) {
+        timeIndex_ = reg.timeIndex();
+        oldQ_ = Q_;
+        oldError_ = error_;
+        oldErrorIntegral_ = errorIntegral_;
+    }
+    // Host copies of this patch's geometry and current values.
+    const FvMeshView m = ctx_.mesh().view();
+    const std::size_t n = static_cast<std::size_t>(size_);
+    std::vector<Vec3> Sf(n), U(n);
+    std::vector<scalar> magSf(n);
+    if (n > 0) {
+        mem::copyBackendToHost(Sf.data(), m.Sf + start_, sizeof(Vec3) * n);
+        mem::copyBackendToHost(magSf.data(), m.magSf + start_, sizeof(scalar) * n);
+        const Vec3* b = args.boundary ? static_cast<const Vec3*>(args.boundary) + bstart_ : nullptr;
+        if (b) {
+            mem::copyBackendToHost(U.data(), b, sizeof(Vec3) * n);
+        } else {
+            U = refValue().toHost();
+        }
+    }
+    scalar rho = 1;
+    if (ctx_.registry().massFlux(phiName_)) {
+        const scalar* r = patchValues(rhoName_);
+        std::vector<scalar> rv(n);
+        if (n > 0) mem::copyBackendToHost(rv.data(), r, sizeof(scalar) * n);
+        scalar ra = 0, a = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            ra += rv[i] * magSf[i];
+            a += magSf[i];
+        }
+        rho = ra / a;
+    }
+    scalar patchA = 0, q = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        patchA += magSf[i];
+        q += dot(U[i], Sf[i]);
+    }
+    Q_ = -q;
+
+    scalar Aa = 0, Ab = 0;
+    Vec3 xa{}, xb{};
+    zoneAverage(up_, Aa, &xa, nullptr);
+    zoneAverage(down_, Ab, &xb, nullptr);
+    const scalar L = mag(xa - xb);
+    const scalar LbyALinear = L / (Aa - Ab) * std::log(Aa / Ab);
+    const scalar LbyAStep = L / 2 * (1 / Aa + 1 / Ab);
+    const scalar LbyA = (1 - shapeFactor_) * LbyALinear + shapeFactor_ * LbyAStep;
+
+    const bool havePressure = reg.scalarField(pName_) != nullptr;
+    scalar deltaP = deltaP_;
+    if (havePressure) {
+        scalar pa = 0, pb = 0;
+        zoneAverage(up_, Aa, nullptr, &pa);
+        zoneAverage(down_, Ab, nullptr, &pb);
+        deltaP = pa - pb;
+    }
+    const bool steady =
+        reg.schemes() && reg.schemes()->ddt("default").kind == DdtScheme::Kind::steadyState;
+    scalar QTarget, QMeasured;
+    const scalar a = (1 / (Ab * Ab) - 1 / (Aa * Aa)) / (2 * rho);
+    if (!steady && havePressure) {
+        const scalar b = LbyA / deltaT;
+        const scalar c = -LbyA / deltaT * oldQ_;
+        QTarget = (-b + std::sqrt(b * b - 4 * a * (c - deltaP_))) / (2 * a);
+        QMeasured = (-b + std::sqrt(b * b - 4 * a * (c - deltaP))) / (2 * a);
+    } else {
+        QTarget = std::sqrt(deltaP_ / a);
+        QMeasured = std::sqrt(deltaP / a);
+    }
+    error_ = QTarget - QMeasured;
+    errorIntegral_ = oldErrorIntegral_ + scalar(0.5) * (error_ + oldError_);
+    const scalar errorDifferential = oldError_ - error_;
+    const scalar Qnew = QTarget + P_ * error_ + I_ * errorIntegral_ + D_ * errorDifferential;
+    std::vector<Vec3> v(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3 nf = Sf[i] / magSf[i];
+        v[i] = -nf * Qnew / patchA;
+    }
+    if (n > 0) mem::copyHostToBackend(refValue().data(), v.data(), sizeof(Vec3) * n);
 }
 
 // ------------------------------------------------------ freestream U and p

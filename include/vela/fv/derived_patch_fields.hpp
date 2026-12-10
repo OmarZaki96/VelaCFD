@@ -413,6 +413,41 @@ private:
     std::unique_ptr<Function1<scalar>> axial_, radial_, tangential_;
 };
 
+// pressurePIDControlInletVelocity (OpenFOAM's
+// pressurePIDControlInletVelocityFvPatchVectorField): a uniform inlet
+// velocity -n Q/A whose flow rate Q holds the area-averaged pressure drop
+// between two faceZones (`upstream`, `downstream`; pressure linearly
+// interpolated to the faces; as in OpenFOAM only internal faces count) at
+// `deltaP`, from a lossless analysis of the
+// duct between them (transient unless ddt is steadyState; `shapeFactor`
+// blends a linear and a step area change) corrected by a PID controller
+// on the flow-rate error (gains P, I, D). Stateful: the old-time flow rate
+// and errors advance once per time step. Serial runs.
+class PressurePIDControlInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    PressurePIDControlInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    struct ZoneFaces {
+        std::vector<label> faces;  // FvMesh faces, zone order
+        std::vector<label> owner, neighbour;
+        std::vector<scalar> weight, magSf;
+        std::vector<Vec3> Cf;
+        Array<label> cellsOwn, cellsNei;  // device gather indices
+        Array<scalar> pOwn, pNei;
+    };
+    void resolveZones();
+    void zoneAverage(ZoneFaces& z, scalar& area, Vec3* x, scalar* p);
+
+    std::string upstream_, downstream_, pName_, phiName_, rhoName_;
+    scalar deltaP_ = 1, shapeFactor_ = 0, P_ = 0, I_ = 0, D_ = 0;
+    scalar Q_ = 0, error_ = 0, errorIntegral_ = 0, oldQ_ = 0, oldError_ = 0, oldErrorIntegral_ = 0;
+    long long timeIndex_ = 0;
+    bool resolved_ = false;
+    ZoneFaces up_, down_;
+};
+
 class CylindricalInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     CylindricalInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);

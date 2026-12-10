@@ -189,6 +189,22 @@ OpenFOAM v1912 unless noted:
   it has there (an outlet's outflow flux stays positive on the inlet; faces
   sampling internal faces get zero). Checked on the two pitzDailyMapped
   variants above (pitzDailyMappedFluxPatchFace, pitzDailyMappedFluxFace).
+- `pressurePIDControlInletVelocity` (serial runs): a uniform inlet
+  velocity -n Q/A. Q is the flow rate that a lossless analysis of the duct
+  between the faceZones `upstream` and `downstream` gives for the target drop
+  `deltaP` (transient: the quadratic with the L/A inertia term,
+  `shapeFactor` blending a linear and a step area change; steady when the
+  default ddt scheme is steadyState: sqrt(deltaP/a)), corrected by a PID
+  controller (gains `P`, `I`, `D`) on the difference from the flow rate
+  the measured drop gives. The measured drop is the area-weighted mean of
+  the linearly interpolated pressure over each zone. As in OpenFOAM only
+  internal faces are averaged (a zone made of patch faces is refused here;
+  OpenFOAM divides by a zero area). The old flow rate and errors advance
+  once per time step. `error` and `errorIntegral` are read from the file
+  but not written back, so a restart begins from the file's values.
+  Checked on pitzDaily with the zones at x = 0.206 and inside the
+  contraction (pitzDailyPIDControl on pimpleFoam, pitzDailyPIDControlSteady
+  on simpleFoam).
 - `codedFixedValue` and `codedMixed`: values (or mixed parameters) from C++
   in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
