@@ -1220,6 +1220,26 @@ keep their boundary entries. Coupled patches, sphericalTensor fields,
 OpenFOAM's. Validated in the `singleCellMesh` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## surfaceMeshImport / surfaceMeshExport
+
+```bash
+vela surfaceMeshImport [-case <dir>] [-name <name>] [-scaleIn <f>] [-scaleOut <f>] <surface>
+vela surfaceMeshExport [-case <dir>] [-name <name>] [-scaleIn <f>] [-scaleOut <f>] <output>
+```
+
+`surfaceMeshImport` reads an OBJ or STL surface (`.gz` too), scales it
+(`-scaleIn`, then `-scaleOut`) and writes
+`<time>/surfaces/<name>/surfMesh/{points,faces,surfZones}` (`<name>`
+defaults to `default`) into the latest time directory, or `constant` when
+there is none, at the controlDict's writePrecision and format.
+`surfaceMeshExport` reads `<name>` back (each file searched from time 0
+down to `constant`, like OpenFOAM, whose export reads no controlDict),
+prints its statistics and writes an OBJ or ASCII STL file at 6 digits. As
+in v1912 the zones are not read back: the export is a single zone. `-clean`
+and the coordinate-system options are refused. Logs and files match
+OpenFOAM's. Validated in the `surfaceMeshImport` / `surfaceMeshExport`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

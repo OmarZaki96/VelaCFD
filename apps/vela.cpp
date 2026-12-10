@@ -96,6 +96,7 @@
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_inertia.hpp"
 #include "vela/utilities/surface_mesh_extract.hpp"
+#include "vela/utilities/surface_mesh_import.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/temporal_interpolate.hpp"
@@ -357,6 +358,8 @@ void printHelp() {
               << "  foamToGMV         write GMV input files\n"
               << "  foamDataToFluent  write fields as Fluent data files\n"
               << "  singleCellMesh    the mesh as one cell (region singleCell) with averaged fields\n"
+              << "  surfaceMeshImport OBJ/STL surface into <time>/surfaces/<name>/surfMesh\n"
+              << "  surfaceMeshExport surfMesh to an OBJ/STL file\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -470,6 +473,10 @@ int main(int argc, char** argv) {
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamDataToFluent")
         return utilities::runFoamDataToFluent(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceMeshImport")
+        return utilities::runSurfaceMeshImport(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceMeshExport")
+        return utilities::runSurfaceMeshExport(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "singleCellMesh")
         return utilities::runSingleCellMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToGMV")

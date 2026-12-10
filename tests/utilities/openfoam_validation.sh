@@ -259,6 +259,13 @@
 #                 tensor fields (-time, -noZero -constant), pitzDaily
 #                 (wall-function types) and the cavity with cell, face and
 #                 point zones; control
+#   surfaceMeshImport / surfaceMeshExport  `vela surfaceMeshImport` and
+#                 `vela surfaceMeshExport` against OpenFOAM's: log and trees
+#                 (surfMesh files, OBJ/STL output) for building_wtc2.obj and
+#                 flange.stl.gz (scaled, no time directory, binary,
+#                 compressed, binary+compressed at writePrecision 12) and
+#                 their export to OBJ/STL (scaled, binary input, files found
+#                 in -1 and constant); controls
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4896,6 +4903,75 @@ PY
     sc pitzDaily pitzDaily pitzDaily -latestTime
     sc zones zones zones
     sc control cavity cavityChanged -latestTime
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceMeshImport || selected surfaceMeshExport; then
+    S=$WORK/smi-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/base"
+    cp "$TUT/resources/geometry/building_wtc2.obj" "$TUT/resources/geometry/flange.stl.gz" "$S/base/"
+    cp -r "$S/base" "$S/noTime" && rm -rf "${S:?}/noTime/0"
+    for v in "binary off" "ascii on" "binary on"; do
+        set -- $v
+        cp -r "$S/base" "$S/fmt_$1_$2"
+        sed -i "s/^writeFormat .*/writeFormat $1;/; s/^writeCompression .*/writeCompression $2;/;
+                s/^writePrecision .*/writePrecision 12;/" "$S/fmt_$1_$2/system/controlDict"
+    done
+    # Export inputs, written by OpenFOAM: 0/surfaces/bld, a binary
+    # 0/surfaces/default, points in -1 with faces in constant.
+    cp -r "$S/base" "$S/exp"
+    (cd "$S/exp" && surfaceMeshImport building_wtc2.obj -name bld >/dev/null 2>&1 &&
+        surfaceMeshImport flange.stl.gz -scaleIn 0.001 >/dev/null 2>&1 &&
+        surfaceMeshImport flange.stl.gz -name fl >/dev/null 2>&1 && mkdir -p constant/surfaces ./-1/surfaces/fl/surfMesh &&
+        mv 0/surfaces/fl constant/surfaces/ && cp constant/surfaces/fl/surfMesh/points ./-1/surfaces/fl/surfMesh/ &&
+        sed -i '0,/^([-0-9]/{/^([-0-9]/s/^([^ ]*/(1.5/}' ./-1/surfaces/fl/surfMesh/points)
+    cp -r "$S/fmt_binary_off" "$S/expBin"
+    (cd "$S/expBin" && surfaceMeshImport flange.stl.gz >/dev/null 2>&1)
+    # Controls: VelaCFD's copies have another input.
+    cp -r "$S/base" "$S/baseChanged"
+    sed -i '0,/^v /s/^v \([^ ]*\)/v 0.5/' "$S/baseChanged/building_wtc2.obj"
+    cp -r "$S/exp" "$S/expChanged"
+    sed -i '0,/^([-0-9]/{/^([-0-9]/s/^([^ ]*/(0.5/}' "$S/expChanged/0/surfaces/bld/surfMesh/points"
+    sm() {  # tool name case vela-case args...
+        local tool=$1 n=$2 c=$3 vc=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && $tool "$@" >../$n.log 2>&1) || { echo "FAIL ${tool}_$n: OpenFOAM failed"; fail=1; return; }
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" $tool "$@" >../$n.log 2>&1) || rc=$?
+        if [ $rc = 2 ]; then echo "refused ${tool}_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL ${tool}_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed '1,/^\/\/ \* \* \*/d; s|'"$S/of/$n"'|CASE|' "$S/of/$n.log") \
+            <(sed 's|'"$S/vela/$n"'|CASE|' "$S/vela/$n.log") >/dev/null || ok=0
+        sed -i '/^# Wavefront OBJ file written/d' "$S"/of/$n/*.obj "$S"/vela/$n/*.obj 2>/dev/null || true
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   ${tool}_$n (must-fail control failed as it should)"
+            else echo "FAIL ${tool}_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   ${tool}_$n"
+        else echo "$res" | head -5; echo "FAIL ${tool}_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    if selected surfaceMeshImport; then
+        sm surfaceMeshImport obj base base building_wtc2.obj -name bld
+        sm surfaceMeshImport stl base base flange.stl.gz -scaleIn 2 -scaleOut 0.001
+        sm surfaceMeshImport noTime noTime noTime flange.stl.gz -name fl
+        sm surfaceMeshImport binary fmt_binary_off fmt_binary_off flange.stl.gz
+        sm surfaceMeshImport compressed fmt_ascii_on fmt_ascii_on building_wtc2.obj
+        sm surfaceMeshImport binaryCompressed fmt_binary_on fmt_binary_on flange.stl.gz
+        sm surfaceMeshImport control base baseChanged building_wtc2.obj -name bld
+    fi
+    if selected surfaceMeshExport; then
+        sm surfaceMeshExport obj exp exp -name bld out.obj
+        sm surfaceMeshExport stl exp exp -name bld out.stl -scaleIn 3 -scaleOut 0.5
+        sm surfaceMeshExport default exp exp flange.obj
+        sm surfaceMeshExport instances exp exp -name fl fl.stl
+        sm surfaceMeshExport binary expBin expBin f.obj
+        sm surfaceMeshExport control exp expChanged -name bld out.obj
+    fi
     rm -rf "${S:?}"
 fi
 

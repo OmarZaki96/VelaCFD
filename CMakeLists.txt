@@ -287,6 +287,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_gmv.cpp
   src/utilities/foam_data_to_fluent.cpp
   src/utilities/single_cell_mesh.cpp
+  src/utilities/surface_mesh_import.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp

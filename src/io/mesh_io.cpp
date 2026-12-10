@@ -241,6 +241,25 @@ std::vector<Vec3> readPoints(const std::string& path, bool* binary) {
     return points;
 }
 
+void readFaces(const std::string& path, std::vector<label>& offsetsOut, std::vector<label>& verticesOut) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    std::vector<std::int64_t> offsets, verts;
+    if (h.className == "faceCompactList") {
+        offsets = lx.readLabelList();
+        verts = lx.readLabelList();
+    } else if (h.className == "faceList") {
+        lx.readFaceList(offsets, verts);
+    } else {
+        lx.error("unsupported faces class '" + h.className + "'");
+    }
+    if (offsets.empty()) offsets.push_back(0);
+    if (offsets.back() != static_cast<std::int64_t>(verts.size()))
+        lx.error("face offsets do not match the vertex list");
+    offsetsOut = toLabels(offsets, lx);
+    verticesOut = toLabels(verts, lx);
+}
+
 PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate) {
     const fs::path base(dir);
     PolyMesh mesh;
@@ -253,24 +272,7 @@ PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate)
     }
 
     // faces
-    {
-        FileHeader h;
-        Lexer lx = openListFile((base / "faces").string(), h);
-        std::vector<std::int64_t> offsets, verts;
-        if (h.className == "faceCompactList") {
-            offsets = lx.readLabelList();
-            verts = lx.readLabelList();
-        } else if (h.className == "faceList") {
-            lx.readFaceList(offsets, verts);
-        } else {
-            lx.error("unsupported faces class '" + h.className + "'");
-        }
-        if (offsets.empty()) offsets.push_back(0);
-        if (offsets.back() != static_cast<std::int64_t>(verts.size()))
-            lx.error("face offsets do not match the vertex list");
-        mesh.faceOffsets = toLabels(offsets, lx);
-        mesh.faceVertices = toLabels(verts, lx);
-    }
+    readFaces((base / "faces").string(), mesh.faceOffsets, mesh.faceVertices);
 
     // owner / neighbour
     {
