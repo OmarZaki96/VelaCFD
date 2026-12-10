@@ -27,6 +27,11 @@
 #   - counterFlowFlame2DLTS*: local time stepping (localEuler) as reactingFoam,
 #     rhoReactingFoam, rhoReactingBuoyantFoam and reactingParcelFoam, 40
 #     iterations with upwind species (rDeltaT and the logged time scales too).
+# The chemistry cases also run the mole-fraction function objects
+# (psi/rhoReactionThermoMoleFractions; X_<specie> fields compared) and the
+# specie reaction rates tables (psi/rhoSpecieReactionRates, all cells and a
+# cellZone made by topoSet; the GRI-Mech cases too), compared with
+# tests/functionObjects/compare_postprocessing.py.
 # The limitedLinear case solves Yi, U and h without a preconditioner and
 # is compared at 1e-5: OpenFOAM's multivariate limiter takes the smallest
 # limiter over all species and the energy, and a specie that is zero in
@@ -58,6 +63,19 @@ WORK=$(cd "$WORK" && pwd)
 command -v reactingFoam >/dev/null || { echo "OpenFOAM is not sourced (reactingFoam not found)"; exit 1; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 COMPARE="$HERE/../solvers/compare_fields.py"
+# OpenFOAM v1912 as packaged for Ubuntu aborts when a case has function
+# objects (dictionary::digest() fails on its SHA1 stream; see
+# tests/functionObjects/openfoam_validation.sh): a small LD_PRELOAD library
+# returns a fixed digest.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -143,7 +161,15 @@ c="$WORK/counterFlowFlame2DChemistry"
 newCase "$WORK/counterFlowFlame2DUpwind" "$c"
 fd -entry chemistry -set on "$c/constant/chemistryProperties"
 endTime "$c" 0.1
-cases+=("counterFlowFlame2DChemistry 0.1 $FIELDS")
+# The mole fractions function object (X_<specie> = W Y_k / W_k; written with
+# the solver's fields, so from the fields of the previous time step).
+# The specie reaction rates function object (volume averages of
+# omega_r W_k) at the end time, compared with OpenFOAM's table.
+fd -entry functions -set "{ moleFractions { type psiReactionThermoMoleFractions; libs (fieldFunctionObjects); }
+    rates { type psiSpecieReactionRates; libs (fieldFunctionObjects); writeControl writeTime; } }" \
+    "$c/system/controlDict"
+XFIELDS="X_CH4 X_O2 X_N2 X_H2O X_CO2"
+cases+=("counterFlowFlame2DChemistry 0.1 $FIELDS $XFIELDS")
 tolerance[counterFlowFlame2DChemistry]=1e-7
 
 # The GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
@@ -173,6 +199,9 @@ for ode in seulex Rosenbrock34; do
         fd -entry odeCoeffs/relTol -set 1e-4 "$c/constant/chemistryProperties"
     fi
     endTime "$c" $t
+    # the reaction rates of the 325 reactions at the end time
+    fd -entry functions -set "{ rates { type psiSpecieReactionRates; libs (fieldFunctionObjects); writeControl writeTime; } }" \
+        "$c/system/controlDict"
     cases+=("counterFlowFlame2D_GRI_$ode $t $GRI_FIELDS")
     tolerance[counterFlowFlame2D_GRI_$ode]=1e-9
 done
@@ -183,7 +212,14 @@ c="$WORK/counterFlowFlame2DRhoReacting"
 newCase "$WORK/counterFlowFlame2DChemistry" "$c"
 fd -entry thermoType/type -set heRhoThermo "$c/constant/thermophysicalProperties"
 fd -entry application -set rhoReactingFoam "$c/system/controlDict"
-cases+=("counterFlowFlame2DRhoReacting 0.1 $FIELDS")
+fd -entry functions/moleFractions/type -set rhoReactionThermoMoleFractions "$c/system/controlDict"
+fd -entry functions/rates/type -set rhoSpecieReactionRates "$c/system/controlDict"
+# and the rates over a cellZone (the middle of the domain, made by topoSet)
+fd -entry functions/ratesZone -set "{ type rhoSpecieReactionRates; libs (fieldFunctionObjects); writeControl writeTime;
+    regionType cellZone; name middle; }" "$c/system/controlDict"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\nactions ( { name middle; type cellZoneSet; action new; source boxToCell; sourceInfo { box (0.005 -0.01 -0.01) (0.015 0.01 0.01); } } );\n' \
+    > "$c/system/topoSetDict"
+cases+=("counterFlowFlame2DRhoReacting 0.1 $FIELDS $XFIELDS")
 tolerance[counterFlowFlame2DRhoReacting]=1e-7
 
 # rhoReactingBuoyantFoam: the rhoReactingFoam case with gravity along the
@@ -206,7 +242,7 @@ for k in p_rgh p_rghFinal; do
 done
 # (v1912 rhoReactingBuoyantFoam marks p, not p_rgh, as flux-required)
 fd -entry fluxRequired -set "{ default no; p_rgh; }" "$c/system/fvSchemes"
-cases+=("counterFlowFlame2DRhoReactingBuoyant 0.1 $FIELDS p_rgh")
+cases+=("counterFlowFlame2DRhoReactingBuoyant 0.1 $FIELDS $XFIELDS p_rgh")
 tolerance[counterFlowFlame2DRhoReactingBuoyant]=1e-7
 
 # RAS kEpsilon: k and epsilon fixed at the inlets, inletOutlet at the
@@ -326,17 +362,23 @@ for entry in "${cases[@]}"; do
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    if [ -e "$c/system/topoSetDict" ]; then
+        (cd "$c" && topoSet > log.topoSet 2>&1) || { echo "$name: topoSet failed"; exit 1; }
+    fi
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     app=$(foamDictionary -entry application -value "$c/system/controlDict")
-    (cd "$c" && "$app" > log.reactingFoam 2>&1) || { echo "$name: $app failed"; tail "$c/log.reactingFoam"; exit 1; }
+    (cd "$c" && LD_PRELOAD="$PRELOAD" "$app" > log.reactingFoam 2>&1) || { echo "$name: $app failed"; tail "$c/log.reactingFoam"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
     echo "== $name (vela as $app, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
+    if [ -d "$c/postProcessing" ]; then
+        python3 "$HERE/../functionObjects/compare_postprocessing.py" "$v" "$c" "$tol" || fail=1
+    fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.reactingFoam" || true)
     if [ "$a" = "$b" ]; then

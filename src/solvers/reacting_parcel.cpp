@@ -179,7 +179,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
     }
     if (parcelFoam && !heterogeneous()) {
         // createSurfaceFilmModel.H (after the clouds; reactingParcelFoam only).
-        film_ = SurfaceFilm::New(case_, ctx, g_, SurfaceFilm::Primary{U_.get(), pt_, rho_.get()}, startTimeName_, log_);
+        film_ = SurfaceFilm::New(case_, ctx, g_, SurfaceFilm::Primary{U_.get(), pt_, rho_.get(), &thermo_->T()},
+                                 startTimeName_, log_);
         if (film_ && lts_)
             io::refuse("ddtSchemes", app + ": local time stepping (localEuler) with a surface film is not supported yet");
     }

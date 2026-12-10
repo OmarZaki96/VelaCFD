@@ -36,6 +36,10 @@ public:
     ~MPPICInterSolver() override;
 
     void step() override;
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
+        if (cloud_) return {cloud_.get()};
+        return {};
+    }
 
     // Algorithm pieces (public for nvcc device lambdas).
     void updateAlphac();

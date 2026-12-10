@@ -35,6 +35,10 @@ public:
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
+        if (cloud_) return {cloud_.get()};
+        return {};
+    }
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void writeExtraFiles(const std::string& timeDir) const override;
 
@@ -75,6 +79,10 @@ public:
     UncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~UncoupledKinematicParcelSolver() override;
     int run() override;
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
+        if (cloud_) return {cloud_.get()};
+        return {};
+    }
 
     // Public for nvcc (device lambdas).
     void computeCarrier();

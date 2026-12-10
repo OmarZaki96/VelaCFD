@@ -78,6 +78,12 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     bool spray_ = false, simple_ = false, coal_ = false, simpleCoal_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
+        std::vector<const lagrangian::KinematicCloud*> v;
+        if (cloud_) v.push_back(cloud_.get());
+        if (limestone_) v.push_back(limestone_.get());
+        return v;
+    }
 
 private:
     MeshGeometry polyGeometry_;

@@ -206,6 +206,10 @@ public:
     // sources of `field` added to eqn, unweighted (scalarSemiImplicitSource
     // only). Returns whether any option names the field.
     bool addSupNamed(fvScalarMatrix& eqn, const std::string& field);
+    // The same without the density (fvOptions(psi) of an incompressible
+    // equation in a solver whose momentum is density-weighted: the
+    // turbulence equations of interFoam's mixture model).
+    void addSupKinematic(fvScalarMatrix& eqn);
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
@@ -256,6 +260,11 @@ void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Ve
 // scalarCodedSource / vectorCodedSource (src/fv/coded_source.cpp).
 std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const std::string& type,
                                                 const io::Dictionary& dict, const OptionsHost& host);
+
+// multiphaseMangrovesSource / multiphaseMangrovesTurbulenceModel
+// (src/fv/fv_option_mangroves.cpp); null for other types.
+std::unique_ptr<FvOption> makeMangroveOption(const std::string& name, const std::string& type,
+                                             const io::Dictionary& dict, const OptionsHost& host);
 
 // Energy options of the compressible solvers (src/fv/fv_option_energy.cpp):
 // limitTemperature, fixedTemperatureConstraint, buoyancyEnergy,

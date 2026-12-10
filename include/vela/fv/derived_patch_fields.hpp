@@ -928,6 +928,31 @@ std::vector<T> readPatchValues(const io::Dictionary& dict, const std::string& ke
 // Geometry of a wedge patch from its unit normal: the centre-plane normal
 // is the coordinate axis the wedge normal leans towards, and faceT rotates
 // it onto the wedge normal.
+namespace waves {
+class WaveModel;
+}
+// waveVelocity / waveAlpha (interFoam family): fixed values from the wave
+// model of the patch (vela/fv/wave_models.hpp, constant/waveProperties or
+// the dictionary named by waveDict), updated once per time index.
+class WaveVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    WaveVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    ~WaveVelocityPatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string dictName_;
+};
+class WaveAlphaPatchField : public MixedPatchField<scalar> {
+public:
+    WaveAlphaPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    ~WaveAlphaPatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string dictName_;
+};
+
 void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);
 // Rotation tensor taking unit vector a to unit vector b (R . a = b).
 Tensor rotationTensor(const Vec3& a, const Vec3& b);

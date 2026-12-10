@@ -1321,8 +1321,11 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     }
     const io::Dictionary fields = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/fields");
     io::notices().ignored(dict, "restartOnRestart", "averaging always starts with the run");
-    io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
-    io::notices().ignored(dict, "periodicRestart", "averages are not reset periodically");
+    // Off is what VelaCFD does.
+    if (dict.getOrDefault<bool>("restartOnOutput", false))
+        io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
+    if (dict.getOrDefault<bool>("periodicRestart", false))
+        io::notices().ignored(dict, "periodicRestart", "averages are not reset periodically");
     for (const io::Entry* e : fields.entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();

@@ -1386,6 +1386,45 @@ void Chemistry::tc(scalar* out) const {
     }
 }
 
+void Chemistry::reactionRate(label ri, scalar* out) const {
+    const label nc = nCells_;
+    const FluidThermo::MixtureView mv = thermo_.mixtureView();
+    const int n = nSpecie_;
+    MechView m{reactions_.data(),
+               static_cast<int>(reactions_.size()),
+               efficiencies_.data(),
+               mv.species,
+               n,
+               static_cast<scalar>(universalGasConstant())};
+    const scalar* const* Y = mv.Yc;
+    const scalar* Tc = thermo_.T().internal().data();
+    const scalar* pc = thermo_.p().internal().data();
+    const scalar* psi = thermo_.psi().internal().data();
+    const scalar* rhoT = thermo_.rhoField() ? thermo_.rhoField()->internal().data() : nullptr;
+    const label chunk = std::max<label>(
+        1, std::min<label>(nc, static_cast<label>((std::size_t(256) << 20) / (sizeof(scalar) * std::size_t(n)))));
+    Array<scalar> work(chunk * n);
+    scalar* w = work.data();
+    const int r = static_cast<int>(ri);
+    for (label base = 0; base < nc; base += chunk) {
+        const label count = std::min<label>(chunk, nc - base);
+        parallel_for(
+            count, VELA_LAMBDA(label t) {
+                const label cell = base + t;
+#if defined(VELA_ENABLE_CUDA)
+                SV c{w + t, chunk};
+#else
+                SV c{w + t * n, 1};
+#endif
+                const scalar rhoi = rhoT ? rhoT[cell] : psi[cell] * pc[cell];
+                for (int i = 0; i < n; ++i) c[i] = rhoi * Y[i][cell] / m.sp[i].W;
+                scalar pf, pr;
+                int lRef, rRef;
+                out[cell] = reactionOmega(m, m.R[r], c, Tc[cell], pf, lRef, pr, rRef);
+            });
+    }
+}
+
 void Chemistry::Qdot(scalar* out) const {
     const label nc = nCells_;
     const int n = nSpecie_;

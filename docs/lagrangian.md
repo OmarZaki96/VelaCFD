@@ -451,6 +451,12 @@ was extruded from. Supported so far:
   `deltaCoLimit` from `system/<region>/fvSolution`. The time step adapts to
   the larger of the gas and the film Courant numbers (`adjustTimeStep`);
 - `filmThermoModel constant` (`rho0`, `mu0`, `sigma0`);
+- `surfaceFilmModel thermoSingleLayer`: also the film energy (sensible
+  enthalpy `hf`, temperature `Tf` with `Tmin`/`Tmax`), `filmThermoModel
+  liquid` and `filmViscosityModel liquid` (the primary
+  `thermophysicalProperties` liquid, `useReferenceValues`), `deltaWet` or
+  `hydrophilic` wetting, `constant` heat transfer coefficients to the gas
+  and the wall, no phase change and no radiation;
 - `turbulence laminar` (`Cf`: surface shear against the gas next to the
   wall, wall shear `mu/(delta/3)` limited to 5000);
 - forces `thermocapillary`, `contactAngle` (`Ccf`, `theta`) and
@@ -461,17 +467,19 @@ was extruded from. Supported so far:
 - restart from a written time (`deltaf`, `Uf` and the flux `phi`).
 
 The film writes `deltaf`, `Uf`, `phi`, `alpha`, `rhof`, `muf`, `sigmaf`,
-`contactAngle:contactForce` and
-`uniform/regionModels/<region>/<region>OutputProperties`. It samples the
-gas `U`, `p` and `rho` next to the wall; a kinematic film gives nothing back
-to the gas. Refused for now: `thermoSingleLayer` and other film models,
-injection and transfer models, other film turbulence models and forces,
-`zeroForcePatches`, more than one coupled patch and decomposed runs.
+`contactAngle:contactForce` (a thermo film also `Tf`, `Cp`, `kappa`) and
+`uniform/regionModels/<region>/<region>OutputProperties` (`addedMassTotal`,
+read back on restart). It samples the gas `U`, `p`, `rho` (and `T`) next to
+the wall and gives nothing back to the gas. Refused for now: other film
+models, injection and transfer models, phase change, film radiation, other
+film turbulence models and forces, `zeroForcePatches`, more than one
+coupled patch and decomposed runs.
 
 The gate `tests/film/film_validation.sh` runs the rivuletPanel tutorial
-(0.005 s, and a restart from OpenFOAM's 0.0025 s output) against OpenFOAM:
-the film fields agree to ~1e-8 of their largest values, the time steps are
-the same.
+(0.005 s, and a restart from OpenFOAM's 0.0025 s output), kinematic and
+with a thermo film entering warmer than the gas, against OpenFOAM: the film
+fields agree to ~1e-7 of their largest values, the time steps are the
+same.
 
 ## simpleReactingParcelFoam cases
 

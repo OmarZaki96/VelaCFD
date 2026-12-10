@@ -56,6 +56,10 @@ public:
 protected:
     void correctPhiContinuityErrors() override { continuityErrorsDPM(); }
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
+        if (cloud_) return {cloud_.get()};
+        return {};
+    }
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void writeExtraFiles(const std::string& timeDir) const override;
     // The continuous phase's momentum transport model (OpenFOAM

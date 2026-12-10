@@ -108,6 +108,8 @@ set(VELA_CUDA_SOURCES
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
+  src/fv/wave_models.cpp
+  src/fv/wave_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
@@ -120,6 +122,7 @@ set(VELA_CUDA_SOURCES
   src/fv/mules.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp
   src/fv/overset.cpp
@@ -163,6 +166,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
   src/solvers/sixdof_motion.cpp
@@ -238,6 +242,9 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_utilities.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
+  src/functionObjects/reaction_function_objects.cpp
+  src/functionObjects/extract_eulerian_particles.cpp
+  src/functionObjects/cloud_function_objects.cpp
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
