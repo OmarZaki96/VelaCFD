@@ -75,6 +75,12 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela equilibriumCO` | equilibriumCO | done |
 | `vela ansysToFoam` | ansysToFoam | done (not over an existing mesh) |
 | `vela kivaToFoam` | kivaToFoam | done (no collocated points, no cyclic wedge) |
+| `vela profilingSummary` | profilingSummary | done |
+| `vela foamHelp` | foamHelp | done (lists VelaCFD's own types; no `-fixedValue`, `-browse`) |
+| `vela smapToFoam` | smapToFoam | done |
+| `vela engineCompRatio` | engineCompRatio | done (layered and static engine meshes) |
+| `vela noise` | noise | done (pointNoise, raw graphs) |
+| `vela foamToTetDualMesh` | foamToTetDualMesh | done |
 
 ## setFields
 
@@ -2647,3 +2653,100 @@ synthetic grids (`tests/utilities/make_kiva_grid.py`) with every bc kind,
 KIVA-3 files, `-zHeadMin`, a 2-D wedge and the cellZoning file. A must-fail
 control gives VelaCFD alone `-zHeadMin`; unpaired wedge faces must be
 refused.
+
+## profilingSummary
+
+```bash
+vela profilingSummary [-case <dir>] [-time <ranges>] [-latestTime] [-withZero] [-constant]
+```
+
+Summarizes the profiling of a decomposed run (controlDict `profiling {
+active true; }`). For each selected time it reads
+`processor<N>/<time>/uniform/profiling` and writes
+`postProcessing/profiling/<time>/profiling`: processor0's `profiling` and
+`memInfo` sections in which each number that differs between processors
+becomes `( max avg min )`. Triggers are written in natural order and
+"processor0" is removed from the end of their descriptions; a trigger or
+number missing on some processor is left out, and a time with a missing
+profiling file is skipped, as in v1912.
+
+## foamHelp
+
+```bash
+vela foamHelp boundary -field <name> | boundary -constraint | functionObject | solver
+```
+
+v1912's foamHelp layout, listing what VelaCFD supports: the boundary
+condition types for a field of the start time, the supported constraint
+patch types in v1912's order, function object types, or applications.
+`-fixedValue` and `-browse` are not supported.
+
+## smapToFoam
+
+```bash
+vela smapToFoam [-case <dir>] <SMAP file>
+```
+
+Reads a STAR-CD SMAP data file into the fields of the start time: columns
+SU/SV/SW, P, T, DENS, TE, ED and VIS go into U, p, T, rho, k, epsilon and
+nuEff when that field exists. Patch values are evaluated from the new cell
+values as OpenFOAM leaves them after reading. Refused: coupled patches and
+CELL blocks of more than 10 columns.
+
+## engineCompRatio
+
+```bash
+vela engineCompRatio [-case <dir>]
+```
+
+The geometric compression ratio of an engine case: moves the engine mesh to
+the next bottom dead centre and then top dead centre, summing the cell
+volumes, and prints Vmax, Vmin and Vmax/Vmin with v1912's time stepping and
+log. Engine types crankConRod and freePiston, engine meshes layered and
+static (`constant/engineGeometry`). Refused: `engineMesh fvMotionSolver`.
+
+## noise
+
+```bash
+vela noise [-case <dir>] [-dict <file>]
+```
+
+v1912's noise utility with the `pointNoise` model: for each pressure
+history (probe files or CSV), windowed spectra written as raw graphs under
+`postProcessing/noise/`: Prms(f), PSD(f), PSD in dB/Hz, SPL(f) and
+1/3-octave SPL, with Hanning or uniform windows. VelaCFD uses its own
+Fourier transform, so values agree with OpenFOAM's FFTW results to
+round-off. Refused: `surfaceNoise` and graph formats other than raw.
+
+## foamToTetDualMesh
+
+```bash
+vela foamToTetDualMesh [-case <dir>] [-time <t>] [-latestTime] [-constant]
+```
+
+Copies the vol fields of a time onto the points of
+`constant/tetDualMesh/polyMesh` (or a time directory's tetDualMesh), as
+v1912 does: `pointDualAddressing` gives each point a cell (index + 1), a
+boundary face (-(face + 1)) or nothing (0). A point takes its cell value,
+its face's boundary value as reading the field leaves it, or zero. The
+point fields go to `<time>/tetDualMesh/` with calculated patches. The
+default time is the first after constant. A point mapped to an internal
+face, or a map of the wrong size, fails as in v1912. Refused: a point on
+an empty patch face (v1912 reads past the patch field), coupled patches,
+symmetry or wedge patches on the tetDualMesh with non-scalar fields, and
+patch types outside libfiniteVolume (v1912's tool loads no turbulence
+library and fails on wall functions).
+
+### Validation
+
+`tests/utilities/postprocessing_utilities_validation.sh` (gate
+`postprocessingUtilities`) runs each OpenFOAM utility and `vela <utility>`
+on copies of the same case and compares the log and every written file:
+profilingSummary on 2- and 3-processor cavity runs (time selections,
+missing files and numbers, writePrecision), foamHelp's layout, smapToFoam
+on pitzDaily with a generated SMAP file (fields to 1e-12),
+engineCompRatio on kivaTest and the coldEngineFoam freePiston case, noise
+on generated probe files (graphs to 1e-5, or 1e-9 at writePrecision 12)
+and foamToTetDualMesh on pitzDaily after a few simpleFoam iterations with a
+generated pointDualAddressing (identical files). Every section has a
+must-fail control.

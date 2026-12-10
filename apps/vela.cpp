@@ -102,6 +102,12 @@
 #include "vela/utilities/apply_boundary_layer.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/wall_function_table.hpp"
+#include "vela/utilities/profiling_summary.hpp"
+#include "vela/utilities/foam_help.hpp"
+#include "vela/utilities/smap_to_foam.hpp"
+#include "vela/utilities/engine_comp_ratio.hpp"
+#include "vela/utilities/noise.hpp"
+#include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_upgrade_cyclics.hpp"
 #include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/write_mesh_obj.hpp"
@@ -385,6 +391,12 @@ void printHelp() {
               << "  applyBoundaryLayer  1/7th power-law boundary layer in U near walls\n"
               << "  engineSwirl       Bessel-function swirl in U (constant/engineGeometry)\n"
               << "  wallFunctionTable u+ against Re table for tabulated wall functions\n"
+              << "  profilingSummary    summarize processors' profiling as (max avg min) values\n"
+              << "  foamHelp            list supported boundary conditions, function objects, solvers\n"
+              << "  smapToFoam          read a STAR-CD SMAP data file into the start time's fields\n"
+              << "  engineCompRatio     geometric compression ratio of an engine case (Vmax/Vmin)\n"
+              << "  noise               spectra (Prms, PSD, SPL, 1/3 octaves) of pressure histories\n"
+              << "  foamToTetDualMesh   copy vol fields onto a tetDualMesh's points (pointDualAddressing)\n"
               << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
               << "  setExprFields       set fields from expressions (setExprFieldsDict)\n"
               << "  setExprBoundaryFields  set patch entries from expressions (setExprBoundaryFieldsDict)\n"
@@ -524,6 +536,21 @@ int main(int argc, char** argv) {
         return utilities::runEngineSwirl(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "wallFunctionTable")
         return utilities::runWallFunctionTable(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "profilingSummary")
+        return utilities::runProfilingSummary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "smapToFoam")
+        return utilities::runSmapToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "engineCompRatio")
+        return utilities::runEngineCompRatio(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "noise")
+        return utilities::runNoise(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToTetDualMesh")
+        return utilities::runFoamToTetDualMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamHelp") {
+        std::vector<std::string> names;
+        for (const auto& a : applications) names.push_back(a.name);
+        return utilities::runFoamHelp(std::vector<std::string>(argv + 2, argv + argc), names);
+    }
     if (argc > 1 && std::string(argv[1]) == "setExprFields")
         return utilities::runSetExprFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mapFieldsPar")
