@@ -1537,8 +1537,10 @@ its own zone (a propeller or rudder inside a hull's zone, as in the
 boatAndPropeller tutorial) follows its parent's joints and then its own. The
 body forces take the velocity gradient interpolated at the acceptor cells,
 as v1912 does (it matters where cells next to a body wall are acceptors).
-The boatAndPropeller tutorial itself (about 600k cells after its
-refinements) is not gated.
+The boatAndPropeller tutorial itself (725k cells after its refinements)
+is too large to gate; run as published with the linear solvers tightened,
+its first two time steps agree with v1912 to about 2e-10, with identical
+time steps and joint states.
 
 `variableHeightFlowRate` (alpha on open sides, `lowerBound`, `upperBound`,
 optional `phi`) is zero gradient where the flux leaves or is zero; where it
