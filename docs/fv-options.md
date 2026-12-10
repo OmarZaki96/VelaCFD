@@ -56,8 +56,8 @@ or to `scalarTransport` function objects (refused there).
 
 | Type | Field(s) | What it does |
 |---|---|---|
-| `scalarSemiImplicitSource`, `vectorSemiImplicitSource` | keys of `injectionRateSuSp` | `field (Su Sp)`: adds `Su + Sp*psi` (implicit where `Sp > 0`), divided by the selection volume with `volumeMode absolute`, per unit volume with `specific` |
-| `scalarFixedValueConstraint`, `vectorFixedValueConstraint` | keys of `fieldValues` | fixes the field to the value in the selected cells |
+| `scalarSemiImplicitSource`, `vectorSemiImplicitSource`, `symmTensorSemiImplicitSource` | keys of `injectionRateSuSp` | `field (Su Sp)`: adds `Su + Sp*psi` (implicit where `Sp > 0`), divided by the selection volume with `volumeMode absolute`, per unit volume with `specific` |
+| `scalarFixedValueConstraint`, `vectorFixedValueConstraint`, `symmTensorFixedValueConstraint` | keys of `fieldValues` | fixes the field to the value in the selected cells. The symmTensor forms act on the Reynolds-stress equation `R` (LRR, SSG, DeardorffDiffStress) and the viscoelastic stress `sigma` (Maxwell), whose equations now take fvOptions sources, constraints and corrections as OpenFOAM v1912. The tensor and sphericalTensor forms are not provided: no solver has an equation of those types |
 | `meanVelocityForce` | `fields (U)` | uniform pressure gradient along `Ubar` that drives the volume-averaged velocity to `|Ubar|` (`relaxation`, default 1); reads and writes `<time>/uniform/<name>Properties` (`gradient`) and logs `Pressure gradient source: ...` |
 | `patchMeanVelocityForce` | `fields (U)` | as `meanVelocityForce`, with the velocity averaged over the faces of `patch` (area-weighted) |
 | `limitVelocity` | `U` (keyword `U`) | scales the velocity down to `max` in the selected cells (and on non-fixed boundary faces with `selectionMode all`) |

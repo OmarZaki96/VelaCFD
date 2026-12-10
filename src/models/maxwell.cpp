@@ -192,10 +192,13 @@ void LaminarMaxwell::correct(bool finalIter) {
     }
     eqn += fv::fvm::Sp(rLambda, sigma);
     eqn.addSource(P, 1);
+    svc_.addSources(eqn);
 
     const double alpha = fv::relaxFactor(svc_.fvSolution(), "equations", n, finalIter);
     if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+    svc_.constrain(eqn);
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
+    svc_.correctField(sigma);
 }
 
 }  // namespace vela::models
