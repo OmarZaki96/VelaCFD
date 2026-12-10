@@ -287,6 +287,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/apply_boundary_layer.cpp
   src/utilities/engine_swirl.cpp
   src/utilities/wall_function_table.cpp
+  src/utilities/profiling_summary.cpp
   src/utilities/foam_upgrade_cyclics.cpp
   src/utilities/set_expr_boundary_fields.cpp
   src/utilities/set_expr_fields.cpp
