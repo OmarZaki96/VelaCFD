@@ -1,23 +1,26 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// The part of the OpenFOAM programming interface that codedFixedValue code
-// can use in VelaCFD. VelaCFD writes this header next to the generated source
-// in <case>/dynamicCode/<name>/ and compiles the boundary condition's `code`
-// with the system C++ compiler. The code runs on the host, once per update of
-// the boundary condition, and sees the patch geometry, the time and the
-// adjacent cell values; the values it assigns are copied to the device.
+// The part of the OpenFOAM programming interface that coded conditions,
+// sources and function objects can use in VelaCFD. VelaCFD writes this
+// header next to the generated source in <case>/dynamicCode/<name>/ and
+// compiles the code with the system C++ compiler. The code runs on the
+// host: a condition sees the patch geometry, the time and the adjacent cell
+// values (the values it assigns are copied to the device); a source sees
+// the cells and the equation; a function object sees the mesh, host copies
+// of the fields of the run, and can set the time step and write fields.
 //
 // Written for VelaCFD from the documented behaviour of the interface; it is
-// not OpenFOAM code. Anything not declared here (other fields, lookupObject,
-// mesh access beyond the patch) does not compile, and VelaCFD reports the
-// compiler's message.
+// not OpenFOAM code. Anything not declared here does not compile, and
+// VelaCFD reports the compiler's message.
 #pragma once
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -487,16 +490,30 @@ private:
 // ------------------------------------------------------------ time, patch
 class Time {
 public:
-    explicit Time(const VelaCodedContext& c) : c_(c) {}
-    scalar value() const { return c_.time; }
-    scalar timeOutputValue() const { return c_.time; }
-    scalar deltaTValue() const { return c_.deltaT; }
-    scalar deltaT0Value() const { return c_.deltaT0; }
-    label timeIndex() const { return static_cast<label>(c_.timeIndex); }
-    word timeName() const { return c_.timeName; }
+    explicit Time(const VelaCodedContext& c) : c_(&c), dt_(c.deltaT) {}
+    scalar value() const { return c_->time; }
+    // User time (crank angle in engine solvers).
+    scalar timeToUserTime(scalar t) const { return c_->userTime ? c_->userTime(c_->host, t, 1) : t; }
+    scalar userTimeToTime(scalar t) const { return c_->userTime ? c_->userTime(c_->host, t, 0) : t; }
+    scalar timeOutputValue() const { return timeToUserTime(value()); }
+    scalar userTimeValue() const { return timeToUserTime(value()); }
+    scalar deltaTValue() const { return dt_; }
+    scalar deltaT0Value() const { return c_->deltaT0; }
+    scalar endTimeValue() const { return c_->endTime; }
+    label timeIndex() const { return static_cast<label>(c_->timeIndex); }
+    word timeName() const { return c_->timeName; }
+    // Function objects: the time step of the next step (OpenFOAM's
+    // Time::setDeltaT, adjusted to the write times with
+    // adjustableRunTime). Code calls it through const_cast<Time&>.
+    void setDeltaT(scalar dt, bool = true) {
+        if (!c_->setDeltaT) throw std::runtime_error("setDeltaT: only function objects can change the time step");
+        c_->setDeltaT(c_->host, dt);
+        dt_ = dt;
+    }
 
 private:
-    const VelaCodedContext& c_;
+    const VelaCodedContext* c_;
+    scalar dt_;
 };
 
 class objectRegistry {
@@ -510,7 +527,7 @@ private:
 
 class fvPatch {
 public:
-    explicit fvPatch(const VelaCodedContext& c) : c_(c) {
+    explicit fvPatch(const VelaCodedContext& c) : name_(c.patchName ? c.patchName : "") {
         const label n = static_cast<label>(c.nFaces);
         Cf_.resize(n);
         Sf_.resize(n);
@@ -523,18 +540,25 @@ public:
             deltaCoeffs_[i] = c.deltaCoeffs ? c.deltaCoeffs[i] : 0.0;
         }
     }
-    label size() const { return static_cast<label>(c_.nFaces); }
-    word name() const { return c_.patchName; }
+    // A patch of the mesh of a function object.
+    fvPatch(word name, word type, vectorField Cf, vectorField Sf)
+        : name_(std::move(name)), type_(std::move(type)), Cf_(std::move(Cf)), Sf_(std::move(Sf)) {
+        magSf_.resize(Sf_.size());
+        for (label i = 0; i < Sf_.size(); ++i) magSf_[i] = std::sqrt(Sf_[i] & Sf_[i]);
+    }
+    label size() const { return Cf_.size(); }
+    const word& name() const { return name_; }
+    const word& type() const { return type_; }
     const vectorField& Cf() const { return Cf_; }
     const vectorField& Sf() const { return Sf_; }
     const scalarField& magSf() const { return magSf_; }
     vectorField nf() const { return Sf_ / magSf_; }
     // 1/|d| between the face and the adjacent cell centre, as the mixed
-    // condition uses it.
+    // condition uses it (boundary conditions only).
     const scalarField& deltaCoeffs() const { return deltaCoeffs_; }
 
 private:
-    const VelaCodedContext& c_;
+    word name_, type_;
     vectorField Cf_, Sf_;
     scalarField magSf_, deltaCoeffs_;
 };
@@ -650,40 +674,285 @@ using fixedValueFvPatchField = codedFixedValueBase<T>;
 template <class T>
 using mixedFvPatchField = codedMixedBase<T>;
 
-// ----------------------------------------------------------- sources
-// The mesh as codedSource code sees it: cell centres, volumes and time.
-class fvMesh {
+// ------------------------------------------------- dimensions, volume fields
+struct dimensionSet {
+    double e[7] = {0, 0, 0, 0, 0, 0, 0};
+    dimensionSet() = default;
+    dimensionSet(double m, double l, double t, double T = 0, double n = 0, double I = 0, double J = 0)
+        : e{m, l, t, T, n, I, J} {}
+    explicit dimensionSet(const double* d) {
+        if (d)
+            for (int i = 0; i < 7; ++i) e[i] = d[i];
+    }
+};
+inline const dimensionSet dimless(0, 0, 0);
+inline const dimensionSet dimMass(1, 0, 0);
+inline const dimensionSet dimLength(0, 1, 0);
+inline const dimensionSet dimTime(0, 0, 1);
+inline const dimensionSet dimTemperature(0, 0, 0, 1);
+inline const dimensionSet dimArea(0, 2, 0);
+inline const dimensionSet dimVolume(0, 3, 0);
+inline const dimensionSet dimVelocity(0, 1, -1);
+inline const dimensionSet dimAcceleration(0, 1, -2);
+inline const dimensionSet dimDensity(1, -3, 0);
+inline const dimensionSet dimPressure(1, -1, -2);
+inline const dimensionSet dimKinematicPressure(0, 2, -2);
+
+// A named value with dimensions (OpenFOAM's dimensioned<Type>); written as
+// "name [dimensions] value".
+template <class T>
+class dimensioned {
 public:
-    explicit fvMesh(const VelaCodedContext& c)
-        : C_(detail::readField<vector>(c.C, c.nCells)), V_(detail::readField<scalar>(c.V, c.nCells)), time_(c) {}
-    const vectorField& C() const { return C_; }
-    const scalarField& V() const { return V_; }
-    label nCells() const { return C_.size(); }
-    const Time& time() const { return time_; }
+    dimensioned(word name, const dimensionSet& d, const T& v) : name_(std::move(name)), dims_(d), value_(v) {}
+    dimensioned(word name, const T& v) : name_(std::move(name)), value_(v) {}
+    const word& name() const { return name_; }
+    const dimensionSet& dimensions() const { return dims_; }
+    const T& value() const { return value_; }
+    T& value() { return value_; }
 
 private:
-    vectorField C_;
-    scalarField V_;
-    Time time_;
+    word name_;
+    dimensionSet dims_;
+    T value_;
 };
-
-// A volume field: the cell values (OpenFOAM's GeometricField, internal
-// part only).
+using dimensionedScalar = dimensioned<scalar>;
+using dimensionedVector = dimensioned<vector>;
 template <class T>
-class volField : public Field<T> {
+Ostream& operator<<(Ostream& os, const dimensioned<T>& d) {
+    os << d.name() << ' ' << '[';
+    for (int i = 0; i < 7; ++i) {
+        if (i) os << ' ';
+        os << d.dimensions().e[i];
+    }
+    os << ']' << ' ' << d.value();
+    return os;
+}
+
+// Names a new field (OpenFOAM's IOobject; only the name is used).
+class IOobject {
 public:
-    volField(Field<T> v, word name) : Field<T>(std::move(v)), name_(std::move(name)) {}
+    enum readOption { MUST_READ, MUST_READ_IF_MODIFIED, READ_IF_PRESENT, NO_READ };
+    enum writeOption { AUTO_WRITE, NO_WRITE };
+    template <class... Rest>
+    explicit IOobject(word name, const Rest&...) : name_(std::move(name)) {}
     const word& name() const { return name_; }
-    Field<T>& primitiveFieldRef() { return *this; }
-    const Field<T>& primitiveField() const { return *this; }
-    Field<T>& ref() { return *this; }
-    const Field<T>& internalField() const { return *this; }
 
 private:
     word name_;
 };
+
+class fvMesh;
+
+// The boundary values of a volume field, one Field per patch.
+template <class T>
+class GeometricBoundaryField {
+public:
+    GeometricBoundaryField() = default;
+    explicit GeometricBoundaryField(std::vector<Field<T>> p) : p_(std::move(p)) {}
+    label size() const { return static_cast<label>(p_.size()); }
+    Field<T>& operator[](label i) { return p_.at(static_cast<std::size_t>(i)); }
+    const Field<T>& operator[](label i) const { return p_.at(static_cast<std::size_t>(i)); }
+
+private:
+    std::vector<Field<T>> p_;
+};
+template <class T>
+using fvPatchField = Field<T>;
+using fvPatchScalarField = Field<scalar>;
+using fvPatchVectorField = Field<vector>;
+
+// A volume field: the cell values (OpenFOAM's GeometricField; a Field of
+// its cell values) and, in function objects, its boundary values.
+template <class T>
+class volField : public Field<T> {
+public:
+    using Boundary = GeometricBoundaryField<T>;
+    volField(Field<T> v, word name) : Field<T>(std::move(v)), name_(std::move(name)) {}
+    volField(Field<T> v, word name, Boundary b, const dimensionSet& d)
+        : Field<T>(std::move(v)), name_(std::move(name)), boundary_(std::move(b)), dims_(d) {}
+    // A copy under another name.
+    volField(const IOobject& io, const volField& f)
+        : Field<T>(f), name_(io.name()), boundary_(f.boundary_), dims_(f.dims_) {}
+    // A uniform field on the mesh (defined after fvMesh).
+    volField(const IOobject& io, const fvMesh& mesh, const dimensioned<T>& v);
+
+    const word& name() const { return name_; }
+    const dimensionSet& dimensions() const { return dims_; }
+    Field<T>& primitiveFieldRef() { return *this; }
+    const Field<T>& primitiveField() const { return *this; }
+    Field<T>& ref() { return *this; }
+    const Field<T>& internalField() const { return *this; }
+    const Boundary& boundaryField() const { return boundary_; }
+    Boundary& boundaryFieldRef() { return boundary_; }
+    volField& operator=(const Field<T>& v) {
+        Field<T>::operator=(v);
+        return *this;
+    }
+    volField& operator=(const T& v) {
+        Field<T>::operator=(v);
+        return *this;
+    }
+    // gSum(w*field)/gSum(w) over the cells (OpenFOAM's
+    // DimensionedField::weightedAverage).
+    dimensioned<T> weightedAverage(const Field<scalar>& w) const {
+        return dimensioned<T>("weightedAverage(" + name_ + ")", dims_, gSum(w * static_cast<const Field<T>&>(*this)) / gSum(w));
+    }
+    // Writes the field to the current time directory (calculated patches).
+    bool write() const;
+
+private:
+    word name_;
+    Boundary boundary_;
+    dimensionSet dims_;
+};
 using volScalarField = volField<scalar>;
 using volVectorField = volField<vector>;
+
+namespace detail {
+template <class T>
+constexpr int nComponents() {
+    return std::is_same_v<T, scalar> ? 1 : 3;
+}
+}  // namespace detail
+
+class polyPatch {
+public:
+    polyPatch(word name, word type, label size) : name_(std::move(name)), type_(std::move(type)), size_(size) {}
+    const word& name() const { return name_; }
+    const word& type() const { return type_; }
+    label size() const { return size_; }
+
+private:
+    word name_, type_;
+    label size_;
+};
+
+class polyBoundaryMesh {
+public:
+    explicit polyBoundaryMesh(const VelaCodedContext& c) {
+        for (int i = 0; i < c.nPatches; ++i)
+            p_.emplace_back(c.patchNames[i], c.patchTypes[i], static_cast<label>(c.patchSize[i]));
+    }
+    label size() const { return static_cast<label>(p_.size()); }
+    const polyPatch& operator[](label i) const { return p_.at(static_cast<std::size_t>(i)); }
+    label findPatchID(const word& name) const {
+        for (label i = 0; i < size(); ++i)
+            if (p_[static_cast<std::size_t>(i)].name() == name) return i;
+        return -1;
+    }
+
+private:
+    std::vector<polyPatch> p_;
+};
+
+// The mesh: cell centres and volumes, and for function objects the
+// boundary and the fields of the run.
+class fvMesh {
+public:
+    explicit fvMesh(const VelaCodedContext& c)
+        : c_(&c),
+          C_(detail::readField<vector>(c.C, c.nCells), "C"),
+          V_(detail::readField<scalar>(c.V, c.nCells)),
+          time_(c),
+          boundaryMesh_(c) {
+        std::vector<Field<vector>> Cb;
+        for (int i = 0; i < c.nPatches; ++i) {
+            const long n = c.patchSize[i], o = c.patchStart[i];
+            vectorField Cf = detail::readField<vector>(c.boundaryCf ? c.boundaryCf + 3 * o : nullptr, n);
+            vectorField Sf = detail::readField<vector>(c.boundarySf ? c.boundarySf + 3 * o : nullptr, n);
+            Cb.push_back(Cf);
+            boundary_.emplace_back(c.patchNames[i], c.patchTypes[i], std::move(Cf), std::move(Sf));
+        }
+        C_ = volVectorField(Field<vector>(C_), "C", GeometricBoundaryField<vector>(std::move(Cb)), dimLength);
+    }
+    const volVectorField& C() const { return C_; }
+    const scalarField& V() const { return V_; }
+    const scalarField& Vsc() const { return V_; }
+    label nCells() const { return C_.size(); }
+    const Time& time() const { return time_; }
+    const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
+    const std::vector<fvPatch>& boundary() const { return boundary_; }
+
+    template <class F>
+    bool foundObject(const word& name) const {
+        return find<F>(name) != nullptr;
+    }
+    template <class F>
+    const F& lookupObject(const word& name) const {
+        const F* f = find<F>(name);
+        if (!f) throw std::runtime_error("lookupObject: no " + typeName<F>() + " " + name + " in this run");
+        return *f;
+    }
+    template <class F>
+    F* getObjectPtr(const word& name) const {
+        return find<F>(name);
+    }
+    template <class F>
+    const F* findObject(const word& name) const {
+        return find<F>(name);
+    }
+
+private:
+    template <class F>
+    static word typeName() {
+        return std::is_same_v<F, volScalarField> ? "volScalarField" : "volVectorField";
+    }
+    template <class F>
+    F* find(const word& name) const {
+        static_assert(std::is_same_v<F, volScalarField> || std::is_same_v<F, volVectorField>,
+                      "VelaCFD coded function objects look up volScalarField and volVectorField only");
+        using T = std::conditional_t<std::is_same_v<F, volScalarField>, scalar, vector>;
+        const word key = typeName<F>() + ":" + name;
+        for (auto& e : cache_)
+            if (e.first == key) return static_cast<F*>(e.second.get());
+        if (!c_->lookupField) return nullptr;
+        int nc = 0;
+        const double *cells = nullptr, *bnd = nullptr, *dims = nullptr;
+        if (!c_->lookupField(c_->host, name.c_str(), &nc, &cells, &bnd, &dims)) return nullptr;
+        if (nc != detail::nComponents<T>()) return nullptr;
+        std::vector<Field<T>> b;
+        for (int i = 0; i < c_->nPatches; ++i)
+            b.push_back(detail::readField<T>(bnd ? bnd + nc * c_->patchStart[i] : nullptr, c_->patchSize[i]));
+        auto* f = new F(detail::readField<T>(cells, c_->nCells), name, GeometricBoundaryField<T>(std::move(b)),
+                        dimensionSet(dims));
+        cache_.emplace_back(key, std::shared_ptr<void>(f, [](void* p) { delete static_cast<F*>(p); }));
+        return f;
+    }
+
+    const VelaCodedContext* c_;
+    volVectorField C_;
+    scalarField V_;
+    Time time_;
+    polyBoundaryMesh boundaryMesh_;
+    std::vector<fvPatch> boundary_;
+    mutable std::vector<std::pair<word, std::shared_ptr<void>>> cache_;
+};
+
+template <class T>
+volField<T>::volField(const IOobject& io, const fvMesh& mesh, const dimensioned<T>& v)
+    : Field<T>(mesh.nCells(), v.value()), name_(io.name()), dims_(v.dimensions()) {
+    std::vector<Field<T>> b;
+    for (label i = 0; i < mesh.boundaryMesh().size(); ++i) b.emplace_back(mesh.boundaryMesh()[i].size(), v.value());
+    boundary_ = Boundary(std::move(b));
+}
+
+template <class T>
+bool volField<T>::write() const {
+    VelaCodedContext* c = detail::context();
+    if (!c || !c->writeField) throw std::runtime_error("write(): only function objects can write fields");
+    if (this->size() != c->nCells) throw std::runtime_error("write(): field " + name_ + " is not a cell field");
+    constexpr int nc = detail::nComponents<T>();
+    std::vector<double> cells(static_cast<std::size_t>(nc * c->nCells)), bnd(static_cast<std::size_t>(nc * c->nBoundaryFaces), 0.0);
+    detail::writeField(cells.data(), static_cast<const Field<T>&>(*this));
+    for (int i = 0; i < c->nPatches && i < boundary_.size(); ++i) {
+        if (boundary_[i].size() != c->patchSize[i])
+            throw std::runtime_error("write(): patch " + word(c->patchNames[i]) + " of " + name_ + " has " +
+                                     std::to_string(boundary_[i].size()) + " values for " +
+                                     std::to_string(c->patchSize[i]) + " faces");
+        detail::writeField(bnd.data() + nc * c->patchStart[i], boundary_[i]);
+    }
+    return c->writeField(c->host, name_.c_str(), nc, cells.data(), bnd.data(), dims_.e) != 0;
+}
 
 // The equation of a field: diagonal and source of its matrix (source on
 // the right-hand side, as OpenFOAM's fvMatrix::source()).
@@ -732,6 +1001,101 @@ protected:
     VelaCodedContext& c_;
 };
 
+// ------------------------------------------------- coded function objects
+// The function object's dictionary as codeRead sees it (scalar, label,
+// word, Switch and vector entries).
+class dictionary {
+public:
+    explicit dictionary(const VelaCodedContext& c) : c_(&c) {}
+    bool found(const word& key) const { return text(key) != nullptr; }
+    template <class T>
+    T get(const word& key) const {
+        const char* t = text(key);
+        if (!t) throw std::runtime_error("keyword " + key + " is undefined in the function object's dictionary");
+        return parse<T>(key, t);
+    }
+    template <class T>
+    T getOrDefault(const word& key, const T& deflt) const {
+        const char* t = text(key);
+        return t ? parse<T>(key, t) : deflt;
+    }
+    template <class T>
+    T lookupOrDefault(const word& key, const T& deflt) const {
+        return getOrDefault<T>(key, deflt);
+    }
+    template <class T>
+    bool readIfPresent(const word& key, T& v) const {
+        const char* t = text(key);
+        if (t) v = parse<T>(key, t);
+        return t != nullptr;
+    }
+    template <class T>
+    void readEntry(const word& key, T& v) const {
+        v = get<T>(key);
+    }
+
+private:
+    const char* text(const word& key) const { return c_->dictEntry ? c_->dictEntry(c_->host, key.c_str()) : nullptr; }
+    template <class T>
+    static T parse(const word& key, const std::string& t) {
+        auto bad = [&]() { return std::runtime_error("entry " + key + ": cannot read \"" + t + "\""); };
+        auto number = [&](const std::string& x) {
+            char* end = nullptr;
+            const double v = std::strtod(x.c_str(), &end);
+            if (end == x.c_str() || *end) throw bad();
+            return v;
+        };
+        if constexpr (std::is_same_v<T, bool>) {
+            if (t == "on" || t == "yes" || t == "true" || t == "1" || t == "y" || t == "t") return true;
+            if (t == "off" || t == "no" || t == "false" || t == "0" || t == "n" || t == "f" || t == "none")
+                return false;
+            throw bad();
+        } else if constexpr (std::is_same_v<T, vector>) {
+            std::istringstream is(t);
+            std::string a, b, c;
+            char o = 0, e = 0;
+            if (!(is >> o) || o != '(' || !(is >> a >> b >> c)) throw bad();
+            if (!c.empty() && c.back() == ')') {
+                c.pop_back();
+            } else if (!(is >> e) || e != ')') {
+                throw bad();
+            }
+            return vector(number(a), number(b), number(c));
+        } else if constexpr (std::is_arithmetic_v<T>) {
+            return static_cast<T>(number(t));
+        } else {
+            std::string w = t;
+            if (w.size() >= 2 && w.front() == '"' && w.back() == '"') w = w.substr(1, w.size() - 2);
+            return T(w);
+        }
+    }
+    const VelaCodedContext* c_;
+};
+
+// Base of a coded function object: mesh(), time_ and name() as in
+// OpenFOAM's generated class; the generated code adds read(), execute(),
+// write() and end(), and the codeData members.
+class codedFunctionObjectBase {
+public:
+    explicit codedFunctionObjectBase(VelaCodedContext& c) : mesh_(std::make_unique<fvMesh>(c)), time_(c), c_(&c) {}
+    virtual ~codedFunctionObjectBase() = default;
+    const fvMesh& mesh() const { return *mesh_; }
+    word name() const { return c_->patchName ? c_->patchName : ""; }
+    // New mesh, fields and time for each call.
+    void refresh(VelaCodedContext& c) {
+        c_ = &c;
+        mesh_ = std::make_unique<fvMesh>(c);
+        time_ = Time(c);
+    }
+
+private:
+    std::unique_ptr<fvMesh> mesh_;
+
+protected:
+    Time time_;
+    VelaCodedContext* c_;
+};
+
 }  // namespace Foam
 
 // Runs the generated code with error capture; used by the generated source.
@@ -742,7 +1106,27 @@ int velaCodedRun(VelaCodedContext* c) {
     if (c->abiVersion != VELA_CODED_ABI) return 2;
     Foam::detail::context() = c;
     try {
-        if constexpr (std::is_base_of_v<Foam::codedSourceBase<T>, Body>) {
+        if constexpr (std::is_base_of_v<Foam::codedFunctionObjectBase, Body>) {
+            if (c->kind == VELA_CODED_FO_READ) {
+                auto b = std::make_unique<Body>(*c);
+                const Foam::dictionary dict(*c);
+                b->read(dict);
+                *c->instance = b.release();
+            } else if (c->kind == VELA_CODED_FO_DESTROY) {
+                delete static_cast<Body*>(*c->instance);
+                *c->instance = nullptr;
+            } else {
+                Body* b = static_cast<Body*>(*c->instance);
+                if (!b) throw std::runtime_error("function object not constructed");
+                b->refresh(*c);
+                if (c->kind == VELA_CODED_FO_EXECUTE)
+                    b->execute();
+                else if (c->kind == VELA_CODED_FO_WRITE)
+                    b->write();
+                else
+                    b->end();
+            }
+        } else if constexpr (std::is_base_of_v<Foam::codedSourceBase<T>, Body>) {
             Body b(*c);
             if (c->kind == VELA_CODED_CORRECT) {
                 Foam::volField<T> f(Foam::detail::readField<T>(c->psi, c->nCells), c->fieldName);

@@ -1,0 +1,1 @@
+- `coded` function object: `codeData`, `codeRead`, `codeExecute`, `codeWrite` and `codeEnd` compiled against VelaCFD's OpenFOAM-style interface, with access to the mesh, the fields of the run (`lookupObject`), field writing and `setDeltaT`; validated against OpenFOAM v1912 equivalents.

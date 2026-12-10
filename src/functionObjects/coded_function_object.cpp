@@ -1,0 +1,274 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// coded function object: codeData, codeRead, codeExecute, codeWrite and
+// codeEnd of the case compiled against VelaCFD's subset of the OpenFOAM
+// interface (vela_coded_api.H) and run on the host. The code sees the mesh
+// (cell centres and volumes, the boundary patches), the fields of the run
+// (copied to the host for each call), the time (and can set the next time
+// step) and can write volume fields.
+#include <cstring>
+#include <stdexcept>
+
+#include "types.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::functionObjects {
+
+CodedFunctionObject::CodedFunctionObject(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    using fv::coded::codeEntry;
+    fv::coded::Source src;
+    src.kind = fv::coded::Source::Kind::functionObject;
+    src.name = dict.getOrDefault<std::string>("name", name_);
+    src.codeData = codeEntry(dict, "codeData");
+    src.codeRead = codeEntry(dict, "codeRead");
+    src.codeExecute = codeEntry(dict, "codeExecute");
+    src.codeWrite = codeEntry(dict, "codeWrite");
+    src.codeEnd = codeEntry(dict, "codeEnd");
+    src.codeInclude = codeEntry(dict, "codeInclude");
+    src.localCode = codeEntry(dict, "localCode");
+    src.where = "system/controlDict, functions/" + name_;
+    src.caseDir = host.caseRef().dir();
+    io::notices().ignored(dict, "codeOptions",
+                          "VelaCFD compiles the code against its own interface header; compiler options for "
+                          "OpenFOAM libraries do not apply");
+    io::notices().ignored(dict, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded function objects");
+    // v1912 does not read `code` in a function object.
+    if (codeEntry(dict, "code").find_first_not_of(" \t\r\n") != std::string::npos)
+        io::notices().ignored(dict, "code", "OpenFOAM v1912's coded function object does not run `code`");
+    if (src.codeData.empty() && src.codeRead.empty() && src.codeExecute.empty() && src.codeWrite.empty() &&
+        src.codeEnd.empty()) {
+        host.log() << "--> FOAM Warning : function object " << name_
+                   << ": No critical \"code\" prefixed keywords found.\n";
+    }
+    libName_ = src.name;
+    entry_ = fv::coded::load(src, host.log());
+    call(VELA_CODED_FO_READ);
+}
+
+CodedFunctionObject::~CodedFunctionObject() {
+    if (!instance_) return;
+    try {
+        call(VELA_CODED_FO_DESTROY);
+    } catch (...) {
+    }
+}
+
+// Host-side copies of a field for one call.
+struct CodedFunctionObject::Buffers {
+    std::vector<std::vector<double>> store;
+    std::vector<std::string> dictTexts;
+};
+
+void CodedFunctionObject::updateGeometry() {
+    const PolyMesh& mesh = host_.polyMesh();
+    // Moving meshes: recomputed when the points move.
+    auto same = [&] {
+        if (mesh.points.size() != points_.size()) return false;
+        for (std::size_t i = 0; i < points_.size(); ++i) {
+            const Vec3 &a = mesh.points[i], &b = points_[i];
+            if (a.x != b.x || a.y != b.y || a.z != b.z) return false;
+        }
+        return true;
+    };
+    if (geometryValid_ && same()) return;
+    points_ = mesh.points;
+    const MeshGeometry geo = computeGeometry(mesh);
+    const fv::FvContext& ctx = host_.context();
+    const auto& patches = ctx.patches();
+    const label nInt = ctx.nInternalFaces();
+    const std::size_t nCells = static_cast<std::size_t>(ctx.nCells());
+    C_.assign(3 * nCells, 0.0);
+    V_.assign(nCells, 0.0);
+    for (std::size_t c = 0; c < nCells; ++c) {
+        C_[3 * c] = geo.cellCentres[c].x;
+        C_[3 * c + 1] = geo.cellCentres[c].y;
+        C_[3 * c + 2] = geo.cellCentres[c].z;
+        V_[c] = geo.cellVolumes[c];
+    }
+    const std::size_t nB = static_cast<std::size_t>(ctx.nBoundaryFaces());
+    Cf_.assign(3 * nB, 0.0);
+    Sf_.assign(3 * nB, 0.0);
+    patchNames_.clear();
+    patchTypes_.clear();
+    patchStart_.clear();
+    patchSize_.clear();
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const Patch& fp = patches[i];
+        const Patch& pp = mesh.patches[i];
+        const long off = fp.start - nInt;
+        // OpenFOAM's empty patches have no faces.
+        const long n = fp.type == "empty" ? 0 : fp.size;
+        for (long k = 0; k < n; ++k) {
+            const std::size_t b = static_cast<std::size_t>(off + k), f = static_cast<std::size_t>(pp.start + k);
+            const Vec3 cf = geo.faceCentres[f], sf = geo.faceAreas[f];
+            Cf_[3 * b] = cf.x;
+            Cf_[3 * b + 1] = cf.y;
+            Cf_[3 * b + 2] = cf.z;
+            Sf_[3 * b] = sf.x;
+            Sf_[3 * b + 1] = sf.y;
+            Sf_[3 * b + 2] = sf.z;
+        }
+        patchNames_.push_back(fp.name);
+        patchTypes_.push_back(fp.type);
+        patchStart_.push_back(off);
+        patchSize_.push_back(n);
+    }
+    geometryValid_ = true;
+}
+
+namespace {
+CodedFunctionObject* self(void* host) { return static_cast<CodedFunctionObject*>(host); }
+}  // namespace
+
+int CodedFunctionObject::lookupField(void* host, const char* name, int* nc, const double** cells,
+                                     const double** boundary, const double** dims) {
+    return self(host)->lookup(name, nc, cells, boundary, dims);
+}
+
+int CodedFunctionObject::writeFieldCb(void* host, const char* name, int nc, const double* cells,
+                                      const double* boundary, const double* dims) {
+    return self(host)->write(name, nc, cells, boundary, dims);
+}
+
+void CodedFunctionObject::setDeltaTCb(void* host, double dt) {
+    if (!self(host)->host_.setDeltaT(dt))
+        throw std::runtime_error("setDeltaT: this run does not let function objects set the time step");
+}
+
+double CodedFunctionObject::userTimeCb(void* host, double t, int toUser) {
+    const Host& h = self(host)->host_;
+    return toUser ? h.timeToUserTime(t) : h.userTimeToTime(t);
+}
+
+const char* CodedFunctionObject::dictEntryCb(void* host, const char* key) {
+    CodedFunctionObject& s = *self(host);
+    const io::Entry* e = s.dict_.findEntry(key);
+    if (!e || e->isDict()) return nullptr;
+    e->markUsed();
+    s.buffers_->dictTexts.push_back(io::toString(e->stream()));
+    return s.buffers_->dictTexts.back().c_str();
+}
+
+int CodedFunctionObject::lookup(const char* name, int* nc, const double** cells, const double** boundary,
+                                const double** dims) {
+    const std::size_t nCells = static_cast<std::size_t>(host_.context().nCells());
+    auto keep = [&](std::vector<double> v) -> const double* {
+        buffers_->store.push_back(std::move(v));
+        return buffers_->store.back().data();
+    };
+    const io::DimensionSet d = dimensionsOf(name);
+    std::vector<double> dv(d.exponents.begin(), d.exponents.end());
+    dv.resize(7, 0.0);
+    if (const fv::volScalarField* f = scalarField(name)) {
+        std::vector<scalar> in = f->internalToHost();
+        in.resize(nCells);
+        const std::vector<scalar> b = f->boundaryToHost();
+        *nc = 1;
+        *cells = keep(std::vector<double>(in.begin(), in.end()));
+        *boundary = keep(std::vector<double>(b.begin(), b.end()));
+        *dims = keep(dv);
+        return 1;
+    }
+    if (const fv::volVectorField* f = vectorField(name)) {
+        std::vector<Vec3> in = f->internalToHost();
+        in.resize(nCells);
+        const std::vector<Vec3> b = f->boundaryToHost();
+        auto flat = [](const std::vector<Vec3>& v) {
+            std::vector<double> r;
+            r.reserve(3 * v.size());
+            for (const Vec3& x : v) r.insert(r.end(), {double(x.x), double(x.y), double(x.z)});
+            return r;
+        };
+        *nc = 3;
+        *cells = keep(flat(in));
+        *boundary = keep(flat(b));
+        *dims = keep(dv);
+        return 1;
+    }
+    return 0;
+}
+
+int CodedFunctionObject::write(const char* name, int nc, const double* cells, const double* boundary,
+                               const double* dims) {
+    const fv::FvContext& ctx = host_.context();
+    const std::size_t nCells = static_cast<std::size_t>(ctx.nCells());
+    const std::size_t nB = static_cast<std::size_t>(ctx.nBoundaryFaces());
+    io::DimensionSet d;
+    for (int i = 0; i < 7; ++i) d.exponents[static_cast<std::size_t>(i)] = dims[i];
+    if (nc == 1) {
+        fv::volScalarField f(ctx, name, scalar(0), "calculated");
+        std::vector<scalar> in(nCells), b(nB);
+        for (std::size_t i = 0; i < nCells; ++i) in[i] = static_cast<scalar>(cells[i]);
+        for (std::size_t i = 0; i < nB; ++i) b[i] = static_cast<scalar>(boundary[i]);
+        f.setInternal(in);
+        f.boundary().assign(b);
+        writeField(solvers::toFieldData(f, d));
+    } else {
+        std::vector<Vec3> in(nCells), b(nB);
+        auto vec = [](const double* x) {
+            return Vec3{static_cast<scalar>(x[0]), static_cast<scalar>(x[1]), static_cast<scalar>(x[2])};
+        };
+        for (std::size_t i = 0; i < nCells; ++i) in[i] = vec(cells + 3 * i);
+        for (std::size_t i = 0; i < nB; ++i) b[i] = vec(boundary + 3 * i);
+        fv::volVectorField f(ctx, name, Vec3{}, "calculated");
+        f.setInternal(in);
+        f.boundary().assign(b);
+        writeField(solvers::toFieldData(f, d));
+    }
+    return 1;
+}
+
+void CodedFunctionObject::call(int kind) {
+    updateGeometry();
+    Buffers buffers;
+    buffers_ = &buffers;
+    VelaCodedContext c{};
+    c.kind = kind;
+    c.nComponents = 1;
+    c.nCells = static_cast<long>(host_.context().nCells());
+    c.C = C_.data();
+    c.V = V_.data();
+    c.patchName = libName_.c_str();
+    c.fieldName = "";
+    c.host = this;
+    c.instance = &instance_;
+    c.nBoundaryFaces = static_cast<long>(host_.context().nBoundaryFaces());
+    c.boundaryCf = Cf_.data();
+    c.boundarySf = Sf_.data();
+    std::vector<const char*> names, types;
+    for (const std::string& s : patchNames_) names.push_back(s.c_str());
+    for (const std::string& s : patchTypes_) types.push_back(s.c_str());
+    c.nPatches = static_cast<int>(names.size());
+    c.patchNames = names.data();
+    c.patchTypes = types.data();
+    c.patchStart = patchStart_.data();
+    c.patchSize = patchSize_.data();
+    c.lookupField = &CodedFunctionObject::lookupField;
+    c.writeField = &CodedFunctionObject::writeFieldCb;
+    c.setDeltaT = &CodedFunctionObject::setDeltaTCb;
+    c.userTime = &CodedFunctionObject::userTimeCb;
+    c.dictEntry = &CodedFunctionObject::dictEntryCb;
+    c.endTime = host_.endTime();
+    const char* what[] = {"", "", "", "", "", "read", "execute", "write", "end", "destroy"};
+    try {
+        fv::coded::run(entry_, c, "function object " + name_ + " (" + what[kind] + ")", host_.time(),
+                       host_.deltaT(), host_.deltaT0(), host_.timeIndex(), host_.timeName());
+    } catch (...) {
+        buffers_ = nullptr;
+        throw;
+    }
+    buffers_ = nullptr;
+}
+
+void CodedFunctionObject::execute() { call(VELA_CODED_FO_EXECUTE); }
+void CodedFunctionObject::write() { call(VELA_CODED_FO_WRITE); }
+void CodedFunctionObject::end() { call(VELA_CODED_FO_END); }
+
+}  // namespace vela::functionObjects

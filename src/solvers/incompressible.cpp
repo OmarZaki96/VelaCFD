@@ -210,6 +210,11 @@ public:
     }
     bool postProcessing() const override { return s().postProcessing_; }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    bool setDeltaT(double dt) override {
+        s().time_->setDeltaT(dt, true);
+        return true;
+    }
+    double endTime() const override { return s().time_->endTime(); }
     void requestStop(StopAt when) override {
         if (s().stopRequested_ && when != StopAt::now) return;
         s().stopRequested_ = true;

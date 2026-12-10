@@ -2,7 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate for codedFixedValue, codedMixed and the coded fvOptions sources. The Ubuntu OpenFOAM v1912 package
+# Validation gate for codedFixedValue, codedMixed, the coded fvOptions sources and
+# the coded function object. The Ubuntu OpenFOAM v1912 package
 # cannot compile coded conditions (no wmake or headers), so each VelaCFD run
 # with codedFixedValue is compared with an OpenFOAM run of the same case in
 # which the coded values are given another way:
@@ -22,6 +23,12 @@
 #             another (mesh_.C(), mesh_.V(), eqn.source(), eqn.diag(),
 #             eqn.psi()); OpenFOAM uses vectorSemiImplicitSource on cellZones
 #             of the same cells
+#   foFields  pimpleFoam channel: a coded function object (codeData, codeRead,
+#             codeExecute, codeWrite, codeEnd) writing 2 p and |U| from
+#             lookupObject'ed fields; OpenFOAM uses its add and mag objects
+#   foDeltaT  pimpleFoam channel: a coded codeExecute halving the time step
+#             from t = 0.01 (setDeltaT); OpenFOAM is restarted at 0.01 with
+#             the smaller step
 #
 # Must-fail control: each case runs again with one constant in the code
 # changed by 0.1%, and that comparison must FAIL. A last check gives code
@@ -314,22 +321,148 @@ sink { type vectorSemiImplicitSource; selectionMode cellZone; cellZone zoneB; vo
        injectionRateSuSp { U ((0 0 0) 0.5); } }
 EOF
 
+# --- foFields: coded function object reading, computing and writing fields ----------
+# The coded object (codeData, codeRead from its dictionary, codeExecute
+# counting executes, codeWrite) writes 2 p and |U| with their boundary
+# values; OpenFOAM computes the same with its add (p + p) and mag function
+# objects.
+v="$WORK/foFields_vela"
+channel "$v" pimpleFoam 0.02 0.002
+uField "$v/0/U" 'type fixedValue; value uniform (1 0 0);'
+cat >> "$v/system/controlDict" <<'EOF'
+functions
+{
+    fields
+    {
+        type            coded;
+        libs            (utilityFunctionObjects);
+        name            codedFields;
+        writeControl    writeTime;
+        scale           2;
+        codeData
+        #{
+            scalar scale_ = 0;
+            label nExec_ = 0;
+        #};
+        codeRead
+        #{
+            scale_ = dict.get<scalar>("scale");
+        #};
+        codeExecute
+        #{
+            ++nExec_;
+        #};
+        codeWrite
+        #{
+            const volScalarField& p = mesh().lookupObject<volScalarField>("p");
+            const volVectorField& U = mesh().lookupObject<volVectorField>("U");
+            volScalarField sp(IOobject("scaledP", mesh().time().timeName(), mesh()), p);
+            sp.primitiveFieldRef() = scale_*p.primitiveField();
+            forAll(sp.boundaryField(), patchi)
+            {
+                sp.boundaryFieldRef()[patchi] = scale_*p.boundaryField()[patchi];
+            }
+            sp.write();
+            volScalarField magU
+            (
+                IOobject("magUc", mesh().time().timeName(), mesh(), IOobject::NO_READ, IOobject::AUTO_WRITE),
+                mesh(),
+                dimensionedScalar("zero", dimVelocity, 0)
+            );
+            magU.primitiveFieldRef() = mag(U.primitiveField());
+            forAll(magU.boundaryField(), patchi)
+            {
+                magU.boundaryFieldRef()[patchi] = mag(U.boundaryField()[patchi]);
+            }
+            magU.write();
+            Info<< "codedFields: executes " << nExec_ << ", inlet patch "
+                << mesh().boundaryMesh().findPatchID("inlet") << endl;
+        #};
+        codeEnd
+        #{
+            Info<< "codedFields: end after " << nExec_ << " executes" << endl;
+        #};
+    }
+}
+EOF
+c="$WORK/foFields"
+rm -rf "$c" && cp -r "$v" "$c"
+python3 - "$c/system/controlDict" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s[:s.index("functions")] + """functions
+{
+    scaled { type add; libs (fieldFunctionObjects); fields (p p); result scaledP; writeControl writeTime; }
+    magU { type mag; libs (fieldFunctionObjects); field U; result magUc; writeControl writeTime; }
+}
+"""
+open(p, "w").write(s)
+EOF
+
+# --- foDeltaT: coded codeExecute halving the time step from t = 0.01 --------------------
+# OpenFOAM runs to 0.01 and is restarted there with the smaller step.
+v="$WORK/foDeltaT_vela"
+channel "$v" pimpleFoam 0.02 0.002
+uField "$v/0/U" 'type fixedValue; value uniform (1 0 0);'
+fd -entry writeInterval -set 0.01 "$v/system/controlDict"
+cat >> "$v/system/controlDict" <<'EOF'
+functions
+{
+    step
+    {
+        type    coded;
+        libs    (utilityFunctionObjects);
+        name    halveStep;
+        codeExecute
+        #{
+            const Time& runTime = mesh().time();
+            if (runTime.value() > 0.01 - 1e-9)
+            {
+                const_cast<Time&>(runTime).setDeltaT(0.5*0.002);
+            }
+        #};
+    }
+}
+EOF
+c="$WORK/foDeltaT"
+rm -rf "$c" && cp -r "$v" "$c"
+python3 - "$c/system/controlDict" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+open(p, "w").write(s[:s.index("functions")])
+EOF
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+(cd "$c" && pimpleFoam > log.pimpleFoam.first 2>&1) || { echo "foDeltaT: first OpenFOAM run failed"; exit 1; }
+fd -entry startFrom -set latestTime "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+
 # --- run and compare -----------------------------------------------------------------
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
 for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
              "timeVary|0.02|0/U|s/0.5\*sin/0.5005*sin/|U p phi" \
              "mixed|8|0/U|s/0.2 + 2.0\*y/0.2002 + 2.0*y/|U p phi" \
-             "source|8|constant/fvOptions|s/D\\[i\\] -= 0.5/D[i] -= 0.5005/|U p phi"; do
+             "source|8|constant/fvOptions|s/D\\[i\\] -= 0.5/D[i] -= 0.5005/|U p phi" \
+             "foFields|0.02|system/controlDict|s/scale           2;/scale           2.002;/|U p phi scaledP magUc" \
+             "foDeltaT|0.02|system/controlDict|s/0.01 - 1e-9/0.008 - 1e-9/|U p phi"; do
     IFS="|" read -r name t ctlFile ctlSed fields <<<"$entry"
     c="$WORK/$name"
     v="$WORK/${name}_vela"
     app=$(foamDictionary -entry application -value "$c/system/controlDict")
     rm -rf "${v}_control" && cp -r "$v" "${v}_control"
-    (cd "$c" && $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+    (cd "$c" && of $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail -30 "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
+    if [ "$name" = foFields ]; then
+        # codeData persists: one execute per step (10 steps), codeEnd runs.
+        grep -q "codedFields: executes 10, inlet patch 0" "$v/log.vela" &&
+            grep -q "codedFields: end after 10 executes" "$v/log.vela" ||
+            { echo "  coded function object log lines missing"; grep codedFields "$v/log.vela"; fail=1; }
+    fi
     sed -i "$ctlSed" "${v}_control/$ctlFile"
     if cmp -s "${v}_control/$ctlFile" "$v/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
