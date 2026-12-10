@@ -8,8 +8,10 @@
 
 #include <cmath>
 #include <limits>
+#include <map>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
@@ -217,10 +219,15 @@ void assignBoundary(fv::VolField<T>& f, const Array<T>& newB) {
 
 // 1 on boundary faces whose value an arithmetic update (+=, -=, *=) changes:
 // OpenFOAM's fixedValue, mixed and directionMixed conditions (and the ones
-// derived from them) ignore these updates.
+// derived from them) ignore these updates. The mask depends only on the
+// patch layout and on which patches ignore the updates, so it is uploaded
+// once per layout and kept (an upload every call made the device wait and
+// split the recorded graphs of each alpha and pressure corrector).
 template <class T>
-Array<scalar> reactingArithmeticFaces(const fv::VolField<T>& f) {
-    std::vector<scalar> m(static_cast<std::size_t>(f.context().nBoundaryFaces()), scalar(1));
+const Array<scalar>& reactingArithmeticFaces(const fv::VolField<T>& f) {
+    std::vector<label> key;
+    key.reserve(static_cast<std::size_t>(3 * f.nPatches() + 1));
+    key.push_back(f.context().nBoundaryFaces());
     for (label i = 0; i < f.nPatches(); ++i) {
         const fv::PatchField<T>& pf = f.patchField(i);
         bool ignores = pf.fixesValue() && !pf.assignable();
@@ -234,9 +241,18 @@ Array<scalar> reactingArithmeticFaces(const fv::VolField<T>& f) {
             if (dynamic_cast<const fv::PartialSlipPatchField*>(&pf)) ignores = true;
         }
         if (!ignores) continue;
-        for (label k = 0; k < pf.size(); ++k) m[static_cast<std::size_t>(pf.boundaryStart() + k)] = 0;
+        key.push_back(pf.boundaryStart());
+        key.push_back(pf.size());
     }
-    return Array<scalar>(m);
+    // Per thread (ensemble runs); never destroyed, like the device block cache.
+    thread_local auto* cache = new std::map<std::vector<label>, Array<scalar>>;
+    auto it = cache->find(key);
+    if (it != cache->end()) return it->second;
+    std::vector<scalar> m(static_cast<std::size_t>(key[0]), scalar(1));
+    for (std::size_t j = 1; j + 1 < key.size(); j += 2) {
+        for (label k = 0; k < key[j + 1]; ++k) m[static_cast<std::size_t>(key[j] + k)] = 0;
+    }
+    return cache->emplace(std::move(key), Array<scalar>(m)).first->second;
 }
 
 }  // namespace vela::solvers::euler

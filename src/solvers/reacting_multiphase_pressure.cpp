@@ -459,7 +459,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                 continue;
             }
             {
-                const Array<scalar> upd = reactingArithmeticFaces(*phases_[I(i)].U);
+                const Array<scalar>& upd = reactingArithmeticFaces(*phases_[I(i)].U);
                 const scalar* u = upd.data();
                 const VP kd = rd(kdU);
                 const VW o = wr(*HbyA[I(i)]);
@@ -758,7 +758,6 @@ void TwoPhaseEulerSolver::partialEliminationCells(const std::vector<PhaseTransfe
         }
     kdf.reserve(kd.size());
     for (const auto& x : kd) kdf.push_back(fv::fvc::interpolate(*x));
-    std::vector<Array<scalar>> masks(I(np));
     for (int i = 0; i < np; ++i) {
         for (int o = 0; o < np; ++o) {
             const int q = slot[I(i * np + o)];
@@ -777,8 +776,7 @@ void TwoPhaseEulerSolver::partialEliminationCells(const std::vector<PhaseTransfe
     // they are.
     if (nb > 0) {
         for (int i = 0; i < np; ++i) {
-            masks[I(i)] = reactingArithmeticFaces(*phases_[I(i)].U);
-            bu.mask[i] = masks[I(i)].data();
+            bu.mask[i] = reactingArithmeticFaces(*phases_[I(i)].U).data();
         }
         partialEliminationSolve(nb, bu);
     }

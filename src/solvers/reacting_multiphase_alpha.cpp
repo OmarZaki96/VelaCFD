@@ -410,7 +410,7 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
     for (Phase& ph : phases_) {
         if (ph.stationary) continue;
         fv::volScalarField& a = *ph.alpha;
-        const Array<scalar> upd = reactingArithmeticFaces(a);
+        const Array<scalar>& upd = reactingArithmeticFaces(a);
         scalar* x = a.internal().data();
         scalar* xb = a.boundary().data();
         const scalar* u = upd.data();
