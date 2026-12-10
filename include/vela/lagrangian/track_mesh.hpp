@@ -60,6 +60,10 @@ public:
     // From now on the tracking moves the tets from the old to the new
     // geometry across the step. The tet base points are kept (as v1912).
     void movePoints(const std::vector<Vec3>& oldPoints);
+    // cyclicAMI crossing: per boundary face, the receiving neighbour face
+    // (TrackMeshView::amiReceive); empty to clear.
+    void setAmiReceive(const std::vector<label>& receive);
+    bool hasAmi() const { return !amiReceiveHost_.empty(); }
     bool moving() const { return moving_; }
     // cell::centre of cell c with the points p.
     Vec3 cellCentreOF(label c, const std::vector<Vec3>& p) const;
@@ -69,6 +73,8 @@ private:
     bool moving_ = false;
     std::vector<Vec3> oldPointsHost_, ccOldHost_, ccNewHost_;
     Array<Vec3> oldPoints_, ccOld_, ccNew_;
+    std::vector<label> amiReceiveHost_;
+    Array<label> amiReceive_;
     const PolyMesh& mesh_;
     const MeshGeometry& geometry_;
     std::vector<label> cellOffsetsHost_, cellFacesHost_, tetBaseHost_, facePatchHost_;

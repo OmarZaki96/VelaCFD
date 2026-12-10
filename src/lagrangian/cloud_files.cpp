@@ -176,11 +176,12 @@ TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view
     }
     const D3 dir = normalised(an);
     const D3 n = dir / mag(dir);
-    const D3 sv = d3(pos) - d3(mesh.geometry().cellCentres[static_cast<std::size_t>(cell)]);
+    // From the cell the first track ended in (OpenFOAM's celli_).
+    const D3 sv = d3(pos) - d3(mesh.geometry().cellCentres[static_cast<std::size_t>(s.cell)]);
     const D3 sN = dot(sv, n) * n;
     const D3 sT = sv - sN;
     s.y = Bary{1, 0, 0, 0};
-    s.tetFace = cf[static_cast<std::size_t>(co[static_cast<std::size_t>(cell)])];
+    s.tetFace = cf[static_cast<std::size_t>(co[static_cast<std::size_t>(s.cell)])];
     s.tetPt = 1;
     s.face = -1;
     track(view, s, v3(sT), 0, ok);

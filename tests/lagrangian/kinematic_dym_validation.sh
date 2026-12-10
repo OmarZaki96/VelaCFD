@@ -17,6 +17,10 @@
 #   noslip    the tutorial's noSlip walls (fixed zero U: the wall's
 #             tangential velocity in the rebound is the carrier's, its
 #             normal velocity the mesh motion's), to 0.05 s
+#   mixer     the mixerVesselAMI2D tutorial (multiSolidBody rotor and
+#             stator, cyclicAMI between them, cellPoint U from the moving
+#             walls) without pair collisions, to 0.05 s: parcels cross the
+#             rotating AMI (checked: some parcel changes cell zone)
 #   restart   moving, restarted at 0.05 s from OpenFOAM's own output
 #             (moved points, lagrangian and uniform/lagrangian state;
 #             the injector removed, see below)
@@ -47,6 +51,8 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
     fi
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+MIXER="$TUT/lagrangian/icoUncoupledKinematicParcelDyMFoam/mixerVesselAMI2D"
+[ -d "$MIXER" ] || { echo "OpenFOAM tutorial $MIXER not found"; exit 1; }
 TUT="$TUT/lagrangian/icoUncoupledKinematicParcelFoam/hopper/hopperInitialState"
 echo "== OpenFOAM: $(command -v icoUncoupledKinematicParcelDyMFoam), tutorial: $TUT, work dir: $WORK"
 
@@ -105,6 +111,17 @@ edit "$WORK/moving/0/U" "s.replace('type            noSlip;', 'type            m
 mk noslip
 setControl "$WORK/noslip" 0.05 0.025
 
+rm -rf "${WORK:?}/mixer"
+cp -r "$MIXER" "$WORK/mixer"
+chmod -R u+w "$WORK/mixer"
+rm -rf "$WORK/mixer"/log.* "$WORK/mixer/constant/polyMesh"
+setControl "$WORK/mixer" 0.05 0.025
+edit "$WORK/mixer/system/controlDict" "re.sub(r'\nwritePrecision\s+[^;]*;', '\nwritePrecision 15;', s)"
+edit "$WORK/mixer/system/controlDict" "re.sub(r'\nwriteFormat\s+[^;]*;', '\nwriteFormat ascii;', s)"
+edit "$WORK/mixer/constant/kinematicCloudProperties" "re.sub(r'collisionModel\s+\w+;', 'collisionModel none;', s)"
+(cd "$WORK/mixer" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1) ||
+    { echo "mixer blockMesh failed"; exit 1; }
+
 fail=0
 runOF() {
     (cd "$1" && icoUncoupledKinematicParcelDyMFoam > log.of 2>&1) || { echo "OpenFOAM failed in $1"; tail "$1/log.of"; exit 1; }
@@ -153,7 +170,7 @@ compareCase() {  # name times...
     [ "$ok" = 1 ] && echo "== $name: PASS" || { echo "== $name: FAIL"; fail=1; }
 }
 
-for name in moving noslip; do
+for name in moving noslip mixer; do
     rm -rf "${WORK:?}/${name}_vela"
     cp -r "$WORK/$name" "$WORK/${name}_vela"
 done
@@ -161,15 +178,40 @@ rm -rf "${WORK:?}/noslip_control"
 cp -r "$WORK/noslip" "$WORK/noslip_control"
 motion "$WORK/noslip_control" 8.008
 
-for name in moving noslip; do runOF "$WORK/$name"; done
+for name in moving noslip mixer; do runOF "$WORK/$name"; done
 runVela "$WORK/moving_vela"
 grep -q "^VelaCFD .* vela (icoUncoupledKinematicParcelDyMFoam)" "$WORK/moving_vela/log.vela" ||
     { echo "vela did not run icoUncoupledKinematicParcelDyMFoam"; fail=1; }
 runVela "$WORK/noslip_vela"
+runVela "$WORK/mixer_vela"
 runVela "$WORK/noslip_control"
 
 compareCase moving 0.05 0.1
 compareCase noslip 0.025 0.05
+compareCase mixer 0.025 0.05
+# Some parcel crossed the AMI between the rotor and the stator zone.
+python3 - "$WORK/mixer" <<'PY' || { echo "mixer case: no parcel crossed the AMI"; fail=1; }
+import re, sys
+d = sys.argv[1]
+def items(p):
+    t = open(p).read()
+    t = t[t.index("\n(", t.index("FoamFile")) :] if "FoamFile" in t else t
+    return t
+def cells(t):
+    L = open(d + "/" + t + "/lagrangian/kinematicCloud/positions").read().split("\n")
+    i = next(k for k, l in enumerate(L) if re.fullmatch(r"\d+", l.strip()))
+    n = int(L[i])
+    ids = open(d + "/" + t + "/lagrangian/kinematicCloud/origId").read().split("\n")
+    j = next(k for k, l in enumerate(ids) if re.fullmatch(r"\d+", l.strip()))
+    return {int(ids[j + 2 + k]): int(L[i + 2 + k].rsplit(")", 1)[1]) for k in range(n)}
+z = open(d + "/constant/polyMesh/cellZones").read()
+m = re.search(r"rotor\s*\{.*?cellLabels\s+List<label>\s+(\d+)\s*\((.*?)\)", z, re.S)
+rotor = set(int(x) for x in m.group(2).split())
+a, b = cells("0.025"), cells("0.05")
+moved = sum(1 for k in a if k in b and (a[k] in rotor) != (b[k] in rotor))
+print("mixer: %d parcels changed zone between 0.025 and 0.05 s" % moved)
+sys.exit(0 if moved > 0 else 1)
+PY
 python3 - "$WORK/moving/0.1/polyMesh/points" "$WORK/moving_vela/0.1/polyMesh/points" <<'PY' || fail=1
 import re, sys
 def pts(p):

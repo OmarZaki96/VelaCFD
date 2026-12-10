@@ -3291,6 +3291,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             int kind = r.handled ? r.kind : 3;
                             if (kind == 3) {
                                 // Not handled: particle::hitFace's default.
+                                if (r.constraint && m.amiReceive && m.amiReceive[s.face - m.nInternalFaces] != -2) {
+                                    if (!hitCyclicAMI(m, s, sv, ok)) keepP = false;
+                                    if (!ok) break;
+                                    continue;
+                                }
                                 if (r.constraint) {
                                     ok = false;  // symmetry, wedge, cyclic: not implemented
                                     break;

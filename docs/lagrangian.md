@@ -11,7 +11,7 @@ summary and patch statistics are copied back to the host.
 | VelaCFD | OpenFOAM | Status |
 |---|---|---|
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
-| `vela` | `icoUncoupledKinematicParcelDyMFoam` | in progress: icoUncoupledKinematicParcelFoam on a moving mesh (solid-body and Laplacian motion of a `dynamicMeshDict`): parcels tracked through tets moving from the old to the new points (OpenFOAM's cubic `trackToMovingTri`), rebounding from moving walls; validated on a rotating hopper. Not yet: pair collisions, cyclic/AMI patches (the mixerVesselAMI2D tutorial) |
+| `vela` | `icoUncoupledKinematicParcelDyMFoam` | in progress: icoUncoupledKinematicParcelFoam on a moving mesh (solid-body and Laplacian motion of a `dynamicMeshDict`): parcels tracked through tets moving from the old to the new points (OpenFOAM's cubic `trackToMovingTri`), rebounding from moving walls, crossing (untransformed) cyclicAMI patches; validated on a rotating hopper and on the mixerVesselAMI2D tutorial without collisions. Not yet: pair collisions on a moving mesh |
 | `vela` | `uncoupledKinematicParcelFoam` | done: a kinematic cloud in a given compressible flow (`hePsiThermo`), with `stochasticDispersionRAS` or `gradientDispersionRAS` from the kEpsilon-family or kOmegaSST fields; validated on the hopper tutorial with a compressible carrier |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |

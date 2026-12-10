@@ -302,6 +302,12 @@ void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
     buildSearch();
 }
 
+void TrackMesh::setAmiReceive(const std::vector<label>& receive) {
+    amiReceiveHost_ = receive;
+    amiReceive_ = Array<label>(static_cast<label>(receive.size()));
+    if (!receive.empty()) amiReceive_.assign(receive);
+}
+
 TrackMeshView TrackMesh::view() const {
     TrackMeshView v;
     v.points = points_.data();
@@ -322,6 +328,7 @@ TrackMeshView TrackMesh::view() const {
         v.cellCentresOld = ccOld_.data();
         v.cellCentresNew = ccNew_.data();
     }
+    if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
     return v;
 }
 
@@ -345,6 +352,7 @@ TrackMeshView TrackMesh::hostView() const {
         v.cellCentresOld = ccOldHost_.data();
         v.cellCentresNew = ccNewHost_.data();
     }
+    if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
     return v;
 }
 

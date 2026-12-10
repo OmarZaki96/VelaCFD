@@ -49,6 +49,7 @@ private:
     // KinematicCloud::patchData: U's boundary values and fixesValue flags.
     void updateWallVelocity();
     void moveMeshAndCloudGeometry();
+    void updateAmiCrossing();
 };
 
 // icoUncoupledKinematicParcelDyMFoam.

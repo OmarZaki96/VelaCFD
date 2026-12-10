@@ -71,6 +71,11 @@ struct TrackMeshView {
     const Vec3* oldPoints = nullptr;
     const Vec3* cellCentresOld = nullptr;
     const Vec3* cellCentresNew = nullptr;
+    // cyclicAMI patches (per boundary face, index face - nInternalFaces):
+    // the face on the neighbour patch a particle crossing this face enters
+    // (cyclicAMIPolyPatch::pointFace), -1 if none, -2 for faces of other
+    // patches. Null without cyclicAMI patches.
+    const label* amiReceive = nullptr;
 };
 
 // Particle position state: barycentric coordinates in the tet (cell,
@@ -592,6 +597,47 @@ VELA_HD inline scalar track(const TrackMeshView& m, TrackState& s, const Vec3& d
         f *= trackToFace(m, s, f * displacement, f * fraction, ok);
     }
     return f;
+}
+
+// particle::locate during a track (hitCyclicAMIPatch): from (almost) the
+// centre of `cell` to `pos`, at the particle's current step fraction; if
+// that track ends on a boundary face, it is redone from the centre of the
+// cell it ended in with the part tangential to `direction` first, then the
+// normal part.
+VELA_HD inline void locateInCell(const TrackMeshView& m, TrackState& s, const Vec3& pos, const Vec3& direction,
+                                 label cell, bool& ok) {
+    s.cell = cell;
+    s.y = Bary{scalar(1) - 3 * kTrackSmall, kTrackSmall, kTrackSmall, kTrackSmall};
+    s.tetFace = m.cellFaces[m.cellOffsets[cell]];
+    s.tetPt = 1;
+    s.face = -1;
+    track(m, s, pos - position(m, s), 0, ok);
+    if (!ok || !onFace(s)) return;
+    const Vec3 n = direction / std::sqrt(dotOF(direction, direction));
+    // OpenFOAM redoes it from the cell the first track ended in.
+    const Vec3 sv = pos - m.cellCentres[s.cell];
+    const Vec3 sN = dotOF(sv, n) * n;
+    const Vec3 sT = sv - sN;
+    s.y = Bary{1, 0, 0, 0};
+    s.tetFace = m.cellFaces[m.cellOffsets[s.cell]];
+    s.tetPt = 1;
+    s.face = -1;
+    track(m, s, sT, 0, ok);
+    if (ok) track(m, s, sN, 0, ok);
+}
+
+// particle::hitCyclicAMIPatch (no transform): the particle moves to the
+// receiving face's cell, located from that cell's centre to its position,
+// and stays on a face so that the next track continues from it. Returns
+// false if the patch face has no receiving face (the particle is lost).
+VELA_HD inline bool hitCyclicAMI(const TrackMeshView& m, TrackState& s, const Vec3& direction, bool& ok) {
+    const label recv = m.amiReceive[s.face - m.nInternalFaces];
+    if (recv < 0) return false;
+    const Vec3 pos = position(m, s);
+    s.face = s.tetFace = recv;
+    locateInCell(m, s, pos, direction, m.owner[recv], ok);
+    s.face = s.tetFace;
+    return true;
 }
 
 }  // namespace vela::lagrangian

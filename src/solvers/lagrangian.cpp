@@ -90,16 +90,45 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
         if (cloud_->pairCollisions())
             io::refuse("dynamicMesh", "constant/" + cloudName() +
                                           "Properties: pair collisions on a moving mesh are not supported yet");
-        bool coupled = false;
-        for (const auto& pt : polyMesh_->patches)
-            if (pt.type.find("cyclic") != std::string::npos) coupled = true;
-        if (coupled)
-            io::refuse("dynamicMesh", "particle tracking on a moving mesh with coupled (cyclic, AMI) patches is "
-                                      "not supported yet");
         setupMeshMotion();
     }
+    updateAmiCrossing();
     updateWallVelocity();
     reportNotices(false);
+}
+
+// cyclicAMIPolyPatch::pointFace: v1912's AMI tgtPointFace/srcPointFace take
+// the first overlapping neighbour face that the ray (FULL_RAY) hits or
+// misses eligibly, which is the first face of the AMI addressing unless all
+// its triangles are degenerate.
+void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
+    const PolyMesh& pm = *polyMesh_;
+    bool any = false;
+    for (const auto& pt : pm.patches) {
+        if (pt.type == "cyclicAMI") {
+            any = true;
+        } else if (pt.type.rfind("cyclic", 0) == 0 && pt.size > 0) {
+            io::refuse("patches", "particle tracking across " + pt.type + " patches (" + pt.name +
+                                      ") is not supported yet (cyclicAMI only)");
+        }
+    }
+    if (!any) return;
+    const Couplings& cp = mesh_->couplings();
+    const label nb = pm.nFaces() - pm.nInternalFaces();
+    std::vector<label> recv(static_cast<std::size_t>(nb), -2);
+    for (label g = 0; g < cp.nGhosts; ++g) {
+        const label f = cp.ghostFace[static_cast<std::size_t>(g)];
+        const label patch = pm.whichPatch(f);
+        if (pm.patches[static_cast<std::size_t>(patch)].type != "cyclicAMI") continue;
+        if (cp.ghostTransform[static_cast<std::size_t>(g)] >= 0 ||
+            (!cp.patchPointShift.empty() && mag(cp.patchPointShift[static_cast<std::size_t>(patch)]) != 0))
+            io::refuse("patches", "particle tracking across transformed (rotational or translational) cyclicAMI "
+                                  "patches is not supported yet");
+        const label k = cp.donorOffsets[static_cast<std::size_t>(g)];
+        const label k1 = cp.donorOffsets[static_cast<std::size_t>(g) + 1];
+        recv[static_cast<std::size_t>(f - pm.nInternalFaces())] = k < k1 ? cp.donorFaces[static_cast<std::size_t>(k)] : -1;
+    }
+    trackMesh_->setAmiReceive(recv);
 }
 
 void IcoUncoupledKinematicParcelSolver::updateWallVelocity() {
@@ -123,6 +152,7 @@ void IcoUncoupledKinematicParcelSolver::moveMeshAndCloudGeometry() {
     U_->correctBoundaryConditions();
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_->movePoints(oldPoints);
+    updateAmiCrossing();
     if (pointInterp_) {
         pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
         if (rhoP_.size()) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
