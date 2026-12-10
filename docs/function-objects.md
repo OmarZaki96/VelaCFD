@@ -31,7 +31,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 
 | Type | Output | Notes |
 |---|---|---|
-| `forces` | `force.dat`, `moment.dat` | pressure, viscous and total force and moment (about `CofR`) |
+| `forces` | `force.dat`, `moment.dat` | pressure, viscous and total force and moment (about `CofR`); `directForceDensity` integrates a force-per-area field ([details](#forces-and-forcecoeffs)) |
 | `forceCoeffs` | `coefficient.dat` | Cd, Cs, Cl, CmRoll, CmPitch, CmYaw and the front/rear split |
 | `scalarTransport` | the scalar field (default `s`) | passive scalar carried by `phi` |
 | `solverInfo` | `solverInfo.dat` | solver, initial and final residual, iterations, convergence per field |
@@ -65,6 +65,14 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. Vela integrates to 1e-13 whatever the `solver`, so results match OpenFOAM to its ODE tolerance; `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; cellPoint interpolation is refused |
 | `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; in decomposed runs every processor runs every call, as v1912 |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
+| `psiReactionThermoMoleFractions`, `rhoReactionThermoMoleFractions` | `X_<specie>` fields | [details](#mole-fractions-and-specie-reaction-rates) |
+| `psiSpecieReactionRates`, `rhoSpecieReactionRates` | `<type>.dat` | [details](#mole-fractions-and-specie-reaction-rates) |
+| `psiReactionsSensitivityAnalysis` | `production.dat`, `consumption.dat`, `productionInt.dat`, `consumptionInt.dat` | chemFoam; [details](#mole-fractions-and-specie-reaction-rates) |
+| `XiReactionRate` | `St`, `wdot` fields | XiFoam; [details](#mole-fractions-and-specie-reaction-rates) |
+| `extractEulerianParticles` | `lagrangian/eulerianParticleCloud` | [details](#extracteulerianparticles) |
+| `cloudInfo`, `dataCloud`, `vtkCloud`, `particleDistribution` | `<cloud>.dat`, `<cloud>_<index>.dat`, `<cloud>_<index>.vtp`, `<field>_<field>.xy` | particle solvers; [details](#lagrangian-clouds) |
+| `icoUncoupledKinematicCloud` | `lagrangian/<cloud>` | tracks a kinematic cloud in an incompressible solver; [details](#lagrangian-clouds) |
+| `dsmcFields` | `UMean`, `translationalT`, `internalT`, `overallT`, `p` | dsmcFoam; [details](#dsmcfields) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -91,8 +99,8 @@ reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like
 any other case setting ([notices](solvers.md#notices-and-refusals)).
 `libs` is accepted, `region` must be the default region, and options that
-would change the computed numbers (`porosity`, `directForceDensity`, force
-bins, scalarTransport `fvOptions`) stop the run with a named `unsupported
+would change the computed numbers (`porosity`, force bins, scalarTransport
+`fvOptions`) stop the run with a named `unsupported
 [...]` error. `#includeFunc` entries are still ignored with a warning.
 
 ## forces and forceCoeffs
@@ -114,8 +122,17 @@ the coefficients are the force components over 0.5 rhoInf magUInf^2 Aref
 (moments also over `lRef`), and Cd(f) = Cd/2 + CmRoll, Cs(f) = Cs/2 +
 CmYaw, Cl(f) = Cl/2 + CmPitch (r with a minus sign). Both write their
 tables every time they execute, whatever the write control (OpenFOAM v1912
-behaviour). Not supported: `porosity`, `directForceDensity`, force bins
-(`binData` with `nBin` > 1); they stop the run with an error. `writeFields
+behaviour). Not supported: `porosity`, force bins (`binData` with `nBin` >
+1) and `directForceDensity` in `forceCoeffs`; they stop the run with an
+error.
+
+`directForceDensity yes` (forces): the force per area is the vector field
+`fD` (keyword `fD`, default `fD`), as written by dsmcFoam: normal force
+Sf/|Sf| (Sf & fD) (reported as pressure), tangential |Sf| fD - normal
+(reported as viscous). `p`, `U`, `rho`, `rhoInf` and `pRef` are then not
+used. As in v1912, the `fDName` keyword of the dsmcFoam tutorials is not
+read either: those tutorials integrate the instantaneous `fD`, not
+`fDMean`. `writeFields
 yes` is reported as ignored.
 
 In the compressible solvers (rhoSimpleFoam, rhoPimpleFoam) the pressure is
@@ -834,6 +851,174 @@ Writes the listed `objects` at write times. A field already in the time
 directory (written by the solver or by an earlier function object) is left
 as it is; a field the run holds but does not write, such as `nuEff`, is
 written; anything else is reported as ignored.
+
+## Mole fractions and specie reaction rates
+
+These run in the multi-species solvers (reactingFoam, rhoReactingFoam,
+rhoReactingBuoyantFoam). The `psi` forms need an hePsiThermo mixture and
+the `rho` forms an heRhoThermo one; the other combination stops the run,
+as OpenFOAM's "Cannot find thermodynamics model" does.
+
+- `psi/rhoReactionThermoMoleFractions` writes `X_<specie> = W Y_k / W_k`
+  for every specie (W: the local mixture's molecular weight, on cells and
+  boundary faces; `calculated` patches, dimensionless). As in OpenFOAM
+  v1912, the fractions are computed when the object is created and each
+  time it executes, and they are written with the solver's fields, so a
+  time directory holds the fractions of the previous time step (OpenFOAM
+  runs function objects at the start of the next step).
+- `psi/rhoSpecieReactionRates` writes, for every reaction r (one row each)
+  and every specie k (one column each, in the mixture's order), the volume
+  average of `omega_r W_k` over `regionType all` (default) or a `cellZone`
+  (`name`): omega_r is the net molar rate of the reaction at the current
+  state (c = rho Y/W, no Treact test). As in v1912 (`calculateRR`), the
+  value is omega_r times the molecular weight of each specie whether or
+  not the specie takes part in the reaction. The header lists the region,
+  cells, volume, nSpecie and nReaction; each write ends with two blank
+  lines. It needs the chemistry switched on (Vela has no chemistry model
+  otherwise).
+- `psiReactionsSensitivityAnalysis` runs in chemFoam (the only function
+  object chemFoam runs; v1912 refuses it on meshes of more than one cell).
+  At each step, for every reaction and specie, RR = omega_r W_k of the cell
+  goes to the production table if positive, to the consumption table if
+  negative (the other keeps its last value, as in v1912), and both are
+  zeroed if it is 0; dt RR adds to productionInt or consumptionInt, which
+  each write prints and resets ("start time : ... end time :...", the end
+  time summing the steps). `executeControl` must be every time step and
+  `writeControl` `timeStep` or `writeTime`. `rhoReactionsSensitivityAnalysis`
+  stops the run, as in v1912 (chemFoam's chemistry is psiReactionThermo's).
+- `XiReactionRate` (XiFoam) writes `St = Xi Su` and `wdot = St |grad b|`
+  (scheme `grad(b)`) at each write.
+
+`tests/combustion/reacting_validation.sh` compares both with OpenFOAM
+v1912 on counterFlowFlame2D with the chemistry on, to 0.1 s: the `X_`
+fields as reactingFoam (psi) and as rhoReactingFoam and
+rhoReactingBuoyantFoam (rho) agree to 1e-9, the reaction-rate tables (all
+cells and a cellZone) to 4e-9, and the tables of the GRI-Mech 3.0 cases
+(325 reactions, seulex and Rosenbrock34) to 3.5e-10. Rates below 1e-12 of
+the largest in a table are compared at that scale: they come from radicals
+whose concentrations are under the chemistry solvers' tolerances.
+`tests/combustion/chem_validation.sh` runs the gri tutorial's
+psiReactionsSensitivityAnalysis (at write times and every 50 steps, up to
+59 ms): the four tables agree to 1.5e-7. After ignition, near equilibrium,
+a net rate is a small difference of large forward and reverse rates, and
+the 1e-12 differences of the state become about 1e-3 in the rates, so the
+gate stops before it. `tests/combustion/xi_validation.sh` compares St and
+wdot of XiReactionRate on moriyoshiHomogeneous to 2e-12.
+
+## extractEulerianParticles
+
+Turns the parts of a phase that cross a faceZone into particles, written as
+the cloud `lagrangian/eulerianParticleCloud` (OpenFOAM's injectedParticle
+format: `positions`, `tag`, `soi`, `d`, `U`, `origId`, `origProcId`, and
+`uniform/lagrangian/eulerianParticleCloud/cloudProperties`). Entries:
+`faceZone`, `alpha`, `alphaThreshold` (0.1), `U`, `rho`, `phi`,
+`nLocations` (0), `minDiameter`, `maxDiameter`. At every step the zone faces
+where the interpolated phase fraction exceeds the threshold are split into
+connected regions (through shared edges). Each region gathers |phi| dt,
+and the volume-weighted face centre and velocity. A region with no
+successor at the next step becomes a particle with diameter cbrt(6V/pi),
+the current time as `soi`, and as `tag` the coarse face of its first face
+(the zone agglomerated into `nLocations` faces, as pairPatchAgglomeration
+does) or -1. The counters (collected and discarded particles and volume)
+go to `uniform/functionObjects/functionObjectProperties` and are read
+back on restart.
+
+As in v1912: patch-face values are read only when the patch is not the
+first patch of the mesh (patch 0 contributes zero), several objects write
+into the same cloud directory (when the later one has no particles, its
+empty `tag`, `soi`, `d` and `U` replace the earlier one's), and `origId`
+and `particleCount` count the particles of all objects. Decomposed runs
+and two-dimensional meshes are refused, and so is a restart from a time that
+holds a cloud. The fallingDrops case of
+`tests/multiphase/openfoam_validation.sh` (drops and a cube falling
+through an internal zone and out of the bottom patch) compares every cloud
+file at three times; they agree to about 1e-12.
+
+## Lagrangian clouds
+
+`icoUncoupledKinematicCloud` (`kinematicCloud`, default kinematicCloud)
+tracks a kinematic cloud (constant/<cloud>Properties) through the flow of
+an incompressible solver such as pimpleFoam, without affecting it: rho from
+transportProperties (`rho`), mu = rho nu, g from constant/g (zero without
+it), U (and its cellPoint values) of the current step. It evolves at every
+execute and writes `lagrangian/<cloud>` with the solver's fields, as v1912.
+
+The objects below read the clouds of the particle solvers
+(icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam,
+sprayFoam) and of icoUncoupledKinematicCloud:
+
+- `cloudInfo` (`clouds`, required) writes at each write the parcel count,
+  the mass in the system, the largest diameter, D10 and D32 to
+  `postProcessing/<name>/<start>/<cloud>.dat`. Like v1912, D10 and D32 are
+  sum(n d^i) / sum(n d^j) (no root).
+- `dataCloud` (`cloud` or `clouds`, `field`, `precision`, `width`,
+  `directory`, `selection`) writes `# x y z <field>` and one line per
+  parcel to `postProcessing/<name>/<cloud>_<timeIndex>.dat`; nothing when
+  no parcel is selected.
+- `vtkCloud` (`cloud` or `clouds`, `fields`, `format`, `precision`, `width`,
+  `cellData`, `prune`, `directory`, `selection`) writes the parcels and
+  their fields (label fields, then scalars, then vectors, each sorted by
+  name; positions as Float32 points) to
+  `postProcessing/<name>/<cloud>_<timeIndex>.vtp`, keeps
+  `<cloud>.vtp.series`, and records the file and fields in
+  `uniform/functionObjects/functionObjectProperties`.
+- `particleDistribution` (`cloud`, `nameVsBinWidth ((field width) ...)`,
+  `setFormat` raw or csv) writes, per scalar field or vector component, the
+  histogram of the parcel values normalised as distributionModels::general
+  does (by the trapezoidal area of the bin counts plus 1e-150, so a single
+  bin gives count/1e-150) to `postProcessing/<name>/<time>/<f>_<f>.xy` or
+  `.csv`. As in v1912, `tagField` groups nothing, label fields are not
+  binned, and identical values on a bin boundary give an empty table. A
+  maximum value that is an exact multiple of the bin width (v1912 writes
+  past its bin table there) stops the run.
+
+The parcel fields are those v1912's writeObjects gives: `origProc`,
+`origId`, `active`, `typeId`, `nParticle`, `d`, `dTarget`, `U`, `rho`,
+`age`, `tTurb`, `UTurb`; `f`, `angularMomentum`, `torque` (colliding
+clouds); `UCorrect` (MPPIC); `T`, `Cp` (thermo and reacting); `mass0` and
+`Y<specie><state>` for single-phase reacting clouds with parcels;
+reacting multiphase clouds give each component's fraction times its phase
+fraction and no `mass0`; spray clouds add their parcel fields.
+
+`selection` holds v1912's parcel selection actions in order: `all`,
+`clear`, `invert`, `ignore`, and `add`, `subtract`, `subset`, `use` with
+`source stride` (`stride`: origId divisible by it; as in v1912 a stride of
+1 only acts with add and subtract) or `source field` (`field`, `accept
+(op value)` or `(op value) and|or (op value)` with lt, le, gt, ge, eq, neq
+or their long names; vector fields test their magnitude). Decomposed runs
+are refused for dataCloud and vtkCloud.
+
+`tests/lagrangian/kinematic_validation.sh` runs cloudInfo, dataCloud,
+vtkCloud (stride and field selections, ascii and binary, cellData) and
+particleDistribution on the hopper rebound case, and
+icoUncoupledKinematicCloud in pimpleFoam on a lid-driven cavity (parcels
+~1e-14); `tests/lagrangian/reacting_validation.sh` runs the first three on
+the parcelInBox droplet. The files and the functionObjectProperties
+entries are identical to v1912's.
+
+## dsmcFields
+
+For dsmcFoam. At write times it reads the fieldAverage means `rhoNMean`,
+`rhoMMean`, `momentumMean`, `linearKEMean`, `internalEMean`, `iDofMean`
+and `fDMean` (so fieldAverage of those fields must come before it) and
+writes, with k the Boltzmann constant:
+
+- `UMean` = momentumMean / rhoMMean;
+- `translationalT` = 2/(3 k rhoNMean) (linearKEMean - 0.5 rhoMMean |UMean|^2);
+- `internalT` = (2/k) internalEMean/iDofMean;
+- `overallT` = 2/(k (3 rhoNMean + iDofMean)) (linearKEMean - 0.5 rhoMMean
+  |UMean|^2 + internalEMean);
+- `p` = k rhoNMean translationalT, and on wall patches the normal
+  component of `fDMean`.
+
+Boundary values follow from the boundary values of the means. As in v1912,
+nothing is written while `rhoNMean` is <= 1e-300 in some cell or boundary
+face (a cell no molecule has visited yet). dsmcFoam's cloud fields (`rhoN`,
+`momentum`, `fD`, ...) are fields of the run for every function object.
+`tests/lagrangian/dsmc_validation.sh` runs the dsmcFoam tutorials with
+their function objects (fieldAverage, dsmcFields and, on wedge15Ma5,
+forces with directForceDensity): fields identical to v1912's, force tables
+within 5e-16.
 
 ## Running function objects on existing results (-postProcess)
 
