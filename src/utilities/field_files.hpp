@@ -13,8 +13,8 @@
 
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
-#include "vela/io/token.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/token.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
@@ -38,6 +38,11 @@ std::string listText(const std::vector<double>& v, int nc, const char* type, con
 bool allSame(const std::vector<double>& v, int nc);
 // "uniform X" when all tuples are equal, else listText (as OpenFOAM writes).
 std::string entryText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
+// A Field entry as text a Dictionary can hold (setText): entryText, empty
+// lists without their type ("nonuniform 0()", binary "nonuniform 0"), and
+// in binary mode lists as ASCII at 17 digits (the writer renders the
+// List<T> compound in binary, with the values unchanged).
+std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
 
 // Patch entries other than `value` that are per-face lists.
 struct ListEntry {
@@ -63,6 +68,18 @@ std::vector<io::TimeDir> selectTimeRanges(const std::vector<io::TimeDir>& times,
 // empty if it is anything else.
 std::vector<double> constantOf(const io::TokenList& t, int nc);
 
+// Function1 entries of patch fields: the time they are evaluated at (the
+// field's time; unset: evaluation refused), their v1912 writeData form
+// (appended to `out`: the entry, then `<key>Coeffs` or a table's
+// outOfBounds/interpolationScheme) and their value.
+void setFunction1Time(double t);
+// The tokens with every number as a scalar (written at the stream precision).
+io::TokenList scalarTokensOf(const io::TokenList& t);
+void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
+                    const std::string& where);
+std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string& key, int nc, const char* tool,
+                                      const std::string& where);
+
 // A patch field as OpenFOAM writes it back when a utility reads and
 // rewrites the field (probed type by type): defaulted entries filled in,
 // entries reordered, `value` constructed where the file has none. `pi`: the
@@ -74,7 +91,6 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
                  const std::string& fieldName = "", const std::vector<double>* deltaCoeffs = nullptr);
 
-
 // Refuses a non-empty top-level controlDict `libs` list: patch types from
 // libraries are written in their own form.
 void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts);
@@ -83,8 +99,93 @@ void refuseControlDictLibs(const std::string& caseDir, const char* tool, const i
 // the form OpenFOAM writes it: patch values as constructing the field left
 // them (from `original`, the cell values as read), empty patches as
 // zero-length lists. Coupled patches are the caller's to refuse.
+// The values patch field constructors compute when the file has none
+// (flowRateInletVelocity, cyclicAMI on a zero stencil), set as value.
+void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                              const io::WriteOptions& wo, const std::string& path, const char* tool);
+// The controlDict `libs` names (read as text when the dictionary cannot be
+// expanded).
+std::vector<std::string> controlDictLibNames(const std::filesystem::path& root, const std::string& caseDir);
 void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                           const io::WriteOptions& wo, const std::string& path, const char* tool,
                           const std::string& fieldName);
+
+// Patch field types of OpenFOAM's finiteVolume and meshTools libraries
+// (the ones a utility knows without the case's `libs`).
+const std::set<std::string>& finiteVolumeTypes();
+// True when the controlDict loads libraries (`libs`): other patch types are
+// then real classes instead of generic ones.
+bool controlDictLibs(const std::filesystem::path& root, const std::string& caseDir);
+// How OpenFOAM reads patch field type `type` of field class `cls` (e.g.
+// volScalarField) in a utility linking finiteVolume, meshTools and
+// genericPatchFields with the controlDict `libs` loaded: built in, defined
+// by one of those libraries, generic, or unknown (an unlisted library).
+enum class LibraryPatchType { builtIn, library, generic, unknown };
+LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,
+                                  const std::vector<std::string>& libs);
+// True if the field class's patch field type is built in or defined by
+// one of the libraries patch_field_types.inc knows (false: a type only a
+// solver or another library defines, read as generic).
+bool anyLibraryPatchType(const std::string& cls, const std::string& type);
+
+// A GeometricField value entry as OpenFOAM writes it at run time: "uniform
+// X;" or "nonuniform List<T> " with the list on its own lines and ';' on the
+// next ("nonuniform 0();" when empty). Ends with a new line.
+std::string geometricValueText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& wo);
+// File header as OpenFOAM writes it (arch line in binary headers only, after
+// the class), ending with the divider and one blank line.
+std::string foamFileHeader(const char* cls, const std::string& location, const std::string& name,
+                           const io::WriteOptions& wo);
+// File header of a GeometricField as OpenFOAM writes it at run time (arch
+// in binary headers only), the dimensions entry and two blank lines.
+std::string geometricFieldHeader(const char* cls, const std::string& time, const std::string& name, const char* dims,
+                                 const io::WriteOptions& wo);
+
+// The values of non-constraint patch q of a vol field as OpenFOAM holds
+// them after reading it in a utility linking finiteVolume only (no generic
+// patch fields): the file's value, owner cell values for zeroGradient, zero
+// for noSlip, ... Refuses types it cannot decode. `cells`: internal values.
+// `generic`: the utility links genericPatchFields (other types keep the
+// value of their file, unless controlDict libs make them real).
+std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
+                                     const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
+                                     const io::WriteOptions& wo, const std::string& where, const char* tool,
+                                     bool generic = false);
+
+// Puts a file written by VelaCFD's writer in OpenFOAM's header layout: the
+// arch line only in binary files, after the class.
+void openfoamArchLine(const std::string& path, const io::WriteOptions& wo);
+
+// A wordRes item of an option such as -fields or -patches: a word, or a
+// quoted (POSIX extended) regular expression.
+struct WordRe {
+    std::string text;
+    bool regex = false;
+};
+// "name", "(a \"b.*\")": the items of a wordRes option.
+std::vector<WordRe> parseWordRes(const std::string& arg, const std::string& option, const char* tool);
+// Whether a name matches an item (literal or whole-name regex).
+bool matchesWordRes(const std::vector<WordRe>& pats, const std::string& name, const char* tool);
+
+// Iteration order of an OpenFOAM labelHashSet constructed with `requested`
+// buckets and filled in `inserted` order (repeats ignored).
+std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested);
+// A cellSet file in <setsDir>/<name> (location constant/polyMesh/sets),
+// labels as text in the given order; header and compression as `wo` says.
+void writeCellSet(const std::filesystem::path& setsDir, const std::string& name, const std::vector<label>& keys,
+                  const io::WriteOptions& wo);
+
+// OpenFOAM's graph output (makeGraph: title and y name `name`, x name "x")
+// in a controlDict graphFormat: raw (.xy), gnuplot (.gplt), xmgr (.agr) or
+// jplot (.dat); rows setw(10) x, ' ', setw(10) y at `precision`.
+struct GraphFormat {
+    std::string format, ext;
+    int precision = 6;
+};
+// The format named by the controlDict's graphFormat (default raw); refuses
+// others for `tool`.
+GraphFormat graphFormat(const std::string& format, int precision, const char* tool);
+void writeGraph(const std::filesystem::path& dir, const std::string& name, const std::vector<double>& x,
+                const std::vector<double>& y, const GraphFormat& g);
 
 }  // namespace vela::utilities

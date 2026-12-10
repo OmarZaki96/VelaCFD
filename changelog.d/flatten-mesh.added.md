@@ -1,0 +1,1 @@
+- `vela flattenMesh`: flattens the front and back planes of a 2-D mesh, matching OpenFOAM v1912.

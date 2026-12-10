@@ -1,0 +1,1 @@
+- Utilities that subset meshes (subsetMesh, splitMeshRegions) read and write empty patch values as OpenFOAM does (`nonuniform 0()`), and keep binary list entries exact.

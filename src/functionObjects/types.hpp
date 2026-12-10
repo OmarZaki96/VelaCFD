@@ -1241,12 +1241,15 @@ class StreamFunction : public FunctionObject {
 public:
     StreamFunction(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "streamFunction"; }
-    void execute() override {}
+    void execute() override;
     void write() override;
 
 private:
     std::string phi_, result_;
-    Vec3 normal_{};  // the empty direction
+    Vec3 normal_{};    // the empty direction
+    int slabDir_ = 2;  // its coordinate axis
+    std::vector<double> psi_;
+    bool computed_ = false;
 };
 
 // vtkWrite: the mesh and fields as VTK XML files (internal.vtu, one .vtp per

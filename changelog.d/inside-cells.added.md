@@ -1,0 +1,1 @@
+- `vela insideCells <surface> <cellSet>` writes the cellSet of the cells whose centres are inside a closed surface, matching OpenFOAM v1912's insideCells log and set file.

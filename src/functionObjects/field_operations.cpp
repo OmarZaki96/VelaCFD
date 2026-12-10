@@ -16,6 +16,7 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/foam_eigen.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
@@ -38,23 +39,12 @@ io::DimensionSet perLength(const io::DimensionSet& a, double power) {
     return d;
 }
 
-// Middle eigenvalue of a symmetric 3x3 matrix (trigonometric solution of
-// the characteristic cubic).
-VELA_HD scalar middleEigenvalue(scalar xx, scalar xy, scalar xz, scalar yy, scalar yz, scalar zz) {
-    const scalar p1 = xy * xy + xz * xz + yz * yz;
-    const scalar q = (xx + yy + zz) / 3;
-    const scalar p2 = (xx - q) * (xx - q) + (yy - q) * (yy - q) + (zz - q) * (zz - q) + 2 * p1;
-    if (p2 <= 0) return q;
-    const scalar p = sqrt(p2 / 6);
-    const scalar bxx = (xx - q) / p, byy = (yy - q) / p, bzz = (zz - q) / p;
-    const scalar bxy = xy / p, bxz = xz / p, byz = yz / p;
-    scalar r = (bxx * (byy * bzz - byz * byz) - bxy * (bxy * bzz - byz * bxz) + bxz * (bxy * byz - byy * bxz)) / 2;
-    r = r < -1 ? scalar(-1) : (r > 1 ? scalar(1) : r);
-    const scalar phi = acos(r) / 3;
-    const scalar pi = scalar(3.14159265358979323846);
-    const scalar e1 = q + 2 * p * cos(phi);               // largest
-    const scalar e3 = q + 2 * p * cos(phi + 2 * pi / 3);  // smallest
-    return 3 * q - e1 - e3;
+// The middle eigenvalue of a general tensor as OpenFOAM v1912's
+// eigenValues(tensor) finds it.
+VELA_HD scalar tensorMiddleEigenvalue(const scalar t[3][3]) {
+    scalar l[3];
+    foamEigen::eigenValues(t, l);
+    return l[1];
 }
 
 // flowType (|D| - |W|) / (|D| + |W|) of D = symm(G), W = skew(G) (0 where
@@ -133,15 +123,16 @@ void lambda2(label n, const Tensor* G, scalar* out) {
             const scalar w[3][3] = {{0, scalar(0.5) * (g.xy - g.yx), scalar(0.5) * (g.xz - g.zx)},
                                     {scalar(0.5) * (g.yx - g.xy), 0, scalar(0.5) * (g.yz - g.zy)},
                                     {scalar(0.5) * (g.zx - g.xz), scalar(0.5) * (g.zy - g.yz), 0}};
+            // (S & S) + (W & W), each product summed over c in order.
             scalar m[3][3];
             for (int a = 0; a < 3; ++a) {
                 for (int b = 0; b < 3; ++b) {
-                    scalar v = 0;
-                    for (int c = 0; c < 3; ++c) v += s[a][c] * s[c][b] + w[a][c] * w[c][b];
-                    m[a][b] = v;
+                    const scalar ss = s[a][0] * s[0][b] + s[a][1] * s[1][b] + s[a][2] * s[2][b];
+                    const scalar ww = w[a][0] * w[0][b] + w[a][1] * w[1][b] + w[a][2] * w[2][b];
+                    m[a][b] = ss + ww;
                 }
             }
-            out[i] = -middleEigenvalue(m[0][0], m[0][1], m[0][2], m[1][1], m[1][2], m[2][2]);
+            out[i] = -tensorMiddleEigenvalue(m);
         });
 }
 
@@ -521,10 +512,28 @@ void FieldOperation::execute() {
 
 void FieldOperation::write() {
     if (!done_) execute();
-    if (log_) host_.log() << type_ << " " << name_ << " write:\n";
+    // OpenFOAM v1912's messages: writeObject's for the field expressions.
+    const bool legacy = kind_ == Kind::derivedFields;
+    if (log_ && legacy) host_.log() << type_ << " " << name_ << " write:\n";
     for (const Result& r : results_) {
         const std::string& n = r.s ? r.s->name() : r.v ? r.v->name() : r.t->name();
-        if (log_) host_.log() << "    writing field " << n << "\n";
+        if (log_) {
+            std::ostream& log = host_.log();
+            if (legacy) {
+                log << "    writing field " << n << "\n";
+            } else if (kind_ == Kind::cellCentres) {
+                if (n == "C") {
+                    log << "    Writing cell-centre field C to " << host_.timeName() << "\n";
+                } else {
+                    log << "    Writing the " << n.substr(1) << " component field of the cell-centres " << n << " to "
+                        << host_.timeName() << "\n";
+                }
+            } else if (kind_ == Kind::cellVolumes) {
+                log << "    Writing cell-volumes field " << n << " to " << host_.timeName() << "\n";
+            } else {
+                log << "    functionObjects::" << type_ << " " << name_ << " writing field: " << n << "\n";
+            }
+        }
         if (r.t) {
             writeField(tensorFieldData(*r.t, r.dims, r.patchType));
         } else {
@@ -532,7 +541,7 @@ void FieldOperation::write() {
                            : solvers::toFieldData(*r.v, r.dims, r.patchType));
         }
     }
-    if (log_) host_.log() << "\n";
+    if (log_ && legacy) host_.log() << "\n";
 }
 
 // ============================================================== turbulenceFields
@@ -756,7 +765,7 @@ void PecletNo::execute() {
 
 void PecletNo::write() {
     if (!Pe_) execute();
-    if (log_) host_.log() << "PecletNo " << name_ << " write:\n    writing field " << resultName_ << "\n\n";
+    if (log_) host_.log() << "    functionObjects::PecletNo " << name_ << " writing field: " << resultName_ << "\n";
     writeField(solvers::toFieldData(*Pe_, solvers::dimensions(0, 0, 0)));
 }
 
@@ -782,6 +791,12 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
         throw std::runtime_error(dict.path() + ": operation " + operation_ + " is not implemented");
     }
     if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
+    // OpenFOAM v1912's initialise() ends its (otherwise empty) report with
+    // two newlines.
+    if (log_) {
+        if (!weightField_.empty()) host.log() << "    weight field = " << weightField_;
+        host.log() << "\n\n";
+    }
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/writeFields",
@@ -924,7 +939,16 @@ void VolFieldValue::write() {
         } else {
             file << Vec3(static_cast<scalar>(o.v[0]), static_cast<scalar>(o.v[1]), static_cast<scalar>(o.v[2]));
         }
-        if (log_) host_.log() << "    " << o.column << " = " << host_.num(o.v[0]) << (o.n == 3 ? " ..." : "") << "\n";
+        if (log_) {
+            // OpenFOAM v1912: "    <operation>(<region name>) of <field> = <value>".
+            std::ostream& log = host_.log();
+            log << "    " << operation_ << "(" << region_.substr(region_.find(' ') + 1) << ") of " << o.field << " = ";
+            if (o.n == 1) {
+                log << host_.num(o.v[0]) << "\n";
+            } else {
+                log << "(" << host_.num(o.v[0]) << " " << host_.num(o.v[1]) << " " << host_.num(o.v[2]) << ")\n";
+            }
+        }
     }
     file.endRow();
     if (log_) host_.log() << "\n";

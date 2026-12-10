@@ -1,0 +1,1 @@
+- `vela refineWallLayer` splits the cells next to the given patches at a fraction of the edges leaving them, matching OpenFOAM v1912's refineWallLayer log and mesh (patch groups, `-useSet`, `-overwrite`).

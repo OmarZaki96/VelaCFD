@@ -3,16 +3,24 @@
 #include "field_files.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <limits>
 #include <map>
 #include <memory>
 #include <regex>
 #include <set>
+#include <sstream>
 
+#include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 
 namespace vela::utilities {
@@ -48,6 +56,12 @@ std::map<std::string, std::string> fieldsIn(const fs::path& dir, bool withOrig) 
     for (const auto& e : fs::directory_iterator(dir, ec)) {
         if (!e.is_regular_file(ec)) continue;
         std::string name = e.path().filename().string();
+        // Foam::readDir drops backup names: "~" or extension bak/BAK/old/save.
+        if (!name.empty() && name.back() == '~') continue;
+        if (const auto dot = name.rfind('.'); dot != std::string::npos && dot > 0) {
+            const std::string ext = name.substr(dot + 1);
+            if (ext == "bak" || ext == "BAK" || ext == "old" || ext == "save") continue;
+        }
         if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) name.resize(name.size() - 3);
         if (!withOrig && name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) continue;
         const std::string cls = fieldClass((dir / name).string());
@@ -57,13 +71,17 @@ std::map<std::string, std::string> fieldsIn(const fs::path& dir, bool withOrig) 
 }
 
 int listComponents(const io::Token& t) {
-    if (t.isCompound()) return t.compound->nComponents;
-    if (!t.isWord()) return 0;
     static const std::map<std::string, int> n = {{"List<scalar>", 1},
                                                  {"List<vector>", 3},
                                                  {"List<symmTensor>", 6},
                                                  {"List<tensor>", 9},
                                                  {"List<sphericalTensor>", 1}};
+    if (t.isCompound()) {
+        // An empty list ("List<scalar> 0()") by its type name.
+        if (auto it = n.find(t.compound->typeName); it != n.end()) return it->second;
+        return t.compound->nComponents;
+    }
+    if (!t.isWord()) return 0;
     auto it = n.find(t.text);
     return it == n.end() ? 0 : it->second;
 }
@@ -98,6 +116,9 @@ std::vector<ListEntry> listEntries(const io::Dictionary& d, const char* tool) {
         if (e->isDict() || e->keyword() == "value") continue;
         const io::TokenList& t = e->stream();
         if (t.size() < 2 || !t[0].isWord("nonuniform")) continue;
+        // An empty list without a type ("nonuniform 0()"): a patch without
+        // faces, empty on every processor too.
+        if (t[1].isNumber() && t[1].number() == 0) continue;
         const int nc = listComponents(t[1]);
         if (nc == 0) {
             io::refuse(tool, d.path() + "/" + e->keyword() + ": list entries other than scalar/vector/tensor lists");
@@ -129,6 +150,16 @@ std::string entryText(const std::vector<double>& v, int nc, const char* type, co
         return s;
     }
     return listText(v, nc, type, opts);
+}
+
+std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts) {
+    if (v.empty()) return opts.binary ? "nonuniform 0" : "nonuniform 0()";
+    if (!opts.binary) return entryText(v, nc, type, opts);
+    io::WriteOptions a = opts;
+    a.binary = false;
+    if (allSame(v, nc)) return entryText(v, nc, type, a);
+    a.precision = 17;
+    return listText(v, nc, type, a);
 }
 
 // Patch types OpenFOAM writes without a value entry.
@@ -199,7 +230,12 @@ std::vector<std::string> selectTimes(const std::string& caseDir, const io::Contr
             if (t.value != 0) out.push_back(t.name);
         return out;
     }
-    // Default (as decomposePar): the controlDict start time, if it exists.
+    // Default (as decomposePar): the controlDict start time, if it exists
+    // (startFrom firstTime/latestTime: the first/latest time directory).
+    if (!times.empty() && (control.startFrom == "firstTime" || control.startFrom == "latestTime")) {
+        out.push_back(control.startFrom == "firstTime" ? times.front().name : times.back().name);
+        return out;
+    }
     for (const auto& t : times)
         if (std::abs(t.value - control.startTime) <= 1e-12 * std::max(1.0, std::abs(control.startTime)))
             out.push_back(t.name);
@@ -216,13 +252,230 @@ std::vector<double> constantOf(const io::TokenList& t, int nc) {
     } else if (i < t.size() && t[i].isNumber()) {
         c.push_back(t[i].number());
     }
-    if (static_cast<int>(c.size()) != nc || i0 + (nc == 1 ? 1 : static_cast<std::size_t>(nc) + 2) != t.size()) c.clear();
+    if (static_cast<int>(c.size()) != nc || i0 + (nc == 1 ? 1 : static_cast<std::size_t>(nc) + 2) != t.size())
+        c.clear();
     return c;
+}
+
+namespace {
+
+double gFunction1Time = std::numeric_limits<double>::quiet_NaN();
+
+io::TokenList scalarTokens(const io::TokenList& in) {
+    io::TokenList out;
+    for (const io::Token& t : in) out.push_back(t.isNumber() ? io::Token::makeScalar(t.number()) : t);
+    return out;
+}
+
+// A "(x y)" / "N((x y) ...)" list of Tuple2 as v1912 writes it: the size
+// first, the numbers as scalars. Empty when `ts` is not such a list.
+io::TokenList tupleList(const io::TokenList& ts, std::size_t from) {
+    std::size_t i = from;
+    if (i < ts.size() && ts[i].isLabel()) ++i;
+    if (i >= ts.size() || !ts[i].isPunct('(')) return {};
+    int depth = 0, items = 0;
+    std::size_t end = i;
+    for (; end < ts.size(); ++end) {
+        if (ts[end].isPunct('(')) {
+            if (++depth == 2) ++items;
+        } else if (ts[end].isPunct(')')) {
+            if (--depth == 0) break;
+        } else if (depth < 2) {
+            return {};
+        }
+    }
+    if (end + 1 != ts.size()) return {};
+    io::TokenList out{io::Token::makeLabel(items)};
+    const io::TokenList body(ts.begin() + static_cast<std::ptrdiff_t>(i), ts.end());
+    const io::TokenList sb = scalarTokens(body);
+    out.insert(out.end(), sb.begin(), sb.end());
+    return out;
+}
+
+bool isValueTokens(const io::TokenList& t, std::size_t from, int nc) {
+    const std::size_t n = t.size() - from;
+    if (nc == 1) return n == 1 && t[from].isNumber();
+    if (n != static_cast<std::size_t>(nc) + 2 || !t[from].isPunct('(') || !t.back().isPunct(')')) return false;
+    for (std::size_t i = from + 1; i + 1 < t.size(); ++i)
+        if (!t[i].isNumber()) return false;
+    return true;
+}
+
+}  // namespace
+
+void setFunction1Time(double t) { gFunction1Time = t; }
+
+io::TokenList scalarTokensOf(const io::TokenList& t) { return scalarTokens(t); }
+
+void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
+                    const std::string& where) {
+    const std::string at = where + ": " + key;
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e) io::refuse(tool, at + " missing");
+    const io::Dictionary* coeffs = nullptr;
+    std::string type;
+    const io::TokenList* ts = nullptr;
+    if (e->isDict()) {
+        coeffs = &e->dict();
+        if (!coeffs->found("type")) io::refuse(tool, at + ": Function1 dictionary without a type");
+        type = coeffs->get<std::string>("type");
+    } else {
+        ts = &e->stream();
+        if (ts->empty()) io::refuse(tool, at + ": empty Function1");
+        if (!(*ts)[0].isWord()) {
+            if (!isValueTokens(*ts, 0, nc)) io::refuse(tool, at + ": Function1 value of the wrong size");
+            io::TokenList c{io::Token::makeWord("constant")};
+            const io::TokenList v = scalarTokens(*ts);
+            c.insert(c.end(), v.begin(), v.end());
+            out.set(key, c);
+            return;
+        }
+        type = (*ts)[0].text;
+        coeffs = d.findDict(key + "Coeffs");
+        if (!coeffs) coeffs = &d;
+    }
+    const io::Dictionary& C = *coeffs;
+    auto inlineOnly = [&]() {
+        if (!ts) io::refuse(tool, at + ": " + type + " in dictionary form (OpenFOAM v1912 reads it inline only)");
+    };
+    auto tableEntries = [&](io::Dictionary& o) {
+        const std::string ob = C.getOrDefault<std::string>("outOfBounds", "clamp");
+        if (ob != "clamp" && ob != "error" && ob != "warn" && ob != "repeat")
+            io::refuse(tool, at + ": outOfBounds " + ob);
+        if (ob != "clamp") o.setText("outOfBounds", ob);
+        const std::string is = C.getOrDefault<std::string>("interpolationScheme", "linear");
+        // v1912 interpolationWeights: linear and spline (no step).
+        if (is != "linear") io::refuse(tool, at + ": interpolationScheme " + is);
+    };
+    auto scalarEntry = [&](io::Dictionary& o, const char* k, double v) {
+        o.set(k, io::TokenList{io::Token::makeScalar(v)});
+    };
+    if (type == "constant" || type == "uniform") {
+        inlineOnly();
+        if (!isValueTokens(*ts, 1, nc)) io::refuse(tool, at + ": " + type + " value of the wrong size");
+        out.set(key, scalarTokens(*ts));
+        return;
+    }
+    if (type == "zero" || type == "one") {
+        out.setText(key, type);
+        return;
+    }
+    if (type == "table" || type == "polynomial") {
+        inlineOnly();
+        io::TokenList l = tupleList(*ts, 1);
+        if (l.empty()) io::refuse(tool, at + ": " + type + " list");
+        l.insert(l.begin(), io::Token::makeWord(type));
+        out.set(key, l);
+        if (type == "table") tableEntries(out);
+        return;
+    }
+    io::Dictionary sub;
+    if (type == "csvFile") {
+        tableEntries(sub);
+        sub.set("nHeaderLine", io::TokenList{io::Token::makeLabel(C.get<label>("nHeaderLine"))});
+        sub.set("refColumn", io::TokenList{io::Token::makeLabel(C.get<label>("refColumn"))});
+        io::TokenList cols = tupleList(C.lookupStream("componentColumns"), 0);
+        if (cols.empty()) {  // a plain label list
+            const io::TokenList& cc = C.lookupStream("componentColumns");
+            std::size_t i = cc.size() > 0 && cc[0].isLabel() ? 1 : 0;
+            io::TokenList body;
+            for (; i < cc.size(); ++i)
+                if (cc[i].isLabel()) body.push_back(cc[i]);
+            cols = {io::Token::makeLabel(static_cast<std::int64_t>(body.size())), io::Token::makePunct('(')};
+            cols.insert(cols.end(), body.begin(), body.end());
+            cols.push_back(io::Token::makePunct(')'));
+        }
+        sub.set("componentColumns", cols);
+        sub.set("separator", io::TokenList{io::Token::makeString(C.getOrDefault<std::string>("separator", ","))});
+        sub.set("mergeSeparators", io::TokenList{io::Token::makeLabel(C.get<bool>("mergeSeparators") ? 1 : 0)});
+        sub.set("file", io::TokenList{io::Token::makeString(C.get<std::string>("file"))});
+    } else if (type == "tableFile") {
+        tableEntries(sub);
+        sub.set("file", io::TokenList{io::Token::makeString(C.get<std::string>("file"))});
+    } else if (type == "sine" || type == "square") {
+        scalarEntry(sub, "t0", C.getOrDefault<double>("t0", 0.0));
+        if (type == "square") scalarEntry(sub, "markSpace", C.getOrDefault<double>("markSpace", 1.0));
+        writeFunction1(C, "amplitude", 1, sub, tool, where);
+        writeFunction1(C, "frequency", 1, sub, tool, where);
+        writeFunction1(C, "scale", nc, sub, tool, where);
+        writeFunction1(C, "level", nc, sub, tool, where);
+    } else if (type == "scale") {
+        writeFunction1(C, "scale", 1, sub, tool, where);
+        writeFunction1(C, "value", nc, sub, tool, where);
+    } else if (type == "linearRamp" || type == "quadraticRamp" || type == "halfCosineRamp" ||
+               type == "quarterSineRamp" || type == "quarterCosineRamp") {
+        if (nc != 1) io::refuse(tool, at + ": " + type + " of a non-scalar");
+        scalarEntry(sub, "start", C.getOrDefault<double>("start", 0.0));
+        scalarEntry(sub, "duration", C.get<double>("duration"));
+    } else {
+        io::refuse(tool, at + ": Function1 type " + type);
+    }
+    out.setText(key, type);
+    out.set(key + "Coeffs", sub);
+}
+
+std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string& key, int nc, const char* tool,
+                                      const std::string& where) {
+    // Constants need no time; anything else is evaluated at the field's.
+    auto at = [&](bool constant) {
+        if (constant) return 0.0;
+        if (!std::isnan(gFunction1Time)) return gFunction1Time;
+        // Unset: the time of the field file's directory (<time>[/<region>]/<field>),
+        // the time a utility reading that field runs at.
+        const std::string file = where.substr(0, where.find(": "));
+        for (fs::path d = fs::path(file).parent_path(); !d.empty() && d.has_filename(); d = d.parent_path()) {
+            const std::string n = d.filename().string();
+            char* end = nullptr;
+            const double t = std::strtod(n.c_str(), &end);
+            if (!n.empty() && end && *end == '\0') return t;
+            if (n == "constant" || n == "system") break;
+        }
+        io::refuse(tool, where + ": " + key + " evaluated at an unknown time");
+    };
+    try {
+        if (nc == 1) {
+            const auto f = fv::Function1<scalar>::New(key, d);
+            return {static_cast<double>(f->value(at(f->isConstant())))};
+        }
+        if (nc == 3) {
+            const auto f = fv::Function1<Vec3>::New(key, d);
+            const Vec3 v = f->value(at(f->isConstant()));
+            return {static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)};
+        }
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception& ex) {
+        io::refuse(tool, where + ": " + key + ": " + ex.what());
+    }
+    io::refuse(tool, where + ": " + key + " of " + std::to_string(nc) + " components");
+}
+
+// Field(key, dict) reads the value after `uniform` and ignores what
+// follows, so a missing ';' ("inletValue uniform 10 value uniform 10;")
+// writes back as the value alone (real patch field classes only).
+void dropTrailingTokens(io::PatchFieldData& pd, int nc) {
+    std::vector<std::pair<std::string, std::string>> fixes;
+    for (const io::Entry* e : pd.dict.entries()) {
+        if (!e->isStream() || e->stream().empty() || !e->stream()[0].isWord("uniform")) continue;
+        io::TokenStream ts(e->stream(), e->keyword());
+        try {
+            bool uniform = true;
+            std::vector<double> v;
+            io::readFieldValue(ts, nc, uniform, v);
+        } catch (const std::exception&) {
+            continue;
+        }
+        if (ts.eof()) continue;
+        const io::TokenList head(e->stream().begin(), e->stream().begin() + static_cast<std::ptrdiff_t>(ts.position()));
+        fixes.emplace_back(e->keyword(), io::toString(head));
+    }
+    for (const auto& [k, t] : fixes) pd.dict.setText(k, t);
 }
 
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
                  const std::vector<double>* deltaCoeffs) {
+    if (finiteVolumeTypes().count(pd.type)) dropTrailingTokens(pd, nc);
     io::Dictionary& d = pd.dict;
     const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
     auto has = [&](const char* k) { return d.findEntry(k, false, false) != nullptr; };
@@ -299,14 +552,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
          {{{"phi", K::ifDiff, "phi"}, {"rho", K::ifDiff, "rho"}, {"fieldInf", K::keep, ""}, {"lInf", K::keep, ""}},
           nullptr}},
         {"turbulentInlet",
-         {{{"fluctuationScale", K::keep, ""}, {"referenceField", K::keep, ""}, {"alpha", K::always, "0.1"}},
-          nullptr}},
+         {{{"fluctuationScale", K::keep, ""}, {"referenceField", K::keep, ""}, {"alpha", K::always, "0.1"}}, nullptr}},
         {"pressureInletOutletVelocity", {{{"phi", K::ifDiff, "phi"}, {"tangentialVelocity", K::keep, ""}}, nullptr}},
         {"freestreamVelocity", {{{"freestreamValue", K::keep, ""}}, "freestreamValue"}},
         {"freestreamPressure", {{{"freestreamValue", K::keep, ""}}, "freestreamValue"}},
         {"SRFVelocity", {{{"relative", K::keep, ""}, {"inletValue", K::keep, ""}}, nullptr}},
-        {"rotatingWallVelocity",
-         {{{"origin", K::keep, ""}, {"axis", K::keep, ""}, {"omega", K::func1, ""}}, nullptr}},
+        {"rotatingWallVelocity", {{{"origin", K::keep, ""}, {"axis", K::keep, ""}, {"omega", K::func1, ""}}, nullptr}},
         {"outletPhaseMeanVelocity", {{{"Umean", K::keep, ""}, {"alpha", K::keep, ""}}, nullptr}},
         {"variableHeightFlowRateInletVelocity", {{{"flowRate", K::func1, ""}, {"alpha", K::keep, ""}}, nullptr}},
         {"interstitialInletVelocity", {{{"alpha", K::keep, ""}, {"inletVelocity", K::keep, ""}}, nullptr}},
@@ -320,7 +571,10 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
            {"extrapolateProfile", K::always, "false"}},
           nullptr}},
         {"prghTotalHydrostaticPressure",
-         {{{"U", K::ifDiff, "U"}, {"phi", K::ifDiff, "phi"}, {"rho", K::ifDiff, "rho"}, {"ph_rgh", K::ifDiff, "ph_rgh"}},
+         {{{"U", K::ifDiff, "U"},
+           {"phi", K::ifDiff, "phi"},
+           {"rho", K::ifDiff, "rho"},
+           {"ph_rgh", K::ifDiff, "ph_rgh"}},
           nullptr}},
         {"fixedValue", {{}, nullptr}},
         {"calculated", {{}, nullptr}},
@@ -362,9 +616,18 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
            {"opening", K::keep, ""}},
           nullptr}},
     };
+    // Scalar Function1 entries (the others have the field's type).
+    auto f1Components = [&](const std::string& k) {
+        return k == "omega" || k == "flowRate" || k == "massFlowRate" || k == "volumetricFlowRate" || k == "p0" ? 1
+                                                                                                                : nc;
+    };
     auto applyForm = [&](const Form& form) {
         io::Dictionary out;
         out.setText("type", t);
+        // fvPatchField::write: the patchType (overset, ...) right after the type.
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        std::vector<double> f1Value;  // the valueFrom Function1, evaluated on the entries as read
         for (const Key& k : form.keys) {
             const io::Entry* e = d.findEntry(k.key, false, false);
             if (k.how == Key::always && !e) {
@@ -372,25 +635,49 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 continue;
             }
             if (!e) continue;
+            if (k.how == Key::func1 && t == "uniformFixedValue" && e->isStream() && !e->stream().empty() &&
+                (!e->stream()[0].isWord() || e->stream()[0].isWord("constant") || e->stream()[0].isWord("uniform") ||
+                 e->stream()[0].isWord("nonuniform"))) {
+                // A PatchFunction1 ConstantField: written `constant X`; read on a
+                // patch without faces it is Zero (nothing is read).
+                const io::TokenList& ts = e->stream();
+                if (ts[0].isWord("nonuniform")) io::refuse(tool, where + ": uniformValue nonuniform");
+                const std::size_t from = ts[0].isWord() ? 1 : 0;
+                io::TokenList c{io::Token::makeWord("constant")};
+                std::vector<double> v;
+                if (size == 0) {
+                    v.assign(static_cast<std::size_t>(nc), 0.0);
+                } else {
+                    if (!(nc == 1 ? ts.size() == from + 1 && ts[from].isNumber()
+                                  : ts.size() == from + static_cast<std::size_t>(nc) + 2 && ts[from].isPunct('(')))
+                        io::refuse(tool, where + ": uniformValue of the wrong size");
+                    for (std::size_t i = from; i < ts.size(); ++i)
+                        if (ts[i].isNumber()) v.push_back(ts[i].number());
+                }
+                if (nc == 1) {
+                    c.push_back(io::Token::makeScalar(v[0]));
+                } else {
+                    c.push_back(io::Token::makePunct('('));
+                    for (double x : v) c.push_back(io::Token::makeScalar(x));
+                    c.push_back(io::Token::makePunct(')'));
+                }
+                out.set(k.key, c);
+                f1Value = v;
+                continue;
+            }
+            if (k.how == Key::func1) {
+                writeFunction1(d, k.key, f1Components(k.key), out, tool, where);
+                if (form.valueFrom && std::string(form.valueFrom) == k.key &&
+                    (!has("value") || t == "uniformFixedValue"))
+                    f1Value = evaluateFunction1(d, k.key, f1Components(k.key), tool, where);
+                continue;
+            }
             if (e->isDict()) {
-                if (k.how == Key::func1) io::refuse(tool, where + ": " + k.key + " other than a constant");
                 out.set(k.key, e->dict());
                 continue;
             }
             const io::TokenList& ts = e->stream();
             if (k.how == Key::ifDiff && ts.size() == 1 && ts[0].text == k.def) continue;
-            if (k.how == Key::func1 && !(ts.size() > 0 && ts[0].isWord("constant"))) {
-                std::size_t n = 0;
-                for (const io::Token& tk : ts)
-                    if (tk.isNumber()) ++n;
-                const bool plain = ts.size() == 1 ? ts[0].isNumber()
-                                                  : ts.size() == n + 2 && ts.front().isPunct('(') && ts.back().isPunct(')');
-                if (!plain) io::refuse(tool, where + ": " + k.key + " other than a constant");
-                io::TokenList c{io::Token::makeWord("constant")};
-                c.insert(c.end(), ts.begin(), ts.end());
-                out.set(k.key, c);
-                continue;
-            }
             out.set(k.key, ts);
         }
         if (!form.value) {
@@ -400,8 +687,11 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         }
         if (const io::Entry* v = d.findEntry("value", false, false)) out.set("value", v->stream());
         d = std::move(out);
-        // uniformFixedValue is re-evaluated from its constant.
-        if ((!has("value") || t == "uniformFixedValue") && form.valueFrom) setValue(entryValues(form.valueFrom));
+        // uniformFixedValue is re-evaluated from its Function1.
+        if (!f1Value.empty())
+            setValue(fill(f1Value));
+        else if ((!has("value") || t == "uniformFixedValue") && form.valueFrom)
+            setValue(entryValues(form.valueFrom));
         // cyclicAMI without a value: OpenFOAM interpolates it from the other
         // side, rounding included (refused below).
         if (!has("value")) io::refuse(tool, where + ": " + t + " without a value");
@@ -418,29 +708,143 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         else
             out.setText("field", fieldName);
         bool avg = false;
-        if (const io::Entry* e = d.findEntry("setAverage", false, false); e && e->isStream() && e->stream().size() == 1) {
+        if (const io::Entry* e = d.findEntry("setAverage", false, false);
+            e && e->isStream() && e->stream().size() == 1) {
             const std::string& v = e->stream()[0].text;
-            avg = v == "true" || v == "on" || v == "yes" || v == "1" || (e->stream()[0].isNumber() && e->stream()[0].number() != 0);
+            avg = v == "true" || v == "on" || v == "yes" || v == "1" ||
+                  (e->stream()[0].isNumber() && e->stream()[0].number() != 0);
         }
         if (avg) {
             out.setText("setAverage", "true");
             if (const io::Entry* e = d.findEntry("average", false, false)) out.set("average", e->stream());
         }
-        if (const io::Entry* e = d.findEntry("interpolationScheme", false, false)) out.set("interpolationScheme", e->stream());
+        if (const io::Entry* e = d.findEntry("interpolationScheme", false, false))
+            out.set("interpolationScheme", e->stream());
         if (const io::Entry* v = d.findEntry("value", false, false)) out.set("value", v->stream());
         d = std::move(out);
         if (!has("value")) io::refuse(tool, where + ": mapped without a value");
         return;
     }
-    if (t == "timeVaryingMappedFixedValue") io::refuse(tool, where + ": timeVaryingMappedFixedValue (evaluated from boundaryData)");
-    for (const char* r : {"fixedNormalInletOutletVelocity", "turbulentDFSEMInlet", "turbulentDigitalFilterInlet",
-                          "codedFixedValue", "codedMixed", "exprFixedValue"})
+    if (t == "timeVaryingMappedFixedValue")
+        io::refuse(tool, where + ": timeVaryingMappedFixedValue (evaluated from boundaryData)");
+    if (t == "fixedNormalInletOutletVelocity") {
+        // write(): phi if different, fixTangentialInflow, the normalVelocity
+        // patch field (its own written form, value included), value.
+        const io::Entry* nv = d.findEntry("normalVelocity", false, false);
+        if (!nv || !nv->isDict()) io::refuse(tool, where + ": " + t + " without a normalVelocity dictionary");
+        if (!has("value") || !has("fixTangentialInflow")) io::refuse(tool, where + ": " + t + " without a value");
+        io::PatchFieldData n;
+        n.name = pd.name;
+        n.dict = nv->dict();
+        n.type = n.dict.getOrDefault<std::string>("type", "");
+        if (const io::Entry* v = n.dict.findEntry("value", false, false)) {
+            n.hasValue = true;
+            n.value = io::readPatchEntry(n.dict, "value", nc, static_cast<std::size_t>(size));
+            n.valueUniform = false;
+        }
+        writtenForm(n, pi, nc, size, cyclicOwner, wo, where + "/normalVelocity", tool, fieldName, deltaCoeffs);
+        if (n.valueInPlace || n.typeInPlace) io::refuse(tool, where + ": normalVelocity of type " + n.type);
+        io::Dictionary nd;
+        nd.setText("type", n.type);
+        for (const io::Entry* e : n.dict.entries()) {
+            if (e->keyword() == "type" || e->keyword() == "value") continue;
+            if (e->isDict())
+                nd.set(e->keyword(), e->dict());
+            else
+                nd.set(e->keyword(), e->stream());
+        }
+        if (n.hasValue) {
+            std::vector<double> v = n.value;
+            if (n.valueUniform) {
+                v.clear();
+                for (label i = 0; i < size; ++i) v.insert(v.end(), n.value.begin(), n.value.end());
+            }
+            // A nested list is not decomposed face by face: uniform values only.
+            if (size > 0 && !allSame(v, nc)) io::refuse(tool, where + ": nonuniform normalVelocity value");
+            nd.setText("value", dictFieldText(v, nc, ltype, wo));
+        }
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false)) out.set("patchType", e->stream());
+        if (const io::Entry* e = d.findEntry("phi", false, false);
+            e && !(e->isStream() && e->stream().size() == 1 && e->stream()[0].text == "phi"))
+            out.set("phi", e->stream());
+        out.set("fixTangentialInflow", d.findEntry("fixTangentialInflow", false, false)->stream());
+        out.set("normalVelocity", nd);
+        out.set("value", d.findEntry("value", false, false)->stream());
+        d = std::move(out);
+        return;
+    }
+    if (t == "exprFixedValue") {
+        // write(): value, evalOnConstruct if true, valueExpr, variables (a
+        // list of strings, written even if empty); the expression is not
+        // evaluated unless evalOnConstruct.
+        auto isTrue = [&](const char* k) {
+            const io::Entry* e = d.findEntry(k, false, false);
+            if (!e || !e->isStream() || e->stream().size() != 1) return false;
+            const std::string w = e->stream()[0].text;
+            return w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
+        };
+        if (!has("value"))
+            io::refuse(tool, where + ": exprFixedValue without a value (set from the cells, with a warning)");
+        if (isTrue("evalOnConstruct")) io::refuse(tool, where + ": exprFixedValue with evalOnConstruct");
+        const io::Entry* ve = d.findEntry("valueExpr", false, false);
+        if (!ve || !ve->isStream() || ve->stream().size() != 1 || !ve->stream()[0].isString())
+            io::refuse(tool, where + ": exprFixedValue without a valueExpr string");
+        for (const char* k : {"storedVariables", "delayedVariables", "globalScopes", "timelines", "lookuptables",
+                              "lookuptables2D", "variableValues"})
+            if (has(k)) io::refuse(tool, where + ": exprFixedValue " + k);
+        io::TokenList vars{io::Token::makePunct('('), io::Token::makePunct(')')};
+        if (const io::Entry* e = d.findEntry("variables", false, false)) {
+            bool ok = e->isStream();
+            if (ok) {
+                const io::TokenList& ts = e->stream();
+                ok = ts.size() >= 2 && ts.front().isPunct('(') && ts.back().isPunct(')');
+                for (std::size_t i = 1; ok && i + 1 < ts.size(); ++i) ok = ts[i].isString();
+                if (ok) vars = ts;
+            }
+            if (!ok) io::refuse(tool, where + ": exprFixedValue variables other than a list of strings");
+        }
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false)) out.set("patchType", e->stream());
+        out.set("value", d.findEntry("value", false, false)->stream());
+        out.set("valueExpr", ve->stream());
+        out.set("variables", vars);
+        d = std::move(out);
+        pd.valueInPlace = true;
+        return;
+    }
+    for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (const auto it = forms.find(t); it != forms.end()) {
         applyForm(it->second);
         return;
     }
-    if (t == "totalPressure" || t == "uniformTotalPressure" || t == "fanPressure") {
+    if (t == "uniformTotalPressure") {
+        // write(): U, phi if different, rho, psi, gamma (1 unless psi is
+        // given), p0 (Function1), value (p0 at the field's time if none).
+        io::Dictionary out;
+        out.setText("type", t);
+        for (const char* k : {"U", "phi"})
+            if (const io::Entry* e = d.findEntry(k, false, false))
+                if (!(e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord(k))) out.set(k, e->stream());
+        out.set("rho", has("rho") ? d.lookupStream("rho") : io::TokenList{io::Token::makeWord("rho")});
+        const io::TokenList psi = has("psi") ? d.lookupStream("psi") : io::TokenList{io::Token::makeWord("none")};
+        out.set("psi", psi);
+        if (psi.size() == 1 && psi[0].isWord("none"))
+            out.set("gamma", io::TokenList{io::Token::makeLabel(1)});
+        else
+            out.set("gamma", scalarTokensOf(d.lookupStream("gamma")));
+        writeFunction1(d, "p0", 1, out, tool, where);
+        std::vector<double> v;
+        if (!has("value")) v = fill(evaluateFunction1(d, "p0", 1, tool, where));
+        if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
+        d = std::move(out);
+        if (!v.empty()) setValue(v);
+        return;
+    }
+    if (t == "totalPressure" || t == "fanPressure") {
         if (!has("value") && constantOf(d.lookupStream("p0"), nc).empty() &&
             !(d.lookupStream("p0").size() > 0 && d.lookupStream("p0")[0].isWord("nonuniform")))
             io::refuse(tool, where + ": " + t + " with a p0 other than a constant and no value");
@@ -449,7 +853,9 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 if (e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord(k)) d.remove(k);
         if (!has("rho")) d.setText("rho", "rho");
         if (!has("psi")) d.setText("psi", "none");
-        if (!has("gamma")) d.setText("gamma", "1");
+        // gamma is read only with a psi: 1 otherwise, whatever the file says.
+        if (!has("gamma") || (d.lookupStream("psi").size() == 1 && d.lookupStream("psi")[0].isWord("none")))
+            d.setText("gamma", "1");
         if (!has("value")) setValue(entryValues("p0"));
         std::vector<std::string> last;
         if (t == "fanPressure") {
@@ -511,6 +917,446 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     }
 }
 
+// Patch field types of OpenFOAM's finiteVolume and meshTools libraries,
+// the ones transformPoints knows without the case's `libs`. Other types are
+// read as generic patch fields and written back as they are, unless a
+// library in the controlDict's `libs` brings their real class.
+const std::set<std::string>& finiteVolumeTypes() {
+    static const std::set<std::string> s = {"SRFFreestreamVelocity",
+                                            "SRFVelocity",
+                                            "activePressureForceBaffleVelocity",
+                                            "advective",
+                                            "calculated",
+                                            "codedFixedValue",
+                                            "codedMixed",
+                                            "cyclic",
+                                            "cyclicACMI",
+                                            "cyclicAMI",
+                                            "cyclicJump",
+                                            "cyclicSlip",
+                                            "cylindricalInletVelocity",
+                                            "directionMixed",
+                                            "empty",
+                                            "exprFixedValue",
+                                            "fan",
+                                            "fanPressure",
+                                            "fixedFluxExtrapolatedPressure",
+                                            "fixedFluxPressure",
+                                            "fixedGradient",
+                                            "fixedInternalValue",
+                                            "fixedJump",
+                                            "fixedJumpAMI",
+                                            "fixedMean",
+                                            "fixedMeanOutletInlet",
+                                            "fixedNormalInletOutletVelocity",
+                                            "fixedNormalSlip",
+                                            "fixedProfile",
+                                            "fixedValue",
+                                            "flowRateInletVelocity",
+                                            "flowRateOutletVelocity",
+                                            "fluxCorrectedVelocity",
+                                            "freestream",
+                                            "freestreamPressure",
+                                            "freestreamVelocity",
+                                            "inletOutlet",
+                                            "interstitialInletVelocity",
+                                            "mapped",
+                                            "mappedField",
+                                            "mappedFixedInternalValue",
+                                            "mappedFixedPushedInternalValue",
+                                            "mappedFixedValue",
+                                            "mappedFlowRate",
+                                            "mappedVelocityFlux",
+                                            "matchedFlowRateOutletVelocity",
+                                            "mixed",
+                                            "movingWallVelocity",
+                                            "noSlip",
+                                            "nonuniformTransformCyclic",
+                                            "outletInlet",
+                                            "outletMappedUniformInlet",
+                                            "outletPhaseMeanVelocity",
+                                            "partialSlip",
+                                            "plenumPressure",
+                                            "pressureDirectedInletOutletVelocity",
+                                            "pressureDirectedInletVelocity",
+                                            "pressureInletOutletParSlipVelocity",
+                                            "pressureInletOutletVelocity",
+                                            "pressureInletUniformVelocity",
+                                            "pressureInletVelocity",
+                                            "pressureNormalInletOutletVelocity",
+                                            "prghPressure",
+                                            "prghTotalHydrostaticPressure",
+                                            "prghTotalPressure",
+                                            "prghUniformDensityHydrostaticPressure",
+                                            "processor",
+                                            "processorCyclic",
+                                            "rotatingPressureInletOutletVelocity",
+                                            "rotatingTotalPressure",
+                                            "rotatingWallVelocity",
+                                            "sliced",
+                                            "slip",
+                                            "supersonicFreestream",
+                                            "surfaceNormalFixedValue",
+                                            "swirlFlowRateInletVelocity",
+                                            "symmetry",
+                                            "symmetryPlane",
+                                            "timeVaryingMappedFixedValue",
+                                            "totalPressure",
+                                            "totalTemperature",
+                                            "transform",
+                                            "translatingWallVelocity",
+                                            "turbulentDFSEMInlet",
+                                            "turbulentDigitalFilterInlet",
+                                            "turbulentInlet",
+                                            "turbulentIntensityKineticEnergyInlet",
+                                            "uniformFixedGradient",
+                                            "uniformFixedValue",
+                                            "uniformInletOutlet",
+                                            "uniformJump",
+                                            "uniformJumpAMI",
+                                            "uniformNormalFixedValue",
+                                            "uniformTotalPressure",
+                                            "variableHeightFlowRate",
+                                            "variableHeightFlowRateInletVelocity",
+                                            "waveSurfacePressure",
+                                            "waveTransmissive",
+                                            "wedge",
+                                            "zeroGradient"};
+    return s;
+}
+
+// The controlDict `libs` names (read as text when the dictionary cannot
+// be expanded).
+std::vector<std::string> controlDictLibNames(const std::filesystem::path& root, const std::string& caseDir) {
+    std::vector<std::string> libs;
+    try {
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const io::Dictionary cd = io::readDictionary((root / "system" / "controlDict").string(), po);
+        if (cd.found("libs"))
+            for (const io::Token& t : cd.lookupStream("libs"))
+                if (t.isStringOrWord()) libs.push_back(t.text);
+        return libs;
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception&) {
+    }
+    static const std::regex re(R"((?:^|\n)\s*libs\s*\(([^)]*)\))");
+    const std::string text = io::readFileContents((root / "system" / "controlDict").string());
+    std::smatch m;
+    if (std::regex_search(text, m, re)) {
+        static const std::regex word(R"([A-Za-z0-9_.]+)");
+        const std::string body = m[1];
+        for (auto it = std::sregex_iterator(body.begin(), body.end(), word); it != std::sregex_iterator(); ++it)
+            libs.push_back(it->str());
+    }
+    return libs;
+}
+
+// True when the controlDict loads libraries (`libs`): their patch types are
+// then real classes that write their own form.
+bool controlDictLibs(const std::filesystem::path& root, const std::string& caseDir) {
+    bool libs = false;
+    try {
+        io::ParseOptions cpo;
+        cpo.caseDir = caseDir;
+        const io::Dictionary cd = io::readDictionary((root / "system" / "controlDict").string(), cpo);
+        if (const io::Entry* e = cd.findEntry("libs", false, false))
+            libs =
+                !e->isStream() || e->stream().size() > 2 || (e->stream().size() == 1 && !e->stream()[0].isPunct('('));
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception&) {
+        // A controlDict entry VelaCFD cannot expand: look for libs
+        // in the text.
+        static const std::regex re(R"((^|\n)\s*libs\s*\([^)]*[A-Za-z])");
+        libs = std::regex_search(io::readFileContents((root / "system" / "controlDict").string()), re);
+    }
+    return libs;
+}
+
+// A field's internalField as GeometricField writes it: "uniform X", or
+// "nonuniform List<T> " then the list on its own lines and ';' on the next.
+std::string geometricValueText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& wo) {
+    if (!v.empty() && allSame(v, nc)) return entryText(v, nc, type, wo) + ";\n";
+    if (v.empty()) return wo.binary ? "nonuniform 0;\n" : "nonuniform 0();\n";
+    std::string s = "nonuniform List<";
+    s += type;
+    s += "> \n";
+    io::appendScalarList(s, v.data(), v.size() / static_cast<std::size_t>(nc), nc, wo);
+    // ASCII: ')' and ';' on lines of their own; binary: ");".
+    if (wo.binary) {
+        while (!s.empty() && s.back() == '\n') s.pop_back();
+    } else if (s.back() != '\n') {
+        s += '\n';
+    }
+    return s + ";\n";
+}
+
+std::string foamFileHeader(const char* cls, const std::string& location, const std::string& name,
+                           const io::WriteOptions& wo) {
+    std::string s = io::fileHeader(cls, location, name, wo);
+    // OpenFOAM writes the arch line in binary headers only, after the class.
+    const std::size_t a = s.find("    arch ");
+    if (a != std::string::npos) {
+        const std::string archLine = s.substr(a, s.find('\n', a) + 1 - a);
+        s.erase(a, archLine.size());
+        if (wo.binary) {
+            const std::size_t c = s.find("    class ");
+            if (c != std::string::npos) s.insert(s.find('\n', c) + 1, archLine);
+        }
+    }
+    return s;
+}
+
+std::string geometricFieldHeader(const char* cls, const std::string& time, const std::string& name, const char* dims,
+                                 const io::WriteOptions& wo) {
+    std::string s = foamFileHeader(cls, time, name, wo);
+    // DimensionedField::writeData: the dimensions entry, then two new lines.
+    s += "dimensions      ";
+    s += dims;
+    s += ";\n\n\n";
+    return s;
+}
+
+std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
+                                     const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
+                                     const io::WriteOptions& wo, const std::string& where, const char* tool,
+                                     bool generic) {
+    const io::PatchFieldData& pd = f.patches[q];
+    const std::string& t = pd.type;
+    const int nc = f.nComponents;
+    const auto size = static_cast<std::size_t>(mp.size);
+    // The utility links finiteVolume only (no generic patch
+    // fields): other types stop OpenFOAM unless controlDict libs bring
+    // them, and then their read value is not known here.
+    if (!finiteVolumeTypes().count(t) && generic && !libs) {
+        // A generic patch field (utilities linking genericPatchFields):
+        // its value as written.
+        if (!pd.hasValue) io::refuse(tool, where + ": generic patch type " + t + " without a value");
+        return f.patchValues(q, size);
+    }
+    if (!finiteVolumeTypes().count(t))
+        io::refuse(tool, where + ": patch type " + t + " (not a finiteVolume type; OpenFOAM stops on it" +
+                             (libs ? " unless a controlDict library defines it)" : ")"));
+    std::vector<double> pi;
+    pi.reserve(size * static_cast<std::size_t>(nc));
+    for (label i = 0; i < mp.size; ++i) {
+        const label cell = owner[static_cast<std::size_t>(mp.start + i)];
+        for (int k = 0; k < nc; ++k) pi.push_back(cells[static_cast<std::size_t>(cell) * nc + k]);
+    }
+    auto zeroEntry = [&](const char* key) {
+        const std::vector<double> g = io::readPatchEntry(pd.dict, key, nc, size);
+        return std::all_of(g.begin(), g.end(), [](double x) { return x == 0; });
+    };
+    if (t == "zeroGradient") {
+        return pi;
+    } else if (t == "noSlip") {
+        return std::vector<double>(size * static_cast<std::size_t>(nc), 0.0);
+    } else if (t == "fixedGradient") {
+        if (!zeroEntry("gradient")) io::refuse(tool, where + ": fixedGradient with a non-zero gradient");
+        return pi;
+    } else if (t == "slip") {
+        if (nc != 1) io::refuse(tool, where + ": slip on a non-scalar field");
+        return pi;
+    } else if (t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") {
+        if (pd.hasValue && pd.dict.findEntry("gradient", false, false))
+            return f.patchValues(q, size);
+        else
+            return pi;
+    } else if (noValuePatchTypes().count(t)) {
+        io::refuse(tool, where + ": patch type " + t + " (value on read not decoded yet)");
+    } else {
+        // Value from the file, or as OpenFOAM constructs it.
+        io::PatchFieldData copy = pd;
+        writtenForm(copy, pi, nc, mp.size, true, wo, where, tool, f.name);
+        if (pd.hasValue) {
+            return f.patchValues(q, size);
+        } else if (copy.hasValue && !copy.valueUniform && copy.value.size() == size * static_cast<std::size_t>(nc)) {
+            return copy.value;
+        } else {
+            io::refuse(tool, where + ": " + t + " without a value");
+        }
+    }
+    io::refuse(tool, where + ": " + t + " without a value");
+}
+
+void openfoamArchLine(const std::string& path, const io::WriteOptions& wo) {
+    std::string text = io::readFileContents(path);
+    const std::size_t a = text.find("    arch ");
+    if (a == std::string::npos) return;
+    const std::string archLine = text.substr(a, text.find('\n', a) + 1 - a);
+    text.erase(a, archLine.size());
+    if (wo.binary) {
+        const std::size_t c = text.find("    class ");
+        if (c != std::string::npos) text.insert(text.find('\n', c) + 1, archLine);
+    }
+    io::writeFileContents(path, text, wo.compress);
+}
+
+std::vector<WordRe> parseWordRes(const std::string& arg, const std::string& option, const char* tool) {
+    std::vector<WordRe> out;
+    std::size_t i = 0;
+    const std::size_t n = arg.size();
+    auto skip = [&]() {
+        while (i < n && std::isspace(static_cast<unsigned char>(arg[i]))) ++i;
+    };
+    skip();
+    const bool list = i < n && arg[i] == '(';
+    if (list) ++i;
+    for (;;) {
+        skip();
+        if (i >= n) {
+            if (list) throw std::runtime_error(option + ": missing ')'");
+            break;
+        }
+        if (list && arg[i] == ')') {
+            ++i;
+            skip();
+            if (i != n) throw std::runtime_error(option + ": text after ')'");
+            break;
+        }
+        WordRe p;
+        if (arg[i] == '"') {
+            ++i;
+            while (i < n && arg[i] != '"') {
+                if (arg[i] == '\\' && i + 1 < n) ++i;
+                p.text += arg[i++];
+            }
+            if (i >= n) throw std::runtime_error(option + ": missing closing quote");
+            ++i;
+            p.regex = true;
+        } else {
+            while (i < n && !std::isspace(static_cast<unsigned char>(arg[i])) && arg[i] != ')' && arg[i] != '(' &&
+                   arg[i] != '"')
+                p.text += arg[i++];
+            if (p.text.empty()) throw std::runtime_error(option + ": cannot read '" + arg + "'");
+        }
+        out.push_back(p);
+        if (!list) {
+            skip();
+            if (i != n) io::refuse(tool, option + " with several items outside a list");
+            break;
+        }
+    }
+    return out;
+}
+
+bool matchesWordRes(const std::vector<WordRe>& pats, const std::string& name, const char* tool) {
+    for (const WordRe& p : pats) {
+        if (!p.regex) {
+            if (p.text == name) return true;
+        } else {
+            for (char c : p.text)
+                if (c == '\\' || c == '[' || c == '{')
+                    io::refuse(tool, "pattern \"" + p.text + "\" (only . * + ? | ( ) are supported)");
+            if (std::regex_match(name, std::regex(p.text, std::regex::extended))) return true;
+        }
+    }
+    return false;
+}
+
+// Iteration order of an OpenFOAM labelHashSet constructed with `requested`
+// buckets and filled in `inserted` order (repeats ignored): identity hash,
+// power-of-two capacity (at least 8), new entries at the head of their
+// bucket, doubled once size/capacity exceeds 0.8.
+std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested) {
+    auto canonical = [](label n) -> std::size_t {
+        std::size_t c = 8;
+        while (c < static_cast<std::size_t>(n)) c *= 2;
+        return c;
+    };
+    std::size_t cap = canonical(requested);
+    std::vector<std::vector<label>> table(cap);
+    std::set<label> seen;
+    auto rehash = [&](std::size_t newCap) {
+        std::vector<std::vector<label>> nt(newCap);
+        for (const auto& bucket : table)
+            for (label k : bucket) {
+                auto& b = nt[static_cast<std::size_t>(k) & (newCap - 1)];
+                b.insert(b.begin(), k);
+            }
+        table.swap(nt);
+        cap = newCap;
+    };
+    for (label k : inserted) {
+        if (!seen.insert(k).second) continue;
+        auto& b = table[static_cast<std::size_t>(k) & (cap - 1)];
+        b.insert(b.begin(), k);
+        if (static_cast<double>(seen.size()) / static_cast<double>(cap) > 0.8)
+            rehash(canonical(static_cast<label>(2 * cap)));
+    }
+    std::vector<label> out;
+    for (const auto& bucket : table) out.insert(out.end(), bucket.begin(), bucket.end());
+    return out;
+}
+
+void writeCellSet(const std::filesystem::path& setsDir, const std::string& name, const std::vector<label>& keys,
+                  const io::WriteOptions& wo) {
+    std::string body;
+    if (keys.size() <= 10) {
+        body = std::to_string(keys.size()) + "(";
+        for (std::size_t i = 0; i < keys.size(); ++i) body += (i ? " " : "") + std::to_string(keys[i]);
+        body += ")";
+    } else {
+        body = "\n" + std::to_string(keys.size()) + "\n(\n";
+        for (label k : keys) body += std::to_string(k) + "\n";
+        body += ")\n";
+    }
+    std::filesystem::create_directories(setsDir);
+    // The labels are text in binary files too (HashSet output); the header
+    // says binary (with arch) as the write format does.
+    io::writeFileContents((setsDir / name).string(),
+                          foamFileHeader("cellSet", "constant/polyMesh/sets", name, wo) + body + io::fileFooter(),
+                          wo.compress);
+}
+
+GraphFormat graphFormat(const std::string& format, int precision, const char* tool) {
+    GraphFormat g;
+    g.format = format;
+    g.precision = precision;
+    if (format == "raw")
+        g.ext = "xy";
+    else if (format == "gnuplot")
+        g.ext = "gplt";
+    else if (format == "xmgr")
+        g.ext = "agr";
+    else if (format == "jplot")
+        g.ext = "dat";
+    else
+        io::refuse(tool, "graphFormat " + format);
+    return g;
+}
+
+void writeGraph(const std::filesystem::path& dir, const std::string& name, const std::vector<double>& x,
+                const std::vector<double>& y, const GraphFormat& g) {
+    std::ostringstream os;
+    os.precision(g.precision);
+    auto xy = [&]() {
+        for (std::size_t i = 0; i < x.size(); ++i) os << std::setw(10) << x[i] << ' ' << std::setw(10) << y[i] << "\n";
+    };
+    // Titles and names are strings: OpenFOAM writes them quoted.
+    const std::string q = "\"" + name + "\"";
+    if (g.format == "raw") {
+        xy();
+    } else if (g.format == "jplot") {
+        os << "# JPlot file\n# column 1: \"x\"\n# column 2: " << q << "\n";
+        xy();
+    } else if (g.format == "gnuplot") {
+        os << "#set term postscript color\nset output \"" << name << ".ps\"\nset title " << q
+           << " 0,0\nshow title\nset xlabel \"x\" 0,0\nshow xlabel\nset ylabel " << q
+           << " 0,0\nshow ylabel\nplot'-' title " << q << " with lines; pause -1\n\n";
+        xy();
+    } else {
+        os << "@title " << q << "\n@xaxis label \"x\"\n@yaxis label " << q << "\n@s0 legend " << q
+           << "\n@target G0.S0\n@type xy\n";
+        xy();
+        os << "\n";
+    }
+    std::ofstream f(dir / (name + "." + g.ext));
+    if (!f) throw std::runtime_error("cannot write " + (dir / (name + "." + g.ext)).string());
+    f << os.str();
+}
 
 }  // namespace vela::utilities
 
@@ -525,9 +1371,127 @@ void refuseControlDictLibs(const std::string& caseDir, const char* tool, const i
     }
 }
 
+namespace {
+bool hasProcessorPatches(const PolyMesh& mesh) {
+    for (const Patch& p : mesh.patches)
+        if (p.type == "processor" || p.type == "processorCyclic") return true;
+    return false;
+}
+}  // namespace
+
+// What patch field constructors compute when the file has no value:
+// flowRateInletVelocity (-Q/sum(rho*magSf) along the normals) and
+// cyclicAMI on an all-zero stencil. Sets the value entry.
+void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                              const io::WriteOptions& wo, const std::string& path, const char* tool) {
+    std::unique_ptr<MeshGeometry> geo;
+    std::unique_ptr<Couplings> couplings;
+    for (std::size_t p = 0; p < f.patches.size() && p < mesh.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        const Patch& mp = mesh.patches[p];
+        std::vector<double> pi;
+        for (label i = 0; i < mp.size; ++i) {
+            const label o = mesh.owner[static_cast<std::size_t>(mp.start + i)];
+            for (int k = 0; k < nc; ++k) pi.push_back(original[static_cast<std::size_t>(o) * nc + k]);
+        }
+        if (pd.type == "flowRateInletVelocity" && nc == 3 && !pd.dict.findEntry("value", false, false)) {
+            // Without a value the constructor evaluates it: -Q(t)/sum(rho*magSf)
+            // along the face normals (rho = rhoInlet without a registered rho).
+            const io::Dictionary& d = pd.dict;
+            const bool volumetric = d.findEntry("volumetricFlowRate", false, false) != nullptr;
+            const std::string rhoName = d.getOrDefault<std::string>("rho", "rho");
+            const bool extrapolate = [&] {
+                const std::string w = d.getOrDefault<std::string>("extrapolateProfile", "false");
+                return w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
+            }();
+            const fs::path rhoFile = fs::path(path).parent_path() / rhoName;
+            if (!extrapolate &&
+                (volumetric || rhoName == "none" || (d.findEntry("rhoInlet", false, false) && !fs::exists(rhoFile)))) {
+                const std::string where = path + ": patch " + mp.name;
+                const double q =
+                    evaluateFunction1(d, volumetric ? "volumetricFlowRate" : "massFlowRate", 1, tool, where)[0];
+                const double rho = (volumetric || rhoName == "none") ? 1.0 : d.get<double>("rhoInlet");
+                if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                double sum = 0;
+                for (label i = 0; i < mp.size; ++i) sum += rho * double(mag(geo->faceAreas[mp.start + i]));
+                const double avgU = -q / sum;
+                std::vector<double> v;
+                for (label i = 0; i < mp.size; ++i) {
+                    const Vec3 a = geo->faceAreas[mp.start + i];
+                    const Vec3 n = a / mag(a);
+                    v.push_back(avgU * double(n.x));
+                    v.push_back(avgU * double(n.y));
+                    v.push_back(avgU * double(n.z));
+                }
+                pd.dict.setText("value", entryText(v, 3, "vector", wo));
+                pd.value = v;
+                pd.valueUniform = false;
+                pd.hasValue = true;
+            }
+        }
+        if ((pd.type == "cyclicAMI" || pd.type == "cyclicPeriodicAMI") &&
+            (mp.type == "cyclicAMI" || mp.type == "cyclicPeriodicAMI") && mp.size > 0 &&
+            !pd.dict.findEntry("value", false, false) && !hasProcessorPatches(mesh)) {
+            // Without a value the constructor evaluates the coupled patch:
+            // w*patchInternal + (1-w)*neighbour, the neighbour side
+            // AMI-interpolated (low-weight faces: own cell) and transformed.
+            if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+            if (!couplings) couplings = std::make_unique<Couplings>(buildCouplings(mesh, *geo));
+            const Couplings& c = *couplings;
+            const label g0 = c.patchGhostStart[p];
+            if (g0 < 0) io::refuse(tool, path + ": patch " + mp.name + ": " + pd.type + " without a value");
+            std::vector<double> v(static_cast<std::size_t>(mp.size) * nc);
+            // The AMI weights (face-overlap areas) round differently from
+            // OpenFOAM's, so only an all-zero stencil is exact.
+            for (label i = 0; i < mp.size; ++i) {
+                const label g = g0 + i;
+                bool zero = true;
+                for (int j = 0; j < nc; ++j) zero = zero && pi[static_cast<std::size_t>(i) * nc + j] == 0;
+                for (label k = c.donorOffsets[g]; k < c.donorOffsets[g + 1]; ++k)
+                    for (int j = 0; j < nc; ++j)
+                        zero = zero && original[static_cast<std::size_t>(c.donorCells[k]) * nc + j] == 0;
+                if (!zero)
+                    io::refuse(tool, path + ": patch " + mp.name + ": " + pd.type +
+                                         " without a value on a nonzero field (OpenFOAM interpolates it from the other "
+                                         "side, rounding included)");
+            }
+            for (label i = 0; i < mp.size; ++i) {
+                const label g = g0 + i;
+                const label d0 = c.donorOffsets[g], d1 = c.donorOffsets[g + 1];
+                const int t = c.ghostTransform[g];
+                if (t >= 0 && nc != 1 && nc != 3)
+                    io::refuse(tool, path + ": patch " + mp.name + ": transformed " + pd.type + " without a value");
+                double s[9] = {};
+                for (label k = d0; k < d1; ++k) {
+                    const double w = double(c.donorWeights[k]);
+                    const double* x = &original[static_cast<std::size_t>(c.donorCells[k]) * nc];
+                    for (int j = 0; j < nc; ++j) s[j] = k == d0 ? w * x[j] : s[j] + w * x[j];
+                }
+                if (t >= 0 && nc == 3) {
+                    const Tensor& R = c.transforms[static_cast<std::size_t>(t)];
+                    const Vec3 r = transform(R, Vec3(s[0], s[1], s[2]));
+                    s[0] = double(r.x);
+                    s[1] = double(r.y);
+                    s[2] = double(r.z);
+                }
+                const double w = double(c.weight[g]);
+                for (int j = 0; j < nc; ++j)
+                    v[static_cast<std::size_t>(i) * nc + j] =
+                        w * pi[static_cast<std::size_t>(i) * nc + j] + (1.0 - w) * s[j];
+            }
+            static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
+            pd.dict.setText("value", entryText(v, nc, names[nc], wo));
+            pd.value = v;
+            pd.valueUniform = false;
+            pd.hasValue = true;
+        }
+    }
+}
+
 void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                           const io::WriteOptions& wo, const std::string& path, const char* tool,
                           const std::string& fieldName) {
+    evaluateUnsetPatchValues(f, original, nc, mesh, wo, path, tool);
     std::unique_ptr<MeshGeometry> geo;
     for (std::size_t p = 0; p < f.patches.size(); ++p) {
         io::PatchFieldData& pd = f.patches[p];

@@ -69,8 +69,8 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
         return s;
     }
     // An empty list (a patch with no faces on this processor), as OpenFOAM
-    // writes it at run time.
-    if (v.empty() && !opts.binary) return "nonuniform 0()";
+    // writes it at run time (binary streams drop the type and the brackets).
+    if (v.empty()) return opts.binary ? "nonuniform 0" : "nonuniform 0()";
     s = "nonuniform List<";
     s += elementTypeName(nComp, className);
     s += "> ";
@@ -129,7 +129,8 @@ std::vector<double> readPatchEntry(const Dictionary& d, const std::string& key, 
     bool uniform = true;
     std::vector<double> v;
     readFieldValue(ts, nComp, uniform, v);
-    ts.expectEnd();
+    // Field(key, dict, size) ignores what follows the value (the hotCylinder
+    // tutorial's epsilon misses a ';' before "value").
     if (!uniform && v.size() != size * static_cast<std::size_t>(nComp))
         ts.error("has " + std::to_string(v.size() / static_cast<std::size_t>(nComp)) + " values, patch has " +
                  std::to_string(size) + " faces");
@@ -300,9 +301,11 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
         for (const auto& p : f.patches) {
             s += "    " + p.name + "\n    {\n";
             Dictionary d;
-            d.setText("type", p.type.empty() ? p.dict.getOrDefault<std::string>("type", "calculated") : p.type);
+            if (!p.typeInPlace)
+                d.setText("type", p.type.empty() ? p.dict.getOrDefault<std::string>("type", "calculated") : p.type);
             for (const Entry* e : p.dict.entries()) {
-                if (e->keyword() == "type" || (e->keyword() == "value" && !p.valueInPlace)) continue;
+                if ((e->keyword() == "type" && !p.typeInPlace) || (e->keyword() == "value" && !p.valueInPlace))
+                    continue;
                 if (e->isDict())
                     d.set(e->keyword(), e->dict());
                 else

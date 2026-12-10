@@ -1,0 +1,1 @@
+- `vela createBaffles` selects faces with a `triSurfaceMesh` surface (as circuitBoardCooling does) and honours `flip`.

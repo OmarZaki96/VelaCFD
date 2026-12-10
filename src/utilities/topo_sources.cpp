@@ -8,6 +8,7 @@
 //    when one is given, and the cylinder end planes).
 #include "vela/utilities/topo_sources.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -137,14 +138,15 @@ std::string boxesText(const std::vector<Box>& boxes) {
 void warn(const std::string& msg) { std::cerr << "--> VelaCFD Warning: " << msg << "\n"; }
 
 const std::vector<std::string>& cellSources() {
-    static const std::vector<std::string> v = {"boxToCell",   "rotatedBoxToCell", "sphereToCell", "cylinderToCell",
-                                               "labelToCell", "cellToCell",       "zoneToCell",   "nearestToCell",
-                                               "fieldToCell", "nbrToCell",        "faceToCell",   "pointToCell", "regionToCell", "regionsToCell"};
+    static const std::vector<std::string> v = {"boxToCell",    "rotatedBoxToCell", "sphereToCell", "cylinderToCell",
+                                               "labelToCell",  "cellToCell",       "zoneToCell",   "nearestToCell",
+                                               "fieldToCell",  "nbrToCell",        "faceToCell",   "pointToCell",
+                                               "regionToCell", "regionsToCell"};
     return v;
 }
 const std::vector<std::string>& faceSources() {
     static const std::vector<std::string> v = {"boxToFace",  "patchToFace",  "labelToFace", "faceToFace",
-                                               "zoneToFace", "normalToFace", "cellToFace", "pointToFace"};
+                                               "zoneToFace", "normalToFace", "cellToFace",  "pointToFace"};
     return v;
 }
 
@@ -162,8 +164,8 @@ std::string formatVector(const Vec3& v) {
 }
 
 const std::vector<std::string>& pointSources() {
-    static const std::vector<std::string> v = {"boxToPoint",  "labelToPoint", "pointToPoint", "zoneToPoint",
-                                               "nearestToPoint", "cellToPoint", "faceToPoint"};
+    static const std::vector<std::string> v = {"boxToPoint",     "labelToPoint", "pointToPoint", "zoneToPoint",
+                                               "nearestToPoint", "cellToPoint",  "faceToPoint"};
     return v;
 }
 
@@ -212,16 +214,18 @@ std::string applyPointSource(const std::string& type, const io::Dictionary& dict
     }
     if (type == "zoneToPoint") {
         const auto names = readNames(dict, firstKey(dict, {"zones", "zone", "name"}));
+        std::string s = "Adding all points of point zones " + namesText(names) + " ...";
         bool any = false;
         for (const auto& z : ctx.extras->pointZones) {
             bool hit = false;
             for (const auto& n : names) hit = hit || n.matches(z.name);
             if (!hit) continue;
             any = true;
+            s += "\nFound matching zone " + z.name + " with " + std::to_string(z.labels.size()) + " points.";
             markLabels(z.labels, selected, "point");
         }
         if (!any) warn("Cannot find any pointZone matching " + namesText(names));
-        return "Adding all points of point zones " + namesText(names) + " ...";
+        return s;
     }
     if (type == "nearestToPoint") {
         const auto pts = dict.get<std::vector<Vec3>>("points");
@@ -249,8 +253,8 @@ std::string applyPointSource(const std::string& type, const io::Dictionary& dict
         std::vector<char> in(static_cast<std::size_t>(cells ? mesh.nCells : mesh.nFaces()), 0);
         for (const auto& n : names) markLabels(readSet(ctx, n), in, cells ? "cell" : "face");
         for (label f = 0; f < mesh.nFaces(); ++f) {
-            const bool hit = cells ? (in[mesh.owner[f]] || (f < mesh.nInternalFaces() && in[mesh.neighbour[f]]))
-                                   : in[f] != 0;
+            const bool hit =
+                cells ? (in[mesh.owner[f]] || (f < mesh.nInternalFaces() && in[mesh.neighbour[f]])) : in[f] != 0;
             if (!hit) continue;
             for (label k = 0; k < mesh.faceSize(f); ++k) selected[mesh.face(f)[k]] = 1;
         }
@@ -347,17 +351,19 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
     if (type == "zoneToCell" || type == "zoneToFace") {
         const auto names = readNames(dict, firstKey(dict, {"zones", "zone", "name"}));
         const auto& zones = kind == SetKind::cell ? ctx.extras->cellZones : ctx.extras->faceZones;
+        const char* what = kind == SetKind::cell ? "cell" : "face";
+        std::string s = std::string("Adding all ") + what + "s of " + what + " zones " + namesText(names) + " ...";
         bool any = false;
         for (const auto& z : zones) {
             bool hit = false;
             for (const auto& n : names) hit = hit || n.matches(z.name);
             if (!hit) continue;
             any = true;
-            markLabels(z.labels, selected, kind == SetKind::cell ? "cell" : "face");
+            s += "\nFound matching zone " + z.name + " with " + std::to_string(z.labels.size()) + " " + what + "s.";
+            markLabels(z.labels, selected, what);
         }
-        const char* what = kind == SetKind::cell ? "cell" : "face";
         if (!any) warn(std::string("Cannot find any ") + what + "Zone matching " + namesText(names));
-        return std::string("Adding all ") + what + "s of " + what + " zones " + namesText(names) + " ...";
+        return s;
     }
     if (type == "nearestToCell") {
         const auto pts = dict.get<std::vector<Vec3>>("points");
@@ -395,14 +401,19 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         if (f.nComponents != 1 && f.nComponents != 3)
             io::refuse("topoSet", "fieldToCell on " + f.className + " " + name + " (scalar and vector fields are)");
         const auto v = f.internalValues(static_cast<std::size_t>(nCells));
+        double fmin = std::numeric_limits<double>::max(), fmax = -fmin;
         for (label c = 0; c < nCells; ++c) {
             double x = v[c * f.nComponents];
             if (f.nComponents == 3) {
                 x = std::sqrt(v[3 * c] * v[3 * c] + v[3 * c + 1] * v[3 * c + 1] + v[3 * c + 2] * v[3 * c + 2]);
             }
+            fmin = std::min(fmin, x);
+            fmax = std::max(fmax, x);
             if (x >= lo && x <= hi) selected[c] = 1;
         }
-        return "Adding all cells with value of field " + name + " within range " + formatNumber(lo) + ".." +
+        // OpenFOAM prints the field range first (pGreat/-pGreat for an empty mesh).
+        return "Field min:" + formatNumber(nCells ? fmin : 1e15) + " max:" + formatNumber(nCells ? fmax : -1e15) +
+               "\nAdding all cells with value of field " + name + " within range " + formatNumber(lo) + ".." +
                formatNumber(hi);
     }
     if (type == "faceToCell") {
@@ -565,6 +576,94 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         return "Adding cells according to pointSet " + listText(names);
     }
     io::refuse("topoSet", "source " + type + " is not supported yet");
+}
+
+std::string removingMessage(const std::string& type, std::string line) {
+    // The first line that starts with "Adding" (fieldToCell prints the field range first).
+    std::size_t at = 0;
+    while (line.compare(at, 6, "Adding") != 0) {
+        at = line.find('\n', at);
+        if (at == std::string::npos) return line;
+        ++at;
+    }
+    line.replace(at, 6, "Removing");
+    // OpenFOAM v1912's labelToFace drops a word when removing.
+    if (type == "labelToFace") {
+        const auto pos = line.find(" mentioned in dictionary");
+        if (pos != std::string::npos) line.replace(pos, 24, " mentioned dictionary");
+    }
+    return line;
+}
+
+bool isZoneSource(const std::string& type) {
+    return type == "setToCellZone" || type == "setToFaceZone" || type == "setsToFaceZone" ||
+           type == "faceZoneToFaceZone" || type == "setToPointZone";
+}
+
+std::string applyZoneSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx, SetKind kind,
+                            bool subtract, const std::vector<char>& current, std::vector<char>& selected,
+                            std::vector<char>& flip, std::vector<std::string>* warnings) {
+    const PolyMesh& mesh = *ctx.mesh;
+    const std::size_t n = static_cast<std::size_t>(kind == SetKind::cell   ? mesh.nCells
+                                                   : kind == SetKind::face ? mesh.nFaces()
+                                                                           : mesh.nPoints());
+    selected.assign(n, 0);
+    flip.assign(n, 0);
+    const char* what = kind == SetKind::cell ? "cell" : kind == SetKind::face ? "face" : "point";
+    const std::string verb = subtract ? "Removing" : "Adding";
+    if ((type == "setToCellZone" && kind == SetKind::cell) || (type == "setToPointZone" && kind == SetKind::point) ||
+        (type == "setToFaceZone" && kind == SetKind::face)) {
+        const std::string set = dict.get<std::string>(kind == SetKind::face ? "faceSet" : "set");
+        markLabels(readSet(ctx, set), selected, what);
+        return verb + " all " + what + "s from " + what + "Set " + set + " ...";
+    }
+    if (type == "setsToFaceZone" && kind == SetKind::face) {
+        const std::string faceSet = dict.get<std::string>("faceSet");
+        const std::string cellSet = dict.get<std::string>("cellSet");
+        const bool flipAll = dict.getOrDefault<bool>("flip", false);
+        if (subtract) io::refuse("topoSet", "setsToFaceZone with action subtract");
+        std::vector<char> cells(static_cast<std::size_t>(mesh.nCells), 0);
+        markLabels(readSet(ctx, cellSet), cells, "cell");
+        std::vector<label> faces = readSet(ctx, faceSet);
+        std::sort(faces.begin(), faces.end());
+        faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+        for (label f : faces) {
+            if (f < 0 || static_cast<std::size_t>(f) >= n)
+                throw std::runtime_error("face label " + std::to_string(f) + " out of range");
+            selected[static_cast<std::size_t>(f)] = 1;
+            if (current[static_cast<std::size_t>(f)]) continue;  // keeps its orientation
+            const label own = mesh.owner[f];
+            const bool ownIn = cells[static_cast<std::size_t>(own)] != 0;
+            bool flipped = !ownIn;
+            if (f < mesh.nInternalFaces()) {
+                const label nei = mesh.neighbour[f];
+                const bool neiIn = cells[static_cast<std::size_t>(nei)] != 0;
+                flipped = !ownIn && neiIn;
+                if (ownIn == neiIn && warnings)
+                    warnings->push_back("One of owner or neighbour of internal face " + std::to_string(f) +
+                                        " should be in cellSet " + cellSet +
+                                        " to be able to determine orientation.\nFace:" + std::to_string(f) +
+                                        " own:" + std::to_string(own) + " OwnInCellSet:" + (ownIn ? "1" : "0") +
+                                        " nei:" + std::to_string(nei) + " NeiInCellSet:" + (neiIn ? "1" : "0"));
+            }
+            if (flipAll) flipped = !flipped;
+            flip[static_cast<std::size_t>(f)] = flipped ? 1 : 0;
+        }
+        return "Adding all faces from faceSet " + faceSet + "; orientation pointing " +
+               (flipAll ? "into" : "away from") + " cellSet " + cellSet + " ...";
+    }
+    if (type == "faceZoneToFaceZone" && kind == SetKind::face) {
+        const std::string zn = dict.get<std::string>("zone");
+        const auto& zones = ctx.extras->faceZones;
+        const auto it = std::find_if(zones.begin(), zones.end(), [&](const io::Zone& z) { return z.name == zn; });
+        if (it == zones.end()) throw std::runtime_error("cannot find faceZone " + zn);
+        for (std::size_t k = 0; k < it->labels.size(); ++k) {
+            selected[static_cast<std::size_t>(it->labels[k])] = 1;
+            if (k < it->flipMap.size() && it->flipMap[k]) flip[static_cast<std::size_t>(it->labels[k])] = 1;
+        }
+        return verb + " all faces from faceZone " + zn + " ...";
+    }
+    io::refuse("topoSet", "source " + type + " for a " + what + " zone");
 }
 
 }  // namespace vela::utilities

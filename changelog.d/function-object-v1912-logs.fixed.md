@@ -1,0 +1,3 @@
+- Function objects: field expressions (mag, components, grad, div, vorticity, Q, enstrophy, CourantNo, PecletNo, ...), writeCellCentres/writeCellVolumes, fieldMinMax ("in cell N"), volFieldValue and sets now log exactly as OpenFOAM v1912.
+- streamFunction follows OpenFOAM v1912's point walk (zero face test |phi|^2 < 1e-15, all its points set to 0), so values agree to the last digit instead of to round-off; CourantNo evaluates (0.5 deltaT) sum|phi| / V in OpenFOAM's order and no longer needs the velocity field.
+- Fields written with `extrapolatedCalculated` patches (grad, div) now carry the patch `value` entries, as OpenFOAM writes them.

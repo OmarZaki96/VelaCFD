@@ -1,0 +1,593 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// `vela postProcess`: runs the function objects named with -func / -funcs on
+// the fields of existing time directories, as OpenFOAM v1912's postProcess
+// does (written from its documented options and observed output):
+//
+//   - a -func name is looked up as system/<name> first (the dictionary
+//     <name> inside it, else the whole file), else as one of VelaCFD's
+//     built-in function configurations;
+//   - only the fields the functions ask for are read at each time: their
+//     arguments, else the dictionary's `field`, else its `fields` entry;
+//   - every selected time executes and writes every function object.
+//
+// The function objects run on a host that holds the fields read from the
+// time directory and nothing else: objects that need a solver's models
+// (turbulence, transport, linear solvers) are refused.
+
+#include "vela/utilities/post_process.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <regex>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "field_files.hpp"
+#include "time_selector.hpp"
+#include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/fv_context.hpp"
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/io/case.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/mesh/fv_mesh.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::utilities {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const char* kTool = "postProcess";
+
+// One -func argument split as OpenFOAM's readFunctionObject does: the name
+// before the first '(', then the comma-separated arguments of the outer
+// parentheses ("name=value" ones are named).
+struct FuncCall {
+    std::string spec;  // as given
+    std::string name;
+    std::vector<std::string> args;
+    std::vector<std::pair<std::string, std::string>> named;
+};
+
+std::string stripSpace(const std::string& s) {
+    std::string out;
+    for (char c : s)
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'') out += c;
+    return out;
+}
+
+FuncCall parseFunc(const std::string& spec) {
+    FuncCall f;
+    f.spec = stripSpace(spec);
+    const std::string& s = f.spec;
+    f.name = s;
+    int level = 0;
+    std::size_t start = 0;
+    bool named = false;
+    std::string argName;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == '(') {
+            if (level == 0) {
+                f.name = s.substr(start, i - start);
+                start = i + 1;
+            }
+            ++level;
+        } else if (c == ',' || c == ')') {
+            if (level == 1) {
+                const std::string item = s.substr(start, i - start);
+                if (named) {
+                    f.named.emplace_back(argName, item);
+                    named = false;
+                } else {
+                    f.args.push_back(item);
+                }
+                start = i + 1;
+            }
+            if (c == ')') {
+                if (level == 1) break;
+                --level;
+            }
+        } else if (c == '=') {
+            argName = s.substr(start, i - start);
+            start = i + 1;
+            named = true;
+        }
+    }
+    if (f.name.empty()) throw std::runtime_error("-func: no function name in '" + spec + "'");
+    return f;
+}
+
+// "(a b "c(d)")" -> {a, b, c(d)}: words at parenthesis depth 1.
+std::vector<std::string> parseFuncList(const std::string& text) {
+    std::vector<std::string> out;
+    std::string item;
+    int depth = 0;
+    bool quoted = false;
+    auto flush = [&] {
+        if (!item.empty()) out.push_back(item);
+        item.clear();
+    };
+    for (char c : text) {
+        if (c == '"') {
+            quoted = !quoted;
+            if (!quoted) flush();
+            continue;
+        }
+        if (quoted) {
+            item += c;
+            continue;
+        }
+        if (c == '(') {
+            if (++depth == 1) continue;
+        } else if (c == ')') {
+            if (--depth == 0) {
+                flush();
+                continue;
+            }
+        } else if (std::isspace(static_cast<unsigned char>(c)) && depth == 1) {
+            flush();
+            continue;
+        }
+        item += c;
+    }
+    if (depth != 0 || quoted) throw std::runtime_error("-funcs: unbalanced list '" + text + "'");
+    flush();
+    return out;
+}
+
+// The fields OpenFOAM's own configuration files (etc/caseDicts/
+// postProcessing) name in their `field` / `fields` entries, for the
+// built-in functions without arguments.
+std::vector<std::string> builtinFields(const std::string& name) {
+    static const std::map<std::string, std::vector<std::string>> table = {{"CourantNo", {"phi"}},
+                                                                          {"Lambda2", {"U"}},
+                                                                          {"MachNo", {"U"}},
+                                                                          {"PecletNo", {"phi"}},
+                                                                          {"Q", {"U"}},
+                                                                          {"R", {"R"}},
+                                                                          {"enstrophy", {"U"}},
+                                                                          {"flowType", {"U"}},
+                                                                          {"lambVector", {"U"}},
+                                                                          {"streamFunction", {"phi"}},
+                                                                          {"vorticity", {"U"}},
+                                                                          {"cellMax", {"U", "p"}},
+                                                                          {"cellMin", {"U", "p"}},
+                                                                          {"faceMax", {"U", "p"}},
+                                                                          {"faceMin", {"U", "p"}},
+                                                                          {"minMaxComponents", {"U", "p"}},
+                                                                          {"minMaxMagnitude", {"U", "p"}},
+                                                                          {"fieldMinMax", {".*"}},
+                                                                          {"residuals", {"p", "U"}},
+                                                                          {"probes", {"p", "U"}},
+                                                                          {"internalCloud", {"p", "U"}},
+                                                                          {"boundaryCloud", {"p", "U"}},
+                                                                          {"streamlines", {"U", "p"}},
+                                                                          {"surfaces", {"p", "U"}},
+                                                                          {"scalarTransport", {"s"}},
+                                                                          {"singleGraph", {"U", "p"}},
+                                                                          {"XiReactionRate", {"b", "Xi", "Su"}}};
+    const auto it = table.find(name);
+    return it == table.end() ? std::vector<std::string>{} : it->second;
+}
+
+// A field filter: a regular expression when it has expression characters
+// other than '.' and parentheses (which field names such as mag(U) and
+// alpha.water use), else a literal name.
+struct Filter {
+    std::string text;
+    bool regex = false;
+    bool matches(const std::string& name) const {
+        if (!regex) return name == text;
+        return std::regex_match(name, std::regex(text, std::regex::extended));
+    }
+};
+
+Filter makeFilter(const std::string& s) {
+    Filter f{s, s.find_first_of("*+?[]|^$\\{}") != std::string::npos};
+    return f;
+}
+
+class PostProcessHost final : public functionObjects::Host {
+public:
+    explicit PostProcessHost(const std::string& caseDir)
+        : case_(caseDir), schemesDict_(case_.fvSchemes()), schemes_(schemesDict_) {
+        polyMesh_ = &case_.readMesh();
+        mesh_ = std::make_unique<FvMesh>(*polyMesh_);
+        ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+        ctx_->registry().setSchemes(&schemes_);
+        const io::Dictionary* ddt = schemesDict_.findDict("ddtSchemes");
+        if (ddt && ddt->found("default")) {
+            const io::TokenList& t = ddt->lookupStream("default");
+            transient_ = t.empty() || !t.front().isWord() || t.front().text != "steadyState";
+        }
+    }
+
+    // Moves to time `t` (index: <t>/uniform/time, else the position in the
+    // selected times, as OpenFOAM's Time::setTime(instant, index)).
+    void setTime(const io::TimeDir& t, long long position) {
+        time_ = t.value;
+        timeName_ = t.name;
+        timeIndex_ = position;
+        deltaT_ = case_.control().deltaT;
+        const std::string tf = case_.dataDir() + "/" + t.name + "/uniform/time";
+        if (io::fileExists(tf)) {
+            io::ParseOptions po;
+            po.caseDir = case_.dir();
+            const io::Dictionary d = io::readDictionary(tf, po);
+            std::int64_t idx = 0;
+            if (d.readIfPresent("index", idx)) timeIndex_ = static_cast<long long>(idx);
+            d.readIfPresent("deltaT", deltaT_);
+        }
+        ctx_->registry().setTime(time_);
+        ctx_->registry().setTimeStep(deltaT_, deltaT_, timeIndex_, timeName_);
+    }
+
+    void setStart(const std::string& startName, double startValue, const std::string& fileStartName) {
+        startName_ = startName;
+        startValue_ = startValue;
+        fileStartName_ = fileStartName;
+    }
+
+    // Reads (or re-reads in place) a field of the current time.
+    void load(const std::string& name, const std::string& cls) {
+        const io::FieldData data = case_.readField(name, timeName_);
+        functionObjectDimensions[name] = data.dimensions;
+        if (cls == "volScalarField") {
+            auto f = solvers::makeVolField<scalar>(*ctx_, data);
+            auto it = scalars_.find(name);
+            if (it == scalars_.end()) {
+                auto p = std::make_unique<fv::volScalarField>(std::move(f));
+                ctx_->registry().add(*p);
+                scalars_.emplace(name, std::move(p));
+            } else {
+                it->second->setInternal(f.internalToHost());
+                it->second->boundary().assign(f.boundaryToHost());
+            }
+        } else if (cls == "volVectorField") {
+            auto f = solvers::makeVolField<Vec3>(*ctx_, data);
+            auto it = vectors_.find(name);
+            if (it == vectors_.end()) {
+                auto p = std::make_unique<fv::volVectorField>(std::move(f));
+                ctx_->registry().add(*p);
+                vectors_.emplace(name, std::move(p));
+            } else {
+                it->second->setInternal(f.internalToHost());
+                it->second->boundary().assign(f.boundaryToHost());
+            }
+        } else if (cls == "surfaceScalarField") {
+            fv::surfaceScalarField f = solvers::makeSurfaceField(*ctx_, data);
+            auto it = surfaces_.find(name);
+            if (it == surfaces_.end()) {
+                auto p = std::make_unique<fv::surfaceScalarField>(std::move(f));
+                p->setName(name);
+                ctx_->registry().add(*p);
+                surfaces_.emplace(name, std::move(p));
+            } else {
+                it->second->values().assign(f.toHost());
+            }
+        } else {
+            io::refuse(kTool, "field " + name + " of class " + cls +
+                                  " (volScalarField, volVectorField and surfaceScalarField fields only)");
+        }
+    }
+    bool loaded(const std::string& name) const {
+        return scalars_.count(name) || vectors_.count(name) || surfaces_.count(name);
+    }
+
+    const io::Case& caseRef() const override { return case_; }
+    const fv::FvContext& context() const override { return *ctx_; }
+    const PolyMesh& polyMesh() const override { return *polyMesh_; }
+    const fv::FvSchemes& schemes() const override { return schemes_; }
+    std::ostream& log() override { return std::cout; }
+    std::string num(double x) const override {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.*g", std::max(1, case_.control().writePrecision), x);
+        return buf;
+    }
+    double time() const override { return time_; }
+    const std::string& timeName() const override { return timeName_; }
+    long long timeIndex() const override { return timeIndex_; }
+    const std::string& startTimeName() const override { return startName_; }
+    const std::string& fileStartTimeName() const override { return fileStartName_; }
+    double startTime() const override { return startValue_; }
+    bool writeTime() const override { return true; }
+    double deltaT() const override { return deltaT_; }
+    double deltaT0() const override { return deltaT_; }
+    bool transient() const override { return transient_; }
+    bool hasU() const override { return vectors_.count("U") != 0; }
+    const fv::volVectorField& U() const override {
+        const auto it = vectors_.find("U");
+        if (it == vectors_.end()) missing("U");
+        return *it->second;
+    }
+    const fv::volScalarField& p() const override {
+        const auto it = scalars_.find("p");
+        if (it == scalars_.end()) missing("p");
+        return *it->second;
+    }
+    const fv::surfaceScalarField& phi() const override {
+        const auto it = surfaces_.find("phi");
+        if (it == surfaces_.end()) missing("phi");
+        return *it->second;
+    }
+    const models::IncompressibleMomentumTransport& turbulence() const override {
+        io::refuse(kTool,
+                   "a function object that needs the momentum transport model (run it with the "
+                   "solver's -postProcess option)");
+    }
+    scalar nu() const override {
+        io::refuse(kTool,
+                   "a function object that needs the transport model (run it with the solver's "
+                   "-postProcess option)");
+    }
+    const fv::volScalarField* findScalarField(const std::string& name) const override {
+        const auto it = scalars_.find(name);
+        return it == scalars_.end() ? nullptr : it->second.get();
+    }
+    bool postProcessing() const override { return true; }
+    // A mass flux phi (kg/s): the functions that read it take rho too.
+    bool compressible() const override {
+        const auto it = functionObjectDimensions.find("phi");
+        return it != functionObjectDimensions.end() && it->second.exponents[0] == 1;
+    }
+    linalg::LinearSolver& linearSolver(const std::string& name) override {
+        io::refuse(kTool,
+                   "a function object that solves for " + name + " (run it with the solver's -postProcess option)");
+    }
+    void logSolve(const std::vector<linalg::SolverPerformance>& /*perf*/) override {}
+    const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
+        const override {
+        return noPerformance_;
+    }
+
+private:
+    [[noreturn]] static void missing(const std::string& name) {
+        throw std::runtime_error("postProcess: field " + name +
+                                 " was not read (name it in the function's "
+                                 "arguments or its field/fields entry)");
+    }
+    io::Case case_;
+    const io::Dictionary& schemesDict_;
+    fv::FvSchemes schemes_;
+    const PolyMesh* polyMesh_ = nullptr;
+    std::unique_ptr<FvMesh> mesh_;
+    std::unique_ptr<fv::FvContext> ctx_;
+    std::map<std::string, std::unique_ptr<fv::volScalarField>> scalars_;
+    std::map<std::string, std::unique_ptr<fv::volVectorField>> vectors_;
+    std::map<std::string, std::unique_ptr<fv::surfaceScalarField>> surfaces_;
+    std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> noPerformance_;
+    double time_ = 0, deltaT_ = 1, startValue_ = 0;
+    std::string timeName_, startName_, fileStartName_;
+    long long timeIndex_ = 0;
+    bool transient_ = true;
+};
+
+// The geometric field classes in the order OpenFOAM's postProcess reads
+// (and lists) them.
+const std::vector<std::string>& classOrder() {
+    static const std::vector<std::string> order = {"volScalarField",
+                                                   "volVectorField",
+                                                   "volSphericalTensorField",
+                                                   "volSymmTensorField",
+                                                   "volTensorField",
+                                                   "volScalarField::Internal",
+                                                   "volVectorField::Internal",
+                                                   "volSphericalTensorField::Internal",
+                                                   "volSymmTensorField::Internal",
+                                                   "volTensorField::Internal",
+                                                   "surfaceScalarField",
+                                                   "surfaceVectorField",
+                                                   "surfaceSphericalTensorField",
+                                                   "surfaceSymmTensorField",
+                                                   "surfaceTensorField",
+                                                   "pointScalarField",
+                                                   "pointVectorField",
+                                                   "pointSphericalTensorField",
+                                                   "pointSymmTensorField",
+                                                   "pointTensorField"};
+    return order;
+}
+
+}  // namespace
+
+int runPostProcess(const std::vector<std::string>& argv) {
+    std::string caseDir = ".";
+    TimeOptions timeOpts;
+    std::vector<std::string> funcSpecs;
+    bool haveFunc = false;
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            auto value = [&]() -> const std::string& {
+                if (i + 1 >= argv.size()) throw std::runtime_error(s + " needs a value");
+                return argv[++i];
+            };
+            if (s == "-case") {
+                caseDir = value();
+            } else if (s == "-func") {
+                funcSpecs.push_back(value());
+                haveFunc = true;
+            } else if (s == "-funcs") {
+                for (const std::string& f : parseFuncList(value())) funcSpecs.push_back(f);
+                haveFunc = true;
+            } else if (s == "-time") {
+                timeOpts.ranges = value();
+                timeOpts.time = true;
+            } else if (s == "-latestTime") {
+                timeOpts.latest = true;
+            } else if (s == "-noZero") {
+                timeOpts.noZero = true;
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela postProcess [-case <dir>] -func <name(args)> | -funcs '(...)'\n"
+                             "                         [-time <ranges>] [-latestTime] [-noZero]\n"
+                             "Execute function objects on the fields of existing time directories, as\n"
+                             "OpenFOAM's postProcess does. A name is looked up as system/<name>, else as a\n"
+                             "built-in function configuration (vorticity, mag(U), streamFunction, ...).\n";
+                return 0;
+            } else if (!s.empty() && s[0] == '-') {
+                io::refuse(kTool, "option " + s);
+            } else {
+                throw std::runtime_error("unexpected argument " + s + " (vela postProcess -help)");
+            }
+        }
+        if (!haveFunc) {
+            io::refuse(kTool,
+                       "running the controlDict functions without -func/-funcs (OpenFOAM reads no fields "
+                       "then; use the solver's -postProcess option)");
+        }
+        std::cout << "Create time\n\n";
+        const std::vector<io::TimeDir> times = selectTimeDirs(caseDir, timeOpts, &std::cout);
+        if (times.empty()) io::refuse(kTool, "no time directory selected (OpenFOAM falls back to 'constant')");
+        for (const io::TimeDir& td : io::listTimes(caseDir)) {
+            std::error_code ec;
+            if (fs::exists(fs::path(caseDir) / td.name / "polyMesh", ec))
+                io::refuse(kTool, "a mesh in a time directory (" + td.name + "/polyMesh)");
+        }
+        std::cout << "Create mesh for time = " << times.front().name << "\n\n";
+        PostProcessHost host(caseDir);
+        const io::ControlDict& control = host.caseRef().control();
+        {
+            // postProcessing/<name>/<start>: the controlDict start time.
+            const std::vector<io::TimeDir> all = io::listTimes(caseDir);
+            std::string fileStart = io::timeName(control.startTime, control);
+            if (control.startFrom == "latestTime" && !all.empty()) fileStart = all.back().name;
+            if (control.startFrom == "firstTime" && !all.empty()) fileStart = all.front().name;
+            host.setStart(times.front().name, times.front().value, fileStart);
+        }
+
+        // The functions dictionary and the fields it needs.
+        io::Dictionary controlDict("controlDict");
+        io::Dictionary& functions = controlDict.subDictOrAdd("functions");
+        std::vector<Filter> required;
+        const std::string systemDir = host.caseRef().dir() + "/system/";
+        const std::vector<std::string> known = functionObjects::availableTypes();
+        for (const std::string& spec : funcSpecs) {
+            const FuncCall call = parseFunc(spec);
+            io::Dictionary fd(call.spec);
+            if (io::fileExists(systemDir + call.name) && fs::is_regular_file(systemDir + call.name)) {
+                io::ParseOptions po = host.caseRef().parseOptions();
+                io::Dictionary file = io::readDictionary(systemDir + call.name, po);
+                const io::Dictionary* sub = file.findDict(call.name);
+                fd.merge(sub ? *sub : file);
+                fd.remove("FoamFile");
+            } else {
+                const std::string text = functionObjects::funcSpecDictionary(spec);
+                io::Dictionary parsed = io::parseDictionary(text, "-func");
+                const io::Dictionary* sub = parsed.entries().empty() ? nullptr : &parsed.entries().front()->dict();
+                if (!sub) throw std::runtime_error("-func " + spec + ": no function");
+                fd.merge(*sub);
+                if (call.args.empty()) {
+                    for (const std::string& f : builtinFields(call.name)) required.push_back(makeFilter(f));
+                }
+            }
+            if (call.args.size() == 1) {
+                fd.setText("field", call.args[0]);
+                fd.setText("fields", "(" + call.args[0] + ")");
+                required.push_back(makeFilter(call.args[0]));
+            } else if (call.args.size() > 1) {
+                std::string list = "(";
+                for (const std::string& a : call.args) {
+                    list += (list.size() > 1 ? " " : "") + a;
+                    required.push_back(makeFilter(a));
+                }
+                fd.setText("fields", list + ")");
+            } else if (fd.found("field")) {
+                required.push_back(makeFilter(fd.get<std::string>("field")));
+            } else if (fd.found("fields")) {
+                for (const std::string& f : fd.get<std::vector<std::string>>("fields"))
+                    required.push_back(makeFilter(f));
+            }
+            for (const auto& [k, v] : call.named) fd.setText(k, v);
+            if (!fd.found("type")) throw std::runtime_error("function " + call.spec + ": missing type");
+            const std::string type = fd.get<std::string>("type");
+            if (type == "ddt" || type == "ddt2")
+                io::refuse(kTool, "function object " + type + " (OpenFOAM's postProcess does not support it)");
+            if (std::find(known.begin(), known.end(), type) == known.end())
+                io::refuse(kTool, "function object type " + type + " (" + call.spec + ") is not implemented");
+            functions.set(call.spec, std::move(fd), io::Dictionary::MergeMode::Merge);
+        }
+
+        // The selected fields of a time directory, by class in OpenFOAM's
+        // order and by name within a class; refused when one is missing.
+        auto selected = [&](const io::TimeDir& t) {
+            const std::map<std::string, std::string> files =
+                fieldsIn(fs::path(host.caseRef().dataDir()) / t.name, true);
+            std::vector<std::pair<std::string, std::string>> out;
+            for (const Filter& f : required) {
+                bool any = false;
+                for (const auto& [name, cls] : files) any = any || f.matches(name);
+                if (!any && !f.regex) {
+                    io::refuse(kTool, "field " + f.text + " is missing at time " + t.name +
+                                          " (OpenFOAM warns and its functions fail there; select other times)");
+                }
+            }
+            for (const std::string& cls : classOrder()) {
+                for (const auto& [name, c] : files) {
+                    if (c != cls) continue;
+                    bool want = false;
+                    for (const Filter& f : required) want = want || f.matches(name);
+                    if (want) out.emplace_back(name, c);
+                }
+            }
+            return out;
+        };
+
+        // Fields of the first time exist before the function objects are
+        // made (some take their defaults from them).
+        host.setTime(times.front(), 0);
+        for (const auto& [name, cls] : selected(times.front())) host.load(name, cls);
+        functionObjects::FunctionObjectList list(host, controlDict);
+        // A function object that skips or approximates part of its job would
+        // not give OpenFOAM's output: refused here (solvers only note it).
+        auto checkNotices = [] {
+            for (const io::Notice& n : io::notices().list()) {
+                if (n.kind != io::NoticeKind::ignored && n.kind != io::NoticeKind::approximated) continue;
+                io::refuse(kTool, n.key + ": " + n.message);
+            }
+        };
+        checkNotices();
+
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            const io::TimeDir& t = times[i];
+            host.setTime(t, static_cast<long long>(i));
+            std::cout << "Time = " << t.name << "\n\nReading fields:\n";
+            const auto fields = selected(t);
+            std::string cls;
+            for (const auto& [name, c] : fields) {
+                if (c != cls) {
+                    if (!cls.empty()) std::cout << "\n";
+                    std::cout << "    " << c << ':';
+                    cls = c;
+                }
+                std::cout << ' ' << name;
+                host.load(name, c);
+            }
+            if (!cls.empty()) std::cout << "\n";
+            std::cout << "\nExecuting functionObjects\n";
+            list.execute();
+            if (i + 1 == times.size()) list.end();
+            checkNotices();
+            std::cout << "\n";
+        }
+        io::notices().printSummary(std::cout);
+        std::cout << "End\n\n" << std::flush;
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela postProcess):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+}
+
+}  // namespace vela::utilities

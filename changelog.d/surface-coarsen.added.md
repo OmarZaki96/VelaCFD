@@ -1,0 +1,1 @@
+- `vela surfaceCoarsen`: OpenFOAM's surfaceCoarsen (progressive-mesh vertex reduction), matching v1912's log and written surfaces.

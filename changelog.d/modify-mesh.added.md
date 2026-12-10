@@ -1,0 +1,1 @@
+- `vela modifyMesh`: OpenFOAM's modifyMesh (boundary cutting, cell-to-pyramid splitting and edge collapsing), matching v1912's log and mesh.

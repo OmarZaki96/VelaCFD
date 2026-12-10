@@ -1,0 +1,1 @@
+- `vela singleCellMesh` writes the mesh with all internal faces removed to region `singleCell` and maps the volume fields onto it, matching OpenFOAM v1912's singleCellMesh log, mesh, maps and fields.

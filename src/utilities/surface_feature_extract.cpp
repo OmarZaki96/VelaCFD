@@ -56,6 +56,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -95,6 +96,13 @@ D3 unitv(D3 a) {
 bool operator==(D3 a, D3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
 using Tri = std::array<int, 3>;
+
+// A Switch as OpenFOAM prints it: the word read, "off" by default.
+std::string switchWord(const io::Dictionary& d, const char* key) {
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e || !e->isStream() || e->stream().size() != 1) return "off";
+    return e->stream()[0].text;
+}
 
 struct Surface {
     std::vector<D3> points;
@@ -360,7 +368,7 @@ struct Result {
     std::vector<int> normalVolumeType;
     std::vector<std::vector<int>> normalDirections, edgeNormals, featurePointNormals, featurePointEdges;
     std::vector<int> regionEdges;
-    std::size_t nInitRegion = 0, nInitExternal = 0, nInitInternal = 0;
+    std::size_t nInitRegion = 0, nInitExternal = 0, nInitInternal = 0, nInitPoints = 0;
 };
 
 void processSurface(const Surface& surf, const Options& opt, const std::string& name, Result& R) {
@@ -422,9 +430,6 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
         }
     }
     region.insert(region.end(), open.begin(), open.end());
-    R.nInitRegion = region.size();
-    R.nInitExternal = ext.size();
-    R.nInitInternal = inte.size();
 
     // Points of the plane subset.
     std::vector<char> keepPlane(edges.size(), 1);
@@ -450,99 +455,90 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
     if (trim) {
         if (droppedBySubset > 0)
             io::refuse(kTool, name + ": trimFeatures together with a subset that removes edges is not supported yet");
-        std::vector<int> init;
-        init.insert(init.end(), region.begin(), region.end());
-        init.insert(init.end(), ext.begin(), ext.end());
-        init.insert(init.end(), inte.begin(), inte.end());
-        std::vector<std::vector<int>> pEdges(P.size());
-        for (int e : init)
-            for (int v : edges[static_cast<std::size_t>(e)]) pEdges[static_cast<std::size_t>(v)].push_back(e);
-        auto deg = [&](int v) { return pEdges[static_cast<std::size_t>(v)].size(); };
-        auto other = [&](int e, int v) {
-            const auto& q = edges[static_cast<std::size_t>(e)];
-            return q[0] == v ? q[1] : q[0];
-        };
-        auto nonFeature = [&](int v) {
-            const auto& l = pEdges[static_cast<std::size_t>(v)];
-            return l.size() == 2 && !cornerTest(v, l[0], l[1]);
-        };
+        // surfaceFeatures::trimFeatures: feature lines walked from each
+        // unassigned feature edge (ascending), both ways, never starting at a
+        // feature point, stepping on while exactly one other unassigned
+        // feature edge leaves the point; too short lines are unmarked.
+        std::vector<char> feat(edges.size(), 0);
+        for (const auto* l : {&region, &ext, &inte})
+            for (int e : *l) feat[static_cast<std::size_t>(e)] = 1;
+        std::vector<std::vector<int>> pE(P.size());
+        for (std::size_t e = 0; e < edges.size(); ++e)
+            for (int v : edges[e]) pE[static_cast<std::size_t>(v)].push_back(static_cast<int>(e));
         auto length = [&](int e) {
             const auto& q = edges[static_cast<std::size_t>(e)];
             return mag(P[static_cast<std::size_t>(q[1])] - P[static_cast<std::size_t>(q[0])]);
         };
-        auto removes = [&](std::size_t nElem, double len) {
-            return static_cast<long>(nElem) < opt.minElem || len < opt.minLen;
-        };
-        // Walks along points with two feature edges, from v through e.
-        auto walk = [&](int v, int e, std::vector<int>& chain, std::set<int>& seen) {
-            int cur = v;
-            for (;;) {
-                if (!seen.insert(e).second) return;
-                chain.push_back(e);
-                const int w = other(e, cur);
-                if (w == v || deg(w) != 2) return;
-                const auto& l = pEdges[static_cast<std::size_t>(w)];
-                e = l[0] == e ? l[1] : l[0];
-                cur = w;
-            }
-        };
-        std::vector<char> done(edges.size(), 0);
-        // Chains through points that are not feature points: one element.
+        std::vector<char> featPoint(P.size(), 0);
         for (std::size_t v = 0; v < P.size(); ++v) {
-            const int iv = static_cast<int>(v);
-            if (!nonFeature(iv) || done[static_cast<std::size_t>(pEdges[v][0])]) continue;
-            std::vector<int> chain;
-            std::set<int> seen;
-            walk(iv, pEdges[v][0], chain, seen);
-            walk(iv, pEdges[v][1], chain, seen);
-            double len = 0;
-            for (int e : chain) len += length(e);
-            const bool rm = removes(chain.size(), len);
-            for (int e : chain) {
-                done[static_cast<std::size_t>(e)] = 1;
-                trimmed[static_cast<std::size_t>(e)] = rm;
-            }
-        }
-        // The other edges count one by one. Chains of more than one edge
-        // between feature points only through corners: refused where counting
-        // them as one element would change the result.
-        for (int e0 : init) {
-            if (done[static_cast<std::size_t>(e0)]) continue;
-            std::vector<int> chain;
-            std::set<int> seen;
-            bool closed = false;
-            const auto& q = edges[static_cast<std::size_t>(e0)];
-            for (int side = 0; side < 2; ++side) {
-                int cur = q[static_cast<std::size_t>(side)];
-                int e = e0;
-                for (;;) {
-                    if (deg(cur) != 2) break;
-                    const auto& l = pEdges[static_cast<std::size_t>(cur)];
-                    e = l[0] == e ? l[1] : l[0];
-                    if (e == e0) {
-                        closed = true;
-                        break;
-                    }
-                    if (!seen.insert(e).second) break;
-                    chain.push_back(e);
-                    cur = other(e, cur);
+            std::vector<int> fe;
+            for (int e : pE[v])
+                if (feat[static_cast<std::size_t>(e)]) fe.push_back(e);
+            if (fe.size() > 2) {
+                featPoint[v] = 1;
+            } else if (fe.size() == 2) {
+                std::vector<D3> vecs;
+                for (int e : fe) {
+                    const auto& q = edges[static_cast<std::size_t>(e)];
+                    const D3 d = P[static_cast<std::size_t>(q[1])] - P[static_cast<std::size_t>(q[0])];
+                    const double m = mag(d);
+                    if (m > 1e-15) vecs.push_back(D3{d.x / m, d.y / m, d.z / m});
                 }
-                if (closed) break;
-            }
-            chain.push_back(e0);
-            double len = 0;
-            for (int e : chain) len += length(e);
-            const bool whole = removes(chain.size(), len);
-            for (int e : chain) {
-                const bool each = removes(1, length(e));
-                if (!closed && chain.size() > 1 && each != whole)
-                    io::refuse(
-                        kTool,
-                        name + ": trimFeatures on a feature line made only of sharp corners is not supported yet");
-                done[static_cast<std::size_t>(e)] = 1;
-                trimmed[static_cast<std::size_t>(e)] = each;
+                if (vecs.size() == 2 && std::abs(dot(vecs[0], vecs[1])) < cosA) featPoint[v] = 1;
             }
         }
+        std::vector<long> featLines(edges.size(), -1);
+        auto next = [&](long unsetVal, int prev, int v) {
+            int nx = -1;
+            for (int e : pE[static_cast<std::size_t>(v)])
+                if (e != prev && feat[static_cast<std::size_t>(e)] &&
+                    featLines[static_cast<std::size_t>(e)] == unsetVal) {
+                    if (nx != -1) return -1;
+                    nx = e;
+                }
+            return nx;
+        };
+        auto walkSegment = [&](bool mark, int startE, int startP, long cur, long& n, double& len) {
+            n = 0;
+            len = 0;
+            if (featPoint[static_cast<std::size_t>(startP)]) return;
+            int e = startE, v = startP;
+            const long unsetVal = mark ? -1 : cur;
+            for (;;) {
+                e = next(unsetVal, e, v);
+                if (e == -1 || e == startE) return;
+                featLines[static_cast<std::size_t>(e)] = mark ? cur : -2;
+                const auto& q = edges[static_cast<std::size_t>(e)];
+                v = q[0] == v ? q[1] : q[0];
+                len += length(e);
+                ++n;
+                if (n > static_cast<long>(edges.size())) {
+                    len = 1e15;
+                    return;
+                }
+            }
+        };
+        long featI = 0;
+        for (std::size_t se = 0; se < edges.size(); ++se) {
+            if (!feat[se] || featLines[se] != -1) continue;
+            featLines[se] = featI;
+            const int s0 = edges[se][0], s1 = edges[se][1];
+            const int ie = static_cast<int>(se);
+            long nl = 0, nr = 0;
+            double ll = 0, lr = 0;
+            walkSegment(true, ie, s0, featI, nl, ll);
+            walkSegment(true, ie, s1, featI, nr, lr);
+            if (ll + lr + length(ie) < opt.minLen || nl + nr + 1 < opt.minElem) {
+                featLines[se] = -2;
+                long a = 0;
+                double b = 0;
+                walkSegment(false, ie, s0, featI, a, b);
+                walkSegment(false, ie, s1, featI, a, b);
+            } else {
+                ++featI;
+            }
+        }
+        for (std::size_t e = 0; e < edges.size(); ++e) trimmed[e] = feat[e] && featLines[e] == -2;
     }
 
     auto keep = [&](int e) { return keepPlane[static_cast<std::size_t>(e)] && !trimmed[static_cast<std::size_t>(e)]; };
@@ -556,6 +552,30 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
     std::vector<int> init = R0;
     init.insert(init.end(), X0.begin(), X0.end());
     init.insert(init.end(), I0.begin(), I0.end());
+    // "Initial" statistics: the set after trimming and subsetting, its
+    // feature points as calcFeatPoints finds them.
+    R.nInitRegion = R0.size();
+    R.nInitExternal = X0.size();
+    R.nInitInternal = I0.size();
+    {
+        std::map<int, std::vector<int>> pe;
+        for (int e : init)
+            for (int v : edges[static_cast<std::size_t>(e)]) pe[v].push_back(e);
+        for (const auto& [v, l] : pe) {
+            if (l.size() > 2) {
+                ++R.nInitPoints;
+            } else if (l.size() == 2) {
+                std::vector<D3> vecs;
+                for (int e : l) {
+                    const auto& q = edges[static_cast<std::size_t>(e)];
+                    const D3 d = P[static_cast<std::size_t>(q[1])] - P[static_cast<std::size_t>(q[0])];
+                    const double m = mag(d);
+                    if (m > 1e-15) vecs.push_back(D3{d.x / m, d.y / m, d.z / m});
+                }
+                if (vecs.size() == 2 && std::abs(dot(vecs[0], vecs[1])) < cosA) ++R.nInitPoints;
+            }
+        }
+    }
     std::vector<int> fin;
     for (int t = 0; t < 5; ++t)
         for (int e : init)
@@ -879,14 +899,33 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
                 file = fs::path(file.string() + ".gz");
             if (!fs::exists(file, ec)) throw std::runtime_error("No surfaces specified/found for entry: " + key);
             std::cout << "Surfaces     : " << key << "\nOutput       : " << name << "\nLoad options : offset\n"
-                      << "Write options: writeObj=" << (opt.writeObj ? "yes" : "no") << " writeVTK=off\n\n";
+                      << "Write options: writeObj=" << switchWord(d, "writeObj")
+                      << " writeVTK=" << switchWord(d, "writeVTK") << "\n\n";
             const std::string raw = io::readFileContents(file.string());
             const Surface surf = ext == "obj" ? readObj(raw, key) : readStl(raw, key);
             if (!opt.baffles.empty())
                 for (const std::string& rn : surf.regionNames)
                     if (rn.empty()) io::refuse(kTool, key + ": baffles with unnamed surface regions");
-            std::cout << "Statistics:\nTriangles    : " << surf.faces.size() << " in " << surf.regionNames.size()
-                      << " region(s)\n\n";
+            {
+                // triSurface::writeStats: used points and their bounding box.
+                std::vector<char> used(surf.points.size(), 0);
+                std::size_t nUsed = 0;
+                D3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                for (const auto& f : surf.faces)
+                    for (int v : f) {
+                        if (used[static_cast<std::size_t>(v)]) continue;
+                        used[static_cast<std::size_t>(v)] = 1;
+                        ++nUsed;
+                        const D3& q = surf.points[static_cast<std::size_t>(v)];
+                        lo = {std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                        hi = {std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                    }
+                std::ostringstream st;
+                st << std::setprecision(6) << "Statistics:\nTriangles    : " << surf.faces.size() << " in "
+                   << surf.regionNames.size() << " region(s)\nVertices     : " << nUsed << "\nBounding Box : (" << lo.x
+                   << ' ' << lo.y << ' ' << lo.z << ") (" << hi.x << ' ' << hi.y << ' ' << hi.z << ")\n\n";
+                std::cout << st.str();
+            }
             std::cout << "Constructing feature set from included angle " << opt.includedAngle
                       << "\nSelecting edges based purely on geometric tests: no\n";
             if (!opt.nonManifoldEdges)
@@ -898,7 +937,8 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
 
             Result R;
             processSurface(surf, opt, key, R);
-            std::cout << "\nInitial Feature set:\n    edges  : " << R.nInitRegion + R.nInitExternal + R.nInitInternal
+            std::cout << "\nInitial Feature set:\n    points : " << R.nInitPoints
+                      << "\n    edges  : " << R.nInitRegion + R.nInitExternal + R.nInitInternal
                       << "\n    of which\n        region edges   : " << R.nInitRegion
                       << "\n        external edges : " << R.nInitExternal
                       << "\n        internal edges : " << R.nInitInternal

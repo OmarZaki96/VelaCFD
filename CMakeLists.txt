@@ -260,6 +260,10 @@ set(VELA_CUDA_SOURCES
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
   src/utilities/merge_or_split_baffles.cpp
+  src/utilities/sets_to_zones.cpp
+  src/utilities/surface_convert.cpp
+  src/utilities/surface_orient.cpp
+  src/utilities/zip_up_mesh.cpp
   src/utilities/transform_points.cpp
   src/utilities/create_external_coupled_patch_geometry.cpp
   src/utilities/face_agglomerate.cpp
@@ -306,12 +310,65 @@ set(VELA_CUDA_SOURCES
   src/utilities/tri_surface_io.cpp
   src/utilities/surface_refine_red_green.cpp
   src/utilities/surface_transform_points.cpp
+  src/utilities/meshed_surface_io.cpp
+  src/utilities/surface_lambda_mu_smooth.cpp
+  src/utilities/auto_patch.cpp
+  src/utilities/obj_to_vtk.cpp
+  src/utilities/surface_mesh_convert.cpp
+  src/utilities/surface_feature_convert.cpp
+  src/utilities/refinement_level.cpp
+  src/utilities/post_process.cpp
+  src/utilities/time_selector.cpp
+  src/utilities/foam_restore_fields.cpp
+  src/utilities/surface_inertia.cpp
+  src/utilities/surface_check.cpp
+  src/utilities/foam_format_convert.cpp
+  src/utilities/temporal_interpolate.cpp
+  src/utilities/deformed_geom.cpp
+  src/utilities/orient_face_zone.cpp
+  src/utilities/foam_to_ensight.cpp
+  src/utilities/inside_cells.cpp
+  src/utilities/surface_mesh_extract.cpp
+  src/utilities/foam_to_gmv.cpp
+  src/utilities/foam_data_to_fluent.cpp
+  src/utilities/single_cell_mesh.cpp
+  src/utilities/surface_mesh_import.cpp
+  src/utilities/post_channel.cpp
+  src/utilities/refine_wall_layer.cpp
+  src/utilities/pdf_plot.cpp
+  src/utilities/pdr_mesh.cpp
+  src/utilities/collapse_edges.cpp
+  src/utilities/combine_patch_faces.cpp
+  src/utilities/surface_to_patch.cpp
+  src/utilities/surface_patch.cpp
+  src/utilities/extrude_2d_mesh.cpp
+  src/utilities/particle_tracks.cpp
+  src/utilities/split_mesh.cpp
+  src/utilities/attach_mesh.cpp
+  src/utilities/remove_faces.cpp
+  src/utilities/stitch_mesh.cpp
+  src/utilities/sliding_interface.cpp
+  src/utilities/surface_hook_up.cpp
+  src/utilities/modify_mesh.cpp
+  src/utilities/select_cells.cpp
+  src/utilities/surface_inflate.cpp
+  src/utilities/surface_split_non_manifolds.cpp
+  src/utilities/surface_coarsen.cpp
+  src/utilities/set_set.cpp
+  src/utilities/surface_redistribute_par.cpp
+  src/utilities/redistribute_par.cpp
+  src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp
   src/utilities/chemkin_to_foam.cpp
   src/utilities/pdr_block_mesh.cpp
-    src/utilities/pdr_set_fields.cpp
+  src/utilities/create_box_turb.cpp
+  src/utilities/snappy_hex_mesh.cpp
+  src/utilities/mesh_quality.cpp
+  src/utilities/mesh_cutter.cpp
+  src/utilities/hex_refinement_faces.cpp
+  src/utilities/pdr_set_fields.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

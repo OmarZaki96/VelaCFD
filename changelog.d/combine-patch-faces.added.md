@@ -1,0 +1,1 @@
+- `vela combinePatchFaces` merges coplanar faces of a cell on the same patch and removes in-line boundary points, matching OpenFOAM v1912's combinePatchFaces, including on the flange snappyHexMesh tutorial.

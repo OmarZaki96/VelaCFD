@@ -1,0 +1,1 @@
+- `vela extrude2DMesh` extrudes a 2-D polyMesh or a polygon surface into layers of cells (linearDirection, sector, wedge), matching OpenFOAM v1912's extrude2DMesh.

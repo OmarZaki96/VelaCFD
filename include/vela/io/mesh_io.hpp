@@ -53,6 +53,9 @@ PolyMesh readPolyMesh(const std::string& polyMeshDirectory, MeshExtras* extras =
 // Read a points file (a polyMesh's, or a moving mesh's <time>/polyMesh/points);
 // binary, if given, is set to whether the file was binary.
 std::vector<Vec3> readPoints(const std::string& path, bool* binary = nullptr);
+// Read a faces file (faceList or faceCompactList, ASCII or binary, .gz too)
+// as offsets (size nFaces+1) and vertices.
+void readFaces(const std::string& path, std::vector<label>& offsets, std::vector<label>& vertices);
 
 // Read a cellSet/faceSet/pointSet file (constant/polyMesh/sets/<name>).
 std::vector<label> readSetLabels(const std::string& path);

@@ -1,0 +1,1 @@
+- `vela splitMesh` detaches a faceSet into a master/slave patch pair with an attachDetach membrane zone, matching OpenFOAM v1912's splitMesh.

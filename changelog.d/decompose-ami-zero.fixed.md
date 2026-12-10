@@ -1,0 +1,1 @@
+- `vela decomposePar` (and the other utilities that read fields as OpenFOAM does) evaluates `cyclicAMI`/`cyclicPeriodicAMI` patches written without a `value` when the field is zero around them, as v1912 does; nonzero fields stay refused because the AMI weights round differently.

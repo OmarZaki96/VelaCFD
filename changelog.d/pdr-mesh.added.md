@@ -1,0 +1,1 @@
+- `vela PDRMesh` removes the blocked cells of a PDRFoam case and turns its face sets into wall and cyclic baffles (system/PDRMeshDict), with the fields and sets mapped, matching OpenFOAM v1912's PDRMesh.
