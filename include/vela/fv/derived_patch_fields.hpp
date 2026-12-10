@@ -92,6 +92,18 @@ private:
 // rho g.(Cf - pRefPoint) weighted by the bounded phase fraction on the
 // patch, zero gradient elsewhere (OpenFOAM's
 // phaseHydrostaticPressureFvPatchScalarField).
+// totalFlowRateAdvectiveDiffusive (the gas species on a pyrolysis
+// region's mapped wall): constructed as OpenFOAM does (refValue 1, the
+// file's value), so that a case whose gas is not solved can run; using it
+// in an equation is not supported yet (its valueFraction needs the
+// turbulence model's alphaEff).
+class TotalFlowRateAdvectiveDiffusivePatchField : public MixedPatchField<scalar> {
+public:
+    TotalFlowRateAdvectiveDiffusivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
 class PhaseHydrostaticPressurePatchField : public MixedPatchField<scalar> {
 public:
     PhaseHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);

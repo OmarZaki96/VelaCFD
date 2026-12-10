@@ -32,9 +32,12 @@ struct SingleStepReaction {
     scalar s = 0, stoicRatio = 0, qFuel = 0;
 };
 
+class Pyrolysis;
+
 class FireSolver : public ReactingSolver {
 public:
     FireSolver(const std::string& caseDir, std::ostream& log);
+    ~FireSolver();
     int run() override;
     void step();
 
@@ -71,6 +74,9 @@ private:
     scalar pRef_ = 0;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+    // constant/pyrolysisZones and additionalControls.
+    std::unique_ptr<Pyrolysis> pyrolysis_;
+    bool solvePrimary_ = true, solvePyrolysis_ = true;
 };
 
 }  // namespace vela::solvers

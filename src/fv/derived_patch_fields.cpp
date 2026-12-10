@@ -1006,6 +1006,31 @@ PatchFieldSpec<scalar> phaseHydrostaticSpec(const FvContext& ctx, label patchi, 
 }
 }  // namespace
 
+namespace {
+PatchFieldSpec<scalar> totalFlowRateSpec(const PatchFieldSpec<scalar>& spec) {
+    PatchFieldSpec<scalar> s = spec;
+    s.refValue = {scalar(1)};
+    s.refGradient = {scalar(0)};
+    s.valueFraction = {scalar(0)};
+    return s;
+}
+}  // namespace
+
+TotalFlowRateAdvectiveDiffusivePatchField::TotalFlowRateAdvectiveDiffusivePatchField(const FvContext& ctx,
+                                                                                     label patchi,
+                                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, totalFlowRateSpec(spec), "totalFlowRateAdvectiveDiffusive") {
+    if (spec.dict)
+        for (const char* k : {"phi", "rho", "massFluxFraction"})
+            if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
+}
+
+void TotalFlowRateAdvectiveDiffusivePatchField::updateCoeffs(const PatchUpdateArgs&) {
+    io::refuse("totalFlowRateAdvectiveDiffusive",
+               "patch " + ctx_.patches()[static_cast<std::size_t>(patchi_)].name +
+                   ": totalFlowRateAdvectiveDiffusive in a solved equation is not supported yet");
+}
+
 PhaseHydrostaticPressurePatchField::PhaseHydrostaticPressurePatchField(const FvContext& ctx, label patchi,
                                                                        const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, phaseHydrostaticSpec(ctx, patchi, spec),

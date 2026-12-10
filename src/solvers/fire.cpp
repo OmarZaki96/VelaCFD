@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 
@@ -23,6 +24,7 @@
 #include "vela/models/les.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/pyrolysis.hpp"
 #include "vela/solvers/radiation.hpp"
 #include "vela/thermo/chemistry.hpp"
 
@@ -275,19 +277,25 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
         for (const char* k : {"region", "active"})
             if (d->found(k)) d->findEntry(k)->markUsed();
     }
-    if (const io::Dictionary* d = readConstantDict(case_, "pyrolysisZones", keep)) {
-        for (const std::string& key : d->keys()) {
-            const io::Dictionary* z = d->findDict(key);
-            if (!z) continue;
-            if (z->getOrDefault<bool>("active", true))
-                io::refuse("fireFoam", "pyrolysisZones " + key + ": pyrolysis regions are not supported yet");
-        }
-    }
+    // createPyrolysisModel.H
+    pyrolysis_ = Pyrolysis::New(case_, startTimeName_, log_);
     if (const io::Dictionary* d = readConstantDict(case_, "additionalControls", keep)) {
-        if (!d->getOrDefault<bool>("solvePrimaryRegion", true))
-            io::refuse("fireFoam", "additionalControls: solvePrimaryRegion false");
-        (void)d->getOrDefault<bool>("solvePyrolysisRegion", true);
+        solvePrimary_ = d->getOrDefault<bool>("solvePrimaryRegion", true);
+        solvePyrolysis_ = d->getOrDefault<bool>("solvePyrolysisRegion", true);
     }
+    if (!solvePrimary_) {
+        // The gas is not solved: its solution controls stay unused.
+        const std::function<void(const io::Dictionary&)> mark = [&](const io::Dictionary& dd) {
+            for (const io::Entry* e : dd.entries()) {
+                e->markUsed();
+                if (e->isDict()) mark(e->dict());
+            }
+        };
+        mark(case_.fvSolution());
+    }
+    if (pyrolysis_ && solvePrimary_)
+        io::refuse("fireFoam", "an active pyrolysis zone with the gas solved (solvePrimaryRegion true): the "
+                               "coupling of the pyrolysis region to the gas is not supported yet");
 
     // The combustion model (constant/combustionProperties).
     {
@@ -359,6 +367,8 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log) : Reacting
     reportNotices(false);
     mem::synchronize();
 }
+
+FireSolver::~FireSolver() = default;
 
 void FireSolver::thermoPressureFromPRgh(const fv::volScalarField& pRgh) {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
@@ -721,11 +731,13 @@ int FireSolver::run() {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
         if (adjust) {
-            // setMultiRegionDeltaT.H without film or pyrolysis regions
-            // (their factors are unbounded), then setDeltaT.H.
+            // setMultiRegionDeltaT.H (no film), then setDeltaT.H.
             const double dt0 = time_->deltaT();
+            double diNum = pyrolysis_ ? pyrolysis_->solidRegionDiffNo(dt0) : -1e300;
+            if (diNum == -1e300) diNum = 1e-15;
             const double fluid = maxCo / (static_cast<double>(co) + 1e-15);
-            time_->setDeltaT(std::min(dt0 * std::min(fluid, 1.2), maxDeltaT));
+            const double solid = (pyrolysis_ ? pyrolysis_->maxDiff() : 0.0) / (diNum + 1e-15);
+            time_->setDeltaT(std::min(dt0 * std::min(std::min(fluid, solid), 1.2), maxDeltaT));
         }
         adjustDeltaT(false, co);
         time_->increment();
@@ -734,12 +746,20 @@ int FireSolver::run() {
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();
-        step();
+        if (pyrolysis_ && solvePyrolysis_) pyrolysis_->evolve(time_->deltaT());
+        if (solvePrimary_) step();
         ++nIterations_;
-        if (time_->writeTime()) writeFieldsRho();
+        if (time_->writeTime()) {
+            writeFieldsRho();
+            if (pyrolysis_) pyrolysis_->write(time_->value(), time_->timeIndex(), time_->deltaT());
+        }
         logExecutionTime();
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
+        if (stopAfterFunctionObjects(false, [this] {
+                writeFieldsRho();
+                if (pyrolysis_) pyrolysis_->write(time_->value(), time_->timeIndex(), time_->deltaT());
+            }))
+            break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();
