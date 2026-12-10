@@ -310,8 +310,9 @@ protected:
 
     bool transient_ = false;
     bool buoyant_ = false;
-    // Crank-Nicolson time derivatives allowed on a moving mesh (the solvers
-    // validated with them pass it to the constructor).
+    // Crank-Nicolson time derivatives allowed on a moving mesh (rhoPimpleFoam),
+    // or at all (buoyantPimpleFoam): the solvers validated with them pass it
+    // to the constructor.
     bool cnMotion_ = false;
     bool crankNicolsonOnMovingMesh() const override { return cnMotion_; }
     bool rhoIO_ = true;

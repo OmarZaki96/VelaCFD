@@ -55,7 +55,10 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                              const std::string& region, bool movingMesh, bool overset, bool reacting)
-    : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset),
+    // Crank-Nicolson: validated for buoyantPimpleFoam itself (a static
+    // single-region mesh, no reactions).
+    : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset, false,
+                         algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting),
       reacting_(reacting) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);

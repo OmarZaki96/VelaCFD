@@ -1,0 +1,1 @@
+- buoyantPimpleFoam accepts `CrankNicolson` time derivatives, validated against OpenFOAM v1912 (hotRoomCompressibleCN).

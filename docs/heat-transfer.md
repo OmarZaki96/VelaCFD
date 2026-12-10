@@ -76,8 +76,10 @@ energy equation in h or e, continuity, RAS and LES turbulence with
     the continuity equation and `dpdt`.
   - `U = HbyA + rAU reconstruct((phig -+ flux)/rhorAUf)` with the flux of
     the relaxed `p_rgh`.
-- **Time schemes**: Euler and backward (Crank-Nicolson and local time
-  stepping are refused for these solvers).
+- **Time schemes**: Euler and backward; buoyantPimpleFoam also
+  `CrankNicolson <ocCoeff>` (as rhoPimpleFoam, with `ddt(p_rgh)` keeping its
+  own `ddt0` apart from `dpdt`'s `ddt0(p)`). Local time stepping is refused,
+  and Crank-Nicolson in the other buoyant solvers and fluid regions.
 
 The building blocks (`BuoyantSolver::correctPressureBuoyant`,
 `addEnergySource`, `pRghFromP`, and the rho solvers' momentum, energy,
@@ -403,6 +405,7 @@ fluxes are pure round-off.
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |
+| hotRoomCompressibleCN | hotRoomCompressible with `CrankNicolson 0.9` | ~3e-9 |
 | hotRoomBuoyantKEpsilon | hotRoomCompressible with buoyantKEpsilon (max k 0.37 against 0.026 with kEpsilon) | ~7e-9 |
 | hotRoomCompressibleRefined | hotRoomCompressible with the cells around the heater refined 2:1 (non-orthogonal, corrected schemes) | ~1e-8 |
 

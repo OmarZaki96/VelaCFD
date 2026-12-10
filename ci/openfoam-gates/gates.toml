@@ -297,7 +297,7 @@ name = "heatTransfer"
 title = "Buoyant heat-transfer validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/heatTransfer/openfoam_validation.sh"
-estimate = 318
+estimate = 335
 
 [[gate]]
 name = "solar"
