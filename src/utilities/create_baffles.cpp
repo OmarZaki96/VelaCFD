@@ -30,12 +30,18 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#ifndef VELA_SINGLE_PRECISION
+#include "foam_octree.hpp"
+#include "foam_tri_geometry.hpp"
+#include "tri_surface_io.hpp"
+#endif
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/patch_entries.hpp"
 
@@ -51,8 +57,9 @@ struct NewPatch {
     std::string name;
     io::Dictionary info;         // patch dictionary (without patchFields)
     io::Dictionary patchFields;  // field name -> patch field dictionary
-    std::string baffle;
-    bool pair = false;  // from patchPairs: in the baffle's coupleGroup
+    std::string baffle;          // the group the patch joins (inGroups)
+    bool pair = false;           // from patchPairs: in the baffle's coupleGroup
+    bool fieldGroup = false;     // patchPairs with sameGroup: its patchFields get coupleGroup too
 };
 
 // The patch dictionary and patchFields of a patchPairs / master / slave entry.
@@ -140,7 +147,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             return -1;
         };
         auto addPatch = [&](const std::string& name, const io::Dictionary& info, const io::Dictionary& fields,
-                            const std::string& baffle, bool pair) -> label {
+                            const std::string& baffle, bool pair, bool fieldGroup = false) -> label {
             const label existing = patchIndex(name);
             if (existing >= 0) {
                 std::cout << "Patch '" << name
@@ -148,7 +155,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 return existing;
             }
             patchNames.push_back(name);
-            newPatches.push_back({name, info, fields, baffle, pair});
+            newPatches.push_back({name, info, fields, baffle, pair, fieldGroup});
             return static_cast<label>(patchNames.size()) - 1;
         };
 
@@ -204,10 +211,83 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     }
                     if (inside) sel.emplace_back(f, db < da);
                 }
+            } else if (type == "searchableSurface" && bd.get<std::string>("surface") == "triSurfaceMesh") {
+#ifdef VELA_SINGLE_PRECISION
+                io::refuse(kTool, "triSurfaceMesh selections in single-precision builds");
+#else
+                // searchableSurfaceSelection on a triSurfaceMesh: the internal
+                // faces whose owner-to-neighbour centre segment hits the
+                // surface (triSurfaceSearch's octree findLine, nearest hit);
+                // flipped when the hit triangle's normal opposes the segment.
+                for (const Patch& pt : mesh.patches)
+                    if (pt.size > 0 && isCoupledPatchType(pt.type))
+                        io::refuse(kTool,
+                                   "baffle " + bname + ": triSurfaceMesh selection on a mesh with coupled patches");
+                if (!bd.found("name")) io::refuse(kTool, "baffle " + bname + ": triSurfaceMesh without a name");
+                const std::string sname = bd.get<std::string>("name");
+                const fs::path sp = root / "constant" / "triSurface" / sname;
+                const TriSurfaceData surf = readTriSurface(sp.string(), kTool);
+                std::vector<Vec3> tp;
+                for (const auto& q : surf.points) tp.push_back(Vec3{q[0], q[1], q[2]});
+                auto triP = [&](std::size_t t, int k) {
+                    return tp[static_cast<std::size_t>(surf.faces[t][static_cast<std::size_t>(k)])];
+                };
+                octree::Tree tree;
+                {
+                    std::vector<char> used(tp.size(), 0);
+                    for (const auto& tf : surf.faces)
+                        for (int v : tf) used[static_cast<std::size_t>(v)] = 1;
+                    std::vector<Vec3> upts;
+                    for (std::size_t i = 0; i < tp.size(); ++i)
+                        if (used[i]) upts.push_back(tp[i]);
+                    if (!surf.faces.empty())
+                        tree.build(
+                            octree::searchDomain(upts), static_cast<label>(surf.faces.size()),
+                            [&](label t, const octree::Box& b) {
+                                return trigeom::triOverlapsBox(triP(static_cast<std::size_t>(t), 0),
+                                                               triP(static_cast<std::size_t>(t), 1),
+                                                               triP(static_cast<std::size_t>(t), 2), b);
+                            },
+                            10);
+                }
+                for (label f = 0; f < nInternal && !tree.empty(); ++f) {
+                    const Vec3& a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    const Vec3& b =
+                        geo.cellCentres[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+                    Vec3 hp;
+                    const label idx = tree.findLine(
+                        false, a, b, 1e-14,
+                        [&](label ti, const Vec3& st, const Vec3& en, Vec3& pt) {
+                            double t;
+                            const std::size_t k = static_cast<std::size_t>(ti);
+                            return trigeom::triIntersect(triP(k, 0), triP(k, 1), triP(k, 2), st, en - st, 1e-14, pt,
+                                                         t) &&
+                                   t <= 1;
+                        },
+                        hp);
+                    if (idx < 0) continue;
+                    // triangle::unitNormal (zero below ROOTVSMALL), dotted with
+                    // the segment.
+                    const std::size_t k = static_cast<std::size_t>(idx);
+                    const Vec3 p0 = triP(k, 0), p1 = triP(k, 1), p2 = triP(k, 2);
+                    const double e1[3] = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
+                    const double e2[3] = {p2.x - p0.x, p2.y - p0.y, p2.z - p0.z};
+                    double n[3] = {0.5 * (e1[1] * e2[2] - e1[2] * e2[1]), 0.5 * (e1[2] * e2[0] - e1[0] * e2[2]),
+                                   0.5 * (e1[0] * e2[1] - e1[1] * e2[0])};
+                    const double m = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                    for (double& c : n) c = m < 1e-150 ? 0.0 : c / m;
+                    const double d = n[0] * (static_cast<double>(b.x) - a.x) + n[1] * (static_cast<double>(b.y) - a.y) +
+                                     n[2] * (static_cast<double>(b.z) - a.z);
+                    sel.emplace_back(f, d < 0);
+                }
+#endif
             } else {
                 io::refuse(kTool, "baffle " + bname + ": selection type " + type +
                                       (type == "searchableSurface" ? " " + bd.get<std::string>("surface") : ""));
             }
+            // faceSelection: `flip` turns every selected face round.
+            if (bd.getOrDefault<bool>("flip", false))
+                for (auto& fs_ : sel) fs_.second = !fs_.second;
             std::sort(sel.begin(), sel.end());
             std::vector<std::pair<label, label>> pairs;
             if (bd.isDict("patchPairs")) {
@@ -218,14 +298,18 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     mi.setText("neighbourPatch", bname + "_slave");
                     si.setText("neighbourPatch", bname + "_master");
                 }
-                if (info.get<std::string>("type") == "mappedWall" || info.get<std::string>("type") == "mappedPatch") {
-                    if (!info.findEntry("samplePatch", false, false)) {
-                        mi.setText("samplePatch", bname + "_slave");
-                        si.setText("samplePatch", bname + "_master");
-                    }
+                // The halves' coupleGroup: the baffle's name, or (sameGroup
+                // off, 3D thermal baffles) <name>Group_master / _slave.
+                const bool sameGroup = info.getOrDefault<bool>("sameGroup", true);
+                const std::string gm = sameGroup ? bname : bname + "Group_master";
+                const std::string gs = sameGroup ? bname : bname + "Group_slave";
+                const std::string pt = info.get<std::string>("type");
+                if (pt == "mappedWall" || pt == "mappedPatch") {
+                    mi.setText("coupleGroup", gm);
+                    si.setText("coupleGroup", gs);
                 }
-                const label m = addPatch(bname + "_master", mi, fields, bname, true);
-                pairs.emplace_back(m, addPatch(bname + "_slave", si, fields, bname, true));
+                const label m = addPatch(bname + "_master", mi, fields, gm, true, sameGroup);
+                pairs.emplace_back(m, addPatch(bname + "_slave", si, fields, gs, true, sameGroup));
             } else {
                 // master/slave, then master2/slave2, ...
                 const io::Dictionary& pd = bd.subDict("patches");
@@ -389,10 +473,31 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         std::vector<label> sizes;
         for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
         std::error_code ec;
+        // controlDict `libs` make their patch types real classes, which
+        // write their own form (e.g. wall functions' Cmu, kappa, E) or do
+        // more (thermalBaffle builds a region mesh): refused.
+        const std::vector<std::string> libNames =
+            controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
+        auto refuseLibraryType = [&](const std::string& cls, const std::string& type, const std::string& where) {
+            if (libNames.empty()) return;
+            const LibraryPatchType how = libraryPatchType(cls, type, libNames);
+            if (how == LibraryPatchType::library || how == LibraryPatchType::unknown)
+                io::refuse(kTool, where + ": patch type " + type + " with controlDict libs (its own written form)");
+        };
         if (fs::is_directory(tdir, ec)) {
             for (const auto& [name, cls] : fieldsIn(tdir)) {
                 if (kindOf(cls) != FieldKind::vol)
                     io::refuse(kTool, (tdir / name).string() + ": " + cls + " (only volume fields yet)");
+                if (!libNames.empty()) {
+                    const io::FieldData lf =
+                        io::readField((tdir / name).string(), &extras.patches, &sizes, mesh.nCells);
+                    for (const io::PatchFieldData& pp : lf.patches)
+                        refuseLibraryType(cls, pp.type, (tdir / name).string());
+                    for (const NewPatch& nw : newPatches)
+                        if (nw.patchFields.isDict(name))
+                            refuseLibraryType(cls, nw.patchFields.subDict(name).getOrDefault<std::string>("type", ""),
+                                              (tdir / name).string());
+                }
                 std::cout << "Reading " << cls << ": " << name << "\n";
                 const std::string path = (tdir / name).string();
                 const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
@@ -423,7 +528,8 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                                 for (int k = 0; k < nc; ++k)
                                     piOrig.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
                             }
-                            writtenForm(pd, piOrig, nc, mesh.patches[p].size, true, wo, path + ": patch " + np.name, kTool);
+                            writtenForm(pd, piOrig, nc, mesh.patches[p].size, true, wo, path + ": patch " + np.name,
+                                        kTool);
                         }
                         const io::Dictionary srcDict = pd.dict;
                         const bool grew = static_cast<label>(byPatch[p].size()) != mesh.patches[p].size ||
@@ -474,19 +580,23 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                         if (nw.patchFields.isDict(name)) {
                             pd.dict = nw.patchFields.subDict(name);
                             pd.type = pd.dict.get<std::string>("type");
-                            if (nw.pair && pd.type.size() > 12 &&
-                                pd.type.compare(pd.type.size() - 12, 12, "WallFunction") == 0 &&
+                            if (nw.fieldGroup && !finiteVolumeTypes().count(pd.type) &&
                                 !pd.dict.findEntry("coupleGroup", false, false)) {
-                                // Wall functions write the coupleGroup createBaffles gives them.
+                                // Generic patch fields (e.g. wall functions) write the
+                                // coupleGroup createBaffles gives them.
+                                // (dictionary::set appends it; generic fields write
+                                // their entries in order, then value.)
                                 io::Dictionary dd;
                                 for (const io::Entry* e : pd.dict.entries()) {
-                                    if (e->keyword() == "value") dd.setText("coupleGroup", nw.baffle);
+                                    if (e->keyword() == "value") continue;
                                     if (e->isDict())
                                         dd.set(e->keyword(), e->dict());
                                     else
                                         dd.set(e->keyword(), e->stream());
                                 }
-                                if (!dd.findEntry("coupleGroup", false, false)) dd.setText("coupleGroup", nw.baffle);
+                                dd.setText("coupleGroup", nw.baffle);
+                                if (const io::Entry* v = pd.dict.findEntry("value", false, false))
+                                    dd.set("value", v->stream());
                                 pd.dict = std::move(dd);
                             }
                             pd.hasValue = pd.dict.findEntry("value", false, false) != nullptr;

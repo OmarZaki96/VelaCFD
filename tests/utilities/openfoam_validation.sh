@@ -2306,6 +2306,24 @@ DICT
     baffle_pair createBaffles_cyclic "$S/cyclic" pass "-overwrite"
     baffle_pair createBaffles_plate "$S/plate" pass "-overwrite"
     baffle_pair createBaffles_control "$S/pairs" fail "-overwrite" "$S/cyclic"
+    # triSurfaceMesh selections (circuitBoardCooling's STL baffles) with
+    # mappedWall pairs, without the controlDict libs (their thermal-baffle
+    # types would build a region mesh: refused, as checked last).
+    cp -r "$TUT/heatTransfer/buoyantSimpleFoam/circuitBoardCooling" "$S/cbc"
+    (cd "$S/cbc" && find . -name '*.gz' -exec gunzip -f {} + && blockMesh >log.blockMesh 2>&1 && rm -rf 0 && cp -r 0.orig 0)
+    cp -r "$S/cbc" "$S/cbcLibs"
+    sed -i '/^libs/d' "$S/cbc/system/controlDict"
+    cb_case() {  # name sed-expression
+        rm -rf "$S/$1" && cp -r "$S/cbc" "$S/$1"
+        [ -z "$2" ] || sed -i "$2" "$S/$1/system/createBafflesDict"
+        baffle_pair "createBaffles_$1" "$S/$1" pass "-overwrite"
+    }
+    cb_case cbTriSurface ''
+    cb_case cbSameGroup '/sameGroup/d'
+    cb_case cbFlip 's/name        baffle1D.stl;/name baffle1D.stl; flip true;/'
+    cb_case cbOffset 's/sameGroup       off;/sampleRegion region0; samplePatch baffleFacesThermoBaffle1D_master; offset (0 0.001 0);/'
+    baffle_pair createBaffles_cbLibs "$S/cbcLibs" pass "-overwrite"
+    rm -rf "${S:?}"/cb*
 
     # Every tutorial that runs createBaffles: its Allrun with OpenFOAM, and
     # at each createBaffles call both run on copies of the case.
