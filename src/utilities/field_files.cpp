@@ -723,8 +723,56 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     }
     if (t == "timeVaryingMappedFixedValue")
         io::refuse(tool, where + ": timeVaryingMappedFixedValue (evaluated from boundaryData)");
-    for (const char* r : {"fixedNormalInletOutletVelocity", "turbulentDFSEMInlet", "turbulentDigitalFilterInlet",
-                          "codedFixedValue", "codedMixed", "exprFixedValue"})
+    if (t == "fixedNormalInletOutletVelocity") {
+        // write(): phi if different, fixTangentialInflow, the normalVelocity
+        // patch field (its own written form, value included), value.
+        const io::Entry* nv = d.findEntry("normalVelocity", false, false);
+        if (!nv || !nv->isDict()) io::refuse(tool, where + ": " + t + " without a normalVelocity dictionary");
+        if (!has("value") || !has("fixTangentialInflow")) io::refuse(tool, where + ": " + t + " without a value");
+        io::PatchFieldData n;
+        n.name = pd.name;
+        n.dict = nv->dict();
+        n.type = n.dict.getOrDefault<std::string>("type", "");
+        if (const io::Entry* v = n.dict.findEntry("value", false, false)) {
+            n.hasValue = true;
+            n.value = io::readPatchEntry(n.dict, "value", nc, static_cast<std::size_t>(size));
+            n.valueUniform = false;
+        }
+        writtenForm(n, pi, nc, size, cyclicOwner, wo, where + "/normalVelocity", tool, fieldName, deltaCoeffs);
+        if (n.valueInPlace || n.typeInPlace) io::refuse(tool, where + ": normalVelocity of type " + n.type);
+        io::Dictionary nd;
+        nd.setText("type", n.type);
+        for (const io::Entry* e : n.dict.entries()) {
+            if (e->keyword() == "type" || e->keyword() == "value") continue;
+            if (e->isDict())
+                nd.set(e->keyword(), e->dict());
+            else
+                nd.set(e->keyword(), e->stream());
+        }
+        if (n.hasValue) {
+            std::vector<double> v = n.value;
+            if (n.valueUniform) {
+                v.clear();
+                for (label i = 0; i < size; ++i) v.insert(v.end(), n.value.begin(), n.value.end());
+            }
+            // A nested list is not decomposed face by face: uniform values only.
+            if (size > 0 && !allSame(v, nc)) io::refuse(tool, where + ": nonuniform normalVelocity value");
+            nd.setText("value", dictFieldText(v, nc, ltype, wo));
+        }
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false)) out.set("patchType", e->stream());
+        if (const io::Entry* e = d.findEntry("phi", false, false);
+            e && !(e->isStream() && e->stream().size() == 1 && e->stream()[0].text == "phi"))
+            out.set("phi", e->stream());
+        out.set("fixTangentialInflow", d.findEntry("fixTangentialInflow", false, false)->stream());
+        out.set("normalVelocity", nd);
+        out.set("value", d.findEntry("value", false, false)->stream());
+        d = std::move(out);
+        return;
+    }
+    for (const char* r :
+         {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed", "exprFixedValue"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (const auto it = forms.find(t); it != forms.end()) {
         applyForm(it->second);

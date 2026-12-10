@@ -852,6 +852,15 @@ EOF
         decompose_pair "decompose_$fname" "$D/$fname" pass
     done
 
+    # fixedNormalInletOutletVelocity: its normalVelocity patch field
+    # (uniformFixedValue scale/sine) nested in its own written form.
+    cp -r "$TUT/multiphase/potentialFreeSurfaceFoam/oscillatingBox" "$D/oscillatingBox"
+    prepare "$D/oscillatingBox"
+    (cd "$D/oscillatingBox" && topoSet >log.topoSet 2>&1 &&
+        subsetMesh -overwrite c0 -patch floatingObject >log.subsetMesh 2>&1)
+    write_dpd "$D/oscillatingBox/system/decomposeParDict" simple "2 1 1"
+    decompose_pair decompose_oscillatingBox "$D/oscillatingBox" pass
+
     # controlDict libs: their patch types in their real form (freeSurface*
     # of interfaceTrackingFvMesh; kqRWallFunction and point
     # uniformFixedValue with fvMotionSolvers; a regex entry on an empty

@@ -552,6 +552,14 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                              e->stream()[0].isWord("nonuniform")))
                                             keys.push_back(e->keyword());
                                     for (const std::string& k : keys) pd.dict.setText(k, empty);
+                                    // fixedNormalInletOutletVelocity's normalVelocity patch field.
+                                    if (const io::Entry* nv = pd.dict.findEntry("normalVelocity", false, false);
+                                        pd.type == "fixedNormalInletOutletVelocity" && nv && nv->isDict() &&
+                                        nv->dict().findEntry("value", false, false)) {
+                                        io::Dictionary nd = nv->dict();
+                                        nd.setText("value", empty);
+                                        pd.dict.set("normalVelocity", nd);
+                                    }
                                 }
                                 // Types writing their value in place (fanPressure): the
                                 // dict's value entry holds this processor's values.
