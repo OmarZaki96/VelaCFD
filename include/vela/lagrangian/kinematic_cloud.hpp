@@ -137,6 +137,9 @@ struct ParcelArrays {
     label size() const { return state.size(); }
     HostParcels download() const;
     void upload(const HostParcels& h);  // keep = 1
+    // Appends the parcels k of o with keepHost[k] != 0, in order, on the
+    // device (as download, HostParcels::append and upload; keep = 1).
+    void appendKept(const ParcelArrays& o, const std::vector<label>& keepHost);
 };
 
 // A Function1 of time as the injection models read it: constant, or a
@@ -314,7 +317,7 @@ private:
     double sourceCoeffH_ = 1, sourceCoeffRho_ = 1;
     std::vector<std::string> carrierNames_;
     Array<int> srcMGid_;  // carrier specie of each srcM component
-    Array<label> srcOffsets_, srcList_;
+    Array<label> srcOffsets_, srcList_, srcFill_, srcTot_;
     scalar alphaMax_ = 1;
     bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
     bool mppicCloud_ = false;

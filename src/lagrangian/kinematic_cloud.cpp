@@ -4,6 +4,7 @@
 // Kinematic particle cloud: the algorithm of OpenFOAM v1912's KinematicCloud
 // and KinematicParcel, written from their documented behaviour.
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "buckets.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -311,6 +312,71 @@ void ParcelArrays::upload(const HostParcels& h) {
     nWall.assign(h.nWall);
     wallPRel.assign(h.wallPRel);
     wallData.assign(h.wallData);
+}
+
+namespace {
+
+// dst becomes dst followed by the records idx[k] (stride values each) of src.
+template <class T>
+void appendRecords(Array<T>& dst, const Array<T>& src, const Array<label>& idx, label m, label stride) {
+    const label n = dst.size();
+    const label add = m * stride;
+    if (add == 0) return;
+    Array<T> out(n + add);
+    if (n > 0) mem::copyBackendToBackend(out.data(), dst.data(), sizeof(T) * static_cast<std::size_t>(n));
+    T* po = out.data() + n;
+    const T* ps = src.data();
+    const label* pi = idx.data();
+    parallel_for(
+        add, VELA_LAMBDA(label e) {
+            const label k = e / stride, j = e - k * stride;
+            po[e] = ps[pi[k] * stride + j];
+        });
+    dst = std::move(out);
+}
+
+}  // namespace
+
+void ParcelArrays::appendKept(const ParcelArrays& o, const std::vector<label>& keepHost) {
+    std::vector<label> sel;
+    for (std::size_t k = 0; k < keepHost.size(); ++k)
+        if (keepHost[k]) sel.push_back(static_cast<label>(k));
+    const label m = static_cast<label>(sel.size());
+    const label total = size() + m;
+    if (m > 0) {
+        if (size() == 0) {
+            nY = o.nY;
+            nSpray = o.nSpray;
+        }
+        const Array<label> idx(sel);
+        appendRecords(state, o.state, idx, m, 1);
+        appendRecords(U, o.U, idx, m, 1);
+        appendRecords(f, o.f, idx, m, 1);
+        appendRecords(angularMomentum, o.angularMomentum, idx, m, 1);
+        appendRecords(torque, o.torque, idx, m, 1);
+        appendRecords(UCorrect, o.UCorrect, idx, m, 1);
+        appendRecords(d, o.d, idx, m, 1);
+        appendRecords(rho, o.rho, idx, m, 1);
+        appendRecords(nParticle, o.nParticle, idx, m, 1);
+        appendRecords(age, o.age, idx, m, 1);
+        appendRecords(T, o.T, idx, m, 1);
+        appendRecords(Cp, o.Cp, idx, m, 1);
+        appendRecords(mass0, o.mass0, idx, m, 1);
+        appendRecords(Y, o.Y, idx, m, o.nY);
+        appendRecords(spray, o.spray, idx, m, o.nSpray);
+        appendRecords(origId, o.origId, idx, m, 1);
+        appendRecords(typeId, o.typeId, idx, m, 1);
+        appendRecords(active, o.active, idx, m, 1);
+        appendRecords(nPair, o.nPair, idx, m, 1);
+        appendRecords(pairId, o.pairId, idx, m, kPairRecords);
+        appendRecords(pairData, o.pairData, idx, m, kPairRecords);
+        appendRecords(nWall, o.nWall, idx, m, 1);
+        appendRecords(wallPRel, o.wallPRel, idx, m, kWallRecords);
+        appendRecords(wallData, o.wallData, idx, m, kWallRecords);
+    }
+    if (keep.size() != total) keep.resize(total);
+    label* pk = keep.data();
+    parallel_for(total, VELA_LAMBDA(label i) { pk[i] = 1; });
 }
 
 // A new parcel's host data (no collision state).
@@ -1595,25 +1661,17 @@ void KinematicCloud::accumulateSources(const ParcelArrays& P) {
     // KinematicParcel::calc adds each sub-step's source to its cell as the
     // parcels move one after the other: per cell, in parcel order and then
     // sub-step order.
-    const auto nh = P.srcN.toHost();
-    std::size_t total = 0;
-    for (label k : nh) total += static_cast<std::size_t>(k);
-    if (total == 0) return;
-    const auto ch = P.srcCell.toHost();
-    std::vector<label> cellOf, entry;
-    cellOf.reserve(total);
-    entry.reserve(total);
-    for (std::size_t i = 0; i < nh.size(); ++i)
-        for (label k = 0; k < nh[i]; ++k) {
-            const std::size_t at = i * kSourceSlots + static_cast<std::size_t>(k);
-            cellOf.push_back(ch[at]);
-            entry.push_back(static_cast<label>(at));
-        }
+    // The lists are built on the device: slot at = i*kSourceSlots + k (k <
+    // srcN[i]) under cell srcCell[at], ascending slots per cell.
     const label nc = mesh_.mesh().nCells;
-    std::vector<label> off, list;
-    cellLists(cellOf, nc, off, list, &entry);
-    srcOffsets_.assign(off);
-    srcList_.assign(list);
+    {
+        const label* sn = P.srcN.data();
+        const label* sc = P.srcCell.data();
+        detail::deviceBuckets(
+            P.size() * kSourceSlots, nc,
+            VELA_LAMBDA(label at) { return at % kSourceSlots < sn[at / kSourceSlots] ? sc[at] : label(-1); },
+            srcOffsets_, srcList_, srcFill_, srcTot_);
+    }
     const label* o = srcOffsets_.data();
     const label* l = srcList_.data();
     const Vec3* su = P.srcU.data();
@@ -2398,12 +2456,9 @@ void KinematicCloud::inject(double time, double deltaT) {
         Array<scalar> tt(lagDt);
         move(np, 0, true, false, &tt);
         // Kept parcels join the cloud (typeId = injector id).
-        const HostParcels moved = np.download();
-        const auto kp = np.keep.toHost();
-        HostParcels all = parcels_.download();
-        for (std::size_t k = 0; k < moved.size(); ++k)
-            if (kp[k]) all.append(moved, k);
-        parcels_.upload(all);
+        // Kept parcels are appended on the device (no round trip of the
+        // whole cloud).
+        parcels_.appendKept(np, np.keep.toHost());
     }
     for (std::size_t ii = 0; ii < injectors_.size(); ++ii)
         if (injAdded[ii] > 0)
