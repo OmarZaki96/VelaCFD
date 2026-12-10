@@ -128,6 +128,10 @@ namespace {
 
 std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::TurbulenceProperties& props,
                                                              const ModelContext& mc) {
+    if (props.simulationType == "twoPhaseTransport")
+        io::refuse("simulationType", props.file +
+                                         ": simulationType twoPhaseTransport is only available in "
+                                         "compressibleInterFoam cases (as in OpenFOAM v1912)");
     if (props.simulationType == "laminar" && props.model == "Maxwell") {
         if (mc.services.rho())
             io::refuse("laminarModel",

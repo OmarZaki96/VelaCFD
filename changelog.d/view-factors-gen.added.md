@@ -1,1 +1,0 @@
-- `vela viewFactorsGen` computes view factors between agglomerated faces for the viewFactor radiation model (F, visibleFaceFaces, globalFaceFaces, mapDist, viewFactorField), identical to OpenFOAM v1912 on its tutorials.

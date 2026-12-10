@@ -1,0 +1,1 @@
+- The iglooWithFridges tutorial (snappyHexMesh mesh) is validated against OpenFOAM v1912 in the heat-transfer gate.

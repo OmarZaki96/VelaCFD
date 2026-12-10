@@ -392,7 +392,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
             if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
             if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects" &&
-                lib != "lumpedPointMotion" && lib != "meshTools")
+                lib != "lumpedPointMotion" && lib != "meshTools" && lib != "solverFunctionObjects" &&
+                lib != "liquidPropertiesFvPatchFields")
                 allKnown = false;
         }
         if (allKnown)

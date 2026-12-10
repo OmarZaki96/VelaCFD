@@ -1,0 +1,1 @@
+- `overBuoyantPimpleDyMFoam` with the kOmegaSST and realizableKE turbulence models (kOmegaSST interpolates its wall distance in the interpolated cells, as OpenFOAM v1912).
