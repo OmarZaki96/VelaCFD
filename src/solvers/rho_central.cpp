@@ -76,7 +76,7 @@ void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* 
             pN[f] = rhoN[f] * rPsiN[f];
             scalar phivP = dot(up, Sf);
             scalar phivN = dot(un, Sf);
-            if constexpr (Moving) {
+            if (Moving) {  // not if constexpr: nvcc refuses first captures in it
                 phivP -= meshPhi[f];
                 phivN -= meshPhi[f];
             }
@@ -128,7 +128,7 @@ void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates
             phiEp[f] = avP[f] * (rhoP[f] * (eP[f] + scalar(0.5) * magSqr(UP[f])) + pP[f]) +
                        avN[f] * (rhoN[f] * (eN[f] + scalar(0.5) * magSqr(UN[f])) + pN[f]) + aSf[f] * pP[f] -
                        aSf[f] * pN[f];
-            if constexpr (Moving) phiEp[f] += meshPhi[f] * (aP[f] * pP[f] + aN[f] * pN[f]);
+            if (Moving) phiEp[f] += meshPhi[f] * (aP[f] * pP[f] + aN[f] * pN[f]);
         });
 }
 
