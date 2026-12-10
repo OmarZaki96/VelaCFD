@@ -132,6 +132,10 @@
 #                 shifted/shrunk surfaces, -tol, OBJ groups both ways round,
 #                 binary with -faceSet and a faceZone) and the flange
 #                 snappyHexMesh mesh with its surface; -region refused; control
+#   surfacePatch  `vela surfacePatch` against surfacePatch: log and written
+#                 surfaces for the flange STL, a jittered OBJ grid, a box OBJ
+#                 and a six-solid STL with global, per-region and regex
+#                 autoPatch modifiers; cut refused; control
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
 #                 log and every part file for the mixerVessel stirrer
 #                 (tutorial call), baffles, vessel and a cube with a fin
@@ -3575,6 +3579,116 @@ EOF
     echo "ok   surfaceToPatch: $stp_ok repatchings identical"
     stp refuse region box box.stl -region other
     stp control control box box.stl
+    rm -rf "${S:?}"
+fi
+
+if selected surfacePatch; then
+    S=$WORK/spa-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base/system" "$S/base/constant/triSurface"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/controlDict" "$S/base/system/"
+    T=$S/base/constant/triSurface
+    [ -f "$TUT/resources/geometry/flange.stl.gz" ] && zcat "$TUT/resources/geometry/flange.stl.gz" >"$T/flange.stl"
+    # A jittered 8x8 grid of two groups (every edge a feature edge at small
+    # angles), a box OBJ with two groups of three sides and a unit cube STL
+    # with one solid per side.
+    python3 - "$T" <<'EOF'
+import sys, random
+d = sys.argv[1]
+random.seed(1)
+n = 8
+with open(d + '/grid.obj', 'w') as f:
+    for j in range(n + 1):
+        for i in range(n + 1):
+            f.write('v %.10g %.10g %.10g\n' % (i + random.uniform(-0.3, 0.3) * (0 < i < n),
+                                              j + random.uniform(-0.3, 0.3) * (0 < j < n), 0.1 * random.random()))
+    for r in (0, 1):
+        f.write('g patch%d\n' % r)
+        for j in range(n):
+            for i in range(n):
+                if (i >= n // 2) == r:
+                    a = j * (n + 1) + i + 1
+                    f.write('f %d %d %d\nf %d %d %d\n' % (a, a + 1, a + n + 2, a, a + n + 2, a + n + 1))
+def sides(x1, y1, z1):
+    P = lambda i, j, k: ((0, x1)[i], (0, y1)[j], (0, z1)[k])
+    return [[P(0, 0, 0), P(0, 0, 1), P(0, 1, 1), P(0, 1, 0)], [P(1, 0, 0), P(1, 1, 0), P(1, 1, 1), P(1, 0, 1)],
+            [P(0, 0, 0), P(1, 0, 0), P(1, 0, 1), P(0, 0, 1)], [P(0, 1, 0), P(0, 1, 1), P(1, 1, 1), P(1, 1, 0)],
+            [P(0, 0, 0), P(0, 1, 0), P(1, 1, 0), P(1, 0, 0)], [P(0, 0, 1), P(1, 0, 1), P(1, 1, 1), P(0, 1, 1)]]
+with open(d + '/box.obj', 'w') as f:
+    for s in sides(0.1, 0.1, 0.01):
+        for p in s:
+            f.write('v %g %g %g\n' % p)
+    for k in range(6):
+        f.write('g %s\n' % ('sideA' if k < 3 else 'sideB'))
+        a = 4 * k + 1
+        f.write('f %d %d %d\nf %d %d %d\n' % (a, a + 2, a + 1, a, a + 3, a + 2))
+with open(d + '/box6.stl', 'w') as f:
+    for nm, s in zip(('xmin', 'xmax', 'ymin', 'ymax', 'zmin', 'zmax'), sides(1, 1, 1)):
+        f.write('solid %s\n' % nm)
+        for t in ((s[0], s[1], s[2]), (s[0], s[2], s[3])):
+            f.write(' facet normal 0 0 0\n  outer loop\n')
+            for p in t:
+                f.write('   vertex %g %g %g\n' % p)
+            f.write('  endloop\n endfacet\n')
+        f.write('endsolid %s\n' % nm)
+EOF
+    spdict() {  # name geometry-names surfaces-body
+        local g="" x
+        for x in $2; do g="$g $x { type triSurfaceMesh; }"; done
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object surfacePatchDict; }\ngeometry {%s }\nsurfaces\n{\n%s\n}\n' "$g" "$3" >"$S/$1.dict"
+    }
+    # Global and per-region modifiers, regex regions (matched against the
+    # names the surface was read with), single-face sub regions (kept in
+    # their region), an unchanged surface, and refusals.
+    spdict flange "flange.stl" 'flange.stl { type autoPatch; featureAngle 45; }'
+    spdict mixed "flange.stl box.obj grid.obj box6.stl" '
+    flange.stl { type autoPatch; featureAngle 10; }
+    box.obj { type autoPatch; featureAngle 10; }
+    grid.obj { regions { patch0 { type autoPatch; featureAngle 0; } } }
+    box6.stl { regions { ".*" { type autoPatch; featureAngle 30; } } }'
+    spdict both "flange.stl grid.obj" '
+    flange.stl { type autoPatch; featureAngle 170; regions { patch2 { type autoPatch; featureAngle 5; } } }
+    grid.obj { type autoPatch; featureAngle 3; }'
+    spdict stale "grid.obj box.obj" '
+    grid.obj { type autoPatch; featureAngle 5; regions { "patch.*" { type autoPatch; featureAngle 3; } patch00 { type autoPatch; featureAngle 1; } } }
+    box.obj { regions { sideB { type autoPatch; featureAngle 10; } sideA { type autoPatch; featureAngle 10; } } }'
+    spdict angles "grid.obj box6.stl" '
+    grid.obj { type autoPatch; featureAngle 1; }
+    box6.stl { type autoPatch; featureAngle 95; }'
+    spdict unchanged "box6.stl grid.obj" '
+    box6.stl { type autoPatch; featureAngle 95; }
+    grid.obj { type autoPatch; featureAngle 89; }'
+    spdict cut "box6.stl box.obj" '
+    box6.stl { type cut; cutters (box.obj); }'
+    spdict controlVela "flange.stl" 'flange.stl { type autoPatch; featureAngle 44; }'
+    spa_ok=0
+    spa() {  # expect(pass|refuse|control) name dict
+        local expect=$1 n=$2 dict=$3 rc=0
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/base" "$S/of_$n" && cp -r "$S/base" "$S/vela_$n"
+        cp "$S/$dict.dict" "$S/of_$n/system/surfacePatchDict"
+        if [ "$expect" = control ]; then cp "$S/controlVela.dict" "$S/vela_$n/system/surfacePatchDict"
+        else cp "$S/$dict.dict" "$S/vela_$n/system/surfacePatchDict"; fi
+        (cd "$S/vela_$n" && "$BUILD/vela" surfacePatch >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   surfacePatch_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL surfacePatch_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && surfacePatch >../of_$n.log 2>&1) || { echo "FAIL surfacePatch_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL surfacePatch_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log") "$S/vela_$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of_$n" "$S/vela_$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   surfacePatch_$n (must-fail control failed as it should)"
+            else echo "FAIL surfacePatch_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then spa_ok=$((spa_ok + 1))
+        else echo "$res" | head -5; echo "FAIL surfacePatch_$n differs"; fail=1; fi
+    }
+    for c in flange mixed both stale angles unchanged; do spa pass "$c" "$c"; done
+    echo "ok   surfacePatch: $spa_ok repatchings identical"
+    spa refuse cut cut
+    spa control control flange
     rm -rf "${S:?}"
 fi
 

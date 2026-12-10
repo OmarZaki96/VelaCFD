@@ -810,6 +810,26 @@ coincident split points or never stops are refused. The log and the
 written surface match OpenFOAM's. Validated in the `surfaceClean` section
 of `tests/utilities/openfoam_validation.sh`.
 
+## surfacePatch
+
+```bash
+vela surfacePatch [-case <dir>] [-dict <file>]
+```
+
+Splits surface regions at feature edges as OpenFOAM's surfacePatch does
+with the `autoPatch` modifier. `system/surfacePatchDict` lists
+`triSurfaceMesh` geometry under `geometry` and, under `surfaces`, a
+modifier for all regions of a surface (`type autoPatch; featureAngle a;`)
+and/or per region (`regions { <name or "regex"> { ... } }`). Each region
+is flood-filled across edges that are not feature edges; with more than
+one zone the zones become new regions `<region><i>`, and the surface is
+written beside the original as `<stem>_patched.<ext>`. OpenFOAM's quirks
+are kept: a zone of a single triangle stays in its old region, and region
+names are matched against the names the surface was read with. The `cut`
+modifier, other geometry types and VTK surfaces are refused. The log and
+the written surfaces match OpenFOAM's. Validated in the `surfacePatch`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## surfaceToPatch
 
 ```bash
