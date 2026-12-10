@@ -259,7 +259,6 @@ HeldField readHeld(const Ctx& c, const std::string& timeName, const std::string&
     }
     io::FieldData& f = h.data;
     if (f.className != cls) io::refuse(kTool, path.string() + ": class " + f.className + " differs from " + cls);
-    const int nc = f.nComponents;
     const bool surface = kindOf(cls) == FieldKind::surface;
     const label nI = c.mesh.nInternalFaces();
     const std::size_t nValues = static_cast<std::size_t>(surface ? nI : c.mesh.nCells);
@@ -289,52 +288,7 @@ HeldField readHeld(const Ctx& c, const std::string& timeName, const std::string&
             h.patches[q] = f.patchValues(q, size);
             continue;
         }
-        // temporalInterpolate links finiteVolume only (no generic patch
-        // fields): other types stop OpenFOAM unless controlDict libs bring
-        // them, and then their read value is not known here.
-        if (!finiteVolumeTypes().count(t))
-            io::refuse(kTool, where + ": patch type " + t + " (not a finiteVolume type; OpenFOAM stops on it" +
-                                  (c.libs ? " unless a controlDict library defines it)" : ")"));
-        std::vector<double> pi;
-        pi.reserve(size * static_cast<std::size_t>(nc));
-        for (label i = 0; i < mp.size; ++i) {
-            const label cell = c.mesh.owner[static_cast<std::size_t>(mp.start + i)];
-            for (int k = 0; k < nc; ++k) pi.push_back(h.internal[static_cast<std::size_t>(cell) * nc + k]);
-        }
-        auto zeroEntry = [&](const char* key) {
-            const std::vector<double> g = io::readPatchEntry(pd.dict, key, nc, size);
-            return std::all_of(g.begin(), g.end(), [](double x) { return x == 0; });
-        };
-        if (t == "zeroGradient") {
-            h.patches[q] = pi;
-        } else if (t == "noSlip") {
-            h.patches[q].assign(size * static_cast<std::size_t>(nc), 0.0);
-        } else if (t == "fixedGradient") {
-            if (!zeroEntry("gradient")) io::refuse(kTool, where + ": fixedGradient with a non-zero gradient");
-            h.patches[q] = pi;
-        } else if (t == "slip") {
-            if (nc != 1) io::refuse(kTool, where + ": slip on a non-scalar field");
-            h.patches[q] = pi;
-        } else if (t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") {
-            if (pd.hasValue && pd.dict.findEntry("gradient", false, false))
-                h.patches[q] = f.patchValues(q, size);
-            else
-                h.patches[q] = pi;
-        } else if (noValuePatchTypes().count(t)) {
-            io::refuse(kTool, where + ": patch type " + t + " (value on read not decoded yet)");
-        } else {
-            // Value from the file, or as OpenFOAM constructs it.
-            io::PatchFieldData copy = pd;
-            writtenForm(copy, pi, nc, mp.size, true, c.wo, where, kTool, name);
-            if (pd.hasValue) {
-                h.patches[q] = f.patchValues(q, size);
-            } else if (copy.hasValue && !copy.valueUniform &&
-                       copy.value.size() == size * static_cast<std::size_t>(nc)) {
-                h.patches[q] = copy.value;
-            } else {
-                io::refuse(kTool, where + ": " + t + " without a value");
-            }
-        }
+        h.patches[q] = patchValueOnRead(f, q, mp, c.mesh.owner, h.internal, c.libs, c.wo, where, kTool);
     }
     return h;
 }

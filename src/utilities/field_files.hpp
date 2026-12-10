@@ -78,9 +78,21 @@ bool controlDictLibs(const std::filesystem::path& root, const std::string& caseD
 // X;" or "nonuniform List<T> " with the list on its own lines and ';' on the
 // next ("nonuniform 0();" when empty). Ends with a new line.
 std::string geometricValueText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& wo);
+// File header as OpenFOAM writes it (arch line in binary headers only, after
+// the class), ending with the divider and one blank line.
+std::string foamFileHeader(const char* cls, const std::string& location, const std::string& name,
+                           const io::WriteOptions& wo);
 // File header of a GeometricField as OpenFOAM writes it at run time (arch
 // in binary headers only), the dimensions entry and two blank lines.
 std::string geometricFieldHeader(const char* cls, const std::string& time, const std::string& name, const char* dims,
                                  const io::WriteOptions& wo);
+
+// The values of non-constraint patch q of a vol field as OpenFOAM holds
+// them after reading it in a utility linking finiteVolume only (no generic
+// patch fields): the file's value, owner cell values for zeroGradient, zero
+// for noSlip, ... Refuses types it cannot decode. `cells`: internal values.
+std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
+                                     const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
+                                     const io::WriteOptions& wo, const std::string& where, const char* tool);
 
 }  // namespace vela::utilities

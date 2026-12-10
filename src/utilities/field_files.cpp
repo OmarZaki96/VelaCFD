@@ -657,9 +657,9 @@ std::string geometricValueText(const std::vector<double>& v, int nc, const char*
     return s + ";\n";
 }
 
-std::string geometricFieldHeader(const char* cls, const std::string& time, const std::string& name, const char* dims,
-                                 const io::WriteOptions& wo) {
-    std::string s = io::fileHeader(cls, time, name, wo);
+std::string foamFileHeader(const char* cls, const std::string& location, const std::string& name,
+                           const io::WriteOptions& wo) {
+    std::string s = io::fileHeader(cls, location, name, wo);
     // OpenFOAM writes the arch line in binary headers only, after the class.
     const std::size_t a = s.find("    arch ");
     if (a != std::string::npos) {
@@ -670,11 +670,72 @@ std::string geometricFieldHeader(const char* cls, const std::string& time, const
             if (c != std::string::npos) s.insert(s.find('\n', c) + 1, archLine);
         }
     }
+    return s;
+}
+
+std::string geometricFieldHeader(const char* cls, const std::string& time, const std::string& name, const char* dims,
+                                 const io::WriteOptions& wo) {
+    std::string s = foamFileHeader(cls, time, name, wo);
     // DimensionedField::writeData: the dimensions entry, then two new lines.
     s += "dimensions      ";
     s += dims;
     s += ";\n\n\n";
     return s;
+}
+
+std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, const Patch& mp,
+                                     const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
+                                     const io::WriteOptions& wo, const std::string& where, const char* tool) {
+    const io::PatchFieldData& pd = f.patches[q];
+    const std::string& t = pd.type;
+    const int nc = f.nComponents;
+    const auto size = static_cast<std::size_t>(mp.size);
+    // The utility links finiteVolume only (no generic patch
+    // fields): other types stop OpenFOAM unless controlDict libs bring
+    // them, and then their read value is not known here.
+    if (!finiteVolumeTypes().count(t))
+        io::refuse(tool, where + ": patch type " + t + " (not a finiteVolume type; OpenFOAM stops on it" +
+                             (libs ? " unless a controlDict library defines it)" : ")"));
+    std::vector<double> pi;
+    pi.reserve(size * static_cast<std::size_t>(nc));
+    for (label i = 0; i < mp.size; ++i) {
+        const label cell = owner[static_cast<std::size_t>(mp.start + i)];
+        for (int k = 0; k < nc; ++k) pi.push_back(cells[static_cast<std::size_t>(cell) * nc + k]);
+    }
+    auto zeroEntry = [&](const char* key) {
+        const std::vector<double> g = io::readPatchEntry(pd.dict, key, nc, size);
+        return std::all_of(g.begin(), g.end(), [](double x) { return x == 0; });
+    };
+    if (t == "zeroGradient") {
+        return pi;
+    } else if (t == "noSlip") {
+        return std::vector<double>(size * static_cast<std::size_t>(nc), 0.0);
+    } else if (t == "fixedGradient") {
+        if (!zeroEntry("gradient")) io::refuse(tool, where + ": fixedGradient with a non-zero gradient");
+        return pi;
+    } else if (t == "slip") {
+        if (nc != 1) io::refuse(tool, where + ": slip on a non-scalar field");
+        return pi;
+    } else if (t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") {
+        if (pd.hasValue && pd.dict.findEntry("gradient", false, false))
+            return f.patchValues(q, size);
+        else
+            return pi;
+    } else if (noValuePatchTypes().count(t)) {
+        io::refuse(tool, where + ": patch type " + t + " (value on read not decoded yet)");
+    } else {
+        // Value from the file, or as OpenFOAM constructs it.
+        io::PatchFieldData copy = pd;
+        writtenForm(copy, pi, nc, mp.size, true, wo, where, tool, f.name);
+        if (pd.hasValue) {
+            return f.patchValues(q, size);
+        } else if (copy.hasValue && !copy.valueUniform && copy.value.size() == size * static_cast<std::size_t>(nc)) {
+            return copy.value;
+        } else {
+            io::refuse(tool, where + ": " + t + " without a value");
+        }
+    }
+    io::refuse(tool, where + ": " + t + " without a value");
 }
 
 }  // namespace vela::utilities

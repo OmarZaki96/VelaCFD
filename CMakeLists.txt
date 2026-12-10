@@ -279,6 +279,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_check.cpp
   src/utilities/foam_format_convert.cpp
   src/utilities/temporal_interpolate.cpp
+  src/utilities/deformed_geom.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp

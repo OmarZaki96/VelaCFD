@@ -207,6 +207,12 @@
 #                 with and without gradient, uniformFixedValue, zeroGradient
 #                 vectors, symmetry), binary with compression and a fixed
 #                 time format, -region; control
+#   deformedGeom  `vela deformedGeom` against deformedGeom: log and every
+#                 written points file after the banner, for the solved
+#                 cavity (lid velocity moves the boundary at time 0) and
+#                 pitzDaily (two factors), binary 12 digits with a time
+#                 without U, compressed, points read from a time directory
+#                 (startFrom latestTime); control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4112,6 +4118,80 @@ PY
     ti region region region -region r1 -divisions 2
     ti regionSpline region region -region r1 -interpolationType spline -fields '("p|U")'
     ti control cavity cavityChanged
+    rm -rf "${S:?}"
+fi
+if selected deformedGeom; then
+    S=$WORK/dg-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1)
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    python3 - "$S/pitzDaily/system/controlDict" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p).read()
+s = s[:s.index('functions')]
+s = re.sub(r'(?m)^endTime .*$', 'endTime 30;', s)
+s = re.sub(r'(?m)^writeInterval .*$', 'writeInterval 10;', s)
+open(p, 'w').write(s)
+PY
+    (cd "$S/pitzDaily" && blockMesh >/dev/null 2>&1 && simpleFoam >/dev/null 2>&1)
+    cp -r "$S/pitzDaily" "$S/binary" && rm "$S/binary/20/U"
+    sed -i 's/^writeFormat .*/writeFormat binary;/; s/^writePrecision .*/writePrecision 12;/' "$S/binary/system/controlDict"
+    cp -r "$S/cavity" "$S/compressed"
+    sed -i 's/^writeCompression .*/writeCompression on;/' "$S/compressed/system/controlDict"
+    # Deformed points in the time directories, the mesh read at the latest.
+    cp -r "$S/cavity" "$S/rerun" && (cd "$S/rerun" && deformedGeom 0.01 >/dev/null 2>&1)
+    sed -i 's/^startFrom .*/startFrom latestTime;/' "$S/rerun/system/controlDict"
+    # Control: VelaCFD's copy has a different first velocity at 0.3.
+    cp -r "$S/cavity" "$S/cavityChanged"
+    python3 - "$S/cavityChanged/0.3/U" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p).read().split('\n')
+k = lines.index('(') + 1
+x = lines[k][1:-1].split()
+lines[k] = '(' + ' '.join(repr(float(v) * 1.5 + 1e-3) for v in x) + ')'
+open(p, 'w').write('\n'.join(lines))
+PY
+    dg() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/$c" "$S/$n.of" && cp -r "$S/$vc" "$S/$n.vela"
+        (cd "$S/$n.of" && deformedGeom "$@" >../$n.of.log 2>&1) ||
+            { echo "FAIL deformedGeom_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" deformedGeom "$@" >../$n.vela.log 2>&1) ||
+            { echo "FAIL deformedGeom_$n: vela failed:"; tail -3 "$S/$n.vela.log"; fail=1; return; }
+        local ok=1
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/$n.of.log") "$S/$n.vela.log" >/dev/null || ok=0
+        python3 - "$S/$n.of" "$S/$n.vela" <<'PY' || ok=0
+import sys, os, gzip
+a, b = sys.argv[1], sys.argv[2]
+def body(p):
+    d = gzip.open(p).read() if p.endswith('.gz') else open(p, 'rb').read()
+    end = b'\\*---------------------------------------------------------------------------*/\n'
+    i = d.find(end)
+    return d[i + len(end):] if d.startswith(b'/*') and i >= 0 else d
+def files(r):
+    return sorted(os.path.relpath(os.path.join(d, f), r) for d, _, fs in os.walk(r) for f in fs)
+fa, fb = files(a), files(b)
+sys.exit(0 if fa == fb and all(body(os.path.join(a, f)) == body(os.path.join(b, f)) for f in fa) else 1)
+PY
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   deformedGeom_$n (must-fail control failed as it should)"
+            else echo "FAIL deformedGeom_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   deformedGeom_$n"
+        else echo "FAIL deformedGeom_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela" "$S/$n.of.log" "$S/$n.vela.log"
+    }
+    dg cavity cavity cavity 0.01
+    dg pitzDaily pitzDaily pitzDaily 0.001
+    dg pitzDailyLarge pitzDaily pitzDaily 1000
+    dg binary binary binary 0.37
+    dg compressed compressed compressed 0.05
+    dg rerun rerun rerun 0.02
+    dg control cavity cavityChanged 0.01
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

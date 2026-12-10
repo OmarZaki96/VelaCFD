@@ -1057,6 +1057,25 @@ and spherical tensor fields are refused before anything is written.
 Validated in the `temporalInterpolate` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## deformedGeom
+
+```bash
+vela deformedGeom [-case <dir>] <factor>
+```
+
+Moves the mesh points by `factor` times the velocity interpolated to the
+points, for every time directory holding `U` (time 0 included), and writes
+`<time>/polyMesh/points`, as OpenFOAM's deformedGeom does. The mesh is read
+at the controlDict start time, every time starts from those points, and the
+interpolation weights stay those of the start mesh, as in OpenFOAM. `U`'s
+patch values are the ones OpenFOAM holds after reading it (finiteVolume patch
+types only). The points are written at `writePrecision` and match OpenFOAM's
+files after the banner. Symmetry, symmetryPlane and wedge patches (OpenFOAM
+constrains their point values), coupled patches, topology in time
+directories and `-region` (which OpenFOAM's deformedGeom does not have) are
+refused. Validated in the `deformedGeom` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash
