@@ -15,6 +15,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/fv/patch_fields.hpp"
@@ -26,6 +27,30 @@ public:
     TurbulentDfsemInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
     ~TurbulentDfsemInletPatchField() override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    struct State;
+
+private:
+    std::unique_ptr<State> s_;
+    label curTimeIndex_ = -1;
+};
+
+}  // namespace vela::fv
+
+namespace vela::fv {
+
+// turbulentDigitalFilterInlet (digital-filter method of Klein et al., and
+// the forward-stepwise variant of Xie and Castro): Gaussian random numbers
+// on a virtual planeDivisions grid over the patch, filtered in time and in
+// the two plane directions, correlated with the Lund-Wu-Squires transform
+// of R and added to UMean, then rescaled to UMean's flow rate. The random
+// stream is v1912's (seed 1234 with isFixedSeed).
+class TurbulentDigitalFilterInletPatchField : public MixedPatchField<Vec3> {
+public:
+    TurbulentDigitalFilterInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    ~TurbulentDigitalFilterInletPatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
 
     struct State;
 

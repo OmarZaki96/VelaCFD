@@ -198,6 +198,17 @@ OpenFOAM v1912 unless noted:
   v1912's inlet to round-off; as in v1912 they are seeded afresh at a
   restart. Serial runs only; `planarInterpolation` and `writeEddies` are
   refused.
+- `turbulentDigitalFilterInlet` (`digitalFilter`/`DFM` and
+  `reducedDigitalFilter`/`forwardStepwise`/`FSM`): Gaussian random numbers
+  on a `planeDivisions` grid, filtered over `L` (time steps and grid cells),
+  correlated with the Lund-Wu-Squires factor of `R` and added to `UMean`,
+  rescaled to `UMean`'s flow rate. v1912's random stream (seed 1234) and
+  quirks are kept: face i takes the grid cell of patch point i; the
+  forward-stepwise blend has no effect (v1912 assigns it to a temporary);
+  `isContinuous` writes the random boxes for restarts. Where v1912 would
+  read past its grid (a patch point on the far edge), the face takes the
+  last grid row and a notice says so. Serial runs only; `nearestCell`
+  mapping of `constant/boundaryData` only.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,

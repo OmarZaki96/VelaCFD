@@ -430,7 +430,7 @@ estimate = 90
 
 [[gate]]
 name = "turbulentInflow"
-title = "Synthetic-turbulence inlets (turbulentDFSEMInlet) against OpenFOAM"
+title = "Synthetic-turbulence inlets (turbulentDFSEMInlet, turbulentDigitalFilterInlet) against OpenFOAM"
 shard = "solvers-2"
 script = "tests/solvers/turbulent_inflow_validation.sh"
 estimate = 40

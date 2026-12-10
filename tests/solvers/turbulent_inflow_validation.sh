@@ -13,6 +13,22 @@
 #   inlineDFSEM   the same mesh, laminar, backward, 10 steps: R, L and U given in
 #                 the condition (R with off-diagonal stresses), d 2,
 #                 nCellPerEddy 2
+#   channelDFM    the channel as one block (8 x 46 x 16, the tutorial's
+#                 wall grading), LES, Euler, 6 steps: inlet
+#                 turbulentDigitalFilterInlet (digitalFilter, Gaussian
+#                 filters) with R and UMean from the channel395DFSEM
+#                 boundaryData; restart from OpenFOAM's 0.012
+#   inlineFSM     the same mesh, laminar, Euler, 6 steps:
+#                 reducedDigitalFilter with uniform R and UMean,
+#                 isContinuous (the restart from 0.012 reads the written
+#                 random-number boxes). v1912's forward-stepwise blend
+#                 assigns to a temporary and changes nothing; VelaCFD
+#                 does the same
+#
+# The one-block mesh keeps v1912's digital filter on its grid: it locates
+# face i by patch point i, and with the tutorial's two-block inlet some of
+# those points lie on the far edge, where v1912 reads past its random
+# numbers (undefined; it aborts here).
 #
 # The fields of the last time are compared: the largest difference below
 # 1e-8 times the largest value of the reference. Must-fail control: a
@@ -118,6 +134,82 @@ endOf[inlineDFSEM]=0.04
 fieldsOf[inlineDFSEM]="U p"
 controlOf[inlineDFSEM]="0/U boundaryField/inlet/R uniform (1 0.1001 0.05 0.5 0.02 0.4)"
 
+# oneBlock <dir>: the channel's two blocks merged into one (same grading).
+oneBlock() {
+    python3 - "$1/system/blockMeshDict" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i, j = s.index('blocks'), s.index('edges')
+s = s[:i] + """blocks
+(
+    hex ( 0  1  3  4  6  7  9 10) (8 46 16) simpleGrading (1 ((0.5 0.5 25)(0.5 0.5 0.04)) 1)
+);
+
+""" + s[j:]
+for a, b in (('((1 2 5 0)(2 3 4 5))', '((1 3 4 0))'), ('((6 11 8 7)(11 10 9 8))', '((6 10 9 7))'),
+             ('((0 5 11 6)(5 4 10 11))', '((0 4 10 6))'), ('((1 7 8 2)(2 8 9 3))', '((1 7 9 3))')):
+    assert a in s
+    s = s.replace(a, b)
+open(p, 'w').write(s)
+PY
+    (cd "$1" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed in $1"; exit 1; }
+}
+
+# --- channelDFM ----------------------------------------------------------------
+c="$WORK/channelDFM"
+channel "$c" 0.024 3
+fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+oneBlock "$c"
+# The channel395DFSEM profiles (R, and U as UMean).
+cp "$c/constant/boundaryData/inlet/0/U" "$c/constant/boundaryData/inlet/0/UMean"
+cat > "$c/inlet.txt" <<'EOF'
+{
+    type                turbulentDigitalFilterInlet;
+    variant             digitalFilter;
+    planeDivisions      ( 20 12 );
+    L                   ( 0.78035508 0.31085352 0.342261 0.1728125 0.171875
+                          0.22459375 0.172787596 0.171889998 0.224578995 );
+    patchNormalSpeed    20.133;
+    value               uniform (17.55 0 0);
+}
+EOF
+fd -entry boundaryField/inlet -set "$(cat "$c/inlet.txt")" "$c/0/U"
+cases+=(channelDFM)
+appOf[channelDFM]=pimpleFoam
+endOf[channelDFM]=0.024
+fieldsOf[channelDFM]="U p k nut"
+restartOf[channelDFM]=0.012
+controlOf[channelDFM]="0/U boundaryField/inlet/modelConst -1.57"
+
+# --- inlineFSM -----------------------------------------------------------------
+c="$WORK/inlineFSM"
+channel "$c" 0.024 3
+fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+fd -entry simulationType -set laminar "$c/constant/turbulenceProperties"
+oneBlock "$c"
+rm -rf "$c/constant/boundaryData"
+cat > "$c/inlet.txt" <<'EOF'
+{
+    type                turbulentDigitalFilterInlet;
+    variant             reducedDigitalFilter;
+    planeDivisions      ( 10 24 );
+    L                   ( 0.5 0.3 0.3 0.2 0.2 0.25 0.2 0.2 0.25 );
+    patchNormalSpeed    12;
+    R                   uniform (2 0.3 0.1 1 0.05 0.8);
+    UMean               uniform (12 0 0);
+    isContinuous        true;
+    value               uniform (12 0 0);
+}
+EOF
+fd -entry boundaryField/inlet -set "$(cat "$c/inlet.txt")" "$c/0/U"
+cases+=(inlineFSM)
+appOf[inlineFSM]=pimpleFoam
+endOf[inlineFSM]=0.024
+fieldsOf[inlineFSM]="U p"
+restartOf[inlineFSM]=0.012
+controlOf[inlineFSM]="0/U boundaryField/inlet/planeDivisions (10 25)"
+
 # --- run and compare ----------------------------------------------------------
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
 fail=0
@@ -133,7 +225,7 @@ for name in "${cases[@]}"; do
     (cd "$c" && $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
-    grep -h "seeded" "$c/log.$app" "$v/log.vela" | sed 's/^/  /'
+    grep -h "seeded" "$c/log.$app" "$v/log.vela" | sed 's/^/  /'  || true
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-8 ${fieldsOf[$name]} || fail=1
     if [ -n "${restartOf[$name]:-}" ]; then
         # Restart from OpenFOAM's written state, compared with an OpenFOAM
