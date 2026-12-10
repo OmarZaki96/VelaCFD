@@ -12,8 +12,11 @@
 //
 // Ignored with a warning: #includeFunc / #includeModel (function objects and
 // run-time models are not part of the core solver yet).
-// Rejected with a clear error: #calc, #codeStream, #eval and other
-// directives that need code compilation or expression evaluation.
+// #codeStream compiles its code against VelaCFD's OpenFOAM-style interface
+// and reads what it writes (vela/io/code_stream.hpp); #eval evaluates
+// expressions inside entries.
+// Rejected with a clear error: #calc and other directives that need code
+// compilation or expression evaluation.
 #pragma once
 
 #include <string>

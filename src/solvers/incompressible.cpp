@@ -219,6 +219,11 @@ public:
     }
     bool postProcessing() const override { return s().postProcessing_; }
     void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
+    bool setDeltaT(double dt) override {
+        s().time_->setDeltaT(dt, true);
+        return true;
+    }
+    double endTime() const override { return s().time_->endTime(); }
     void requestStop(StopAt when) override {
         if (s().stopRequested_ && when != StopAt::now) return;
         s().stopRequested_ = true;
@@ -229,6 +234,9 @@ public:
     const fv::volScalarField* rho() const override { return s().densityField(); }
     const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
+    std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
+        return s().hydrostaticPressure(r);
+    }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s().linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).

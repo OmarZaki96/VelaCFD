@@ -169,7 +169,7 @@ WaveSurfacePressurePatchField::WaveSurfacePressurePatchField(const FvContext& ct
                                                              const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, spec, "waveSurfacePressure") {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "waveSurfacePressure");
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": waveSurfacePressure needs a value");
     phiName_ = word(d, "phi", "phi");
     zetaName_ = word(d, "zeta", "zeta");
@@ -236,7 +236,7 @@ void WaveSurfacePressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
 // ---------------------------------------- pressureInletOutletParSlipVelocity
 namespace {
 PatchFieldSpec<Vec3> parSlipSpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s) {
-    if (s.value.empty())
+    if (s.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                  ": pressureInletOutletParSlipVelocity needs a value");
     s.refValue = s.value;
@@ -273,7 +273,8 @@ FixedNormalInletOutletVelocityPatchField::FixedNormalInletOutletVelocityPatchFie
     : PatchField<Vec3>(ctx, patchi) {
     const std::string t = "fixedNormalInletOutletVelocity";
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, t);
-    if (spec.value.empty()) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs a value");
+    if (spec.value.empty() && size_ > 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs a value");
     phiName_ = word(d, "phi", "phi");
     if (!d.found("fixTangentialInflow"))
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs fixTangentialInflow");

@@ -14,7 +14,16 @@ enum VelaCodedKind {
     VELA_CODED_MIXED = 1,        // codedMixed: updateCoeffs()
     VELA_CODED_ADD_SUP = 2,      // codedSource: addSup(eqn, fieldi)
     VELA_CODED_CONSTRAIN = 3,    // codedSource: setValue/constrain(eqn, fieldi)
-    VELA_CODED_CORRECT = 4       // codedSource: correct(field)
+    VELA_CODED_CORRECT = 4,      // codedSource: correct(field)
+    // coded function object: the object is created by FO_READ (its
+    // constructor runs codeRead), kept in *instance, and deleted by
+    // FO_DESTROY.
+    VELA_CODED_FO_READ = 5,
+    VELA_CODED_FO_EXECUTE = 6,
+    VELA_CODED_FO_WRITE = 7,
+    VELA_CODED_FO_END = 8,
+    VELA_CODED_FO_DESTROY = 9,
+    VELA_CODED_STREAM = 10  // #codeStream in a dictionary
 };
 
 struct VelaCodedContext {
@@ -58,6 +67,45 @@ struct VelaCodedContext {
     void (*reduce)(double* values, int n, int op);
     char* error;  // set on failure (nul-terminated, errorSize bytes)
     int errorSize;
+
+    // Function objects: the mesh (C and V above), its boundary and the
+    // fields of the run, through VelaCFD callbacks on `host`.
+    void* host;
+    void** instance;
+    long nBoundaryFaces;
+    const double* boundaryCf;  // 3 per boundary face
+    const double* boundarySf;  // 3 per boundary face
+    int nPatches;
+    const char* const* patchNames;
+    const char* const* patchTypes;
+    const long* patchStart;  // offset in the boundary faces
+    const long* patchSize;
+    // A field of the run: 0 if absent; else nComponents (1, 3), the cell
+    // values (nCells), the boundary values (nBoundaryFaces) and the 7
+    // dimension exponents. The pointers stay valid until the call returns.
+    int (*lookupField)(void* host, const char* name, int* nComponents, const double** cells, const double** boundary,
+                       const double** dims);
+    // Writes a volume field to the current time directory (calculated
+    // patches, constraint patches keep their type); 0 on failure.
+    // runField 1: a field of the run, stored there (cells and boundary)
+    // and written with its own boundary conditions.
+    int (*writeField)(void* host, const char* name, int nComponents, const double* cells, const double* boundary,
+                      const double* dims, int runField);
+    // Stores cell values in a field of the run and evaluates its boundary
+    // conditions; the new boundary values (nBoundaryFaces) go to boundary.
+    // 0 if there is no such field.
+    int (*storeField)(void* host, const char* name, int nComponents, const double* cells, double* boundary);
+    void (*setDeltaT)(void* host, double deltaT);
+    // Time to user time (toUser 1) or back (0): crank angle in engines.
+    double (*userTime)(void* host, double t, int toUser);
+    // Text of an entry of the function object's dictionary (codeRead's
+    // dict), or null.
+    const char* (*dictEntry)(void* host, const char* key);
+    double endTime;
+
+    // #codeStream: the text written to os, and the digits of its scalars.
+    void (*streamOut)(void* host, const char* text);
+    int streamPrecision;
 };
 }
-#define VELA_CODED_ABI 2
+#define VELA_CODED_ABI 4

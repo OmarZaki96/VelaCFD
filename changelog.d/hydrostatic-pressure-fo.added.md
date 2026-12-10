@@ -1,0 +1,1 @@
+- `hydrostaticPressure` function object (v1912 `libinitialisationFunctionObjects`): hydrostatic initialisation of p_rgh, p and rho from `ph_rgh` in the buoyant solvers, compressible and incompressible thermo, `pRef none`/`pInf`, `reInitialise`; validated against v1912 on hotRoom (`tests/functionObjects/hydrostatic_validation.sh`).

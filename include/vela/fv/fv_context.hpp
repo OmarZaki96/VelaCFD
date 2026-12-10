@@ -209,6 +209,13 @@ public:
     const std::map<std::string, const VolField<Vec3>*>& vectorFields() const { return vectors_; }
     const std::map<std::string, const VolField<Tensor>*>& tensorFields() const { return tensors_; }
 
+    // The flux of a coupled region on the patch sampled by a mapped patch
+    // (mappedFlowRate's nbrPhi): one value per face of `patchi`, host
+    // values. Set by the solver that owns the coupled region.
+    using MappedFluxFn = std::function<std::vector<double>(label patchi, const std::string& nbrPhi)>;
+    void setMappedFlux(MappedFluxFn f) { mappedFlux_ = std::move(f); }
+    const MappedFluxFn& mappedFlux() const { return mappedFlux_; }
+
     // The thermophysicalProperties dictionary of the solver's thermo, for
     // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
     void setThermoDict(const io::Dictionary* d) { thermoDict_ = d; }
@@ -246,6 +253,7 @@ public:
     const std::string& startTimeName() const { return startTimeName_; }
 
 private:
+    MappedFluxFn mappedFlux_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
     const PolyMesh* polyMesh_ = nullptr;
     std::string dataDir_, startTimeName_;
