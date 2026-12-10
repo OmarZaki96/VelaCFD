@@ -293,8 +293,7 @@ void EddyViscosity::patchInternalStart(fv::volScalarField& psi, const std::vecto
     for (label i : patches) {
         const label bs = psi.patchField(i).boundaryStart(), n = psi.patchField(i).size();
         const label nIn = v.m.nInternalFaces;
-        parallel_for(
-            n, VELA_LAMBDA(label j) { pb[bs + j] = pi[v.m.owner[nIn + bs + j]]; });
+        parallel_for(n, VELA_LAMBDA(label j) { pb[bs + j] = pi[v.m.owner[nIn + bs + j]]; });
     }
 }
 
@@ -516,12 +515,15 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             const std::vector<double> z0 = io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
             for (std::size_t j = 0; j < n; ++j)
                 z0H[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(z0[j]);
+        } else if (nt == "nutkFilmWallFunction") {
+            const io::Dictionary& d = nutData_.patches[i].dict;
+            nutkFilmPatches_.push_back({pi, coeff(d, "B", scalar(5.5)), coeff(d, "yPlusCrit", scalar(11.05))});
         } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
             throw std::runtime_error(model + ": nut boundary condition " + nt + " on patch " + patches[i].name +
                                      " is not implemented (use nutkWallFunction, nutkRoughWallFunction,"
                                      " nutkAtmRoughWallFunction,"
                                      " nutUWallFunction, nutURoughWallFunction, nutUBlendedWallFunction,"
-                                     " nutUSpaldingWallFunction or nutLowReWallFunction)");
+                                     " nutUSpaldingWallFunction, nutkFilmWallFunction or nutLowReWallFunction)");
         } else {
             continue;
         }
@@ -557,6 +559,7 @@ void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
     for (const URough& r : nutURoughPatches_) nutUWallFunction(r.patch, true);
     if (!nutkRoughPatches_.empty()) nutkRoughWallFunction(k);
     if (!nutkAtmRoughPatches_.empty()) nutkAtmRoughWallFunction(k);
+    if (!nutkFilmPatches_.empty()) nutkFilmWallFunction(k);
     scalar* nb = nut_.boundary().data();
     for (label pi : nutLowRePatches_) {
         const Patch& p = nut_.context().patches()[pi];
@@ -680,6 +683,52 @@ void EddyViscosity::nutUWallFunction(label patchi, bool rough) {
             }
             nb[b] = nut;
         });
+}
+
+void EddyViscosity::nutkFilmWallFunction(const fv::volScalarField& k) {
+    const FvMeshView m = nut_.context().mesh().view();
+    const scalar* ki = k.internal().data();
+    const scalar nu0 = nu_;
+    const scalar* vf = nuFaces();
+    const scalar* y = wall_.y.data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    scalar* nb = nut_.boundary().data();
+    const scalar kappa = wf_.kappa;
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    // Without a film (or before its first step) the mass is zero.
+    Array<scalar> zero;
+    const scalar* mw = wallMass_;
+    if (!mw) {
+        zero = Array<scalar>(m.nFaces - m.nInternalFaces);
+        fillArray(zero, zero.size(), scalar(0));
+        mw = zero.data();
+    }
+    for (const KFilm& kf : nutkFilmPatches_) {
+        const Patch& p = nut_.context().patches()[kf.patch];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        const scalar B = kf.B, crit = kf.yPlusCrit;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label f = start + i, b = bstart + i, c = m.owner[f];
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                const scalar ut = Cmu25 * std::sqrt(ki[c]);
+                const scalar yPlus = y[b] * ut / nu;
+                const scalar mStar = mw[b] / (y[b] * ut);
+                scalar factor;
+                if (yPlus > crit) {
+                    const scalar e = std::exp(minS(scalar(50), B * mStar));
+                    factor = mStar / (e * std::pow(yPlus, mStar / kappa) - scalar(1) + rootVSmall);
+                } else {
+                    const scalar e = std::exp(minS(scalar(50), mStar));
+                    factor = mStar / (e * yPlus - scalar(1) + rootVSmall);
+                }
+                const scalar uTau = std::sqrt(maxS(scalar(0), magGradU * ut * factor));
+                nb[b] = maxS(scalar(0), uTau * uTau / (magGradU + rootVSmall) - nu);
+            });
+    }
 }
 
 void EddyViscosity::nutUTabulatedWallFunction(label patchi) {

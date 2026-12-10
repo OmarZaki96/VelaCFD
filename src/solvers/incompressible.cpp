@@ -247,6 +247,9 @@ public:
     bool populationBalance(const std::string& name, functionObjects::PopulationBalanceView& out) const override {
         return s().populationBalanceView(name, out);
     }
+    std::string hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) override {
+        return s().hydrostaticPressure(r);
+    }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s().linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
