@@ -24,6 +24,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/table_file.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -499,81 +500,28 @@ private:
 struct MotionTable {
     std::vector<double> t;
     std::vector<std::array<Vec3, 3>> v;
-    // Catmull-Rom spline in each interval's local parameter, the missing
-    // neighbour at either end extrapolated linearly (as OpenFOAM v1912
-    // interpolates this table); clamped outside the table.
+    // The spline of table_file.hpp; clamped outside the table.
     std::array<Vec3, 3> at(double time) const {
         const std::size_t n = t.size();
         if (n == 1 || time <= t.front()) return v.front();
         if (time >= t.back()) return v.back();
-        const std::size_t i = static_cast<std::size_t>(std::upper_bound(t.begin(), t.end(), time) - t.begin()) - 1;
-        const scalar s = static_cast<scalar>((time - t[i]) / (t[i + 1] - t[i]));
+        scalar s = 0;
+        const std::size_t i = tableInterval(t, time, s);
         std::array<Vec3, 3> r;
         for (int k = 0; k < 3; ++k) {
             const Vec3 y1 = v[i][k], y2 = v[i + 1][k];
             const Vec3 y0 = i > 0 ? v[i - 1][k] : scalar(2) * y1 - y2;
             const Vec3 y3 = i + 2 < n ? v[i + 2][k] : scalar(2) * y2 - y1;
-            r[k] = scalar(0.5) *
-                   (scalar(2) * y1 + (y2 - y0) * s + (scalar(2) * y0 - scalar(5) * y1 + scalar(4) * y2 - y3) * (s * s) +
-                    (scalar(3) * y1 - y0 - scalar(3) * y2 + y3) * (s * s * s));
+            r[k] = catmullRom(y0, y1, y2, y3, s);
         }
         return r;
     }
 };
 
-std::string expandCasePath(std::string p, const std::string& caseDir) {
-    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
-        const std::size_t i = p.find(var);
-        if (i != std::string::npos) p.replace(i, std::strlen(var), caseDir);
-    }
-    for (const char* var : {"<constant>", "<system>"}) {
-        const std::size_t i = p.find(var);
-        if (i != std::string::npos)
-            p.replace(i, std::strlen(var), caseDir + "/" + std::string(var + 1, std::strlen(var) - 2));
-    }
-    if (!p.empty() && p[0] != '/') p = caseDir + "/" + p;
-    return p;
-}
-
 // ((t ((ax ay az) (wx wy wz) (dwx dwy dwz))) ...): ten numbers per row,
 // optionally after a FoamFile header.
 MotionTable readMotionTable(const std::string& path, const std::string& where) {
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error(where + ": cannot open " + path);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string text = ss.str();
-    if (const std::size_t h = text.find("FoamFile"); h != std::string::npos) {
-        const std::size_t close = text.find('}', h);
-        if (close != std::string::npos) text.erase(0, close + 1);
-    }
-    std::vector<double> nums;
-    std::size_t i = 0;
-    while (i < text.size()) {
-        if (text.compare(i, 2, "//") == 0) {
-            i = text.find('\n', i);
-            if (i == std::string::npos) break;
-            continue;
-        }
-        if (text.compare(i, 2, "/*") == 0) {
-            i = text.find("*/", i);
-            if (i == std::string::npos) break;
-            i += 2;
-            continue;
-        }
-        const char c = text[i];
-        if (std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.') {
-            char* end = nullptr;
-            const double x = std::strtod(text.c_str() + i, &end);
-            if (end == text.c_str() + i) throw std::runtime_error(where + ": bad number in " + path);
-            nums.push_back(x);
-            i = static_cast<std::size_t>(end - text.c_str());
-            continue;
-        }
-        if (!std::isspace(static_cast<unsigned char>(c)) && c != '(' && c != ')')
-            throw std::runtime_error(where + ": unexpected '" + std::string(1, c) + "' in " + path);
-        ++i;
-    }
+    const std::vector<double> nums = readTableNumbers(path, where);
     if (nums.empty() || nums.size() % 10 != 0)
         throw std::runtime_error(where + ": " + path + " must hold rows (t ((ax ay az) (wx wy wz) (dwx dwy dwz)))");
     MotionTable m;

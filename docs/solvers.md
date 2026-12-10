@@ -204,7 +204,12 @@ Motion functions: `rotatingMotion` (constant `omega`), `linearMotion`
 (`velocity`), `oscillatingLinearMotion` (`amplitude`, `omega`),
 `oscillatingRotatingMotion` (`origin`, `omega`, `amplitude` in degrees about
 x, y and z, applied as Rx Ry Rz), `SDA` (ship roll about x through `CofG`
-with sway and heave, scaled by `lamda`) and `multiMotion` (sub-dictionaries
+with sway and heave, scaled by `lamda`), `tabulated6DoFMotion` (`CofG` and
+`timeDataFileName`, a file of rows `(t ((x y z) (rx ry rz)))`: a translation
+and Euler angles in degrees applied as Rx Ry Rz about `CofG`, interpolated in
+time with v1912's spline, Catmull-Rom in each interval with the end
+neighbours extrapolated linearly; a time outside the table is an error) and
+`multiMotion` (sub-dictionaries
 each naming a function, composed so that the last listed acts first). The
 coefficients may sit in a `<function>Coeffs` sub-dictionary. The moved points
 of the sloshingTank2D (SDA) and testTubeMixer (multiMotion) tutorials match

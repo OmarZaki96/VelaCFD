@@ -122,6 +122,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp
+  src/fv/table_file.cpp
   src/fv/overset.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp

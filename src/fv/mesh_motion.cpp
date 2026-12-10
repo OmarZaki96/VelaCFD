@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "vela/fv/function1.hpp"
+#include "vela/fv/table_file.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -222,6 +223,57 @@ private:
     scalar lamda_, rollAmax_, rollAmin_, heaveA_, swayA_, q_, tp_, tpn_, dTi_, dTp_;
 };
 
+// tabulated6DoFMotion: translation and Euler angles (degrees, R = Rx Ry Rz)
+// about CofG from timeDataFileName, rows (t ((x y z) (rx ry rz))),
+// interpolated with the table spline (table_file.hpp); times outside the
+// table are an error, as in v1912.
+class Tabulated6DoFMotion : public SolidBodyMotionFunction {
+public:
+    Tabulated6DoFMotion(const io::Dictionary& d, const std::string& caseDir) : cofg_(d.get<Vec3>("CofG")) {
+        if (caseDir.empty())
+            io::refuse("dynamicMesh", d.path() + ": tabulated6DoFMotion inside multiMotion is not supported yet");
+        const std::string file = expandCasePath(d.get<std::string>("timeDataFileName"), caseDir);
+        const std::vector<double> nums = readTableNumbers(file, d.path());
+        if (nums.size() < 14 || nums.size() % 7 != 0)
+            throw std::runtime_error(d.path() + ": " + file +
+                                     " must hold at least two rows (t ((x y z) (rx ry rz)))");
+        for (std::size_t r = 0; r < nums.size(); r += 7) {
+            if (!t_.empty() && nums[r] <= t_.back())
+                throw std::runtime_error(d.path() + ": times in " + file + " must increase");
+            t_.push_back(nums[r]);
+            auto v = [&](std::size_t k) { return static_cast<scalar>(nums[r + k]); };
+            x_.push_back(Vec3{v(1), v(2), v(3)});
+            a_.push_back(Vec3{v(4), v(5), v(6)});
+        }
+    }
+    RigidTransform transformation(double time) const override {
+        if (time < t_.front())
+            throw std::runtime_error("tabulated6DoFMotion: current time (" + std::to_string(time) +
+                                     ") is less than the minimum in the data table (" + std::to_string(t_.front()) +
+                                     ")");
+        if (time > t_.back())
+            throw std::runtime_error("tabulated6DoFMotion: current time (" + std::to_string(time) +
+                                     ") is greater than the maximum in the data table (" +
+                                     std::to_string(t_.back()) + ")");
+        scalar s = 0;
+        const std::size_t i = tableInterval(t_, time, s);
+        const Vec3 x = tableSpline(x_, i, s);
+        const Vec3 a = tableSpline(a_, i, s) * scalar(M_PI / 180.0);
+        RigidTransform r;
+        r.R = product(quaternionRotation(Vec3{1, 0, 0}, a.x),
+                      product(quaternionRotation(Vec3{0, 1, 0}, a.y), quaternionRotation(Vec3{0, 0, 1}, a.z)));
+        r.general = true;
+        r.origin = cofg_;
+        r.translation = x;
+        return r;
+    }
+
+private:
+    Vec3 cofg_{};
+    std::vector<double> t_;
+    std::vector<Vec3> x_, a_;
+};
+
 // multiMotion: the listed motions composed, the last applied first:
 // x -> f1(f2(...fn(x))).
 class MultiMotion : public SolidBodyMotionFunction {
@@ -273,18 +325,20 @@ RigidTransform DrivenLinearMotion::transformation(double) const {
 }
 
 std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std::string& type,
-                                                                      const io::Dictionary& dict) {
+                                                                      const io::Dictionary& dict,
+                                                                      const std::string& caseDir) {
     const io::Dictionary& c = coeffs(dict, type);
     if (type == "rotatingMotion") return std::make_unique<RotatingMotion>(c);
     if (type == "linearMotion") return std::make_unique<LinearMotion>(c);
     if (type == "oscillatingLinearMotion") return std::make_unique<OscillatingLinearMotion>(c);
     if (type == "oscillatingRotatingMotion") return std::make_unique<OscillatingRotatingMotion>(c);
     if (type == "SDA") return std::make_unique<SdaMotion>(c);
+    if (type == "tabulated6DoFMotion") return std::make_unique<Tabulated6DoFMotion>(c, caseDir);
     if (type == "multiMotion") return std::make_unique<MultiMotion>(c);
     if (type == "drivenLinearMotion") return std::make_unique<DrivenLinearMotion>(dict);
     io::refuse("dynamicMesh", dict.path() + "/solidBodyMotionFunction: " + type +
                                   " is not supported yet (rotatingMotion, linearMotion, oscillatingLinearMotion, "
-                                  "oscillatingRotatingMotion, SDA, multiMotion and, in a list of motion solvers, "
+                                  "oscillatingRotatingMotion, SDA, tabulated6DoFMotion, multiMotion and, in a list of motion solvers, "
                                   "drivenLinearMotion are)");
     return nullptr;
 }
@@ -466,7 +520,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
                 if (pointIn[p]) pts.push_back(p);
             }
             const std::string fn = zd->get<std::string>("solidBodyMotionFunction");
-            auto fun = SolidBodyMotionFunction::New(fn, *zd);
+            auto fun = SolidBodyMotionFunction::New(fn, *zd, caseDir_);
             desc += (first ? "" : ", ") + fn + " of " + std::to_string(pts.size()) + " points (cellZone " + zone + ")";
             if (first) {
                 moving_ = std::move(pts);
@@ -534,7 +588,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         if (pointIn[p]) moving_.push_back(p);
     }
     const std::string fn = c.get<std::string>("solidBodyMotionFunction");
-    function_ = SolidBodyMotionFunction::New(fn, c);
+    function_ = SolidBodyMotionFunction::New(fn, c, caseDir_);
     description_ = "solidBody " + fn + " of " + std::to_string(moving_.size()) + " points" +
                    (zone.empty() || zone == "none" ? std::string() : " (cellZone " + zone + ")");
     if (solver != "solidBody") {

@@ -368,6 +368,16 @@ c="$WORK/testTubeMixer"
 dymTutorial testTubeMixer "$c" 0.02 0.0001
 cases+=("testTubeMixer 0.02")
 aliased[testTubeMixer]=1
+# sloshingTank3D6DoF: the 3-D tank moved by tabulated6DoFMotion (its
+# constant/6DoF.dat of translations and Euler angles about CofG, spline
+# interpolated in time).
+c="$WORK/sloshingTank3D6DoF"
+dymTutorial sloshingTank3D6DoF "$c" 0.2 0.01
+cases+=("sloshingTank3D6DoF 0.2")
+aliased[sloshingTank3D6DoF]=1
+# The water viscosity barely acts in 0.2 s: a tighter tolerance lets the
+# must-fail control see it (the codes agree to ~1e-11).
+tolerance[sloshingTank3D6DoF]=1e-9
 
 # floatingObject (RAS tutorial): a floating box moved by the flow under the
 # fluid force on its patch, its weight and moveMeshOuterCorrectors (3 outer
