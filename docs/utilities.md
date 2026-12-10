@@ -11,6 +11,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
 | `vela mapFields` | mapFields | done (`-consistent`) |
 | `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight) |
+| `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
 | `vela checkMesh` | checkMesh | done (default checks) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
 | `vela topoSet` | topoSet | done |
@@ -1406,6 +1407,48 @@ files standing in for the snappyHexMesh meshes), kEpsilon and laminar
 variants with pattern/group selectors and extra caseProperties entries,
 `-parallel`, three cases both tools stop on, and a must-fail control: all
 identical.
+
+## PDRsetFields
+
+```bash
+vela PDRsetFields [-case <dir>] [-dict <file>] [-time <name>] [-dry-run]
+```
+
+Prepares a PDRFoam case from obstacle dictionaries, as OpenFOAM v1912's
+PDRsetFields does. `system/PDRsetFieldsDict` names the obstacle files
+(`obsFileDir`, `obsFileNames`; `<case>` is expanded) and the options
+(`overlaps`, `Cb_r`, `Cd_s`, `blockedFacePar`, `two_d`, `yCyclic`,
+`newFields`, `outerCombFac`, `deluge`, `UPatchBc` and the rest). Each
+obstacle file holds groups (`groupId`, `locations`, `enabled`, `scale`)
+of `box`, `cyl`/`cylinder`, `diag`/`diagbeam`, `wallbeam`,
+`grating`/`grate`, `louver`/`louvre` and `patch` obstacles. The tool
+places and trims the obstacles to the PDRblock of
+`system/PDRblockMeshDict`, writes them to `VTK/Obstacles.vtp`, adds the
+block/cylinder, block/block and triple intersection blocks, and
+accumulates porosity, area blockage, drag, obstacle counts and length
+scales on the i-j-k grid. It writes the PDRFoam fields of the time
+directory (`betav`, `Lobs`, `Aw`, `CR`, `CT`, `Nv`, `nsv`, `Bv`, `betai`,
+`Blong`, `Ep`, uniform `b`, `k`, `epsilon`, ...), the blocked face and cell
+sets, `system/PDRMeshDict` and `panelList`, all laid out as OpenFOAM
+writes them. The v1912 arithmetic is kept as it is, including its
+order-dependent scratch arrays and the cuboid trim that measures the
+overhang from the obstacle origin.
+
+The legacy obstacle and mesh tables (`-legacy`, `legacyObsSpec`,
+`legacyMeshSpec`), an `outer` region, a missing time directory (where
+OpenFOAM silently writes no fields) and a mesh in a time directory are
+refused.
+
+### Validation
+
+The `PDRsetFields` section of `tests/utilities/mesh_conversion_validation.sh`
+compares every written file, the log and the VTK obstacles byte for byte
+for the simplePipeCage tutorial and synthetic obstacle sets
+(`tests/utilities/make_pdr_case.py`). The sets cover overlapping, porous and
+partly outside boxes, gratings, x/y/z cylinders, diagonal beams, patches,
+louvres, groups and every option, plus `-time`, `-dry-run` and no
+obstacles: all identical. It also runs a must-fail control and three cases
+both tools reject.
 
 ## PDRblockMesh
 

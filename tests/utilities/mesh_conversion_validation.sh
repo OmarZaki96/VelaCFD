@@ -160,6 +160,15 @@
 #                 pitzDaily after 15 simpleFoam iterations: every target file
 #                 to 1e-10 (uniform and nonuniform forms of equal values
 #                 match)
+#   PDRsetFields  synthetic obstacle sets on a graded PDRblockMesh
+#                 (tests/utilities/make_pdr_case.py): overlapping, porous
+#                 and partly outside boxes, wall beams, gratings, x/y/z
+#                 cylinders crossing boxes, diagonal beams (one made a box),
+#                 rectangular patches and louvres, groups with locations,
+#                 scale and disabled entries; every PDRsetFieldsDict option,
+#                 -time, -dry-run, no obstacles and the simplePipeCage
+#                 tutorial: every written file, the log and the VTK
+#                 obstacles byte for byte
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -175,7 +184,11 @@
 # setExprBoundaryFields with pos().y()*2.0001 in VelaCFD's dictionary,
 # and writeMeshObj with one point moved by 1e-9 in VelaCFD's mesh, and
 # mapFieldsPar from a source with one value changed by 1e-6 in VelaCFD's
-# copy must FAIL. mapFieldsPar -subtract with an empty patch and a source
+# copy, and PDRsetFields with one box moved by 1e-4 in VelaCFD's obstacle
+# file must FAIL. PDRsetFields with an unknown obstacle type, a
+# non-integer diagonal beam width or a louvre of non-zero thickness must
+# fail in both; -legacy, legacyObsSpec, a missing time directory, a mesh in
+# a time directory and -parallel must stop VelaCFD. mapFieldsPar -subtract with an empty patch and a source
 # patch missing from the target must fail in both. Field
 # references, a logical field value and pow() of a dimensioned base must
 # fail in both. Refusals: binary Gmsh files,
@@ -1987,6 +2000,125 @@ if selected mapFieldsPar; then
     mk mesh "$M/longer" 7 6 4 0.4 1.5 && mesh "$M/longer"
     CONV_BASE=$M/longer refused mapFieldsPar_uncoveredPatch mapFieldsPar "$M/src" -consistent
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/mfp"
+fi
+
+# Runs OpenFOAM's and VelaCFD's PDRsetFields in copies <name>.of / <name>.vela
+# of a meshed case and compares every written file (fields, sets,
+# PDRMeshDict, panelList; logs skipped), the log from "Reading
+# PDRsetFieldsDict" on and VTK/Obstacles.vtp byte for byte. expect = pass |
+# fail | bothfail. PDR_EDIT runs in VelaCFD's copy first.
+pdr_pair() {  # name case expect args...
+    local name=$1 base=$2 expect=$3 ok=1 res
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$base" "$WORK/$name.of" && cp -r "$base" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if [ -n "${PDR_EDIT:-}" ]; then (cd "$WORK/$name.vela" && eval "$PDR_EDIT"); fi
+    local orc=0 vrc=0
+    (cd "$WORK/$name.of" && PDRsetFields "$@" >log.pdr 2>&1) || orc=1
+    (cd "$WORK/$name.vela" && "$BUILD/vela" PDRsetFields "$@" >log.pdr 2>&1) || vrc=1
+    if [ "$expect" = bothfail ]; then
+        if [ $orc = 1 ] && [ $vrc = 1 ] && ! grep -q unsupported "$WORK/$name.vela/log.pdr"; then
+            echo "ok   $name (fails in both)"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: OpenFOAM rc $orc, VelaCFD rc $vrc (both must fail)"; fail=1; fi
+        return
+    fi
+    [ $orc = 0 ] || { echo "FAIL $name: OpenFOAM failed"; tail -3 "$WORK/$name.of/log.pdr"; fail=1; return; }
+    [ $vrc = 0 ] || { echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.pdr"; fail=1; return; }
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.pdr VTK) || ok=0
+    logs() { sed -n '/^Reading PDRsetFieldsDict/,$p' "$1" | grep -v ' (VTK) to '; }
+    diff <(logs "$WORK/$name.of/log.pdr") <(logs "$WORK/$name.vela/log.pdr") >/dev/null || { ok=0; res="log differs"; }
+    if [ -e "$WORK/$name.of/VTK/Obstacles.vtp" ] || [ -e "$WORK/$name.vela/VTK/Obstacles.vtp" ]; then
+        cmp -s "$WORK/$name.of/VTK/Obstacles.vtp" "$WORK/$name.vela/VTK/Obstacles.vtp" || { ok=0; res="Obstacles.vtp differs"; }
+    fi
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else echo "$res" | head -5; echo "FAIL $name: output differs"; fail=1; fi
+    fi
+}
+
+if selected PDRsetFields; then
+    D=$WORK/pdr
+    rm -rf "${WORK:?}/pdr" && mkdir -p "$D"
+    # Synthetic cases meshed by OpenFOAM's PDRblockMesh.
+    pdr_case() {  # dir set [entries...]
+        python3 "$HERE/make_pdr_case.py" "$@" && (cd "$1" && PDRblockMesh >log.mesh 2>&1) ||
+            { echo "FAIL PDRsetFields: case $1"; fail=1; }
+    }
+    for s in blocks cylinders beams patches mixed; do
+        pdr_case "$D/$s" "$s"
+        pdr_pair "PDRsetFields_$s" "$D/$s" pass
+    done
+    pdr_case "$D/opt1" mixed two_d=true yCyclic=true newFields=false outerCombFac=0.5 deluge=true \
+        blockedFacesWallFn=true 'UPatchBc="slip;"'
+    pdr_pair PDRsetFields_options1 "$D/opt1" pass
+    pdr_case "$D/opt2" cylinders overlaps=1 obs_expand=0.01 min_width=0.2 noIntersectN=false Cb_r=0.05 Cd_s=1.5 \
+        maxCR=5 blockageNoCT=0.5
+    pdr_pair PDRsetFields_options2 "$D/opt2" pass
+    pdr_case "$D/opt3" mixed overlaps=2 blockedFacePar=0.6 blockedCellPoros=0.3 nFacesToBlockC=2 nPairsToBlockC=1 \
+        congRegionMaxBetav=0.99 empty_lobs_fac=2
+    pdr_pair PDRsetFields_options3 "$D/opt3" pass
+    pdr_case "$D/opt4" mixed overlaps=5 outer_orthog=1 min_overlap_vol=0.01 min_overlap_area=0.05 gridPointTol=0.05 \
+        writePrecision=12
+    pdr_pair PDRsetFields_options4 "$D/opt4" pass
+    pdr_case "$D/opt5" blocks overlaps=0 Cb_s=0.1 Cd_r=1.0 def_grating_slat_w=0.05 obs_expand=0.003 maxCR=2
+    pdr_pair PDRsetFields_options5 "$D/opt5" pass
+    pdr_case "$D/none" blocks 'obsFileNames=()'
+    pdr_pair PDRsetFields_noObstacles "$D/none" pass
+    mkdir -p "$D/blocks/0.5"
+    pdr_pair PDRsetFields_time "$D/blocks" pass -time 0.5
+    pdr_pair PDRsetFields_dryRun "$D/mixed" pass -dry-run
+    # Hand-written obstacle files: verbose, louvre messages, group ids.
+    pdr_edge() {  # name expect body
+        cp -r "$D/patches" "$D/$1"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object o; }\n%s\n' "$3" >"$D/$1/geometry/obstacles0"
+        pdr_pair "PDRsetFields_$1" "$D/$1" "$2"
+    }
+    pdr_edge verbose pass 'verbose 1; g { obstacles ( box { point (1 1 1); size (2 2 1); }
+        cyl { point (0 1 1); length 3; diameter 0.4; direction x; } ); }'
+    pdr_edge louvres pass 'g { obstacles ( louver { name p1; point (6 0.5 0.6); size (0 2 1.6); pressure 0.2;
+        type 1; time 2; } louver { name p2; point (2 6 0.3); size (2 0 1); pressure -1; } ); }'
+    pdr_edge groups pass 'a { obstacles ( box { point (1 1 1); size (2 2 1); } ); }
+        b { groupId 10; obstacles ( box { point (3 1 1); size (2 2 1); } ); }
+        c { obstacles ( cyl { point (0 1 1); length 3; diameter 0.4; direction y; } ); }'
+    pdr_edge unknownType bothfail 'g { obstacles ( blob { point (1 2 0.4); } ); }'
+    pdr_edge beamWidth bothfail 'g { obstacles ( diag { point (1 2 0.4); length 6; width (0.5 2); angle 30;
+        direction x; } ); }'
+    pdr_edge thickLouvre bothfail 'g { obstacles ( louver { name p; point (6 0.5 0.6); size (0.2 2 1.6);
+        pressure 0.2; } ); }'
+    # The simplePipeCage tutorial.
+    TUT=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -d "$d/preProcessing/PDRsetFields/simplePipeCage" ]; then TUT=$d; break; fi
+    done
+    if [ -n "$TUT" ]; then
+        cp -r "$TUT/preProcessing/PDRsetFields/simplePipeCage" "$D/cage" && chmod -R u+w "$D/cage"
+        (cd "$D/cage" && PDRblockMesh >log.mesh 2>&1 && cp -r 0.orig 0 && topoSet >log.topoSet 2>&1) ||
+            { echo "FAIL PDRsetFields: simplePipeCage"; fail=1; }
+        pdr_pair PDRsetFields_simplePipeCage "$D/cage" pass
+    else
+        echo "SKIP PDRsetFields_simplePipeCage: no OpenFOAM tutorials found"
+    fi
+    # Must-fail control: one box moved by 1e-4 in VelaCFD's copy.
+    PDR_EDIT="sed -i 's/point (1.6 1.3 0.9)/point (1.6001 1.3 0.9)/' geometry/obstacles0" \
+        pdr_pair PDRsetFields_control "$D/blocks" fail
+    # Determinism.
+    rm -rf "${WORK:?}/pdr/d1" "${WORK:?}/pdr/d2" && cp -r "$D/mixed" "$D/d1" && cp -r "$D/mixed" "$D/d2"
+    (cd "$D/d1" && "$BUILD/vela" PDRsetFields >/dev/null 2>&1) && (cd "$D/d2" && "$BUILD/vela" PDRsetFields >/dev/null 2>&1) &&
+        diff -r "$D/d1" "$D/d2" >/dev/null &&
+        echo "ok   PDRsetFields_determinism" || { echo "FAIL PDRsetFields_determinism"; fail=1; }
+    # Refusals.
+    CONV_BASE=$D/blocks refused PDRsetFields_legacy PDRsetFields -legacy
+    cp -r "$D/blocks" "$D/legacyObs" && echo "legacyObsSpec true;" >>"$D/legacyObs/system/PDRsetFieldsDict"
+    CONV_BASE=$D/legacyObs refused PDRsetFields_legacyObsSpec PDRsetFields
+    cp -r "$D/blocks" "$D/noTime" && rm -rf "$D/noTime/0"
+    CONV_BASE=$D/noTime refused PDRsetFields_noTimeDir PDRsetFields
+    cp -r "$D/blocks" "$D/movedMesh" && cp -r "$D/blocks/constant/polyMesh" "$D/movedMesh/0/"
+    CONV_BASE=$D/movedMesh refused PDRsetFields_meshInTimeDir PDRsetFields
+    CONV_BASE=$D/blocks refused PDRsetFields_parallel PDRsetFields -parallel
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${WORK:?}/pdr"
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi
