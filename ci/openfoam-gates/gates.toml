@@ -219,6 +219,13 @@ script = "tests/utilities/thermo_utilities_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "postprocessingUtilities"
+title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
+shard = "utilities"
+script = "tests/utilities/postprocessing_utilities_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"
