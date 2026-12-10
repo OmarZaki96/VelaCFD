@@ -932,7 +932,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                            ": supported in multi-region cases (chtMultiRegionSimpleFoam, chtMultiRegionFoam) only");
         // As v1912: refValue and value from "value", refGrad 0, value
         // fraction 1 (a restart's written coefficients are not read).
-        if (spec.value.empty()) throw std::runtime_error("patch " + p.name + ": missing entry 'value'");
+        if (spec.value.empty() && p.size > 0) throw std::runtime_error("patch " + p.name + ": missing entry 'value'");
         spec.refValue = spec.value;
         spec.refGradient = {FieldTraits<T>::uniform(0)};
         spec.valueFraction = {scalar(1)};

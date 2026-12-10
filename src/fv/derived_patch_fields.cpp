@@ -526,7 +526,7 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
 namespace {
 PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, const char* type) {
     const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
-    if (s.value.empty()) {
+    if (s.value.empty() && ctx.patches()[patchi].size > 0) {
         if (!d.found("value"))
             throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs value");
         s.value = readPatchValues<scalar>(d, "value", ctx.patches()[patchi].size);
@@ -557,7 +557,8 @@ FixedMultiPhaseHeatFluxPatchField::FixedMultiPhaseHeatFluxPatchField(const FvCon
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue,
                               needValueSpec(ctx, patchi, spec, "fixedMultiPhaseHeatFlux"), "fixedMultiPhaseHeatFlux") {
     const io::Dictionary& d = *spec.dict;
-    if (!d.found("q")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": fixedMultiPhaseHeatFlux needs q");
+    if (!d.found("q"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": fixedMultiPhaseHeatFlux needs q");
     toDevice(q_, readPatchValues<scalar>(d, "q", size_), size_);
     relax_ = static_cast<scalar>(d.getOrDefault<double>("relax", 1.0));
     Tmin_ = static_cast<scalar>(d.getOrDefault<double>("Tmin", 273.0));
@@ -1156,7 +1157,8 @@ OutletMachNumberPressurePatchField::OutletMachNumberPressurePatchField(const FvC
       fieldName_(spec.fieldName) {
     const std::string t = "outletMachNumberPressure";
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, t);
-    if (spec.value.empty()) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs value");
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs value");
     M_ = d.getOrDefault<double>("M", 0);
     pBack_ = d.get<double>("pBack");
     c1_ = d.getOrDefault<double>("c1", 0);
@@ -1597,16 +1599,14 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
             throw std::runtime_error("patch " + pn + ": " + type + " can not be used in nearestCell mode");
         }
         if (!p.mapping.sampleRegion.empty() && this->size_ > 0 && p.mapping.sampleCells.empty()) {
-            io::refuse("mappedSampleRegion",
-                       "patch " + pn + ": " + type + " sampling another region (" + p.mapping.sampleRegion +
-                           ") is not supported");
+            io::refuse("mappedSampleRegion", "patch " + pn + ": " + type + " sampling another region (" +
+                                                 p.mapping.sampleRegion + ") is not supported");
         }
         if (static_cast<label>(p.mapping.sampleCells.size()) != this->size_) {
             throw std::runtime_error("patch " + pn + ": " + type + " needs a mappedPatch or mappedWall patch");
         }
         if (parallel::active()) {
-            io::refuse("mappedVelocityFluxParallel",
-                       "patch " + pn + ": " + type + " is supported in serial runs only");
+            io::refuse("mappedVelocityFluxParallel", "patch " + pn + ": " + type + " is supported in serial runs only");
         }
         fluxName_ = word(d, "phi", "phi");
         sampleCells_.assign(p.mapping.sampleCells);
@@ -1748,11 +1748,9 @@ void MappedPatchField<T>::mapFlux() {
 }
 
 // ------------------------------------------ pressurePIDControlInletVelocity
-PressurePIDControlInletVelocityPatchField::PressurePIDControlInletVelocityPatchField(const FvContext& ctx,
-                                                                                     label patchi,
+PressurePIDControlInletVelocityPatchField::PressurePIDControlInletVelocityPatchField(const FvContext& ctx, label patchi,
                                                                                      const PatchFieldSpec<Vec3>& spec)
-    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, withValue(spec),
-                            "pressurePIDControlInletVelocity") {
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, withValue(spec), "pressurePIDControlInletVelocity") {
     const char* type = "pressurePIDControlInletVelocity";
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
     if (parallel::active()) {
@@ -1944,8 +1942,7 @@ void PressurePIDControlInletVelocityPatchField::updateCoeffs(const PatchUpdateAr
         zoneAverage(down_, Ab, nullptr, &pb);
         deltaP = pa - pb;
     }
-    const bool steady =
-        reg.schemes() && reg.schemes()->ddt("default").kind == DdtScheme::Kind::steadyState;
+    const bool steady = reg.schemes() && reg.schemes()->ddt("default").kind == DdtScheme::Kind::steadyState;
     scalar QTarget, QMeasured;
     const scalar a = (1 / (Ab * Ab) - 1 / (Aa * Aa)) / (2 * rho);
     if (!steady && havePressure) {
@@ -2100,7 +2097,8 @@ namespace {
 template <class T>
 PatchFieldSpec<T> needFileValue(const FvContext& ctx, label patchi, PatchFieldSpec<T> s, const char* type) {
     needDict(ctx, patchi, s.dict, type);
-    if (s.value.empty()) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs value");
+    if (s.value.empty() && ctx.patches()[patchi].size > 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs value");
     return s;
 }
 
