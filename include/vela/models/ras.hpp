@@ -189,6 +189,16 @@ public:
     // constant/<uPlusTable> table of Re_y = |U_p| y/nu (uniform in x, or
     // in log10(x)), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| - nu).
     void nutUTabulatedWallFunction(label patchi);
+    // nutkFilmWallFunction (OpenFOAM v1912 surface films): u_tau from the
+    // log law blown by the film's mass transfer m* = m/(y Cmu^0.25 sqrt(k))
+    // (m: the film's phase-change mass of the face in the last film step),
+    // nut_w = max(0, u_tau^2/|snGrad(U)| - nu); 0 without mass transfer.
+    void nutkFilmWallFunction(const fv::volScalarField& k);
+    void setWallMassTransfer(const scalar* m) override { wallMass_ = m; }
+    struct KFilm {
+        label patch;
+        scalar B, yPlusCrit;
+    };
     // nutURoughWallFunction settings of one patch (public: device lambdas
     // capture it).
     // kLowReWallFunction coefficients of one patch (public: device lambdas
@@ -240,6 +250,8 @@ protected:
     std::vector<URough> nutURoughPatches_;
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
+    std::vector<KFilm> nutkFilmPatches_;
+    const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face

@@ -1,0 +1,1 @@
+- Surface film evaporation in `reactingParcelFoam` (`phaseChangeModel standardPhaseChange` of a `thermoSingleLayer` film): the film evaporates or boils into the gas next to the wall, and the vapour feeds the gas continuity, pressure, vapour specie and energy equations; validated on the rivuletPanel tutorial with a 350 K film and the gas solved.

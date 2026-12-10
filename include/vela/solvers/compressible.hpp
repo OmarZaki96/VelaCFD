@@ -211,6 +211,18 @@ public:
     // from the thermal law of the wall, with the heat flux lagged on the
     // previous wall alphat (alphaEffB = CpByCpv (alpha + alphat_old) on the faces).
     void alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB);
+    // An alphatFilmWallFunction patch (surface films) and its coefficients.
+    struct AlphatFilmPatch {
+        label patchi;
+        scalar B, yPlusCrit, Cmu, kappa, Prt;
+    };
+    // alphatFilmWallFunction: alphat_w = max(0, rho_w u_tau f/y_n - alpha_w)
+    // with f from the thermal log law blown by the film's mass transfer
+    // (zero without it).
+    void alphatFilmWallFunction(const AlphatFilmPatch& fp);
+    // The mass leaving a surface film per boundary face in its last step
+    // (nutkFilmWallFunction, alphatFilmWallFunction); boundary-face numbering.
+    void setWallMassTransfer(const Array<scalar>& m);
     // Local time stepping (ddtSchemes default localEuler, rhoPimpleFoam's
     // setRDeltaT.H): rDeltaT per cell from the local Courant number
     // (maxCo, maxDeltaT; transonic: also the psi flux), smoothed and damped.
@@ -393,6 +405,8 @@ protected:
     // coefficients; near-wall distance of the boundary faces.
     std::vector<JayatillekePatch> jayatilleke_;
     Array<scalar> wallY_, yPlusB_;
+    std::vector<AlphatFilmPatch> alphatFilm_;
+    Array<scalar> wallMass_;
 };
 
 class RhoSimpleSolver : public CompressibleSolver {
