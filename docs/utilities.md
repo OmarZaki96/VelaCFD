@@ -910,6 +910,20 @@ field. A file whose last line is a comment without a newline is refused
 (OpenFOAM's objToVTK never finishes on it). Validated in the `objToVTK`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## refinementLevel
+
+```bash
+vela refinementLevel [-case <dir>]
+```
+
+Estimates the refinement level of each cell of a refined cartesian mesh from
+its volume, as OpenFOAM's refinementLevel does: cells are binned by volume
+(each bin spans a factor 1.1), each bin is written as cellSet `vol<i>`, the
+level is written to `<startTime>/refinementLevel` as a field, and cells that
+need refining to keep the 2:1 rule go to cellSet `refCells`. `-readLevel` is
+refused. Validated in the `refinementLevel` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

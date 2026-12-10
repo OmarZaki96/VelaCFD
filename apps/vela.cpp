@@ -72,6 +72,7 @@
 #include "vela/utilities/sets_to_zones.hpp"
 #include "vela/utilities/surface_convert.hpp"
 #include "vela/utilities/auto_patch.hpp"
+#include "vela/utilities/refinement_level.hpp"
 #include "vela/utilities/zip_up_mesh.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
@@ -328,6 +329,7 @@ void printHelp() {
               << "  surfaceFind      nearest surface vertex and face centre to a point\n"
               << "  surfaceOrient    orient surface triangles consistently about a point\n"
               << "  autoPatch        split the boundary into patches at feature edges\n"
+              << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
               << "  surfaceMeshConvert  convert a polygon surface (scale, triangulate)\n"
               << "  surfaceFeatureConvert  convert between edgeMesh formats\n"
@@ -431,6 +433,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceMeshConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "objToVTK")
         return utilities::runObjToVTK(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "refinementLevel")
+        return utilities::runRefinementLevel(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "autoPatch")
         return utilities::runAutoPatch(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "zipUpMesh")

@@ -134,6 +134,10 @@
 #                 cavity, pitzDaily (ascii, binary, existing auto<i> names,
 #                 a faceZone), sphere and pipe at several angles, -overwrite;
 #                 control
+#   refinementLevel  `vela refinementLevel` against refinementLevel: log,
+#                 vol<i>/refCells sets and the refinementLevel field for
+#                 refineMesh-refined cavities (with 2:1 violations) and
+#                 pitzDaily (ascii, binary); control
 #   objToVTK      `vela objToVTK` against objToVTK: VTK file and log for
 #                 line/face/normal OBJs (with the unknown-command warning),
 #                 random lines and two tutorial OBJs; control
@@ -3521,6 +3525,55 @@ PY
     if ! cmp -s <(sfc_norm "$S/of/a.eMesh") <(sfc_norm "$S/vela/ctl.eMesh" | sed 's/ctl.eMesh/a.eMesh/'); then
         echo "ok   surfaceFeatureConvert_control (must-fail control failed as it should)"
     else echo "FAIL surfaceFeatureConvert_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+if selected refinementLevel; then
+    S=$WORK/rl-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # An 8x8 cavity refined (refineMesh, 2x2) in one corner ("once"), then
+    # twice more in nested boxes ("nested": cells needing refinement for
+    # 2:1); pitzDaily ascii and binary (many bins).
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/once" && rm -rf "$S/once/0"
+    sed -i 's/(20 20 1)/(8 8 1)/' "$S/once/system/blockMeshDict"
+    rl_refine() {  # dir box
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }\nactions ( { name c0; type cellSet; action new; source boxToCell; box %s; } );\n' "$2" >"$1/system/topoSetDict"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }\nset c0; coordinateSystem global; globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); } directions (tan1 tan2); useHexTopology no; geometricCut yes; writeMesh no;\n' >"$1/system/refineMeshDict"
+        (cd "$1" && topoSet >/dev/null 2>&1 && refineMesh -overwrite >/dev/null 2>&1)
+    }
+    (cd "$S/once" && blockMesh >/dev/null 2>&1)
+    rl_refine "$S/once" "(0 0 -1) (0.05 0.05 1)"
+    cp -r "$S/once" "$S/nested"
+    rl_refine "$S/nested" "(0.025 0.025 -1) (0.05 0.05 1)"
+    rl_refine "$S/nested" "(0.04 0.04 -1) (0.05 0.05 1)"
+    for d in once nested; do rm -rf "$S/$d/constant/polyMesh/sets" "$S/$d/0"; done
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily" && rm -rf "$S/pitzDaily/0"
+    (cd "$S/pitzDaily" && blockMesh >/dev/null 2>&1)
+    cp -r "$S/pitzDaily" "$S/binary"
+    (cd "$S/binary" && foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null &&
+        foamFormatConvert -constant >/dev/null 2>&1)
+    rl() {  # name base [vela base for the control]
+        local n=$1 b=$2 vb=${3:-$2}
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/$b" "$S/$n.of" && cp -r "$S/$vb" "$S/$n.vela"
+        (cd "$S/$n.of" && refinementLevel >log.refinementLevel 2>&1) || { echo "FAIL refinementLevel_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" refinementLevel >log.refinementLevel 2>&1) ||
+            { echo "FAIL refinementLevel_$n: vela failed"; fail=1; return; }
+        local ok=1
+        diff <(sed -n '/^Create time/,$p' "$S/$n.of/log.refinementLevel") "$S/$n.vela/log.refinementLevel" >/dev/null || ok=0
+        python3 "$HERE/compare_trees.py" "$S/$n.of" "$S/$n.vela" log.refinementLevel >/dev/null || ok=0
+        if [ "$b" != "$vb" ]; then
+            if [ $ok = 0 ]; then echo "ok   refinementLevel_$n (must-fail control failed as it should)"
+            else echo "FAIL refinementLevel_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   refinementLevel_$n ($(grep -c '^    .*cellSet vol' "$S/$n.vela/log.refinementLevel") bins)"
+        else echo "FAIL refinementLevel_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+    }
+    rl once once
+    rl nested nested
+    rl pitzDaily pitzDaily
+    rl binary binary
+    # Must-fail control: VelaCFD runs on the nested mesh, OpenFOAM on the other.
+    rl control once nested
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
