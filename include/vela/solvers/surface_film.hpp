@@ -23,6 +23,13 @@
 // returns nothing to it (without parcels hitting it, a kinematic film has
 // no sources).
 //
+// With phaseChangeModel standardPhaseChange (thermoSingleLayer) the film
+// evaporates (a Sherwood-number mass transfer from a laminar boundary
+// layer of length L to the vapour mass fraction in the gas next to the
+// wall) or boils (above its boiling point), down to a film of thickness
+// deltaMin; the vapour feeds the gas continuity, the vapour specie and the
+// energy (the film's sensible enthalpy) equations.
+//
 // thermoSingleLayer adds the film energy
 //   ddt(delta rho, hs) + div(phi, hs) = q
 // with hs = Cp (T - 298.15) and q the heat exchanged with the primary gas
@@ -41,6 +48,10 @@
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
 
+namespace vela::thermo {
+class FluidThermo;
+}
+
 namespace vela::solvers {
 
 class SurfaceFilm {
@@ -51,6 +62,9 @@ public:
         const fv::volScalarField* p = nullptr;
         const fv::volScalarField* rho = nullptr;
         const fv::volScalarField* T = nullptr;  // thermoSingleLayer
+        // The primary mixture (thermo:mu and the vapour mass fraction of
+        // standardPhaseChange).
+        const thermo::FluidThermo* thermo = nullptr;
     };
 
     // The film of constant/surfaceFilmProperties, or null when the file is
@@ -79,6 +93,15 @@ public:
     label primaryPatch() const;
     void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
     std::vector<scalar> primaryPatchDelta() const;
+
+    // The film's sources to the primary region (thermoSingleLayer::Srho,
+    // Srho(vapour) and Sh with standardPhaseChange): the mass and energy
+    // that left the film in its last step, per primary cell next to the
+    // wall and unit volume and time, added to srho and sh (cells, host).
+    // phaseChange() is false when the film has no phase change model.
+    bool phaseChange() const;
+    label vapourSpecie() const;
+    void addPrimarySources(double deltaT, std::vector<double>& srho, std::vector<double>& sh) const;
 
     struct Impl;
 

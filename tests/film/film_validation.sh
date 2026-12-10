@@ -27,6 +27,14 @@
 #             and the wall) entering at 330 K over 300 K gas: also Tf, Cp,
 #             kappa and the film temperature summary
 #   thermoRestart  0.0025 -> 0.005 s of thermo from OpenFOAM's output
+#   evap      thermo with film evaporation (phaseChangeModel
+#             standardPhaseChange) at 350 K, the gas solved
+#             (solvePrimaryRegion yes, the gas closed except at its outlet,
+#             every linear solver to 1e-14), 0 -> 0.01 s: also the gas
+#             fields (with H2O and O2) to 1e-6, the phase change and
+#             transferred masses of the summary and of the film's
+#             OutputProperties
+#   evapRestart  0.005 -> 0.01 s of evap from OpenFOAM's output
 #
 # Agreement is ~1e-8: the codes differ in round-off only (the linear
 # solver's multicolour Gauss-Seidel sweep), which cells at the contact line
@@ -40,7 +48,7 @@
 # laminar model, Cf rho_primary |Up - U|, is ~1e-5 of the wall shear here:
 # a 1% change of Cf moves the film by 1e-8 only.) A third control changes
 # the thermo film's gas-side heat transfer coefficient by 0.1% (100 ->
-# 100.1).
+# 100.1), a fourth the evaporation length L of evap (1 -> 1.001).
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/film/film_validation.sh <build-dir> [work-dir]
 
@@ -97,18 +105,20 @@ runVela() {
 compareSummary() {  # of-log vela-log tol
     python3 - "$1" "$2" "$3" <<'PY'
 import re, sys
-keys = ("current mass", "min/max(mag(U))", "min/max(delta)", "coverage", "min/mean/max(T)")
+keys = ("current mass", "min/max(mag(U))", "min/max(delta)", "coverage", "min/mean/max(T)",
+        "mass phase change", "vapourisation rate", "- patch:")
 def read(p):
     out = {k: [] for k in keys}
     for line in open(p):
         for k in keys:
             if line.strip().startswith(k):
-                out[k].append([float(x) for x in re.split(r"[=,]", line)[1:]])
+                f = re.split(r"[=,]", line)[1:] if k != "- patch:" else line.split(": ")[-1:]
+                out[k].append([float(x) for x in f])
     return out
 a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
 ok = True
 for k in keys:
-    if k == "min/mean/max(T)" and not a[k] and not b[k]:
+    if k in ("min/mean/max(T)", "mass phase change", "vapourisation rate") and not a[k] and not b[k]:
         continue  # kinematic film
     if len(a[k]) != len(b[k]) or not a[k]:
         print(f"  summary {k}: {len(a[k])} vs {len(b[k])} steps  FAILED")
@@ -147,7 +157,20 @@ compareCase() {  # of-case vela-case times...
         # shellcheck disable=SC2086
         python3 "$FIELDS" "$b/$t/wallFilmRegion" "$a/$t/wallFilmRegion" 1e-6 \
             Uf deltaf phi alpha contactAngle:contactForce rhof muf sigmaf $extra || ok=0
-        python3 "$FIELDS" "$b/$t" "$a/$t" 1e-12 U p p_rgh T rho || ok=0
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$b/$t" "$a/$t" "${GAS_TOL:-1e-12}" U p p_rgh T rho ${GAS_EXTRA:-} || ok=0
+        if [ -n "${GAS_EXTRA:-}" ]; then
+            # The film's OutputProperties (phase change and transferred mass).
+            python3 - "$a/$t" "$b/$t" <<'PY' || ok=0
+import re, sys
+f = "/uniform/regionModels/wallFilmRegion/wallFilmRegionOutputProperties"
+num = lambda p: [float(x) for x in re.findall(r"(?<![\w.])-?\d+\.?\d*(?:e[-+]?\d+)?", open(p).read().split("*/", 1)[1].split("addedMassTotal", 1)[1])]
+a, b = num(sys.argv[1] + f), num(sys.argv[2] + f)
+bad = len(a) != len(b) or any(abs(x - y) > 1e-6 * max(abs(x), 1e-300) for x, y in zip(a, b))
+print(f"  film OutputProperties: {a} vs {b}{'  FAILED' if bad else ''}")
+sys.exit(1 if bad else 0)
+PY
+        fi
     done
     compareTimes "$a" "$b" || ok=0
     compareSummary "$a/log.of" "$b/log.vela" 1e-6 || ok=0
@@ -332,6 +355,84 @@ if compareCase "$WORK/thermoRestart" "$WORK/thermoRestart_vela" 0.005; then echo
     echo "thermoRestart: FAIL"
     fail=1
 fi
+
+# Film evaporation (standardPhaseChange): the thermo panel with the gas
+# solved (solvePrimaryRegion yes, every linear solver to 1e-14 so that only
+# round-off differs), water entering at 350 K, the gas closed except at the
+# outlet; the vapour feeds the gas continuity, H2O and energy equations.
+rm -rf "$WORK/evap"
+cp -r "$WORK/thermo" "$WORK/evap"
+rm -rf "$WORK/evap"/0.0* "$WORK/evap/log.of"
+python3 - "$WORK/evap" <<'PY'
+import re, sys
+c = sys.argv[1]
+def rewrite(p, f):
+    s = open(p).read()
+    s2 = f(s)
+    assert s2 != s, p
+    open(p, "w").write(s2)
+def tight(s):
+    s = re.sub(r"solver\s+GAMG;", "solver PCG; preconditioner DIC;", s)
+    s = re.sub(r"solver\s+smoothSolver;", "solver PBiCGStab; preconditioner DILU;", s)
+    s = re.sub(r"smoother\s+\w+;", "", s)
+    s = re.sub(r"tolerance\s+[^;]+;", "tolerance 1e-14;", s)
+    s = re.sub(r"relTol\s+[^;]+;", "relTol 0;", s)
+    return re.sub(r"maxIter\s+[^;]+;", "maxIter 5000;", s)
+rewrite(c + "/system/fvSolution", lambda s: tight(s).replace("solvePrimaryRegion no;", "solvePrimaryRegion yes;"))
+rewrite(c + "/system/wallFilmRegion/fvSolution", tight)
+rewrite(c + "/constant/surfaceFilmProperties", lambda s: s.replace("phaseChangeModel none;",
+    "phaseChangeModel standardPhaseChange;\n\n    standardPhaseChangeCoeffs\n    {\n"
+    "        deltaMin        1e-8;\n        L               1.0;\n        TbFactor        1.1;\n    }"))
+rewrite(c + "/0/wallFilmRegion/Tf",
+        lambda s: re.sub(r"(inlet\s*\{\s*type\s+fixedValue;\s*value\s+uniform )330", r"\g<1>350", s))
+# The gas in a box open at the outlet only (the tutorial's gas, open on
+# every side with fixedFluxPressure, free-falls: its velocity is solver
+# noise), so that it moves with the vapour.
+for pt in ("inlet", "sides"):
+    rewrite(c + "/0/U", lambda s: re.sub(r"(\n\s*%s\s*\{)[^}]*\}" % pt,
+                                         r"\1\n        type            noSlip;\n    }", s))
+rewrite(c + "/0/p_rgh", lambda s: re.sub(r"(\n\s*outlet\s*\{)[^}]*\}",
+        r"\1\n        type            fixedValue;\n        value           uniform 100000;\n    }", s))
+PY
+edit "$WORK/evap/system/controlDict" "re.sub(r'\\nendTime\\s+[^;]*;', '\\nendTime 0.01;', s)"
+edit "$WORK/evap/system/controlDict" "re.sub(r'\\nwriteInterval\\s+[^;]*;', '\\nwriteInterval 0.005;', s)"
+runOF "$WORK/evap"
+for c in evap len; do
+    rm -rf "$WORK/${c}_vela"
+    cp -r "$WORK/evap" "$WORK/${c}_vela"
+    rm -rf "$WORK/${c}_vela"/0.0* "$WORK/${c}_vela/log.of"
+done
+edit "$WORK/len_vela/constant/surfaceFilmProperties" "re.sub(r'(\n\s*L\s+)1.0;', r'\g<1>1.001;', s)"
+for c in evap len; do runVela "$WORK/${c}_vela"; done
+export GAS_TOL=1e-6 GAS_EXTRA="H2O O2"
+echo "== evap (0 -> 0.01 s)"
+if compareCase "$WORK/evap" "$WORK/evap_vela" 0.005 0.01; then echo "evap: PASS"; else
+    echo "evap: FAIL"
+    fail=1
+fi
+rm -rf "$WORK/evapRestart"
+cp -r "$WORK/evap" "$WORK/evapRestart"
+rm -rf "$WORK/evapRestart/0" "$WORK/evapRestart/0.01" "$WORK/evapRestart/log.of"
+edit "$WORK/evapRestart/system/controlDict" "re.sub(r'\nstartTime\s+[^;]*;', '\nstartTime 0.005;', s)"
+rm -rf "$WORK/evapRestart_vela"
+cp -r "$WORK/evapRestart" "$WORK/evapRestart_vela"
+runOF "$WORK/evapRestart"
+runVela "$WORK/evapRestart_vela"
+echo "== evapRestart (0.005 -> 0.01 s)"
+if compareCase "$WORK/evapRestart" "$WORK/evapRestart_vela" 0.01; then echo "evapRestart: PASS"; else
+    echo "evapRestart: FAIL"
+    fail=1
+fi
+echo "== must-fail control: len"
+if compareCase "$WORK/evap" "$WORK/len_vela" 0.005 0.01 > "$WORK/len.compare" 2>&1; then
+    cat "$WORK/len.compare"
+    echo "control len: the comparison passed (it must fail)  FAIL"
+    fail=1
+else
+    grep FAILED "$WORK/len.compare" | head -5
+    echo "control len: detected"
+fi
+unset GAS_TOL GAS_EXTRA
 
 for c in ccf mu htc; do
     echo "== must-fail control: $c"
