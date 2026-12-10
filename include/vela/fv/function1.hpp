@@ -40,6 +40,11 @@ public:
     // A table with linear interpolation, clamped at its ends: its points
     // (for device evaluation as tableValue below). False for other types.
     virtual bool linearTable(std::vector<double>& /*x*/, std::vector<T>& /*y*/) const { return false; }
+    // The integral from x1 to x2, for the types OpenFOAM v1912 integrates
+    // (constant, table inside its range, polynomial); integrable() says
+    // whether integrate() is available.
+    virtual bool integrable() const { return false; }
+    virtual T integrate(double x1, double x2) const;
 
     // Reads entry `key` of `dict`. Throws with the entry path for unknown
     // types or malformed coefficients.

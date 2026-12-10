@@ -57,6 +57,8 @@ public:
     T value(double) const override { return v_; }
     std::string type() const override { return name_; }
     bool isConstant() const override { return true; }
+    bool integrable() const override { return true; }
+    T integrate(double x1, double x2) const override { return v_ * static_cast<scalar>(x2 - x1); }
 
 private:
     T v_;
@@ -122,6 +124,25 @@ public:
         return true;
     }
 
+    bool integrable() const override { return !step_; }
+    // The integral of the linear interpolation; v1912 refuses limits
+    // outside the table whatever outOfBounds says.
+    T integrate(double a, double b) const override {
+        const double x0 = pts_.front().first, x1 = pts_.back().first;
+        if (a < x0 || a > x1 || b < x0 || b > x1)
+            throw std::runtime_error(ctx_ + ": integrating outside the table " + std::to_string(x0) + ".." +
+                                     std::to_string(x1) + " (from " + std::to_string(a) + " to " +
+                                     std::to_string(b) + ") is not possible (OpenFOAM v1912 stops too)");
+        if (b < a) return integrate(b, a) * scalar(-1);
+        T s = zero<T>();
+        for (std::size_t i = 0; i + 1 < pts_.size(); ++i) {
+            const double lo = std::max(a, pts_[i].first), hi = std::min(b, pts_[i + 1].first);
+            if (!(hi > lo)) continue;
+            s = s + (value(lo) + value(hi)) * static_cast<scalar>(0.5 * (hi - lo));
+        }
+        return s;
+    }
+
 private:
     std::vector<std::pair<double, T>> pts_;
     Bounds bounds_;
@@ -137,6 +158,24 @@ public:
     T value(double x) const override {
         T s = zero<T>();
         for (const auto& [c, e] : terms_) s = s + mulCmpt(c, powCmpt(x, e));
+        return s;
+    }
+    bool integrable() const override { return true; }
+    // sum c (x2^(e+1) - x1^(e+1))/(e+1), c log(x2/x1) for e = -1 (per component).
+    T integrate(double x1, double x2) const override {
+        T s = zero<T>();
+        for (const auto& [c, e] : terms_) {
+            T t = zero<T>();
+            for (int d = 0; d < FieldTraits<T>::nComponents; ++d) {
+                using Tr = FieldTraits<T>;
+                const double ed = static_cast<double>(Tr::cmpt(e, d));
+                const double v = std::abs(ed + 1) < 1e-15
+                                     ? std::log(x2 / x1)
+                                     : (std::pow(x2, ed + 1) - std::pow(x1, ed + 1)) / (ed + 1);
+                Tr::setCmpt(t, d, Tr::cmpt(c, d) * static_cast<scalar>(v));
+            }
+            s = s + t;
+        }
         return s;
     }
 
@@ -496,6 +535,11 @@ std::unique_ptr<Function1<T>> Function1<T>::NewOrDefault(const std::string& key,
                                                          const T& deflt) {
     if (!dict.found(key)) return std::make_unique<ConstantF<T>>(deflt, "constant");
     return New(key, dict);
+}
+
+template <class T>
+T Function1<T>::integrate(double, double) const {
+    throw std::runtime_error("Function1 " + type() + ": integration is not implemented (nor in OpenFOAM v1912)");
 }
 
 template class Function1<scalar>;

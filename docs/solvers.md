@@ -200,7 +200,9 @@ solidBodyMotionFunction  rotatingMotion;
 origin (0 0 0); axis (0 0 1); omega 6.2832;
 ```
 
-Motion functions: `rotatingMotion` (constant `omega`), `linearMotion`
+Motion functions: `rotatingMotion` (the angle is the integral of `omega` from
+0: a constant, a linear `table` that covers the whole run, or a
+`polynomial`, the Function1 types OpenFOAM v1912 integrates), `linearMotion`
 (`velocity`), `oscillatingLinearMotion` (`amplitude`, `omega`),
 `oscillatingRotatingMotion` (`origin`, `omega`, `amplitude` in degrees about
 x, y and z, applied as Rx Ry Rz), `SDA` (ship roll about x through `CofG`
@@ -1567,6 +1569,7 @@ in solver iteration paths do not hide discretisation differences:
 | cavityRefine_kEpsilon, cavityRefine_realizableKE, cavityRefine_kOmegaSST, pimpleFoam (adaptive refinement, RAS) | cavityRefine with the pisoFoam RAS cavity's turbulence fields and wall functions, 20 steps (realizableKE: k and epsilon with minIter 40) | U, p, phi, Uf, k and epsilon agree to about 1e-12; omega (up to 3e5 at walls) and nut to about 5e-10 |
 | damBreakWithObstacle_kOmegaSST, interFoam (adaptive refinement, RAS) | the damBreakWithObstacle refinement gate with the tutorial's k, omega and nut fields and kOmegaSST, 50 steps that refine and unrefine | all fields, k, omega and nut agree to about 1e-9 |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
+| mixerVesselAMI2DSpinUp, mixerVesselAMI2DPolynomial, pimpleFoam (moving mesh) | the same rotor spinning up: `omega` a table and a polynomial of time | identical time steps; about 2e-11 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | skewed channel, pimpleFoam (moving mesh) | the deforming channel on an irregular 3-D mesh (skewed, graded block with the interior points moved pseudo-randomly); displacementLaplacian with the uniform, inverseFaceDistance, inversePointDistance and file diffusivities, displacementSBRStress with inverseVolume, velocityLaplacian with motionDirectional, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 3e-11 |

@@ -83,14 +83,15 @@ public:
         axis_ = d.get<Vec3>("axis");
         if (mag(axis_) < 1e-300) throw std::runtime_error(d.path() + "/axis: zero vector");
         omega_ = Function1<scalar>::New("omega", d);
-        if (!omega_->isConstant()) {
-            io::refuse("dynamicMesh", d.path() + "/omega: rotatingMotion with a time-varying omega (" + omega_->type() +
-                                          ") is not supported yet; give a constant omega");
+        if (!omega_->integrable()) {
+            io::refuse("dynamicMesh", d.path() + "/omega: rotatingMotion needs the integral of omega, which OpenFOAM "
+                                          "v1912 has only for constant, table (linear) and polynomial (not " +
+                                          omega_->type() + ")");
         }
     }
     RigidTransform transformation(double t) const override {
-        // The integral of a constant omega from 0 to t.
-        const scalar angle = (static_cast<scalar>(t) - 0) * omega_->value(0);
+        // The integral of omega from 0 to t.
+        const scalar angle = omega_->integrate(0, t);
         return rotationAbout(origin_, axis_, angle);
     }
 

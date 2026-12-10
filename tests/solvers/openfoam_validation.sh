@@ -1388,6 +1388,17 @@ fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/mixerVesselAMI2DOuter/s
 fd -entry PIMPLE/correctPhi -set no "$WORK/mixerVesselAMI2DOuter/system/fvSolution"
 cases+=("mixerVesselAMI2DOuter pimpleFoam velaPimple 0.1 U p phi meshPhi")
 tolerance[mixerVesselAMI2DOuter]=1e-9
+# Spinning up: rotatingMotion turns by the integral of a time-varying omega
+# (OpenFOAM v1912 integrates constant, table and polynomial omegas; a table
+# must cover the whole run).
+mixerCase "$WORK/mixerVesselAMI2DSpinUp"
+fd -entry omega -set "table ((0 0) (0.04 2) (0.1 6.2832))" "$WORK/mixerVesselAMI2DSpinUp/constant/dynamicMeshDict"
+cases+=("mixerVesselAMI2DSpinUp pimpleFoam velaPimple 0.1 U p phi meshPhi")
+tolerance[mixerVesselAMI2DSpinUp]=1e-9
+mixerCase "$WORK/mixerVesselAMI2DPolynomial"
+fd -entry omega -set "polynomial ((1 0) (40 1.5))" "$WORK/mixerVesselAMI2DPolynomial/constant/dynamicMeshDict"
+cases+=("mixerVesselAMI2DPolynomial pimpleFoam velaPimple 0.1 U p phi meshPhi")
+tolerance[mixerVesselAMI2DPolynomial]=1e-9
 # simpleRotor (overPimpleDyMFoam): a rotor mesh turning over a background
 # mesh, coupled by overset interpolation (inverseDistance stencil recomputed
 # every step: holes under the rotor blade, interpolated fringes, donors),
