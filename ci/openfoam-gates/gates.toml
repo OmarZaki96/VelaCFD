@@ -269,7 +269,7 @@ name = "reactingTwoPhaseEuler"
 title = "Euler-Euler two-phase (reactingTwoPhaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh"
-estimate = 400
+estimate = 440
 
 [[gate]]
 name = "reactingMultiphaseEuler"

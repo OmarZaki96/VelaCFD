@@ -2184,7 +2184,7 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
         fv::fvScalarMatrix M =
             fv::fvm::div(*ph.alphaRhoPhi, Theta, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + tn + ")"), gs);
         {
-            const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+            const RDt rt = rdt();
             scalar* D = M.ldu().diag().data();
             scalar* S = M.source().data();
             const scalar* r0 = ph.rho0.data();
@@ -2196,10 +2196,10 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
                     const scalar al = a(c, false), r = rho(c, false);
-                    D[c] = rDt * al * r * V + D[c];
-                    S[c] = rDt * al * r0[c] * t0[c] * V + S[c];
+                    D[c] = rt[c] * al * r * V + D[c];
+                    S[c] = rt[c] * al * r0[c] * t0[c] * V + S[c];
                     // - fvc::Sp(ddt(alpha, rho) + div(alphaRhoPhi), Theta)
-                    const scalar x = rDt * (al * r - al * r0[c]) + dv[c] / V;
+                    const scalar x = rt[c] * (al * r - al * r0[c]) + dv[c] / V;
                     S[c] += V * (x * th[c]);
                 });
         }
@@ -6330,17 +6330,11 @@ void TwoPhaseEulerSolver::refuseLocalTimeStepping() const {
         io::refuse("twoPhaseEulerFoamDdt", src +
                                                " with faceMomentum in reactingMultiphaseEulerFoam has no reference "
                                                "behaviour (OpenFOAM v1912 has no rDeltaTf field there and stops)");
-    if (popBal_.on) io::refuse("twoPhaseEulerFoamDdt", src + " with a population balance is not implemented yet");
     for (const Phase& ph : phases_) {
         const std::string w = src + ": phase " + ph.name;
-        if (ph.iate) io::refuse("twoPhaseEulerFoamDdt", w + ": the IATE diameter model is not implemented yet");
-        if (ph.multiComponent)
-            io::refuse("twoPhaseEulerFoamDdt", w + ": multi-component phases are not implemented yet");
-        if (ph.turbProps && (ph.turbProps->model == "kineticTheory" || ph.turbProps->model == "mixtureKEpsilon"))
-            io::refuse("twoPhaseEulerFoamDdt", w + ": " + ph.turbProps->model + " is not implemented yet");
+        if (ph.chemistry)
+            io::refuse("twoPhaseEulerFoamDdt", w + ": reacting phases (chemistry) are not implemented yet");
     }
-    if (implicitPhasePressure_)
-        io::refuse("twoPhaseEulerFoamDdt", src + " with implicitPhasePressure is not implemented yet");
 }
 
 // setRDeltaT.H: rDeltaT = max(1/maxDeltaT, surfaceSum(maxPhi)/((2 maxCo) V)),

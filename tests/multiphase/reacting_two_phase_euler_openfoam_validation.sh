@@ -43,7 +43,7 @@
 #   bubbleColumnLimitT      bubbleColumnLinear with phase limitTemperature options
 #   bubbleColumnLTS(Face)   bubbleColumnLinear with local time stepping
 #                           (localEuler, maxCo 0.04), five pseudo-steps; pU
-#                           and pUf
+#                           and pUf; more LTS cases with other models below
 #   injection               the laminar injection tutorial with its
 #                           fvOptions sources from time 0 (see below)
 #   steamInjectionSource, steamInjectionSourceFace
@@ -1242,6 +1242,44 @@ wallBoilingCase wallBoilingKOmegaSST wallBoiling wall2 1e5 \
     "k.gas k.liquid omega.gas omega.liquid nut.gas nut.liquid alphat.gas alphat.liquid" 0.002
 python3 "$HERE/euler_turbulence_variant.py" kOmegaSST "$WORK/wallBoilingKOmegaSST"
 gate[wallBoilingKOmegaSST]=1e-6
+
+# Local time stepping with the other models: copies of generated cases with
+# ddt localEuler, three pseudo-steps (LBend two) at a maxCo that keeps the
+# pseudo-steps near the cases' own deltaT (larger ones only raise the
+# round-off growth both codes share):
+#   bubbleColumnIATELTS             IATE (kappai's ddt)
+#   bubbleColumnEvaporatingLTS      species and interface-composition
+#                                   phase change
+#   bubbleColumnPolydisperseLTS     population balance, mixtureKEpsilon
+#   fluidisedBedLTS                 phasePressure, implicitPhasePressure
+#   LBendLTS                        kineticTheory, Johnson-Jackson walls,
+#                                   faceMomentum
+ltsVariant() {  # source new steps maxCo
+    local c="$WORK/$2"
+    rm -rf "$c"
+    mkdir -p "$c"
+    cp -r "$WORK/$1"/{0,constant,system} "$c"/
+    sed -i 's/^\( *default  *\)Euler;/\1localEuler;/' "$c/system/fvSchemes"
+    grep -q localEuler "$c/system/fvSchemes" || { echo "$c: localEuler edit failed"; exit 1; }
+    fd -entry deltaT -set 1 "$c/system/controlDict"
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry PIMPLE/maxCo -add "$4" "$c/system/fvSolution"
+    cases+=("$2 $3")
+    gate[$2]=${gate[$1]:-}
+    [ -n "${gate[$2]}" ] || unset 'gate[$2]'
+    for a in extra base ctrl tfile ofpre; do
+        local -n arr=$a
+        if [ -n "${arr[$1]+x}" ]; then arr[$2]=${arr[$1]}; fi
+    done
+}
+ltsVariant bubbleColumnIATE bubbleColumnIATELTS 3 0.04
+ltsVariant bubbleColumnEvaporating bubbleColumnEvaporatingLTS 3 0.04
+ltsVariant bubbleColumnPolydisperse bubbleColumnPolydisperseLTS 3 0.04
+ltsVariant fluidisedBed fluidisedBedLTS 3 0.005
+ltsVariant LBend LBendLTS 2 0.002
 
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

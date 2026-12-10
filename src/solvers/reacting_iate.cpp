@@ -92,7 +92,7 @@ void TwoPhaseEulerSolver::correctIATEReacting(int i, bool finalIter) {
     const scalar* rhoc = po.thermo->rhoField()->internal().data();
     const scalar* d = ph.dIate->internal().data();
     const scalar* kap = k.internal().data();
-    const scalar rdt = static_cast<scalar>(1.0 / time_->deltaT());
+    const RDt rt = rdt();
     const scalar resA = ph.iateResidualAlpha;
     const scalar magG = magV(g_), sigma = sigma_;
     const scalar phiC = scalar(1.0 / (36 * 3.14159265358979323846));
@@ -127,7 +127,7 @@ void TwoPhaseEulerSolver::correctIATEReacting(int i, bool finalIter) {
     scalar* rsA = Rs.data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
-            const scalar x = (scalar(1.0 / 3.0) / aav[c]) * ((rdt * (a[c] - a0[c]) + dap[c]) - ce[c] / rho[c]);
+            const scalar x = (scalar(1.0 / 3.0) / aav[c]) * ((rt[c] * (a[c] - a0[c]) + dap[c]) - ce[c] / rho[c]);
             scalar rd = 0, rs = 0;
             iateAddSuSp(v.m.V[c], x, kap[c], scalar(-1), rd, rs);
             rdA[c] = rd;

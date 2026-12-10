@@ -34,7 +34,7 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces();
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rt = rdt();
     // fluid.massTransfer(): every interfacial source from the fractions
     // before this solve.
     if (interfaceComposition_) compositionSources();
@@ -82,8 +82,8 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
                         const scalar V = v.m.V[c];
-                        D[c] = rDt * a[c] * r[c] * V + D[c];
-                        S[c] = rDt * a0[c] * r0[c] * y0[c] * V + S[c];
+                        D[c] = rt[c] * a[c] * r[c] * V + D[c];
+                        S[c] = rt[c] * a0[c] * r0[c] * y0[c] * V + S[c];
                     });
             }
             M -= fv::fvm::laplacian(gamma, Y,
@@ -107,15 +107,16 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                     nc, VELA_LAMBDA(label c) {
                         const scalar V = v.m.V[c];
                         const scalar ar = rA * r[c];
-                        const scalar fc = rDt * (ar * y[c] - ar * y0[c]);
-                        const scalar dR = -(rDt * ar * V);
+                        const scalar fc = rt[c] * (ar * y[c] - ar * y0[c]);
+                        const scalar dR = -(rt[c] * ar * V);
                         scalar s0 = 0;
                         if (RR) {
                             s0 = -(V * RR[c]);
                             if (kap) s0 = s0 * kap[c];
                             s0 = s0 * al[c];
                         }
-                        const scalar sR = RR ? (s0 - V * fc) - rDt * ar * y0[c] * V : -(V * fc) - rDt * ar * y0[c] * V;
+                        const scalar sR =
+                            RR ? (s0 - V * fc) - rt[c] * ar * y0[c] * V : -(V * fc) - rt[c] * ar * y0[c] * V;
                         D[c] = D[c] - dR;
                         S[c] = S[c] - sR;
                     });

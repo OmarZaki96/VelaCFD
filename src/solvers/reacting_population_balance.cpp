@@ -476,8 +476,8 @@ void TwoPhaseEulerSolver::popBalSources() {
             const Vec3* U = multiVg ? pb.U->internal().data() : ph.U->internal().data();
             const scalar* r0 = ph.rho0.data();
             const scalar* rp = rho.internal().data();
-            const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
-            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (rp[c] - r0[c]) + dot(gv[c], U[c]); });
+            const RDt rt = rdt();
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rt[c] * (rp[c] - r0[c]) + dot(gv[c], U[c]); });
         }
         if (needMass && !phaseOptionMass(pb.vgs[g].phase, massV[g])) zeroedArrayS(massV[g], nc);
     }
@@ -910,7 +910,7 @@ void TwoPhaseEulerSolver::solvePopulationBalance(bool finalIter) {
     const label nc = ctx.nCells();
     const label N = static_cast<label>(pb.groups.size());
     const std::size_t nVg = pb.vgs.size();
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rt = rdt();
 
     // correct(): each velocity group's multivariate convection scheme of its
     // groups, from the fields as they are now.
@@ -1038,10 +1038,10 @@ void TwoPhaseEulerSolver::solvePopulationBalance(bool finalIter) {
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
                     // fvm::ddt(alpha, rho, f) + div
-                    D[c] = rDt * a[c] * rho[c] * V + D[c];
-                    S[c] = rDt * a0[c] * rho0[c] * f0[c] * V + S[c];
+                    D[c] = rt[c] * a[c] * rho[c] * V + D[c];
+                    S[c] = rt[c] * a0[c] * rho0[c] * f0[c] * V + S[c];
                     // - fvm::Sp(ddt(alpha, rho) + div(alphaRhoPhi) - dmdt, f)
-                    const scalar X = (rDt * (a[c] * rho[c] - a0[c] * rho0[c]) + dap[c]) - dm[c];
+                    const scalar X = (rt[c] * (a[c] * rho[c] - a0[c] * rho0[c]) + dap[c]) - dm[c];
                     D[c] = D[c] - V * X;
                     // == Su rho - SuSp(SuSp rho, f) + fvc::ddt(rA rho, f) - fvm::ddt(rA rho, f)
                     const scalar y = sp[c] * rho[c];
@@ -1049,9 +1049,9 @@ void TwoPhaseEulerSolver::solvePopulationBalance(bool finalIter) {
                     scalar dC = -(V * (y > 0 ? y : scalar(0)));
                     scalar sC = (V * (y < 0 ? y : scalar(0))) * fc[c];
                     sC = sC - V * (su[c] * rho[c]);
-                    sC = sC - V * (rDt * (ar * fc[c] - ar * f0[c]));
-                    dC = dC - rDt * ar * V;
-                    sC = sC - rDt * ar * f0[c] * V;
+                    sC = sC - V * (rt[c] * (ar * fc[c] - ar * f0[c]));
+                    dC = dC - rt[c] * ar * V;
+                    sC = sC - rt[c] * ar * f0[c] * V;
                     D[c] = D[c] - dC;
                     S[c] = S[c] - sC;
                 });

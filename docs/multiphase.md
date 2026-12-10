@@ -926,11 +926,15 @@ thermophysical model, one dispersed in the other
   sub-cycles, momentum, virtual mass, energy and pressure work, the
   pressure correctors' compressibility, `rAU` and `ddtCorr`) uses the local
   time step; with `faceMomentum` the faces use the interpolated `rDeltaT`.
-  v1912 has no face form in the N-phase solver, so N-phase `faceMomentum`
-  with local time stepping is refused, as are local time stepping with
-  population balances, IATE, multi-component phases, kinetic-theory or
-  implicit phase pressure, mixtureKEpsilon, and coupled or decomposed
-  meshes. Gates bubbleColumnLTS(Face) and column3PhaseLTS (~1e-10).
+  Population balances, IATE, multi-component phases and phase change, wall
+  boiling, phase turbulence (mixtureKEpsilon, kineticTheory with
+  Johnson-Jackson walls, phasePressure) and implicitPhasePressure work with
+  it. v1912 has no face form in the N-phase solver, so N-phase
+  `faceMomentum` with local time stepping is refused, as are reacting
+  phases (chemistry) and coupled or decomposed meshes. Gates
+  bubbleColumnLTS(Face), bubbleColumnIATELTS, bubbleColumnEvaporatingLTS,
+  bubbleColumnPolydisperseLTS, fluidisedBedLTS, LBendLTS and
+  column3PhaseLTS (~1e-10).
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
   when the momentum equations are constructed (before the drag) and
