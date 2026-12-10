@@ -380,12 +380,28 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         const std::string t = d.get<std::string>("type");
         const bool mc =
             t == "multiComponentPhaseModel" || t == "reactingPhaseModel" || t == "multiComponentIsothermalPhaseModel";
-        if (t != "purePhaseModel" && t != "pureIsothermalPhaseModel" && !mc)
+        ph.stationary = t == "pureStationaryIsothermalPhaseModel";
+        if (t == "pureStationaryPhaseModel")
+            io::refuse("reactingPhaseModel",
+                       d.sourceName() + ": " + ph.name +
+                           ": phase model pureStationaryPhaseModel is not implemented (v1912's energy equation "
+                           "reads a stationary phase's velocity through a reference to a destroyed temporary and "
+                           "crashes, so there is no reference behaviour); pureStationaryIsothermalPhaseModel is");
+        if (t != "purePhaseModel" && t != "pureIsothermalPhaseModel" && !mc && !ph.stationary)
             io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
                                                  " is not implemented yet (purePhaseModel, "
                                                  "pureIsothermalPhaseModel, multiComponentPhaseModel, "
-                                                 "multiComponentIsothermalPhaseModel, reactingPhaseModel)");
-        ph.isothermalPhase = t == "pureIsothermalPhaseModel" || t == "multiComponentIsothermalPhaseModel";
+                                                 "multiComponentIsothermalPhaseModel, reactingPhaseModel, "
+                                                 "pureStationaryIsothermalPhaseModel)");
+        if (ph.stationary && !multiphaseSystem_)
+            io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
+                                                 " needs a reactingMultiphaseEulerFoam case (v1912's two-phase "
+                                                 "solver builds a momentum equation for every phase)");
+        if (ph.stationary && faceMomentum_)
+            io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
+                                                 " with PIMPLE faceMomentum is not implemented yet");
+        ph.isothermalPhase = t == "pureIsothermalPhaseModel" || t == "multiComponentIsothermalPhaseModel" ||
+                             t == "pureStationaryIsothermalPhaseModel";
         ph.multiComponent = mc;
         ph.reactingPhase = t == "reactingPhaseModel";
         // Sct: the turbulent Schmidt number of multi-component phases; pure
@@ -502,7 +518,11 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     }
     // The phase's momentum transport: laminar Stokes, or a RAS model of the
     // ones implemented for phases (the model is built once the fields are).
-    {
+    // Stationary phases have none (and read no file).
+    if (ph.stationary) {
+        ph.turbProps = std::make_unique<io::TurbulenceProperties>();
+        ph.turbProps->turbulence = false;
+    } else {
         std::string f;
         for (const char* base : {"momentumTransport.", "turbulenceProperties."}) {
             const std::string c = case_.constantDir() + "/" + base + ph.name;
@@ -908,10 +928,16 @@ void TwoPhaseEulerSolver::initFields() {
         if (ph.velocityGroup)
             for (std::size_t g = 0; g < popBal_.vgs.size(); ++g)
                 if (popBal_.vgs[g].phase == static_cast<int>(i)) initPopulationBalance(static_cast<int>(g));
-        log_ << "Reading field U." << ph.name << "\n\n";
-        ph.UData = case_.readField("U." + ph.name, startTimeName_);
-        ph.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, ph.UData));
-        ctx_->registry().add(*ph.U);
+        if (ph.stationary) {
+            // StationaryPhaseModel: U, phi, alphaPhi and alphaRhoPhi are zero
+            // fields (not read, not written).
+            ph.U = std::make_unique<fv::volVectorField>(calculatedV(ctx, "U." + ph.name));
+        } else {
+            log_ << "Reading field U." << ph.name << "\n\n";
+            ph.UData = case_.readField("U." + ph.name, startTimeName_);
+            ph.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, ph.UData));
+            ctx_->registry().add(*ph.U);
+        }
         // phi.<phase>: read, or flux(U) with fixed values where U is fixed,
         // slip or partialSlip (and types derived from it, as OpenFOAM tests isA).
         {
@@ -928,7 +954,9 @@ void TwoPhaseEulerSolver::initFields() {
         }
         const std::string phiName = "phi." + ph.name;
         ph.phi = std::make_unique<fv::surfaceScalarField>(ctx, phiName, scalar(0));
-        if (case_.hasField(phiName, startTimeName_)) {
+        if (ph.stationary) {
+            // zero
+        } else if (case_.hasField(phiName, startTimeName_)) {
             log_ << "Reading face flux field " << phiName << "\n\n";
             ph.phi->values() = makeSurfaceField(ctx, case_.readField(phiName, startTimeName_)).values().clone();
         } else {
@@ -3717,26 +3745,79 @@ void TwoPhaseEulerSolver::mixtureFlux() {
     }
 }
 
-void TwoPhaseEulerSolver::mixtureVelocity() {
-    const VW o = wr(*U_);
-    for (std::size_t i = 0; i < phases_.size(); ++i) {
-        const SP a = rd(*phases_[i].alpha);
-        const VP u = rd(*phases_[i].U);
-        const bool first = i == 0;
+void TwoPhaseEulerSolver::movingAlphaSum(Array<scalar>& cells, Array<scalar>& faces) const {
+    // phaseSystem::rho()/U() with stationary phases: alpha = copy of the
+    // first moving phase's fraction, += the others' (v1912's arithmetic
+    // leaves the copy's fixed-value faces at the first phase's values).
+    const fv::FvContext& ctx = *ctx_;
+    cells = Array<scalar>(ctx.nCells());
+    faces = Array<scalar>(ctx.nBoundaryFaces());
+    const SW o = {cells.data(), faces.data()};
+    Array<scalar> upd;
+    bool first = true;
+    for (const Phase& ph : phases_) {
+        if (ph.stationary) continue;
+        const SP a = rd(*ph.alpha);
+        if (first) {
+            upd = reactingArithmeticFaces(*ph.alpha);
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b); });
+            first = false;
+            continue;
+        }
+        const scalar* u = upd.data();
         cellsAndFaces(
-            *ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = first ? a(k, b) * u(k, b) : o(k, b) + a(k, b) * u(k, b); });
+            ctx, VELA_LAMBDA(label k, bool b) {
+                if (b && u[k] == 0) return;
+                o(k, b) = o(k, b) + a(k, b);
+            });
     }
 }
 
-void TwoPhaseEulerSolver::mixtureDensity() {
-    const SW o = wr(*rho_);
+void TwoPhaseEulerSolver::mixtureVelocity() {
+    // phaseSystem::U(): the moving phases (divided by their fraction sum
+    // when there are stationary ones).
+    const VW o = wr(*U_);
+    bool first = true, anyStationary = false;
     for (std::size_t i = 0; i < phases_.size(); ++i) {
+        if (phases_[i].stationary) {
+            anyStationary = true;
+            continue;
+        }
+        const SP a = rd(*phases_[i].alpha);
+        const VP u = rd(*phases_[i].U);
+        const bool f0 = first;
+        first = false;
+        cellsAndFaces(
+            *ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = f0 ? a(k, b) * u(k, b) : o(k, b) + a(k, b) * u(k, b); });
+    }
+    if (!anyStationary) return;
+    Array<scalar> sc, sb;
+    movingAlphaSum(sc, sb);
+    const SP s = {sc.data(), sb.data()};
+    cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) / s(k, b); });
+}
+
+void TwoPhaseEulerSolver::mixtureDensity() {
+    // phaseSystem::rho(): as mixtureVelocity.
+    const SW o = wr(*rho_);
+    bool first = true, anyStationary = false;
+    for (std::size_t i = 0; i < phases_.size(); ++i) {
+        if (phases_[i].stationary) {
+            anyStationary = true;
+            continue;
+        }
         const SP a = rd(*phases_[i].alpha);
         const SP r = rd(*phases_[i].thermo->rhoField());
-        const bool first = i == 0;
+        const bool f0 = first;
+        first = false;
         cellsAndFaces(
-            *ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = first ? a(k, b) * r(k, b) : o(k, b) + a(k, b) * r(k, b); });
+            *ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = f0 ? a(k, b) * r(k, b) : o(k, b) + a(k, b) * r(k, b); });
     }
+    if (!anyStationary) return;
+    Array<scalar> sc, sb;
+    movingAlphaSum(sc, sb);
+    const SP s = {sc.data(), sb.data()};
+    cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) / s(k, b); });
 }
 
 void TwoPhaseEulerSolver::updateKineticEnergy(int i) {
@@ -3747,9 +3828,14 @@ void TwoPhaseEulerSolver::updateKineticEnergy(int i) {
 }
 
 void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf) {
-    // DDtU = (ddt(U) + div(phi, U)) - div(phi) U
+    // DDtU = (ddt(U) + div(phi, U)) - div(phi) U (zero for stationary phases)
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     const label nc = ctx_->nCells();
+    if (ph.stationary) {
+        Vec3* o = ph.DDtU.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = Vec3{}; });
+        return;
+    }
     const std::string un = ph.U->name();
     const fv::DivScheme ds = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
     const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
@@ -4097,6 +4183,25 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
         ph.alpha0 = ph.alpha->internal().clone();
         ph.alpha0B = ph.alpha->boundary().clone();
         ph.hasAlpha0 = true;
+    }
+    if (ph.stationary) {
+        // StationaryPhaseModel: no continuity error; the pressure equation's
+        // compressibility part still takes ddt(alpha, rho) (contErrFlow).
+        const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+        ph.contErrSrc = Array<scalar>();
+        ph.contErrFlow = Array<scalar>(nc);
+        scalar* o = ph.contErr.data();
+        scalar* fl = ph.contErrFlow.data();
+        const scalar* a = ph.alpha->internal().data();
+        const scalar* a0 = ph.alpha0.data();
+        const scalar* r = ph.thermo->rhoField()->internal().data();
+        const scalar* r0 = ph.rho0.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                o[c] = 0;
+                fl[c] = rDt * (a[c] * r[c] - a0[c] * r0[c]);
+            });
+        return;
     }
     const auto div = fv::fvc::div(*ph.alphaRhoPhi);
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
@@ -5825,10 +5930,12 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     for (const Phase& ph : phases_) {
         data.push_back(ph.alphaFromFile ? toFieldData(*ph.alpha, ph.alphaData)
                                         : toFieldData(*ph.alpha, dimensions(0, 0, 0), "calculated"));
-        data.push_back(toFieldData(*ph.U, ph.UData));
-        io::FieldData f = toFieldData(*ph.phi, dimensions(0, 3, -1));
-        f.name = ph.phi->name();
-        data.push_back(std::move(f));
+        if (!ph.stationary) {
+            data.push_back(toFieldData(*ph.U, ph.UData));
+            io::FieldData f = toFieldData(*ph.phi, dimensions(0, 3, -1));
+            f.name = ph.phi->name();
+            data.push_back(std::move(f));
+        }
         data.push_back(ph.thermo->TwriteData());
         if (ph.multiComponent)
             for (label k = 0; k < ph.thermo->nSpecies(); ++k)

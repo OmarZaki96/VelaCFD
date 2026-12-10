@@ -44,6 +44,8 @@ struct PeSystem {
     // Optional, per phase: entries with mask 0 keep their values (v1912's
     // arithmetic on fixed-value boundary faces does nothing).
     const scalar* mask[kMaxPePhases] = {};
+    // Stationary phases: their rows are not solved (the values stay zero).
+    bool fixed[kMaxPePhases] = {};
 };
 
 template <class T>
@@ -63,7 +65,7 @@ void partialEliminationSolve(label count, const PeSystem<T>& s) {
                     for (int m = i + 1; m < n; ++m) A[j][m] = A[j][m] - A[j][i] * A[i][m];
                 }
             bool on[kMaxPePhases];
-            for (int i = 0; i < n; ++i) on[i] = !s.mask[i] || s.mask[i][k] != 0;
+            for (int i = 0; i < n; ++i) on[i] = !s.fixed[i] && (!s.mask[i] || s.mask[i][k] != 0);
             for (int i = 1; i < n; ++i)
                 for (int j = 0; j < i && on[i]; ++j) X[i] = X[i] - A[i][j] * X[j];
             for (int i = n - 1; i >= 0; --i) {
@@ -119,6 +121,13 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
     for (int i = 0; i < np && !face; ++i) {
         const Phase& ph = phases_[I(i)];
         rAU[I(i)] = std::make_unique<fv::volScalarField>(calculated(ctx, "rAU." + ph.name));
+        if (ph.stationary) {
+            // fillFields: rAU and alpharAUf zero.
+            const SW o = wr(*rAU[I(i)]);
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0); });
+            alpharAUf[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "alpharAUf", scalar(0));
+            continue;
+        }
         const Array<scalar> A = UEqn_[I(i)]->A();
         const scalar* pa = A.data();
         const SP al = rd(*ph.alpha);
@@ -163,6 +172,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         // from its velocity, relative to the rotating frames.
         if (nb > 0)
             for (Phase& ph : phases_) {
+                if (ph.stationary) continue;
                 Array<scalar> fb(nb);
                 scalar* o = fb.data();
                 const Vec3* ub = ph.U->boundary().data();
@@ -299,6 +309,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         for (int i = 0; i < np; ++i) {
             const Phase& ph = phases_[I(i)];
             HbyA[I(i)] = std::make_unique<fv::volVectorField>(calculatedV(ctx, "HbyA." + ph.name));
+            if (ph.stationary) continue;  // fillFields: zero
             const Array<Vec3> H = UEqn_[I(i)]->H();
             const Vec3* hh = H.data();
             const SP al = rd(*ph.alpha);
@@ -346,6 +357,10 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         // takes MRF.absolute(phi_i.oldTime()).
         for (int i = 0; i < np; ++i) {
             const Phase& ph = phases_[I(i)];
+            if (ph.stationary) {
+                phiHbyAi[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "phiHbyA." + ph.name, scalar(0));
+                continue;
+            }
             phiHbyAi[I(i)] = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*HbyA[I(i)]));
             fv::volVectorField U0 = calculatedV(ctx, "U0");
             U0.internal() = ph.U->oldTime().clone();
@@ -390,7 +405,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         }
         for (int i = 0; i < np; ++i) {
             const std::vector<std::pair<const fv::volScalarField*, int>>& drags = pt[I(i)].drags;
-            if (drags.empty()) continue;
+            if (drags.empty() || phases_[I(i)].stationary) continue;
             fv::volVectorField kdU = calculatedV(ctx, "KdUByA");
             fv::surfaceScalarField kdPhi(ctx, "phiKdPhi", scalar(0));
             for (std::size_t q = 0; q < drags.size(); ++q) {
@@ -593,6 +608,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             }
             for (int i = 0; i < np; ++i) {
                 Phase& ph = phases_[I(i)];
+                if (ph.stationary) continue;
                 // phi_i = phiHbyA_i + alpharAUf_i mSfGradp (fixed faces keep theirs).
                 {
                     const scalar* h = phiHbyAi[I(i)]->values().data();
@@ -631,6 +647,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             // U_i = HbyA_i + reconstruct(alpharAUf_i mSfGradp - phigF_i).
             for (int i = 0; i < np && !face; ++i) {
                 Phase& ph = phases_[I(i)];
+                if (ph.stationary) continue;
                 fv::surfaceScalarField q(ctx, "alpharAUfmSfGradp-phigF", scalar(0));
                 {
                     scalar* o = q.values().data();
@@ -649,7 +666,8 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                 assignBoundary(*ph.U, tb);
             }
             if (partialElimination_ && !face) partialEliminationCells(pt, rAU);
-            for (Phase& ph : phases_) ph.U->correctBoundaryConditions();
+            for (Phase& ph : phases_)
+                if (!ph.stationary) ph.U->correctBoundaryConditions();
             mixtureVelocity();
         }
 
@@ -727,6 +745,7 @@ void TwoPhaseEulerSolver::partialEliminationCells(const std::vector<PhaseTransfe
             bu.a[i][o] = kd[I(q)]->boundary().data();
             fp.a[i][o] = kdf[I(q)].values().data();
         }
+        cu.fixed[i] = bu.fixed[i] = fp.fixed[i] = phases_[I(i)].stationary;
         cu.x[i] = phases_[I(i)].U->internal().data();
         bu.x[i] = phases_[I(i)].U->boundary().data();
         fp.x[i] = phases_[I(i)].phi->values().data();
@@ -774,7 +793,10 @@ void TwoPhaseEulerSolver::partialEliminationFaces(const std::vector<std::unique_
         }
     }
     for (std::size_t q = 0; q < kdf.size(); ++q) fp.a[where[q].first][where[q].second] = kdf[q].data();
-    for (int i = 0; i < np; ++i) fp.x[i] = phases_[I(i)].phi->values().data();
+    for (int i = 0; i < np; ++i) {
+        fp.x[i] = phases_[I(i)].phi->values().data();
+        fp.fixed[i] = phases_[I(i)].stationary;
+    }
     partialEliminationSolve(nf, fp);
     log_ << "done\n";
 }

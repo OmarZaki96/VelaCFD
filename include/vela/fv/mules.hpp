@@ -66,8 +66,10 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 // replaces the high-order flux phiPsi by its limited correction
 // lambda (phiPsi - phiBD), phiBD the upwind flux of psi on internal faces
 // and phiPsi itself on boundary faces (where the correction is zero).
+// psiMaxCells: a per-cell maximum instead of psiMax (null: psiMax).
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c);
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
+               const scalar* psiMaxCells = nullptr);
 
 // OpenFOAM's MULES::limitSum for N corrections: on each face, the
 // corrections of the sign that dominates are scaled so that they sum to

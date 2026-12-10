@@ -69,6 +69,7 @@ struct LimiterArgs {
     const scalar* rDeltaTc;  // per-cell 1/deltaT (local time stepping), or null
     const scalar* Sp;        // implicit source coefficient per cell, or null (zero)
     const scalar* Su;        // explicit source per cell, or null (zero)
+    const scalar* psiMaxc = nullptr;  // per-cell psiMax, or null (psiMax)
 };
 
 // lambda (nFaces) limiting phiCorr; OpenFOAM's MULES::limiter (explicit
@@ -93,7 +94,8 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
         const LimiterArgs A = a;
         parallel_for(
             nc, VELA_LAMBDA(label cell) {
-                scalar mx = A.psiMin, mn = A.psiMax, sumBD = 0, p = 0, m = 0;
+                const scalar pMx = A.psiMaxc ? A.psiMaxc[cell] : A.psiMax;
+                scalar mx = A.psiMin, mn = pMx, sumBD = 0, p = 0, m = 0;
                 for (label k = v.m.cellFaceOffsets[cell]; k < v.m.cellFaceOffsets[cell + 1]; ++k) {
                     const label f = v.m.cellFaces[k];
                     const scalar pc = A.phiCorr[f];
@@ -122,7 +124,7 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                             mx = maxS(mx, A.psiB[b]);
                             mn = minS(mn, A.psiB[b]);
                         } else if (boundaryDeltaExtrema > 0) {
-                            const scalar extrema = boundaryDeltaExtrema * (A.psiMax - A.psiMin);
+                            const scalar extrema = boundaryDeltaExtrema * (pMx - A.psiMin);
                             mx += extrema;
                             mn -= extrema;
                         }
@@ -133,11 +135,11 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                             m -= pc;
                     }
                 }
-                mx = minS(mx + extremaCoeff * (A.psiMax - A.psiMin), A.psiMax);
-                mn = maxS(mn - extremaCoeff * (A.psiMax - A.psiMin), A.psiMin);
+                mx = minS(mx + extremaCoeff * (pMx - A.psiMin), pMx);
+                mn = maxS(mn - extremaCoeff * (pMx - A.psiMin), A.psiMin);
                 const scalar psiC = A.psi[cell];
                 if (smoothLimiter > kSmall) {
-                    mx = minS(smoothLimiter * psiC + (1 - smoothLimiter) * mx, A.psiMax);
+                    mx = minS(smoothLimiter * psiC + (1 - smoothLimiter) * mx, pMx);
                     mn = maxS(smoothLimiter * psiC + (1 - smoothLimiter) * mn, A.psiMin);
                 }
                 const scalar V = v.m.V[cell];
@@ -400,7 +402,7 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 }
 
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c) {
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* psiMaxCells) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     psi.updateGhosts();
@@ -435,6 +437,7 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
                   nullptr,
                   nullptr,
                   nullptr};
+    a.psiMaxc = psiMaxCells;
     Array<scalar> lambda;
     limiter(ctx, a, c, lambda);
     scalar* pp = phiPsi.values().data();

@@ -555,7 +555,8 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     solvePopulationBalance(final);
     correctDiameters();
     if (!mrf_->empty())
-        for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
+        for (Phase& ph : phases_)
+            if (!ph.stationary) mrf_->correctBoundaryVelocity(*ph.U);
     for (int i = 0; i < np; ++i) continuityErrors(i);
     // PhaseTransferPhaseSystem::correct(): the phase transfer rates.
     correctPhaseTransfer();
@@ -568,6 +569,8 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     std::vector<std::unique_ptr<fv::volScalarField>> pairK;
     multiphaseTransfer(pt, pairK);
     for (int i = 0; i < np; ++i) {
+        // Stationary phases have no momentum equation.
+        if (phases_[static_cast<std::size_t>(i)].stationary) continue;
         PhaseTransfer& t = pt[static_cast<std::size_t>(i)];
         assembleMomentum(i, t.Kd->internal(), t.Vm, final, &t.VmDDtUOther, mrf_->empty() ? nullptr : &t.VmMrfOther);
     }

@@ -35,6 +35,9 @@
 #                           tension, a trace of air in the liquid; 0.02 s
 #   column3PhasePartialElimination
 #                           column3Phase with partialElimination yes
+#   column3PhaseStationary(PE)  column3Phase with a stationary oil bed
+#                     (pureStationaryIsothermalPhaseModel), and with
+#                     partialElimination
 #   column3PhaseDeposition  column3Phase with deposition of the oil onto
 #                           the water (phaseTransfer)
 #   column3PhaseLift        column3Phase with lift and wall lubrication on
@@ -119,7 +122,7 @@ if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "191
     cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
     PRELOAD="$WORK/shim/libdigest.so"
 fi
-of() { LD_PRELOAD="$PRELOAD" "$@"; }
+of() { LD_PRELOAD="$PRELOAD${OFPRE:+ $OFPRE}" "$@"; }
 fd() { foamDictionary "$@" >/dev/null; }
 tight='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
 tightPCG='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
@@ -219,7 +222,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate fieldsOf velaEnv ctrlOf tfileOf
+declare -A gate fieldsOf velaEnv ctrlOf tfileOf ofpre
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -388,6 +391,46 @@ fd -entry PIMPLE/partialElimination -set yes "$c/system/fvSolution"
 cases+=("column3PhasePartialElimination 0.02")
 gate[column3PhasePartialElimination]=3e-7
 fieldsOf[column3PhasePartialElimination]=$threeFields
+
+# v1912 cannot build a stationary phase next to moving ones:
+# phaseSystem::calcPhi adds the stationary phase's zero flux (an unoriented
+# field) to the oriented mixture flux, and orientedType's check aborts. That
+# check only compares the fields' orientation flags (no values), so the
+# stationary-phase OpenFOAM runs preload a shim that lets it pass.
+mkdir -p "$WORK/shim"
+printf '%s\n' 'extern "C" bool _ZN4Foam12orientedType9checkTypeERKS0_S2_(const void*, const void*) { return true; }' \
+    > "$WORK/shim/oriented.cpp"
+c++ -shared -fPIC -O2 -o "$WORK/shim/liboriented.so" "$WORK/shim/oriented.cpp"
+ORIENTED_PRELOAD="$WORK/shim/liboriented.so"
+
+# column3Phase with a stationary oil (pureStationaryIsothermalPhaseModel):
+# a fixed porous bed in the liquid. The moving phases' fractions are limited
+# by the void fraction 1 - alpha.oil (MULES limit and limitSum with the oil's
+# correction fixed), and the oil has no momentum equation (its U and phi are
+# zero and not written) and no energy equation. (The anisothermal
+# pureStationaryPhaseModel crashes v1912: EEqns.H binds a reference to the
+# temporary its U() returns.)
+c="$WORK/column3PhaseStationary"
+rm -rf "$c"
+cp -r "$WORK/column3Phase" "$c"
+python3 -c 'import sys; f=sys.argv[1]; s=open(f).read(); o="oil\n{\n    type purePhaseModel;"; assert o in s; open(f,"w").write(s.replace(o, "oil\n{\n    type pureStationaryIsothermalPhaseModel;"))' "$c/constant/phaseProperties"
+rm -f "$c/0/U.oil" "$c/constant/turbulenceProperties.oil"
+# (the oil has no flux for an inletOutlet outlet to look up)
+fd -entry boundaryField/outlet -set '{ type zeroGradient; }' "$c/0/alpha.oil"
+fd -entry boundaryField/outlet -set '{ type zeroGradient; }' "$c/0/T.oil"
+ofpre[column3PhaseStationary]=$ORIENTED_PRELOAD
+cases+=("column3PhaseStationary 0.02")
+gate[column3PhaseStationary]=3e-7
+fieldsOf[column3PhaseStationary]="alpha.air alpha.water alpha.oil p_rgh p U.air U.water T.air T.water phi.air phi.water"
+# ... with partialElimination (the stationary rows are not solved).
+c="$WORK/column3PhaseStationaryPE"
+rm -rf "$c"
+cp -r "$WORK/column3PhaseStationary" "$c"
+fd -entry PIMPLE/partialElimination -set yes "$c/system/fvSolution"
+ofpre[column3PhaseStationaryPE]=$ORIENTED_PRELOAD
+cases+=("column3PhaseStationaryPE 0.02")
+gate[column3PhaseStationaryPE]=3e-7
+fieldsOf[column3PhaseStationaryPE]=${fieldsOf[column3PhaseStationary]}
 
 # column3Phase with deposition of the oil onto the water (phaseTransfer;
 # PhaseTransferPhaseSystem). The table names the pair (oil and water) while
@@ -722,7 +765,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
+    (cd "$c" && OFPRE=${ofpre[$name]:-} of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
     vela "$v" "$v/log.vela" "${velaEnv[$name]:-}" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($APP)" "$v/log.vela" || { echo "$name: vela did not run $APP"; fail=1; }
     echo "== $name (gate ${opt:+L2 }$g)"

@@ -147,6 +147,9 @@ public:
         // pureIsothermalPhaseModel, multiComponentIsothermalPhaseModel: no
         // energy equation; the thermo keeps T (IsothermalPhaseModel).
         bool isothermalPhase = false;
+        // StationaryPhaseModel (reactingMultiphaseEulerFoam): no momentum,
+        // its velocity and fluxes zero, its fraction fixed.
+        bool stationary = false;
         scalar Sct = 1;
         label inert = -1;
         // reactingPhaseModel: the phase's combustion model (laminar or PaSR,
@@ -295,6 +298,8 @@ public:
     // U = alpha1 U1 + alpha2 U2 and rho = alpha1 rho1 + alpha2 rho2.
     void mixtureVelocity();
     void mixtureDensity();
+    // The moving phases' fraction sum as phaseSystem::rho()/U() form it.
+    void movingAlphaSum(Array<scalar>& cells, Array<scalar>& faces) const;
     // twoPhaseSystem::solve.
     void solveAlpha(bool finalIter = false);
     // multiphaseSystem::solve (reactingMultiphaseEulerFoam).

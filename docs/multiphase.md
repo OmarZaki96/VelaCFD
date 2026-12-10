@@ -1373,6 +1373,19 @@ differs in these places:
   it; on the faces its interpolate, or `-rAUf_i Kf` with faceMomentum) is
   solved for the velocities and fluxes in v1912's order (LU without
   pivoting). Up to eight phases.
+- **Stationary phases** (`type pureStationaryIsothermalPhaseModel`): a
+  fixed phase such as a packed bed. Its velocity, fluxes, kinetic energy
+  and continuity error are zero (U and phi are neither read nor written)
+  and it has no momentum or energy equation. The moving phases' fractions
+  are limited by the void fraction `1 - sum alpha_stationary` (MULES and
+  `limitSum` with the stationary corrections held fixed, then scaled to
+  the void fraction), and the mixture density and velocity average the
+  moving phases only. v1912 cannot start such a case as shipped (an
+  `orientedType` check aborts in `phaseSystem::calcPhi`), so the gate runs
+  OpenFOAM with that flag-only check disabled. The anisothermal
+  `pureStationaryPhaseModel` is refused: v1912's energy equation reads its
+  velocity through a reference to a destroyed temporary. Not with
+  faceMomentum yet.
 
 Refused in this mode: `phaseTransfer` models other than `deposition`, the two-phase turbulence models (mixtureKEpsilon,
 continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
@@ -1398,6 +1411,7 @@ tutorials, linear solvers at 1e-13:
 | bubbleColumnDispersion | bubbleColumnKEpsilon with Burns (air in water) and LopezDeBertodano (water in air) turbulent dispersion | ~1.4e-9 |
 | bubbleColumnDispersionGosman | bubbleColumnKEpsilon with Gosman (air in water) and constantCoefficient (water in air) | ~8e-10 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
+| column3PhaseStationary(PE) | column3Phase with the oil stationary (pureStationaryIsothermalPhaseModel), and with partialElimination | ~3e-8 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseAttou | column3Phase with AttouFerschneider drag on four ordered pairs (all three pair forms), 0.02 s | ~7e-9 |
 | bubbleColumnDragA, B, D, F | the two-phase column with the interfacial_variant.py variants, 0.02 s (F 0.01 s: OpenFOAM's own velocities move 2e-6 with a tighter p_rgh tolerance by 0.02 s) | ~1e-8 |
