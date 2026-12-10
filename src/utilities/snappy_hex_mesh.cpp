@@ -2110,6 +2110,200 @@ LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
 // foam_dictionary.cpp
 std::string foamDictionaryBlock(const io::Dictionary& d, int precision);
 
+// ---- layerParameters (v1912 snappyHexMeshDriver/layerParameters).
+enum class LayerSpec { illegal, firstAndTotal, firstAndExpansion, finalAndTotal, finalAndExpansion, totalAndExpansion };
+
+struct LayerParameters {
+    const io::Dictionary* dict = nullptr;
+    std::vector<label> numLayers;  // per patch, -1 if none given
+    bool relativeSizes = false;
+    LayerSpec spec = LayerSpec::illegal;
+    std::vector<double> firstLayerThickness, finalLayerThickness, thickness, expansionRatio, minThickness;
+    double featureAngle = 0, mergePatchFacesAngle = 0, concaveAngle = 90;
+    label nGrow = 0;
+    double maxFaceThicknessRatio = 0;
+    label nBufferCellsNoExtrude = 0, nLayerIter = 0, nRelaxedIter = std::numeric_limits<int32_t>::max();
+    bool additionalReporting = false;
+    std::string meshShrinker = "displacementMedialAxis";
+
+    // layerParameters::layerExpansionRatio(n, totalOverFirst), with v1912's
+    // integer exponent 1/(n-1) in the bounds.
+    static double expansionFromRatio(label n, double totalOverFirst) {
+        if (n <= 1) return 1.0;
+        const label maxIters = 20;
+        const double tol = 1e-8;
+        if (std::abs(double(n) - totalOverFirst) < tol) return 1.0;
+        double minR, maxR;
+        const double e = double(1 / (n - 1));
+        if (totalOverFirst < double(n)) {
+            minR = 0.0;
+            maxR = std::pow(totalOverFirst / double(n), e);
+        } else {
+            minR = std::pow(totalOverFirst / double(n), e);
+            maxR = totalOverFirst / double(n - 1);
+        }
+        double r = 0.5 * (minR + maxR);
+        for (label i = 0; i < maxIters; ++i) {
+            const double prevr = r;
+            const double fx = std::pow(r, double(n)) - totalOverFirst * r - (1 - totalOverFirst);
+            const double dfx = double(n) * std::pow(r, double(n - 1)) - totalOverFirst;
+            r -= fx / dfx;
+            if (std::abs(r - prevr) < tol) break;
+        }
+        return r;
+    }
+    double layerThickness(label n, double first, double fin, double total, double exp) const {
+        switch (spec) {
+            case LayerSpec::firstAndTotal:
+            case LayerSpec::finalAndTotal:
+            case LayerSpec::totalAndExpansion: return total;
+            case LayerSpec::firstAndExpansion:
+                if (std::abs(exp - 1) < 1e-15) return first * double(n);
+                return first * (1.0 - std::pow(exp, double(n))) / (1.0 - exp);
+            case LayerSpec::finalAndExpansion:
+                if (std::abs(exp - 1) < 1e-15) return fin * double(n);
+                {
+                    const double inv = 1.0 / exp;
+                    return fin * (1.0 - std::pow(inv, double(n))) / (1.0 - inv);
+                }
+            default: throw std::runtime_error("layerParameters: illegal thickness specification");
+        }
+    }
+    double layerExpansionRatio(label n, double first, double fin, double total, double exp) const {
+        switch (spec) {
+            case LayerSpec::firstAndExpansion:
+            case LayerSpec::finalAndExpansion:
+            case LayerSpec::totalAndExpansion: return exp;
+            case LayerSpec::firstAndTotal: return expansionFromRatio(n, total / first);
+            case LayerSpec::finalAndTotal: return 1.0 / expansionFromRatio(n, total / fin);
+            default: throw std::runtime_error("layerParameters: illegal thickness specification");
+        }
+    }
+    double finalLayerThicknessRatio(label n, double exp) const {
+        if (n > 0) {
+            if (std::abs(exp - 1) < 1e-15) return 1.0 / double(n);
+            return std::pow(exp, double(n - 1)) * (1.0 - exp) / (1.0 - std::pow(exp, double(n)));
+        }
+        return 0.0;
+    }
+    double firstLayerThicknessOf(label n, double first, double fin, double total, double exp) const {
+        switch (spec) {
+            case LayerSpec::firstAndExpansion:
+            case LayerSpec::firstAndTotal: return first;
+            case LayerSpec::finalAndExpansion: return fin * std::pow(1.0 / exp, double(n - 1));
+            case LayerSpec::finalAndTotal: {
+                const double r = layerExpansionRatio(n, first, fin, total, exp);
+                return fin / std::pow(r, double(n - 1));
+            }
+            case LayerSpec::totalAndExpansion: {
+                const double r = finalLayerThicknessRatio(n, exp);
+                return r * total / std::pow(exp, double(n - 1));
+            }
+            default: throw std::runtime_error("layerParameters: illegal thickness specification");
+        }
+    }
+};
+
+// layerParameters(dict, boundaryMesh): prints the thickness specification.
+LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vector<std::string>& patchNames,
+                                    const std::vector<std::vector<std::string>>& patchGroups) {
+    LayerParameters lp;
+    lp.dict = &dict;
+    const std::size_t nP = patchNames.size();
+    lp.numLayers.assign(nP, -1);
+    lp.relativeSizes = dict.get<bool>("relativeSizes");
+    lp.firstLayerThickness.assign(nP, -123);
+    lp.finalLayerThickness.assign(nP, -123);
+    lp.thickness.assign(nP, -123);
+    lp.expansionRatio.assign(nP, -123);
+    lp.minThickness.assign(nP, dict.get<double>("minThickness"));
+    lp.featureAngle = dict.get<double>("featureAngle");
+    lp.mergePatchFacesAngle = dict.getOrDefault<double>("mergePatchFacesAngle", lp.featureAngle);
+    lp.concaveAngle = dict.getOrDefault<double>("concaveAngle", 90.0);
+    lp.nGrow = dict.get<label>("nGrow");
+    lp.maxFaceThicknessRatio = dict.get<double>("maxFaceThicknessRatio");
+    lp.nBufferCellsNoExtrude = dict.get<label>("nBufferCellsNoExtrude");
+    lp.nLayerIter = dict.get<label>("nLayerIter");
+    lp.additionalReporting = dict.getOrDefault<bool>("additionalReporting", false);
+    lp.meshShrinker = dict.getOrDefault<std::string>("meshShrinker", "displacementMedialAxis");
+    int nSpec = 0;
+    const bool haveFirst = dict.found("firstLayerThickness");
+    if (haveFirst) {
+        lp.firstLayerThickness.assign(nP, dict.get<double>("firstLayerThickness"));
+        ++nSpec;
+    }
+    const bool haveFinal = dict.found("finalLayerThickness");
+    if (haveFinal) {
+        lp.finalLayerThickness.assign(nP, dict.get<double>("finalLayerThickness"));
+        ++nSpec;
+    }
+    const bool haveTotal = dict.found("thickness");
+    if (haveTotal) {
+        lp.thickness.assign(nP, dict.get<double>("thickness"));
+        ++nSpec;
+    }
+    const bool haveExp = dict.found("expansionRatio");
+    if (haveExp) {
+        lp.expansionRatio.assign(nP, dict.get<double>("expansionRatio"));
+        ++nSpec;
+    }
+    if (haveFirst && haveTotal) {
+        lp.spec = LayerSpec::firstAndTotal;
+        std::cout << "Layer thickness specified as first layer and overall thickness.\n";
+    } else if (haveFirst && haveExp) {
+        lp.spec = LayerSpec::firstAndExpansion;
+        std::cout << "Layer thickness specified as first layer and expansion ratio.\n";
+    } else if (haveFinal && haveTotal) {
+        lp.spec = LayerSpec::finalAndTotal;
+        std::cout << "Layer thickness specified as final layer and overall thickness.\n";
+    } else if (haveFinal && haveExp) {
+        lp.spec = LayerSpec::finalAndExpansion;
+        std::cout << "Layer thickness specified as final layer and expansion ratio.\n";
+    } else if (haveTotal && haveExp) {
+        lp.spec = LayerSpec::totalAndExpansion;
+        std::cout << "Layer thickness specified as overall thickness and expansion ratio.\n";
+    }
+    if (lp.spec == LayerSpec::illegal || nSpec != 2)
+        throw std::runtime_error("addLayersControls: over- or underspecified layer thickness");
+    if (dict.found("nRelaxedIter")) lp.nRelaxedIter = dict.get<label>("nRelaxedIter");
+    if (lp.nLayerIter < 0 || lp.nRelaxedIter < 0)
+        throw std::runtime_error("addLayersControls: layer iterations should be >= 0");
+    if (!dict.isDict("layers")) throw std::runtime_error("Entry 'layers' not found in addLayersControls");
+    const io::Dictionary& layersDict = dict.subDict("layers");
+    for (const io::Entry* e : layersDict.entries()) {
+        if (!e->isDict()) continue;
+        // polyBoundaryMesh::patchSet(wordRe): patch names, then group names.
+        std::vector<std::size_t> ids;
+        for (std::size_t pi = 0; pi < nP; ++pi)
+            if (e->matches(patchNames[pi])) ids.push_back(pi);
+        if (!e->isPattern() && !ids.empty()) {
+        } else {
+            for (std::size_t pi = 0; pi < nP; ++pi)
+                for (const std::string& g : patchGroups[pi])
+                    if (e->matches(g) && std::find(ids.begin(), ids.end(), pi) == ids.end()) ids.push_back(pi);
+        }
+        if (ids.empty())
+            io::refuse("snappyHexMesh", "layer specification " + e->keyword() + " that matches no patch");
+        const io::Dictionary& ld = e->dict();
+        for (std::size_t pi : ids) {
+            lp.numLayers[pi] = ld.get<label>("nSurfaceLayers");
+            auto readIf = [&](const char* k, std::vector<double>& v) {
+                if (ld.found(k)) v[pi] = ld.get<double>(k);
+            };
+            switch (lp.spec) {
+                case LayerSpec::firstAndTotal: readIf("firstLayerThickness", lp.firstLayerThickness); readIf("thickness", lp.thickness); break;
+                case LayerSpec::firstAndExpansion: readIf("firstLayerThickness", lp.firstLayerThickness); readIf("expansionRatio", lp.expansionRatio); break;
+                case LayerSpec::finalAndTotal: readIf("finalLayerThickness", lp.finalLayerThickness); readIf("thickness", lp.thickness); break;
+                case LayerSpec::finalAndExpansion: readIf("finalLayerThickness", lp.finalLayerThickness); readIf("expansionRatio", lp.expansionRatio); break;
+                case LayerSpec::totalAndExpansion: readIf("thickness", lp.thickness); readIf("expansionRatio", lp.expansionRatio); break;
+                default: break;
+            }
+            readIf("minThickness", lp.minThickness);
+        }
+    }
+    return lp;
+}
+
 int runSnappyHexMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath;
     bool overwrite = false;
@@ -2217,7 +2411,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const io::Dictionary& refineDict = sub(dict, "castellatedMeshControls");
         const io::Dictionary& motionDict = sub(dict, "meshQualityControls");
         sub(dict, "snapControls");
-        sub(dict, "addLayersControls");
+        const io::Dictionary& layerDict = sub(dict, "addLayersControls");
 
         // Merge distance.
         Vec3 bbMin = st.mesh.points.empty() ? Vec3{} : st.mesh.points[0], bbMax = bbMin;
@@ -2983,7 +3177,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool wantSnap = dict.get<bool>("snap");
         const bool wantLayers = dict.get<bool>("addLayers");
         if (!wantRefine) io::refuse(kTool, "castellatedMesh false");
-        if (wantLayers) io::refuse(kTool, "layer addition (addLayers true)");
         // mergePatchFaces false: FaceMergeType NONE (castellation merges only
         // sets of 4 faces, without undo; nothing merged after snapping).
         const bool mergePatchFacesOn = dict.getOrDefault<bool>("mergePatchFaces", true);
@@ -5283,8 +5476,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // castellation with cos 45, after snapping with the feature cos).
         // preserve: faces whose merge sets are dropped (baffle pairs of
         // internal/baffle faceZones after snapping).
+        // concaveCos: combineFaces' concavity limit (layers: concaveAngle);
+        // by default the same as minCos.
         auto mergeFacesAndEdges = [&](const double minCos, const bool castellation,
-                                      const std::vector<char>* preserve = nullptr, bool mergeSize4 = false) {
+                                      const std::vector<char>* preserve = nullptr, bool mergeSize4 = false,
+                                      double concaveCos = 2.0) {
+            if (concaveCos == 2.0) concaveCos = minCos;
             // motionSmoother::checkMesh of an undo iteration: faces in error.
             auto undoCheck = [&](label iteration, std::vector<char>& wrong) {
                 std::cout << "\nUndo iteration " << iteration << "\n----------------\n";
@@ -5483,7 +5680,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (!outsideFace(mesh, setFaces, loop)) continue;
                         // combineFaces::convexFace: the sign comes from the
                         // merged (outside) face's own area normal.
-                        if (!convexFace(minCos, mesh.points, loop,
+                        if (!convexFace(concaveCos, mesh.points, loop,
                                         ofFaceAreaNormal(mesh.points, loop.data(), static_cast<label>(loop.size()))))
                             continue;
                         allSets.push_back(setFaces);
@@ -7780,12 +7977,68 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (mergePatchFacesOn) mergeFacesAndEdges(featureCos, false, &preserve);
             }
         };
+        // ---- Layer addition (snappyLayerDriver::doLayers).
+        auto doLayers = [&]() {
+            std::vector<std::string> patchNames;
+            std::vector<std::vector<std::string>> patchGroups;
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                patchNames.push_back(mesh.patches[pi].name);
+                patchGroups.push_back(pi < st.extras.patches.size() ? st.extras.patches[pi].groups
+                                                                    : std::vector<std::string>{});
+            }
+            const LayerParameters lp = readLayerParameters(layerDict, patchNames, patchGroups);
+            if (!overwrite) timeValue += control.deltaT;
+            std::cout << "\nShrinking and layer addition phase\n----------------------------------\n\n";
+            std::cout << "Using mesh parameters " << foamDictionaryBlock(motionDict, out.precision) << "\n\n";
+            if (mergePatchFacesOn) {
+                // snappyLayerDriver::mergePatchFacesUndo: no duplicate
+                // (baffle) face is merged.
+                const double planarAngle = lp.mergePatchFacesAngle;
+                const double minCos = std::cos(planarAngle * 3.14159265358979323846 / 180.0);
+                const double concaveCos = std::cos(lp.concaveAngle * 3.14159265358979323846 / 180.0);
+                std::cout << "\nMerging all faces of a cell\n---------------------------\n"
+                          << "    - which are on the same patch\n"
+                          << "    - which make an angle < " << out.num(planarAngle) << " degrees (cos:" << out.num(minCos)
+                          << ")\n"
+                          << "    - as long as the resulting face doesn't become concave by more than "
+                          << out.num(lp.concaveAngle) << " degrees\n"
+                          << "      (0=straight, 180=fully concave)\n\n";
+                std::vector<char> preserve(static_cast<std::size_t>(mesh.nFaces()), 0);
+                for (const auto& pr : duplicateFaces(mesh))
+                    preserve[static_cast<std::size_t>(pr.first)] = preserve[static_cast<std::size_t>(pr.second)] = 1;
+                mergeFacesAndEdges(minCos, false, &preserve, false, concaveCos);
+            }
+            // Patches that get layers (coupled patches are refused earlier).
+            const std::vector<label>& numLayers = lp.numLayers;
+            label nFacesWithLayers = 0;
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
+                if (numLayers[pi] > 0) nFacesWithLayers += mesh.patches[pi].size;
+            for (std::size_t z = 0; z < zoneMasterPatch.size(); ++z) {
+                label nz = 0;
+                for (label f : st.faceZone)
+                    if (f == static_cast<label>(z)) ++nz;
+                const label mpi = zoneMasterPatch[z], spi = zoneSlavePatch[z];
+                if (mpi >= 0 && numLayers[static_cast<std::size_t>(mpi)] > 0) nFacesWithLayers += nz;
+                if (spi >= 0 && numLayers[static_cast<std::size_t>(spi)] > 0) nFacesWithLayers += nz;
+            }
+            if (nFacesWithLayers == 0) {
+                std::cout << "\nNo layers to generate ...\n";
+                return;
+            }
+            io::refuse(kTool, "layer addition (addLayers true with nSurfaceLayers > 0)");
+        };
         if (wantSnap) {
             if (!overwrite) timeValue += control.deltaT;
             doSnap();
             if (!keepPatches && !wantLayers) removeEmptyPatches();
             writeMesh("Snapped mesh");
             std::cout << "Mesh snapped in = " << timer.increment() << " s.\n";
+        }
+        if (wantLayers) {
+            doLayers();
+            if (!keepPatches) removeEmptyPatches();
+            writeMesh("Layer mesh");
+            std::cout << "Layers added in = " << timer.increment() << " s.\n";
         }
         const io::WriteOptions wo = control.writeOptions();
 
