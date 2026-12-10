@@ -16,9 +16,11 @@
 namespace vela::utilities {
 
 // Processor of every cell from system/decomposeParDict (simple,
-// hierarchical, manual). `log` receives the method line.
+// hierarchical, manual). `log` receives the method line. `parallel`:
+// hierarchical splits as a parallel run makes them (redistributePar).
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
-                                  const MeshGeometry& geo, int nProcs, std::string& methodName);
+                                  const MeshGeometry& geo, int nProcs, std::string& methodName,
+                                  bool parallel = false);
 
 // Where a face of a processor mesh comes from.
 struct ProcFace {

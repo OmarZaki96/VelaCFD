@@ -351,6 +351,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_coarsen.cpp
   src/utilities/set_set.cpp
   src/utilities/surface_redistribute_par.cpp
+  src/utilities/redistribute_par.cpp
   src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp

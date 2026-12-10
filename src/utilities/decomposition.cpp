@@ -19,15 +19,13 @@
 // `delta` and split the sorted list into n groups (simple: the first
 // N mod n groups get one cell more; hierarchical: every group N/n cells and
 // the last the rest). This reproduces v1912's split of structured 2D and 3D
-// meshes (ties broken by the delta terms) and of general meshes. Only where
-// cell centres differ by about delta times the mesh size along a split
-// direction, or tie exactly in all three directions (a uniform cube), can a
-// cell next to a split plane go to the other processor than in OpenFOAM
-// (both are valid decompositions).
+// meshes (ties broken by the delta terms) and of general meshes, with
+// geomDecomp's rotation tensor evaluated term for term.
 #include "decomposition.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <numeric>
@@ -73,11 +71,17 @@ std::array<label, 3> readN(const io::Dictionary& c, int nProcs, const std::strin
 // cells in one grid plane get a definite order. The coefficients below were
 // fitted to v1912's splits of sheared and graded boxes:
 //   x' = x - d y + d z,  y' = y + d x - 2d z,  z' = z + d x + d y.
-std::vector<std::array<double, 3>> rotated(const MeshGeometry& geo, double d) {
+std::vector<std::array<double, 3>> rotated(const MeshGeometry& geo, double delta) {
+    // geomDecomp's rotDelta tensor, term for term.
+    const double d = 1 - 0.5 * delta * delta, d2 = d * d, a = delta, a2 = a * a;
+    const double r[9] = {d2,         -a * d,     a,  //
+                         a * d - a2 * d, a * a2 + d2, -2 * a * d,
+                         a * d2 + a2, a * d - a2 * d, d2 - a2};
     std::vector<std::array<double, 3>> p(geo.cellCentres.size());
     for (std::size_t i = 0; i < p.size(); ++i) {
         const Vec3& c = geo.cellCentres[i];
-        p[i] = {c.x - d * c.y + d * c.z, d * c.x + c.y - 2 * d * c.z, d * c.x + d * c.y + c.z};
+        p[i] = {r[0] * c.x + r[1] * c.y + r[2] * c.z, r[3] * c.x + r[4] * c.y + r[5] * c.z,
+                r[6] * c.x + r[7] * c.y + r[8] * c.z};
     }
     return p;
 }
@@ -142,10 +146,52 @@ std::vector<label> scotchCells(const io::Dictionary& dict, const PolyMesh& mesh,
 }
 #endif
 
+// hierarchGeomDecomp::findLower: the index in [first, last] that splits
+// list at val.
+label findLowerIn(const std::vector<double>& list, double val, label first, label last) {
+    label low = first, high = last;
+    if (high <= low) return low;
+    while (high - low > 1) {
+        const label mid = (low + high) / 2;
+        if (list[mid] < val)
+            low = mid;
+        else
+            high = mid;
+    }
+    return list[high - 1] < val ? high : low;
+}
+
+// hierarchGeomDecomp::findBinary (parallel path): bisects the pivot value
+// until the bin from minIndex holds wantedSize points within sizeTol.
+bool findBinary(label sizeTol, const std::vector<double>& values, label minIndex, double minValue,
+                double maxValue, double wantedSize, label& mid, double& midValue) {
+    double lowValue = minValue, highValue = maxValue;
+    label low = minIndex, high = static_cast<label>(values.size());
+    double prev = 1e300;
+    while (true) {
+        const label size = mid - minIndex;
+        if (wantedSize < static_cast<double>(size - sizeTol)) {
+            high = mid;
+            highValue = midValue;
+        } else if (wantedSize > static_cast<double>(size + sizeTol)) {
+            low = mid;
+            lowValue = midValue;
+        } else {
+            break;
+        }
+        midValue = 0.5 * (lowValue + highValue);
+        mid = findLowerIn(values, midValue, low, high);
+        if (std::abs(midValue - prev) < 1e-15) return false;
+        prev = midValue;
+    }
+    return true;
+}
+
 }  // namespace
 
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
-                                  const MeshGeometry& geo, int nProcs, std::string& methodName) {
+                                  const MeshGeometry& geo, int nProcs, std::string& methodName,
+                                  bool parallel) {
     methodName = dict.get<std::string>("method");
     const label nCells = mesh.nCells;
     std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
@@ -173,6 +219,9 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                 throw std::runtime_error(c->path() + "/order: " + ord + " (a permutation of xyz)");
             std::vector<label> all(static_cast<std::size_t>(nCells));
             std::iota(all.begin(), all.end(), 0);
+            // In parallel (redistributePar) every split but the last is the
+            // pivot findBinary settles on, within sizeTol cells.
+            const label sizeTol = std::max<label>(1, static_cast<label>(1e-3 * nCells / nProcs));
             // Recursive split: level by level in `ord`.
             struct Item {
                 std::vector<label> cells;
@@ -187,10 +236,26 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                                      [&](label i, label j) { return pts[i][a] < pts[j][a]; });
                     const label N = static_cast<label>(it.cells.size());
                     const label each = N / n[a];
+                    std::vector<double> v(static_cast<std::size_t>(N));
+                    for (label i = 0; i < N; ++i) v[i] = pts[it.cells[i]][a];
+                    const double maxC = N ? v[N - 1] : -1e15;
+                    label left = 0;
+                    double leftC = N ? v[0] : 1e15;
                     for (label g = 0; g < n[a]; ++g) {
-                        const label b = g * each, e = g + 1 == n[a] ? N : (g + 1) * each;
-                        next.push_back(
-                            {std::vector<label>(it.cells.begin() + b, it.cells.begin() + e), it.base + g * mult[a]});
+                        label size = each;
+                        double rightC = maxC;
+                        if (g + 1 == n[a]) {
+                            size = N - left;
+                        } else if (parallel) {
+                            label mid = N;
+                            rightC = maxC;
+                            findBinary(sizeTol, v, left, leftC, maxC, static_cast<double>(each), mid, rightC);
+                            size = mid - left;
+                        }
+                        next.push_back({std::vector<label>(it.cells.begin() + left, it.cells.begin() + left + size),
+                                        it.base + g * mult[a]});
+                        left += size;
+                        leftC = rightC;
                     }
                 }
                 items = std::move(next);

@@ -19,6 +19,7 @@
 
 #include "decomposition.hpp"
 #include "field_files.hpp"
+#include "par_hooks.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -32,6 +33,31 @@ namespace vela::utilities {
 namespace fs = std::filesystem;
 
 namespace {
+
+// Field(key, dict, size) reads the value and ignores the rest of the entry,
+// so a missing ';' ("inletValue uniform 10 value uniform 10;") writes back
+// as the value alone.
+void dropTrailingTokens(io::FieldData& f) {
+    for (io::PatchFieldData& pd : f.patches) {
+        std::vector<std::pair<std::string, std::string>> fixes;
+        for (const io::Entry* e : pd.dict.entries()) {
+            if (!e->isStream() || e->stream().empty() || !e->stream()[0].isWord("uniform")) continue;
+            io::TokenStream ts(e->stream(), e->keyword());
+            try {
+                bool uniform = true;
+                std::vector<double> v;
+                io::readFieldValue(ts, f.nComponents, uniform, v);
+            } catch (const std::exception&) {
+                continue;
+            }
+            if (ts.eof()) continue;
+            const io::TokenList head(e->stream().begin(),
+                                     e->stream().begin() + static_cast<std::ptrdiff_t>(ts.position()));
+            fixes.emplace_back(e->keyword(), io::toString(head));
+        }
+        for (const auto& [k, t] : fixes) pd.dict.setText(k, t);
+    }
+}
 
 io::WriteOptions asciiOpts(const io::ControlDict& c) {
     io::WriteOptions o = c.writeOptions();
@@ -123,8 +149,11 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
 
 // ------------------------------------------------------------- decomposePar
 
-int runDecomposePar(const std::vector<std::string>& argv) {
+int runDecomposePar(const std::vector<std::string>& argv) { return runDecomposeParWith(argv, nullptr); }
+
+int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
     Args a;
+    const char* tool = hooks ? hooks->tool : "decomposePar";
     try {
         if (!parseArgs(argv, a, "decomposePar", true)) return 0;
         const fs::path root(a.caseDir);
@@ -135,7 +164,7 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         if (nProcs < 1) throw std::runtime_error(dictPath + ": numberOfSubdomains must be at least 1");
         for (const char* k :
              {"constraints", "preservePatches", "preserveFaceZones", "preserveBaffles", "singleProcessorFaceSets"}) {
-            if (dict.found(k)) io::refuse("decomposePar", std::string(k) + " in decomposeParDict");
+            if (dict.found(k)) io::refuse(tool, std::string(k) + " in decomposeParDict");
         }
         std::error_code ec;
         if (fs::exists(root / "processor0", ec)) {
@@ -155,7 +184,12 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir), &extras);
         const MeshGeometry geo = computeGeometry(mesh);
         std::string method;
-        const std::vector<label> cellProc = decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method);
+        if (hooks) {
+            // Methods whose split VelaCFD reproduces exactly.
+            const std::string m = dict.get<std::string>("method");
+            if (m != "simple" && m != "hierarchical" && m != "manual") io::refuse(tool, "method " + m);
+        }
+        const std::vector<label> cellProc = decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method, hooks != nullptr);
         std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
         if (method == "scotch") {
             std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
@@ -189,7 +223,10 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                       << "\" for use in manual decomposition.\n";
         }
 
-        const io::WriteOptions opts = asciiOpts(control);
+        io::WriteOptions opts = asciiOpts(control);
+        // redistributePar raises the precision before writing.
+        if (hooks && hooks->minPrecision > 0 && opts.precision > 0)
+            opts.precision = std::max(opts.precision, hooks->minPrecision);
         const std::string loc = "constant/polyMesh";
         std::size_t totalProcFaces = 0, maxCells = 0;
         for (int p = 0; p < nProcs; ++p) {
@@ -222,6 +259,7 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         }
         std::cout << "\nNumber of processor faces = " << totalProcFaces / 2 << "\nMax number of cells = " << maxCells
                   << "\n";
+        if (hooks && hooks->meshesWritten) hooks->meshesWritten(mesh, extras, cellProc, procs);
 
         // Sets.
         const fs::path setsDir = fs::path(io::polyMeshDir(a.caseDir)) / "sets";
@@ -262,9 +300,10 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         for (const std::string& t : selectTimes(a.caseDir, control, a.latest, a.noZero, a.time)) {
             std::cout << "\nTime = " << t << "\n\n";
             const fs::path tdir = root / t;
-            for (const auto& [name, cls] : fieldsIn(tdir)) {
+            for (const auto& [name, cls] : fieldsIn(tdir, true)) {
                 if (a.cellDist && name == "cellDist") continue;  // written by this run
                 const FieldKind kind = kindOf(cls);
+                if (hooks && hooks->skipPointFields && kind == FieldKind::point) continue;
                 const std::string path = (tdir / name).string();
                 std::vector<label> sizes;
                 for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
@@ -273,6 +312,14 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                                                                        : mesh.nPoints();
                 io::FieldData f =
                     io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues);
+                dropTrailingTokens(f);
+                if (!(hooks && hooks->field) && kind == FieldKind::vol) {
+                    // decomposePar reads finiteVolume patch types as themselves
+                    // (library types stay generic, as read).
+                    const auto original = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                    rewritePatchesAsRead(f, original, f.nComponents, mesh, opts, path, tool, f.name);
+                }
+                if (hooks && hooks->field) hooks->field(f, kind, path, mesh, extras);
                 const int nc = f.nComponents;
                 const auto internal = f.internalValues(static_cast<std::size_t>(nValues));
                 // Full per-face values of the original patches, and their list entries.
@@ -283,15 +330,15 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                     for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
                         const auto n = static_cast<std::size_t>(mesh.patches[q].size);
                         if (f.patches[q].hasValue && f.patches[q].type != "empty") pv[q] = f.patchValues(q, n);
-                        le[q] = listEntries(f.patches[q].dict, "decomposePar");
+                        le[q] = listEntries(f.patches[q].dict, tool);
                         for (const auto& e : le[q])
                             lv[q].push_back(io::readPatchEntry(f.patches[q].dict, e.key, e.nc, n));
                     }
                 } else {
                     for (std::size_t q = 0; q < f.patches.size(); ++q)
-                        if (!listEntries(f.patches[q].dict, "decomposePar").empty() ||
+                        if (!listEntries(f.patches[q].dict, tool).empty() ||
                             (f.patches[q].hasValue && !f.patches[q].valueUniform))
-                            io::refuse("decomposePar", path + ": point field with per-point patch values");
+                            io::refuse(tool, path + ": point field with per-point patch values");
                 }
                 for (int p = 0; p < nProcs; ++p) {
                     const ProcMesh& pm = procs[p];
@@ -319,6 +366,7 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                             const io::PatchFieldData& src = f.patches[orig];
                             pd.type = src.type;
                             pd.dict = src.dict;
+                            pd.typeInPlace = src.typeInPlace;
                             if (kind == FieldKind::point) {
                                 pd.hasValue = src.hasValue;
                                 pd.value = src.value;
@@ -342,6 +390,18 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                                         for (int k = 0; k < enc; ++k) v.push_back(lv[orig][e][i * enc + k]);
                                     pd.dict.setText(le[orig][e].key, listText(v, enc, le[orig][e].type, opts));
                                 }
+                                if (pp.size == 0) {
+                                    // Field entries of a patch without faces on this
+                                    // processor are empty lists, uniform ones too.
+                                    const char* empty = opts.binary ? "nonuniform 0" : "nonuniform 0()";
+                                    std::vector<std::string> keys;
+                                    for (const io::Entry* e : pd.dict.entries())
+                                        if (e->isStream() && !e->stream().empty() && e->keyword() != "value" &&
+                                            (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
+                                            keys.push_back(e->keyword());
+                                    for (const std::string& k : keys) pd.dict.setText(k, empty);
+                                }
+                                if (hooks && hooks->procPatch) hooks->procPatch(pd, src, p, pp.size, opts);
                             }
                         } else {
                             pd.type = pp.type;
@@ -353,7 +413,9 @@ int runDecomposePar(const std::vector<std::string>& argv) {
                                     if (kind == FieldKind::vol) {
                                         // processor: the cell across; processorCyclic: this side's
                                         // own cell, as v1912 decomposePar writes.
-                                        const label c = pp.type == "processor" ? pf.otherCell : mesh.owner[pf.orig];
+                                        const label c = pp.type == "processor" || (hooks && hooks->procCyclicNeighbour)
+                                                            ? pf.otherCell
+                                                            : mesh.owner[pf.orig];
                                         for (int k = 0; k < nc; ++k) pd.value.push_back(internal[c * nc + k]);
                                     } else if (pp.type == "processor") {
                                         const double s = pf.flip ? -1.0 : 1.0;
@@ -383,7 +445,7 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         }
         std::cout << "\nEnd\n";
     } catch (const std::exception& e) {
-        std::cerr << "--> VelaCFD FATAL ERROR (vela decomposePar):\n" << e.what() << "\n";
+        std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;
@@ -391,8 +453,11 @@ int runDecomposePar(const std::vector<std::string>& argv) {
 
 // ------------------------------------------------------------ reconstructPar
 
-int runReconstructPar(const std::vector<std::string>& argv) {
+int runReconstructPar(const std::vector<std::string>& argv) { return runReconstructParWith(argv, nullptr); }
+
+int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
     Args a;
+    const char* tool = hooks ? hooks->tool : "reconstructPar";
     try {
         if (!parseArgs(argv, a, "reconstructPar", false)) return 0;
         const fs::path root(a.caseDir);
@@ -441,9 +506,10 @@ int runReconstructPar(const std::vector<std::string>& argv) {
             std::cout << "\nTime = " << t << "\n\n";
             const fs::path tdir = root / t;
             fs::create_directories(tdir, ec);
-            for (const auto& [name, cls] : fieldsIn(p0 / t)) {
+            for (const auto& [name, cls] : fieldsIn(p0 / t, true)) {
                 if (!a.fields.empty() && std::find(a.fields.begin(), a.fields.end(), name) == a.fields.end()) continue;
                 const FieldKind kind = kindOf(cls);
+                if (hooks && hooks->skipPointFields && kind == FieldKind::point) continue;
                 const int nc = io::fieldComponents(cls);
                 const std::size_t nValues =
                     static_cast<std::size_t>(kind == FieldKind::vol       ? mesh.nCells
@@ -574,6 +640,7 @@ int runReconstructPar(const std::vector<std::string>& argv) {
                     if (pds[q].type != "empty") pds[q].hasValue = pds[q].hasValue && !pds[q].value.empty();
                 }
                 out.patches = std::move(pds);
+                if (hooks && hooks->field) hooks->field(out, kind, (tdir / name).string(), mesh, extras);
                 std::cout << "    Reconstructing " << cls << " " << name << "\n";
                 io::writeField((tdir / name).string(), out, t, opts);
             }
@@ -581,7 +648,7 @@ int runReconstructPar(const std::vector<std::string>& argv) {
         }
         std::cout << "\nEnd\n";
     } catch (const std::exception& e) {
-        std::cerr << "--> VelaCFD FATAL ERROR (vela reconstructPar):\n" << e.what() << "\n";
+        std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;

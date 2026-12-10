@@ -4128,6 +4128,89 @@ EOF
     rm -rf "${S:?}"
 fi
 
+if selected redistributePar; then
+    S=$WORK/redistribute-par-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # dpdict <dir> <n> <method> <coeffs>: a decomposeParDict.
+    dpdict() {
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod %s;\ncoeffs { n (%s); }\n' \
+            "$2" "$3" "$4" >"$1/system/decomposeParDict"
+    }
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    prepare "$S/cavity" && dpdict "$S/cavity" 2 simple "2 1 1"
+    cp -r "$S/cavity" "$S/cavityBinary"
+    (cd "$S/cavityBinary" && foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null)
+    cp -r "$S/cavity" "$S/cavityOther" && dpdict "$S/cavityOther" 2 simple "1 2 1"
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    prepare "$S/pitzDaily" && dpdict "$S/pitzDaily" 4 hierarchical "2 2 1"
+    # Split across the cyclic: processorCyclic patches with their tags.
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$S/channel395"
+    prepare "$S/channel395" && dpdict "$S/channel395" 2 simple "2 1 1"
+    # MarshakRadiation (master keeps the undecomposed refValue), kqR walls.
+    cp -r "$TUT/combustion/reactingFoam/RAS/SandiaD_LTS" "$S/SandiaD"
+    prepare "$S/SandiaD" && dpdict "$S/SandiaD" 2 simple "2 1 1"
+    # overset and cellMotion fields, binary.
+    cp -r "$TUT/basic/overLaplacianDyMFoam/heatTransfer" "$S/overset"
+    prepare "$S/overset" && dpdict "$S/overset" 2 simple "2 1 1"
+
+    # rd_pair <name> <case> <np> <expect> <args...>: OpenFOAM's
+    # redistributePar under mpirun and Vela on copies; expect pass (every
+    # processor directory, or with -reconstruct every time directory,
+    # identical), refuse (Vela exits 2) or fail (must-fail control: Vela runs
+    # on <case>Other).
+    rd_pair() {
+        local n=$1 dir=$2 np=$3 expect=$4
+        shift 4
+        local A=$S/$n.of B=$S/$n.vela rc=0 orc=0
+        rm -rf "${A:?}" "${B:?}" && cp -r "$dir" "$A" && cp -r "$dir" "$B"
+        [ "$expect" = fail ] && { rm -rf "${B:?}" && cp -r "${dir}Other" "$B"; }
+        (cd "$B" && "$BUILD/vela" redistributePar "$@" -parallel >log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   redistributePar_$n (refused: $(tail -1 "$B/log"))"
+            else echo "FAIL redistributePar_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$A" && mpirun --allow-run-as-root --oversubscribe -np "$np" redistributePar "$@" -parallel \
+            >log 2>&1 </dev/null) || orc=$?
+        [ $orc = 0 ] || { echo "FAIL redistributePar_$n: OpenFOAM failed"; tail -3 "$A/log"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL redistributePar_$n: vela failed:"; tail -3 "$B/log"; fail=1; return; fi
+        local r=0
+        python3 "$HERE/compare_trees.py" "$A" "$B" log >"$S/$n.diff" 2>&1 || r=$?
+        if [ "$expect" = fail ]; then
+            if [ $r != 0 ]; then echo "ok   redistributePar_$n (must-fail control failed as it should)"
+            else echo "FAIL redistributePar_$n: must-fail control passed"; fail=1; fi
+        elif [ $r = 0 ]; then
+            echo "ok   redistributePar_$n ($(ls -d "$A"/processor* | wc -l) processors)"
+        else
+            echo "FAIL redistributePar_$n:"; head -5 "$S/$n.diff"; fail=1
+        fi
+    }
+    rd_pair cavity "$S/cavity" 2 pass -decompose
+    rd_pair cavityBinary "$S/cavityBinary" 2 pass -decompose
+    rd_pair pitzDaily "$S/pitzDaily" 4 pass -decompose
+    rd_pair channel395 "$S/channel395" 2 pass -decompose
+    rd_pair SandiaD "$S/SandiaD" 2 pass -decompose
+    rd_pair overset "$S/overset" 2 pass -decompose
+    rd_pair cellDist "$S/cavity" 2 pass -decompose -cellDist
+    # No processor directories and no mode: v1912 decomposes into the next
+    # time with empty meshes elsewhere; refused.
+    rd_pair cavityNoMode "$S/cavity" 2 refuse
+    # -reconstruct of OpenFOAM's decomposition with two later times.
+    rm -rf "$S/cavityDec" && cp -r "$S/cavity.of" "$S/cavityDec" && rm -f "$S/cavityDec/log"
+    for p in "$S"/cavityDec/processor*; do
+        for t in 0.1 0.2; do cp -r "$p/0" "$p/$t"; done
+    done
+    rd_pair reconstruct "$S/cavityDec" 2 pass -reconstruct
+    rd_pair reconstructLatest "$S/cavityDec" 2 pass -reconstruct -latestTime
+    rd_pair reconstructWithZero "$S/cavityDec" 2 pass -reconstruct -withZero
+    # Refused: redistributing an already decomposed case, scotch.
+    rd_pair redistribute "$S/cavityDec" 2 refuse
+    cp -r "$S/cavity" "$S/cavityScotch" && dpdict "$S/cavityScotch" 2 scotch "2 1 1"
+    rd_pair scotch "$S/cavityScotch" 2 refuse -decompose
+    # Must-fail control: Vela splits in y, OpenFOAM in x.
+    rd_pair control "$S/cavity" 2 fail -decompose
+    rm -rf "${S:?}"
+fi
 if selected surfaceRedistributePar; then
     S=$WORK/surface-redistribute-cases
     rm -rf "${S:?}" && mkdir -p "$S"

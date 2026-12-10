@@ -52,6 +52,12 @@ std::map<std::string, std::string> fieldsIn(const fs::path& dir, bool withOrig) 
     for (const auto& e : fs::directory_iterator(dir, ec)) {
         if (!e.is_regular_file(ec)) continue;
         std::string name = e.path().filename().string();
+        // Foam::readDir drops backup names: "~" or extension bak/BAK/old/save.
+        if (!name.empty() && name.back() == '~') continue;
+        if (const auto dot = name.rfind('.'); dot != std::string::npos && dot > 0) {
+            const std::string ext = name.substr(dot + 1);
+            if (ext == "bak" || ext == "BAK" || ext == "old" || ext == "save") continue;
+        }
         if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) name.resize(name.size() - 3);
         if (!withOrig && name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) continue;
         const std::string cls = fieldClass((dir / name).string());

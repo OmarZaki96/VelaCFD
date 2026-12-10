@@ -1,0 +1,653 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// `vela redistributePar`: OpenFOAM v1912's redistributePar in its
+// -decompose and -reconstruct modes (run without MPI: the processor count
+// is numberOfSubdomains, or the processor directories present).
+//  - The processor meshes are the ones decomposePar writes (fvMeshDistribute
+//    gives the same numbering); each also gets empty zone files, the
+//    `tag` of its processorCyclic patches (lookup3 hash of the cyclic name
+//    mod 32768) and procAddressing, the mapDistributePolyMesh from the
+//    undecomposed case.
+//  - Fields of one time (the start time, -latestTime or -time) are read and
+//    written as their real patch field classes (redistributePar links the
+//    turbulence and thermophysical libraries): defaults filled in, mixed
+//    re-evaluated, processorCyclic patches hold the cell across the cyclic.
+//    Point fields and sets are not written.
+//  - -reconstruct joins the fields of the selected times like reconstructPar,
+//    again in their real form; the processor meshes must carry
+//    faceProcAddressing.
+// Refused: redistribution between processor counts, -region/-allRegions,
+// clouds, decomposition methods other than simple/hierarchical/manual,
+// binary cases and patch types whose written form is not decoded.
+
+#include "vela/utilities/redistribute_par.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+
+#include "decomposition.hpp"
+#include "field_files.hpp"
+#include "par_hooks.hpp"
+#include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/utilities/foam_hash.hpp"
+
+namespace vela::utilities {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const char* kTool = "redistributePar";
+
+// ---------------------------------------------------------------- list text
+
+// A labelList as OpenFOAM's writeList puts it in an ASCII stream: "N{v}"
+// when uniform (N > 1), "N(a b)" up to 10 entries, else one per line.
+// Binary streams write every non-empty list as "\nN\n(" + raw labels + ")"
+// and an empty one as "\nN\n" (decoded on v1912 binary cases).
+bool gBinary = false;
+
+std::string listText(const std::vector<label>& v) {
+    if (gBinary) {
+        std::string s = "\n" + std::to_string(v.size()) + "\n";
+        if (!v.empty()) {
+            s += "(";
+            for (label x : v) {
+                const std::int32_t y = static_cast<std::int32_t>(x);
+                s.append(reinterpret_cast<const char*>(&y), sizeof(y));
+            }
+            s += ")";
+        }
+        return s;
+    }
+    std::ostringstream os;
+    const std::size_t n = v.size();
+    bool uniform = n > 1;
+    for (std::size_t i = 1; i < n && uniform; ++i) uniform = v[i] == v[0];
+    if (uniform) {
+        os << n << "{" << v[0] << "}";
+    } else if (n <= 10) {
+        os << n << "(";
+        for (std::size_t i = 0; i < n; ++i) os << (i ? " " : "") << v[i];
+        os << ")";
+    } else {
+        os << "\n" << n << "\n(\n";
+        for (label x : v) os << x << "\n";
+        os << ")\n";
+    }
+    return os.str();
+}
+
+// A labelListList: always one element per line.
+std::string listListText(const std::vector<std::vector<label>>& v) {
+    std::string s = "\n" + std::to_string(v.size()) + "\n(\n";
+    for (const auto& l : v) s += listText(l) + "\n";
+    return s + ")\n";
+}
+
+struct DistMap {
+    label constructSize = 0;
+    std::vector<std::vector<label>> subMap, constructMap;
+    bool flip = false;
+};
+
+std::string mapText(const DistMap& m) {
+    std::string s = std::to_string(m.constructSize) + "\n" + listListText(m.subMap) + "\n" +
+                    listListText(m.constructMap) + "\n" + (m.flip ? "1 1" : "0 0") + "\n\n0()\n" + listText({});
+    return s;
+}
+
+// ------------------------------------------------------- patch field forms
+
+// Written form of patch field types from the libraries redistributePar
+// links (decoded against v1912 on the tutorials): the entries in order.
+// "type" and "value" stand for themselves; other entries are written from
+// the file (`def` when absent, nothing when there is no default), or always
+// as `def` when `fixed` ("@zero": a uniform zero of the field's type,
+// "@one": uniform 1). Bool entries are written as 0/1. Other entries are
+// dropped. "patchType" follows "type" when given (fvPatchField::write).
+struct LibKey {
+    const char* key;
+    const char* def = nullptr;
+    bool fixed = false;
+    bool boolean = false;
+    bool ifDifferent = false;  // written only when it differs from def
+    bool scalar = false;       // a scalar, written at the write precision
+};
+using LibForm = std::vector<LibKey>;
+
+const std::map<std::string, LibForm>& libraryForms() {
+    static const LibKey T{"type"}, V{"value"};
+    static const LibForm mixedRadiation = {
+        T, {"refValue", "@zero", true}, {"refGradient", "@zero", true}, {"valueFraction", "@one", true}, V};
+    static const std::map<std::string, LibForm> forms = {
+        {"nutkWallFunction", {T, {"Cmu", "0.09"}, {"kappa", "0.41"}, {"E", "9.8"}, V}},
+        {"epsilonWallFunction", {{"lowReCorrection", "0", false, true}, T, V}},
+        {"omegaWallFunction", {{"blended", "1", false, true}, {"beta1", "0.075"}, T, V}},
+        {"compressible::alphatWallFunction", {T, {"Prt", "0.85"}, V}},
+        {"turbulentMixingLengthDissipationRateInlet", {T, {"mixingLength"}, {"phi", "phi"}, {"k", "k"}, V}},
+        {"kqRWallFunction", {T, V}},
+        {"fWallFunction", {T, V}},
+        {"overset", {T, V}},
+        {"cellMotion", {T, V}},
+        {"v2WallFunction", {{"Cv2", "0.193", false, false, false, true}, {"Bv2", "-0.94", false, false, false, true}, T, V}},
+        {"outletMappedUniformInletHeatAddition",
+         {T,
+          {"outletPatch"},
+          {"phi", "phi", false, false, true},
+          {"Q", nullptr, false, false, false, true},
+          {"TMin", "0", false, false, false, true},
+          {"TMax", "5000", false, false, false, true},
+          V}},
+        // MarshakRadiation's autoMap maps only the value: the master keeps
+        // refValue (= the read value) at the undecomposed size, the others
+        // rebuild it from their value (see marshakOnProc).
+        {"MarshakRadiation",
+         {T, {"refValue", "@value", true}, {"refGradient", "@zero", true}, {"valueFraction", "@one", true}, V}},
+        // Without refValue in the file all three are reset and value = 0.
+        {"greyDiffusiveRadiation", mixedRadiation},
+        {"greyDiffusiveRadiation+ref", {T, {"refValue"}, {"refGradient"}, {"valueFraction"}, V}},
+    };
+    return forms;
+}
+
+void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<double>& full,
+                 const io::WriteOptions& wo, const std::string& where) {
+    const auto& forms = libraryForms();
+    std::string formName = pd.type;
+    if (pd.type == "MarshakRadiation" || pd.type == "greyDiffusiveRadiation") {
+        // writeEntryIfDifferent("T") comes after the value.
+        if (const io::Entry* t = pd.dict.findEntry("T", false, false);
+            t && !(t->isStream() && t->stream().size() == 1 && t->stream()[0].text == "T"))
+            io::refuse(kTool, where + ": " + pd.type + " with T other than T");
+        if (pd.type == "greyDiffusiveRadiation") {
+            if (pd.dict.findEntry("refValue", false, false)) {
+                formName += "+ref";
+            } else {
+                pd.value.assign(1, 0.0);
+                pd.valueUniform = true;
+                pd.valueInPlace = false;
+            }
+        }
+    }
+    const auto it = forms.find(formName);
+    if (it == forms.end()) io::refuse(kTool, where + ": patch type " + pd.type + " (written form not decoded)");
+    const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
+    auto uniformText = [&](double v, int n, const char* type) {
+        std::vector<double> x(static_cast<std::size_t>(size) * n, 0.0);
+        for (double& e : x) e = v;
+        return dictFieldText(x, n, type, wo);
+    };
+    io::Dictionary out;
+    bool value = false;
+    for (const LibKey& k : it->second) {
+        const std::string key = k.key;
+        if (key == "type") {
+            out.setText("type", pd.type);
+            if (const io::Entry* pt = pd.dict.findEntry("patchType", false, false)) out.set("patchType", pt->stream());
+            continue;
+        }
+        if (key == "value") {
+            // Every form ends with the value, which the writer puts last.
+            if (!pd.hasValue) io::refuse(kTool, where + ": " + pd.type + " without a value");
+            value = true;
+            continue;
+        }
+        if (k.fixed) {
+            const std::string d = k.def;
+            out.setText(key, d == "@zero"    ? uniformText(0, nc, ltype)
+                             : d == "@one"   ? uniformText(1, 1, "scalar")
+                             : d == "@value" ? dictFieldText(full, nc, ltype, wo)
+                                             : d);
+            continue;
+        }
+        const io::Entry* e = pd.dict.findEntry(key, false, false);
+        if (!e) {
+            if (k.def && !k.ifDifferent) out.setText(key, k.def);
+            continue;
+        }
+        if (k.ifDifferent && e->isStream() && e->stream().size() == 1 && e->stream()[0].text == k.def) continue;
+        if (k.scalar) {
+            const io::TokenList& ts = e->stream();
+            if (ts.size() != 1 || !ts[0].isNumber()) io::refuse(kTool, where + ": " + key + " is not a number");
+            std::string t;
+            io::appendScalar(t, ts[0].number(), wo.precision);
+            out.setText(key, t);
+        } else if (e->isDict()) {
+            out.set(key, e->dict());
+        } else if (k.boolean) {
+            const io::TokenList& ts = e->stream();
+            const std::string w = ts.size() == 1 ? ts[0].text : "";
+            const bool on = w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
+            const bool off = w == "false" || w == "off" || w == "no" || w == "n" || w == "0" || w == "none";
+            if (!on && !off) io::refuse(kTool, where + ": " + key + " is not a switch");
+            out.setText(key, on ? "1" : "0");
+        } else {
+            out.set(key, e->stream());
+        }
+    }
+    pd.hasValue = value;
+    pd.typeInPlace = true;
+    pd.dict = std::move(out);
+}
+
+// A processor's MarshakRadiation entries: the master's keep the undecomposed
+// size, the others are rebuilt from the processor's value by the
+// dictionary constructor.
+void marshakOnProc(io::PatchFieldData& pd, const io::PatchFieldData& src, int proc, label size,
+                   const io::WriteOptions& wo) {
+    if (pd.type != "MarshakRadiation") return;
+    for (const char* k : {"refValue", "refGradient", "valueFraction"}) {
+        if (proc == 0) {
+            pd.dict.set(k, src.dict.findEntry(k, false, false)->stream());
+            continue;
+        }
+        std::vector<double> v;
+        if (std::string(k) == "refValue")
+            v = pd.value;
+        else
+            v.assign(static_cast<std::size_t>(size), std::string(k) == "valueFraction" ? 1.0 : 0.0);
+        pd.dict.setText(k, dictFieldText(v, 1, "scalar", wo));
+    }
+}
+
+// The field as redistributePar reads and writes it.
+void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const PolyMesh& mesh,
+              const io::WriteOptions& wo) {
+    if (kind == FieldKind::other) io::refuse(kTool, path + ": field class " + f.className);
+    // Only dimensions, internalField and boundaryField are written back.
+    f.extra = io::Dictionary();
+    if (kind != FieldKind::vol) {
+        for (const io::PatchFieldData& pd : f.patches)
+            if (!finiteVolumeTypes().count(pd.type) && pd.type != "generic")
+                io::refuse(kTool, path + ": " + pd.type + " on a surface field");
+        return;
+    }
+    const int nc = f.nComponents;
+    const auto internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+    for (std::size_t p = 0; p < f.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        if (!finiteVolumeTypes().count(pd.type)) {
+            const Patch& mp = mesh.patches[p];
+            if (pd.type == "kqRWallFunction" || pd.type == "overset") {
+                // zeroGradient's dictionary constructor: value = the cells' values.
+                pd.value.clear();
+                for (label i = 0; i < mp.size; ++i)
+                    for (int k = 0; k < nc; ++k)
+                        pd.value.push_back(internal[static_cast<std::size_t>(mesh.owner[mp.start + i] * nc + k)]);
+                pd.valueUniform = false;
+                pd.valueInPlace = false;
+                pd.hasValue = true;
+            }
+            std::vector<double> full;
+            if (pd.hasValue) full = f.patchValues(p, static_cast<std::size_t>(mp.size));
+            libraryForm(pd, nc, mp.size, full, wo, path + ": patch " + mp.name);
+        }
+    }
+    std::vector<io::PatchFieldData> lib;
+    for (std::size_t p = 0; p < f.patches.size(); ++p) lib.push_back(f.patches[p]);
+    rewritePatchesAsRead(f, internal, nc, mesh, wo, path, kTool, f.name);
+    // Library types were settled above (rewritePatchesAsRead keeps unknown
+    // types as they are).
+    for (std::size_t p = 0; p < f.patches.size(); ++p)
+        if (!finiteVolumeTypes().count(lib[p].type)) f.patches[p] = lib[p];
+}
+
+// ----------------------------------------------------------- procAddressing
+
+// mapDistributePolyMesh of a decomposition (all cells start on the master)
+// as each processor writes it.
+std::vector<std::string> procAddressing(const PolyMesh& mesh, const io::MeshExtras& baseExtras,
+                                        const std::vector<label>& cellProc, const std::vector<ProcMesh>& procs) {
+    const int nProcs = static_cast<int>(procs.size());
+    const label nPatches = static_cast<label>(mesh.patches.size());
+    // The last patch that is neither empty nor coupled takes the exposed
+    // internal faces (fvMeshDistribute::findNonEmptyPatch).
+    label exposedPatch = -1;
+    for (label q = nPatches - 1; q >= 0 && exposedPatch < 0; --q) {
+        const std::string& t = mesh.patches[q].type;
+        if (t != "empty" && t != "cyclic" && t != "cyclicAMI" && t != "cyclicACMI" && t != "cyclicSlip" &&
+            t != "processor" && t != "processorCyclic" && t != "nonConformalCyclic")
+            exposedPatch = q;
+    }
+    if (exposedPatch < 0) io::refuse(kTool, "no patch that is neither empty nor coupled");
+    for (int p = 0; p < nProcs; ++p)
+        if (procs[p].cellAddr.empty()) io::refuse(kTool, "an empty processor domain");
+
+    // Elements sent to each processor, in the order the master sends them.
+    std::vector<std::vector<label>> sendPoints(nProcs), sendFaces(nProcs), sendCells(nProcs);
+    for (label c = 0; c < mesh.nCells; ++c) sendCells[cellProc[c]].push_back(c);
+    {
+        std::vector<std::vector<label>> pts(nProcs);
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            const label* v = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                const int po = cellProc[mesh.owner[f]];
+                pts[po].push_back(v[k]);
+                if (f < mesh.nInternalFaces()) pts[cellProc[mesh.neighbour[f]]].push_back(v[k]);
+            }
+        }
+        for (int p = 0; p < nProcs; ++p) {
+            std::sort(pts[p].begin(), pts[p].end());
+            pts[p].erase(std::unique(pts[p].begin(), pts[p].end()), pts[p].end());
+            sendPoints[p] = pts[p];
+        }
+    }
+    // Cyclic faces whose partner goes to another processor are cut: they
+    // move into the exposed patch, after its other faces.
+    std::vector<label> partner(static_cast<std::size_t>(mesh.nFaces()), -1);
+    for (label q = 0; q < nPatches; ++q) {
+        const Patch& pp = mesh.patches[q];
+        if (pp.type != "cyclic") continue;
+        std::string nb;
+        if (!baseExtras.patches[q].dict.readIfPresent("neighbourPatch", nb))
+            io::refuse(kTool, "cyclic patch " + pp.name + " without neighbourPatch");
+        for (label r = 0; r < nPatches; ++r)
+            if (mesh.patches[r].name == nb)
+                for (label i = 0; i < pp.size; ++i) partner[pp.start + i] = mesh.patches[r].start + i;
+    }
+    auto cut = [&](label f) { return partner[f] >= 0 && cellProc[mesh.owner[f]] != cellProc[mesh.owner[partner[f]]]; };
+    for (int p = 0; p < nProcs; ++p) {
+        auto& out = sendFaces[p];
+        std::vector<label> exposed, cutFaces;  // signed, +1 encoded
+        for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+            const int po = cellProc[mesh.owner[f]], pn = cellProc[mesh.neighbour[f]];
+            if (po == p && pn == p)
+                out.push_back(f + 1);
+            else if (po == p)
+                exposed.push_back(f + 1);
+            else if (pn == p)
+                exposed.push_back(-(f + 1));
+        }
+        for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f)
+            if (cellProc[mesh.owner[f]] == p && cut(f)) cutFaces.push_back(f + 1);
+        for (label q = 0; q < nPatches; ++q) {
+            const Patch& pp = mesh.patches[q];
+            std::vector<label> own;
+            for (label f = pp.start; f < pp.start + pp.size; ++f)
+                if (cellProc[mesh.owner[f]] == p && !cut(f)) own.push_back(f + 1);
+            // The master removes the other cells (exposed faces keep their
+            // lower labels); the others get a subset (exposed faces last).
+            if (q == exposedPatch && p == 0) out.insert(out.end(), exposed.begin(), exposed.end());
+            out.insert(out.end(), own.begin(), own.end());
+            if (q == exposedPatch && p != 0) out.insert(out.end(), exposed.begin(), exposed.end());
+            if (q == exposedPatch) out.insert(out.end(), cutFaces.begin(), cutFaces.end());
+        }
+    }
+
+    std::vector<label> patchPoints(static_cast<std::size_t>(nPatches));
+    for (label q = 0; q < nPatches; ++q) {
+        std::set<label> s;
+        const Patch& pp = mesh.patches[q];
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            for (label k = 0; k < mesh.faceSize(f); ++k) s.insert(mesh.face(f)[k]);
+        patchPoints[q] = static_cast<label>(s.size());
+    }
+
+    std::vector<std::string> texts(nProcs);
+    for (int p = 0; p < nProcs; ++p) {
+        const ProcMesh& pm = procs[p];
+        const bool master = p == 0;
+        DistMap pm_, fm, cm, qm;
+        // Where each element received from the master goes.
+        auto construct = [&](const std::vector<label>& sent, const std::vector<label>& addr, bool encoded) {
+            std::map<label, label> where;
+            for (std::size_t i = 0; i < addr.size(); ++i) where[addr[i]] = static_cast<label>(i);
+            std::vector<label> out;
+            for (label s : sent) {
+                const auto it = where.find(s);
+                if (it == where.end()) throw std::runtime_error("redistributePar: inconsistent processor addressing");
+                out.push_back(encoded ? it->second + 1 : it->second);
+            }
+            return out;
+        };
+        std::vector<label> fpa;
+        for (const ProcFace& pf : pm.faces) fpa.push_back(pf.flip ? -(pf.orig + 1) : pf.orig + 1);
+        for (DistMap* m : {&pm_, &fm, &cm, &qm}) {
+            m->subMap.assign(nProcs, {});
+            m->constructMap.assign(nProcs, {});
+        }
+        pm_.constructSize = pm.mesh.nPoints();
+        fm.constructSize = pm.mesh.nFaces();
+        fm.flip = true;
+        cm.constructSize = pm.mesh.nCells;
+        qm.constructSize = static_cast<label>(pm.mesh.patches.size());
+        std::vector<label> nonProc;
+        for (label q = 0; q < nPatches; ++q) nonProc.push_back(q);
+        if (master)
+            for (int r = 0; r < nProcs; ++r) {
+                pm_.subMap[r] = sendPoints[r];
+                fm.subMap[r] = sendFaces[r];
+                cm.subMap[r] = sendCells[r];
+                qm.subMap[r] = nonProc;
+            }
+        else
+            qm.subMap[p] = nonProc;
+        pm_.constructMap[0] = construct(sendPoints[p], pm.pointAddr, false);
+        fm.constructMap[0] = construct(sendFaces[p], fpa, true);
+        cm.constructMap[0] = construct(sendCells[p], pm.cellAddr, false);
+        qm.constructMap[0] = nonProc;
+        if (!master) qm.constructMap[p] = nonProc;
+
+        std::string s;
+        if (master) {
+            s += std::to_string(mesh.nPoints()) + " " + std::to_string(mesh.nFaces()) + " " +
+                 std::to_string(mesh.nCells) + "\n";
+            std::vector<label> sizes, starts;
+            for (const Patch& pp : mesh.patches) {
+                sizes.push_back(pp.size);
+                starts.push_back(pp.start);
+            }
+            s += listText(sizes) + "\n" + listText(starts) + "\n" + listText(patchPoints) + "\n";
+        } else {
+            const std::vector<label> zeros(static_cast<std::size_t>(nPatches), 0);
+            s += "0 0 0\n" + listText(zeros) + "\n" + listText(zeros) + "\n" + listText(zeros) + "\n";
+        }
+        s += mapText(pm_) + "\n" + mapText(fm) + "\n" + mapText(cm) + "\n" + mapText(qm);
+        texts[p] = s;
+    }
+    return texts;
+}
+
+void writeProcAddressing(const fs::path& path, const std::string& body, const io::WriteOptions& wo) {
+    std::string s = io::fileHeader("mapDistributePolyMesh", "constant/polyMesh", "procAddressing", wo);
+    s += "\n" + body + io::fileFooter();
+    io::writeFileContents(path.string(), s, false);
+}
+
+// processorCyclic patches get the tag v1912 derives from the cyclic name:
+// "tag N;" after referPatch, N = lookup3 hash mod 32768 of the owner half of
+// the cyclic pair.
+void addProcessorCyclicTags(const fs::path& boundaryPath, const std::vector<std::uint32_t>& tags) {
+    std::istringstream in(io::readFileContents(boundaryPath.string()));
+    std::string line, out;
+    std::size_t k = 0;
+    bool inProcCyclic = false;
+    while (std::getline(in, line)) {
+        out += line + "\n";
+        if (line.find("type") != std::string::npos && line.find("processorCyclic;") != std::string::npos)
+            inProcCyclic = true;
+        if (inProcCyclic && line.find("referPatch") != std::string::npos) {
+            if (k >= tags.size()) throw std::runtime_error("redistributePar: processorCyclic patches differ");
+            out += "        tag             " + std::to_string(tags[k++]) + ";\n";
+            inProcCyclic = false;
+        }
+    }
+    if (k != tags.size()) throw std::runtime_error("redistributePar: processorCyclic patches differ");
+    io::writeFileContents(boundaryPath.string(), out, false);
+}
+
+}  // namespace
+
+int runRedistributePar(const std::vector<std::string>& argv) {
+    try {
+        std::string caseDir = ".", time, dictFile;
+        bool decompose = false, reconstruct = false, latest = false, cellDist = false, noZero = false, withZero = false,
+             newTimes = false;
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            auto value = [&]() -> std::string {
+                if (i + 1 >= argv.size()) throw std::runtime_error(s + " needs a value");
+                return argv[++i];
+            };
+            if (s == "-case")
+                caseDir = value();
+            else if (s == "-parallel" || s == "-overwrite")
+                ;
+            else if (s == "-decompose")
+                decompose = true;
+            else if (s == "-reconstruct")
+                reconstruct = true;
+            else if (s == "-latestTime")
+                latest = true;
+            else if (s == "-time")
+                time = value();
+            else if (s == "-noZero")
+                noZero = true;
+            else if (s == "-withZero")
+                withZero = true;
+            else if (s == "-newTimes")
+                newTimes = true;
+            else if (s == "-cellDist")
+                cellDist = true;
+            else if (s == "-decomposeParDict")
+                dictFile = value();
+            else if (s == "-mergeTol")
+                (void)value();
+            else if (s == "-region") {
+                const std::string r = value();
+                if (r != "region0") io::refuse(kTool, "-region " + r);
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela redistributePar [-case <dir>] [-decompose | -reconstruct] [-parallel]\n"
+                             "       [-latestTime] [-time <ranges>] [-cellDist] [-decomposeParDict <file>]\n"
+                             "Decompose or reconstruct a case as OpenFOAM's redistributePar does (run without\n"
+                             "MPI: numberOfSubdomains processors).\n";
+                return 0;
+            } else if (s == "-allRegions" || s == "-dry-run") {
+                io::refuse(kTool, s);
+            } else {
+                throw std::runtime_error("unknown option " + s + " (vela redistributePar -help)");
+            }
+        }
+        if (decompose && reconstruct) throw std::runtime_error("Cannot specify both -decompose and -reconstruct");
+        const fs::path root(caseDir);
+        std::error_code ec;
+        const bool haveProcs = fs::is_directory(root / "processor0", ec);
+        if (!decompose && !reconstruct) {
+            if (haveProcs) io::refuse(kTool, "redistributing between processor counts");
+            // v1912 then decomposes into the next time without -overwrite and
+            // writes empty meshes to the other processors' constant.
+            io::refuse(kTool, "no processor directories without -decompose (decompose into a new time)");
+        }
+        const io::ControlDict control = io::readControlDict(caseDir);
+        const io::WriteOptions wo = control.writeOptions();
+        gBinary = wo.binary;
+        if (wo.compress) io::refuse(kTool, "writeCompression on");
+
+        ParHooks hooks;
+        io::WriteOptions fieldOpts = wo;
+        hooks.procPatch = marshakOnProc;
+        hooks.field = [&](io::FieldData& f, FieldKind kind, const std::string& path, const PolyMesh& mesh,
+                          const io::MeshExtras&) { realForm(f, kind, path, mesh, fieldOpts); };
+
+        if (decompose) {
+            const fs::path dictPath = dictFile.empty() ? root / "system/decomposeParDict" : fs::path(dictFile);
+            const io::Dictionary dict = io::readDictionary(dictPath.string());
+            const int nProcs = dict.get<int>("numberOfSubdomains");
+            if (dict.found("weightField")) io::refuse(kTool, "weightField in decomposeParDict");
+            // The time: -latestTime / -time if they select one, else the
+            // controlDict start time.
+            std::string t = io::timeName(control.startTime, control);
+            {
+                const auto times = io::listTimes(caseDir);
+                if (latest && !times.empty()) t = times.back().name;
+                if (!time.empty()) {
+                    const auto sel = selectTimeRanges(times, time);
+                    if (!sel.empty()) t = sel.front().name;
+                }
+            }
+            if (fs::is_directory(root / t / "lagrangian", ec)) io::refuse(kTool, "clouds (lagrangian)");
+            for (int p = 0; p < nProcs; ++p) {
+                const fs::path pd = root / ("processor" + std::to_string(p));
+                if (fs::exists(pd, ec)) {
+                    std::cout << "Removing existing processor directories\n";
+                    fs::remove_all(pd, ec);
+                }
+            }
+            hooks.meshesWritten = [&](const PolyMesh& mesh, const io::MeshExtras& baseExtras,
+                                      const std::vector<label>& cellProc, const std::vector<ProcMesh>& procs) {
+                const auto texts = procAddressing(mesh, baseExtras, cellProc, procs);
+                for (std::size_t p = 0; p < procs.size(); ++p) {
+                    const fs::path pm = root / ("processor" + std::to_string(p)) / "constant/polyMesh";
+                    writeProcAddressing(pm / "procAddressing", texts[p], wo);
+                    for (const auto& [file, cls, key] : std::vector<std::tuple<const char*, const char*, const char*>>{
+                             {"cellZones", "regIOobject", "cellLabels"},
+                             {"faceZones", "regIOobject", "faceLabels"},
+                             {"pointZones", "regIOobject", "pointLabels"}})
+                        if (!fs::exists(pm / file, ec))
+                            io::writeZones({}, (pm / file).string(), cls, key, wo, "constant/polyMesh");
+                    // processorCyclic tags.
+                    std::vector<std::uint32_t> tags;
+                    for (std::size_t q = 0; q < procs[p].mesh.patches.size(); ++q) {
+                        if (procs[p].mesh.patches[q].type != "processorCyclic") continue;
+                        const io::Dictionary& d = procs[p].extras.patches[q].dict;
+                        // v1912 ends up hashing the owner half of the
+                        // cyclic pair (the lower patch index) on both sides.
+                        std::string refer = d.get<std::string>("referPatch");
+                        for (std::size_t r = 0; r < mesh.patches.size(); ++r) {
+                            if (mesh.patches[r].name != refer) continue;
+                            std::string nb;
+                            if (!baseExtras.patches[r].dict.readIfPresent("neighbourPatch", nb))
+                                io::refuse(kTool, "cyclic patch " + refer + " without neighbourPatch");
+                            for (std::size_t r2 = 0; r2 < r; ++r2)
+                                if (mesh.patches[r2].name == nb) refer = nb;
+                            break;
+                        }
+                        tags.push_back(foamStringHash(refer) % 32768u);
+                    }
+                    if (!tags.empty()) addProcessorCyclicTags(pm / "boundary", tags);
+                }
+            };
+            hooks.minPrecision = 10;
+            if (fieldOpts.precision > 0) fieldOpts.precision = std::max(fieldOpts.precision, 10);
+            std::vector<std::string> args = {"-case", caseDir, "-noSets", "-time", t};
+            if (!dictFile.empty()) args.insert(args.end(), {"-decomposeParDict", dictFile});
+            if (cellDist) args.push_back("-cellDist");
+            std::cout << "Decomposing case (like decomposePar)\n\n";
+            if (!fs::is_directory(root / t, ec)) args = {"-case", caseDir, "-noSets", "-time", "-1e300:-1e299"};
+            return runDecomposeParWith(args, &hooks);
+        }
+        // Reconstruct.
+        if (!haveProcs) throw std::runtime_error("No processor directories");
+        if (!fs::exists(root / "processor0/constant/polyMesh/faceProcAddressing", ec))
+            io::refuse(kTool, "reconstructing the mesh (processors without faceProcAddressing)");
+        std::cout << "Reconstructing case (like reconstructParMesh)\n\n";
+        std::vector<std::string> args = {"-case", caseDir};
+        if (latest) args.push_back("-latestTime");
+        if (!time.empty()) args.insert(args.end(), {"-time", time});
+        if (noZero) args.push_back("-noZero");
+        if (withZero) args.push_back("-withZero");
+        if (newTimes) args.push_back("-newTimes");
+        for (const auto& t : io::listTimes((root / "processor0").string()))
+            if (fs::is_directory(root / "processor0" / t.name / "lagrangian", ec))
+                io::refuse(kTool, "clouds (lagrangian)");
+        return runReconstructParWith(args, &hooks);
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela redistributePar):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+}
+
+}  // namespace vela::utilities

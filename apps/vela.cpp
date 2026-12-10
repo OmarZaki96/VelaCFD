@@ -107,6 +107,7 @@
 #include "vela/utilities/post_channel.hpp"
 #include "vela/utilities/post_process.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
+#include "vela/utilities/redistribute_par.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/refine_wall_layer.hpp"
@@ -441,6 +442,7 @@ void printHelp() {
               << "  surfaceCoarsen   reduce the vertices of a surface (progressive mesh)\n"
               << "  setSet           run batch commands on cell, face and point sets and zones\n"
               << "  surfaceRedistributePar  spread a surface over the processors of a decomposed case\n"
+              << "  redistributePar      decompose or reconstruct a case as redistributePar does\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -643,6 +645,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceCoarsen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setSet")
         return utilities::runSetSet(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "redistributePar")
+        return utilities::runRedistributePar(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceRedistributePar")
         return utilities::runSurfaceRedistributePar(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "modifyMesh")

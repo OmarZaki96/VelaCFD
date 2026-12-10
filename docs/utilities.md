@@ -218,11 +218,16 @@ valid but not the split OpenFOAM's scotch makes (the log says so with an
 `approximated [method scotch]` note); results of the parallel run differ
 from those of an OpenFOAM-decomposed run only by solver round-off.
 
-The geometric methods give the same cell distribution as OpenFOAM on
-meshes where cell centres either differ clearly or tie in a structured
-grid (blockMesh meshes, pitzDaily, channel395). On a uniform cube, where
-cell centres tie in all three directions, a few cells next to a split plane
-can go to the neighbouring processor; both distributions are valid.
+The geometric methods rotate the cell centres by geomDecomp's `delta`
+tensor term for term and sort them stably, so cells whose rotated centres
+tie (diagonals of a uniform grid) go where OpenFOAM puts them.
+
+Fields are written the way v1912's decomposePar writes them: patch types of
+the finiteVolume library in their own written form (for example
+`zeroGradient` without a value, a `uniformInletValue` as `constant 1`, an
+entry missing its `;` cut after the value), other types as read. Backup
+files (`~`, `.bak`, `.old`, `.save`) are skipped; `.orig` fields are
+decomposed.
 
 `vela reconstructPar` joins the processor fields of every time except 0
 (`-withZero` includes it) back into the case. It reconstructs fields only;
@@ -243,6 +248,48 @@ cavity and pitzDaily split 6 ways, no processor holds more than 5% over
 the average, a second run gives the same files, OpenFOAM's reconstructPar
 gives back the original fields and OpenFOAM's icoFoam runs the decomposed
 cavity.
+
+## redistributePar
+
+```
+vela redistributePar -decompose|-reconstruct [-parallel] [-case <dir>]
+                     [-decomposeParDict <file>] [-cellDist] [-time <ranges>]
+                     [-latestTime] [-noZero] [-withZero] [-newTimes]
+```
+
+`vela redistributePar -decompose` writes what v1912's
+`mpirun -np N redistributePar -decompose -parallel` writes, without MPI
+(N is `numberOfSubdomains`): the processor meshes of decomposePar plus
+empty zone files, a `procAddressing` file (`mapDistributePolyMesh`, ASCII
+or binary) and a `tag` on processorCyclic patches; the fields of the one
+selected time (the start time, `-latestTime` or `-time`) at a write
+precision of at least 10, as the turbulence, thermophysical and radiation
+libraries read and write them (wall functions, `MarshakRadiation`, whose
+master keeps the undecomposed `refValue`, `greyDiffusiveRadiation`,
+`overset`, `cellMotion`, ...). Point fields and sets are not written. The
+hierarchical method splits as in a parallel run: every split but the last
+is the pivot v1912's bisection settles on, within a tolerance of
+1e-3 cells per processor.
+
+`-reconstruct` joins the fields of the selected times of a case that
+redistributePar decomposed (the processor meshes must have
+`faceProcAddressing`) like reconstructPar, in the libraries' written form.
+
+Refused: redistributing an already decomposed case to another count, no
+mode flag on an undecomposed case (v1912 then decomposes into a new time
+and writes empty meshes to the other processors), `-allRegions`,
+`-dry-run`, scotch and other graph methods, compressed files, Lagrangian
+clouds and patch types whose written form is not decoded.
+
+### Validation
+
+The `redistributePar` section of `tests/utilities/openfoam_validation.sh`
+runs OpenFOAM's redistributePar under mpirun and compares every file:
+cavity (ASCII, binary, `-cellDist`), pitzDaily (hierarchical 2x2 on 4
+processors), channel395 (split across the cyclic), reactingFoam SandiaD_LTS
+(radiation and wall-function patches) and overLaplacianDyMFoam heatTransfer
+(overset, cellMotion); `-reconstruct` default, `-latestTime` and
+`-withZero`; refusals; a must-fail control (a different split).
 
 ## mapFieldsPar
 
