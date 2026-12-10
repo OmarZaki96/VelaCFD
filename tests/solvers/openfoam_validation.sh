@@ -251,6 +251,43 @@ fd -entry endTime -set 0.002 "$c5/system/controlDict"
 fd -entry writeInterval -set 0.002 "$c5/system/controlDict"
 cases+=("pitzDailyKEpsilonPimple pimpleFoam velaPimple 0.002 U p phi k epsilon nut")
 
+# pressurePIDControlInletVelocity on the same transient pitzDaily: the inlet
+# flow rate is driven by the pressure difference between two faceZones made
+# by topoSet: the full channel at x = 0.206 and a plane of faces inside the
+# contraction (x = 0.26626, where the channel has narrowed). OpenFOAM
+# averages internal faces only, so a zone of patch faces would give NaN.
+pidCase() {  # name source solver-endTime
+    local c="$WORK/$1"
+    newCase "$2" "$c"
+    cat > "$c/system/topoSetDict" <<'TOPO'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name upF; type faceSet; action new; source boxToFace;
+      sourceInfo { box (0.205999 -1 -1) (0.206001 1 1); } }
+    { name up; type faceZoneSet; action new; source setToFaceZone;
+      sourceInfo { faceSet upF; } }
+    { name downF; type faceSet; action new; source boxToFace;
+      sourceInfo { box (0.26625 -1 -1) (0.26628 1 1); } }
+    { name down; type faceZoneSet; action new; source setToFaceZone;
+      sourceInfo { faceSet downF; } }
+);
+TOPO
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1) ||
+        { echo "$1: mesh preparation failed"; exit 1; }
+    rm -rf "$c/constant/polyMesh/sets"
+    bc "$c" U inlet "type pressurePIDControlInletVelocity; upstream up; downstream down; deltaP 10; shapeFactor 0.2; P 0.5; I 0.5; D 0.1; value uniform (10 0 0);"
+}
+pidCase pitzDailyPIDControl "$c5"
+cases+=("pitzDailyPIDControl pimpleFoam velaPimple 0.002 U p phi k epsilon nut")
+# Steady (simpleFoam, ddt steadyState): the flow rates come from the
+# steady lossless formula sqrt(deltaP/a). SIMPLE's early iterations swing
+# the measured drop widely (OpenFOAM takes the square root of a negative
+# drop with the transient gains), so a gentle proportional gain only.
+pidCase pitzDailyPIDControlSteady "$c4"
+bc "$WORK/pitzDailyPIDControlSteady" U inlet "type pressurePIDControlInletVelocity; upstream up; downstream down; deltaP 13; shapeFactor 0.2; P 0.05; I 0; D 0; value uniform (10 0 0);"
+cases+=("pitzDailyPIDControlSteady simpleFoam velaSimple 10 U p phi k epsilon nut")
+
 # pitzDaily with k-omega SST (the simpleFoam tutorial ships 0/omega and the
 # wallDist scheme), from the same kind of non-uniform start.
 c7s="$WORK/pitzDailyKOmegaSSTStart"
@@ -734,6 +771,16 @@ sed -i "/^    inlet\$/,/^    }\$/{s/nearestCell;/nearestFace;/;s/samplePatch .*;
     "$c25/constant/polyMesh/boundary"
 grep -q "nearestFace;" "$c25/constant/polyMesh/boundary" || { echo "pitzDailyMappedFace: boundary edit failed"; exit 1; }
 cases+=("pitzDailyMappedFace pisoFoam velaPimple 0.0002 U p phi nut k")
+# mappedVelocityFlux on the same two inlets: the sampled boundary velocity,
+# and the inlet flux overwritten by the sampled faces' flux (outflow-signed
+# outlet fluxes, or zero for faces sampling internal faces) each time the
+# condition updates, as OpenFOAM does.
+for m in PatchFace Face; do
+    cf="$WORK/pitzDailyMappedFlux$m"
+    newCase "$WORK/pitzDailyMapped$m" "$cf"
+    bc "$cf" U inlet "type mappedVelocityFlux; value uniform (10 0 0);"
+    cases+=("pitzDailyMappedFlux$m pisoFoam velaPimple 0.0002 U p phi nut k")
+done
 
 # Detached-eddy simulation on the same LES pitzDaily set-up: Spalart-Allmaras
 # DES/DDES/IDDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega
