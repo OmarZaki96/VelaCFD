@@ -35,6 +35,23 @@
 #             flight, the injectors', counters' and film's added mass
 #             state), compared the same way
 #
+#   drip      the film injection models (curvatureSeparation on the side
+#             patch side1, drippingInjection: deltaStable 1e-4, one drop per
+#             parcel, RosinRammler diameters) with gravity reversed, so that
+#             the film hangs from the panel: 200 parcels drip in the first
+#             step, more where the drops land. 0 -> 0.1 s, compared as
+#             splash, plus the film's injected-mass totals (log and
+#             OutputProperties)
+#   curv      curvatureSeparation alone, the radius 0 defined on every film
+#             cell (the coupled patch): film moving fast enough under the
+#             impacts separates into parcels of the film's thickness.
+#             0 -> 0.028 s; a cell emptied by separation keeps a film of
+#             round-off thickness whose temperature follows round-off (as
+#             in OpenFOAM against itself with the initial thickness changed
+#             by 1e-13: a few K), so its thermal fields are compared where
+#             the film is thicker than 1e-8 m, and the summaries' T line is
+#             left out
+#
 # Agreement is ~1e-10 (the parcels as written, the film fields; the
 # round-off of the gas solution) except for the nearly still gas's velocity
 # (~1e-4 of its 4e-5 m/s).
@@ -43,6 +60,9 @@
 # splash parcels' tangential velocity coefficient Cf (0.6 -> 0.6006) and
 # with the dry splash coefficient Adry (2630 -> 2632.63, which moves the
 # dissipated energy) changed by 0.1% in the VelaCFD copy; both must FAIL.
+# The comparison of `drip` is repeated with the RosinRammler d of the
+# dripping diameters changed by 0.1%, and that of `curv` with the
+# separation switched off (deltaByR1Min 1e6); both must FAIL.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/film/film_cloud_validation.sh <build-dir> [work-dir]
 
@@ -91,11 +111,11 @@ runVela() {
 
 # The summaries of every step: counters exactly, the rest to a relative
 # tolerance of the largest value of each line kind.
-compareSummary() {  # of-log vela-log tol
-    python3 - "$1" "$2" "$3" <<'PY'
+compareSummary() {  # of-log vela-log tol [skip-T]
+    python3 - "$1" "$2" "$3" "${4:-}" <<'PY'
 import re, sys
 exact = ("Current number of parcels", "parcels absorbed", "parcels ejected", "new splash parcels", "parcels added")
-close = ("Current mass in system", "Linear momentum", "Linear kinetic energy", "mass introduced",
+close = ("injected mass", "patch: region0_to_wallFilmRegion_wallFilmFaces", "Current mass in system", "Linear momentum", "Linear kinetic energy", "mass introduced",
          "Temperature min/max", "added mass", "current mass", "min/max(mag(U))", "min/max(delta)",
          "coverage", "min/mean/max(T)")
 num = re.compile(r"-?\d+\.?\d*(?:[eE][-+]?\d+)?")
@@ -105,12 +125,15 @@ def read(p):
         t = line.strip().lstrip("-").strip()
         for k in exact + close:
             if t.startswith(k):
-                out[k].append([float(x) for x in num.findall(t.split("=", 1)[1])])
+                rest = t.split("=", 1)[1] if "=" in t else t.rsplit(":", 1)[1]
+                out[k].append([float(x) for x in num.findall(rest)])
                 break
     return out
 a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
 ok = True
 for k in exact + close:
+    if sys.argv[4] and k == "min/mean/max(T)":
+        continue
     if len(a[k]) != len(b[k]) or not a[k]:
         print(f"  summary {k}: {len(a[k])} vs {len(b[k])} lines  FAILED")
         ok = False
@@ -176,6 +199,60 @@ compareCase() {  # of-case vela-case times...
     done
     compareTimes "$a" "$b" || ok=0
     compareSummary "$a/log.of" "$b/log.vela" 1e-6 || ok=0
+    [ $ok = 1 ]
+}
+
+# The film injection cases: film fields at the film times, thermal film
+# fields where the film is thicker than 1e-8 m (curv), the parcels and
+# counters at the cloud times, the film's OutputProperties.
+compareInj() {  # of-case vela-case film-times cloud-times thermalMask
+    local a=$1 b=$2 ok=1 t
+    for t in $3; do
+        python3 "$FIELDS" "$b/$t/wallFilmRegion" "$a/$t/wallFilmRegion" 1e-6 Uf deltaf phi || ok=0
+        if [ "$5" = mask ]; then
+            python3 - "$a/$t/wallFilmRegion" "$b/$t/wallFilmRegion" <<'PY' || ok=0
+import re, sys
+def read(d, n):
+    s = open(d + "/" + n).read()
+    m = re.search(r"internalField\s+nonuniform\s+List<scalar>\s*\n?\d+\s*\n?\((.*?)\)\s*;", s, re.S)
+    if m:
+        return [float(x) for x in m.group(1).split()]
+    return float(re.search(r"internalField\s+uniform\s+(\S+);", s).group(1))
+d = read(sys.argv[1], "deltaf")
+ok = True
+for n in ("Tf", "rhof", "muf", "sigmaf", "Cp", "kappa"):
+    x, y = read(sys.argv[1], n), read(sys.argv[2], n)
+    if not isinstance(x, list):
+        x = [x] * len(d)
+    if not isinstance(y, list):
+        y = [y] * len(d)
+    cells = [i for i in range(len(d)) if d[i] > 1e-8]
+    scale = max(abs(v) for v in x) or 1.0
+    diff = max((abs(x[i] - y[i]) for i in cells), default=0.0)
+    bad = diff > 1e-6 * scale
+    print(f"  {n} (film thicker than 1e-8 m, {len(cells)} cells): max |diff| = {diff:.3e} (rel {diff / scale:.2e})"
+          + ("  FAILED" if bad else ""))
+    ok = ok and not bad
+sys.exit(0 if ok else 1)
+PY
+        else
+            python3 "$FIELDS" "$b/$t/wallFilmRegion" "$a/$t/wallFilmRegion" 1e-6 rhof muf sigmaf Tf Cp kappa || ok=0
+        fi
+        diff <(sed -n '/addedMassTotal/,$p' "$a/$t/uniform/regionModels/wallFilmRegion/wallFilmRegionOutputProperties") \
+            <(sed -n '/addedMassTotal/,$p' "$b/$t/uniform/regionModels/wallFilmRegion/wallFilmRegionOutputProperties") ||
+            { echo "  film OutputProperties differ  FAILED"; ok=0; }
+    done
+    for t in $4; do
+        python3 "$FIELDS" "$b/$t" "$a/$t" 1e-6 p p_rgh T rho || ok=0
+        python3 "$FIELDS" "$b/$t" "$a/$t" 2e-3 U || ok=0
+        python3 "$CLOUD" "$a/$t/lagrangian/reactingCloud1" "$b/$t/lagrangian/reactingCloud1" 1e-6 \
+            "positions,U,d,age,nParticle,T,mass0" || ok=0
+        compareCounters "$a/$t" "$b/$t" || ok=0
+    done
+    compareTimes "$a" "$b" || ok=0
+    if [ "$5" = mask ]; then compareSummary "$a/log.of" "$b/log.vela" 1e-6 skipT || ok=0; else
+        compareSummary "$a/log.of" "$b/log.vela" 1e-6 || ok=0
+    fi
     [ $ok = 1 ]
 }
 
@@ -262,6 +339,77 @@ if compareCase "$WORK/restart" "$WORK/restart_vela" 0.1; then echo "restart: PAS
     echo "restart: FAIL"
     fail=1
 fi
+
+# The film's injection models.
+FILMINJ='
+    curvatureSeparationCoeffs
+    {
+        definedPatchRadii (("%s" 0));
+    }
+    drippingInjectionCoeffs
+    {
+        cloud           reactingCloud1;
+        deltaStable     1e-4;
+        particlesPerParcel 1;
+        parcelDistribution
+        {
+            type        RosinRammler;
+            RosinRammlerDistribution
+            {
+                minValue        5e-04;
+                maxValue        0.0012;
+                d               7.5e-05;
+                n               0.5;
+            }
+        }
+    }'
+mk drip
+edit "$WORK/drip/constant/g" "s.replace('(0 0 -9.81)', '(0 0 9.81)')"
+edit "$WORK/drip/constant/surfaceFilmProperties" \
+    "re.sub(r'injectionModels\\s*\\(\\s*\\);', 'injectionModels (curvatureSeparation drippingInjection);' + '''$(printf "$FILMINJ" side1)''', s)"
+mk curv
+edit "$WORK/curv/constant/surfaceFilmProperties" \
+    "re.sub(r'injectionModels\\s*\\(\\s*\\);', 'injectionModels (curvatureSeparation);' + '''$(printf "$FILMINJ" region0_to_wallFilmRegion_wallFilmFaces)''', s)"
+edit "$WORK/curv/system/controlDict" "re.sub(r'\\nendTime\\s+[^;]*;', '\\nendTime 0.028;', re.sub(r'\\nwriteInterval\\s+[^;]*;', '\\nwriteInterval 0.014;', s))"
+runOF "$WORK/drip"
+runOF "$WORK/curv"
+for c in drip dripD curv curvOff; do
+    src=${c%D}
+    src=${src%Off}
+    rm -rf "$WORK/${c}_vela"
+    cp -r "$WORK/$src" "$WORK/${c}_vela"
+    rm -rf "$WORK/${c}_vela"/0.[0-9]* "$WORK/${c}_vela/log.of"
+done
+edit "$WORK/dripD_vela/constant/surfaceFilmProperties" "s.replace('7.5e-05;', '7.50750e-05;')"
+edit "$WORK/curvOff_vela/constant/surfaceFilmProperties" \
+    "s.replace('definedPatchRadii', 'deltaByR1Min 1e6; definedPatchRadii')"
+for c in drip dripD curv curvOff; do runVela "$WORK/${c}_vela"; done
+grep -q "parcels ejected             = [1-9]" "$WORK/curv/log.of" ||
+    { echo "OpenFOAM separated no film: the curv case does not test curvatureSeparation"; fail=1; }
+echo "== drip (0 -> 0.1 s)"
+if compareInj "$WORK/drip" "$WORK/drip_vela" "0.05 0.1" "0.05 0.1"; then echo "drip: PASS"; else
+    echo "drip: FAIL"
+    fail=1
+fi
+echo "== curv (0 -> 0.028 s)"
+if compareInj "$WORK/curv" "$WORK/curv_vela" "0.028" "0.014 0.028" mask; then echo "curv: PASS"; else
+    echo "curv: FAIL"
+    fail=1
+fi
+for c in dripD curvOff; do
+    echo "== must-fail control: $c"
+    if [ $c = dripD ]; then args=("$WORK/drip" "$WORK/${c}_vela" "0.05 0.1" "0.05 0.1"); else
+        args=("$WORK/curv" "$WORK/${c}_vela" "0.028" "0.014 0.028" mask)
+    fi
+    if compareInj "${args[@]}" > "$WORK/$c.compare" 2>&1; then
+        cat "$WORK/$c.compare"
+        echo "control $c: the comparison passed (it must fail)  FAIL"
+        fail=1
+    else
+        grep FAILED "$WORK/$c.compare" | head -5
+        echo "control $c: detected"
+    fi
+done
 
 for c in cf adry; do
     echo "== must-fail control: $c"
