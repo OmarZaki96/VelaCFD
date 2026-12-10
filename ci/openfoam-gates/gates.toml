@@ -189,10 +189,10 @@ estimate = 1370
 
 [[gate]]
 name = "meshConversion"
-title = "Mesh converter validation against OpenFOAM (gmshToFoam, ...)"
+title = "Mesh converter validation against OpenFOAM (gmshToFoam, fluentMeshToFoam, ...)"
 shard = "utilities"
 script = "tests/utilities/mesh_conversion_validation.sh"
-estimate = 10
+estimate = 20
 
 [[gate]]
 name = "fvOptions"

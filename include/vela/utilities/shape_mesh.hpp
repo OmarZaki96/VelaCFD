@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "vela/io/mesh_io.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
 namespace vela::utilities {
@@ -56,5 +57,25 @@ struct ShapePatch {
 PolyMesh shapeMesh(const std::vector<Vec3>& points, const std::vector<CellShape>& cells,
                    const std::vector<ShapePatch>& patches, const std::string& defaultName,
                    const std::string& defaultType, io::MeshExtras* extras);
+
+// face::compare != 0 (OpenFOAM's face ==): the same cyclic sequence, in
+// either direction.
+bool sameFace(const std::vector<label>& a, const std::vector<label>& b);
+
+// repatchPolyTopoChanger + polyTopoChange: internal faces kept, boundary
+// faces regrouped by their new patch (facePatch: one entry per boundary
+// face, indexes into patches) in face order, points no face uses dropped
+// (the rest keep their order). The last patch is dropped when empty and
+// dropEmptyLast is set; other patches stay even when empty.
+PolyMesh repatchBoundary(const PolyMesh& mesh, const std::vector<label>& facePatch, const std::vector<Patch>& patches,
+                         bool dropEmptyLast);
+
+// polyMesh::removeFiles: the mesh files and the sets directory.
+void removeMeshFiles(const std::string& polyMeshDir);
+
+// A cellSet/faceSet file in <setsDir> (labels sorted, as topoSet writes
+// them); location is the polyMesh directory relative to the case.
+void writeMeshSet(const std::string& setsDir, const char* cls, const std::string& name, std::vector<label> labels,
+                  io::WriteOptions o, const std::string& location);
 
 }  // namespace vela::utilities

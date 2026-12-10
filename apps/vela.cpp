@@ -62,6 +62,7 @@
 #include "vela/utilities/face_agglomerate.hpp"
 #include "vela/utilities/foam_dictionary.hpp"
 #include "vela/utilities/foam_list.hpp"
+#include "vela/utilities/fluent_mesh_to_foam.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/gmsh_to_foam.hpp"
 #include "vela/utilities/map_fields.hpp"
@@ -323,6 +324,7 @@ void printHelp() {
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
               << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
+              << "  fluentMeshToFoam    convert an ASCII Fluent mesh to polyMesh\n"
               << "  gmshToFoam          convert a Gmsh .msh mesh to polyMesh\n"
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
@@ -437,6 +439,8 @@ int main(int argc, char** argv) {
         return utilities::runFaceAgglomerate(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "viewFactorsGen")
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "fluentMeshToFoam")
+        return utilities::runFluentMeshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "gmshToFoam")
         return utilities::runGmshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mirrorMesh")

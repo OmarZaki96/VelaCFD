@@ -42,6 +42,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela gmshToFoam` | gmshToFoam | done (ASCII formats 1, 2 and 4.1) |
+| `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 
 ## setFields
 
@@ -1597,3 +1598,39 @@ inside-out mesh with `-keepOrientation` in VelaCFD only; binary files and
 point elements in format 4 must be refused, and two runs must write the
 same bytes. The four Gmsh samples in OpenFOAM's source tree (formats 1,
 2.3, 2.4, 4.1) also convert identically.
+
+## fluentMeshToFoam
+
+```bash
+vela fluentMeshToFoam [-case <dir>] [-scale <factor>] [-2D <thickness>] [-writeSets] [-writeZones] <file.msh>
+```
+
+Converts an ASCII Fluent (or TGrid) mesh to `constant/polyMesh` as
+OpenFOAM v1912 does. Points, faces and cells are read from sections 10,
+13 and 12 (uniform or mixed groups; a TGrid cell group without an element
+type is all triangles in 2-D and tetrahedra in 3-D), zone types and names
+from sections 39/45, whose ids are decimal; other sections are skipped.
+Cells become tetrahedra, hexahedra, pyramids and prisms by v1912's face
+matching. A 2-D mesh is extruded into one layer of prisms and hexahedra
+(`-2D` thickness, else 2% of the bounding-box diagonal) with an empty
+`frontAndBackPlanes` patch. Each face zone becomes a patch: `patch` for
+inlet/outlet types, `wall`, `symmetry` (also axis); interior, interface,
+fan, radiator, porous-jump and similar zones stay internal, as does a zone
+whose first face is internal. Boundary faces left over go to
+`default_wall`. `-writeSets` writes a faceSet per face zone (none for a
+zone without a name) and, with more than one cell zone, a cellSet each;
+`-writeZones` (more than one cell zone) writes a cellZone and a faceZone
+of its internal faces per cell zone, and `boundaryAdjacentCellZones`.
+Binary sections and polyhedral cells are refused.
+
+### Validation
+
+The `fluentMeshToFoam` section of
+`tests/utilities/mesh_conversion_validation.sh` compares the whole
+`constant/` tree with OpenFOAM v1912 for the elbow tutorial (also with all
+options) and synthetic meshes (`tests/utilities/make_fluent_mesh.py`):
+mixed 3-D shapes, tetrahedra, 2-D quads and triangles, mixed groups, TGrid
+headers, sets and zones, a zone id above 9, unnamed zones and an outlet
+declared interior. A must-fail control scales VelaCFD's elbow by 1.001;
+binary sections and polyhedra must be refused, and two runs must write the
+same bytes.

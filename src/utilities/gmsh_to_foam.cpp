@@ -400,19 +400,6 @@ bool skipSection(Reader& r) {
     return true;
 }
 
-void writeSet(const fs::path& dir, const char* cls, const std::string& name, std::vector<label> labels,
-              io::WriteOptions o) {
-    o.binary = false;
-    std::sort(labels.begin(), labels.end());
-    labels.erase(std::unique(labels.begin(), labels.end()), labels.end());
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    std::string s = io::fileHeader(cls, "constant/polyMesh/sets", name, o);
-    io::appendLabelList(s, labels.data(), labels.size(), o);
-    s += io::fileFooter();
-    io::writeFileContents((dir / name).string(), s, false);
-}
-
 }  // namespace
 
 int runGmshToFoam(const std::vector<std::string>& argv) {
@@ -533,42 +520,10 @@ int runGmshToFoam(const std::vector<std::string>& argv) {
         }
         // polyTopoChange: boundary faces grouped by patch, in face order;
         // unused points removed (the rest keep their order).
-        PolyMesh out;
-        out.nCells = mesh.nCells;
-        std::vector<label> faceOrder;
-        for (label f = 0; f < nInt; ++f) faceOrder.push_back(f);
-        std::vector<label> starts, sizes;
-        for (std::size_t p = 0; p <= sp.size(); ++p) {
-            starts.push_back(static_cast<label>(faceOrder.size()));
-            for (label f = nInt; f < nFaces; ++f)
-                if (facePatch[static_cast<std::size_t>(f)] == static_cast<label>(p)) faceOrder.push_back(f);
-            sizes.push_back(static_cast<label>(faceOrder.size()) - starts.back());
-        }
-        std::vector<label> pointMap(mesh.points.size(), -1);
-        for (label f : faceOrder)
-            for (label k = 0; k < mesh.faceSize(f); ++k) pointMap[static_cast<std::size_t>(mesh.face(f)[k])] = 0;
-        for (std::size_t i = 0; i < pointMap.size(); ++i)
-            if (pointMap[i] == 0) {
-                pointMap[i] = static_cast<label>(out.points.size());
-                out.points.push_back(mesh.points[i]);
-            }
-        out.faceOffsets.push_back(0);
-        for (label f : faceOrder) {
-            for (label k = 0; k < mesh.faceSize(f); ++k)
-                out.faceVertices.push_back(pointMap[static_cast<std::size_t>(mesh.face(f)[k])]);
-            out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
-            out.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
-        }
-        out.neighbour = mesh.neighbour;
+        const std::vector<label> bPatch(facePatch.begin() + nInt, facePatch.end());
+        PolyMesh out = repatchBoundary(mesh, bPatch, mesh.patches, true);
         io::MeshExtras ox;
-        for (std::size_t p = 0; p <= sp.size(); ++p) {
-            if (p == sp.size() && sizes[p] == 0) break;  // empty defaultFaces removed
-            Patch np = mesh.patches[p];
-            np.start = starts[p];
-            np.size = sizes[p];
-            out.patches.push_back(np);
-            ox.patches.push_back(extras.patches[p]);
-        }
+        ox.patches.assign(extras.patches.begin(), extras.patches.begin() + static_cast<long>(out.patches.size()));
         const fs::path root(caseDir);
         const std::string regionPath = region.empty() ? "" : region;
         const fs::path outDir = fs::path(io::polyMeshDir(caseDir, region));
@@ -596,14 +551,7 @@ int runGmshToFoam(const std::vector<std::string>& argv) {
             std::cout << "Writing zone " << z << " to faceZone " << fz.name << " and faceSet\n";
             ox.faceZones.push_back(std::move(fz));
         }
-        {
-            std::error_code ec;
-            for (const char* f :
-                 {"points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones", "pointZones", "sets"})
-                for (const std::string& suffix : {std::string(), std::string(".gz")})
-                    fs::remove_all(outDir / (std::string(f) + suffix), ec);
-            fs::create_directories(outDir, ec);
-        }
+        removeMeshFiles(outDir.string());
         const std::string location = (fs::path("constant") / regionPath / "polyMesh").string();
         io::writePolyMesh(out, outDir.string(), wo, &ox, location);
         if (ox.cellZones.empty())
@@ -611,8 +559,10 @@ int runGmshToFoam(const std::vector<std::string>& argv) {
         if (ox.faceZones.empty())
             io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
         io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
-        for (const io::Zone& z : ox.cellZones) writeSet(setsDir, "cellSet", z.name, z.labels, wo);
-        for (const io::Zone& z : ox.faceZones) writeSet(setsDir, "faceSet", z.name, z.labels, wo);
+        for (const io::Zone& z : ox.cellZones)
+            writeMeshSet(setsDir.string(), "cellSet", z.name, z.labels, wo, location);
+        for (const io::Zone& z : ox.faceZones)
+            writeMeshSet(setsDir.string(), "faceSet", z.name, z.labels, wo, location);
         (void)root;
         std::cout << "End\n\n";
     } catch (const std::exception& e) {

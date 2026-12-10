@@ -4,8 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
+
+#include "vela/io/writer.hpp"
 
 namespace vela::utilities {
 
@@ -32,6 +35,8 @@ const std::vector<Face>& modelFaces(CellModel m) {
     }
 }
 
+}  // namespace
+
 // face::compare != 0: the same cyclic sequence, in either direction.
 bool sameFace(const Face& a, const Face& b) {
     const std::size_t n = a.size();
@@ -46,6 +51,8 @@ bool sameFace(const Face& a, const Face& b) {
     }
     return fwd || bwd;
 }
+
+namespace {
 
 // face::sameVertices: the same vertices (with multiplicity), any order.
 bool sameVertices(const Face& a, const Face& b) {
@@ -283,6 +290,75 @@ PolyMesh shapeMesh(const std::vector<Vec3>& points, const std::vector<CellShape>
     m.neighbour = std::move(neighbour);
     if (extras) extras->patches = std::move(infos);
     return m;
+}
+
+PolyMesh repatchBoundary(const PolyMesh& mesh, const std::vector<label>& facePatch, const std::vector<Patch>& patches,
+                         bool dropEmptyLast) {
+    const label nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
+    if (facePatch.size() != static_cast<std::size_t>(nFaces - nInt))
+        throw std::runtime_error("repatchBoundary: one patch per boundary face expected");
+    PolyMesh out;
+    out.nCells = mesh.nCells;
+    std::vector<label> faceOrder;
+    for (label f = 0; f < nInt; ++f) faceOrder.push_back(f);
+    std::vector<label> starts, sizes;
+    for (std::size_t p = 0; p < patches.size(); ++p) {
+        starts.push_back(static_cast<label>(faceOrder.size()));
+        for (label f = nInt; f < nFaces; ++f)
+            if (facePatch[static_cast<std::size_t>(f - nInt)] == static_cast<label>(p)) faceOrder.push_back(f);
+        sizes.push_back(static_cast<label>(faceOrder.size()) - starts.back());
+    }
+    if (faceOrder.size() != static_cast<std::size_t>(nFaces))
+        throw std::runtime_error("repatchBoundary: a boundary face has no new patch");
+    std::vector<label> pointMap(mesh.points.size(), -1);
+    for (label f : faceOrder)
+        for (label k = 0; k < mesh.faceSize(f); ++k) pointMap[static_cast<std::size_t>(mesh.face(f)[k])] = 0;
+    for (std::size_t i = 0; i < pointMap.size(); ++i)
+        if (pointMap[i] == 0) {
+            pointMap[i] = static_cast<label>(out.points.size());
+            out.points.push_back(mesh.points[i]);
+        }
+    out.faceOffsets.push_back(0);
+    for (label f : faceOrder) {
+        for (label k = 0; k < mesh.faceSize(f); ++k)
+            out.faceVertices.push_back(pointMap[static_cast<std::size_t>(mesh.face(f)[k])]);
+        out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
+        out.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+    }
+    out.neighbour = mesh.neighbour;
+    for (std::size_t p = 0; p < patches.size(); ++p) {
+        if (dropEmptyLast && p + 1 == patches.size() && sizes[p] == 0) break;
+        Patch np = patches[p];
+        np.start = starts[p];
+        np.size = sizes[p];
+        out.patches.push_back(np);
+    }
+    return out;
+}
+
+void removeMeshFiles(const std::string& polyMeshDir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (const char* f : {"points", "faces", "owner", "neighbour", "cells", "boundary", "pointZones", "faceZones",
+                          "cellZones", "meshModifiers", "parallelData"})
+        for (const std::string& suffix : {std::string(), std::string(".gz")})
+            fs::remove(fs::path(polyMeshDir) / (std::string(f) + suffix), ec);
+    fs::remove_all(fs::path(polyMeshDir) / "sets", ec);
+    fs::create_directories(polyMeshDir, ec);
+}
+
+void writeMeshSet(const std::string& setsDir, const char* cls, const std::string& name, std::vector<label> labels,
+                  io::WriteOptions o, const std::string& location) {
+    namespace fs = std::filesystem;
+    o.binary = false;
+    std::sort(labels.begin(), labels.end());
+    labels.erase(std::unique(labels.begin(), labels.end()), labels.end());
+    std::error_code ec;
+    fs::create_directories(setsDir, ec);
+    std::string s = io::fileHeader(cls, location + "/sets", name, o);
+    io::appendLabelList(s, labels.data(), labels.size(), o);
+    s += io::fileFooter();
+    io::writeFileContents((fs::path(setsDir) / name).string(), s, false);
 }
 
 }  // namespace vela::utilities
