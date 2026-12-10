@@ -344,6 +344,11 @@ std::unique_ptr<SolidBodyMotionFunction> SolidBodyMotionFunction::New(const std:
     return nullptr;
 }
 
+bool& MeshMotion::motionSolverOnly() {
+    static bool only = false;
+    return only;
+}
+
 std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const PolyMesh& mesh,
                                             const io::MeshExtras& extras) {
     namespace fs = std::filesystem;
@@ -355,6 +360,17 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     // Watched for unread keywords: kept by the motion, which lives as long as the run.
     m->dict_ = std::make_unique<io::Dictionary>(io::readDictionary(file.string(), po));
     const io::Dictionary& dict = *m->dict_;
+    if (motionSolverOnly()) {
+        // moveMesh: the motionSolver alone (dynamicFvMesh is not read).
+        io::notices().watch(dict, "constant/dynamicMeshDict");
+        dict.findEntry("dynamicFvMesh");
+        dict.findEntry("dynamicFvMeshLibs");
+        if (!dict.found("motionSolver") && !dict.found("solver"))
+            throw std::runtime_error(file.string() + ": keyword motionSolver is undefined");
+        m->caseDir_ = caseDir;
+        m->parse(dict, mesh, extras);
+        return m;
+    }
     // Adaptive refinement: no motion (the solver reads the dictionary).
     if (const io::Entry* e = dict.findEntry("dynamicFvMesh");
         e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("dynamicRefineFvMesh"))

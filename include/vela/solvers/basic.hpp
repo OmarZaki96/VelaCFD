@@ -154,8 +154,29 @@ private:
 
 class MoveDynamicMeshSolver : public IncompressibleSolver {
 public:
-    MoveDynamicMeshSolver(const std::string& caseDir, std::ostream& log);
+    // The OpenFOAM utility emulated: moveDynamicMesh; moveMesh (the
+    // motionSolver of dynamicMeshDict alone); moveEngineMesh (the engine
+    // mesh of constant/engineGeometry).
+    enum class Utility { moveDynamicMesh, moveMesh, moveEngineMesh };
+    MoveDynamicMeshSolver(const std::string& caseDir, std::ostream& log, Utility u = Utility::moveDynamicMesh);
     int run() override;
+
+private:
+    Utility utility_;
+};
+
+// moveMesh: the motionSolver of dynamicMeshDict alone.
+class MoveMeshSolver : public MoveDynamicMeshSolver {
+public:
+    MoveMeshSolver(const std::string& caseDir, std::ostream& log)
+        : MoveDynamicMeshSolver(caseDir, log, Utility::moveMesh) {}
+};
+
+// moveEngineMesh: the engine mesh (constant/engineGeometry) alone.
+class MoveEngineMeshSolver : public MoveDynamicMeshSolver {
+public:
+    MoveEngineMeshSolver(const std::string& caseDir, std::ostream& log)
+        : MoveDynamicMeshSolver(caseDir, log, Utility::moveEngineMesh) {}
 };
 
 }  // namespace vela::solvers

@@ -88,6 +88,9 @@ public:
     // Refuses (io::refuse) motions VelaCFD cannot do.
     static std::unique_ptr<MeshMotion> New(const std::string& caseDir, const PolyMesh& mesh,
                                            const io::MeshExtras& extras);
+    // moveMesh (OpenFOAM's utility): New reads only the motionSolver of
+    // dynamicMeshDict, whatever its dynamicFvMesh selects. Process-wide.
+    static bool& motionSolverOnly();
     // The engine solvers' mesh (coldEngineFoam, XiEngineFoam):
     // constant/engineGeometry, solver() "engine", coeffs() the dictionary
     // (moved by solvers::LaplacianMotion's engine implementation).

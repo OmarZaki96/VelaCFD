@@ -1856,6 +1856,14 @@ fd -entry application -set moveDynamicMesh "$c/system/controlDict"
 for k in p pFinal U UFinal '"pcorr.*"'; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
 cases+=("movingConeMoveDynamicMesh moveDynamicMesh velaPimple 0.0001 meshPhi cellMotionUx pointMotionUx")
 tolerance[movingConeMoveDynamicMesh]=1e-10
+# moveMesh (the motionSolver of dynamicMeshDict alone) on the same case,
+# with dynamicFvMesh set to staticFvMesh, which moveMesh does not read.
+c=$WORK/movingConeMoveMesh
+newCase "$WORK/movingConeMoveDynamicMesh" "$c"
+fd -entry application -set moveMesh "$c/system/controlDict"
+fd -entry dynamicFvMesh -set staticFvMesh "$c/constant/dynamicMeshDict"
+cases+=("movingConeMoveMesh moveMesh velaPimple 0.0001 meshPhi cellMotionUx pointMotionUx")
+tolerance[movingConeMoveMesh]=1e-10
 # The relativeMotion tutorial (box2D, moveDynamicMesh): a solid-body rotor
 # zone and, inside it, a dualWing zone moved by solidBodyDisplacementLaplacian
 # (multiMotion) with the wing2 points turned by solidBodyMotionDisplacement.

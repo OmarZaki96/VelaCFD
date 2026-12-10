@@ -60,6 +60,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
 | `vela` | `overLaplacianDyMFoam` | laplacianFoam's `T` equation on a moving overset mesh; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
 | `vela` | `moveDynamicMesh` | the mesh motion of `constant/dynamicMeshDict` alone (no flow): points, `meshPhi` and the motion solver's fields; see [Moving meshes](#moving-meshes) | `PIMPLE` (not read) |
+| `vela` | `moveMesh` | the `motionSolver` of `constant/dynamicMeshDict` alone (no flow); see [moveDynamicMesh](#movedynamicmesh) | `PIMPLE` (not read) |
+| `vela` | `moveEngineMesh` | the engine mesh of `constant/engineGeometry` alone (no flow); see [moveDynamicMesh](#movedynamicmesh) | none |
 | `vela` | `electrostaticFoam` | electric potential `phi` and space-charge density `rho`; see [electromagnetics.md](electromagnetics.md) | none |
 | `vela` | `mhdFoam` | laminar magnetohydrodynamics: PISO with the Lorentz force plus the magnetic induction `B` and its flux pressure `pB`; see [electromagnetics.md](electromagnetics.md) | `PISO`, `BPISO` |
 | `vela` | `magneticFoam` | magnetic field of permanent magnets (faceZones): one potential solve, then `H` and `B`; see [electromagnetics.md](electromagnetics.md) | `SIMPLE` |
@@ -581,6 +583,19 @@ OpenFOAM's answer itself solver-dependent at 3e-7) and SnakeRiverCanyon
 (surfaceDisplacement with displacementSBRStress, linear `inverseDistance`
 and a converged PCG, 3 steps) in
 tests/solvers/openfoam_validation.sh.
+
+`vela moveMesh` (application `moveMesh`) is OpenFOAM's older utility: it
+reads only the `motionSolver` of `constant/dynamicMeshDict` (whatever
+`dynamicFvMesh` says) and otherwise does as `moveDynamicMesh`; the motion
+solver's equations also take their non-`Final` settings (v1912 does so
+with or without a `PIMPLE` dictionary). Validation: movingConeMoveMesh
+(dynamicFvMesh set to staticFvMesh) in tests/solvers/openfoam_validation.sh.
+
+`vela moveEngineMesh` (application `moveEngineMesh`) moves the engine mesh
+of `constant/engineGeometry` (layered, as the engine solvers do) with a
+fixed time step and writes the points and `meshPhi`; `fvSolution` is not
+read. Validation: freePistonMoveEngineMesh (2 ms, bit-identical) in
+tests/combustion/engine_validation.sh.
 
 ## Adaptive mesh refinement
 

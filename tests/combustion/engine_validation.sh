@@ -11,6 +11,7 @@
 #   - freePistonRestart: restarted from OpenFOAM's 1 ms output (points,
 #     fields, uniform/time) to 2 ms. A restart is not the continuous run:
 #     the first move of a run keeps the flux relative, as OpenFOAM does;
+#   - freePistonMoveEngineMesh: moveEngineMesh (no flow), meshPhi and points;
 #   - freePistonLayers: pistonLayers 0.002, so the two cell rows above the
 #     piston move rigidly with it, to 2 ms.
 # The cases solve to 1e-14 (relTol 0). Fields, the moved points
@@ -184,6 +185,35 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# moveEngineMesh (the engine mesh alone, no flow) on the tutorial: 2 ms,
+# meshPhi and points. Control: the piston table's second time x 1.001.
+name=freePistonMoveEngineMesh
+if [ -z "${VELA_CASES:-}" ] || [[ $name =~ $VELA_CASES ]]; then
+    c="$WORK/$name"
+    newCase "$TUT" "$c"
+    fd -entry application -set moveEngineMesh "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    (cd "$c" && moveEngineMesh > log.moveEngineMesh 2>&1) || { echo "$name: moveEngineMesh failed"; exit 1; }
+    echo "== $name (t = 0.002)"
+    if vela "$v" "$v/log.vela" && grep -q "^VelaCFD .* vela (moveEngineMesh)" "$v/log.vela"; then
+        python3 "$COMPARE" "$v/0.002" "$c/0.002" 1e-10 meshPhi || fail=1
+        comparePoints "$v" "$c" 0.002 1e-12 || fail=1
+        sed -i 's/(0.020 0.013)/(0.02002 0.013)/' "${v}_control/constant/engineGeometry"
+        echo "  control: piston table time 0.020 -> 0.02002"
+        if vela "${v}_control" "${v}_control/log.vela" && comparePoints "${v}_control" "$c" 0.002 1e-12 > /dev/null; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "$name: vela failed"; tail "$v/log.vela"; fail=1
+    fi
+fi
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

@@ -173,6 +173,8 @@ enum class Kind {
     boundary,
     laplacian,
     moveDynamicMesh,
+    moveMeshApp,
+    moveEngineMesh,
     overLaplacian,
     overPotential,
     financial,
@@ -235,6 +237,8 @@ const std::vector<Application> applications = {
     {"overLaplacianDyMFoam", Kind::overLaplacian, "diffusion of a scalar T on a moving overset mesh (inverseDistance)"},
     {"moveDynamicMesh", Kind::moveDynamicMesh,
      "moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted)"},
+    {"moveMesh", Kind::moveMeshApp, "moves the mesh by the motionSolver of constant/dynamicMeshDict over time, no flow"},
+    {"moveEngineMesh", Kind::moveEngineMesh, "moves the engine mesh of constant/engineGeometry over time, no flow"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
     {"magneticFoam", Kind::magnetic, "magnetic field of permanent magnets (one potential solve)"},
     {"mhdFoam", Kind::mhd, "incompressible laminar magnetohydrodynamics (PISO + magnetic induction)"},
@@ -739,6 +743,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::OverLaplacianSolver>(o, label.c_str());
             case Kind::moveDynamicMesh:
                 return apps::runSolver<solvers::MoveDynamicMeshSolver>(o, label.c_str());
+            case Kind::moveMeshApp:
+                return apps::runSolver<solvers::MoveMeshSolver>(o, label.c_str());
+            case Kind::moveEngineMesh:
+                return apps::runSolver<solvers::MoveEngineMeshSolver>(o, label.c_str());
             case Kind::electrostatic:
                 return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str());
             case Kind::magnetic:

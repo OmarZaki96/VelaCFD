@@ -13,7 +13,7 @@
 # diffusivity DT is (the field 0/DT when the case has one). financialFoam
 # cases: the volatility sigma in constant/financialProperties. Maxwell
 # (viscoelastic) cases: the polymer viscosity nuM, which dominates nu.
-# moveDynamicMesh cases (no flow): the second coefficient of a
+# moveDynamicMesh and moveMesh cases (no flow): the second coefficient of a
 # `directional (a b c)` motion diffusivity in constant/dynamicMeshDict, else
 # its first `omega` (a rotating motion), else the z component of a
 # surfaceDisplacement `velocity` in 0/pointDisplacement.
@@ -52,7 +52,7 @@ def scale_field(path, how):
 def main():
     case, how = sys.argv[1], sys.argv[2]
     with open(os.path.join(case, "system", "controlDict")) as f:
-        moving_only = re.search(r"^\s*application\s+moveDynamicMesh\s*;", f.read(), re.M)
+        moving_only = re.search(r"^\s*application\s+(moveDynamicMesh|moveMesh)\s*;", f.read(), re.M)
     if moving_only:
         dm = os.path.join(case, "constant", "dynamicMeshDict")
         with open(dm) as f:
