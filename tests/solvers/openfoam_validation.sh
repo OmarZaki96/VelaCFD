@@ -2269,7 +2269,8 @@ done
 # following it within the inner and outer distances. Three cases cover the
 # Newmark (relaxed and damped accelerations, line and axis constraints,
 # moveMeshOuterCorrectors), symplectic and Crank-Nicolson integrators and
-# every restraint; the body state file is compared too.
+# every restraint, two more the point and orientation constraints; the body
+# state file is compared too.
 bodyCase() {  # name "dynamicMeshDict entries"
     local c=$WORK/$1
     rm -rf "$c" && mkdir -p "$c/constant" "$c/system" "$c/0"
@@ -2343,6 +2344,17 @@ fd -entry PIMPLE/nOuterCorrectors -set 2 "$WORK/sixDoFNewmark/system/fvSolution"
 fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/sixDoFNewmark/system/fvSolution"
 sixDoFCase sixDoFSymplectic "solver { type symplectic; }" "$spring $axial $damper $sdamper $sspring"
 sixDoFCase sixDoFCrankNicolson "solver { type CrankNicolson; }" "$axial $damper"
+# The point constraint (rotation about centreOfRotation only, here with an
+# axis) and the orientation constraint (translation only).
+sixDoFCase sixDoFPointConstraint "solver { type Newmark; }
+    constraints { fixedPoint { sixDoFRigidBodyMotionConstraint point; centreOfRotation (0.5 0.45 0.3); }
+                  fixedAxis { sixDoFRigidBodyMotionConstraint axis; axis (0 0.6 0.8); } }" "$spring"
+sixDoFCase sixDoFOrientationConstraint "solver { type CrankNicolson; } accelerationDamping 0.9;
+    constraints { fixedOrientation { sixDoFRigidBodyMotionConstraint orientation; } }" "$spring $damper"
+# Crank-Nicolson with an axis constraint: v1912 turns the body by the
+# unconstrained initial angular momentum in the first step, undamped.
+sixDoFCase sixDoFAxisConstraintCrankNicolson "solver { type CrankNicolson; voc 0.6; } accelerationDamping 0.9;
+    constraints { fixedAxis { sixDoFRigidBodyMotionConstraint axis; axis (0 0.6 0.8); } }" "$spring"
 # Restart from the state written at the middle time (uniform/sixDoFRigidBodyMotionState).
 restartGate sixDoFRestart sixDoFSymplectic 0.025 0.05 Uf pointDisplacement
 tolerance[sixDoFRestart]=1e-9

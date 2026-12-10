@@ -1,0 +1,1 @@
+- sixDoFRigidBodyMotion with Crank-Nicolson and rotation constraints: the rotation now matches OpenFOAM v1912 (the initial angular momentum is not constrained, and the rotation is neither constrained again nor damped), where it differed by up to 1e-3.

@@ -225,7 +225,10 @@ struct SixDoFMotion::Impl {
             pi = mv(rC, vadd(pi0, vscale(aDamp * dt, vadd(vscale(aoc, tau), vscale(1 - aoc, tau0)))));
             x = vadd(x0, mv(tC, vscale(dt, vadd(vscale(voc, v), vscale(1 - voc, v0)))));
             Q = Qs;
-            rotate(mv(rC, vadd(vscale(voc, pi), vscale(1 - voc, pi0))), aDamp * dt);
+            // As in v1912 the rotation is neither damped nor constrained
+            // again: the first step turns by an initial angular momentum
+            // that the constraints remove.
+            rotate(vadd(vscale(voc, pi), vscale(1 - voc, pi0)), dt);
         }
         ++nSolves;
     }
@@ -324,13 +327,20 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
                 n = vscale(1 / vmag(n), n);
                 d.tC = mm(d.tC, msub(eye(), outer(n, n)));
                 if (k.found("centreOfRotation")) d.cor0 = toV(k.get<Vec3>("centreOfRotation"));
+            } else if (t == "point") {
+                // No translation: rotation about the centre of rotation.
+                d.tC = M{};
+                if (k.found("centreOfRotation")) d.cor0 = toV(k.get<Vec3>("centreOfRotation"));
+            } else if (t == "orientation") {
+                // No rotation.
+                d.rC = M{};
             } else if (t == "axis") {
                 V ax = toV(k.get<Vec3>("axis"));
                 ax = vscale(1 / vmag(ax), ax);
                 d.rC = mm(d.rC, outer(ax, ax));
             } else {
                 io::refuse("dynamicMesh",
-                           k.path() + ": sixDoF constraint " + t + " is not supported yet (line, plane and axis are)");
+                           k.path() + ": sixDoF constraint " + t + " is not supported yet (line, plane, point, orientation and axis are)");
             }
         }
     }
@@ -369,9 +379,8 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
         }
     }
     d.x = d.cor0;
-    // The initial velocity and angular momentum obey the constraints.
-    d.v = mv(d.tC, d.v);
-    d.pi = mv(d.rC, d.pi);
+    // The initial velocity and angular momentum are kept as given (v1912
+    // constrains only the updated ones).
 
     // A restart: the state written at the start time.
     namespace fs = std::filesystem;

@@ -1,0 +1,1 @@
+- Six-DoF `point` and `orientation` constraints (sixDoFRigidBodyMotion), validated against OpenFOAM v1912 (tests/solvers/openfoam_validation.sh).
