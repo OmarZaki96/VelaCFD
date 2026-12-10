@@ -175,6 +175,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
+  src/solvers/over_inter.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp

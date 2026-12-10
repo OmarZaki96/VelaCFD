@@ -11,6 +11,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/functionObjects/function_object.hpp"
@@ -21,6 +22,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/mesh/coupling.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -108,16 +111,29 @@ VELA_HD inline Tensor muDev2T(scalar mu, const Tensor& g) {
 
 // ============================================================== set-up
 
-InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log) : InterSolver(caseDir, log, false) {}
+
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool overset)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [overset] {
+          allowOversetPatches(overset);
           Setup s{"p_rgh", true};
           s.movingMesh = true;
-          s.refiningMesh = true;
+          s.refiningMesh = !overset;
+          s.overset = overset;
           return s;
       }()) {
     checkSupport();
     readProperties();
     initFields();
+    if (overset) {
+        if (!meshMoving())
+            io::refuse("dynamicMesh", "overInterDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
+        overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
+        ctx_->setOverset(overset_);
+        const label n = ctx_->nCells();
+        cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+        interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+    }
     startTimeIndex_ = time_->timeIndex();
     if (lts_) {
         fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
@@ -126,10 +142,27 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         ctx_->registry().add(*rDeltaTField_);
         log_ << "Using LTS\n";
     }
-    createTurbulence();
+    if (overset_) {
+        createTurbulence(nullptr, false);
+        detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
+        if (turbulence_->type() != "Stokes") {
+            // The stencil exists before turbulence->validate() (which
+            // interpolates nut in the interpolated cells).
+            overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
+            turbulence_->validate();
+        }
+    } else {
+        createTurbulence();
+    }
     // initCorrectPhi.H, at the start of the run only (not in a solver
     // rebuilt on a refined mesh).
-    if (!io::caseOverlay()) correctPhiInitial();
+    if (!io::caseOverlay()) {
+        // Overset: no stencil exists yet (OpenFOAM builds it at the first
+        // mesh update), so pcorr is solved as on a plain mesh.
+        if (overset_) ctx_->setOverset(nullptr);
+        correctPhiInitial();
+        if (overset_) ctx_->setOverset(overset_);
+    }
     if (meshDynamic()) {
         // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
         // stored rAU (1 until the first pressure corrector).
@@ -137,8 +170,8 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
         for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
             if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler) {
-                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
-                                              ": only Euler is supported on a moving mesh so far");
+                io::refuse("dynamicMesh",
+                           std::string("ddtSchemes ") + term + ": only Euler is supported on a moving mesh so far");
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
@@ -173,7 +206,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
     checkSupport();
 }
 
-InterSolver::~InterSolver() = default;
+InterSolver::~InterSolver() {
+    if (overset_) ctx_->setOverset(nullptr);
+}
 
 void InterSolver::checkSupport() {
     // The MRF terms below follow interFoam, but OpenFOAM v1912's interFoam
@@ -385,8 +420,7 @@ const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& n
 
 void InterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
     const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
-    if (pd && !pd->getOrDefault<bool>("correctPhi", true))
-        data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
+    if (pd && !pd->getOrDefault<bool>("correctPhi", true)) data.push_back(toFieldData(*nHatf_, dimensions(0, 2, 0)));
 }
 
 void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
@@ -427,7 +461,14 @@ void InterSolver::correctInterface() {
     // interpolated cell gradient, nHatf = nHat . Sf, K = -div(nHatf).
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
+    // Overset: OpenFOAM's "nHat" gradient field is never interpolated at the
+    // acceptor cells (Vela names it grad(alpha), which the TVD limiter's
+    // gradient shares and which is interpolated).
+    const std::string gName = "grad(" + alpha1_->name() + ")";
+    const bool holdGrad = overset_ && !overset_->suppressed(gName);
+    if (holdGrad) overset_->suppress(gName);
     const auto gradAlpha = fv::fvc::grad(*alpha1_, schemes_.grad("nHat"));
+    if (holdGrad) overset_->unsuppress(gName);
     const auto gradAlphaf = fv::fvc::interpolate(gradAlpha);
     {
         const Vec3* gf = gradAlphaf.values().data();

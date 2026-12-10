@@ -448,6 +448,41 @@ private:
     std::unique_ptr<Function1<scalar>> axial_, radial_, tangential_;
 };
 
+// pressurePIDControlInletVelocity (OpenFOAM's
+// pressurePIDControlInletVelocityFvPatchVectorField): a uniform inlet
+// velocity -n Q/A whose flow rate Q holds the area-averaged pressure drop
+// between two faceZones (`upstream`, `downstream`; pressure linearly
+// interpolated to the faces; as in OpenFOAM only internal faces count) at
+// `deltaP`, from a lossless analysis of the
+// duct between them (transient unless ddt is steadyState; `shapeFactor`
+// blends a linear and a step area change) corrected by a PID controller
+// on the flow-rate error (gains P, I, D). Stateful: the old-time flow rate
+// and errors advance once per time step. Serial runs.
+class PressurePIDControlInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    PressurePIDControlInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    struct ZoneFaces {
+        std::vector<label> faces;  // FvMesh faces, zone order
+        std::vector<label> owner, neighbour;
+        std::vector<scalar> weight, magSf;
+        std::vector<Vec3> Cf;
+        Array<label> cellsOwn, cellsNei;  // device gather indices
+        Array<scalar> pOwn, pNei;
+    };
+    void resolveZones();
+    void zoneAverage(ZoneFaces& z, scalar& area, Vec3* x, scalar* p);
+
+    std::string upstream_, downstream_, pName_, phiName_, rhoName_;
+    scalar deltaP_ = 1, shapeFactor_ = 0, P_ = 0, I_ = 0, D_ = 0;
+    scalar Q_ = 0, error_ = 0, errorIntegral_ = 0, oldQ_ = 0, oldError_ = 0, oldErrorIntegral_ = 0;
+    long long timeIndex_ = 0;
+    bool resolved_ = false;
+    ZoneFaces up_, down_;
+};
+
 class CylindricalInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     CylindricalInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
@@ -506,15 +541,27 @@ private:
 // cells sampled by the mesh patch (mappedPatch / mappedWall, sampleMode
 // nearestCell, interpolationScheme cell), optionally scaled or offset so
 // that the area-weighted patch mean is `average` (setAverage).
+//
+// mappedVelocityFlux (OpenFOAM mappedVelocityFluxFixedValue; velocity only, `flux` = true): the sampled
+// patch's boundary velocity (sampleMode nearestPatchFace or nearestFace),
+// and on every update the face flux `phi` of this patch is overwritten with
+// the sampled faces' flux, as OpenFOAM does (the sampled flux keeps the
+// sign it has on the sampled face).
 template <class T>
 class MappedPatchField : public MixedPatchField<T> {
 public:
-    MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool flux = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // Overwrites the patch flux (public: CUDA device lambdas cannot be
+    // defined in private members).
+    void mapFlux();
 
 private:
     void exchangeRemote(const T* source, T* rv);
+
+    std::string fluxName_;  // mappedVelocityFluxFixedValue: the flux it sets
+    Array<scalar> fluxBuf_;
 
     Array<label> sampleCells_;   // -1 for faces sampled on another rank
     bool samplesFaces_ = false;  // nearestPatchFace: sampleCells_ are boundary faces

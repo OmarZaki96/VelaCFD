@@ -18,6 +18,7 @@
 
 namespace vela::io {
 class Dictionary;
+struct Zone;
 }
 
 namespace vela::parallel {
@@ -302,6 +303,11 @@ public:
     void leastSquares() const;
     // Registered fields and the current time, for boundary conditions.
     FieldRegistry& registry() const { return registry_; }
+    // The mesh's faceZones (PolyMesh face labels), for conditions that
+    // average over them (pressurePIDControlInletVelocity). Null until the
+    // solver sets them.
+    void setFaceZones(const std::vector<io::Zone>* z) { faceZones_ = z; }
+    const std::vector<io::Zone>* faceZones() const { return faceZones_; }
     // Wedge transforms (faceT, cellT) by patch, computed once per mesh
     // (they need a global average over the patch faces); cleared when the
     // mesh moves.
@@ -319,6 +325,7 @@ public:
     const Overset* overset() const { return overset_.get(); }
 
 private:
+    const std::vector<io::Zone>* faceZones_ = nullptr;
     long meshMoves_ = 0;
     std::shared_ptr<Overset> overset_;
     void buildAddressing();
