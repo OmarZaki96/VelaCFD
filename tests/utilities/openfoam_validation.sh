@@ -251,6 +251,14 @@
 #                 wall-function types, an empty patch, a zero unit) and the
 #                 solved cavity with symmetry walls (writePrecision 8,
 #                 -latestTime, -time); control
+#   singleCellMesh  `vela singleCellMesh` against singleCellMesh: log and
+#                 the trees (compare_trees.py: constant/singleCell/polyMesh
+#                 with its maps, <time>/singleCell fields) for the solved
+#                 cavity (all times, -latestTime, binary, compressed), a
+#                 cavity with a field added late, one missing at a time and
+#                 tensor fields (-time, -noZero -constant), pitzDaily
+#                 (wall-function types) and the cavity with cell, face and
+#                 point zones; control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4782,6 +4790,112 @@ PY
     df latest symmetry symmetry -latestTime
     df range symmetry symmetry -time '0.1:0.3' -noZero
     df control pitzDaily pitzDailyChanged
+    rm -rf "${S:?}"
+fi
+
+if selected singleCellMesh; then
+    S=$WORK/scm-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1 && icoFoam >/dev/null 2>&1)
+    # A field only from 0.3 on (fixedValue list, inletOutlet without a
+    # value), U missing at 0.2, tensor fields at 0.5.
+    cp -r "$S/cavity" "$S/extra"
+    (cd "$S/extra" && rm 0.2/U && python3 - <<'PY'
+import re
+s = open('0.3/p').read().replace('object      p;', 'object      T;')
+s = re.sub(r'movingWall\s*\{[^}]*\}', 'movingWall { type fixedValue; value nonuniform List<scalar> 20('
+           + ' '.join(str(0.5 + i * 0.01) for i in range(20)) + '); }', s)
+s = re.sub(r'fixedWalls\s*\{[^}]*\}', 'fixedWalls { type inletOutlet; inletValue uniform 3; }', s)
+open('0.3/T', 'w').write(s)
+s = open('0.5/U').read()
+i, j = s.index('internalField'), s.index('boundaryField')
+vals = re.findall(r'\(([-\d.e ]+)\)', s[i:j])
+for cls, name, nc, lt, b in (('volTensorField', 'gradU', 9, 'tensor', '1 2 3 4 5 6 7 8 9'),
+                             ('volSymmTensorField', 'sU', 6, 'symmTensor', '1 2 3 4 5 6')):
+    rows = []
+    for v in vals:
+        c = (v.split() * 3)[:nc]
+        c[0] = repr(float(c[0]) + 1.5)
+        rows.append('(' + ' '.join(c) + ')')
+    h = s[:i].replace('volVectorField', cls).replace('object      U;', 'object      %s;' % name)
+    t = ('internalField nonuniform List<%s> %d(%s);\nboundaryField\n{\n'
+         '    movingWall { type fixedValue; value uniform (%s); }\n'
+         '    fixedWalls { type calculated; value uniform (%s); }\n'
+         '    frontAndBack { type empty; }\n}\n') % (lt, len(rows), ' '.join(rows), b, b)
+    open('0.5/' + name, 'w').write(h + t)
+PY
+    )
+    cp -r "$S/cavity" "$S/binary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/binary/system/controlDict"
+    cp -r "$S/cavity" "$S/compressed"
+    sed -i 's/^writeCompression .*/writeCompression on;/' "$S/compressed/system/controlDict"
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    python3 - "$S/pitzDaily/system/controlDict" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p).read()
+s = s[:s.index('functions')]
+s = re.sub(r'(?m)^endTime .*$', 'endTime 4;', s)
+s = re.sub(r'(?m)^writeInterval .*$', 'writeInterval 2;', s)
+open(p, 'w').write(s)
+PY
+    (cd "$S/pitzDaily" && blockMesh >/dev/null 2>&1 && simpleFoam >/dev/null 2>&1)
+    cp -r "$S/cavity" "$S/zones"
+    cat >"$S/zones/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c1; type cellSet; action new; source boxToCell; box (0 0 -1) (0.05 0.05 1); }
+    { name z1; type cellZoneSet; action new; source setToCellZone; set c1; }
+    { name f1; type faceSet; action new; source cellToFace; set c1; option all; }
+    { name fz; type faceZoneSet; action new; source setsToFaceZone; faceSet f1; cellSet c1; }
+    { name p1; type pointSet; action new; source boxToPoint; box (0 0 -1) (0.03 0.03 1); }
+    { name pz; type pointZoneSet; action new; source setToPointZone; set p1; }
+);
+DICT
+    (cd "$S/zones" && topoSet >/dev/null 2>&1 && rm -rf constant/polyMesh/sets)
+    # Control: VelaCFD's copy has another pressure at the last time.
+    cp -r "$S/cavity" "$S/cavityChanged"
+    python3 - "$S/cavityChanged/0.5/p" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.index('(\n', s.index('internalField')) + 2
+open(p, 'w').write(s[:i] + '1' + s[i:])
+PY
+    sc() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        (cd "$S/of/$n" && singleCellMesh "$@" >../$n.log 2>&1) ||
+            { echo "FAIL singleCellMesh_$n: OpenFOAM failed"; fail=1; return; }
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" singleCellMesh "$@" >../$n.log 2>&1) || rc=$?
+        if [ $rc = 2 ]; then echo "refused singleCellMesh_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then
+            echo "FAIL singleCellMesh_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   singleCellMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL singleCellMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   singleCellMesh_$n"
+        else echo "$res" | head -5; echo "FAIL singleCellMesh_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    sc cavity cavity cavity
+    sc latest cavity cavity -latestTime
+    sc binary binary binary
+    sc compressed compressed compressed -latestTime
+    sc extra extra extra
+    sc range extra extra -time '0.25:0.45'
+    sc constant extra extra -noZero -constant
+    sc pitzDaily pitzDaily pitzDaily -latestTime
+    sc zones zones zones
+    sc control cavity cavityChanged -latestTime
     rm -rf "${S:?}"
 fi
 

@@ -1200,6 +1200,26 @@ cells). Coupled patches, vector fields on symmetry or wedge patches and
 moving meshes are refused. The log and files match OpenFOAM's. Validated in
 the `foamDataToFluent` section of `tests/utilities/openfoam_validation.sh`.
 
+## singleCellMesh
+
+```bash
+vela singleCellMesh [-case <dir>] [-time <ranges>] [-latestTime] [-noZero] [-constant]
+```
+
+Writes the mesh with all internal faces removed (one cell owning every
+boundary face) to `constant/singleCell/polyMesh`, with OpenFOAM's maps
+(`patchFaceAgglomeration`, `patchFaceMap`, `reverseFaceMap`, `pointMap`,
+`reversePointMap`), links `system/singleCell/fvSchemes` and `fvSolution`,
+and maps the volume fields of every selected time (0 included unless
+`-noZero`) to `<time>/singleCell`: the cell value is the average of the
+cells, the patch fields stay as OpenFOAM writes them back. As in v1912 a
+field keeps the values of the first time it was read at and is written
+again at every later time. Cell zones are kept empty; face and point zones
+keep their boundary entries. Coupled patches, sphericalTensor fields,
+`-region` and moving meshes are refused. The log and files match
+OpenFOAM's. Validated in the `singleCellMesh` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

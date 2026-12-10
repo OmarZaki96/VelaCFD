@@ -87,6 +87,7 @@
 #include "vela/utilities/set_alpha_field.hpp"
 #include "vela/utilities/set_fields.hpp"
 #include "vela/utilities/sets_to_zones.hpp"
+#include "vela/utilities/single_cell_mesh.hpp"
 #include "vela/utilities/snappy_hex_mesh.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/subset_mesh.hpp"
@@ -355,6 +356,7 @@ void printHelp() {
               << "  foamToEnsightParts  EnSight Gold with a part per cellZone and patch\n"
               << "  foamToGMV         write GMV input files\n"
               << "  foamDataToFluent  write fields as Fluent data files\n"
+              << "  singleCellMesh    the mesh as one cell (region singleCell) with averaged fields\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -468,6 +470,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamDataToFluent")
         return utilities::runFoamDataToFluent(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "singleCellMesh")
+        return utilities::runSingleCellMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToGMV")
         return utilities::runFoamToGMV(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceMeshExtract")
