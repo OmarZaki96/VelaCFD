@@ -5,6 +5,10 @@
 // Lagrangian particle solvers:
 //   IcoUncoupledKinematicParcelSolver  icoUncoupledKinematicParcelFoam:
 //     one kinematic cloud moved through a given (frozen) velocity field.
+//   UncoupledKinematicParcelSolver  uncoupledKinematicParcelFoam: the
+//     same with a compressible carrier (psiThermo): rho and mu from the
+//     thermo at the start, k and epsilon of the (never corrected)
+//     turbulence model for the dispersion models.
 
 #include <memory>
 #include <string>
@@ -13,6 +17,7 @@
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -38,6 +43,41 @@ private:
     std::unique_ptr<lagrangian::KinematicCloud> cloud_;
     std::unique_ptr<fv::volScalarField> rho_, mu_;
     Array<scalar> rhoP_, muP_;
+    Array<Vec3> UP_;
+};
+
+class UncoupledKinematicParcelSolver : public IncompressibleSolver {
+public:
+    // -cloud <name> (set by the app before construction).
+    static std::string& cloudName();
+
+    UncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log);
+    ~UncoupledKinematicParcelSolver() override;
+    int run() override;
+
+    // Public for nvcc (device lambdas).
+    void computeCarrier();
+    void readTurbulenceFields(const io::Dictionary& turbulenceProperties);
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+    void writeExtraFiles(const std::string& timeDir) const override;
+
+private:
+    MeshGeometry polyGeometry_;
+    std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
+    std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
+    std::unique_ptr<lagrangian::KinematicCloud> cloud_;
+    io::FieldData pData_;
+    std::unique_ptr<fv::volScalarField> pThermo_, rho_;
+    std::unique_ptr<fv::surfaceScalarField> massFlux_;
+    std::unique_ptr<thermo::FluidThermo> thermo_;
+    // Dispersion: k and epsilon of the RAS model as read (kOmegaSST:
+    // epsilon = betaStar k omega).
+    std::unique_ptr<fv::volScalarField> k_, epsilon_;
+    io::FieldData kData_, epsilonData_;
+    Array<scalar> rhoP_, muP_, epsilonC_;
     Array<Vec3> UP_;
 };
 

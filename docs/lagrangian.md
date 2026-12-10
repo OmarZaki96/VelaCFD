@@ -11,6 +11,7 @@ summary and patch statistics are copied back to the host.
 | VelaCFD | OpenFOAM | Status |
 |---|---|---|
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
+| `vela` | `uncoupledKinematicParcelFoam` | done: a kinematic cloud in a given compressible flow (`hePsiThermo`), with `stochasticDispersionRAS` from the kEpsilon-family or kOmegaSST fields; validated on the hopper tutorial with a compressible carrier |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
 | `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
@@ -23,6 +24,7 @@ summary and patch statistics are copied back to the host.
 ```bash
 vela -case hopperInitialState              # application icoUncoupledKinematicParcelFoam
 velaIcoUncoupledKinematicParcel -case c -cloud myCloud
+vela -case hopperAir                       # application uncoupledKinematicParcelFoam
 vela -case Goldschmidt                     # application DPMFoam
 vela -case column                          # application MPPICFoam
 vela -case parcelInBox                     # application reactingParcelFoam
@@ -97,6 +99,21 @@ other forces, injection models, size distributions and interaction models,
 wedge or cyclic patches, cellPoint interpolation of `U` on meshes
 with wedge patches, the pre-v1706 `positions`-only cloud format and
 `-parallel`.
+
+## uncoupledKinematicParcelFoam cases
+
+As icoUncoupledKinematicParcelFoam, with a compressible carrier read once
+and frozen: `U`, and a `psiThermo` (`hePsiThermo`, `pureMixture`) built
+from `p` and `T`, which gives `rho = psi p` and the viscosity `thermo:mu`
+(so `interpolationSchemes` names `thermo:mu`, not `mu`). The cloud is a
+plain kinematic cloud: there is no collision model (`collisionModel` is
+not read) and the summary has no rotational energy. The turbulence model
+is constructed but never solved; `stochasticDispersionRAS` takes `k` and
+`epsilon` as read (kEpsilon family) or `epsilon = betaStar k omega`
+(kOmegaSST). `rho`, `p`, `T`, the mass flux `phi` (`linearInterpolate(rho
+U) & Sf`) and the turbulence fields are written unchanged, as OpenFOAM
+does. Not supported: `rhoThermo`, multi-component mixtures, other
+dispersion models and `-parallel`.
 
 ## Particle collisions (pairCollision)
 
@@ -427,6 +444,15 @@ step:
   analytical integration, to 0.1 s;
 - `stick` walls, to 0.2 s;
 - the second case restarted from OpenFOAM's 0.05 s output.
+
+`tests/lagrangian/uncoupled_kinematic_validation.sh <build-dir>` runs
+uncoupledKinematicParcelFoam (v1912 has no tutorial) on the same hopper
+with a compressible carrier: `hePsiThermo` air and nonuniform `U`, `T` and
+`p` written from the cell centres. Laminar, kEpsilon and kOmegaSST
+(`stochasticDispersionRAS`) cases to 0.1 s and a restart from OpenFOAM's
+0.05 s output match parcel by parcel bit for bit (the gate allows 1e-9),
+with the carrier fields and every step's cloud summary; a run with the
+Sutherland coefficient changed by 0.1% must fail.
 
 `tests/lagrangian/collision_validation.sh <build-dir>` runs the tutorial
 as it is (pairCollision, 3300 glass beads falling into the hopper and

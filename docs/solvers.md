@@ -42,6 +42,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | a kinematic particle cloud carried by a frozen `U`; see [lagrangian.md](lagrangian.md) | none |
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | a kinematic particle cloud (with soft-sphere collisions) carried by a frozen `U`; see [lagrangian.md](lagrangian.md) | none |
+| `vela` | `uncoupledKinematicParcelFoam` | a kinematic particle cloud carried by a frozen compressible flow (`hePsiThermo`); see [lagrangian.md](lagrangian.md) | none |
 | `velaDPM`, `vela` | `DPMFoam` | a coupled kinematic cloud in a laminar incompressible continuous phase, with the parcels' volume fraction; see [lagrangian.md](lagrangian.md) | laminar |
 | `velaMPPIC`, `vela` | `MPPICFoam` | DPMFoam with an MPPIC cloud (packing, damping and isotropy models); see [lagrangian.md](lagrangian.md) | laminar |
 | `vela` | `reactingParcelFoam` | compressible reacting flow on p_rgh with one reacting multiphase parcel cloud (heat transfer, liquid evaporation; one- or two-way coupled); see [lagrangian.md](lagrangian.md) | laminar |

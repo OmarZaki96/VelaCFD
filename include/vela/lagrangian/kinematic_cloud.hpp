@@ -181,7 +181,7 @@ public:
     // spray: a SprayCloud (sprayFoam's basicSprayCloud; kind reacting).
     KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
                    const std::string& phase = "", bool mppic = false, CloudKind kind = CloudKind::kinematic,
-                   bool spray = false);
+                   bool spray = false, const std::string& muName = "", bool colliding = true);
     CloudKind kind() const { return reacting_.kind; }
     const ReactingSettings& reactingSettings() const { return reacting_; }
     ReactingSettings& reactingSettings() { return reacting_; }
@@ -339,6 +339,8 @@ private:
     void info() const;
 
     std::string name_, phase_;
+    // Name of the carrier viscosity field (interpolationSchemes key).
+    std::string muName_;
     ReactingSettings reacting_;
     // Thermo carrier (setThermoCarrier).
     const Array<scalar>*Tc_ = nullptr, *Cpc_ = nullptr, *kappac_ = nullptr, *pc_ = nullptr;

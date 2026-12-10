@@ -186,12 +186,14 @@ VELA_HD inline scalar CdReSphere(scalar Re) {
 }  // namespace
 
 KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g,
-                               std::ostream& log, const std::string& phase, bool mppic, CloudKind kind, bool spray)
-    : name_(name), phase_(phase), case_(c), mesh_(mesh), g_(g), log_(log) {
+                               std::ostream& log, const std::string& phase, bool mppic, CloudKind kind, bool spray,
+                               const std::string& muName, bool colliding)
+    : name_(name), phase_(phase), muName_(muName), case_(c), mesh_(mesh), g_(g), log_(log) {
     reacting_.kind = kind;
     reacting_.spray = spray;
     mppicCloud_ = mppic;
-    colliding_ = !mppic && kind == CloudKind::kinematic;
+    // colliding false: a plain KinematicCloud (uncoupledKinematicParcelFoam).
+    colliding_ = colliding && !mppic && kind == CloudKind::kinematic;
     readProperties();
     parcels_.nY = reacting_.nY();
     parcels_.nSpray = reacting_.spray ? kSprayFields : 0;
@@ -1503,7 +1505,10 @@ void KinematicCloud::readProperties() {
         const std::string sfx = phase_.empty() ? "" : "." + phase_;
         interpRho_ = interpolationKind(is, "rho" + sfx, rel);
         interpU_ = interpolationKind(is, "U" + sfx, rel);
-        interpMu_ = interpolationKind(is, (reacting_.kind != CloudKind::kinematic ? "thermo:mu" : "mu") + sfx, rel);
+        // The carrier viscosity's field name (thermo:mu for a thermo's mu).
+        const std::string mun =
+            !muName_.empty() ? muName_ : reacting_.kind != CloudKind::kinematic ? "thermo:mu" : "mu";
+        interpMu_ = interpolationKind(is, mun + sfx, rel);
         interpGradAlpha_ = interpolationKind(is, "gradAlpha", rel);
         if (reacting_.kind != CloudKind::kinematic) {
             for (const char* f : {"T", "Cp", "kappa", "p", "G"})
@@ -1575,7 +1580,10 @@ void KinematicCloud::readProperties() {
     }
     noneModel("surfaceFilmModel");
     noneModel("stochasticCollisionModel");
-    if (!mppicCloud_) {
+    if (reacting_.kind == CloudKind::kinematic && !colliding_ && !mppicCloud_) {
+        // A plain KinematicCloud never reads the collision model.
+        if (const io::Entry* e = sm.findEntry("collisionModel")) e->markUsed();
+    } else if (!mppicCloud_) {
         // A CollidingCloud (DPMFoam, icoUncoupledKinematicParcelFoam); an
         // MPPIC cloud has no collision model.
         const std::string cm = sm.getOrDefault<std::string>("collisionModel", "none");
