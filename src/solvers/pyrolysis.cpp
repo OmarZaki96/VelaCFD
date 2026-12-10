@@ -1458,7 +1458,9 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.zone = zoneName;
     im.region = zd->get<std::string>("region");
     im.precision = std::max(1, primary.control().writePrecision);
-    im.infoOutput = zd->getOrDefault<bool>("infoOutput", true);
+    // pyrolysisZones builds the models from their dictionaries: infoOutput
+    // defaults to false there (true only for the single-model constructor).
+    im.infoOutput = zd->getOrDefault<bool>("infoOutput", false);
     const io::Dictionary* co = zd->findDict(model + "Coeffs");
     const io::Dictionary& coeffs = co ? *co : *zd;
     im.minimumDelta = coeffs.get<double>("minimumDelta");
