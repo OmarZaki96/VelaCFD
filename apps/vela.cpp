@@ -70,6 +70,7 @@
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/sets_to_zones.hpp"
+#include "vela/utilities/surface_convert.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
@@ -318,6 +319,11 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  surfaceConvert   convert a triangulated surface between OBJ, STL and VTK\n"
+              << "  surfaceMeshInfo  points, faces and area of a surface (OBJ or STL)\n"
+              << "  surfacePointMerge merge surface points closer than a distance\n"
+              << "  surfaceSplitByPatch write each surface region to its own file\n"
+              << "  surfaceFind      nearest surface vertex and face centre to a point\n"
               << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
               << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
               << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
@@ -403,6 +409,16 @@ int main(int argc, char** argv) {
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfacePointMerge")
+        return utilities::runSurfacePointMerge(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceSplitByPatch")
+        return utilities::runSurfaceSplitByPatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceFind")
+        return utilities::runSurfaceFind(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceMeshInfo")
+        return utilities::runSurfaceMeshInfo(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceConvert")
+        return utilities::runSurfaceConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "flattenMesh")
         return utilities::runFlattenMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "rotateMesh")

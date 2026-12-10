@@ -698,6 +698,87 @@ tutorial merges (sphereDrop's Allrun and Allrun-parallel). Every file of
 the case must hold the same tokens (the faceSet as an unordered set). A
 must-fail control merges another case; `-split` must be refused.
 
+## surfaceConvert
+
+```bash
+vela surfaceConvert [-group] [-scale <factor>] [-precision <int>] <input> <output>
+```
+
+Converts a triangulated surface as OpenFOAM's surfaceConvert does
+(triSurface reading and writing):
+
+- Input: OBJ (faces before any group go to `zone0`; polygons split into a
+  fan of triangles) and
+  ASCII or binary STL, gzipped or not. STL vertices are merged as
+  OpenFOAM's mergePoints does and numbered by their distance from the
+  origin; each binary facet attribute is a region.
+- `-scale` multiplies the points when the factor is above 1e-15 and not 1.
+- The log gives the triangles, the regions they use, the points they use
+  and those points' bounding box.
+- Output: OBJ and VTK with faces grouped by region, ASCII STL in face
+  order with a solid per run of one region (`-group`: one solid per
+  region), binary STL (`.stlb`) with the region as attribute. Unnamed
+  regions are written `patch<i>`. Numbers are written with 6 significant
+  digits, or `-precision` digits (which also applies to the log).
+
+Not supported yet: `-clean`, other formats (`.ftr`, `.gts`, `.off`,
+`.nas`, ...).
+
+### Validation
+
+The `surfaceConvert` section of `tests/utilities/openfoam_validation.sh`
+converts a small OBJ (ungrouped faces, a repeated group, an unused point)
+and the motorBike, flange and blob tutorial surfaces into every format,
+with `-group`, `-scale` and `-precision`, and a binary STL into OBJ, STL
+and STLB. The log and the output bytes (date line dropped) must match;
+converting a file onto itself must stop both tools, and a must-fail
+control converts another surface.
+
+## surfaceMeshInfo
+
+```bash
+vela surfaceMeshInfo [-areas] [-xml] [-scale <factor>] <surface>
+```
+
+Prints the points used by the faces, the faces and the total area of an OBJ
+or STL surface (gzipped too) as OpenFOAM's surfaceMeshInfo does, with each
+face's area for `-areas` and in OpenFOAM's XML layout for `-xml`. OBJ
+polygons are kept (their area summed over triangles about the mean point)
+and faces are stably sorted by group, as OpenFOAM reads them. Validated in
+the `surfaceConvert` section of `tests/utilities/openfoam_validation.sh`
+(the whole output for seven surfaces, and a must-fail control).
+
+## surfaceFind
+
+```bash
+vela surfaceFind [-x X] [-y Y] [-z Z] <surface>
+```
+
+Prints the surface vertex nearest to the point (its index among the points
+the faces use, in order of first use, and in the file) and the face whose
+centre is nearest, with its vertices and zone, as OpenFOAM's surfaceFind
+does (OBJ or STL read as MeshedSurface: polygons kept, faces sorted by
+zone). Validated in the `surfaceConvert` section of
+`tests/utilities/openfoam_validation.sh`.
+
+## surfacePointMerge and surfaceSplitByPatch
+
+```bash
+vela surfacePointMerge [-scale <factor>] <input> <distance> <output>
+vela surfaceSplitByPatch <input>
+```
+
+surfacePointMerge merges the points of a surface closer than `<distance>`
+as OpenFOAM's does (Foam::mergePoints on the points the faces use, about
+the origin; merged points renumbered by distance from it; faces that lose
+a vertex dropped), repeating until no more points merge and printing the
+statistics after each pass. surfaceSplitByPatch writes each region to
+`<input>_<region>.<ext>` (the region's faces, points in order of first
+use, every region name kept). Both read and write as surfaceConvert does;
+OBJ polygons are split into a fan of triangles as triSurface does. Both
+are validated in the `surfaceConvert` section of
+`tests/utilities/openfoam_validation.sh` (log and every file written).
+
 ## flattenMesh
 
 ```bash

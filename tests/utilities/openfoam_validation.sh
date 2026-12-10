@@ -105,6 +105,12 @@
 #                 files) for the 7 tutorials that run it (Allrun steps
 #                 before it replayed with OpenFOAM) and 10 synthetic zones
 #                 (internal, flipped, adjacent zones, oneD, -region, ...)
+#   surfaceConvert  `vela surfaceConvert`, surfaceMeshInfo, surfacePointMerge,
+#                 surfaceSplitByPatch and surfaceFind against
+#                 OpenFOAM's: surfaceConvert log and
+#                 output bytes (date line dropped) for a small OBJ and the
+#                 tutorial motorBike/flange/blob surfaces in every format,
+#                 -group, -scale, -precision, binary STL input
 #   flattenMesh   `vela flattenMesh` against flattenMesh: points and log
 #                 for a perturbed pitzDaily (z and y normals, binary, points
 #                 in a time directory) and a 3-D mesh both must refuse
@@ -2835,6 +2841,182 @@ DICT
     rm -rf "${S:?}/base" "${S:?}/sep" "${S:?}/part" "${S:?}/bin"
     # The tutorial merges (-split, refused, is left out).
     replay_calls mergeOrSplitBaffles msb_pair "$S" 'mergeOrSplitBaffles( -overwrite)?[[:space:]]*$'
+fi
+
+# Runs both surfaceConvert on <input> into <output-name> in <name>.of /
+# <name>.vela and compares the log from "Reading" (or the precision line)
+# on and the output bytes, the date line of OBJ and VTK files dropped.
+# expect = pass | fail (both must stop with an error) | control (VelaCFD
+# reads SC_VELA_INPUT; the outputs must differ).
+sc_pair() {  # name input output-name expect [args...]
+    local name=$1 input=$2 out=$3 expect=$4
+    shift 4
+    local b; b=$(basename "$input")
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    mkdir -p "$WORK/$name.of" "$WORK/$name.vela"
+    cp "$input" "$WORK/$name.of/$b"
+    cp "${SC_VELA_INPUT:-$input}" "$WORK/$name.vela/$b"
+    local orc=0 rc=0
+    (cd "$WORK/$name.of" && surfaceConvert "$@" "$b" "$out" >log 2>&1) || orc=$?
+    (cd "$WORK/$name.vela" && "$BUILD/vela" surfaceConvert "$@" "$b" "$out" >log 2>&1) || rc=$?
+    if [ "$expect" = fail ]; then
+        if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   $name (both stop: $(tail -1 "$WORK/$name.vela/log"))"
+        else echo "FAIL $name: exit codes OpenFOAM $orc, vela $rc (both should fail)"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    [ $orc = 0 ] || { echo "FAIL $name: OpenFOAM surfaceConvert failed"; fail=1; return; }
+    [ $rc = 0 ] || { echo "FAIL $name: vela surfaceConvert failed:"; tail -3 "$WORK/$name.vela/log"; fail=1; return; }
+    local ok=1
+    diff <(sed -n '/^Reading\|^Output write/,$p' "$WORK/$name.of/log") "$WORK/$name.vela/log" >/dev/null || ok=0
+    python3 - "$WORK/$name.of/$out" "$WORK/$name.vela/$out" <<'PY' || ok=0
+import sys
+a, b = (open(p, 'rb').read() for p in sys.argv[1:3])
+def strip(s):
+    lines = s.split(b'\n')
+    return b'\n'.join(l for l in lines if not l.startswith((b'# Wavefront OBJ file written', b'surface written')))
+sys.exit(0 if strip(a) == strip(b) else 1)
+PY
+    if [ "$expect" = control ]; then
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    else echo "FAIL $name: log or $out differs"; fail=1; fi
+}
+
+# Runs surface tool <tool> on a copy of <input> in <name>.of / <name>.vela
+# (arguments: the input's file name is substituted for @) and compares the
+# log from "Reading" on and every file written (bytes, the date line of OBJ
+# and VTK files dropped).
+st_pair() {  # tool name input args...
+    local tool=$1 name=$2 input=$3
+    shift 3
+    local b; b=$(basename "$input")
+    local args=() a
+    for a in "$@"; do if [ "$a" = @ ]; then args+=("$b"); else args+=("$a"); fi; done
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    mkdir -p "$WORK/$name.of" "$WORK/$name.vela"
+    cp "$input" "$WORK/$name.of/"; cp "$input" "$WORK/$name.vela/"
+    (cd "$WORK/$name.of" && "$tool" "${args[@]}" >log 2>&1) || { echo "FAIL $name: OpenFOAM $tool failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" "$tool" "${args[@]}" >log 2>&1) ||
+        { echo "FAIL $name: vela $tool failed:"; tail -2 "$WORK/$name.vela/log"; fail=1; return; }
+    local ok=1
+    diff <(sed -n '/^Reading/,$p' "$WORK/$name.of/log") "$WORK/$name.vela/log" >/dev/null || { ok=0; echo "$name: log differs"; }
+    python3 - "$WORK/$name.of" "$WORK/$name.vela" "$b" <<'PY' || ok=0
+import os, sys
+a, b, inp = sys.argv[1:4]
+fa = sorted(f for f in os.listdir(a) if f not in (inp, 'log'))
+fb = sorted(f for f in os.listdir(b) if f not in (inp, 'log'))
+if fa != fb: print('files', fa, fb); sys.exit(1)
+def strip(s):
+    return b'\n'.join(l for l in s.split(b'\n') if not l.startswith((b'# Wavefront OBJ file written', b'surface written')))
+bad = [f for f in fa if strip(open(os.path.join(a, f), 'rb').read()) != strip(open(os.path.join(b, f), 'rb').read())]
+if bad: print('differ:', bad[:5]); sys.exit(1)
+PY
+    if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    else echo "FAIL $name"; fail=1; fi
+}
+
+if selected surfaceConvert; then
+    S=$WORK/sc-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    G=$TUT/resources/geometry
+    # A small OBJ: faces before any group (zone0), a named group, a group
+    # used twice, an unused point.
+    cat >"$S/small.obj" <<'OBJ'
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0 0 1
+v 5 5 5
+f 1 2 3
+f 1 3 4
+g top
+f 1 2 5
+g side
+f 2 3 5
+g top
+f 3 4 5
+OBJ
+    for o in obj stl stlb vtk; do
+        sc_pair "surfaceConvert_small_$o" "$S/small.obj" "out.$o" pass
+    done
+    sc_pair surfaceConvert_small_group "$S/small.obj" out.stl pass -group
+    sc_pair surfaceConvert_small_scalePrecision "$S/small.obj" out.obj pass -scale 0.3 -precision 12
+    for f in motorBike.obj.gz flange.stl.gz blob.stl.gz; do
+        [ -f "$G/$f" ] || continue
+        n=${f%%.*}
+        for o in obj stl vtk; do sc_pair "surfaceConvert_${n}_$o" "$G/$f" "out.$o" pass; done
+        sc_pair "surfaceConvert_${n}_group" "$G/$f" out.stl pass -group
+    done
+    if [ -f "$G/flange.stl.gz" ]; then
+        # Binary STL in (written by OpenFOAM), every format out.
+        (cd "$S" && surfaceConvert "$G/flange.stl.gz" flangeb.stlb >/dev/null 2>&1 && mv flangeb.stlb flangeb.stl)
+        for o in obj stl stlb; do sc_pair "surfaceConvert_binary_$o" "$S/flangeb.stl" "out.$o" pass; done
+        sc_pair surfaceConvert_flange_scale "$G/flange.stl.gz" out.obj pass -scale 0.001 -precision 10
+    fi
+    sc_pair surfaceConvert_sameFile "$S/small.obj" small.obj fail
+    # surfaceMeshInfo: the whole output (polygons, groups out of order).
+    cat >"$S/poly.obj" <<'OBJ'
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0 0 1
+v 5 5 5
+g b
+f 1 2 3 4
+g a
+f 1 2 5
+g b
+f 2 3 5
+OBJ
+    smi_ok=0
+    for c in "poly.obj -areas" "poly.obj -areas -xml -scale 2" "small.obj -areas" "$G/flange.stl.gz -areas" \
+        "$G/motorBike.obj.gz -areas" "$G/blob.stl.gz -xml" "$S/flangeb.stl -areas"; do
+        set -- $c
+        [ -f "$1" ] || [ -f "$S/$1" ] || continue
+        a=$(cd "$S" && surfaceMeshInfo "$@" 2>&1) || { echo "FAIL surfaceMeshInfo $c: OpenFOAM failed"; fail=1; continue; }
+        b=$(cd "$S" && "$BUILD/vela" surfaceMeshInfo "$@" 2>&1) || { echo "FAIL surfaceMeshInfo $c: vela failed"; fail=1; continue; }
+        if [ "$a" = "$b" ]; then smi_ok=$((smi_ok + 1)); else echo "FAIL surfaceMeshInfo $c differs"; fail=1; fi
+    done
+    echo "ok   surfaceMeshInfo: $smi_ok surfaces identical"
+    # surfacePointMerge (repeated until no points merge; all faces lost)
+    # and surfaceSplitByPatch.
+    st_pair surfacePointMerge surfacePointMerge_poly "$S/poly.obj" @ 1.5 out.obj
+    st_pair surfacePointMerge surfacePointMerge_small "$S/small.obj" @ 1e-3 out.stl
+    if [ -f "$G/flange.stl.gz" ]; then
+        gunzip -c "$G/flange.stl.gz" >"$S/flange.stl"
+        st_pair surfacePointMerge surfacePointMerge_flange "$S/flange.stl" @ 1e-3 out.obj
+        st_pair surfacePointMerge surfacePointMerge_flangeNone "$S/flange.stl" @ 1e-9 out.stl
+        st_pair surfacePointMerge surfacePointMerge_flangeScale "$S/flange.stl" -scale 1000 @ 1 out.vtk
+        st_pair surfaceSplitByPatch surfaceSplitByPatch_flange "$S/flange.stl" @
+        st_pair surfaceSplitByPatch surfaceSplitByPatch_binary "$S/flangeb.stl" @
+    fi
+    if [ -f "$G/motorBike.obj.gz" ]; then
+        gunzip -c "$G/motorBike.obj.gz" >"$S/motorBike.obj"
+        st_pair surfacePointMerge surfacePointMerge_motorBike "$S/motorBike.obj" @ 1e-3 out.obj
+        st_pair surfaceSplitByPatch surfaceSplitByPatch_motorBike "$S/motorBike.obj" @
+    fi
+    st_pair surfaceSplitByPatch surfaceSplitByPatch_poly "$S/poly.obj" @
+    # surfaceFind: the whole output from "Looking" on.
+    sf_ok=0
+    for c in "poly.obj" "poly.obj -x 0.6 -y 0.6 -z 0.4" "flange.stl -x 0.01 -y 0.002" "flangeb.stl -z -0.01" \
+        "motorBike.obj -x 1 -y 0.1 -z 0.5"; do
+        set -- $c
+        [ -f "$S/$1" ] || continue
+        a=$(cd "$S" && surfaceFind "$@" 2>&1 | sed -n '/^Looking/,$p')
+        b=$(cd "$S" && "$BUILD/vela" surfaceFind "$@" 2>&1)
+        if [ "$a" = "$b" ]; then sf_ok=$((sf_ok + 1)); else echo "FAIL surfaceFind $c differs"; fail=1; fi
+    done
+    echo "ok   surfaceFind: $sf_ok searches identical"
+    sed 's/^v 1 1 0$/v 1 1 0.01/' "$S/small.obj" >"$S/ctl.obj"
+    a=$(cd "$S" && surfaceMeshInfo small.obj -areas 2>&1); b=$(cd "$S" && "$BUILD/vela" surfaceMeshInfo ctl.obj -areas 2>&1 || true)
+    SC_VELA_INPUT=$S/ctl.obj sc_pair surfaceConvert_control "$S/small.obj" out.obj control
+    if [ "$a" != "$b" ]; then echo "ok   surfaceMeshInfo_control (must-fail control failed as it should)"
+    else echo "FAIL surfaceMeshInfo_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
 fi
 
 # Runs both flattenMesh on copies <name>.of / <name>.vela of <dir> and

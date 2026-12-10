@@ -38,6 +38,24 @@ StlTriangles readStlTriangles(const std::string& raw, const std::string& file, c
                               bool attributeZones = false);
 
 TriSurfaceData readObjSurface(const std::string& text, const std::string& file, const char* tool);
-TriSurfaceData readStlSurface(const std::string& raw, const std::string& file, const char* tool);
+// foamNumbering: points numbered as Foam::mergePoints numbers them (by
+// distance from the origin), as triSurface's STL reader does; otherwise by
+// first occurrence.
+TriSurfaceData readStlSurface(const std::string& raw, const std::string& file, const char* tool,
+                              bool foamNumbering = false);
+
+// Read an OBJ or STL file as triSurface does, naming unnamed regions as it
+// does (zone<i> for OBJ, "solid" for ASCII STL; binary STL stays unnamed,
+// written as patch<i>).
+TriSurfaceData readTriSurface(const std::string& path, const char* tool);
+
+// The extension of a surface file name ("obj", "stl", ...).
+std::string surfaceExt(const std::string& path);
+
+// Write as triSurface::write does (OBJ and VTK grouped by region; STL in
+// face order with a solid per run of one region, or with sortStl one solid
+// per region; binary STL with the region as attribute), numbers at
+// `precision` significant digits (VTK points as floats).
+void writeTriSurface(const TriSurfaceData& s, const std::string& path, bool sortStl, int precision);
 
 }  // namespace vela::utilities

@@ -1,0 +1,1 @@
+- Triangulated-surface reading accepts OBJ faces before the first group (region `zone0`) and, for surfaceRefineRedGreen, binary STL facet attributes as regions, and splits OBJ polygons into a fan of triangles as triSurface does; legacy VTK surface output no longer ends a short line with a space.
