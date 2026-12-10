@@ -262,6 +262,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/fluent_mesh_to_foam.cpp
   src/utilities/fluent_reader.cpp
   src/utilities/fluent_3d_mesh_to_foam.cpp
+  src/utilities/ideas_unv_to_foam.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp

@@ -29,6 +29,13 @@
 #                 polyhedral mesh written by OpenFOAM's foamMeshToFluent
 #                 (polyDualMesh of a block); binary sections and face
 #                 trees refused
+#   ideasUnvToFoam  synthetic universal files
+#                 (tests/utilities/make_unv_mesh.py): hexahedra and prisms,
+#                 linear and quadratic tetrahedra, boundary faces given
+#                 either way round, skipped rods and unsupported elements,
+#                 groups as patches, cellZones and an internal faceZone,
+#                 millimetre units (164 with D exponents) and a file
+#                 without groups (defaultFaces, no zone files)
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -111,7 +118,8 @@ timePrecision   6;
 EOF
 
 # Runs both converters on copies <name>.of / <name>.vela of the empty case and
-# compares constant/. expect = pass | fail. VELA_EXTRA adds VelaCFD-only args;
+# compares constant/. expect = pass | fail. VELA_EXTRA adds VelaCFD-only args,
+# VELA_FILE replaces the first argument for VelaCFD only;
 # CONV_BASE replaces the empty case.
 conv_pair() {  # name expect converter args...
     local name=$1 expect=$2 conv=$3
@@ -121,7 +129,9 @@ conv_pair() {  # name expect converter args...
     cp -r "${CONV_BASE:-$BASE}" "$WORK/$name.vela"
     chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
     # shellcheck disable=SC2086
-    (cd "$WORK/$name.vela" && "$BUILD/vela" "$conv" "$@" ${VELA_EXTRA:-} >log.conv 2>&1) || {
+    local vargs=("$@")
+    if [ -n "${VELA_FILE:-}" ]; then vargs=("$VELA_FILE" "${@:2}"); fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" "$conv" "${vargs[@]}" ${VELA_EXTRA:-} >log.conv 2>&1) || {
         echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
     (cd "$WORK/$name.of" && "$conv" "$@" >log.conv 2>&1) || {
         echo "FAIL $name: OpenFOAM failed"; tail -3 "$WORK/$name.of/log.conv"; fail=1; return; }
@@ -261,6 +271,28 @@ EOF
     (cd "$D/b" && "$BUILD/vela" fluent3DMeshToFoam "$F/mixed.msh" >log 2>&1)
     if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   fluent3DMeshToFoam_determinism"; else echo "FAIL fluent3DMeshToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${F:?}" "${D:?}"
+fi
+
+if selected ideasUnvToFoam; then
+    U=$WORK/unv
+    rm -rf "${U:?}" && mkdir -p "$U"
+    mu() { python3 "$HERE/make_unv_mesh.py" "$U/$1.unv" "${@:2}" >/dev/null; }
+    mu hex hex; mu hexmm hex mm; mu tet tet; mu tetq tet quadratic
+    for c in hex hexmm tet tetq; do
+        conv_pair ideasUnvToFoam_$c pass ideasUnvToFoam "$U/$c.unv"
+    done
+    sed 's/1.0000000000000000D+03/1.0010000000000000D+03/' "$U/hexmm.unv" >"$U/hexmmCtl.unv"
+    VELA_FILE=$U/hexmmCtl.unv conv_pair ideasUnvToFoam_control fail ideasUnvToFoam "$U/hexmm.unv"
+    mu nogroups hex nogroups
+    conv_pair ideasUnvToFoam_nogroups pass ideasUnvToFoam "$U/nogroups.unv"
+    printf '    -1\n   757\n         1\nfixed\n         7\n    -1\n' | cat "$U/hex.unv" - >"$U/dof.unv"
+    refused ideasUnvToFoam_dofSets ideasUnvToFoam "$U/dof.unv"
+    D=$WORK/unv-det
+    rm -rf "${D:?}" && mkdir -p "$D" && cp -r "$BASE" "$D/a" && cp -r "$BASE" "$D/b"
+    (cd "$D/a" && "$BUILD/vela" ideasUnvToFoam "$U/tetq.unv" >log 2>&1)
+    (cd "$D/b" && "$BUILD/vela" ideasUnvToFoam "$U/tetq.unv" >log 2>&1)
+    if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   ideasUnvToFoam_determinism"; else echo "FAIL ideasUnvToFoam_determinism"; fail=1; fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${U:?}" "${D:?}"
 fi
 
 if selected ansysToFoam; then

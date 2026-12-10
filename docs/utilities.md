@@ -46,6 +46,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela datToFoam` | datToFoam | done |
 | `vela boxTurb` | boxTurb | done |
 | `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
+| `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1709,6 +1710,41 @@ declared interior), with `-scale`, `-ignoreCellGroups` and
 a block written by OpenFOAM's foamMeshToFluent). A must-fail control
 scales VelaCFD's copy; binary sections and face trees must be refused;
 two runs must write identical files.
+
+## ideasUnvToFoam
+
+```bash
+vela ideasUnvToFoam [-case <dir>] <file.unv>
+```
+
+Converts an I-DEAS universal file to the same `constant/polyMesh` as
+OpenFOAM v1912's ideasUnvToFoam:
+
+- datasets 164 (units; points are divided by the length scale), 2411
+  (points), 2412 (elements: linear and quadratic tetrahedra, prisms,
+  hexahedra; triangles and quadrilaterals as boundary faces; rods and
+  other types skipped) and 2452/2467 (groups) are read;
+- a group made only of boundary faces, each on exactly one cell and not
+  in an earlier patch, becomes a patch; any other group is a cellZone when
+  its first element is a cell, else a faceZone; faces in no group go to
+  `defaultFaces`;
+- cells are renumbered as OpenFOAM's shape matcher does, so faces and
+  points come out in the same order; zone files are written only for
+  non-empty zone lists, in OpenFOAM's hash-table order.
+
+Refused: DOF sets (dataset 757), cells with repeated points (OpenFOAM
+collapses them to other shapes), face zones with boundary faces and the
+`-dump` debug output.
+
+### Validation
+
+The `ideasUnvToFoam` section of
+`tests/utilities/mesh_conversion_validation.sh` compares the whole
+`constant/` tree with OpenFOAM's for synthetic files from
+`tests/utilities/make_unv_mesh.py` (hexahedra with prisms, linear and
+quadratic tetrahedra, millimetre units, a file without groups). A
+must-fail control changes the unit scale of VelaCFD's copy; DOF sets must
+be refused; two runs must write identical files.
 
 ## foamMeshToFluent
 
