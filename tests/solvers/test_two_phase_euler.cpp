@@ -344,9 +344,9 @@ void testThermalPhaseChangeRefusesSaturationModel() {
     CHECK(refused);
 }
 
-void testInterfaceCompositionRefusesHenry() {
-    // Henry needs a multi-component liquid (const/eConst species), which is
-    // not implemented: the case is refused by name.
+void testInterfaceCompositionRefusesRaoult() {
+    // Raoult (per-specie models that v1912 only builds for liquid-liquid
+    // pairs) is not implemented: the case is refused by name.
     TempDir d("euler8");
     writeBox(d.str(), "1027", "SchillerNaumann");
     makeReacting(d.str());
@@ -357,22 +357,22 @@ void testInterfaceCompositionRefusesHenry() {
                 "heatTransfer.air ((air in water) { type spherical; residualAlpha 1e-4; });\n"
                 "heatTransfer.water ((air in water) { type RanzMarshall; residualAlpha 1e-4; });\n"
                 "massTransfer.water ((air in water) { type Frossling; Le 1; });\n"
-                "interfaceComposition ((water in air) { type Henry; species (air); k (1.5e-2); Le 1; });");
+                "interfaceComposition ((water in air) { type Raoult; species (air); Le 1; });");
     writeText(f, s);
     std::ostringstream log;
     bool refused = false;
     try {
         solvers::TwoPhaseEulerSolver s2(d.str(), log);
     } catch (const io::UnsupportedError& e) {
-        refused = std::string(e.what()).find("model Henry") != std::string::npos;
+        refused = std::string(e.what()).find("model Raoult") != std::string::npos;
     }
     CHECK(refused);
 }
 
 void testFaceMomentumRefusals() {
-    // faceMomentum yes is implemented for reactingTwoPhaseEulerFoam cases
-    // only: a twoPhaseEulerFoam case with it is refused by name, a reacting
-    // one constructs.
+    // faceMomentum yes is implemented for the reacting solvers only: a
+    // twoPhaseEulerFoam case with it is refused by name, a reacting one
+    // constructs.
     for (const bool reacting : {false, true}) {
         TempDir d(reacting ? "euler9r" : "euler9");
         writeBox(d.str(), "1027", "SchillerNaumann");
@@ -399,7 +399,7 @@ static void run() {
     testDamBreak(true);
     testReactingRefusesPhaseTransfer();
     testThermalPhaseChangeRefusesSaturationModel();
-    testInterfaceCompositionRefusesHenry();
+    testInterfaceCompositionRefusesRaoult();
     testFaceMomentumRefusals();
     testRefusesUnknownDrag();
     testRefusesUnknownLift();

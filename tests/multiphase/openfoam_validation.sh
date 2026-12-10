@@ -132,6 +132,14 @@ c="$WORK/damBreak"
 damBreak "$c" 0.05 0.001 no 0.05
 cases+=("damBreak 0.05")
 
+# phaseHydrostaticPressure on the left wall's p_rgh: mixed, the hydrostatic
+# value 1e3 + 1000 g.(Cf - (0 0.3 0)) where the face is water (value
+# fraction = bounded alpha.water), zero gradient in the air.
+c="$WORK/damBreakPhaseHydrostatic"
+damBreak "$c" 0.05 0.001 no 0.05
+foamDictionary -entry boundaryField/leftWall -set '{ type phaseHydrostaticPressure; phaseFraction alpha.water; rho 1000; pRefValue 1000; pRefPoint (0 0.3 0); value uniform 0; }' "$c/0/p_rgh" > /dev/null
+cases+=("damBreakPhaseHydrostatic 0.05")
+
 # Moving meshes (dynamicMotionSolverFvMesh): the tank, closed at the top,
 # shaken (oscillatingLinearMotion) or turned (rotatingMotion) as a solid
 # body: mesh fluxes, Uf, the moving walls' velocity, correctPhi with the

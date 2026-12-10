@@ -10,7 +10,7 @@
 //   key linearRamp; ... start 0; duration 2;   (coefficients may also sit
 //                                               next to the entry)
 //
-// Supported types: constant, uniform, zero, one, table (linear or step
+// Supported types: constant, uniform, zero, one, table and csvFile (linear or step
 // interpolation; outOfBounds clamp, error, warn, repeat), polynomial,
 // sine, square, linearRamp, quadraticRamp, halfCosineRamp, quarterSineRamp,
 // quarterCosineRamp. Evaluated on the host (a boundary condition calls it
@@ -37,6 +37,9 @@ public:
     virtual std::string type() const = 0;
     // True if value() does not depend on x.
     virtual bool isConstant() const { return false; }
+    // A table with linear interpolation, clamped at its ends: its points
+    // (for device evaluation as tableValue below). False for other types.
+    virtual bool linearTable(std::vector<double>& /*x*/, std::vector<T>& /*y*/) const { return false; }
 
     // Reads entry `key` of `dict`. Throws with the entry path for unknown
     // types or malformed coefficients.
