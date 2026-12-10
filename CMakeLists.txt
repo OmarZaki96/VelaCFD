@@ -271,6 +271,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_fire_mesh.cpp
   src/utilities/foam_to_star_mesh.cpp
   src/utilities/apply_boundary_layer.cpp
+  src/utilities/engine_swirl.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp

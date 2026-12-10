@@ -46,6 +46,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela datToFoam` | datToFoam | done |
 | `vela boxTurb` | boxTurb | done |
 | `vela applyBoundaryLayer` | applyBoundaryLayer | done (no -writeTurbulenceFields) |
+| `vela engineSwirl` | engineSwirl | done |
 | `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
 | `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
 | `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
@@ -2196,6 +2197,35 @@ uniformFixedValue, inletOutlet and slip patches and `writePrecision 12`;
 the whole `0/` tree must agree. A must-fail control gives VelaCFD
 `-ybl 0.00501`; two VelaCFD runs must write identical bytes, and
 `-writeTurbulenceFields` and the Poisson wall distance must be refused.
+
+## engineSwirl
+
+```bash
+vela engineSwirl [-case <dir>]
+```
+
+Sets the start-time `U` to a swirl about `swirlAxis` through `swirlCenter`,
+as OpenFOAM v1912's engineSwirl does, from `constant/engineGeometry`
+(`swirlAxis`, `swirlCenter`, `swirlRPMRatio`, `swirlProfile`, `bore`,
+`rpm`). With a = swirlProfile and R = bore/2, every cell whose centre lies
+within R of the axis gets the tangential speed omega J1(a r/R), where
+omega = Vphi bore a / (8 (2 J1(a)/a - J0(a))) and
+Vphi = swirlRPMRatio rpm pi/30; other cells keep their value. The log
+prints the largest speed set (`Umax`) at `writePrecision`, and `U` is
+written back with its patches as read.
+
+Refused: `-region`, coupled patches, unit names inside dimensions (OpenFOAM
+scales the value by them) and controlDict `libs`.
+
+### Validation
+
+The `engineSwirl` section of `tests/utilities/mesh_conversion_validation.sh`
+runs OpenFOAM's engineSwirl and `vela engineSwirl` on the kivaTest tutorial
+mesh (swirl entries added), on a box swirled about an oblique off-centre
+axis with several patch types and `writePrecision 12`, and about the x axis;
+`U` and the logged `Umax` must agree. A must-fail control changes
+`swirlRPMRatio` in VelaCFD's copy; two VelaCFD runs must write identical
+bytes, and unit names and `-region` must be refused.
 
 ## ansysToFoam
 

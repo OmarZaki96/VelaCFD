@@ -120,6 +120,10 @@
 #   applyBoundaryLayer  the pitzDaily tutorial with a uniform 0/U (whole 0/
 #                 tree): -ybl, -Cbl, and an edited copy (uniformFixedValue,
 #                 inletOutlet and slip patches, writePrecision 12)
+#   engineSwirl   the kivaTest tutorial mesh with swirl entries added, a box
+#                 swirled about an oblique off-centre axis (patch types
+#                 written back as read, writePrecision 12) and about the x
+#                 axis (the other frame); U and the logged Umax
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -127,13 +131,14 @@
 # with -zHeadMin in VelaCFD only, and the biconic grid with one coordinate
 # changed in VelaCFD's copy, and boxTurb16 with Ea 10.001 in VelaCFD's
 # copy, and the mixed mesh with one patch turned from wall to patch for
-# foamMeshToFluent, and pitzDaily with -ybl 0.00501 in VelaCFD only,
-# must FAIL. Refusals: binary Gmsh files,
+# foamMeshToFluent, pitzDaily with -ybl 0.00501 in VelaCFD only, and
+# kivaTest with swirlRPMRatio 2.50001 in VelaCFD's engineGeometry must FAIL. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
 # polyhedral Fluent cells, KIVA wedge faces that do not pair up, SFE labels that are not four characters long
 # boxTurb with graphFormat gnuplot, foamMeshToFluent with a
 # regionCoupledWall patch, applyBoundaryLayer -writeTurbulenceFields and
-# wallDist method Poisson must stop VelaCFD with an error. Determinism: two
+# wallDist method Poisson, engineSwirl with unit names in dimensions and
+# -region must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/mesh_conversion_validation.sh <build-dir> [work-dir]
@@ -921,7 +926,8 @@ PY
 fi
 
 # Runs OpenFOAM's and VelaCFD's applyBoundaryLayer on copies of <dir> (a
-# case with a mesh) and compares the whole 0/ tree. VELA_ARGS replaces
+# case with a mesh) and compares the whole 0/ tree and the logged
+# thickness. VELA_ARGS replaces
 # VelaCFD's arguments (for the must-fail control).
 abl_pair() {  # name dir expect args...
     local name=$1 dir=$2 expect=$3 res ok=1
@@ -935,6 +941,7 @@ abl_pair() {  # name dir expect args...
     (cd "$WORK/$name.vela" && "$BUILD/vela" applyBoundaryLayer "${vargs[@]}" >log.conv 2>&1) || {
         echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
     res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of/0" "$WORK/$name.vela/0") || ok=0
+    [ "$(grep 'of thickness' "$WORK/$name.of/log.conv")" = "$(grep 'of thickness' "$WORK/$name.vela/log.conv")" ] || { ok=0; res="logged thickness differs"; }
     if [ $ok = 1 ]; then
         if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
         else echo "FAIL $name: must-fail control passed"; fail=1; fi
@@ -984,6 +991,100 @@ PY
     else
         echo "FAIL applyBoundaryLayer: pitzDaily tutorial not found"; fail=1
     fi
+fi
+
+# Runs OpenFOAM's and VelaCFD's engineSwirl on copies of <dir> and compares
+# the start-time U. VELA_SED edits VelaCFD's constant/engineGeometry.
+swirl_pair() {  # name dir time expect
+    local name=$1 dir=$2 time=$3 expect=$4 res ok=1
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if [ -n "${VELA_SED:-}" ]; then sed -i "$VELA_SED" "$WORK/$name.vela/constant/engineGeometry"; fi
+    (cd "$WORK/$name.of" && engineSwirl >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" engineSwirl >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of/$time" "$WORK/$name.vela/$time") || ok=0
+    [ "$(grep '^Umax' "$WORK/$name.of/log.conv")" = "$(grep '^Umax' "$WORK/$name.vela/log.conv")" ] || { ok=0; res="Umax differs"; }
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else echo "$res" | head -5; echo "FAIL $name: U differs"; fail=1; fi
+    fi
+}
+
+if selected engineSwirl; then
+    S=$WORK/swirl
+    rm -rf "${S:?}" && mkdir -p "$S"
+    K=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/combustion/XiEngineFoam/kivaTest/otape17" ]; then K=$d/combustion/XiEngineFoam/kivaTest; break; fi
+    done
+    if [ -n "$K" ]; then
+        cp -r "$K" "$S/kiva" && chmod -R u+w "$S/kiva"
+        (cd "$S/kiva" && kivaToFoam -file otape17 >log.kivaToFoam 2>&1) || { echo "FAIL engineSwirl: kivaToFoam"; fail=1; }
+        printf 'swirlAxis (0 0 1);\nswirlCenter (0 0 0);\nswirlRPMRatio swirlRPMRatio [0 0 0 0 0 0 0] 2.5;\nswirlProfile swirlProfile [0 0 0 0 0 0 0] 2.5;\n' >>"$S/kiva/constant/engineGeometry"
+        swirl_pair engineSwirl_kivaTest "$S/kiva" -180 pass
+        VELA_SED='s/^swirlRPMRatio .*/swirlRPMRatio 2.50001;/' swirl_pair engineSwirl_control "$S/kiva" -180 fail
+    else
+        echo "FAIL engineSwirl: kivaTest tutorial not found"; fail=1
+    fi
+    # A box about an oblique axis off the origin (only some cells inside the
+    # bore), patch types written back as read, writePrecision 12.
+    cp -r "$BASE" "$S/box" && mkdir -p "$S/box/0"
+    sed -i 's/^writePrecision .*/writePrecision  12;/' "$S/box/system/controlDict"
+    cat >"$S/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((-1 -1 0) (1 -1 0) (1 1 0) (-1 1 0) (-1 -1 1) (1 -1 1) (1 1 1) (-1 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (9 8 5) simpleGrading (1 2 1));
+boundary
+(
+    head { type wall; faces ((4 5 6 7)); }
+    piston { type wall; faces ((0 3 2 1)); }
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    sides { type patch; faces ((0 1 5 4) (3 7 6 2)); }
+);
+EOF
+    cat >"$S/box/0/U" <<'EOF'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0.5 -0.25 1);
+boundaryField
+{
+    head { type noSlip; }
+    piston { type movingWallVelocity; value uniform (0 0 0); }
+    inlet { type uniformFixedValue; uniformValue constant (2 0 0); }
+    outlet { type inletOutlet; inletValue uniform (0 0 0); }
+    sides { type zeroGradient; }
+}
+EOF
+    cat >"$S/box/constant/engineGeometry" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object engineGeometry; }
+bore            bore [0 1 0 0 0 0 0] 1.7;
+rpm             [0 0 -1 0 0 0 0] 2000;
+swirlAxis       (1 2 3);
+swirlCenter     (0.1 -0.2 0.3);
+swirlRPMRatio   3.1;
+swirlProfile    swirlProfile 1.8;
+EOF
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\nlaplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n' >"$S/box/system/fvSchemes"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$S/box/system/fvSolution"
+    (cd "$S/box" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL engineSwirl: blockMesh"; fail=1; }
+    swirl_pair engineSwirl_box "$S/box" 0 pass
+    # Axis along x: the other frame.
+    cp -r "$S/box" "$S/xaxis" && sed -i 's/^swirlAxis .*/swirlAxis (2 0 0);/' "$S/xaxis/constant/engineGeometry"
+    swirl_pair engineSwirl_xAxis "$S/xaxis" 0 pass
+    rm -rf "${S:?}/d1" "${S:?}/d2" && cp -r "$S/box" "$S/d1" && cp -r "$S/box" "$S/d2"
+    (cd "$S/d1" && "$BUILD/vela" engineSwirl >/dev/null 2>&1) && (cd "$S/d2" && "$BUILD/vela" engineSwirl >/dev/null 2>&1) &&
+        cmp -s "$S/d1/0/U" "$S/d2/0/U" && ! cmp -s "$S/d1/0/U" "$S/box/0/U" &&
+        echo "ok   engineSwirl_determinism" || { echo "FAIL engineSwirl_determinism"; fail=1; }
+    cp -r "$S/box" "$S/units" && sed -i 's/^bore .*/bore [mm] 1700;/' "$S/units/constant/engineGeometry"
+    CONV_BASE=$S/units refused engineSwirl_unitNames engineSwirl
+    CONV_BASE=$S/box refused engineSwirl_region engineSwirl -region other
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi

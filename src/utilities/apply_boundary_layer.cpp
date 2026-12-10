@@ -17,7 +17,6 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
-#include <regex>
 #include <stdexcept>
 
 #include "field_files.hpp"
@@ -86,11 +85,7 @@ int runApplyBoundaryLayer(const std::vector<std::string>& argv) {
 
         io::Case c(caseDir);
         const io::TimeDir start = io::startTimeDir(caseDir, c.control());
-        {
-            static const std::regex re(R"((^|\n)\s*libs\s*\([^)]*[A-Za-z])");
-            if (std::regex_search(io::readFileContents(caseDir + "/system/controlDict"), re))
-                io::refuse(kTool, "controlDict libs (their patch types are written in their own form)");
-        }
+        refuseControlDictLibs(caseDir, kTool, c.parseOptions());
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir), &extras);
         for (const Patch& p : mesh.patches)
@@ -125,6 +120,10 @@ int runApplyBoundaryLayer(const std::vector<std::string>& argv) {
             for (std::size_t i = 0; i < nC; ++i) sum += wd.cells[i];
             ybl = (nC ? sum / static_cast<double>(nC) : 0.0) * cbl;
         }
+        {  // Time sets the Info precision to writePrecision.
+            const int prec = c.control().writeOptions().precision;
+            std::cout.precision(prec > 0 ? prec : 6);
+        }
         std::cout << "\nCreating boundary-layer for U of thickness " << ybl << " m\n\nCreating mask field\n";
         std::cout << "Setting boundary layer velocity\n\n";
         const std::vector<double> original = U.internalValues(nC);
@@ -139,31 +138,7 @@ int runApplyBoundaryLayer(const std::vector<std::string>& argv) {
         U.internalUniform = false;
 
         const io::WriteOptions wo = c.control().writeOptions();
-        for (std::size_t p = 0; p < U.patches.size(); ++p) {
-            io::PatchFieldData& pd = U.patches[p];
-            const Patch& mp = mesh.patches[p];
-            std::vector<double> pi;
-            for (label i = 0; i < mp.size; ++i) {
-                const label o = mesh.owner[static_cast<std::size_t>(mp.start + i)];
-                for (int k = 0; k < 3; ++k) pi.push_back(original[static_cast<std::size_t>(o) * 3 + k]);
-            }
-            writtenForm(pd, pi, 3, mp.size, true, wo, path + ": patch " + mp.name, kTool, "U");
-            if (pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
-            if (mp.size == 0) {
-                const char* empty = wo.binary ? "nonuniform 0" : "nonuniform 0()";
-                std::vector<std::string> keys;
-                for (const io::Entry* e : pd.dict.entries())
-                    if (e->isStream() && !e->stream().empty() &&
-                        (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
-                        keys.push_back(e->keyword());
-                for (const std::string& k : keys) pd.dict.setText(k, empty);
-                if (pd.hasValue) {
-                    pd.valueInPlace = true;
-                    pd.value.clear();
-                    pd.dict.setText("value", empty);
-                }
-            }
-        }
+        rewritePatchesAsRead(U, original, 3, mesh, wo, path, kTool, "U");
         std::cout << "Writing U\n\n";
         io::writeField(path, U, start.name, wo);
         std::cout << "\nEnd\n\n";

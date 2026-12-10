@@ -504,3 +504,46 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
 
 
 }  // namespace vela::utilities
+
+namespace vela::utilities {
+
+void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts) {
+    const io::Dictionary cd = io::readDictionary(caseDir + "/system/controlDict", opts);
+    if (cd.found("libs") && !cd.lookupStream("libs").empty()) {
+        const io::TokenList& t = cd.lookupStream("libs");
+        if (!(t.size() == 2 && t[0].isPunct('(') && t[1].isPunct(')')))
+            io::refuse(tool, "controlDict libs (their patch types are written in their own form)");
+    }
+}
+
+void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                          const io::WriteOptions& wo, const std::string& path, const char* tool,
+                          const std::string& fieldName) {
+    for (std::size_t p = 0; p < f.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        const Patch& mp = mesh.patches[p];
+        std::vector<double> pi;
+        for (label i = 0; i < mp.size; ++i) {
+            const label o = mesh.owner[static_cast<std::size_t>(mp.start + i)];
+            for (int k = 0; k < nc; ++k) pi.push_back(original[static_cast<std::size_t>(o) * nc + k]);
+        }
+        writtenForm(pd, pi, nc, mp.size, true, wo, path + ": patch " + mp.name, tool, fieldName);
+        if (pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type)) pd.hasValue = false;
+        if (mp.size == 0) {
+            const char* empty = wo.binary ? "nonuniform 0" : "nonuniform 0()";
+            std::vector<std::string> keys;
+            for (const io::Entry* e : pd.dict.entries())
+                if (e->isStream() && !e->stream().empty() &&
+                    (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
+                    keys.push_back(e->keyword());
+            for (const std::string& k : keys) pd.dict.setText(k, empty);
+            if (pd.hasValue) {
+                pd.valueInPlace = true;
+                pd.value.clear();
+                pd.dict.setText("value", empty);
+            }
+        }
+    }
+}
+
+}  // namespace vela::utilities

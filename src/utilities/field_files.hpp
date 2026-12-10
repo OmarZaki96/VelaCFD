@@ -16,6 +16,7 @@
 #include "vela/io/token.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/poly_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -66,5 +67,18 @@ std::vector<double> constantOf(const io::TokenList& t, int nc);
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool,
                  const std::string& fieldName = "");
+
+
+// Refuses a non-empty top-level controlDict `libs` list: patch types from
+// libraries are written in their own form.
+void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts);
+
+// Every patch of a vol field read from `path` and modified in its cells, in
+// the form OpenFOAM writes it: patch values as constructing the field left
+// them (from `original`, the cell values as read), empty patches as
+// zero-length lists. Coupled patches are the caller's to refuse.
+void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
+                          const io::WriteOptions& wo, const std::string& path, const char* tool,
+                          const std::string& fieldName);
 
 }  // namespace vela::utilities
