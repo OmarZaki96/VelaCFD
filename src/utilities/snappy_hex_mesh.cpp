@@ -271,12 +271,166 @@ void sphereLineAll(const Shape& s, const Vec3& start, const Vec3& end, LineHit& 
     }
 }
 
+// searchableCylinder: axis point1 (a) to point2 (b).
+struct CylAxis {
+    double magDir;
+    Vec3 unitDir;
+};
+CylAxis cylAxis(const Shape& s) {
+    const Vec3 d = s.b - s.a;
+    const double m = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    return {m, d / m};
+}
+
+// searchableCylinder::findLineAll(start, end, near, far) (v1912, including
+// its `tNear <= 1` test on the second end cap).
+void cylinderLineAll(const Shape& s, const Vec3& start, const Vec3& end, LineHit& near, LineHit& far) {
+    near = LineHit{};
+    far = LineHit{};
+    constexpr double VGREAT = 1e300, VSMALL = 1e-300, ROOTVSMALL = 1e-150;
+    const CylAxis ax = cylAxis(s);
+    const double magDir = ax.magDir;
+    const Vec3 unitDir = ax.unitDir;
+    auto dot = [](const Vec3& x, const Vec3& y) { return x.x * y.x + x.y * y.y + x.z * y.z; };
+    auto cross = [](const Vec3& x, const Vec3& y) {
+        return Vec3{x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z, x.x * y.y - x.y * y.x};
+    };
+    const Vec3 point1Start = start - s.a, point2Start = start - s.b, point1End = end - s.a;
+    const double s1 = dot(point1Start, unitDir), s2 = dot(point1End, unitDir);
+    if ((s1 < 0 && s2 < 0) || (s1 > magDir && s2 > magDir)) return;
+    Vec3 V = end - start;
+    const double magV = std::sqrt(dot(V, V));
+    if (magV < ROOTVSMALL) return;
+    V = V / magV;
+    auto radius2 = [&](const Vec3& pt) {
+        const Vec3 x = cross(pt - s.a, unitDir);
+        return dot(x, x);
+    };
+    double tPoint1, tPoint2, tNear = VGREAT, tFar = VGREAT;
+    {
+        const double sv = dot(V, unitDir);
+        if (std::abs(sv) > VSMALL) {
+            tPoint1 = -s1 / sv;
+            tPoint2 = -dot(point2Start, unitDir) / sv;
+            if (tPoint2 < tPoint1) std::swap(tPoint1, tPoint2);
+            if (tPoint1 > magV || tPoint2 < 0) return;
+            if (tPoint1 >= 0 && tPoint1 <= magV && radius2(start + tPoint1 * V) <= s.radius * s.radius) tNear = tPoint1;
+            if (tPoint2 >= 0 && tPoint2 <= magV && radius2(start + tPoint2 * V) <= s.radius * s.radius) {
+                if (tNear <= 1) tFar = tPoint2;
+                else tNear = tPoint2;
+            }
+        } else {
+            tPoint1 = -VGREAT;
+            tPoint2 = VGREAT;
+        }
+    }
+    const Vec3 x = cross(point1Start, unitDir), y = cross(V, unitDir);
+    const double d = s.radius * s.radius;
+    const double a = dot(y, y), b = 2 * dot(x, y), c = dot(x, x) - d;
+    const double disc = b * b - 4 * a * c;
+    auto insertSorted = [&](double t) {
+        if (t < tNear) {
+            tFar = tNear;
+            tNear = t;
+        } else if (t < tFar) {
+            tFar = t;
+        }
+    };
+    if (disc < 0) return;
+    if (disc < ROOTVSMALL) {
+        if (std::abs(a) > ROOTVSMALL) {
+            const double t1 = -b / (2 * a);
+            if (t1 >= 0 && t1 <= magV && t1 >= tPoint1 && t1 <= tPoint2) insertSorted(t1);
+            else return;
+        } else if (c > 0) {
+            return;
+        }
+    } else {
+        if (std::abs(a) > ROOTVSMALL) {
+            const double sqrtDisc = std::sqrt(disc);
+            double t1 = (-b - sqrtDisc) / (2 * a), t2 = (-b + sqrtDisc) / (2 * a);
+            if (t2 < t1) std::swap(t1, t2);
+            if (t1 >= 0 && t1 <= magV && t1 >= tPoint1 && t1 <= tPoint2) insertSorted(t1);
+            if (t2 >= 0 && t2 <= magV && t2 >= tPoint1 && t2 <= tPoint2) insertSorted(t2);
+        } else if (c > 0) {
+            return;
+        }
+    }
+    if (tNear >= 0 && tNear <= magV) {
+        near.hit = true;
+        near.p = start + tNear * V;
+        if (tFar <= magV) {
+            far.hit = true;
+            far.p = start + tFar * V;
+        }
+    } else if (tFar >= 0 && tFar <= magV) {
+        near.hit = true;
+        near.p = start + tFar * V;
+    }
+}
+
+// searchableBox::findLine: clip to the box (treeBoundBox::intersects) from
+// the outside end; index = face (2*dir, +1 for max) of the first matching
+// coordinate.
+LineHit boxFindLine(const Shape& s, const Vec3& start, const Vec3& end) {
+    const octree::Box bb{s.a, s.b};
+    LineHit h;
+    Vec3 pt = start;
+    int faces = 0;
+    bool found = false;
+    if (bb.posBits(start) == 0) {
+        if (bb.posBits(end) != 0) found = bb.clip(end, start - end, end, start, pt, faces);
+    } else {
+        found = bb.clip(start, end - start, start, end, pt, faces);
+    }
+    if (!found) return h;
+    h.hit = true;
+    h.p = pt;
+    h.index = -1;
+    const double pv[3] = {pt.x, pt.y, pt.z}, lo[3] = {s.a.x, s.a.y, s.a.z}, hi[3] = {s.b.x, s.b.y, s.b.z};
+    for (int dir = 0; dir < 3; ++dir) {
+        if (pv[dir] == lo[dir]) {
+            h.index = 2 * dir;
+            break;
+        }
+        if (pv[dir] == hi[dir]) {
+            h.index = 2 * dir + 1;
+            break;
+        }
+    }
+    if (h.index == -1) fatal("searchableBox: line hit not on a face of the box");
+    return h;
+}
+
+// searchableBox::findLineAll: repeated findLine from just past the last hit
+// (ROOTSMALL*dir + ROOTVSMALL), stopping on a miss or the same face.
+std::vector<LineHit> boxLineAll(const Shape& s, const Vec3& start, const Vec3& end) {
+    std::vector<LineHit> hits;
+    const Vec3 dirVec = end - start;
+    const double magSqrDir = dirVec.x * dirVec.x + dirVec.y * dirVec.y + dirVec.z * dirVec.z;
+    constexpr double ROOTSMALL = 3.0e-8, ROOTVSMALL = 1e-150;
+    const Vec3 smallVec = ROOTSMALL * dirVec + Vec3{ROOTVSMALL, ROOTVSMALL, ROOTVSMALL};
+    LineHit inter = boxFindLine(s, start, end);
+    if (!inter.hit) return hits;
+    hits.push_back(inter);
+    Vec3 pt = inter.p + smallVec;
+    while (((pt.x - start.x) * dirVec.x + (pt.y - start.y) * dirVec.y + (pt.z - start.z) * dirVec.z) <= magSqrDir) {
+        const LineHit h = boxFindLine(s, pt, end);
+        if (!h.hit || h.index == hits.back().index) break;
+        hits.push_back(h);
+        pt = h.p + smallVec;
+    }
+    return hits;
+}
+
 // findLineAny (also findLine for a sphere): the near hit, else the far one;
 // for a triangulated surface its nearest hit.
 LineHit lineAny(const Shape& s, const Vec3& start, const Vec3& end) {
     if (s.type == "triSurface") return triLine(s, start, end);
+    if (s.type == "box") return boxFindLine(s, start, end);
     LineHit near, far;
-    sphereLineAll(s, start, end, near, far);
+    if (s.type == "cylinder") cylinderLineAll(s, start, end, near, far);
+    else sphereLineAll(s, start, end, near, far);
     return near.hit ? near : far;
 }
 
@@ -297,9 +451,11 @@ Vec3 triNearest(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, int&
 // was hit with the same normal sign along the line.
 std::vector<LineHit> lineAll(const Shape& s, const Vec3& start, const Vec3& end) {
     std::vector<LineHit> out;
+    if (s.type == "box") return boxLineAll(s, start, end);
     if (s.type != "triSurface") {
         LineHit near, far;
-        sphereLineAll(s, start, end, near, far);
+        if (s.type == "cylinder") cylinderLineAll(s, start, end, near, far);
+        else sphereLineAll(s, start, end, near, far);
         if (near.hit) out.push_back(near);
         if (far.hit) out.push_back(far);
         return out;
@@ -375,6 +531,24 @@ Vec3 hitNormal(const Shape& sh, const LineHit& h) {
         const Vec3 n{0.5 * c.x, 0.5 * c.y, 0.5 * c.z};
         const double m = std::sqrt(dotV(n, n));
         return m < 1e-150 ? Vec3{} : Vec3{n.x / m, n.y / m, n.z / m};
+    }
+    if (sh.type == "box") {
+        // treeBoundBox::faceNormals
+        static const Vec3 kFaceNormals[6] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+        return kFaceNormals[h.index];
+    }
+    if (sh.type == "cylinder") {
+        // searchableCylinder::getNormal
+        const auto [magDir, unitDir] = cylAxis(sh);
+        Vec3 v = h.p - sh.a;
+        const double parallel = dotV(v, unitDir);
+        v = v - parallel * unitDir;
+        const double magVv = std::sqrt(dotV(v, v));
+        const double r = sh.radius;
+        if (parallel <= 0) return (magVv - r) < std::abs(parallel) ? -1.0 * unitDir : v / magVv;
+        if (parallel <= 0.5 * magDir) return (magVv >= r || (r - magVv) < parallel) ? v / magVv : -1.0 * unitDir;
+        if (parallel <= magDir) return (magVv >= r || (r - magVv) < (magDir - parallel)) ? v / magVv : unitDir;
+        return (magVv - r) < (parallel - magDir) ? unitDir : v / magVv;
     }
     const Vec3 n = h.p - sh.a;
     const double m = std::sqrt(dotV(n, n));
@@ -1733,7 +1907,9 @@ void buildSurfaceTree(const Shape& sh) {
 // when strictly nearer. The hit index is the triangle's index WITHIN its
 // region (v1912 then takes normals of that global triangle).
 LineHit nearestOnShapeRegions(const Shape& sh, const Vec3& sample, double distSqr) {
-    if (sh.type != "triSurface") io::refuse("snappyHexMesh", "snapping zones to " + sh.type + " surfaces");
+    // searchableSurface::findNearest(..., regionIndices, ...) of analytic
+    // surfaces ignores the regions.
+    if (sh.type != "triSurface") return nearestOnShape(sh, sample, distSqr);
     if (!sh.regionTreesBuilt) {
         sh.regionTreesBuilt = true;
         const std::size_t nR = static_cast<std::size_t>(sh.nRegions());
@@ -1805,6 +1981,85 @@ LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
         if (distSqr >= dr * dr) {
             h.hit = true;
             h.p = magN < 1e-150 ? sh.a + Vec3{1, 0, 0} * sh.radius : sh.a + n / magN * sh.radius;
+        }
+        return h;
+    }
+    if (sh.type == "box") {
+        // searchableBox::findNearest(bbMid, sample, distSqr)
+        const Vec3 mid = 0.5 * (sh.a + sh.b);
+        double p[3] = {sample.x, sample.y, sample.z}, nr[3] = {0, 0, 0};
+        const double lo[3] = {sh.a.x, sh.a.y, sh.a.z}, hi[3] = {sh.b.x, sh.b.y, sh.b.z}, md[3] = {mid.x, mid.y, mid.z};
+        label idx = -1;
+        bool outside = false;
+        for (int d = 0; d < 3; ++d) {
+            if (p[d] < lo[d]) {
+                p[d] = lo[d];
+                idx = 2 * d;
+                outside = true;
+            } else if (p[d] > hi[d]) {
+                p[d] = hi[d];
+                idx = 2 * d + 1;
+                outside = true;
+            } else if (p[d] > md[d]) {
+                nr[d] = hi[d];
+            } else {
+                nr[d] = lo[d];
+            }
+        }
+        if (!outside) {
+            const double dist[3] = {std::abs(p[0] - nr[0]), std::abs(p[1] - nr[1]), std::abs(p[2] - nr[2])};
+            const int d = dist[0] < dist[1] ? (dist[0] < dist[2] ? 0 : 2) : (dist[1] < dist[2] ? 1 : 2);
+            p[d] = nr[d];
+            idx = nr[d] == lo[d] ? 2 * d : 2 * d + 1;
+            if (nr[d] != lo[d] && nr[d] != hi[d]) fatal("searchableBox: point not on a box plane");
+        }
+        const Vec3 np{p[0], p[1], p[2]};
+        const Vec3 dv = np - sample;
+        if (dotV(dv, dv) > distSqr) return h;
+        h.hit = true;
+        h.p = np;
+        h.index = idx;
+        return h;
+    }
+    if (sh.type == "cylinder") {
+        // searchableCylinder::findNearest
+        constexpr double ROOTVSMALL = 1e-150, SMALL = 1e-15;
+        const auto [magDir, unitDir] = cylAxis(sh);
+        const double r = sh.radius;
+        Vec3 v = sample - sh.a;
+        const double parallel = dotV(v, unitDir);
+        v = v - parallel * unitDir;
+        const double magVv = magV(v);
+        if (magVv < ROOTVSMALL) v = Vec3{0, 0, 0};
+        else v = v / magVv;
+        Vec3 pt;
+        if (parallel <= 0) {
+            pt = sh.a + std::min(magVv, r) * v;
+        } else if (parallel >= magDir) {
+            pt = sh.b + std::min(magVv, r) * v;
+        } else {
+            Vec3 cylPt;
+            if (magVv < ROOTVSMALL) {
+                Vec3 e1 = crossV(Vec3{1, 0, 0}, unitDir);
+                double magE1 = magV(e1);
+                if (magE1 < SMALL) {
+                    e1 = crossV(Vec3{0, 1, 0}, unitDir);
+                    magE1 = magV(e1);
+                }
+                e1 = e1 / magE1;
+                cylPt = sample + r * e1;
+            } else {
+                cylPt = sample + (r - magVv) * v;
+            }
+            const Vec3 endPt = (parallel < 0.5 * magDir ? sh.a : sh.b) + std::min(magVv, r) * v;
+            const Vec3 dc = sample - cylPt, de = sample - endPt;
+            pt = dotV(dc, dc) < dotV(de, de) ? cylPt : endPt;
+        }
+        const Vec3 dv = sample - pt;
+        if (dotV(dv, dv) < distSqr) {
+            h.hit = true;
+            h.p = pt;
+            h.index = 0;
         }
         return h;
     }
@@ -2099,8 +2354,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const io::Entry* k : d.entries())
                     if (!kSurfKeys.count(k->keyword()))
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
-                if (shapes[g].type != "sphere" && shapes[g].type != "triSurface")
-                    io::refuse(kTool, "refinement surfaces of type " + shapes[g].type);
+
                 RefSurface rs;
                 rs.geom = static_cast<label>(g);
                 rs.name = shapes[g].name;
@@ -2139,8 +2393,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (d.found("cellZone")) {
                         rs.cellZone = d.get<std::string>("cellZone");
                         if ((rs.zoneInside == ZoneInside::Inside || rs.zoneInside == ZoneInside::Outside) &&
-                            !(shapes[g].type == "sphere" ||
-                              (shapes[g].type == "triSurface" && buildSideAddressing(shapes[g]))))
+                            !(shapes[g].type != "triSurface" || buildSideAddressing(shapes[g])))
                             io::refuse(kTool, "cellZoneInside inside/outside on a surface that is not closed");
                     } else if (hasSide)
                         io::refuse(kTool, "cellZoneInside without cellZone (v1912 warning)");
@@ -5706,7 +5959,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 "empty", "symmetry", "symmetryPlane", "wedge", "cyclic", "cyclicAMI", "cyclicACMI",
                 "cyclicSlip", "processor", "processorCyclic", "nonuniformTransformCyclic"};
             for (const Patch& pt : mesh.patches)
-                if (kConstraint.count(pt.type) && pt.type != "symmetry" && pt.type != "symmetryPlane" && pt.size > 0)
+                if (kConstraint.count(pt.type) && pt.type != "symmetry" && pt.type != "symmetryPlane" &&
+                    pt.type != "empty" && pt.size > 0)
                     io::refuse(kTool, "snapping meshes with " + pt.type + " patches");
             // faceZones: every one needs its master/slave patches (zoned
             // refinement surfaces, inter-cellZone faceZones; faceType
@@ -5993,6 +6247,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (wp.faces.empty()) continue;
                     if (onlySymmetry && mesh.patches[pi].type != "symmetry" && mesh.patches[pi].type != "symmetryPlane")
                         continue;
+                    // emptyPointPatchField: no values, nothing to evaluate.
+                    if (mesh.patches[pi].type == "empty") continue;
                     if (isAdapt[pi]) {
                         if (restoreAdapt)
                             for (label q : wp.meshPoints)
@@ -6050,6 +6306,125 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 slipPatches(res, false, true);
                 return res;
             };
+            // motionSmootherAlgo::modifyMotionPoints: twoDPointCorrector on
+            // 2-D meshes (empty patches; nGeometricD 2). Plane normal and
+            // normal edges come from the mesh at the first call.
+            int twoDRequired = -1;  // -1: not yet known
+            Vec3 twoDNormal{};
+            std::vector<label> twoDEdges;
+            auto geometricD = [&](std::array<int, 3>& dirs) {
+                dirs = {1, 1, 1};
+                Vec3 emptyDir{0, 0, 0};
+                bool anyEmpty = false;
+                const MeshGeometry g = computeGeometry(mesh);
+                for (const Patch& pt : mesh.patches) {
+                    if (pt.size == 0) continue;
+                    if (pt.type == "wedge") io::refuse(kTool, "snapping meshes with wedge patches");
+                    if (pt.type != "empty") continue;
+                    anyEmpty = true;
+                    Vec3 sum{0, 0, 0};
+                    for (label i = 0; i < pt.size; ++i) {
+                        const Vec3& a = g.faceAreas[static_cast<std::size_t>(pt.start + i)];
+                        sum = sum + Vec3{std::abs(a.x), std::abs(a.y), std::abs(a.z)};
+                    }
+                    emptyDir = emptyDir + sum;
+                }
+                if (!anyEmpty) return;
+                const double m = magV(emptyDir);
+                emptyDir = m < 1e-150 ? Vec3{0, 0, 0} : emptyDir / m;
+                dirs = {emptyDir.x > 1e-6 ? -1 : 1, emptyDir.y > 1e-6 ? -1 : 1, emptyDir.z > 1e-6 ? -1 : 1};
+            };
+            auto modifyMotionPoints = [&](std::vector<Vec3>& newPts) {
+                std::array<int, 3> dirs{};
+                if (twoDRequired == -1) {
+                    geometricD(dirs);
+                    twoDRequired = (dirs[0] + 1) / 2 + (dirs[1] + 1) / 2 + (dirs[2] + 1) / 2 == 2 ? 1 : 0;
+                }
+                if (twoDRequired == 0) return;
+                std::cout << "Correcting 2-D mesh motion";
+                if (twoDEdges.empty()) {
+                    // twoDPointCorrector::calcAddressing
+                    const MeshGeometry g = computeGeometry(mesh);
+                    Vec3 pn{0, 0, 0};
+                    for (const Patch& pt : mesh.patches)
+                        if (pt.type == "empty" && pt.size > 0) {
+                            pn = g.faceAreas[static_cast<std::size_t>(pt.start)];
+                            break;
+                        }
+                    const double m = magV(pn);
+                    if (m < 1e-300) fatal("Cannot determine normal vector from patches.");
+                    twoDNormal = pn / m;
+                    for (std::size_t e = 0; e < edges.size(); ++e) {
+                        const Vec3 v = mesh.points[static_cast<std::size_t>(edges[e].second)] -
+                                       mesh.points[static_cast<std::size_t>(edges[e].first)];
+                        const double sv = magV(v);
+                        const Vec3 u = sv < 1e-150 ? Vec3{0, 0, 0} : v / sv;
+                        if (std::abs(dotV(u, twoDNormal)) > 1.0 - 1e-4) twoDEdges.push_back(static_cast<label>(e));
+                    }
+                    const std::size_t nPts = mesh.points.size();
+                    if (nPts % 2 != 0) {
+                        std::cout << "--> FOAM Warning : \n    From function void Foam::twoDPointCorrector::calcAddressing() const\n"
+                                     "    in file twoDPointCorrector/twoDPointCorrector.C at line 150\n"
+                                     "    the number of vertices in the geometry is odd - this should not be the case for a "
+                                     "2-D case. Please check the geometry.\n";
+                    }
+                    if (2 * twoDEdges.size() != nPts) {
+                        std::cout << "--> FOAM Warning : \n    From function void Foam::twoDPointCorrector::calcAddressing() const\n"
+                                     "    in file twoDPointCorrector/twoDPointCorrector.C at line 162\n"
+                                     "    The number of points in the mesh is not equal to twice the number of edges normal "
+                                     "to the plane - this may be OK only for wedge geometries.\n"
+                                     "    Please check the geometry or adjust the orthogonality tolerance.\n\n"
+                                     "Number of normal edges: "
+                                  << twoDEdges.size() << " number of points: " << nPts << "\n";
+                    }
+                }
+                const Vec3& pn = twoDNormal;
+                // The normal projection is written as a loop over the normal
+                // edges nested in another one (v1912): each end point gets it
+                // (number of normal edges) times per edge it is on; repeating
+                // it stops changing after a few rounds (period-2 handled).
+                const std::size_t nRepeat = twoDEdges.size();
+                auto project = [&](label q) {
+                    Vec3& p = newPts[static_cast<std::size_t>(q)];
+                    const Vec3& o = mesh.points[static_cast<std::size_t>(q)];
+                    auto f = [&](const Vec3& x) { return x + pn * dotV(pn, o - x); };
+                    Vec3 prev2 = p;
+                    for (std::size_t it = 0; it < nRepeat; ++it) {
+                        const Vec3 nx = f(p);
+                        if (nx.x == p.x && nx.y == p.y && nx.z == p.z) return;
+                        if (it > 0 && nx.x == prev2.x && nx.y == prev2.y && nx.z == prev2.z) {
+                            // period 2: the remaining count decides
+                            if ((nRepeat - it) % 2 == 1) p = nx;
+                            return;
+                        }
+                        prev2 = p;
+                        p = nx;
+                    }
+                };
+                for (label e : twoDEdges) {
+                    project(edges[static_cast<std::size_t>(e)].first);
+                    project(edges[static_cast<std::size_t>(e)].second);
+                }
+                // twoDPointCorrector::correctPoints (A held at the mesh centre
+                // in the empty directions, bounds of the current points).
+                geometricD(dirs);
+                Vec3 bMin = mesh.points[0], bMax = mesh.points[0];
+                for (const Vec3& q : mesh.points) {
+                    bMin = Vec3{std::min(bMin.x, q.x), std::min(bMin.y, q.y), std::min(bMin.z, q.z)};
+                    bMax = Vec3{std::max(bMax.x, q.x), std::max(bMax.y, q.y), std::max(bMax.z, q.z)};
+                }
+                for (label e : twoDEdges) {
+                    Vec3& pS = newPts[static_cast<std::size_t>(edges[static_cast<std::size_t>(e)].first)];
+                    Vec3& pE = newPts[static_cast<std::size_t>(edges[static_cast<std::size_t>(e)].second)];
+                    Vec3 A = 0.5 * (pS + pE);
+                    if (dirs[0] == -1) A.x = 0.5 * (bMin.x + bMax.x);
+                    if (dirs[1] == -1) A.y = 0.5 * (bMin.y + bMax.y);
+                    if (dirs[2] == -1) A.z = 0.5 * (bMin.z + bMax.z);
+                    pS = A + pn * dotV(pn, pS - A);
+                    pE = A + pn * dotV(pn, pE - A);
+                }
+                std::cout << " ...done\n";
+            };
             // motionSmootherAlgo::scaleMesh.
             auto scaleMesh = [&](std::vector<label>& checkFaces, label nAllowable) {
                 std::cout << "Moving mesh using displacement scaling : min:"
@@ -6059,7 +6434,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<Vec3> total(static_cast<std::size_t>(nP));
                 for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                 slipPatches(total, false);
-                for (std::size_t q = 0; q < total.size(); ++q) mesh.points[q] = oldPoints[q] + total[q];
+                {
+                    std::vector<Vec3> newPts(total.size());
+                    for (std::size_t q = 0; q < total.size(); ++q) newPts[q] = oldPoints[q] + total[q];
+                    modifyMotionPoints(newPts);
+                    mesh.points = std::move(newPts);
+                }
                 const MeshGeometry g = computeGeometry(mesh);
                 const auto cellsF = quality::cellFaces(mesh);
                 std::vector<char> wrong;

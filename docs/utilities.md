@@ -1677,7 +1677,11 @@ that no named surface covers go into a faceZone `<a>_to_<b>` with
 patches `<a>_to_<b>` and `<b>_to_<a>`. Zone faces with the same zone on
 both sides (`allowFreeStandingZoneFaces true`) are oriented per
 connected region, consistently, and flipped where most of them oppose
-the surface. `mergePatchFaces false` merges only groups of four refined
+the surface. Refinement surfaces can also be `searchableBox` and `searchableCylinder`
+(their own line, nearest and normal rules). Meshes one cell thick between
+`empty` patches are snapped with OpenFOAM's 2-D point correction (points
+moved back along the plane normal, then aligned across each normal edge).
+`mergePatchFaces false` merges only groups of four refined
 faces after castellation and nothing after snapping. The snapped mesh is
 written as a further time unless `-overwrite`.
 
@@ -1731,6 +1735,9 @@ cellZones; the `<a>_to_<b>` faceZones between them get their patches and
 are snapped through zone baffles), the pimpleFoam rotatingFanInRoom mesh
 (`faceType boundary`), the rhoPimpleFoam annularThermalMixer mesh
 (`faceType baffle` zones without cellZones, free-standing zone faces), the
+relativeMotion box_snappyHexMesh mesh on a coarser block (cylinder and box
+surfaces, 2-D snapping; the tutorial's own block was checked identical
+outside the gate), the
 interFoam motorBike mesh in serial (`mergePatchFaces off`; the 595k-point
 pimpleFoam propeller mesh with a `faceType boundary` zone was checked
 identical outside the gate), 9 shell variants on a plain and

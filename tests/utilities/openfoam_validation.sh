@@ -4463,6 +4463,18 @@ if selected snappyHexMesh; then
         (cd "$S/annular" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_annularThermalMixer "$S/annular" -overwrite
     fi
+    # box_snappyHexMesh (relativeMotion): searchableCylinder zones of
+    # faceType boundary and searchableBox surfaces on a one-cell-thick
+    # (empty) block, snapped with twoDPointCorrector; block coarsened from
+    # 250x250 to 100x100 because v1912's 2-D correction is quadratic in the
+    # number of normal edges (8 minutes on the tutorial's block).
+    BX=$TUT/mesh/moveDynamicMesh/relativeMotion/box_snappyHexMesh
+    if [ -d "$BX" ]; then
+        cp -r "$BX" "$S/box2d" && chmod -R u+w "$S/box2d"
+        sed -i 's/(250 250 1)/(100 100 1)/' "$S/box2d/system/blockMeshDict"
+        (cd "$S/box2d" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_box2D "$S/box2d" -overwrite
+    fi
     # membrane (reactingFoam): a named surface with cellZoneInside
     # insidePoint, regions renamed with patchInfo groups, snapped.
     MB=$TUT/combustion/reactingFoam/RAS/membrane
