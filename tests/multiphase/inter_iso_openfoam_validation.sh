@@ -43,6 +43,9 @@
 #                        (displacementLaplacian, correctPhi, 3 sub-cycles),
 #                        to 0.05 s (tolerance 1e-7, see below)
 #   damBreakWithObstacle the adaptive-refinement tutorial (serial), 25 steps
+#   standingWave         the tutorial (blockMesh, two refineMesh passes,
+#                        setAlphaField), Crank-Nicolson 0.5 momentum, its
+#                        adjustable time step to 0.3 s
 # The damBreak cases stop before the water hits the right wall: the splash
 # that follows amplifies round-off in OpenFOAM itself (a 1e-14 change of the
 # pressure tolerance moves alpha by 5e-11 at 0.18 s and more after). The
@@ -460,6 +463,24 @@ tutorialCase damBreakWithObstacle "$c"
 ) || { echo "damBreakWithObstacle set-up failed"; exit 1; }
 converged "$c"
 cases+=("damBreakWithObstacle 0.025 laminar rho")
+
+# standingWave: the tutorial with its CrankNicolson 0.5 ddt scheme.
+c="$WORK/standingWave"
+tutorialCase standingWave "$c"
+(
+    cd "$c" && of topoSet -dict system/topoSetDict1 > log.topoSet1 2>&1 &&
+        of refineMesh -dict system/refineMeshDict1 -overwrite > log.refineMesh1 2>&1 &&
+        of topoSet -dict system/topoSetDict2 > log.topoSet2 2>&1 &&
+        of refineMesh -dict system/refineMeshDict2 -overwrite > log.refineMesh2 2>&1 &&
+        of setAlphaField > log.setAlphaField 2>&1
+    grep -q "CrankNicolson 0.5" system/fvSchemes
+    fd -entry endTime -set 0.3 system/controlDict
+    rm -f log.*
+) || { echo "standingWave set-up failed"; tail "$c"/log.*; exit 1; }
+converged "$c"
+cases+=("standingWave 0.3 laminar rho")
+# The codes agree to 9e-10 in U at 0.3 s (the slosh grows round-off).
+tol[standingWave]=1e-8
 
 # --- run and compare -----------------------------------------------------------
 t=1e-9

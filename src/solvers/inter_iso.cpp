@@ -76,10 +76,13 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
           return d;
       }()) {
     if (lts_) io::refuse("interIsoFoamLTS", "local time stepping (localEuler) is not available in interIsoFoam");
+    // Momentum and the ddtCorr flux correction take Euler or Crank-Nicolson
+    // (the standingWave tutorial); isoAdvector itself has no ddt scheme.
     for (const char* term : {"ddt(rho,U)", "ddt(U)"}) {
-        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
+        const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
+        if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::CrankNicolson)
             io::refuse("interIsoFoamDdt", case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
-                                              " must be Euler in interIsoFoam cases");
+                                              " must be Euler or CrankNicolson in interIsoFoam cases");
     }
     for (const Patch& p : polyMeshRef().patches) {
         if (p.type != "cyclic" && p.type != "processor" && functionObjects::isCoupledPatchType(p.type))

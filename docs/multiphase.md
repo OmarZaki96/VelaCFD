@@ -1713,9 +1713,13 @@ MULES.
   distances of its points from the plane through its centre, and the
   isosurface is cut from those. Refused with symmetry, symmetryPlane and
   wedge patches (OpenFOAM constrains the point normals there).
+- **Time schemes.** Momentum and the `ddtCorr` flux correction take Euler or
+  Crank-Nicolson (`CrankNicolson <psi>`, as in interFoam cases; the
+  standingWave tutorial uses 0.5 and agrees with v1912 to 1e-9 at 0.3 s on
+  its adjustable time step). The isoAdvector has no ddt scheme of its own.
 - **Not yet:** `writeIsoFaces` / `writeSurfCells` / `writeBoundedCells`,
-  other coupled patches (cyclicAMI, rotational cyclics), LTS and ddt
-  schemes other than Euler are refused. The
+  other coupled patches (cyclicAMI, rotational cyclics), LTS and backward
+  are refused. The
   advection runs on the host (the interface cells are few and irregular); the
   flow solution stays on the device.
 
