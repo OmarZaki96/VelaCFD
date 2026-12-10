@@ -58,6 +58,7 @@
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/dat_to_foam.hpp"
+#include "vela/utilities/box_turb.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
@@ -329,6 +330,7 @@ void printHelp() {
               << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
               << "  fluentMeshToFoam    convert an ASCII Fluent mesh to polyMesh\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
+              << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  ansysToFoam         convert an ANSYS input mesh to polyMesh\n"
               << "  gmshToFoam          convert a Gmsh .msh mesh to polyMesh\n"
               << "  kivaToFoam          convert a KIVA-3V grid (otape17) to polyMesh\n"
@@ -447,6 +449,8 @@ int main(int argc, char** argv) {
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "fluentMeshToFoam")
         return utilities::runFluentMeshToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "boxTurb")
+        return utilities::runBoxTurb(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "datToFoam")
         return utilities::runDatToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "ansysToFoam")

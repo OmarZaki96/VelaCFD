@@ -41,15 +41,20 @@
 #   datToFoam     the biconic25-55Run35 tutorial grid (constant/points.tmp
 #                 byte for byte), with writePrecision 6, and a 3x3 grid
 #                 (one-line list)
+#   boxTurb       the boxTurb16 tutorial (0/U to 1e-12, graphs/0/Ek.xy to
+#                 1e-9 of its peak) and a 12x8x10 box of half size with
+#                 Ea 3, k0 20, writePrecision 12 and fixedValue walls on
+#                 one pair of patches
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
 # VelaCFD with -scale 1.001, the flange with -scale 0.001001, the KIVA box
 # with -zHeadMin in VelaCFD only, and the biconic grid with one coordinate
-# changed in VelaCFD's copy, must FAIL. Refusals: binary Gmsh files,
+# changed in VelaCFD's copy, and boxTurb16 with Ea 10.001 in VelaCFD's
+# copy, must FAIL. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
-# polyhedral Fluent cells, KIVA wedge faces that do not pair up, and SFE labels that are not four characters long
-# must stop VelaCFD with an error. Determinism: two
+# polyhedral Fluent cells, KIVA wedge faces that do not pair up, SFE labels that are not four characters long
+# and boxTurb with graphFormat gnuplot must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/mesh_conversion_validation.sh <build-dir> [work-dir]
@@ -292,6 +297,90 @@ if selected datToFoam; then
         [ -n "${VELA_KEEP:-}" ] || rm -rf "${T:?}"
     else
         echo "FAIL datToFoam: biconic25-55Run35 tutorial not found"; fail=1
+    fi
+fi
+
+# Runs OpenFOAM's blockMesh + boxTurb on <dir> (once, into <dir>.of) and
+# vela boxTurb on a copy with the same mesh, then compares 0/U and the
+# energy spectrum. VELA_SED edits VelaCFD's constant/boxTurbDict.
+box_pair() {  # name dir expect
+    local name=$1 dir=$2 expect=$3 ok=1
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && chmod -R u+w "$WORK/$name.of"
+    (cd "$WORK/$name.of" && blockMesh >log.blockMesh 2>&1) || {
+        echo "FAIL $name: OpenFOAM blockMesh failed"; fail=1; return; }
+    cp -r "$WORK/$name.of" "$WORK/$name.vela"
+    if [ -n "${VELA_SED:-}" ]; then sed -i "$VELA_SED" "$WORK/$name.vela/constant/boxTurbDict"; fi
+    (cd "$WORK/$name.of" && boxTurb >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" boxTurb >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    python3 "$HERE/compare_set_fields.py" "$WORK/$name.vela/0" "$WORK/$name.of/0" U >"$WORK/$name.vela/compare.txt" || ok=0
+    python3 - "$WORK/$name.vela" "$WORK/$name.of" >>"$WORK/$name.vela/compare.txt" <<'PY' || ok=0
+import re, sys
+v, c = sys.argv[1:]
+A = [list(map(float, l.split())) for l in open(f"{v}/graphs/0/Ek.xy")]
+B = [list(map(float, l.split())) for l in open(f"{c}/graphs/0/Ek.xy")]
+ref = max(abs(r[1]) for r in B)
+err = max(max(abs(p[0] - q[0]), abs(p[1] - q[1])) for p, q in zip(A, B)) / ref if len(A) == len(B) else 1
+k = [re.findall(r"^k\(0\) = (\S+)$", open(f).read(), re.M) for f in (f"{v}/log.conv", f"{c}/log.conv")]
+print(f"  Ek.xy: {len(A)} points, rel {err:.2e}; k(0) {k[0]} vs {k[1]}")
+sys.exit(0 if err <= 1e-9 and k[0] == k[1] and k[0] else 1)
+PY
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else echo "FAIL $name: results differ"; cat "$WORK/$name.vela/compare.txt"; fail=1; fi
+    fi
+}
+
+if selected boxTurb; then
+    B=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/DNS/dnsFoam/boxTurb16/constant/boxTurbDict" ]; then B=$d/DNS/dnsFoam/boxTurb16; break; fi
+    done
+    if [ -n "$B" ]; then
+        T=$WORK/box
+        rm -rf "${T:?}" && mkdir -p "$T" && cp -r "$B" "$T/box16" && chmod -R u+w "$T/box16"
+        box_pair boxTurb_box16 "$T/box16" pass
+        VELA_SED='s/^Ea .*/Ea 10.001;/' box_pair boxTurb_control "$T/box16" fail
+        cp -r "$T/box16" "$T/walls"
+        python3 - "$T/walls" <<'PY'
+import re, sys
+d = sys.argv[1]
+p = f"{d}/system/blockMeshDict"; s = open(p).read()
+s = s.replace("(16 16 16)", "(12 8 10)").replace("scale   1;", "scale   0.5;")
+s = re.sub(r"(patch0_half[01]\s*\{\s*)type cyclic;\s*neighbourPatch \w+;", r"\1type wall;", s)
+open(p, "w").write(s)
+p = f"{d}/0/U"; s = open(p).read()
+s = re.sub(r"internalField[^;]*;", "internalField   uniform (0 0 0);", s, flags=re.S)
+s = s.replace("patch0_half0\n    {\n        type            cyclic;",
+              "patch0_half0\n    {\n        type            fixedValue;\n        value           uniform (1 0 0);")
+s = s.replace("patch0_half1\n    {\n        type            cyclic;",
+              "patch0_half1\n    {\n        type            fixedValue;\n        value           uniform (0 0.5 0);")
+open(p, "w").write(s)
+p = f"{d}/constant/boxTurbDict"; s = open(p).read()
+s = re.sub(r"\nEa .*", "\nEa 3;", s); s = re.sub(r"\nk0 .*", "\nk0 20;", s)
+open(p, "w").write(s)
+p = f"{d}/system/controlDict"; s = open(p).read()
+open(p, "w").write(re.sub(r"\nwritePrecision .*", "\nwritePrecision  12;", s))
+PY
+        grep -q fixedValue "$T/walls/0/U" && grep -q "type wall" "$T/walls/system/blockMeshDict" ||
+            { echo "FAIL boxTurb_walls: case edit did not apply"; fail=1; }
+        box_pair boxTurb_walls "$T/walls" pass
+        # Determinism: two VelaCFD runs on the tutorial write the same bytes.
+        rm -rf "$T/d1" && cp -r "$T/box16" "$T/d1" && (cd "$T/d1" && blockMesh >/dev/null 2>&1)
+        cp -r "$T/d1" "$T/d2"
+        (cd "$T/d1" && "$BUILD/vela" boxTurb >/dev/null 2>&1) && (cd "$T/d2" && "$BUILD/vela" boxTurb >/dev/null 2>&1) &&
+            cmp -s "$T/d1/0/U" "$T/d2/0/U" && cmp -s "$T/d1/graphs/0/Ek.xy" "$T/d2/graphs/0/Ek.xy" &&
+            echo "ok   boxTurb_determinism" || { echo "FAIL boxTurb_determinism"; fail=1; }
+        rm -rf "$T/gp" && cp -r "$T/d1" "$T/gp" && sed -i 's/^graphFormat .*/graphFormat gnuplot;/' "$T/gp/system/controlDict"
+        CONV_BASE=$T/gp refused boxTurb_gnuplot boxTurb
+        [ -n "${VELA_KEEP:-}" ] || rm -rf "${T:?}"
+    else
+        echo "FAIL boxTurb: boxTurb16 tutorial not found"; fail=1
     fi
 fi
 

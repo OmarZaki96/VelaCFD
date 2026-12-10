@@ -44,6 +44,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela gmshToFoam` | gmshToFoam | done (ASCII formats 1, 2 and 4.1) |
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 | `vela datToFoam` | datToFoam | done |
+| `vela boxTurb` | boxTurb | done |
 | `vela ansysToFoam` | ansysToFoam | done (not over an existing mesh) |
 | `vela kivaToFoam` | kivaToFoam | done (no collocated points, no cyclic wedge) |
 
@@ -1660,6 +1661,34 @@ The `datToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
 requires `points.tmp` byte for byte as OpenFOAM v1912 writes it for the
 tutorial grid, with `writePrecision 6` and for a 3x3 grid. A must-fail
 control changes one coordinate in VelaCFD's copy.
+
+## boxTurb
+
+```bash
+vela boxTurb [-case <dir>]
+```
+
+Fills `U` of the start time with a random divergence-free velocity field
+whose energy spectrum is E(k) = Ea (k/k0)^4 exp(-2 (k/k0)^2), as OpenFOAM
+v1912's boxTurb does (`Ea` and `k0` from `constant/boxTurbDict`), and
+writes the spectrum of the result to `graphs/<time>/Ek.xy`. The mesh must
+be a box of uniform hexahedra (the same requirement as `velaDns`). The
+random numbers are OpenFOAM's `Random(0)` sequence, so the field is the
+same as OpenFOAM's, not only statistically alike. The log prints
+k = 3/2 average(|U|^2) in controlDict's `writePrecision`.
+
+Refused: `U` patches other than cyclic, empty and fixedValue (whose written
+form would depend on the new values) and a `graphFormat` other than raw.
+
+### Validation
+
+The `boxTurb` section of `tests/utilities/mesh_conversion_validation.sh`
+runs OpenFOAM's boxTurb and `vela boxTurb` on the boxTurb16 tutorial and on
+a 12x8x10 half-size box with other `Ea`, `k0` and `writePrecision` and
+fixedValue walls: `0/U` agrees to 1e-12, `Ek.xy` to 1e-9 of its peak and
+the logged k exactly. A must-fail control changes `Ea` in VelaCFD's copy;
+two VelaCFD runs must write identical bytes, and `graphFormat gnuplot` must
+be refused.
 
 ## ansysToFoam
 
