@@ -403,6 +403,18 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                             keys.push_back(e->keyword());
                                     for (const std::string& k : keys) pd.dict.setText(k, empty);
                                 }
+                                // Types writing their value in place (fanPressure): the
+                                // dict's value entry holds this processor's values.
+                                if (src.valueInPlace && src.hasValue && pd.dict.found("value")) {
+                                    pd.valueInPlace = true;
+                                    const char* lt = nc == 1   ? "scalar"
+                                                     : nc == 3 ? "vector"
+                                                     : nc == 6 ? "symmTensor"
+                                                               : "tensor";
+                                    pd.dict.setText("value", pp.size > 0   ? entryText(pd.value, nc, lt, opts)
+                                                             : opts.binary ? "nonuniform 0"
+                                                                           : "nonuniform 0()");
+                                }
                                 if (hooks && hooks->procPatch) hooks->procPatch(pd, src, p, pp.size, opts);
                             }
                         } else {
@@ -507,6 +519,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             if (a.newTimes && fs::is_directory(root / t, ec)) continue;
             std::cout << "\nTime = " << t << "\n\n";
             const fs::path tdir = root / t;
+            setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
             fs::create_directories(tdir, ec);
             for (const auto& [name, cls] : fieldsIn(p0 / t, true)) {
                 if (!a.fields.empty() && std::find(a.fields.begin(), a.fields.end(), name) == a.fields.end()) continue;
@@ -525,6 +538,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 std::vector<bool> haveDict(nPatches, false);
                 std::vector<std::vector<ListEntry>> le(nPatches);
                 std::vector<std::vector<std::vector<double>>> lv(nPatches);
+                // Face count of the patch on the first processor holding it
+                // (whose patch field the reconstructed one is cloned from).
+                std::vector<label> firstSize(nPatches, -1);
                 for (std::size_t q = 0; q < nPatches; ++q) {
                     pds[q].name = mesh.patches[q].name;
                     pds[q].valueUniform = false;
@@ -591,6 +607,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             continue;
                         }
                         auto& dst = pds[orig];
+                        if (firstSize[orig] < 0) firstSize[orig] = pp.size;
                         const auto n = static_cast<std::size_t>(mesh.patches[orig].size);
                         if (!haveDict[orig] && (pp.size > 0 || p == nProcs - 1)) {
                             haveDict[orig] = true;
@@ -633,6 +650,16 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     }
                 }
                 for (std::size_t q = 0; q < nPatches; ++q) {
+                    // uniformFixedValue's constant uniformValue (a PatchFunction1
+                    // ConstantField) read on a patch without faces is Zero.
+                    if (firstSize[q] == 0 && pds[q].type == "uniformFixedValue")
+                        if (const io::Entry* e = pds[q].dict.findEntry("uniformValue", false, false);
+                            e && e->isStream() && !e->stream().empty() && e->stream()[0].isWord("constant")) {
+                            io::TokenList z = e->stream();
+                            for (io::Token& tk : z)
+                                if (tk.isNumber()) tk = io::Token::makeLabel(0);
+                            pds[q].dict.set("uniformValue", z);
+                        }
                     for (std::size_t e = 0; e < le[q].size(); ++e)
                         pds[q].dict.setText(le[q][e].key, listText(lv[q][e], le[q][e].nc, le[q][e].type, opts));
                     if (pds[q].type.empty()) {

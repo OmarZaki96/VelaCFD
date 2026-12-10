@@ -573,6 +573,36 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 continue;
             }
             if (!e) continue;
+            if (k.how == Key::func1 && t == "uniformFixedValue" && e->isStream() && !e->stream().empty() &&
+                (!e->stream()[0].isWord() || e->stream()[0].isWord("constant") || e->stream()[0].isWord("uniform") ||
+                 e->stream()[0].isWord("nonuniform"))) {
+                // A PatchFunction1 ConstantField: written `constant X`; read on a
+                // patch without faces it is Zero (nothing is read).
+                const io::TokenList& ts = e->stream();
+                if (ts[0].isWord("nonuniform")) io::refuse(tool, where + ": uniformValue nonuniform");
+                const std::size_t from = ts[0].isWord() ? 1 : 0;
+                io::TokenList c{io::Token::makeWord("constant")};
+                std::vector<double> v;
+                if (size == 0) {
+                    v.assign(static_cast<std::size_t>(nc), 0.0);
+                } else {
+                    if (!(nc == 1 ? ts.size() == from + 1 && ts[from].isNumber()
+                                  : ts.size() == from + static_cast<std::size_t>(nc) + 2 && ts[from].isPunct('(')))
+                        io::refuse(tool, where + ": uniformValue of the wrong size");
+                    for (std::size_t i = from; i < ts.size(); ++i)
+                        if (ts[i].isNumber()) v.push_back(ts[i].number());
+                }
+                if (nc == 1) {
+                    c.push_back(io::Token::makeScalar(v[0]));
+                } else {
+                    c.push_back(io::Token::makePunct('('));
+                    for (double x : v) c.push_back(io::Token::makeScalar(x));
+                    c.push_back(io::Token::makePunct(')'));
+                }
+                out.set(k.key, c);
+                f1Value = v;
+                continue;
+            }
             if (k.how == Key::func1) {
                 writeFunction1(d, k.key, f1Components(k.key), out, tool, where);
                 if (form.valueFrom && std::string(form.valueFrom) == k.key &&

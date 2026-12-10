@@ -438,6 +438,24 @@ prepare() {  # dir
     )
 }
 
+# cavity's movingWall as uniformFixedValue: U a constant (a PatchFunction1
+# ConstantField, read as Zero on a patch without faces), p a table.
+ufv_cavity() {  # dir
+    python3 - "$1" <<'EOF'
+import sys
+d = sys.argv[1]
+u = open(d + '/0/U').read().replace(
+    'type            fixedValue;\n        value           uniform (1 0 0);',
+    'type            uniformFixedValue;\n        uniformValue    constant (1 0 0);')
+open(d + '/0/U', 'w').write(u)
+p = open(d + '/0/p').read().replace(
+    'movingWall\n    {\n        type            zeroGradient;',
+    'movingWall\n    {\n        type            uniformFixedValue;\n        uniformValue    table ((0 5) (1 7));')
+open(d + '/0/p', 'w').write(p)
+EOF
+    grep -q uniformFixedValue "$1/0/U" && grep -q uniformFixedValue "$1/0/p"
+}
+
 # Runs both setFields on copies <name>.of / <name>.vela of <dir> and compares
 # the fields OpenFOAM's log says it set. expect = pass | fail.
 run_pair() {  # name dir expect [sed-expression for the VelaCFD setFieldsDict]
@@ -788,6 +806,15 @@ EOF
         write_dpd "$D/$f1n/system/decomposeParDict" simple "2 1 1"
         decompose_pair "decompose_$f1n" "$D/$f1n" pass
     done
+
+    # uniformFixedValue on processors without its faces; reconstructed with
+    # processor0 holding none (its constant uniformValue is then Zero).
+    rm -rf "$D/cavUfv" && mkdir -p "$D/cavUfv" && (cd "$D/cavity" && cp -r 0 constant system "$D/cavUfv/")
+    rm -rf "$D/cavUfv/constant/polyMesh/sets"
+    ufv_cavity "$D/cavUfv"
+    write_dpd "$D/cavUfv/system/decomposeParDict" simple "1 2 1"
+    decompose_pair decompose_uniformValue "$D/cavUfv" pass
+    reconstruct_pair reconstruct_uniformValue "$WORK/decompose_uniformValue.of" -withZero
 
     cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$D/channel395"
     prepare "$D/channel395"
@@ -4213,6 +4240,12 @@ if selected redistributePar; then
     rd_pair overset "$S/overset" 2 pass -decompose
     rd_pair TJunction "$S/TJunction" 2 pass -decompose
     rd_pair sineWave "$S/sineWave" 2 pass -decompose
+    # uniformFixedValue constant: Zero on every processor but the master
+    # (and when reconstructed), a table kept.
+    cp -r "$S/cavity" "$S/cavityUfv" && ufv_cavity "$S/cavityUfv" && dpdict "$S/cavityUfv" 3 simple "1 3 1"
+    rd_pair uniformValue "$S/cavityUfv" 3 pass -decompose
+    rm -rf "$S/ufvDec" && cp -r "$S/uniformValue.of" "$S/ufvDec" && rm -f "$S/ufvDec/log"
+    rd_pair uniformValueReconstruct "$S/ufvDec" 3 pass -reconstruct -withZero
     rd_pair cellDist "$S/cavity" 2 pass -decompose -cellDist
     # No processor directories and no mode: v1912 decomposes into the next
     # time with empty meshes elsewhere; refused.

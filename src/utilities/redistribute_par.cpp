@@ -142,7 +142,8 @@ const std::map<std::string, LibForm>& libraryForms() {
         {"fWallFunction", {T, V}},
         {"overset", {T, V}},
         {"cellMotion", {T, V}},
-        {"v2WallFunction", {{"Cv2", "0.193", false, false, false, true}, {"Bv2", "-0.94", false, false, false, true}, T, V}},
+        {"v2WallFunction",
+         {{"Cv2", "0.193", false, false, false, true}, {"Bv2", "-0.94", false, false, false, true}, T, V}},
         {"outletMappedUniformInletHeatAddition",
          {T,
           {"outletPatch"},
@@ -243,11 +244,38 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
     pd.dict = std::move(out);
 }
 
+// uniformFixedValue with a constant uniformValue (PatchFunction1
+// ConstantField): read on a patch without faces, as the fields of every
+// processor but the master are first constructed (and the reconstructed
+// field on the master), its value is Zero, and that is what is written:
+// `constant 0`, value 0 on every face.
+void zeroConstantUniformValue(io::PatchFieldData& pd, label size) {
+    if (pd.type != "uniformFixedValue") return;
+    const io::Entry* e = pd.dict.findEntry("uniformValue", false, false);
+    if (!e || !e->isStream() || e->stream().empty() || !e->stream()[0].isWord("constant")) return;
+    const io::TokenList& t = e->stream();
+    std::size_t nc = 1;
+    if (t.size() > 1 && t[1].isPunct('(')) nc = t.size() - 3;
+    io::TokenList z{io::Token::makeWord("constant")};
+    if (nc == 1) {
+        z.push_back(io::Token::makeLabel(0));
+    } else {
+        z.push_back(io::Token::makePunct('('));
+        for (std::size_t k = 0; k < nc; ++k) z.push_back(io::Token::makeLabel(0));
+        z.push_back(io::Token::makePunct(')'));
+    }
+    pd.dict.set("uniformValue", z);
+    pd.hasValue = true;
+    pd.valueUniform = false;
+    pd.value.assign(static_cast<std::size_t>(size) * nc, 0.0);
+}
+
 // A processor's MarshakRadiation entries: the master's keep the undecomposed
 // size, the others are rebuilt from the processor's value by the
 // dictionary constructor.
 void marshakOnProc(io::PatchFieldData& pd, const io::PatchFieldData& src, int proc, label size,
                    const io::WriteOptions& wo) {
+    if (proc != 0) zeroConstantUniformValue(pd, size);
     if (pd.type != "MarshakRadiation") return;
     for (const char* k : {"refValue", "refGradient", "valueFraction"}) {
         if (proc == 0) {
@@ -560,7 +588,12 @@ int runRedistributePar(const std::vector<std::string>& argv) {
         io::WriteOptions fieldOpts = wo;
         hooks.procPatch = marshakOnProc;
         hooks.field = [&](io::FieldData& f, FieldKind kind, const std::string& path, const PolyMesh& mesh,
-                          const io::MeshExtras&) { realForm(f, kind, path, mesh, fieldOpts); };
+                          const io::MeshExtras&) {
+            realForm(f, kind, path, mesh, fieldOpts);
+            if (reconstruct && kind == FieldKind::vol)
+                for (std::size_t p = 0; p < f.patches.size() && p < mesh.patches.size(); ++p)
+                    zeroConstantUniformValue(f.patches[p], mesh.patches[p].size);
+        };
 
         if (decompose) {
             const fs::path dictPath = dictFile.empty() ? root / "system/decomposeParDict" : fs::path(dictFile);
