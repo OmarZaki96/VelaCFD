@@ -42,15 +42,18 @@ namespace vela::solvers {
 
 // 1/deltaT of the time derivatives: the uniform value, or with local time
 // stepping (ddtSchemes localEuler) the per-cell field rDeltaT (its boundary
-// values on the boundary faces).
+// values on the boundary faces). Its members stay out of line on the
+// device (VELA_NOINLINE).
 struct RDt {
     scalar s = 0;
     const scalar* c = nullptr;
     const scalar* b = nullptr;
-    VELA_HD scalar operator[](label i) const { return c ? c[i] : s; }
-    VELA_HD scalar operator()(label k, bool bf) const { return c ? (bf ? b[k] : c[k]) : s; }
+    VELA_HD VELA_NOINLINE scalar operator[](label i) const { return c ? c[i] : s; }
+    VELA_HD VELA_NOINLINE scalar operator()(label k, bool bf) const { return c ? (bf ? b[k] : c[k]) : s; }
     // byDt(x): x rDeltaT (local) or x/deltaT.
-    VELA_HD scalar byDt(scalar x, label k, bool bf = false) const { return c ? (bf ? b[k] : c[k]) * x : x / dt; }
+    VELA_HD VELA_NOINLINE scalar byDt(scalar x, label k, bool bf = false) const {
+        return c ? (bf ? b[k] : c[k]) * x : x / dt;
+    }
     scalar dt = 1;
 };
 
