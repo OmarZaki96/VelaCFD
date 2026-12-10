@@ -2,7 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate for codedFixedValue, codedMixed and the coded fvOptions sources. The Ubuntu OpenFOAM v1912 package
+# Validation gate for codedFixedValue, codedMixed, the coded fvOptions sources and
+# the coded function object. The Ubuntu OpenFOAM v1912 package
 # cannot compile coded conditions (no wmake or headers), so each VelaCFD run
 # with codedFixedValue is compared with an OpenFOAM run of the same case in
 # which the coded values are given another way:
@@ -22,6 +23,19 @@
 #             another (mesh_.C(), mesh_.V(), eqn.source(), eqn.diag(),
 #             eqn.psi()); OpenFOAM uses vectorSemiImplicitSource on cellZones
 #             of the same cells
+#   foFields  pimpleFoam channel: a coded function object (codeData, codeRead,
+#             codeExecute, codeWrite, codeEnd) writing 2 p and |U| from
+#             lookupObject'ed fields; OpenFOAM uses its add and mag objects
+#   foDeltaT  pimpleFoam channel: a coded codeExecute halving the time step
+#             from t = 0.01 (setDeltaT); OpenFOAM is restarted at 0.01 with
+#             the smaller step
+#   codeStream  #codeStream in the cylinder and bump2D tutorials
+#             blockMeshDicts (vela blockMesh against OpenFOAM's blockMesh on
+#             the expanded text) and in a dictionary
+#   cylinder, rutland  the coded function objects of the v1912 tutorials
+#             potentialFoam cylinder and rhoPimpleAdiabaticFoam
+#             rutlandVortex2D, unchanged; check_tutorial_code.py evaluates
+#             their formulas from OpenFOAM's cell centres
 #
 # Must-fail control: each case runs again with one constant in the code
 # changed by 0.1%, and that comparison must FAIL. A last check gives code
@@ -314,22 +328,148 @@ sink { type vectorSemiImplicitSource; selectionMode cellZone; cellZone zoneB; vo
        injectionRateSuSp { U ((0 0 0) 0.5); } }
 EOF
 
+# --- foFields: coded function object reading, computing and writing fields ----------
+# The coded object (codeData, codeRead from its dictionary, codeExecute
+# counting executes, codeWrite) writes 2 p and |U| with their boundary
+# values; OpenFOAM computes the same with its add (p + p) and mag function
+# objects.
+v="$WORK/foFields_vela"
+channel "$v" pimpleFoam 0.02 0.002
+uField "$v/0/U" 'type fixedValue; value uniform (1 0 0);'
+cat >> "$v/system/controlDict" <<'EOF'
+functions
+{
+    fields
+    {
+        type            coded;
+        libs            (utilityFunctionObjects);
+        name            codedFields;
+        writeControl    writeTime;
+        scale           2;
+        codeData
+        #{
+            scalar scale_ = 0;
+            label nExec_ = 0;
+        #};
+        codeRead
+        #{
+            scale_ = dict.get<scalar>("scale");
+        #};
+        codeExecute
+        #{
+            ++nExec_;
+        #};
+        codeWrite
+        #{
+            const volScalarField& p = mesh().lookupObject<volScalarField>("p");
+            const volVectorField& U = mesh().lookupObject<volVectorField>("U");
+            volScalarField sp(IOobject("scaledP", mesh().time().timeName(), mesh()), p);
+            sp.primitiveFieldRef() = scale_*p.primitiveField();
+            forAll(sp.boundaryField(), patchi)
+            {
+                sp.boundaryFieldRef()[patchi] = scale_*p.boundaryField()[patchi];
+            }
+            sp.write();
+            volScalarField magU
+            (
+                IOobject("magUc", mesh().time().timeName(), mesh(), IOobject::NO_READ, IOobject::AUTO_WRITE),
+                mesh(),
+                dimensionedScalar("zero", dimVelocity, 0)
+            );
+            magU.primitiveFieldRef() = mag(U.primitiveField());
+            forAll(magU.boundaryField(), patchi)
+            {
+                magU.boundaryFieldRef()[patchi] = mag(U.boundaryField()[patchi]);
+            }
+            magU.write();
+            Info<< "codedFields: executes " << nExec_ << ", inlet patch "
+                << mesh().boundaryMesh().findPatchID("inlet") << endl;
+        #};
+        codeEnd
+        #{
+            Info<< "codedFields: end after " << nExec_ << " executes" << endl;
+        #};
+    }
+}
+EOF
+c="$WORK/foFields"
+rm -rf "$c" && cp -r "$v" "$c"
+python3 - "$c/system/controlDict" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s[:s.index("functions")] + """functions
+{
+    scaled { type add; libs (fieldFunctionObjects); fields (p p); result scaledP; writeControl writeTime; }
+    magU { type mag; libs (fieldFunctionObjects); field U; result magUc; writeControl writeTime; }
+}
+"""
+open(p, "w").write(s)
+EOF
+
+# --- foDeltaT: coded codeExecute halving the time step from t = 0.01 --------------------
+# OpenFOAM runs to 0.01 and is restarted there with the smaller step.
+v="$WORK/foDeltaT_vela"
+channel "$v" pimpleFoam 0.02 0.002
+uField "$v/0/U" 'type fixedValue; value uniform (1 0 0);'
+fd -entry writeInterval -set 0.01 "$v/system/controlDict"
+cat >> "$v/system/controlDict" <<'EOF'
+functions
+{
+    step
+    {
+        type    coded;
+        libs    (utilityFunctionObjects);
+        name    halveStep;
+        codeExecute
+        #{
+            const Time& runTime = mesh().time();
+            if (runTime.value() > 0.01 - 1e-9)
+            {
+                const_cast<Time&>(runTime).setDeltaT(0.5*0.002);
+            }
+        #};
+    }
+}
+EOF
+c="$WORK/foDeltaT"
+rm -rf "$c" && cp -r "$v" "$c"
+python3 - "$c/system/controlDict" <<'EOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+open(p, "w").write(s[:s.index("functions")])
+EOF
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+(cd "$c" && pimpleFoam > log.pimpleFoam.first 2>&1) || { echo "foDeltaT: first OpenFOAM run failed"; exit 1; }
+fd -entry startFrom -set latestTime "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+
 # --- run and compare -----------------------------------------------------------------
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
 for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
              "timeVary|0.02|0/U|s/0.5\*sin/0.5005*sin/|U p phi" \
              "mixed|8|0/U|s/0.2 + 2.0\*y/0.2002 + 2.0*y/|U p phi" \
-             "source|8|constant/fvOptions|s/D\\[i\\] -= 0.5/D[i] -= 0.5005/|U p phi"; do
+             "source|8|constant/fvOptions|s/D\\[i\\] -= 0.5/D[i] -= 0.5005/|U p phi" \
+             "foFields|0.02|system/controlDict|s/scale           2;/scale           2.002;/|U p phi scaledP magUc" \
+             "foDeltaT|0.02|system/controlDict|s/0.01 - 1e-9/0.008 - 1e-9/|U p phi"; do
     IFS="|" read -r name t ctlFile ctlSed fields <<<"$entry"
     c="$WORK/$name"
     v="$WORK/${name}_vela"
     app=$(foamDictionary -entry application -value "$c/system/controlDict")
     rm -rf "${v}_control" && cp -r "$v" "${v}_control"
-    (cd "$c" && $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+    (cd "$c" && of $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail -30 "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
+    if [ "$name" = foFields ]; then
+        # codeData persists: one execute per step (10 steps), codeEnd runs.
+        grep -q "codedFields: executes 10, inlet patch 0" "$v/log.vela" &&
+            grep -q "codedFields: end after 10 executes" "$v/log.vela" ||
+            { echo "  coded function object log lines missing"; grep codedFields "$v/log.vela"; fail=1; }
+    fi
     sed -i "$ctlSed" "${v}_control/$ctlFile"
     if cmp -s "${v}_control/$ctlFile" "$v/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
@@ -340,6 +480,126 @@ for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# --- tutorials: the coded function objects of two v1912 tutorials, unchanged ------------
+# potentialFoam cylinder (codeEnd: analytic UA and the error field, whole-field
+# algebra on volume fields) and rhoPimpleAdiabaticFoam rutlandVortex2D
+# (system/preProcess run with -postProcess -dict: codeWrite overwrites the
+# solver's U, p and T, corrects their boundaries and writes them). OpenFOAM
+# cannot compile them, so check_tutorial_code.py evaluates the same formulas
+# from OpenFOAM's cell centres. Control: one constant of the code x1.001.
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/basic/potentialFoam/cylinder" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+tutCase() {  # src dst
+    rm -rf "$2" && cp -r "$1" "$2" && chmod -R u+w "$2"
+    rm -rf "$2/0" && cp -r "$2/0.orig" "$2/0"
+    fd -entry writeFormat -set ascii "$2/system/controlDict"
+    fd -entry writePrecision -set 17 "$2/system/controlDict"
+}
+v="$WORK/cylinder_vela"
+tutCase "$TUT/basic/potentialFoam/cylinder" "$v"
+# Its blockMeshDict computes the vertices with #codeStream (see the
+# codeStream cases below).
+"$BUILD/vela" blockMesh -case "$v" > "$v/log.blockMesh" 2>&1 || { echo "cylinder: vela blockMesh failed"; tail "$v/log.blockMesh"; exit 1; }
+v="$WORK/rutland_vela"
+tutCase "$TUT/compressible/rhoPimpleAdiabaticFoam/rutlandVortex2D" "$v"
+(cd "$v" && blockMesh > log.blockMesh 2>&1) || { echo "rutland: blockMesh failed"; tail "$v/log.blockMesh"; exit 1; }
+for entry in "cylinder|system/controlDict|s/pow((radius\/magCentres),2)/pow((1.001*radius\/magCentres),2)/|-withFunctionObjects -writePhi -writep" \
+             "rutland|system/preProcess|s/scalar UInf = 50;/scalar UInf = 50.05;/|-postProcess -dict system/preProcess"; do
+    IFS="|" read -r name ctlFile ctlSed opts <<<"$entry"
+    v="$WORK/${name}_vela"
+    m="$WORK/${name}_centres"
+    rm -rf "$m" && mkdir -p "$m" && cp -r "$v/constant" "$v/system" "$v/0" "$m/"
+    (cd "$m" && of postProcess -func writeCellCentres > log.postProcess 2>&1) ||
+        { echo "$name: writeCellCentres failed"; tail "$m/log.postProcess"; exit 1; }
+    rm -rf "${v}_control" && cp -r "$v" "${v}_control"
+    # shellcheck disable=SC2086
+    "$BUILD/vela" -strict -case "$v" $opts > "$v/log.vela" 2>&1 || { echo "$name: vela failed"; tail -30 "$v/log.vela"; fail=1; continue; }
+    echo "== $name (tutorial coded function object, vela $opts)"
+    python3 "$HERE/check_tutorial_code.py" "$name" "$v" "$m/0/C" 1e-12 || fail=1
+    sed -i "$ctlSed" "${v}_control/$ctlFile"
+    if cmp -s "${v}_control/$ctlFile" "$v/$ctlFile"; then echo "  control edit did not apply: $ctlSed"; fail=1; fi
+    # shellcheck disable=SC2086
+    "$BUILD/vela" -strict -case "${v}_control" $opts > "${v}_control/log.vela" 2>&1 || { echo "$name: control run failed"; fail=1; continue; }
+    if python3 "$HERE/check_tutorial_code.py" "$name" "${v}_control" "$m/0/C" 1e-12 > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+# --- codeStream: #codeStream in dictionaries -----------------------------------------
+# The blockMeshDicts of the v1912 tutorials potentialFoam cylinder (vertices)
+# and simpleFoam bump2D (spline edges), unchanged, meshed by vela blockMesh;
+# OpenFOAM meshes the same dictionaries with the code's output written in by
+# expand_code_stream.py (at the stream precision, controlDict's
+# writePrecision). The points must be identical; a control changes one
+# constant of the code. A last dictionary checks $variables in the code and
+# #codeStream at keyword level (floatingObject's momentOfInertia code).
+for entry in "cylinder|basic/potentialFoam/cylinder|s/point(0.5, 0, -0.5)/point(0.5005, 0, -0.5)/" \
+             "bump2D|incompressible/simpleFoam/bump2D|s/0.05\*pow4/0.05005*pow4/"; do
+    IFS="|" read -r name src ctlSed <<<"$entry"
+    v="$WORK/codeStream_${name}_vela"
+    c="$WORK/codeStream_${name}"
+    rm -rf "$v" "$c" "${v}_control"
+    cp -r "$TUT/$src" "$v" && chmod -R u+w "$v"
+    cp -r "$v" "$c" && cp -r "$v" "${v}_control"
+    prec=$(foamDictionary -entry writePrecision -value "$c/system/controlDict")
+    python3 "$HERE/expand_code_stream.py" "$name" "$c/system/blockMeshDict" "$prec"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "codeStream $name: OpenFOAM blockMesh failed"; exit 1; }
+    "$BUILD/vela" blockMesh -case "$v" > "$v/log.vela" 2>&1 || { echo "codeStream $name: vela blockMesh failed"; tail "$v/log.vela"; fail=1; continue; }
+    echo "== codeStream $name (vela blockMesh, tutorial dictionary unchanged)"
+    pts() { sed -n '/^(/,$p' "$1/constant/polyMesh/points"; }
+    if [ "$(pts "$v")" = "$(pts "$c")" ]; then echo "  points: identical"; else echo "  points: DIFFER"; fail=1; fi
+    sed -i "$ctlSed" "${v}_control/system/blockMeshDict"
+    if cmp -s "${v}_control/system/blockMeshDict" "$v/system/blockMeshDict"; then echo "  control edit did not apply"; fail=1; fi
+    "$BUILD/vela" blockMesh -case "${v}_control" > "${v}_control/log.vela" 2>&1 || { echo "codeStream $name: control failed"; fail=1; continue; }
+    if [ "$(pts "${v}_control")" = "$(pts "$c")" ]; then
+        echo "  must-fail control: points still identical"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+d="$WORK/codeStreamDict"
+rm -rf "$d" && mkdir -p "$d/system"
+cat > "$d/system/testDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object testDict; }
+Lx 0.3; Ly 0.2; Lz 0.5; mass 15;
+momentOfInertia #codeStream
+{
+    codeInclude
+    #{
+        #include "diagTensor.H"
+    #};
+    code
+    #{
+        scalar sqrLx = sqr($Lx);
+        scalar sqrLy = sqr($Ly);
+        scalar sqrLz = sqr($Lz);
+        os  <<
+            $mass
+           *diagTensor(sqrLy + sqrLz, sqrLx + sqrLz, sqrLx + sqrLy)/12.0;
+    #};
+};
+#codeStream
+{
+    code
+    #{
+        os << "generated " << 2*$Lx << ";" << nl;
+    #};
+}
+EOF
+got=$("$BUILD/vela" foamDictionary -entry momentOfInertia -value "$d/system/testDict" 2>&1 | tr -s ' ')
+got2=$("$BUILD/vela" foamDictionary -entry generated -value "$d/system/testDict" 2>&1)
+if [ "$got" = "( 0.3625 0.425 0.1625 )" ] && [ "$got2" = "0.6" ]; then
+    echo "== codeStream dictionary: \$variables and keyword-level output read back (as required)"
+else
+    echo "== codeStream dictionary: got '$got' and '$got2'"; fail=1
+fi
 
 # Code outside the supported interface stops with the compiler's message.
 b="$WORK/badCode"

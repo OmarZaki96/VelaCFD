@@ -1,9 +1,12 @@
-# Coded conditions and sources
+# Coded conditions, sources and function objects
 
 VelaCFD runs the coded boundary conditions `codedFixedValue` and
-`codedMixed`, and the coded fvOptions `scalarCodedSource` and
-`vectorCodedSource`, of OpenFOAM cases: the C++ in the case is compiled when
-the run starts and run whenever the condition or the source is used.
+`codedMixed`, the coded fvOptions `scalarCodedSource` and
+`vectorCodedSource`, and the `coded` function object of OpenFOAM cases: the
+C++ in the case is compiled when the run starts and run whenever the
+condition, the source or the function object is used. `#codeStream` in
+dictionaries (e.g. blockMeshDict vertices or spline edges) uses the same
+compiler and interface; its code writes to `os` (see io.md).
 
 ```
 inlet
@@ -68,6 +71,41 @@ boxForce
 }
 ```
 
+A `coded` function object (in `system/controlDict`) has members
+(`codeData`), code run when it is constructed with its dictionary as `dict`
+(`codeRead`), at every execute (`codeExecute`), at its write times
+(`codeWrite`, every time step unless `writeControl` says otherwise, as in
+OpenFOAM) and at the end of the run (`codeEnd`):
+
+```
+fields
+{
+    type            coded;
+    libs            (utilityFunctionObjects);
+    name            scaledPressure;
+    writeControl    writeTime;
+    factor          2;
+    codeData        #{ scalar factor_ = 1; #};
+    codeRead        #{ factor_ = dict.get<scalar>("factor"); #};
+    codeWrite
+    #{
+        const volScalarField& p = mesh().lookupObject<volScalarField>("p");
+        volScalarField sp(IOobject("scaledP", mesh().time().timeName(), mesh()), p);
+        sp.primitiveFieldRef() = factor_*p.primitiveField();
+        forAll(sp.boundaryField(), patchi)
+        {
+            sp.boundaryFieldRef()[patchi] = factor_*p.boundaryField()[patchi];
+        }
+        sp.write();
+        Info<< "average p = " << p.weightedAverage(mesh().V()) << endl;
+    #};
+}
+```
+
+It can also set the next time step, as in the kivaTest tutorial:
+`const_cast<Time&>(mesh().time()).setDeltaT(dt)`. As in OpenFOAM v1912, a
+`code` entry is not run (reported as ignored when it is not empty).
+
 ## How it works
 
 - VelaCFD wraps `code` (with `codeInclude` and `localCode`) in a class and
@@ -87,6 +125,11 @@ boxForce
   call. That is a copy of the whole field each time, so on a large mesh a
   coded source costs noticeably more than the built-in sources; prefer
   `semiImplicitSource` where it fits.
+- A coded function object runs on the host too. Each call copies the
+  fields it looks up (cells and boundary) to the host; the mesh geometry
+  is computed once (again when the points move). Fields it writes go to the
+  current time directory with calculated patches (constraint patches keep
+  their type).
 - Like OpenFOAM's `allowSystemOperations`, coded conditions are allowed by
   default. Set `VELA_ALLOW_SYSTEM_OPERATIONS=0` to refuse cases that contain
   them (`unsupported [coded]`).
@@ -100,7 +143,7 @@ the compiler's message and the path of the generated source.
 
 | Area | Available |
 |---|---|
-| Types | `scalar`, `label`, `vector` (`x()`, `y()`, `z()`, `component`, `replace`, `vector::X/Y/Z`, `vector::zero/one`), `scalarField`, `vectorField`, `Field<T>`, `tmp<T>`, `word` |
+| Types | `scalar`, `label`, `vector`, `point`, `diagTensor`, `Zero`, `pointField` (`x()`, `y()`, `z()`, `component`, `replace`, `vector::X/Y/Z`, `vector::zero/one`), `scalarField`, `vectorField`, `Field<T>`, `tmp<T>`, `word` |
 | Field operations | `+ - * /`, `&` (dot), `^` (cross) between fields, values and scalars; `component`, `replace`, `size`, `forAll` |
 | Functions | `mag`, `magSqr`, `sqr`, `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `sign`, `pos`, `neg`, `min`, `max`, `normalised`, `cmptMultiply`, `degToRad`, `radToDeg` |
 | Reductions | `sum`, `min`, `max`, `average` (this process); `gSum`, `gMin`, `gMax`, `gAverage` (all processes of a decomposed run) |
@@ -111,17 +154,26 @@ the compiler's message and the path of the generated source.
 | Mixed | `this->refValue()`, `this->refGrad()`, `this->valueFraction()`, `this->patch().deltaCoeffs()`, `snGrad()` |
 | Sources | `mesh_` / `mesh()`: `C()`, `V()`, `nCells()`, `time()`; `cells_` (the selected cells), `V_` (their volume); `eqn.source()` (right-hand side, as OpenFOAM), `eqn.diag()`, `eqn.psi()`; in `codeCorrect`, `field` (the cell values) |
 | Output | `Info`, `Pout`, `endl`, `nl` |
+| Function objects | `mesh()`: `C()` (a `volVectorField`, boundary values = face centres), `V()`, `Vsc()`, `nCells()`, `boundaryMesh()` (`findPatchID`, `size`, `[i].name()/type()/size()`), `boundary()[i]` (`Cf()`, `Sf()`, `magSf()`, `nf()`), `lookupObject<volScalarField / volVectorField>(name)`, `foundObject`, `findObject`, `getObjectPtr`, `time()` (also `timeToUserTime`, `userTimeToTime`, `endTimeValue()`, and `setDeltaT` through `const_cast`); `time_`, `name()`; codeRead's `dict` (`get`, `getOrDefault`, `lookupOrDefault`, `readIfPresent`, `found` for scalar, label, word, Switch and vector entries) |
+| Volume fields | `volScalarField`, `volVectorField`: `primitiveField()`, `primitiveFieldRef()`, `boundaryField()[patchi]`, `boundaryFieldRef()[patchi]`, `name()`, `dimensions()`, `weightedAverage(weights)` (prints as `weightedAverage(<name>) [dimensions] value`), `write()`; constructed as a renamed copy (`IOobject("name", ...), field`) or uniform (`IOobject(...), mesh(), dimensionedScalar("name", dimVelocity, 0)`); `dimensioned<T>`, `dimless`, `dimLength`, `dimVelocity`, `dimPressure` and other common dimension sets; whole-field algebra (`+ - * / & ^`, unary minus, `mag`, `magSqr`, `sqr`, `sqrt`, `pow`, `exp`, `log`, trigonometric functions, `sign`, `pos`, `neg`, `normalised`) between volume fields, values and `dimensioned` values, with boundary values and dimensions carried along (`UA = uInf*(dimensionedVector(vector(1,0,0)) - pow(radius/magCentres, 2)*cs2theta)`); assignment `=` keeps the field's name; a looked-up field of the run is writable: change its cells through `primitiveFieldRef()`, then `correctBoundaryConditions()` evaluates its own boundary conditions and `write()` writes it with them, and the solver continues with the new values |
+| Errors | `FatalErrorInFunction << ... << exit(FatalError)` stops the run with the message; `WarningInFunction` |
+| Headers | `codeInclude` may name common OpenFOAM headers (`fvCFD.H`, `volFields.H`, `surfaceFields.H`, `pointField.H`, `fvMesh.H`, ...): they map to the interface above |
 
-Not available: other fields (`lookupObject`, `lookupPatchField`), the mesh
-beyond the patch (conditions) or beyond cell centres and volumes (sources),
-the matrix off-diagonal and boundary coefficients, `codeOptions` and
+Not available: other fields in conditions and sources (`lookupObject`,
+`lookupPatchField`), the mesh beyond the patch (conditions) or beyond cell
+centres and volumes (sources), surface fields, fvc/fvm operators, the
+matrix off-diagonal and boundary coefficients, `codeOptions` and
 `codeLibs` (reported as ignored notices: VelaCFD does not link OpenFOAM
 libraries), and code kept in `system/codeDict` instead of the condition
 (refused).
 
+`vela -postProcess -dict <file>` runs the `functions` of another file
+instead of controlDict's, as OpenFOAM's `-postProcess -dict` (tutorials
+such as rutlandVortex2D initialise their fields this way).
+
 ## Validation
 
-`tests/coded/openfoam_validation.sh` compares four cases with OpenFOAM
+`tests/coded/openfoam_validation.sh` compares ten cases with OpenFOAM
 v1912. The Ubuntu OpenFOAM package cannot compile coded conditions, so the
 OpenFOAM runs get the same values another way:
 
@@ -137,6 +189,26 @@ OpenFOAM runs get the same values another way:
   sink in one box of cells and an implicit (diagonal) term in another.
   OpenFOAM uses `vectorSemiImplicitSource` on cellZones of the same cells
   (it treats a negative `Sp` explicitly, which the code reproduces).
+
+- `foFields` (pimpleFoam): a coded function object with `codeData`,
+  `codeRead`, `codeExecute`, `codeWrite` and `codeEnd` writing 2 p and |U|
+  (cells and boundary) from looked-up fields. OpenFOAM uses its `add`
+  (p + p) and `mag` function objects. The log must show one execute per
+  time step and the end call.
+- `foDeltaT` (pimpleFoam): a coded `codeExecute` that halves the time step
+  from t = 0.01 with `setDeltaT`. OpenFOAM runs to 0.01 and is restarted
+  there with the smaller step.
+- `cylinder` and `rutland`: the coded function objects of the v1912
+  tutorials potentialFoam cylinder (`codeEnd`: the analytic solution `UA`
+  and the error field) and rhoPimpleAdiabaticFoam rutlandVortex2D
+  (`system/preProcess` run with `-postProcess -dict`: overwrites U, p and T),
+  unchanged. `check_tutorial_code.py` evaluates the same formulas from
+  OpenFOAM's cell centres.
+- `codeStream`: the tutorials' blockMeshDicts of potentialFoam cylinder
+  (vertices) and simpleFoam bump2D (two 100-point splines), unchanged, meshed
+  by `vela blockMesh`; OpenFOAM's blockMesh meshes them with the code's output
+  written in (`expand_code_stream.py`, at writePrecision): identical points.
+  A dictionary checks `$variables` in the code and keyword-level output.
 
 All agree to about 1e-12 relative. Each case has a must-fail control that
 changes one constant in the code by 0.1%, and a last check gives code that

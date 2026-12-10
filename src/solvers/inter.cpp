@@ -199,7 +199,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
     : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
-          Setup s{"p_rgh", true, d.compressible};
+          Setup s{d.pressureName, true, d.compressible};
           s.pressureReference = d.pressureReference;
           return s;
       }()) {

@@ -48,6 +48,7 @@ struct Options {
     std::string time;  // -time: comma-separated times and ranges (a:b, :b, a:)
     bool latestTime = false, noZero = false;
     std::vector<std::string> funcs;  // -func / -funcs: function objects to run instead of controlDict's
+    std::string dict;                // -dict: file whose `functions` replace controlDict's
     // Application-specific switches (potentialFoam's -writep, -writephi,
     // -writePhi, -initialiseUBCs, -withFunctionObjects; -pName <name>).
     std::vector<std::string> appFlags;
@@ -119,6 +120,8 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.noZero = true;
         } else if (isOpt(a, "func") && hasValue) {
             o.funcs.push_back(argv[++i]);
+        } else if (isOpt(a, "dict") && hasValue) {
+            o.dict = argv[++i];
         } else if (isOpt(a, "funcs") && hasValue) {
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
         } else if (allowSolver && (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") ||
@@ -133,8 +136,8 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             return false;
         }
     }
-    if (!o.funcs.empty() && !o.postProcess) {
-        std::cerr << name << ": -func and -funcs go with -postProcess\n";
+    if ((!o.funcs.empty() || !o.dict.empty()) && !o.postProcess) {
+        std::cerr << name << ": -func, -funcs and -dict go with -postProcess\n";
         return false;
     }
     return true;
@@ -152,6 +155,7 @@ inline const char* commonUsage() {
            "  -func <call>     with -postProcess: run this function object instead of controlDict's,\n"
            "                   e.g. -func 'mag(U)' or -func 'flowRatePatch(name=outlet)'\n"
            "  -funcs <list>    with -postProcess: several, e.g. -funcs '(vorticity mag(U))'\n"
+           "  -dict <file>     with -postProcess: run the `functions` of this file (e.g. system/preProcess)\n"
            "  -cloud <name>    Lagrangian solvers: the cloud (default kinematicCloud)\n"
            "  -help            this text\n"
            "  -version         print the version\n";
@@ -248,9 +252,11 @@ int runSolver(const Options& o, const char* name) {
             std::string entries;
             for (const auto& f : o.funcs) entries += functionObjects::funcSpecDictionary(f) + "\n";
             io::setFunctionsOverride(entries);
+            io::setFunctionsDictFile(o.dict);
             Solver solver(o.caseDir, std::cout);
             io::setStartTimeOverride("");
             io::setFunctionsOverride("");
+            io::setFunctionsDictFile("");
             solver.postProcess(times);
             io::notices().printSummary(std::cout);
             std::cout << "End\n\n" << std::flush;

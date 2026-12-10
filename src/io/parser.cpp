@@ -10,6 +10,7 @@
 #include <regex>
 #include <sstream>
 
+#include "vela/io/code_stream.hpp"
 #include "vela/io/expression.hpp"
 
 #if defined(VELA_HAVE_ZLIB)
@@ -181,6 +182,10 @@ private:
     // The entries of d as tokens ("key value;" and "key { ... }").
     void appendDictTokens(const Dictionary& d, int line, TokenList& out);
     Token evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
+    // #codeStream { code ...; }: parses the dictionary (inside `parent`, so
+    // $variables resolve outwards), runs the code and returns its output.
+    std::string codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir);
+    std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const;
     Token evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
@@ -320,8 +325,23 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             out.push_back(evalDirective(lx, t, ctx));
             continue;
         }
+        if (t.isDirective() && t.text == "codeStream") {
+            // The output replaces the directive, read up to its first ';'
+            // (OpenFOAM reads the entry from the code's stream).
+            const std::string text = codeStream(lx, const_cast<Dictionary&>(ctx), t, "");
+            Lexer olx(text, lx.sourceName() + " (#codeStream output)");
+            int depth = 0;
+            for (Token o; olx.next(o);) {
+                if (o.isPunct(';') && depth == 0) break;
+                if (o.isPunct('(') || o.isPunct('[') || o.isPunct('{')) ++depth;
+                if (o.isPunct(')') || o.isPunct(']') || o.isPunct('}')) --depth;
+                o.line = t.line;
+                out.push_back(std::move(o));
+            }
+            continue;
+        }
         if (t.isDirective()) {
-            if (t.text == "calc" || t.text == "codeStream" || t.text == "neg") {
+            if (t.text == "calc" || t.text == "neg") {
                 lx.error("#" + t.text +
                          " is not supported (it requires run-time code compilation or expression "
                          "evaluation); replace it with a literal value");
@@ -404,6 +424,117 @@ Token Parser::evalText(Lexer& lx, const std::string& raw, const Token& at, const
         lx.error(ex.what());
     }
     return Token::makeScalar(v, at.line);
+}
+
+std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const {
+    // $name / ${name} become the entry's tokens as text (scalars at the
+    // stream precision), as OpenFOAM's dynamicCodeContext expands them.
+    std::string out;
+    for (std::size_t i = 0; i < raw.size();) {
+        if (raw[i] != '$') {
+            out += raw[i++];
+            continue;
+        }
+        std::size_t j = i + 1;
+        std::string name;
+        if (j < raw.size() && raw[j] == '{') {
+            const std::size_t e = raw.find('}', j);
+            if (e == std::string::npos) lx.error("#codeStream: unterminated ${");
+            name = raw.substr(j + 1, e - j - 1);
+            j = e + 1;
+        } else {
+            while (j < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[j])) || raw[j] == '_' ||
+                                      raw[j] == '.' || raw[j] == ':' || raw[j] == '/'))
+                name += raw[j++];
+        }
+        const Entry* e = name.empty() ? nullptr : ctx.findScoped(name, false);
+        if (!e) {
+            out += raw[i++];  // not a known variable: kept as written
+            continue;
+        }
+        if (e->isDict()) lx.error("#codeStream: $" + name + " is a dictionary");
+        e->markUsed();
+        bool first = true;
+        for (const Token& v : e->stream()) {
+            if (!first) out += ' ';
+            first = false;
+            if (v.isScalar()) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
+                out += buf;
+            } else if (v.isLabel()) {
+                out += std::to_string(v.labelValue);
+            } else if (v.isPunct()) {
+                out += v.punct;
+            } else {
+                out += v.text;
+            }
+        }
+        i = j;
+    }
+    return out;
+}
+
+std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir) {
+    Token open;
+    if (!lx.next(open) || !open.isPunct('{')) lx.error("#codeStream: expected '{'");
+    Dictionary& sub = parent.set("\x01codeStream", Dictionary()).dict();
+    sub.setName("#codeStream");
+    std::string text;
+    try {
+        parseEntries(lx, sub, fileDir, '}');
+        auto code = [&](const char* key) {
+            const Entry* e = sub.findEntry(key);
+            if (!e) return std::string();
+            e->markUsed();
+            if (e->isDict()) lx.error(std::string("#codeStream: ") + key + " must be code, not a dictionary");
+            std::string t;
+            for (const Token& v : e->stream()) {
+                if (!t.empty()) t += ' ';
+                t += (v.type == Token::Type::Verbatim || v.type == Token::Type::String) ? v.text : v.toString();
+            }
+            return expandCodeVariables(lx, t, sub);
+        };
+        CodeStreamRequest r;
+        r.code = code("code");
+        r.codeInclude = code("codeInclude");
+        r.localCode = code("localCode");
+        for (const char* k : {"codeOptions", "codeLibs"})
+            if (const Entry* e = sub.findEntry(k)) e->markUsed();
+        if (r.code.empty()) lx.error("#codeStream: no code entry");
+        std::string src = lx.sourceName();
+        // The case of a file under <case>/system or <case>/constant, else
+        // the case being read.
+        std::string caseDir;
+        {
+            for (const char* sub : {"/system/", "/constant/"}) {
+                const std::size_t k = src.rfind(sub);
+                if (k != std::string::npos) {
+                    caseDir = src.substr(0, k);
+                    break;
+                }
+                if (src.rfind(sub + 1, 0) == 0) caseDir = ".";
+            }
+            if (caseDir.empty()) caseDir = opts_.caseDir;
+        }
+        if (!caseDir.empty()) {
+            const std::string pre = caseDir + "/";
+            if (src.rfind(pre, 0) == 0) src.erase(0, pre.size());
+            if (src.rfind("./", 0) == 0) src.erase(0, 2);
+        }
+        r.where = src + ":" + std::to_string(at.line);
+        r.caseDir = caseDir.empty() ? std::string(".") : caseDir;
+        r.precision = opts_.evalPrecision;
+        text = runCodeStream(r);
+    } catch (const ParseError&) {
+        parent.remove("\x01codeStream");
+        throw;
+    } catch (const std::exception& ex) {
+        parent.remove("\x01codeStream");
+        lx.error(ex.what());
+    }
+    parent.remove("\x01codeStream");
+    return text;
 }
 
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
@@ -590,7 +721,14 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             lx.error("unknown #inputMode " + m);
         return;
     }
-    if (d == "calc" || d == "codeStream" || d == "eval") {
+    if (d == "codeStream") {
+        // At keyword level the output is read as entries of this dictionary.
+        const std::string text = codeStream(lx, dict, tok, fileDir);
+        Lexer olx(text, lx.sourceName() + " (#codeStream output)");
+        parseEntries(olx, dict, fileDir, 0);
+        return;
+    }
+    if (d == "calc" || d == "eval") {
         lx.error("#" + d +
                  " is not supported (it requires run-time code compilation or expression "
                  "evaluation); replace it with a literal value");

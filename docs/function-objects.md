@@ -73,6 +73,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `cloudInfo`, `dataCloud`, `vtkCloud`, `particleDistribution` | `<cloud>.dat`, `<cloud>_<index>.dat`, `<cloud>_<index>.vtp`, `<field>_<field>.xy` | particle solvers; [details](#lagrangian-clouds) |
 | `icoUncoupledKinematicCloud` | `lagrangian/<cloud>` | tracks a kinematic cloud in an incompressible solver; [details](#lagrangian-clouds) |
 | `dsmcFields` | `UMean`, `translationalT`, `internalT`, `overallT`, `p` | dsmcFoam; [details](#dsmcfields) |
+| `coded` | (what the code writes) | `codeData`, `codeRead`, `codeExecute`, `codeWrite`, `codeEnd` compiled against VelaCFD's interface; [details](coded.md) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
