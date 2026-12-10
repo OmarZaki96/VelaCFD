@@ -106,6 +106,11 @@ public:
     const io::Dictionary& coeffs() const { return *coeffs_; }
     // dynamicOversetFvMesh (overset solvers only).
     bool overset() const { return overset_; }
+    // dynamicFvMesh interfaceTrackingFvMesh: a motion solver whose free-
+    // surface patch points the solver moves (solvers::InterfaceTracking).
+    bool interfaceTracking() const { return interfaceTracking_; }
+    // The dynamicMeshDict (top level).
+    const io::Dictionary& meshDict() const { return *dict_; }
     // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
     // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
     bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
@@ -147,6 +152,7 @@ private:
     std::vector<std::vector<label>> extraMoving_;
     std::vector<std::unique_ptr<SolidBodyMotionFunction>> extraFunctions_;
     bool overset_ = false;
+    bool interfaceTracking_ = false;
     bool list_ = false;
     std::string caseDir_;
     std::string description_;

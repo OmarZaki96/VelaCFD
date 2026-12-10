@@ -1355,8 +1355,11 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     if (psi.context().mesh().moving() &&
-        (s.kind != DdtScheme::Kind::Euler || rDeltaT)) {
-        io::refuse("dynamicMesh", "ddt(" + psi.name() + "): only the Euler scheme is supported on a moving mesh so far");
+        ((s.kind != DdtScheme::Kind::Euler &&
+          !(s.kind == DdtScheme::Kind::backward && psi.context().backwardOnMovingMesh())) ||
+         rDeltaT)) {
+        io::refuse("dynamicMesh", "ddt(" + psi.name() +
+                                      "): only the Euler and backward schemes are supported on a moving mesh so far");
     }
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
@@ -1392,12 +1395,21 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));
         const scalar c0 = c + c00;
         const T* oo = psi.oldOldTime().data();
-        parallel_for(
-            v.m.nCells, VELA_LAMBDA(label i) {
-                const scalar Vr = rDt * v.m.V[i];
-                d[i] = c * Vr;
-                src[i] = Vr * (c0 * o[i] - c00 * oo[i]);
-            });
+        if (v.m.V0 != v.m.V) {
+            // Moving mesh: each old level fills its own volume.
+            parallel_for(
+                v.m.nCells, VELA_LAMBDA(label i) {
+                    d[i] = c * rDt * v.m.V[i];
+                    src[i] = rDt * (c0 * v.m.V0[i] * o[i] - c00 * v.m.V00[i] * oo[i]);
+                });
+        } else {
+            parallel_for(
+                v.m.nCells, VELA_LAMBDA(label i) {
+                    const scalar Vr = rDt * v.m.V[i];
+                    d[i] = c * Vr;
+                    src[i] = Vr * (c0 * o[i] - c00 * oo[i]);
+                });
+        }
     } else {
         // Moving mesh: the old value fills the old volume (V0 is V on a
         // static mesh).

@@ -2021,6 +2021,41 @@ movingConeOther movingConeComponent displacementComponentLaplacian pointDisplace
 movingConeOther movingConeVelocity velocityLaplacian pointMotionU pointVectorField \
     "table ((0 (1 0 0)) (1 (2 0 0)))" "(0 0 0)" -1
 
+# contactAngleCavity: interfaceTrackingFvMesh, the free surface (a
+# finite-area patch made by makeFaMesh) moved with the flux through it and
+# meeting the side walls at a 70 degree contact angle, with the
+# freeSurfaceVelocity / freeSurfacePressure conditions; backward in time.
+# 50 steps. OpenFOAM's end control points start ~6e-12 off the face
+# centres (not matched; it scales with cot(contact angle)), so the fields
+# differ ~1e-8 of their maxima.
+c=$WORK/contactAngleCavity
+newCase "$TUT/incompressible/pimpleFoam/laminar/contactAngleCavity" "$c"
+tight "$c" p pFinal U UFinal '"cellMotionU|cellMotionUFinal"'
+fd -entry functions -remove "$c/system/controlDict" || true
+# The library from dynamicMeshDict instead (-strict reports controlDict libs).
+fd -entry libs -remove "$c/system/controlDict"
+fd -entry dynamicFvMeshLibs -add "(interfaceTrackingFvMesh)" "$c/constant/dynamicMeshDict"
+fd -entry endTime -set 0.005 "$c/system/controlDict"
+# The free surface fixes p: no reference level (unread in both codes).
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+fd -entry writeInterval -set 25 "$c/system/controlDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1) ||
+    { echo "contactAngleCavity: mesh generation failed"; exit 1; }
+cases+=("contactAngleCavity pimpleFoam velaPimple 0.005 U p phi meshPhi cellMotionU pointMotionU Us")
+tolerance[contactAngleCavity]=1e-7
+# contactAngleCavitySlosh: a 90 degree contact angle (no end offset) and a
+# tilted gravity, so that the flat surface starts to slosh.
+c2=$WORK/contactAngleCavitySlosh
+rm -rf "$c2" && cp -r "$c" "$c2"
+fd -entry value -set "(0.5 -1 0)" "$c2/constant/g"
+sed -i 's/uniform 70;/uniform 90;/' "$c2/0/contactAngle"
+# The surface point velocities (point displacement / deltaT) carry the
+# points' last-bit round-off, ~1e-8 of this slow motion: the motion is
+# compared through meshPhi instead.
+cases+=("contactAngleCavitySlosh pimpleFoam velaPimple 0.005 U p phi meshPhi Us")
+tolerance[contactAngleCavitySlosh]=1e-9
+
 # Restarts of moving-mesh runs: OpenFOAM runs the base case to the middle
 # time here, then both codes continue from what it wrote there (points,
 # the point and cell motion fields, Uf, and with adjustTimeStep the time

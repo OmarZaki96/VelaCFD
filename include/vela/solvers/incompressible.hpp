@@ -40,6 +40,7 @@ class FluidThermo;
 namespace vela::solvers {
 
 class LaplacianMotion;
+class InterfaceTracking;
 class BodyMotion;
 struct MeshRefinement;
 
@@ -439,6 +440,8 @@ protected:
         // An engine mesh (coldEngineFoam, XiEngineFoam): the motion of
         // constant/engineGeometry instead of a dynamicMeshDict.
         bool engineMesh = false;
+        // The solver tracks free surfaces (interfaceTrackingFvMesh; pimpleFoam).
+        bool interfaceTracking = false;
         // The velocity and flux of one phase of a multiphase solver
         // (DPMFoam's continuous phase): U.<phase> and phi.<phase>.
         std::string phase = {};
@@ -497,6 +500,7 @@ protected:
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
     std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    std::unique_ptr<InterfaceTracking> interfaceTracking_;  // interfaceTrackingFvMesh
     // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
     // for a solid body).
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
@@ -519,10 +523,17 @@ protected:
     std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
+    Array<Vec3> UfOldOld_;               // and the level before (backward ddt)
+    int nOldUf_ = 0;                     // old levels of Uf stored (0..2)
     // The compressible solvers keep the face momentum rhoUf in Uf_ (created
     // by the solver once rho exists, written as rhoUf).
     bool momentumUf_ = false;
     Array<scalar> meshPhi_;  // swept volume / deltaT per face
+    // fvc::meshPhi(U) with a backward ddt(U): c meshPhi - c00 (previous
+    // step's meshPhi); empty when it equals meshPhi_ (Euler).
+    Array<scalar> meshPhiPrev_;
+    Array<scalar> meshPhiDdt_;
+    bool meshPhiBackward_ = false;
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;

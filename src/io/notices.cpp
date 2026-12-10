@@ -316,7 +316,8 @@ std::string join(const std::vector<std::string>& v) {
 
 }  // namespace
 
-void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh) {
+void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
+                      bool interfaceTracking) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -343,7 +344,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
                                 type == "dynamicOversetFvMesh";
-        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh");
+        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh") ||
+                               (interfaceTracking && type == "interfaceTrackingFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))
             refuse("dynamicMesh",
                    "constant/dynamicMeshDict selects a moving or changing mesh (" +

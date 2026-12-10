@@ -5,6 +5,7 @@
 // momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
 // pimpleFoam pEqn.H). Every field operation is a device kernel.
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/interface_tracking.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -249,7 +250,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
-    io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh);
+    io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
@@ -305,6 +306,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    // pimpleFoam makes its flux relative with the ddt scheme's mesh flux.
+    ctx_->setBackwardOnMovingMesh(setup_.interfaceTracking && !setup_.compressible);
     if (!procPatches.empty()) {
         ctx_->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
                                    procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),
@@ -856,7 +859,11 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic()) UfOld_ = Uf_.clone();
+    if (meshDynamic()) {
+        if (nOldUf_ >= 1) UfOldOld_ = std::move(UfOld_);
+        UfOld_ = Uf_.clone();
+        nOldUf_ = std::min(nOldUf_ + 1, 2);
+    }
     turbulence_->storeOldTimes();
     if (!UoldB_.empty()) UoldOldB_ = std::move(UoldB_);
     UoldB_ = U_->boundary().clone();
@@ -1055,7 +1062,8 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
     const fv::volVectorField& U = *U_;
     const fv::DdtScheme ddtU = transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
-        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 && nOldPhi_ >= 2;
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 && nOldPhi_ >= 2 &&
+                              (!meshDynamic() || nOldUf_ >= 2);
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
         const scalar rDt = scalar(1) / dt;
@@ -1086,16 +1094,24 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
         const Vec3* uoob = backward ? UoldOldB_.data() : uob;
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
-        Array<scalar> phiUf0;
+        Array<scalar> phiUf0, phiUf00;
         if (meshDynamic()) {
-            if (backward || cn) io::refuse("dynamicMesh", "ddt(U): only Euler is supported on a moving mesh so far");
+            if (cn) io::refuse("dynamicMesh", "ddt(U): Crank-Nicolson on a moving mesh is not supported yet");
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
+            if (backward) {
+                // backward: Uf's level before, through the current faces too
+                phiUf00 = Array<scalar>(nf);
+                const Vec3* uf00 = UfOldOld_.data();
+                scalar* p00 = phiUf00.data();
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) { p00[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf00[f]) : scalar(0); });
+            }
         }
         const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
-        const scalar* poo = backward ? phiOldOld_.data() : po;
+        const scalar* poo = backward ? (meshDynamic() ? phiUf00.data() : phiOldOld_.data()) : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
         // Faces of patches where U fixes the value, and cyclicAMI faces,

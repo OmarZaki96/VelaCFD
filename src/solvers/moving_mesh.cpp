@@ -30,6 +30,7 @@
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/interface_tracking.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 
 namespace vela::solvers {
@@ -97,6 +98,18 @@ void IncompressibleSolver::setupMeshMotion() {
                 laplacianMotion_ =
                     LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
             }
+            if (motion_->interfaceTracking()) {
+                if (!laplacianMotion_ || motion_->solver() != "velocityLaplacian")
+                    io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only the velocityLaplacian motion "
+                                                    "solver is supported yet");
+                if (turbulenceProps_ && turbulenceProps_->simulationType != "laminar")
+                    io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only laminar flow is supported yet");
+                if (nuIsField_)
+                    io::refuse("interfaceTracking", "interfaceTrackingFvMesh: only a Newtonian fluid is supported yet");
+                interfaceTracking_ = std::make_unique<InterfaceTracking>(
+                    *motion_, case_, transportProps_->dict, *movedMesh_, ctx_->patches(), ctx_->mesh().polyFaces(),
+                    startTimeName_, nu_, log_);
+            }
             log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description())
                  << "\n\n";
         }
@@ -131,7 +144,7 @@ void IncompressibleSolver::setupMeshMotion() {
 }
 
 void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign) {
-    const scalar* m = meshPhi_.data();
+    const scalar* m = meshPhiBackward_ ? meshPhiDdt_.data() : meshPhi_.data();
     scalar* ph = phi.values().data();
     parallel_for(phi.values().size(), VELA_LAMBDA(label f) { ph[f] -= sign * m[f]; });
 }
@@ -144,6 +157,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     if (newStep) {
         stepStartPoints_ = movedMesh_->points;
         motionTimeIndex_ = time_->timeIndex();
+        meshPhiPrev_ = meshPhi_.clone();
     }
     const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
     MotionSolveServices services;
@@ -191,6 +205,15 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     } else if (motion_->bodyMotion()) {
         moveBodies(newStep);
     } else if (laplacianMotion_) {
+        if (interfaceTracking_) {
+            // The free-surface points follow the flux through the surface.
+            const fv::DdtScheme ddtU = schemes_.ddt("ddt(U)");
+            const double dt0 = time_->deltaT0();
+            const double c = ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2
+                                 ? 1.0 + dt / (dt + dt0)
+                                 : 1.0;
+            interfaceTracking_->setSurfaceMotion(*movedMesh_, phi_->values().toHost(), dt, c, *laplacianMotion_);
+        }
         movedMesh_->points =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
     } else {
@@ -215,6 +238,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         ctx_->meshMoved();
     }
     if (turbulence_) turbulence_->meshMoved();
+    if (interfaceTracking_) interfaceTracking_->meshMoved(*movedMesh_, *U_, *p_);
 
     // meshPhi = swept volume / deltaT (zero on empty faces).
     const fv::FvView v = ctx_->view();
@@ -223,7 +247,24 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         const scalar* sv = mesh_->sweptVolumes().data();
         scalar* m = meshPhi_.data();
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? sv[f] * rDt : scalar(0); });
-        meshPhiHost_ = meshPhi_.toHost();
+        // fvc::meshPhi(U): the backward scheme combines this step's and the
+        // previous step's swept volumes (the written meshPhi stays the
+        // swept volume / deltaT).
+        const fv::DdtScheme ddtU = schemes_.ddt("ddt(U)");
+        meshPhiBackward_ = ddtU.kind == fv::DdtScheme::Kind::backward && U_->nOldTimes() >= 2 &&
+                           meshPhiPrev_.size() == meshPhi_.size();
+        if (meshPhiBackward_) {
+            const double dt0 = time_->deltaT0();
+            const scalar c = static_cast<scalar>(1.0 + dt / (dt + dt0));
+            const scalar c00 = static_cast<scalar>(dt * dt / (dt0 * (dt + dt0)));
+            if (meshPhiDdt_.size() != meshPhi_.size()) meshPhiDdt_ = Array<scalar>(ctx_->nFaces());
+            const scalar* m0 = meshPhiPrev_.data();
+            scalar* md = meshPhiDdt_.data();
+            parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { md[f] = c * m[f] - c00 * m0[f]; });
+            meshPhiHost_ = meshPhiDdt_.toHost();
+        } else {
+            meshPhiHost_ = meshPhi_.toHost();
+        }
     }
 
     // movingWallVelocity: Up = (Cf - Cf0)/deltaT with its normal component
@@ -411,6 +452,8 @@ void IncompressibleSolver::writeMovedPoints() const {
     const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
     io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
                     case_.control().writeOptions());
+    if (interfaceTracking_)
+        interfaceTracking_->write(tdir, io::timeName(time_->value(), case_.control()), case_.control().writeOptions());
     writeBodyState();
 }
 

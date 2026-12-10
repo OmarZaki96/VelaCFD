@@ -34,6 +34,9 @@ struct FvMeshView {
     // Cell volumes at the old time level: those before the last
     // FvMesh::movePoints, the same array as V on a static mesh.
     const scalar* V0{nullptr};  // nCells
+    // Cell volumes two time levels back (backward ddt on a moving mesh):
+    // V0 before the last new-step move, V on a static mesh.
+    const scalar* V00{nullptr};  // nCells
 
     // Linear interpolation weight of the owner value: phi_f = w*phi_O + (1-w)*phi_N.
     // Boundary faces: 1.
@@ -148,7 +151,7 @@ private:
     Array<label> owner_, neighbour_;
     Array<Vec3> Sf_, Cf_, C_;
     Array<scalar> magSf_, V_, weights_, deltaCoeffs_, nonOrthDeltaCoeffs_;
-    Array<scalar> V0_, sweptVolumes_;
+    Array<scalar> V0_, V00_, sweptVolumes_;
     std::vector<Vec3> oldFaceCentres_;
     std::vector<label> polyFace_;
     bool moving_ = false;

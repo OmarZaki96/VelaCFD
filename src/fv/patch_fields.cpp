@@ -11,6 +11,7 @@
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::fv {
@@ -667,6 +668,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "pressureInletOutletParSlipVelocity",
             "fixedNormalInletOutletVelocity",
             "waveSurfacePressure (potentialFreeSurfaceFoam)",
+            "freeSurfacePressure, freeSurfaceVelocity (interfaceTrackingFvMesh)",
             "fluxCorrectedVelocity",
             "flowRateInletVelocity",
             "interstitialInletVelocity (DPMFoam, MPPICFoam)",
@@ -845,6 +847,25 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "fixedFluxPressure") {
         if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
+    }
+    // interfaceTrackingFvMesh's free surface: the gradient (velocity) and
+    // the value (pressure) are set by the solver at each mesh update
+    // (solvers::InterfaceTracking). The pressure starts at pa.
+    if (t == "freeSurfaceVelocity") {
+        if constexpr (!std::is_same_v<T, Vec3>) wrongRank<T>(t, p, "vector");
+        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
+        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
+    }
+    if (t == "freeSurfacePressure") {
+        if constexpr (!std::is_same_v<T, scalar>) wrongRank<T>(t, p, "scalar");
+        if (!spec.dict || !spec.dict->found("pa"))
+            throw std::runtime_error("patch " + p.name + ": freeSurfacePressure needs pa");
+        if (spec.value.empty()) {
+            const std::vector<double> pa = io::readPatchEntry(*spec.dict, "pa", 1, static_cast<std::size_t>(p.size));
+            spec.value.resize(pa.size());
+            for (std::size_t k = 0; k < pa.size(); ++k) spec.value[k] = FieldTraits<T>::uniform(static_cast<scalar>(pa[k]));
+        }
+        return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
     }
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||

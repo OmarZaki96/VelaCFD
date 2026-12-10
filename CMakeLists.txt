@@ -166,6 +166,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/laplacian_motion.cpp
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
+  src/solvers/interface_tracking.cpp
   src/solvers/sixdof_motion.cpp
   src/solvers/body_motion.cpp
   src/solvers/rigid_body_motion.cpp

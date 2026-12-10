@@ -170,6 +170,10 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     if (newTimeStep || !moving_) {
         oldFaceCentres_ = geometry_.faceCentres;
         if (V0_.size() != V_.size()) V0_ = Array<scalar>(V_.size());
+        if (V00_.size() != V_.size()) V00_ = Array<scalar>(V_.size());
+        // V00 <- V0 (the volumes before the first move on the first one)
+        if (V_.size() > 0)
+            mem::copyBackendToBackend(V00_.data(), moving_ ? V0_.data() : V_.data(), sizeof(scalar) * V_.size());
         if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
     }
 
@@ -207,6 +211,7 @@ FvMeshView FvMesh::view() const {
     v.C = C_.data();
     v.V = V_.data();
     v.V0 = moving_ ? V0_.data() : V_.data();
+    v.V00 = moving_ ? V00_.data() : V_.data();
     v.weights = weights_.data();
     v.deltaCoeffs = deltaCoeffs_.data();
     v.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();

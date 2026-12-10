@@ -10,6 +10,7 @@
 #include <set>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_matrix.hpp"
@@ -382,6 +383,22 @@ public:
                                 bool finalIter, const MotionSolveServices& services) override;
     std::vector<io::FieldData> writeData() const override;
     std::string description() const override;
+    bool setFixedPointValues(label patchi, const std::vector<label>& points, const std::vector<Vec3>& values) override {
+        if constexpr (!kVector) {
+            return false;
+        } else {
+            if (patchi < 0 || static_cast<std::size_t>(patchi) >= pointPatches_.size()) return false;
+            PointPatch& pp = pointPatches_[static_cast<std::size_t>(patchi)];
+            if (pp.type != "fixedValue") return false;
+            std::unordered_map<label, std::size_t> at;
+            for (std::size_t k = 0; k < pp.points.size(); ++k) at[pp.points[k]] = k;
+            for (std::size_t k = 0; k < points.size(); ++k) {
+                const auto it = at.find(points[k]);
+                if (it != at.end()) pp.value[it->second] = values[k];
+            }
+            return true;
+        }
+    }
     void setSolidBody(const fv::MeshMotion& m) {
         solidBody_ = &m;
         solverName_ = "solidBodyDisplacementLaplacian";

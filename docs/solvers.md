@@ -486,10 +486,43 @@ solver's initial guess, the cell motion field; with `adjustTimeStep` the
 time step continues from `<time>/uniform/time` (this holds for every
 solver).
 
+### Free-surface tracking (interfaceTrackingFvMesh)
+
+`dynamicFvMesh interfaceTrackingFvMesh;` moves a free-surface patch with
+the flow, as in the `contactAngleCavity` tutorial: run `blockMesh` and
+`makeFaMesh` with OpenFOAM (VelaCFD reads the finite-area patch from
+`constant/faMesh`), then `vela`. The surface is followed through control
+points that move with the relative flux through each surface face; the
+surface points are rebuilt from them, meeting the walls at the angle in
+`0/contactAngle`, and the velocityLaplacian motion solver moves the rest of
+the mesh. `U` on the surface is `freeSurfaceVelocity` (the tangential
+stress-free and continuity conditions) and `p` is `freeSurfacePressure`
+(`pa`, surface tension `sigma` from `transportProperties`, gravity from
+`constant/g`). Each written time also holds `Us`, `controlPoints`,
+`fsNetPhi` and `contactAngle`. The `backward` time scheme works on moving
+meshes (also for the other motion solvers), with OpenFOAM's mesh flux for
+the relative flux.
+
+Checked against OpenFOAM v1912 on the tutorial (fields agree to about 1e-8
+after 50 steps; the whole 0.2 s run to OpenFOAM's 6 written digits) and on a
+sloshing variant with a 90 degree contact angle (about 1e-11). OpenFOAM
+starts the two end control points about 6e-12 off the face centres for
+reasons not matched, which is the 1e-8.
+
+Only two-dimensional surfaces with uniform spacing, `motionDir` (not
+`normalMotionDir`), empty `fixedFreeSurfacePatches` and
+`pointNormalsCorrectionPatches`, laminar Newtonian flow and the
+velocityLaplacian motion solver; other set-ups are refused with
+`[interfaceTracking]`. Restarts (a start time with `Us`) are refused for now:
+the first step after one still differs from OpenFOAM's.
+Put the library in `dynamicMeshDict` (`dynamicFvMeshLibs
+(interfaceTrackingFvMesh);`) rather than `libs` in `controlDict` to run with
+`-strict`.
+
 Not yet: the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
-functions, time-varying `omega`, `backward` and `CrankNicolson`
-time schemes and `cyclicACMI` patches on a moving mesh,
+functions, the `CrankNicolson`
+time scheme and `cyclicACMI` patches on a moving mesh,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 

@@ -278,12 +278,17 @@ public:
     // Counts the mesh moves, for objects that cache geometry (wedge
     // transforms).
     long meshMoves() const { return meshMoves_; }
+    // Solvers that make their flux relative with the backward scheme's
+    // mesh flux allow fvm::ddt backward on a moving mesh.
+    void setBackwardOnMovingMesh(bool b) { backwardMoving_ = b; }
+    bool backwardOnMovingMesh() const { return backwardMoving_; }
     // Overset meshes (vela/fv/overset.hpp): set by the overset solvers.
     void setOverset(std::shared_ptr<Overset> o) { overset_ = std::move(o); }
     const Overset* overset() const { return overset_.get(); }
 
 private:
     long meshMoves_ = 0;
+    bool backwardMoving_ = false;
     std::shared_ptr<Overset> overset_;
     void buildAddressing();
     const FvMesh& mesh_;

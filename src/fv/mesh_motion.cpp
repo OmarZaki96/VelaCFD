@@ -360,6 +360,7 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("dynamicRefineFvMesh"))
         return nullptr;
     io::notices().watch(dict, "constant/dynamicMeshDict");
+    dict.findEntry("dynamicFvMeshLibs");  // libraries: nothing to load
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
     if (type == "staticFvMesh") return nullptr;
     if (type == "dynamicMultiMotionSolverFvMesh") {
@@ -451,11 +452,13 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         // dynamicOversetFvMesh reads nothing from it, so an empty one is
         // used (entries in it stay unread and are reported).
         dict.findDict(type + "Coeffs");
+    } else if (type == "interfaceTrackingFvMesh") {
+        m->interfaceTracking_ = true;
     } else if (type != "dynamicMotionSolverFvMesh") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
                                       " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
-                                      "dynamicMultiMotionSolverFvMesh and, with the overset solvers, "
-                                      "dynamicOversetFvMesh are)");
+                                      "dynamicMultiMotionSolverFvMesh, interfaceTrackingFvMesh and, with the "
+                                      "overset solvers, dynamicOversetFvMesh are)");
     }
     m->parse(dict, mesh, extras);
     return m;
