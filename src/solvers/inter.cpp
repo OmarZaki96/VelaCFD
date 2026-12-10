@@ -662,8 +662,12 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
     const scalar rDt = scalar(1) / dt;
     fv::volScalarField& alpha1 = *alpha1_;
-    const fv::surfaceScalarField& phi = *phi_;
+    // MPPICInterFoam transports alpha1 with the carrier flux alphaPhic.
+    const fv::surfaceScalarField& phi = alphaFlux_ ? *alphaFlux_ : *phi_;
     const std::string aName = alpha1.name();
+    // MPPICInterFoam: alphac is the density of MULES.
+    const scalar* mRho = mulesRho_ ? mulesRho_->data() : nullptr;
+    const scalar* mRho0 = mulesRho0_ ? mulesRho0_->data() : nullptr;
 
     // Interface compression coefficient phic = cAlpha |phi/|Sf|| (+ the
     // optional isotropic and shear parts), zero on boundary faces.
@@ -746,7 +750,17 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         fv::DivScheme upwind;
         upwind.interp.kind = fv::Interp::upwind;
         fv::fvScalarMatrix eqn = fv::fvm::div(phiCN, alpha1, upwind);
+        // MPPICInterFoam: - fvm::Sp(fvc::ddt(alphac) + fvc::div(phiCN), alpha1).
+        Array<scalar> carrierSp;
+        if (mRho) {
+            const auto divPhi = fv::fvc::div(phiCN);
+            carrierSp = Array<scalar>(nc);
+            scalar* o = carrierSp.data();
+            const scalar* dp = divPhi.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (mRho[c] - mRho0[c]) + dp[c]; });
+        }
         {
+            const scalar* csp = mRho ? carrierSp.data() : nullptr;
             scalar* D = eqn.ldu().diag().data();
             scalar* S = eqn.source().data();
             const scalar* a0 = alphaOld_.data();
@@ -760,6 +774,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     const scalar V = v.m.V[c];
                     D[c] += r * V;
                     S[c] += r * a0[c] * v.m.V0[c];  // V0 is V on a static mesh
+                    if (csp) D[c] -= V * csp[c];
                     if (sp) {
                         D[c] -= (sp[c] + du[c]) * V;
                         S[c] += V * su[c];
@@ -775,7 +790,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             log_ << "Applying the previous iteration compression flux\n";
             log_ << "MULES: Correcting " << aName << "\n";
             fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, alphaMax_, 0, mulesControls_,
-                               alphaRDeltaT());
+                               alphaRDeltaT(), nullptr, nullptr, mRho);
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c0 = alphaPhiCorr0_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += c0[f]; });
@@ -879,9 +894,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = -sp[c] * ai[c]; });
                 }
                 fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
-                                   Sp.data(), SuC.data());
+                                   Sp.data(), SuC.data(), mRho);
             } else {
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT());
+                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
+                                   nullptr, nullptr, mRho);
             }
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c = corr.values().data();
@@ -915,10 +931,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = su[c] + du[c] * minS(ai[c], scalar(1)); });
                 }
                 fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, alphaMax_, 0, mulesControls_,
-                                         alphaRDeltaT(), Sp.data(), SuE.data());
+                                         alphaRDeltaT(), Sp.data(), SuE.data(), mRho, mRho0);
             } else {
                 fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, alphaMax_, 0, mulesControls_,
-                                         alphaRDeltaT());
+                                         alphaRDeltaT(), nullptr, nullptr, mRho, mRho0);
             }
         }
         oneMinus(*alpha2_, alpha1);
@@ -1131,7 +1147,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
 
 // ============================================================== pressure
 
-void InterSolver::correctPhiInitial() {
+void InterSolver::correctPhiInitial(bool logContinuity) {
     // CorrectPhi(U, phi, p_rgh, rAUf = 1, divU = 0): pcorr is fixed (zero)
     // where p_rgh fixes the value and zero-gradient elsewhere.
     const fv::FvContext& ctx = *ctx_;
@@ -1166,7 +1182,7 @@ void InterSolver::correctPhiInitial() {
             parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { ph[f] -= b[f]; });
         }
     }
-    continuityErrors();
+    if (logContinuity) continuityErrors();
 }
 
 // ============================================================== time loop

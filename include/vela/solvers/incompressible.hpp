@@ -43,6 +43,10 @@ class FluidThermo;
 class Chemistry;
 }  // namespace vela::thermo
 
+namespace vela::lagrangian {
+struct ImplicitPackingData;
+}
+
 namespace vela::solvers {
 
 class LaplacianMotion;
@@ -147,6 +151,8 @@ struct PressureCorrectorOptions {
     // limits applied after the continuity equation.
     bool parcelPRgh = false;
     const scalar* Srho = nullptr;
+    // ... and fvOptions(psi, p_rgh, rho.name()) (scalarSemiImplicitSource).
+    bool rhoOptions = false;
     // rhoReactingBuoyantFoam's p_rgh corrector: no reference level, and
     // correctRho, dpdt and the continuity equation after the solution.
     bool reactingBuoyant = false;
@@ -155,6 +161,18 @@ struct PressureCorrectorOptions {
     // the pressure solution, Srho added after the laplacian, no pressure
     // limits, and the "rho min/max" log line.
     bool sprayP = false;
+    // coalChemistryFoam's pEqn.H: sprayFoam's without the density clipping
+    // and relaxation, the trailing p.relax and the "rho min/max" line.
+    bool coalP = false;
+    // simpleReactingParcelFoam's pEqn.H (steady): psip0, Srho after the
+    // laplacian, no flux adjustment or reference level, then p.relax,
+    // thermo.correctRho(psi*p - psip0) (unclipped), continuity errors, U,
+    // rho = thermo.rho() clipped to rhoMin / rhoMax and relaxed, and the
+    // "p min/max" log line.
+    bool simpleParcel = false;
+    // simpleCoalParcelFoam's pEqn.H: simpleParcel's with thermo.rho() -=
+    // psi*p before and += psi*p after the solution instead of correctRho.
+    bool simpleCoal = false;
 };
 
 // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
@@ -189,6 +207,11 @@ public:
     virtual ~IncompressibleSolver();
 
     // Runs the time / iteration loop to the end. Returns 0 on success.
+    // MPPIC clouds (DPMFoam, MPPICInterFoam): the finite-volume part of the
+    // implicit packing model (PackingModels::Implicit), with the carrier
+    // density rhoc. Public for nvcc device lambdas.
+    void mppicImplicitPacking(lagrangian::ImplicitPackingData& d, const fv::volScalarField& rhoc,
+                              const std::string& cloudName);
     virtual int run() = 0;
 
     // Public only because it holds extended __device__ lambdas (nvcc
@@ -281,6 +304,8 @@ public:
     scalar cellValue(const fv::volScalarField& f, label cell) const;
     // Logs the continuity errors of phi (continuityErrs.H).
     void continuityErrors();
+    // The continuity errors printed after CorrectPhi (DPMDyMFoam: its own).
+    virtual void correctPhiContinuityErrors() { continuityErrors(); }
 
     void storeOldTimes();
     // Crank-Nicolson history of the pressure equation's flux correction
@@ -429,6 +454,10 @@ protected:
         bool readP = true;
         // phi is written with U (boundaryFoam's phi is never written).
         bool writePhi = true;
+        // Moving meshes: write Uf (solvers without a mesh-face velocity do not).
+        bool writeUf = true;
+        // The file name of the mesh-face velocity (DPMDyMFoam: Ucf).
+        std::string ufName = "Uf";
         // The solved velocity field (SRF solvers: Urel).
         std::string velocityName = "U";
         // The derived solver creates the momentum transport model itself

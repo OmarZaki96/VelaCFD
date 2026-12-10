@@ -138,7 +138,7 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
         const std::string yn = Yi.name();
         // ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff, Yi) == R(Yi) + fvOptions(rho, Yi)
         fv::fvScalarMatrix eqn(Yi);
-        addRhoDdt(eqn, Yi);
+        if (transient_) addRhoDdt(eqn, Yi);  // steady solvers (simpleReactingParcelFoam) have none
         eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
         eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(" + dn + "," + yn + ")"),
                                   schemes_.grad("grad(" + yn + ")"));
@@ -225,7 +225,22 @@ void CompressibleSolver::correctReaction() {
             });
         chemistry_->solve(tauStar.data());
     } else {
-        chemistry_->solve(static_cast<scalar>(time_->deltaT()));
+        if (lts_) {
+            // laminar::correct with localEuler: the cell's 1/rDeltaT, capped
+            // by maxIntegrationTime when the model's coeffs give one.
+            Array<scalar> dtc(nc);
+            scalar* o = dtc.data();
+            const scalar* rd = rDeltaT_.data();
+            const scalar mt = chem_.maxIntegrationTime;
+            parallel_for(
+                nc, VELA_LAMBDA(label i) {
+                    const scalar t = scalar(1) / rd[i];
+                    o[i] = mt >= 0 && mt < t ? mt : t;
+                });
+            chemistry_->solve(dtc.data());
+        } else {
+            chemistry_->solve(static_cast<scalar>(time_->deltaT()));
+        }
         if (model == "PaSR") {
             // PaSR::correct: kappa = tc/(tc + tk), tk = Cmix sqrt(muEff/rho/epsilon).
             const fv::volScalarField me = muEff();

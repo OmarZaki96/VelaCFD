@@ -370,8 +370,13 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 // chemkinToFoam does, at full precision; relative names are
                 // relative to this file's directory.
                 const auto chemkinPath = [&](const std::string& key) {
+                    // Names starting with a case tag or $FOAM_CASE are the
+                    // case's (even for a relative case directory such as
+                    // "-case ."); other relative names are this file's.
+                    const std::string raw = s.dict.get<std::string>(key);
                     std::string f = path(key);
-                    if (!f.empty() && f[0] != '/') f = (std::filesystem::path(s.file).parent_path() / f).string();
+                    if (!f.empty() && f[0] != '/' && f == raw)
+                        f = (std::filesystem::path(s.file).parent_path() / f).string();
                     return f;
                 };
                 const bool newFormat = s.dict.getOrDefault<bool>("newFormat", false);

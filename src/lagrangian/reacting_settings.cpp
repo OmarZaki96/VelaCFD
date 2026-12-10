@@ -3,6 +3,7 @@
 #include "vela/lagrangian/reacting_settings.hpp"
 
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 
 #include "vela/io/notices.hpp"
@@ -61,13 +62,135 @@ std::vector<CompositionPhase> readPhases(const io::Dictionary& coeffs, const std
     return phases;
 }
 
+// phaseProperties::reorder: the phase's components become `names` (all of
+// them, in that order); a component that is not among them is an error.
+void reorderPhase(CompositionPhase& ph, const std::vector<std::string>& names, const std::string& what,
+                  const std::string& rel) {
+    if (ph.names.empty()) return;
+    std::vector<double> Y(names.size(), 0.0);
+    for (std::size_t i = 0; i < ph.names.size(); ++i) {
+        std::size_t j = 0;
+        while (j < names.size() && names[j] != ph.names[i]) ++j;
+        if (j == names.size())
+            refuse("compositionModel", rel + ": " + ph.names[i] + " is not one of the thermophysicalProperties " + what);
+        Y[j] = ph.Y0[i];
+    }
+    ph.names = names;
+    ph.Y0 = Y;
+    ph.carrierIds.assign(names.size(), -1);
+}
+
+// solidMixtureProperties: built-in solids, and dictionaries that override
+// their values (solidProperties::readIfPresent).
+void readSolids(const io::Dictionary& sd, ReactingSettings& s, const std::string& rel) {
+    for (const std::string& k : sd.keys()) {
+        SolidProps p;
+        auto builtInProps = [&]() {
+            if (k == "C" || k == "ash") return SolidProps{2010, 710, 0.04, 0.0, 1.0, 12.011};
+            if (k == "CaCO3") return SolidProps{2710, 850, 1.3, 0.0, 1.0, 100.086};
+            refuse("solids", rel + ": solid " + k + " (built-in: C, ash, CaCO3; others need defaultCoeffs no)");
+            return SolidProps{};
+        };
+        if (const io::Dictionary* d = sd.findDict(k)) {
+            if (d->found("defaultCoeffs")) {
+                // solidProperties::New: defaultCoeffs yes, the built-in
+                // solid; no, every property from <name>Coeffs (or the
+                // dictionary itself), Hf included.
+                if (d->get<bool>("defaultCoeffs")) {
+                    p = builtInProps();
+                } else {
+                    const io::Dictionary* c = d->findDict(k + "Coeffs");
+                    const io::Dictionary& cd = c ? *c : *d;
+                    p.rho = cd.get<double>("rho");
+                    p.Cp = cd.get<double>("Cp");
+                    p.kappa = cd.found("kappa") ? cd.get<double>("kappa") : cd.get<double>("K");
+                    p.Hf = cd.get<double>("Hf");
+                    p.emissivity = cd.get<double>("emissivity");
+                    p.W = cd.get<double>("W");
+                }
+            } else {
+                p = builtInProps();
+                p.rho = d->getOrDefault<double>("rho", p.rho);
+                p.Cp = d->getOrDefault<double>("Cp", p.Cp);
+                p.kappa = d->getOrDefault<double>("kappa", d->getOrDefault<double>("K", p.kappa));
+                if (d->found("Hf")) d->findEntry("Hf")->markUsed();  // v1912 reads "Hf_"
+                p.emissivity = d->getOrDefault<double>("emissivity", p.emissivity);
+                p.W = d->getOrDefault<double>("W", p.W);
+            }
+        } else {
+            p = builtInProps();
+            if (const io::Entry* e = sd.findEntry(k)) e->markUsed();
+        }
+        if (s.solids.size() >= static_cast<std::size_t>(kMaxSolids)) refuse("solids", rel + ": too many solids");
+        s.solidNames.push_back(k);
+        s.solids.push_back(p);
+    }
+}
+
+// ReactingHeterogeneousCloud: heterogeneousReactingModel (none or
+// MUCSheterogeneousRate) and the checks of ReactingHeterogeneousCloud::
+// checkParcelProperties (solid parcels only, no liquids).
+void readHeterogeneous(ReactingSettings& s, const io::Dictionary& sm, const io::Dictionary& cp,
+                       const CompositionPhase& sp, const std::string& rel) {
+    HeterogeneousSettings& h = s.hetero;
+    if (s.YMixture0[static_cast<std::size_t>(s.idSolid)] != 1.0 ||
+        s.YMixture0[static_cast<std::size_t>(s.idGas)] != 0.0 ||
+        s.YMixture0[static_cast<std::size_t>(s.idLiquid)] != 0.0)
+        refuse("compositionModel", rel + ": heterogeneous parcels must be all solid (YSolidTot0 1)");
+    if (!s.liquids.names.empty())
+        refuse("compositionModel", rel + ": heterogeneous clouds cannot have thermophysicalProperties liquids");
+    const std::string m = sm.getOrDefault<std::string>("heterogeneousReactingModel", "none");
+    if (m == "none") {
+        h.nF = 0;
+        if (cp.found("hRetentionCoeff")) cp.findEntry("hRetentionCoeff")->markUsed();
+        return;
+    }
+    if (m != "MUCSheterogeneousRate")
+        refuse("heterogeneousReactingModel",
+               rel + ": heterogeneous reacting model " + m + " (none, MUCSheterogeneousRate)");
+    h.model = 1;
+    // Demand-driven constants, read once the model runs.
+    h.hRetentionCoeff = cp.get<double>("hRetentionCoeff");
+    if (h.hRetentionCoeff < 0 || h.hRetentionCoeff > 1)
+        refuse("hRetentionCoeff", rel + ": hRetentionCoeff must be in the range 0 to 1");
+    const io::Dictionary& c = sm.subDict(m + "Coeffs");
+    h.nF = c.getOrDefault<int>("nF", 1);
+    h.D12 = c.get<double>("D12");
+    h.epsilon = c.get<double>("epsilon");
+    h.gamma = c.get<double>("gamma");
+    h.sigma = c.get<double>("sigma");
+    h.E = c.get<double>("E");
+    h.A = c.get<double>("A");
+    h.Aeff = c.get<double>("Aeff");
+    h.Ea = c.get<double>("Ea");
+    h.nuFuel = c.get<double>("nuFuel");
+    h.nuOx = c.get<double>("nuOx");
+    h.nuProd = c.get<double>("nuProd");
+    // The O2 entry is never read (the carrier specie is named O2).
+    if (c.found("O2")) c.findEntry("O2")->markUsed();
+    auto local = [&](const std::string& key) {
+        const std::string n = c.get<std::string>(key);
+        for (std::size_t i = 0; i < sp.names.size(); ++i)
+            if (sp.names[i] == n) return static_cast<int>(i);
+        refuse("heterogeneousReactingModel", rel + ": " + key + " " + n + " is not a solid parcel component");
+        return -1;
+    };
+    h.fuel = local("fuel");
+    h.prod = local("product");
+    if (h.nF < 1 || h.fuel >= h.nF)
+        refuse("heterogeneousReactingModel", rel + ": nF must be larger than the fuel's solid index");
+}
+
+bool switchOn(const std::string& v) { return v == "on" || v == "true" || v == "yes" || v == "y" || v == "1"; }
+
 }  // namespace
 
 int ReactingSettings::nY() const {
     if (kind == CloudKind::reacting) return phases.empty() ? 0 : static_cast<int>(phases[0].names.size());
-    if (kind == CloudKind::reactingMultiphase) {
+    if (kind == CloudKind::reactingMultiphase || kind == CloudKind::heterogeneous) {
         int n = 3;
         for (const CompositionPhase& p : phases) n += static_cast<int>(p.names.size());
+        if (kind == CloudKind::heterogeneous) n += hetero.nF;
         return n;
     }
     return 0;
@@ -90,14 +213,17 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     ReactingSettings s;
     s.kind = kind;
     s.spray = spray;
+    const bool thermoOnly = kind == CloudKind::thermo;
     const io::Dictionary& cp = dict.subDict("constantProperties");
     s.T0 = cp.get<double>("T0");
     s.Cp0 = cp.get<double>("Cp0");
     s.TMin = cp.getOrDefault<double>("TMin", 200.0);
     s.TMax = cp.getOrDefault<double>("TMax", 5000.0);
-    s.pMin = cp.getOrDefault<double>("pMin", 1000.0);
-    s.minParcelMass = cp.getOrDefault<double>("minParcelMass", 1e-15);
-    s.constantVolume = cp.get<bool>("constantVolume");
+    if (!thermoOnly) {
+        s.pMin = cp.getOrDefault<double>("pMin", 1000.0);
+        s.minParcelMass = cp.getOrDefault<double>("minParcelMass", 1e-15);
+        s.constantVolume = cp.get<bool>("constantVolume");
+    }
 
     const io::Dictionary& sol = dict.subDict("solution");
     if (const io::Dictionary* ig = sol.findDict("integrationSchemes")) {
@@ -111,15 +237,27 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         const io::Dictionary& sch = st->subDict("schemes");
         s.hSemiImplicit = readScheme(sch, "h", s.hCoeff, rel);
         // Both schemes are supported (the cloud applies them).
-        (void)readScheme(sch, "rho", s.rhoCoeff, rel);
-        (void)readScheme(sch, "Yi", s.YiCoeff, rel);
+        if (!thermoOnly) {
+            (void)readScheme(sch, "rho", s.rhoCoeff, rel);
+            (void)readScheme(sch, "Yi", s.YiCoeff, rel);
+        }
+        // The radiation sources are only relaxed (steady clouds) and scaled.
+        double rc = 1;
+        (void)readScheme(sch, "radiation", rc, rel);
     }
-    if (sol.getOrDefault<bool>("radiation", false) || dict.getOrDefault<bool>("radiation", false))
-        refuse("radiation", rel + ": cloud radiation is not supported yet");
+    if (sol.getOrDefault<bool>("radiation", false))
+        refuse("radiation", rel + ": solution radiation is not supported (subModels radiation on is)");
 
     const io::Dictionary& sm = dict.subDict("subModels");
-    if (const std::string r = sm.getOrDefault<std::string>("radiation", "off"); r != "off" && r != "false")
-        refuse("radiation", rel + ": cloud radiation is not supported yet");
+    // ThermoCloud: subModels radiation (on/off) and the parcels' radiation
+    // constants epsilon0 and f0.
+    if (sm.found("radiation")) {
+        s.radiation = switchOn(sm.get<std::string>("radiation"));
+        if (s.radiation) {
+            s.epsilon0 = cp.get<double>("epsilon0");
+            s.f0 = cp.get<double>("f0");
+        }
+    }
 
     // Heat transfer.
     const std::string ht = sm.getOrDefault<std::string>("heatTransferModel", "none");
@@ -129,12 +267,11 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
     } else if (ht != "none") {
         refuse("heatTransferModel", rel + ": heat transfer model " + ht + " (none, RanzMarshall)");
     }
+    if (thermoOnly) return s;
 
-    // Liquids of the carrier thermo.
+    // Liquids and solids of the carrier thermo.
     if (const io::Dictionary* lq = thermoDict.findDict("liquids")) s.liquids = thermo::readLiquidMixture(*lq);
-    if (const io::Dictionary* sd = thermoDict.findDict("solids"); sd && !sd->keys().empty())
-        refuse("solids", rel + ": solid properties are not supported yet");
-
+    if (const io::Dictionary* sd = thermoDict.findDict("solids")) readSolids(*sd, s, rel);
     // Composition.
     const std::string cm = sm.get<std::string>("compositionModel");
     if (kind == CloudKind::reacting) {
@@ -164,14 +301,66 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         s.YMixture0[static_cast<std::size_t>(s.idSolid)] = c.get<double>("YSolidTot0");
         const double sum = s.YMixture0[0] + s.YMixture0[1] + s.YMixture0[2];
         if (std::fabs(sum - 1.0) > 1e-15) refuse("compositionModel", rel + ": the phase fractions do not sum to 1");
-        if (!s.phases[static_cast<std::size_t>(s.idSolid)].names.empty())
-            refuse("compositionModel", rel + ": solid parcel components are not supported yet");
-        auto noneModel = [&](const char* key) {
-            const std::string v = sm.getOrDefault<std::string>(key, "none");
-            if (v != "none") refuse(key, rel + ": " + key + " " + v + " is not supported yet (none)");
-        };
-        noneModel("devolatilisationModel");
-        noneModel("surfaceReactionModel");
+        // The solid phase becomes the thermo's solids, in their order
+        // (phaseProperties::reorder); the solid properties are indexed by
+        // the component.
+        CompositionPhase& sp = s.phases[static_cast<std::size_t>(s.idSolid)];
+        if (!sp.names.empty() && s.solidNames.empty())
+            refuse("solids", rel + ": the parcels' solid components need thermophysicalProperties solids");
+        reorderPhase(sp, s.solidNames, "solids", rel);
+        const CompositionPhase& gp = s.phases[static_cast<std::size_t>(s.idGas)];
+        if (kind == CloudKind::heterogeneous) readHeterogeneous(s, sm, cp, sp, rel);
+        CoalSettings& cs = s.coal;
+        // Devolatilisation (ReactingMultiphaseCloud only).
+        if (kind == CloudKind::reactingMultiphase) {
+        const std::string dv = sm.getOrDefault<std::string>("devolatilisationModel", "none");
+        if (dv == "constantRateDevolatilisation") {
+            cs.devol = 1;
+            cs.TDevol = cp.get<double>("TDevol");
+            cs.LDevol = cp.get<double>("LDevol");
+            const io::Dictionary& c = sm.subDict(dv + "Coeffs");
+            cs.residualCoeff = c.get<double>("residualCoeff");
+            // volatileData ( (name A0) ... )
+            std::string text = io::toString(c.lookupStream("volatileData"));
+            for (char& ch : text)
+                if (ch == '(' || ch == ')') ch = ' ';
+            std::istringstream in(text);
+            std::string name, a0;
+            while (in >> name >> a0) {
+                if (cs.nVolatile >= kMaxVolatiles) refuse("volatileData", rel + ": too many volatiles");
+                int id = -1;
+                for (std::size_t i = 0; i < gp.names.size(); ++i)
+                    if (gp.names[i] == name) id = static_cast<int>(i);
+                if (id < 0) refuse("volatileData", rel + ": volatile " + name + " is not a gas phase component");
+                cs.volatileGas[cs.nVolatile] = id;
+                cs.A0[cs.nVolatile] = std::stod(a0);
+                cs.YVolatile0[cs.nVolatile] =
+                    s.YMixture0[static_cast<std::size_t>(s.idGas)] * gp.Y0[static_cast<std::size_t>(id)];
+                ++cs.nVolatile;
+            }
+            if (cs.nVolatile == 0) refuse("volatileData", rel + ": no volatile components");
+        } else if (dv != "none") {
+            refuse("devolatilisationModel",
+                   rel + ": devolatilisation model " + dv + " (none, constantRateDevolatilisation)");
+        }
+        // Surface reaction.
+        const std::string sr = sm.getOrDefault<std::string>("surfaceReactionModel", "none");
+        if (sr == "COxidationKineticDiffusionLimitedRate") {
+            cs.surface = 1;
+            cs.hRetentionCoeff = cp.get<double>("hRetentionCoeff");
+            const io::Dictionary& c = sm.subDict(sr + "Coeffs");
+            cs.Sb = c.get<double>("Sb");
+            cs.C1 = c.get<double>("C1");
+            cs.C2 = c.get<double>("C2");
+            cs.E = c.get<double>("E");
+            for (std::size_t i = 0; i < sp.names.size(); ++i)
+                if (sp.names[i] == "C") cs.CsLocal = static_cast<int>(i);
+            if (cs.CsLocal < 0) refuse("surfaceReactionModel", rel + ": " + sr + " needs a solid component C");
+        } else if (sr != "none") {
+            refuse("surfaceReactionModel",
+                   rel + ": surface reaction model " + sr + " (none, COxidationKineticDiffusionLimitedRate)");
+        }
+        }
     }
     // The liquid phase's components must be liquids of the thermo, in the
     // same order (OpenFOAM indexes the liquid properties by the component).
@@ -213,8 +402,34 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
         if (kind != CloudKind::reacting)
             refuse("sprayCloud", rel + ": a spray cloud is a reacting (single phase) cloud");
         if (s.idLiquid < 0) refuse("compositionModel", rel + ": a spray cloud needs a liquid phase");
-        if (const std::string a = sm.getOrDefault<std::string>("atomizationModel", "none"); a != "none")
-            refuse("atomizationModel", rel + ": atomization model " + a + " is not supported yet (none)");
+        const std::string a = sm.getOrDefault<std::string>("atomizationModel", "none");
+        if (a == "blobsSheetAtomization") {
+            s.atomization = 1;
+            const io::Dictionary* c = sm.findDict("blobsSheetAtomizationCoeffs");
+            if (!c) refuse("atomizationModel", rel + ": blobsSheetAtomizationCoeffs not found");
+            s.BSB = c->get<double>("B");
+            s.BSangle = c->get<double>("angle");
+        } else if (a == "LISA") {
+            s.atomization = 2;
+            const io::Dictionary* c = sm.findDict("LISACoeffs");
+            if (!c) refuse("atomizationModel", rel + ": LISACoeffs not found");
+            s.LISACl = c->get<double>("Cl");
+            s.LISAcTau = c->get<double>("cTau");
+            (void)c->get<double>("Q");  // read, not used (v1912 uses rhoAv/rho)
+            s.LISAExp = c->get<double>("lisaExp");
+            std::vector<double> dir;
+            for (const io::Token& t : c->lookupStream("injectorDirection"))
+                if (t.isNumber()) dir.push_back(t.number());
+            if (dir.size() != 3) refuse("atomizationModel", rel + ": LISACoeffs/injectorDirection is not a vector");
+            // Vector::normalise: v/|v| (zero below ROOTVSMALL).
+            const double m = std::sqrt((dir[0] * dir[0] + dir[1] * dir[1]) + dir[2] * dir[2]);
+            for (int k = 0; k < 3; ++k) s.LISADir[k] = m < 1e-150 ? 0.0 : dir[static_cast<std::size_t>(k)] / m;
+            const std::string m2 = c->get<std::string>("SMDCalculationMethod");
+            s.LISASmd = m2 == "method1" ? 1 : 2;  // v1912: anything else is method2
+        } else if (a != "none") {
+            refuse("atomizationModel", rel + ": atomization model " + a +
+                                           " is not supported yet (none, blobsSheetAtomization, LISA)");
+        }
         const std::string b = sm.getOrDefault<std::string>("breakupModel", "none");
         if (b == "ReitzDiwakar") {
             s.breakup = 1;
@@ -230,14 +445,98 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
             }
             s.y0 = c->getOrDefault<double>("y0", 0.0);
             s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "TAB") {
+            // TAB: the oscillation equation is always solved; Comega, Cmu
+            // and WeCrit from TABCoeffs (defaults 8, 5, 12 without it).
+            s.breakup = 2;
+            const io::Dictionary* c = sm.findDict("TABCoeffs");
+            if (!c) refuse("breakupModel", rel + ": TABCoeffs not found");
+            if (c->found("solveOscillationEq")) c->findEntry("solveOscillationEq")->markUsed();
+            s.TABComega = c->get<double>("Comega");
+            s.TABCmu = c->get<double>("Cmu");
+            s.TABtwoWeCrit = 2 * c->get<double>("WeCrit");
+            const std::string m = c->get<std::string>("SMDCalculationMethod");
+            s.smdMethod = m == "method1" ? 1 : 2;  // v1912: anything else is method2 (with a warning)
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "ETAB") {
+            // ETAB: the TAB equation with Comega, Cmu and WeCrit from
+            // TABCoeffs when the subModels dictionary has one (defaults 8,
+            // 5 and 2 WeCrit = 12 otherwise); k1, k2, WeTransition from
+            // ETABCoeffs unless defaultCoeffs.
+            s.breakup = 3;
+            const io::Dictionary* c = sm.findDict("ETABCoeffs");
+            if (!c) refuse("breakupModel", rel + ": ETABCoeffs not found");
+            if (const io::Dictionary* t = sm.findDict("TABCoeffs")) {
+                s.TABComega = t->get<double>("Comega");
+                s.TABCmu = t->get<double>("Cmu");
+                s.TABtwoWeCrit = 2 * t->get<double>("WeCrit");
+            }
+            if (!c->getOrDefault<bool>("defaultCoeffs", false)) {
+                s.ETABk1 = c->get<double>("k1");
+                s.ETABk2 = c->get<double>("k2");
+                s.ETABWeTransition = c->get<double>("WeTransition");
+            }
+            const double wt = s.ETABWeTransition;
+            s.ETABAWe = (s.ETABk2 / s.ETABk1 * std::sqrt(wt) - 1.0) / ((wt * wt) * (wt * wt));
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "PilchErdman") {
+            s.breakup = 4;
+            const io::Dictionary* c = sm.findDict("PilchErdmanCoeffs");
+            if (!c) refuse("breakupModel", rel + ": PilchErdmanCoeffs not found");
+            if (!c->getOrDefault<bool>("defaultCoeffs", false)) {
+                s.PEB1 = c->get<double>("B1");
+                s.PEB2 = c->get<double>("B2");
+            }
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "ReitzKHRT") {
+            // ReitzKHRT: Kelvin-Helmholtz stripping (child parcels) and
+            // Rayleigh-Taylor breakup; solveOscillationEq is ignored.
+            s.breakup = 5;
+            const io::Dictionary* c = sm.findDict("ReitzKHRTCoeffs");
+            if (!c) refuse("breakupModel", rel + ": ReitzKHRTCoeffs not found");
+            if (c->found("solveOscillationEq")) c->findEntry("solveOscillationEq")->markUsed();
+            if (!c->getOrDefault<bool>("defaultCoeffs", false)) {
+                s.KHB0 = c->get<double>("B0");
+                s.KHB1 = c->get<double>("B1");
+                s.KHCtau = c->get<double>("Ctau");
+                s.KHCRT = c->get<double>("CRT");
+                s.KHmsLimit = c->get<double>("msLimit");
+                s.KHWeberLimit = c->get<double>("WeberLimit");
+            }
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "SHF") {
+            // SHF (Schmehl): bag, multimode and shear breakup with the
+            // product size drawn from a distribution; shear breakup makes
+            // a child parcel. v1912 has no default coefficients.
+            s.breakup = 6;
+            static const char* const kSHFKeys[29] = {
+                "weCorrCoeff", "weBuCrit", "weBuBag", "weBuMM", "ohnCoeffCrit", "ohnCoeffBag", "ohnCoeffMM",
+                "ohnExpCrit", "ohnExpBag", "ohnExpMM", "Cinit", "C1", "C2", "C3", "Cexp1", "Cexp2", "Cexp3",
+                "Weconst", "Wecrit1", "Wecrit2", "CoeffD", "OnExpD", "WeExpD", "mu", "sigma", "d32Coeff",
+                "cDmaxBM", "cDmaxS", "corePerc"};
+            const io::Dictionary* c = sm.findDict("SHFCoeffs");
+            if (!c) refuse("breakupModel", rel + ": SHFCoeffs not found");
+            for (int i = 0; i < 29; ++i) {
+                if (!c->found(kSHFKeys[i]))
+                    refuse("breakupModel", rel + ": SHFCoeffs entry " + std::string(kSHFKeys[i]) + " not found");
+                s.SHF[i] = c->get<double>(kSHFKeys[i]);
+            }
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
         } else if (b != "none") {
-            refuse("breakupModel", rel + ": breakup model " + b + " is not supported yet (none, ReitzDiwakar)");
+            refuse("breakupModel", rel + ": breakup model " + b +
+                                       " is not supported yet (none, ReitzDiwakar, TAB, ETAB, PilchErdman, ReitzKHRT, SHF)");
         }
     }
     return s;
 }
 
-void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel) {
+void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carrierSpecies, const std::string& rel,
+                       const std::vector<thermo::ThermoProperties>* props) {
     auto find = [&](const std::string& n) {
         for (std::size_t i = 0; i < carrierSpecies.size(); ++i)
             if (carrierSpecies[i] == n) return static_cast<int>(i);
@@ -250,6 +549,28 @@ void mapCarrierSpecies(ReactingSettings& s, const std::vector<std::string>& carr
         const std::string& n = s.liquids.names[static_cast<std::size_t>(p.liqId[k])];
         p.carrierId[k] = find(n);
         if (p.carrierId[k] < 0) refuse("activeLiquids", rel + ": active liquid " + n + " is not a carrier specie");
+    }
+    HeterogeneousSettings& h = s.hetero;
+    if (h.model != 0) {
+        h.O2 = find("O2");
+        if (h.O2 < 0) refuse("heterogeneousReactingModel", rel + ": MUCSheterogeneousRate needs a carrier O2");
+        if (!props) throw std::logic_error("mapCarrierSpecies: the heterogeneous reaction needs the carrier thermo");
+        h.WO2 = double((*props)[static_cast<std::size_t>(h.O2)].W);
+    }
+    CoalSettings& cs = s.coal;
+    if (cs.surface) {
+        // COxidationKineticDiffusionLimitedRate: carrier O2 and CO2, WC =
+        // W(CO2) - W(O2), the heat of formation of CO2.
+        cs.O2 = find("O2");
+        cs.CO2 = find("CO2");
+        if (cs.O2 < 0 || cs.CO2 < 0)
+            refuse("surfaceReactionModel", rel + ": COxidationKineticDiffusionLimitedRate needs carrier O2 and CO2");
+        if (!props) throw std::logic_error("mapCarrierSpecies: the surface reaction needs the carrier thermo");
+        const thermo::ThermoProperties& o2 = (*props)[static_cast<std::size_t>(cs.O2)];
+        const thermo::ThermoProperties& co2 = (*props)[static_cast<std::size_t>(cs.CO2)];
+        cs.WO2 = double(o2.W);
+        cs.WC = double(co2.W) - cs.WO2;
+        cs.HcCO2 = co2.capacity == thermo::ThermoProperties::janaf ? double(co2.janafHc()) : double(co2.Hf);
     }
 }
 

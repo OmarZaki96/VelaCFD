@@ -171,7 +171,7 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                        bool buoyant, const std::string& region, bool rhoIO, bool movingMesh,
-                                       bool premixed, bool overset, bool engineMesh)
+                                       bool premixed, bool overset, bool engineMesh, bool buoyantLts)
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
           s.movingMesh = movingMesh || engineMesh;
@@ -331,7 +331,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
              {"ddt(rho,U)", "ddt(rho,h)", "ddt(rho,e)", "ddt(rho,K)", "ddt(rho)", "ddt(p)", "ddt(p_rgh)"}) {
             const fv::DdtScheme s = schemes_.ddt(term);
             // The buoyant solvers: Euler and backward.
-            if (buoyant_ && s.kind != fv::DdtScheme::Kind::Euler && s.kind != fv::DdtScheme::Kind::backward)
+            if (buoyant_ && !(buoyantLts && lts_) && s.kind != fv::DdtScheme::Kind::Euler &&
+                s.kind != fv::DdtScheme::Kind::backward)
                 io::refuse("ddtSchemes", std::string("buoyantPimpleFoam cases support Euler and backward time "
                                                      "derivatives (") +
                                              term + ")");
@@ -1078,6 +1079,14 @@ void CompressibleSolver::solveContinuity() {
     scalar* r = rho_->internal().data();
     const scalar* cs = continuitySource_;
     const scalar* csp = continuitySuSp_;
+    // == fvOptions(rho): its diagonal and source.
+    std::unique_ptr<fv::fvScalarMatrix> optM;
+    if (continuityRhoOptions_) {
+        optM = std::make_unique<fv::fvScalarMatrix>(*rho_);
+        if (!fvOptions_->addSupNamed(*optM, rho_->name())) optM.reset();
+    }
+    const scalar* od = optM ? optM->ldu().diag().data() : nullptr;
+    const scalar* os = optM ? optM->source().data() : nullptr;
     CnStep st;
     const scalar* d0 = nullptr;
     if (cn) {
@@ -1109,6 +1118,10 @@ void CompressibleSolver::solveContinuity() {
                 S -= -(V * (sp < 0 ? sp : scalar(0))) * r[c];
             }
             if (cs) S += cs[c];
+            if (od) {
+                D += od[c];
+                S += os[c];
+            }
             r[c] = S / D;
         });
     // fvMatrix::solve evaluates the boundary conditions: constraint
@@ -1243,7 +1256,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 
     // psip0 = psi*p before the pressure solution (transient).
     fv::volScalarField psip0 = scalarTemp(ctx, "psip0");
-    if (transient_) product(psip0, psi, p);
+    if (transient_ || o.simpleParcel) product(psip0, psi, p);
 
     // rAU = 1/A, extrapolated to the boundary.
     fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
@@ -1366,7 +1379,30 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
 
     bool closedVolume = false;
     std::unique_ptr<fv::surfaceScalarField> phid;
-    if (transonic) {
+    const bool legacyTransonic = transonic && legacyPressure_;
+    if (legacyTransonic) {
+        // reactingFoam / sprayFoam / coalChemistryFoam (v1912):
+        // phid = interpolate(psi)*(flux(HbyA) + rhorAUf*ddtCorr(rho, U, phi)
+        // /interpolate(rho)); the pressure equation has no fvc::div(phiHbyA)
+        // and phi == pEqn.flux().
+        const fv::surfaceScalarField psif = fv::fvc::interpolate(psi);
+        const fv::surfaceScalarField fluxH = fv::fvc::flux(HbyA);
+        fv::surfaceScalarField corr(ctx, "ddtCorr", scalar(0));
+        if (transient_) addRhoDdtCorr(rhorAUf, corr);
+        phid = std::make_unique<fv::surfaceScalarField>(ctx, "phid", scalar(0));
+        const scalar* sf = psif.values().data();
+        const scalar* rf = rhof.values().data();
+        const scalar* fh = fluxH.values().data();
+        const scalar* cr = corr.values().data();
+        scalar* pd = phid->values().data();
+        scalar* ph = phiHbyA.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                ph[f] = 0;
+                if (v.active(f) <= 0) return;
+                pd[f] = sf[f] * (fh[f] + cr[f] / rf[f]);
+            });
+    } else if (transonic) {
         // phid = (interpolate(psi)/interpolate(rho))*phiHbyA
         const fv::surfaceScalarField psif = fv::fvc::interpolate(psi);
         phid = std::make_unique<fv::surfaceScalarField>(ctx, "phid", scalar(0));
@@ -1392,7 +1428,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
                 ph[f] = ccf ? ph[f] + (ccf[f] - b) : ph[f] - b;
             });
     } else {
-        if (!transient_) closedVolume = adjustMassFlux(phiHbyA);
+        if (!transient_ && !o.simpleParcel) closedVolume = adjustMassFlux(phiHbyA);
         if (o.consistent) {
             fv::surfaceScalarField cc(ctx, "consistentFlux", scalar(0));
             consistentCorrection(cc);
@@ -1463,18 +1499,19 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         } else {
             *pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
         }
-        if (o.sprayP && o.Srho) {
+        if ((o.sprayP || o.coalP || o.simpleParcel) && o.Srho) {
             // == parcels.Srho()
             scalar* S = pEqn->source().data();
             const scalar* sr = o.Srho;
             parallel_for(nc, VELA_LAMBDA(label c) { S[c] += mv.V[c] * sr[c]; });
         }
-        if (transonic) {
+        if (transonic && !legacyTransonic) {
             // Relax the pressure equation to keep it diagonally dominant.
             const double a = fv::relaxFactor(case_.fvSolution(), "equations", pName, transient_ && o.finalOuter);
             if (a > 0) pEqn->relax(static_cast<scalar>(a));
         }
-        if (!transient_ && p.needReference() && pRefCell_ >= 0) pEqn->setReference(pRefCell_, pRefValue_);
+        if (!transient_ && !o.simpleParcel && p.needReference() && pRefCell_ >= 0)
+            pEqn->setReference(pRefCell_, pRefValue_);
         const bool finalInner = transient_ && o.finalOuter && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn->solve(linearSolver(finalInner ? pName + "Final" : pName)));
@@ -1547,7 +1584,32 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         fvOptions_->correct(U);
     };
 
-    if (!transient_) {
+    // min(f), max(f) over the cells and the boundary faces ("p min/max").
+    const auto minMax = [&](const fv::volScalarField& f, scalar& mn, scalar& mx) {
+        const scalar* fc = f.internal().data();
+        const scalar* fb = f.boundary().data();
+        mx = parallel::max(
+            std::max(parallel_max<scalar>(
+                         nc, VELA_LAMBDA(label c) { return fc[c]; }, -kGreat),
+                     parallel_max<scalar>(
+                         nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? fb[b] : -kGreat; }, -kGreat)));
+        mn = parallel::min(
+            std::min(-parallel_max<scalar>(
+                         nc, VELA_LAMBDA(label c) { return -fc[c]; }, -kGreat),
+                     -parallel_max<scalar>(
+                         nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? -fb[b] : -kGreat; }, -kGreat)));
+    };
+    if (!transient_ && o.simpleParcel) {
+        relaxP();
+        correctThermoRho(psip0, false, o.simpleCoal);
+        continuityErrors(true);
+        correctVelocity();
+        rhoFromThermo();
+        sprayRho();
+        scalar mn, mx;
+        minMax(p, mn, mx);
+        log_ << "p min/max = " << num(mn) << ", " << num(mx) << "\n";
+    } else if (!transient_) {
         continuityErrors(false);
         relaxP();
         correctVelocity();
@@ -1571,6 +1633,15 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
                 relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
         }
+    } else if (legacyPressure_ && o.coalP) {
+        // coalChemistryFoam pEqn.H: sprayFoam's without the density clipping
+        // and relaxation, p.relax and the rho log: rhoEqn, continuity
+        // errors, U, K, dpdt.
+        solveContinuity();
+        continuityErrors(true);
+        correctVelocity();
+        updateK();
+        updateDpdt();
     } else if (legacyPressure_ && o.sprayP) {
         // sprayFoam pEqn.H: rhoEqn, continuity errors, p.relax, rho, U, K,
         // dpdt.
@@ -1596,6 +1667,8 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         }
         correctVelocity();
         updateK();
+        // sprayDyMFoam: rhoUf from the clipped rho.
+        if (meshDynamic()) correctRhoUf();
         updateDpdt();
     } else if (legacyPressure_) {
         // reactingFoam pEqn.H: rhoEqn, continuity errors, p.relax, U, K,
@@ -1647,8 +1720,8 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
     psi0_.ensure0(psi.internal(), psi.boundary());
     p0_.ensure0(p_->internal(), p_->boundary());
     const DdtCoeffs k = ddtCoeffs("ddt(psi," + p_->name() + ")");
-    if (k.backward || k.rDtCells || crankNicolson("ddt(psi," + p_->name() + ")"))
-        io::refuse("ddtSchemes", "reactingFoam: only the Euler scheme is supported for ddt(psi,p) yet");
+    if (k.backward || crankNicolson("ddt(psi," + p_->name() + ")"))
+        io::refuse("ddtSchemes", "reactingFoam: only the Euler and localEuler schemes are supported for ddt(psi,p) yet");
     ddtRho = Array<scalar>(nc);
     diag = Array<scalar>(nc);
     source = Array<scalar>(nc);
@@ -1658,9 +1731,9 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
     const scalar* ps = psi.internal().data();
     const scalar* ps0 = psi0_.c0.data();
     const scalar* p0 = p0_.c0.data();
-    const scalar rDt = k.rDt;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
+            const scalar rDt = k.cell(c);  // localEuler: the cell's
             dr[c] = 0;
             D[c] = rDt * ps[c] * m.V[c];
             S[c] = rDt * ps0[c] * p0[c] * m.V0[c];
@@ -2009,7 +2082,7 @@ void CompressibleSolver::updateDpdt() {
     }
 }
 
-void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0) {
+void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool clip, bool twoPart) {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const fv::volScalarField& psi = thermo_->psi();
     // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax)
@@ -2022,9 +2095,24 @@ void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0) {
     const scalar* qb = psip0.boundary().data();
     scalar* o1 = dc.data();
     scalar* o2 = db.data();
+    const scalar big = std::numeric_limits<scalar>::max();
+    if (twoPart) {
+        // simpleCoalParcelFoam: thermo.rho() -= psi*p before the pressure
+        // solution, thermo.rho() += psi*p after it.
+        parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = -qc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = -qb[b]; });
+        thermo_->correctRho(dc, db, -big, big);
+        parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = sb[b] * pb[b]; });
+        thermo_->correctRho(dc, db, -big, big);
+        return;
+    }
     parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = sc[c] * pc[c] - qc[c]; });
     parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = sb[b] * pb[b] - qb[b]; });
-    thermo_->correctRho(dc, db, rhoMin_, rhoMax_);
+    if (clip)
+        thermo_->correctRho(dc, db, rhoMin_, rhoMax_);
+    else
+        thermo_->correctRho(dc, db, -big, big);
 }
 
 void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
@@ -2264,17 +2352,22 @@ void CompressibleSolver::setRDeltaT() {
         parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = r0[c] * maxS(rd[c] / r0[c], k); });
         logScale("Damped flow time scale min/max");
     }
+    publishRDeltaT();
+}
+
+void CompressibleSolver::publishRDeltaT() {
     // The registered field (boundary = owner value, extrapolatedCalculated)
     // and its face interpolate for ddtCorr.
-    {
-        scalar* o = rDeltaTField_->internal().data();
-        scalar* ob = rDeltaTField_->boundary().data();
-        const scalar* r = rDeltaT_.data();
-        const label nInt = v.m.nInternalFaces;
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
-        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
-        rDeltaTf_ = fv::fvc::interpolate(*rDeltaTField_).values().clone();
-    }
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells();
+    scalar* o = rDeltaTField_->internal().data();
+    scalar* ob = rDeltaTField_->boundary().data();
+    const scalar* r = rDeltaT_.data();
+    const label nInt = v.m.nInternalFaces;
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
+    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
+    rDeltaTf_ = fv::fvc::interpolate(*rDeltaTField_).values().clone();
 }
 
 namespace {

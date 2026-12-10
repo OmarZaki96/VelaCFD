@@ -101,7 +101,7 @@ name = "reacting"
 title = "Multi-species solver (reactingFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/combustion/reacting_validation.sh"
-estimate = 226
+estimate = 300
 
 [[gate]]
 name = "xi"
@@ -384,7 +384,7 @@ name = "spray"
 title = "Spray (sprayFoam) validation against OpenFOAM"
 shard = "heat-b"
 script = "tests/lagrangian/spray_validation.sh"
-estimate = 300
+estimate = 700
 
 [[gate]]
 name = "compressibleMultiphaseInter"
@@ -413,6 +413,76 @@ title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation 
 shard = "multiphase-b"
 script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "simpleReactingParcel"
+title = "Steady reacting and spray clouds (simpleReactingParcelFoam, simpleSprayFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/lagrangian/simple_reacting_validation.sh"
+estimate = 90
+
+[[gate]]
+name = "coal"
+title = "Coal combustion (coalChemistryFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/lagrangian/coal_validation.sh"
+estimate = 150
+
+[[gate]]
+name = "simpleCoal"
+title = "Steady coal cloud (simpleCoalParcelFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/lagrangian/simple_coal_validation.sh"
+estimate = 150
+
+[[gate]]
+name = "mppicInter"
+title = "VOF with an MPPIC cloud (MPPICInterFoam) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/mppic_inter_validation.sh"
+estimate = 200
+
+[[gate]]
+name = "uncoupledKinematic"
+title = "Kinematic cloud in a compressible flow (uncoupledKinematicParcelFoam) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/uncoupled_kinematic_validation.sh"
+estimate = 150
+
+[[gate]]
+name = "kinematicDyM"
+title = "Kinematic cloud on a moving mesh (icoUncoupledKinematicParcelDyMFoam) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/kinematic_dym_validation.sh"
+estimate = 720
+
+[[gate]]
+name = "dpmDyM"
+title = "DPMDyMFoam (DPMFoam on a moving mesh) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/lagrangian/dpm_dym_validation.sh"
+estimate = 240
+
+[[gate]]
+name = "sprayDyM"
+title = "sprayDyMFoam (sprayFoam on a moving mesh) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/spray_dym_validation.sh"
+estimate = 160
+
+[[gate]]
+name = "filter"
+title = "reactingParcelFoam filter tutorial (lookup-table injection, baffles, face/patch post-processing) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/filter_validation.sh"
+estimate = 20
+
+[[gate]]
+name = "heterogeneous"
+title = "Heterogeneous reacting cloud (reactingHeterogenousParcelFoam) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/heterogeneous_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "waves"

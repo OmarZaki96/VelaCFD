@@ -68,8 +68,9 @@ public:
     // interpolate(sigma K) snGrad(alpha1) - ghf snGrad(rho).
     fv::surfaceScalarField pRghFaceForce() const override;
     std::unique_ptr<fv::fvVectorMatrix> assembleUEqn(bool finalIter);
-    // CorrectPhi at start-up: makes phi divergence free with pcorr.
-    void correctPhiInitial();
+    // CorrectPhi at start-up: makes phi divergence free with pcorr (then
+    // logs the continuity errors of phi unless logContinuity is false).
+    void correctPhiInitial(bool logContinuity = true);
     virtual void alphaCourantNumber(scalar& mean, scalar& max) const;
     // co, alphaCo: the Courant numbers just computed for this time step
     // (alphaCo unused when initial).
@@ -162,6 +163,13 @@ protected:
     // twoLiquidMixingFoam: no relative flux at all (alphaPhiUn = flux(phi,
     // alpha1)), so neither the compression nor "div(phirb,alpha)".
     bool noRelativeFlux_ = false;
+    // MPPICInterFoam: alpha1 is transported with the carrier flux
+    // alphaPhic (in the compression flux and the transport), and MULES and
+    // the implicit predictor see the carrier volume fraction alphac (and its
+    // old-time value) as the density. Null: phi and one.
+    const fv::surfaceScalarField* alphaFlux_ = nullptr;
+    const Array<scalar>* mulesRho_ = nullptr;
+    const Array<scalar>* mulesRho0_ = nullptr;
     // interFoam sets the first time step from maxCo (setInitialDeltaT.H).
     bool initialDeltaT_ = true;
     // interFoam limits the time step by the interface Courant number too

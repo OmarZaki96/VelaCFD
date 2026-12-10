@@ -1,0 +1,2 @@
+- Lagrangian clouds whose parcels must move in order (source correction, dispersion, breakup draws, child parcels, steady coupled clouds, exact thermal/reacting sources) now run that one-thread move on the host CPU over host copies of the arrays it touches, instead of on a single GPU thread. Results are unchanged. `VELA_HOST_SCOPE=0` turns it off on GPU builds; `VELA_HOST_SCOPE_REPORT=1` prints the copied bytes.
+- The host copies of those moves reuse page-locked buffers between time steps. `VELA_HOST_SCOPE_REPORT=2` lists every copied array.

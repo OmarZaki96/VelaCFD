@@ -58,7 +58,8 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                              const std::string& region, bool movingMesh, bool overset, bool reacting)
-    : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset),
+    : CompressibleSolver(caseDir, log, algorithm, true, region, !overset, movingMesh, false, overset, false,
+                         reacting),
       reacting_(reacting) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
@@ -75,8 +76,6 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
                        "reactingMixture)");
         if (thermo_->psiThermo())
             io::refuse("thermophysicalProperties", "rhoReactingBuoyantFoam uses heRhoThermo");
-        if (lts_)
-            io::refuse("ddtSchemes", "rhoReactingBuoyantFoam: local time stepping (localEuler) is not supported yet");
         setupSpecies(true, false);
         // pEqn.H: thermo.correctRho(psi*p - psip0) without rho bounds.
         rhoMin_ = std::numeric_limits<scalar>::lowest();
@@ -404,6 +403,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
                     D[c] = cd[c];
                     S[c] = s;
                 });
+            if (o.rhoOptions) fvOptions_->addSupNamed(*pEqn, rho_->name());
             *pEqn -= fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP);
         } else {
             // laplacian(rhorAUf, p_rgh) == div(phiHbyA)
@@ -661,15 +661,23 @@ void BuoyantPimpleSolver::step() {
 
 int BuoyantPimpleSolver::run() {
     scalar mean = 0, co = 0;
-    courantNumberRho(mean, co);
-    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    adjustDeltaT(true, co);
+    // rhoReactingBuoyantFoam with local time stepping: reactingFoam's
+    // setRDeltaT.H each iteration, no Courant number or time-step control.
+    if (!lts_) {
+        courantNumberRho(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        adjustDeltaT(true, co);
+    }
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     while (time_->running()) {
-        courantNumberRho(mean, co);
-        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        adjustDeltaT(false, co);
+        if (lts_) {
+            setRDeltaTReacting(false, nullptr);
+        } else {
+            courantNumberRho(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            adjustDeltaT(false, co);
+        }
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());

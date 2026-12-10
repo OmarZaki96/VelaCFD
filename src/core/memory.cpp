@@ -4,10 +4,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <new>
+#include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -248,6 +252,142 @@ auto timed(const char* name, F f) {
 }
 }  // namespace
 
+// HostScope: the host copies of device arrays, by device address.
+thread_local int hostModeDepth = 0;  // per thread (vela ensemble runs cases on threads)
+namespace {
+// Page-locked buffers for the host copies, kept between scopes by size (the
+// same arrays come back every time step; pinned copies run at full PCIe speed).
+std::multimap<std::size_t, void*>& pinnedPool() {
+    thread_local std::multimap<std::size_t, void*> p;
+    return p;
+}
+struct PinnedBuffer {
+    void* p = nullptr;
+    std::size_t bytes = 0;
+    explicit PinnedBuffer(std::size_t n) : bytes(n) {
+        auto& pool = pinnedPool();
+        auto it = pool.lower_bound(n);
+        if (it != pool.end() && it->first <= 2 * n + 4096) {
+            p = it->second;
+            bytes = it->first;
+            pool.erase(it);
+        } else {
+            p = allocatePinned(n);
+        }
+    }
+    PinnedBuffer(const PinnedBuffer&) = delete;
+    PinnedBuffer& operator=(const PinnedBuffer&) = delete;
+    PinnedBuffer(PinnedBuffer&& o) noexcept : p(o.p), bytes(o.bytes) { o.p = nullptr; }
+    ~PinnedBuffer() {
+        if (p) pinnedPool().emplace(bytes, p);
+    }
+    unsigned char* data() const { return static_cast<unsigned char*>(p); }
+};
+struct HostMirror {
+    std::size_t bytes = 0;
+    PinnedBuffer host;
+    bool dirty = false;
+    explicit HostMirror(std::size_t n) : bytes(n), host(n) {}
+};
+std::map<const void*, HostMirror>& hostMirrors() {
+    thread_local std::map<const void*, HostMirror> m;
+    return m;
+}
+void rawToHost(void* dst, const void* src, std::size_t bytes) {
+#if defined(VELA_ENABLE_CUDA)
+    RelaxedCapture relaxed;
+    VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost));
+#else
+    std::memcpy(dst, src, bytes);
+#endif
+}
+void rawToBackend(void* dst, const void* src, std::size_t bytes) {
+#if defined(VELA_ENABLE_CUDA)
+    RelaxedCapture relaxed;
+    VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice));
+#else
+    std::memcpy(dst, src, bytes);
+#endif
+}
+// The mirror holding the device address p (and its offset), or null.
+HostMirror* mirrorOf(const void* p, std::size_t& offset) {
+    auto& m = hostMirrors();
+    auto it = m.upper_bound(p);
+    if (it == m.begin()) return nullptr;
+    --it;
+    const auto* base = static_cast<const unsigned char*>(it->first);
+    const auto* q = static_cast<const unsigned char*>(p);
+    if (q < base || q >= base + it->second.bytes) return nullptr;
+    offset = static_cast<std::size_t>(q - base);
+    return &it->second;
+}
+}  // namespace
+
+}  // namespace vela::mem
+namespace vela::detail {
+void hostScopeDeviceKernel() {
+    throw std::logic_error("a device-only kernel (VELA_LAMBDA) ran inside a mem::HostScope; use VELA_HD_LAMBDA");
+}
+}  // namespace vela::detail
+namespace vela::mem {
+
+bool hostScopeEnabled() {
+    static const int env = [] {
+        const char* e = std::getenv("VELA_HOST_SCOPE");
+        return e && *e ? std::atoi(e) : -1;
+    }();
+#if defined(VELA_ENABLE_CUDA)
+    return env != 0;
+#else
+    return env == 1;
+#endif
+}
+
+void hostModeBegin() {
+    if (hostModeDepth == 0) vela::detail::flushDeferredLaunches();
+    ++hostModeDepth;
+}
+
+void hostModeEnd() {
+    if (--hostModeDepth > 0) return;
+    std::size_t in = 0, back = 0, nBack = 0;
+    for (auto& [dev, mr] : hostMirrors()) {
+        in += mr.bytes;
+        if (mr.dirty) {
+            rawToBackend(const_cast<void*>(dev), mr.host.data(), mr.bytes);
+            back += mr.bytes;
+            ++nBack;
+        }
+    }
+    static const int report = [] {
+        const char* e = std::getenv("VELA_HOST_SCOPE_REPORT");
+        return e ? std::atoi(e) : 0;
+    }();
+    if (report > 0)
+        std::fprintf(stderr, "host scope: %zu arrays (%zu bytes) copied in, %zu (%zu bytes) back\n",
+                     hostMirrors().size(), in, nBack, back);
+    if (report > 1)  // every copy: size, written back or not
+        for (auto& [dev, mr] : hostMirrors())
+            std::fprintf(stderr, "  %p %zu%s\n", dev, mr.bytes, mr.dirty ? " back" : "");
+    hostMirrors().clear();
+}
+
+void* hostView(void* dev, std::size_t bytes, bool write) {
+    auto& m = hostMirrors();
+    auto it = m.find(dev);
+    if (it == m.end() || it->second.bytes < bytes) {
+        if (it != m.end()) {
+            // A larger view of the same block: keep what was written.
+            if (it->second.dirty) rawToBackend(dev, it->second.host.data(), it->second.bytes);
+            m.erase(it);
+        }
+        it = m.emplace(std::piecewise_construct, std::forward_as_tuple(dev), std::forward_as_tuple(bytes)).first;
+        rawToHost(it->second.host.data(), dev, bytes);
+    }
+    if (write) it->second.dirty = true;
+    return it->second.host.data();
+}
+
 void* allocate(std::size_t bytes) {
     if (bytes == 0) return nullptr;
     ++transferCounters().allocations;
@@ -256,6 +396,7 @@ void* allocate(std::size_t bytes) {
 
 void deallocate(void* ptr) noexcept {
     if (!ptr) return;
+    if (hostModeDepth > 0) hostMirrors().erase(ptr);
     if (prof::kernelTiming()) {
         try {
             timed("mem::deallocate", [&] { deallocateImpl(ptr); });
@@ -267,6 +408,14 @@ void deallocate(void* ptr) noexcept {
 }
 
 void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
+    if (hostModeDepth > 0) {
+        std::size_t off = 0;
+        if (HostMirror* mr = mirrorOf(dst, off)) {
+            std::memcpy(mr->host.data() + off, src, bytes);
+            mr->dirty = true;
+            return;
+        }
+    }
     vela::detail::flushDeferredLaunches();  // queued launches first
     ++transferCounters().hostToDevice;
     transferCounters().hostToDeviceBytes += static_cast<long long>(bytes);
@@ -281,6 +430,13 @@ void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
 }
 
 void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
+    if (hostModeDepth > 0) {
+        std::size_t off = 0;
+        if (const HostMirror* mr = mirrorOf(src, off)) {
+            std::memcpy(dst, mr->host.data() + off, bytes);
+            return;
+        }
+    }
     vela::detail::flushDeferredLaunches();  // queued launches first
     ++transferCounters().deviceToHost;
     transferCounters().deviceToHostBytes += static_cast<long long>(bytes);
@@ -295,6 +451,29 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
 }
 
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes) {
+    if (hostModeDepth > 0) {
+        std::size_t os = 0, od = 0;
+        HostMirror* ms = mirrorOf(src, os);
+        HostMirror* md = mirrorOf(dst, od);
+        if (ms || md) {
+            std::vector<unsigned char> tmp;
+            const unsigned char* from = nullptr;
+            if (ms) {
+                from = ms->host.data() + os;
+            } else {
+                tmp.resize(bytes);
+                rawToHost(tmp.data(), src, bytes);
+                from = tmp.data();
+            }
+            if (md) {
+                std::memmove(md->host.data() + od, from, bytes);
+                md->dirty = true;
+            } else {
+                rawToBackend(dst, from, bytes);
+            }
+            return;
+        }
+    }
     vela::detail::flushDeferredLaunches();  // queued launches first
 #if defined(VELA_ENABLE_CUDA)
     timed("mem::copyDeviceToDevice", [&] {

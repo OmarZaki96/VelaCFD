@@ -344,6 +344,11 @@ void KOmegaSST::correct(bool finalIter) {
     const fv::FvView v = k_.context().view();
     const label nc = v.m.nCells;
     const fv::FvContext& ctx = k_.context();
+    // omega_.boundaryFieldRef().updateCoeffs() (kOmegaSSTBase::correct):
+    // mixed inlets such as turbulentMixingLengthFrequencyInlet take k's
+    // current patch values now, and grad(omega) below sees their
+    // coefficients (OpenFOAM's mixed snGrad) rather than the stale values.
+    omega_.updateCoeffs();
 
     const auto divU = this->divU();
     fv::volScalarField S2(ctx, "S2", scalar(0), "calculated");
@@ -526,6 +531,11 @@ void KOmega::correct(bool finalIter) {
     const fv::FvView v = k_.context().view();
     const label nc = v.m.nCells;
     const fv::FvContext& ctx = k_.context();
+    // omega_.boundaryFieldRef().updateCoeffs() (kOmegaSSTBase::correct):
+    // mixed inlets such as turbulentMixingLengthFrequencyInlet take k's
+    // current patch values now, and grad(omega) below sees their
+    // coefficients (OpenFOAM's mixed snGrad) rather than the stale values.
+    omega_.updateCoeffs();
 
     const auto divU = this->divU();
     Array<scalar> GbyNu(nc), G(nc);

@@ -23,7 +23,10 @@
 #   - counterFlowFlame2DPaSR / EDCv2005 / EDCv2016: the kEpsilon case with
 #     the chemistry and a turbulent combustion model, to 20 ms;
 #   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
-#     rho*nut in the species, alphat in the energy), to 1 ms.
+#     rho*nut in the species, alphat in the energy), to 1 ms;
+#   - counterFlowFlame2DLTS*: local time stepping (localEuler) as reactingFoam,
+#     rhoReactingFoam, rhoReactingBuoyantFoam and reactingParcelFoam, 40
+#     iterations with upwind species (rDeltaT and the logged time scales too).
 # The chemistry cases also run the mole-fraction function objects
 # (psi/rhoReactionThermoMoleFractions; X_<specie> fields compared) and the
 # specie reaction rates tables (psi/rhoSpecieReactionRates, all cells and a
@@ -280,6 +283,75 @@ for m in PaSR EDCv2005 EDCv2016; do
     tolerance[counterFlowFlame2D$m]=1e-7
 done
 
+# Local time stepping (ddtSchemes default localEuler, setRDeltaT.H): the
+# LTS tutorials counterFlowFlame2DLTS of reactingFoam and reactingParcelFoam
+# (its cloud is inactive), 40 iterations, with the upwind species scheme
+# (see above) and tight solvers. The per-cell time scale rDeltaT is
+# compared too, and the "Time scales" lines of the log (flow and overall,
+# below). Variants: rhoReactingFoam (heRhoThermo) and
+# rhoReactingBuoyantFoam (as above, p_rgh); reactingFoam with the
+# composition time scale (alphaY 0.5, Yref), smoothing and damping of the
+# time scale and laminarCoeffs maxIntegrationTime capping the chemistry's
+# per-cell integration time.
+ltsCase() {  # name source pressure-solver-names...
+    local c="$WORK/$1" src=$2
+    shift 2
+    newCase "$src" "$c"
+    endTime "$c" 40
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry 'divSchemes/div(phi,Yi_h)' -set "Gauss upwind" "$c/system/fvSchemes"
+    solver "$c" Yi DILU 1e-14
+    solver "$c" '"(U|h|k|epsilon)"' DILU 1e-14
+    solver "$c" '"(U|h|k|epsilon)Final"' DILU 1e-14
+    for k in "$@"; do
+        fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+            "$c/system/fvSolution"
+    done
+}
+ltsCase counterFlowFlame2DLTS "$TUT/../counterFlowFlame2DLTS" p pFinal
+cases+=("counterFlowFlame2DLTS 40 $FIELDS rDeltaT")
+tolerance[counterFlowFlame2DLTS]=1e-6
+
+c="$WORK/counterFlowFlame2DLTSRhoReacting"
+newCase "$WORK/counterFlowFlame2DLTS" "$c"
+fd -entry thermoType/type -set heRhoThermo "$c/constant/thermophysicalProperties"
+fd -entry application -set rhoReactingFoam "$c/system/controlDict"
+cases+=("counterFlowFlame2DLTSRhoReacting 40 $FIELDS rDeltaT")
+tolerance[counterFlowFlame2DLTSRhoReacting]=1e-6
+
+c="$WORK/counterFlowFlame2DLTSAlphaY"
+newCase "$WORK/counterFlowFlame2DLTS" "$c"
+fd -entry PIMPLE/alphaY -set 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/Yref -set "{ O2 0.1; CH4 0.1; }" "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTSmoothingCoeff -set 0.1 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
+fd -entry laminarCoeffs -set "{ maxIntegrationTime 0.004; }" "$c/constant/combustionProperties"
+cases+=("counterFlowFlame2DLTSAlphaY 40 $FIELDS rDeltaT")
+tolerance[counterFlowFlame2DLTSAlphaY]=1e-6
+
+c="$WORK/counterFlowFlame2DLTSRhoReactingBuoyant"
+newCase "$WORK/counterFlowFlame2DLTSRhoReacting" "$c"
+fd -entry application -set rhoReactingBuoyantFoam "$c/system/controlDict"
+printf 'FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }\ndimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n' \
+    > "$c/constant/g"
+cp "$c/0/p" "$c/0/p_rgh"
+fd -entry boundaryField/fuel -set "{ type fixedFluxPressure; value uniform 1e5; }" "$c/0/p_rgh"
+fd -entry boundaryField/air -set "{ type fixedFluxPressure; value uniform 1e5; }" "$c/0/p_rgh"
+fd -entry boundaryField/outlet -set "{ type prghTotalPressure; p0 uniform 1e5; value uniform 1e5; }" "$c/0/p_rgh"
+for b in fuel air outlet; do fd -entry boundaryField/$b -set "{ type calculated; value uniform 1e5; }" "$c/0/p"; done
+for k in p_rgh p_rghFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+        "$c/system/fvSolution"
+done
+fd -entry fluxRequired -set "{ default no; p_rgh; }" "$c/system/fvSchemes"
+cases+=("counterFlowFlame2DLTSRhoReactingBuoyant 40 $FIELDS p_rgh rDeltaT")
+tolerance[counterFlowFlame2DLTSRhoReactingBuoyant]=1e-6
+
+ltsCase counterFlowFlame2DLTSParcel "$TUT/../../../../lagrangian/reactingParcelFoam/counterFlowFlame2DLTS" \
+    p_rgh p_rghFinal
+cases+=("counterFlowFlame2DLTSParcel 40 $FIELDS p_rgh rho rDeltaT")
+tolerance[counterFlowFlame2DLTSParcel]=1e-6
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -314,7 +386,23 @@ for entry in "${cases[@]}"; do
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    if [ -e "$v/$t/rho" ]; then echo "  vela wrote rho (reactingFoam does not)"; fail=1; fi
+    if [ "$app" != reactingParcelFoam ] && [ -e "$v/$t/rho" ]; then
+        echo "  vela wrote rho ($app does not)"; fail=1
+    fi
+    if grep -q "^Time scales" "$c/log.reactingFoam"; then
+        # LTS: the flow and overall time scales of every iteration (the
+        # temperature scale's extremes come from heat releases near zero).
+        python3 - "$v/log.vela" "$c/log.reactingFoam" <<'PY' || fail=1
+import re, sys
+def scales(p):
+    return [[float(x) for x in m.groups()] for m in re.finditer(r"^    (?:Flow|Overall) += (\S+), (\S+)$", open(p).read(), re.M)]
+a, b = scales(sys.argv[1]), scales(sys.argv[2])
+d = max((abs(x - y) / abs(y) for u, w in zip(a, b) for x, y in zip(u, w)), default=0.0)
+ok = len(a) == len(b) and len(b) > 0 and d < 1e-6
+print(f"  time scales: {len(a)} lines, max rel diff {d:.2e}" + ("" if ok else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+    fi
     perturbW "${v}_control" 1.001
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     # shellcheck disable=SC2086

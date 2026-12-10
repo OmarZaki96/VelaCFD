@@ -74,6 +74,10 @@ struct LimiterArgs {
     const scalar* rDeltaTc;  // per-cell 1/deltaT (local time stepping), or null
     const scalar* Sp;        // implicit source coefficient per cell, or null (zero)
     const scalar* Su;        // explicit source per cell, or null (zero)
+    // The density of the transported quantity (MPPICInterFoam's alphac) and
+    // its old-time value, per cell; null is one.
+    const scalar* rho = nullptr;
+    const scalar* rho0 = nullptr;
 };
 
 // lambda (nFaces) limiting phiCorr; OpenFOAM's MULES::limiter (explicit
@@ -154,6 +158,23 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                 // as rDeltaT (psiMaxn - psi0).
                 const scalar srcP = A.Sp ? A.Sp[cell] : scalar(0);
                 const scalar srcU = A.Su ? A.Su[cell] : scalar(0);
+                if (A.rho) {
+                    // OpenFOAM's expressions with a density field.
+                    const scalar r = A.rho[cell];
+                    const scalar k = r * rdt - srcP;
+                    if (A.psi0) {
+                        const scalar p0 = A.psi0[cell];
+                        const scalar r0 = A.rho0[cell];
+                        pMax[cell] = V * (k * mx - srcU - (r0 * rdt) * p0) + sumBD;
+                        pMin[cell] = V * (srcU - k * mn + (r0 * rdt) * p0) - sumBD;
+                    } else {
+                        pMax[cell] = V * (k * mx - srcU - r * psiC * rdt);
+                        pMin[cell] = V * (srcU - k * mn + r * psiC * rdt);
+                    }
+                    sp[cell] = p;
+                    sm[cell] = m;
+                    return;
+                }
                 const scalar k = rdt - srcP;
                 if (A.psi0 && moving) {
                     // Moving mesh: the old value fills the old volume.
@@ -272,7 +293,7 @@ Controls readControls(const io::Dictionary& d, bool corrector) {
 
 void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi, surfaceScalarField& phiCorr,
              scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc, const scalar* Sp,
-             const scalar* Su) {
+             const scalar* Su, const scalar* rho) {
     const FvContext& ctx = psi.context();
     psi.updateGhosts();
     const Array<int> kinds = boundaryKinds(psi);
@@ -288,7 +309,11 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
                   psiMin,
                   rDeltaTc,
                   Sp,
-                  Su};
+                  Su,
+                  rho,
+                  nullptr};
+    if (rho && (rDeltaTc || ctx.view().m.V0 != ctx.view().m.V))
+        throw std::logic_error("MULES with a density: local time stepping or a moving mesh is not supported");
     Array<scalar> lambda;
     limiter(ctx, a, c, lambda);
     const FvView v = ctx.view();
@@ -317,7 +342,11 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
                 }
                 s /= Vi[cell];
                 const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
-                if (Sp || Su) {
+                if (rho) {
+                    const scalar su = Su ? Su[cell] : scalar(0);
+                    const scalar r = rho[cell];
+                    p[cell] = (r * p[cell] * rdt + su - s) / (r * rdt - (Sp ? Sp[cell] : scalar(0)));
+                } else if (Sp || Su) {
                     const scalar su = Su ? Su[cell] : scalar(0);
                     p[cell] = (p[cell] * rdt + su - s) / (rdt - (Sp ? Sp[cell] : scalar(0)));
                 } else {
@@ -330,7 +359,7 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
 
 void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
                    surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc,
-                   const scalar* Sp, const scalar* Su) {
+                   const scalar* Sp, const scalar* Su, const scalar* rho, const scalar* rho0) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     psi.correctBoundaryConditions();
@@ -367,7 +396,11 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
                   psiMin,
                   rDeltaTc,
                   Sp,
-                  Su};
+                  Su,
+                  rho,
+                  rho0};
+    if (rho && (rDeltaTc || v.m.V0 != v.m.V))
+        throw std::logic_error("MULES with a density: local time stepping or a moving mesh is not supported");
     Array<scalar> lambda;
     limiter(ctx, a, c, lambda);
     {
@@ -402,7 +435,10 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
                 const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
                 // Moving mesh: the old value scaled by V0/V.
                 const scalar p0r = moving ? Vsc0[cell] * p0[cell] * rdt / Vsc[cell] : p0[cell] * rdt;
-                if (Sp || Su) {
+                if (rho) {
+                    const scalar su = Su ? Su[cell] : scalar(0);
+                    p[cell] = (rho0[cell] * p0[cell] * rdt + su - s) / (rho[cell] * rdt - (Sp ? Sp[cell] : scalar(0)));
+                } else if (Sp || Su) {
                     const scalar su = Su ? Su[cell] : scalar(0);
                     p[cell] = (p0r + su - s) / (rdt - (Sp ? Sp[cell] : scalar(0)));
                 } else {

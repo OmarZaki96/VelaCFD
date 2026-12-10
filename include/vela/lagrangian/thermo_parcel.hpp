@@ -77,11 +77,14 @@ struct HeatTransferResult {
     double T, dhsTrans, Sph;
 };
 
-// ThermoParcel::calcHeatTransfer without radiation. Returns the parcel's
-// unchanged temperature when the heat transfer model is off (htcOn false).
+// ThermoParcel::calcHeatTransfer. Returns the parcel's unchanged
+// temperature when the heat transfer model is off (htcOn false). Cloud
+// radiation (rad): the parcel absorbs As eps G/4 and emits As eps sigma T^4
+// (G: the incident radiation in its cell).
 VELA_HD inline HeatTransferResult heatTransfer(double T, double Cp, double d, double rho, double Tc, double dt,
                                                double htc, double Sh, double TMin, double TMax, int integ,
-                                               bool htcOn) {
+                                               bool htcOn, bool rad = false, double eps = 0, double Gc = 0,
+                                               double sigma = 0) {
     HeatTransferResult r{T, 0, 0};
     if (!htcOn) return r;
     const double pi = 3.14159265358979323846;
@@ -91,6 +94,10 @@ VELA_HD inline HeatTransferResult heatTransfer(double T, double Cp, double d, do
     const double bcp = htc * As / (m * Cp);
     const double acp = bcp * Tc;
     double ancp = Sh;
+    if (rad) {
+        const double T2 = T * T;
+        ancp += As * eps * (Gc / 4.0 - sigma * (T2 * T2));
+    }
     ancp /= m * Cp;
     const double deltaT = ((acp + ancp) - bcp * T) * integrationDtEff(dt, bcp, integ);
     const double deltaTncp = ancp * dt;

@@ -73,17 +73,23 @@ Controls readControls(const io::Dictionary& solverDict, bool corrector);
 // that replaces rDeltaT. Sp and Su, when given, are the per-cell implicit
 // and explicit sources of the transported quantity (OpenFOAM's Sp, Su:
 // psi = (psi rDeltaT + Su - div(phiCorr))/(rDeltaT - Sp)); null is zero.
+// rho, when given, is a per-cell density of the transported quantity
+// (MULES::correct(rho, psi, ...)): psi = (rho psi rDeltaT + Su -
+// div(phiCorr))/(rho rDeltaT - Sp).
 void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi, surfaceScalarField& phiCorr,
              scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc = nullptr,
-             const scalar* Sp = nullptr, const scalar* Su = nullptr);
+             const scalar* Sp = nullptr, const scalar* Su = nullptr, const scalar* rho = nullptr);
 
 // Explicit form, OpenFOAM's MULES::explicitSolve(rho = 1, psi, phi, phiPsi,
 // psiMax, psiMin) with psi.oldTime() = psi0: replaces phiPsi by the limited
 // flux phiBD + lambda (phiPsi - phiBD) and sets
 // psi = psi0 - dt div(phiPsi).
+// rho and rho0, when given, are the per-cell density and its old-time value:
+// psi = (rho0 psi0 rDeltaT + Su - div(phiPsi))/(rho rDeltaT - Sp).
 void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
                    surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
-                   const scalar* rDeltaTc = nullptr, const scalar* Sp = nullptr, const scalar* Su = nullptr);
+                   const scalar* rDeltaTc = nullptr, const scalar* Sp = nullptr, const scalar* Su = nullptr,
+                   const scalar* rho = nullptr, const scalar* rho0 = nullptr);
 
 // OpenFOAM's MULES::limit(rDeltaT, rho = 1, psi, phi, phiPsi, Sp = 0,
 // Su = 0, psiMax, psiMin, returnCorr = true) with psi.oldTime() = psi0:

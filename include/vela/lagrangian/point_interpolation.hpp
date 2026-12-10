@@ -38,6 +38,15 @@ public:
     void interpolate(const Array<scalar>& internal, const Array<scalar>& boundary, Array<scalar>& out) const;
     void interpolate(const Array<Vec3>& internal, const Array<Vec3>& boundary, Array<Vec3>& out) const;
 
+    // Takes the patch-edge constraints of another interpolation of the same
+    // mesh: v1912's pointConstraints (its patch-patch constraints) keep
+    // those of their construction when the points move, while the symmetry
+    // patch fields' point normals and the weights follow the mesh.
+    void keepEdgeConstraintsOf(const PointInterpolation& o) {
+        cornerPoints_ = o.cornerPoints_.clone();
+        cornerT_ = o.cornerT_.clone();
+    }
+
 private:
     label nPoints_ = 0, nCells_ = 0;
     bool constrained_ = false;

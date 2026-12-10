@@ -48,6 +48,10 @@ public:
     // over a (sub-)step of deltaT; `wallU`: the carrier velocity on the
     // boundary faces (index face - nInternalFaces).
     void collide(ParcelArrays& p, scalar deltaT, const Array<Vec3>& wallU);
+    // The mesh moved: the wall faces' centres and normals follow the points
+    // (the interaction lists stay those of the mesh at construction, as
+    // OpenFOAM's InteractionLists).
+    void meshMoved();
     // The carrier velocity field whose wall values move the walls
     // (pairCollisionCoeffs U).
     const std::string& UName() const { return UName_; }

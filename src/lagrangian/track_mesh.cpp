@@ -157,9 +157,17 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
                 w = anyWedge && sw > 0 ? wedgeDir[d] / sw : 0;
             }
             if (e > 1e-6 || w > 1e-6) geometricD_[d] = -1;
+            if (e > 1e-6) --nSolutionD_;
         }
         nGeometricD_ = (geometricD_[0] > 0) + (geometricD_[1] > 0) + (geometricD_[2] > 0);
     }
+    buildSearch();
+}
+
+void TrackMesh::buildSearch() {
+    const PolyMesh& mesh = mesh_;
+    const MeshGeometry& geometry = geometry_;
+    const label nc = mesh.nCells;
     {
         const scalar big = std::numeric_limits<scalar>::max();
         Vec3 lo{big, big, big}, hi{-big, -big, -big};
@@ -199,6 +207,107 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
     }
 }
 
+namespace {
+
+// OpenFOAM's face::areaNormal, face::centre, pyramid and cell::centre (the
+// cell centre a moving-mesh particle uses), in its evaluation order.
+Vec3 faceAreaNormalOF(const label* f, label n, const std::vector<Vec3>& p) {
+    if (n == 3) {
+        const Vec3 &a = p[static_cast<std::size_t>(f[0])], &b = p[static_cast<std::size_t>(f[1])],
+                   &c = p[static_cast<std::size_t>(f[2])];
+        return scalar(0.5) * crossOF(b - a, c - a);
+    }
+    Vec3 cp{};
+    for (label i = 0; i < n; ++i) cp = cp + p[static_cast<std::size_t>(f[i])];
+    cp = cp / static_cast<scalar>(n);
+    Vec3 a{};
+    for (label i = 0; i < n; ++i) {
+        const Vec3& pi = p[static_cast<std::size_t>(f[i])];
+        const Vec3& next = p[static_cast<std::size_t>(f[i < n - 1 ? i + 1 : 0])];
+        a = a + scalar(0.5) * crossOF(next - pi, cp - pi);
+    }
+    return a;
+}
+
+Vec3 faceCentreOF(const label* f, label n, const std::vector<Vec3>& p) {
+    if (n == 3) {
+        return scalar(1.0 / 3.0) *
+               ((p[static_cast<std::size_t>(f[0])] + p[static_cast<std::size_t>(f[1])]) +
+                p[static_cast<std::size_t>(f[2])]);
+    }
+    Vec3 cp{};
+    for (label i = 0; i < n; ++i) cp = cp + p[static_cast<std::size_t>(f[i])];
+    cp = cp / static_cast<scalar>(n);
+    scalar sumA = 0;
+    Vec3 sumAc{};
+    for (label i = 0; i < n; ++i) {
+        const Vec3& pi = p[static_cast<std::size_t>(f[i])];
+        const Vec3& next = p[static_cast<std::size_t>(f[(i + 1) % n])];
+        const Vec3 ttc = (pi + next) + cp;
+        const Vec3 x = crossOF(pi - cp, next - cp);
+        const scalar ta = std::sqrt(dotOF(x, x));
+        sumA += ta;
+        sumAc = sumAc + ta * ttc;
+    }
+    return sumA > scalar(1e-300) ? sumAc / (scalar(3.0) * sumA) : cp;
+}
+
+}  // namespace
+
+Vec3 TrackMesh::cellCentreOF(label c, const std::vector<Vec3>& p) const {
+    const label k0 = cellOffsetsHost_[static_cast<std::size_t>(c)], k1 = cellOffsetsHost_[static_cast<std::size_t>(c) + 1];
+    Vec3 cEst{};
+    scalar sumArea = 0;
+    for (label k = k0; k < k1; ++k) {
+        const label fi = cellFacesHost_[static_cast<std::size_t>(k)];
+        const label* f = mesh_.face(fi);
+        const label n = mesh_.faceSize(fi);
+        const Vec3 an = faceAreaNormalOF(f, n, p);
+        const scalar a = std::sqrt(dotOF(an, an));
+        cEst = cEst + faceCentreOF(f, n, p) * a;
+        sumArea += a;
+    }
+    cEst = cEst / (sumArea + scalar(1e-300));
+    Vec3 sumVc{};
+    scalar sumV = 0;
+    for (label k = k0; k < k1; ++k) {
+        const label fi = cellFacesHost_[static_cast<std::size_t>(k)];
+        const label* f = mesh_.face(fi);
+        const label n = mesh_.faceSize(fi);
+        const Vec3 fc = faceCentreOF(f, n, p);
+        scalar pyrVol = scalar(1.0 / 3.0) * dotOF(faceAreaNormalOF(f, n, p), cEst - fc);
+        const Vec3 pyrCentre = scalar(3.0 / 4.0) * fc + scalar(1.0 / 4.0) * cEst;
+        if (pyrVol < 0) pyrVol = -pyrVol;
+        sumVc = sumVc + pyrVol * pyrCentre;
+        sumV += pyrVol;
+    }
+    return sumVc / (sumV + scalar(1e-300));
+}
+
+void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
+    const label nc = mesh_.nCells;
+    moving_ = true;
+    oldPointsHost_ = oldPoints;
+    ccOldHost_.resize(static_cast<std::size_t>(nc));
+    ccNewHost_.resize(static_cast<std::size_t>(nc));
+    for (label c = 0; c < nc; ++c) {
+        ccOldHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, oldPointsHost_);
+        ccNewHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, mesh_.points);
+    }
+    points_.assign(mesh_.points);
+    cellCentres_.assign(geometry_.cellCentres);
+    oldPoints_.assign(oldPointsHost_);
+    ccOld_.assign(ccOldHost_);
+    ccNew_.assign(ccNewHost_);
+    buildSearch();
+}
+
+void TrackMesh::setAmiReceive(const std::vector<label>& receive) {
+    amiReceiveHost_ = receive;
+    amiReceive_ = Array<label>(static_cast<label>(receive.size()));
+    if (!receive.empty()) amiReceive_.assign(receive);
+}
+
 TrackMeshView TrackMesh::view() const {
     TrackMeshView v;
     v.points = points_.data();
@@ -213,6 +322,15 @@ TrackMeshView TrackMesh::view() const {
     v.facePatch = facePatch_.data();
     v.nInternalFaces = mesh_.nInternalFaces();
     v.nFaces = mesh_.nFaces();
+    if (moving_) {
+        v.moving = true;
+        v.oldPoints = oldPoints_.data();
+        v.cellCentresOld = ccOld_.data();
+        v.cellCentresNew = ccNew_.data();
+    }
+    if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
+    v.spanStart = spanStart_;
+    v.spanScale = spanScale_;
     return v;
 }
 
@@ -230,6 +348,15 @@ TrackMeshView TrackMesh::hostView() const {
     v.facePatch = facePatchHost_.data();
     v.nInternalFaces = mesh_.nInternalFaces();
     v.nFaces = mesh_.nFaces();
+    if (moving_) {
+        v.moving = true;
+        v.oldPoints = oldPointsHost_.data();
+        v.cellCentresOld = ccOldHost_.data();
+        v.cellCentresNew = ccNewHost_.data();
+    }
+    if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
+    v.spanStart = spanStart_;
+    v.spanScale = spanScale_;
     return v;
 }
 

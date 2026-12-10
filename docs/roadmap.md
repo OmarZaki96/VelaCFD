@@ -138,8 +138,8 @@ Still to do, roughly in the order they are planned:
 
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
-| Lagrangian particles | uncoupledKinematicParcelFoam, simpleReactingParcelFoam, coalChemistryFoam, simpleCoalParcelFoam (reactingParcelFoam, sprayFoam done) | in progress |
-| Multiphase | interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam, MPPICInterFoam (cavitatingFoam done) | in progress |
+| Lagrangian particles | engineFoam (simpleSprayFoam, uncoupledKinematicParcelFoam, reactingHeterogenousParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam, MPPICInterFoam, and the moving-mesh variants DPMDyMFoam, MPPICDyMFoam, sprayDyMFoam, icoUncoupledKinematicParcelDyMFoam, uncoupledKinematicParcelDyMFoam done) | in progress |
+| Multiphase | interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam (cavitatingFoam, MPPICInterFoam done) | in progress |
 | Combustion | PDRFoam, XiEngineFoam (rhoReactingBuoyantFoam, coldEngineFoam done) | in progress |
 | Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |
 
@@ -194,6 +194,12 @@ about a dozen more are done; `snappyHexMesh` is the largest one left).
 - `sprayFoam` (spray parcels, cone nozzle injection, ReitzDiwakar breakup,
   Bird correction, `cellValueSourceCorrection` for reacting clouds): done,
   validated on aachenBomb with and without chemistry.
+- `simpleReactingParcelFoam` (steady clouds, `stochasticDispersionRAS`,
+  `general` sizes): done, validated on the verticalChannel physics.
+- `coalChemistryFoam` (coal and limestone clouds, devolatilisation, char
+  burnout, cloud radiation in P1): done, validated on simplifiedSiwek.
+- `simpleCoalParcelFoam` (steady coal cloud with radiation): done,
+  validated on a channel with the simplifiedSiwek coal physics.
 - Next: more breakup and atomization models (KHRT, TAB, liquid cores).
 
 ## Meshing

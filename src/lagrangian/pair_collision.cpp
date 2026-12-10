@@ -212,6 +212,12 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
     const PolyMesh& pm = mesh.mesh();
     for (const Patch& p : pm.patches) {
         const std::string& t = p.type;
+        // An untransformed cyclicAMI adds no referred interactions in a
+        // serial run (InteractionLists only refers cells through coupling
+        // transforms); the direct lists are geometric.
+        const std::string& tr = p.coupling.transform;
+        if (t == "cyclicAMI" && (tr.empty() || tr == "unknown" || tr == "coincidentFullMatch" || tr == "noOrdering"))
+            continue;
         if (t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic" ||
             t == "cyclicSlip")
             refuse("pairCollision", file + ": pair collisions across coupled patches (" + p.name +
@@ -489,6 +495,13 @@ void PairCollision::cellOccupancy(const ParcelArrays& P) {
     // Parcels by cell, each cell in parcel order (Cloud::cellOccupancy),
     // built on the device.
     occupancyLists(P, mesh_.mesh().nCells, occOffsets_, occ_, occFill_, occTot_);
+}
+
+void PairCollision::meshMoved() {
+    // InteractionLists::sendReferredData: on a changing mesh v1912 rebuilds
+    // the interaction lists from scratch (at the current points) before
+    // every collision.
+    buildInteractionLists();
 }
 
 void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& wallU) {

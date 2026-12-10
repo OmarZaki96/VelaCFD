@@ -29,8 +29,11 @@ public:
     // set up by the derived class instead of the chemistry.
     // buoyant: the p_rgh form with reactingFoam's chemistry and transport
     // (reactingParcelFoam, ReactingParcelSolver).
+    // simple: simpleReactingParcelFoam's steady SIMPLE carrier (no p_rgh).
+    // transonicOk: the solver supports the legacy transonic pressure
+    // equation (coalChemistryFoam).
     ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false, bool fire = false,
-                   bool buoyant = false);
+                   bool buoyant = false, bool simple = false, bool transonicOk = false, bool movingMesh = false);
     int run() override;
     void step();
 

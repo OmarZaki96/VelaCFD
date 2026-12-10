@@ -20,6 +20,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
 
 namespace fs = std::filesystem;
 
@@ -36,40 +37,15 @@ std::string fmtNum(const OptionsHost& h, double x) { return h.num ? h.num(x) : s
 namespace options_detail {
 
 label findCell(const OptionsHost& host, const Vec3& pt) {
-    // The polyMesh's own geometry: the FvMesh numbers the faces of coupled
-    // (processor, cyclic) patches differently.
+    // polyMesh::findCell (CELL_TETS: the octree's findInside), as the
+    // particle tracking mesh emulates it: the lowest-numbered cell whose
+    // tets hold the point (a point on a face or vertex shared by cells goes
+    // to the lowest). The polyMesh's own geometry: the FvMesh numbers the
+    // faces of coupled (processor, cyclic) patches differently.
     const PolyMesh& pm = host.polyMesh;
     const MeshGeometry g = computeGeometry(pm);
-    const label nc = pm.nCells;
-    std::vector<label> order(nc);
-    std::iota(order.begin(), order.end(), 0);
-    std::vector<scalar> d(nc);
-    for (label c = 0; c < nc; ++c) d[c] = magSqr(g.cellCentres[c] - pt);
-    const label nTry = std::min<label>(nc, 64);
-    std::partial_sort(order.begin(), order.begin() + nTry, order.end(),
-                      [&](label a, label b) { return d[a] < d[b] || (d[a] == d[b] && a < b); });
-    // Faces of each candidate: scan owner/neighbour once for the candidates.
-    std::vector<std::vector<label>> faces(nTry);
-    std::vector<label> slot(nc, -1);
-    for (label i = 0; i < nTry; ++i) slot[order[i]] = i;
-    for (label f = 0; f < pm.nFaces(); ++f) {
-        if (slot[pm.owner[f]] >= 0) faces[slot[pm.owner[f]]].push_back(f);
-        if (f < pm.nInternalFaces() && slot[pm.neighbour[f]] >= 0) faces[slot[pm.neighbour[f]]].push_back(f);
-    }
-    for (label i = 0; i < nTry; ++i) {
-        const label c = order[i];
-        bool inside = true;
-        for (label f : faces[i]) {
-            Vec3 n = g.faceAreas[f];
-            if (pm.owner[f] != c) n = -n;
-            if (dot(pt - g.faceCentres[f], n) > 0) {
-                inside = false;
-                break;
-            }
-        }
-        if (inside) return c;
-    }
-    return -1;
+    const lagrangian::TrackMesh tm(pm, g);
+    return tm.findCell(pt, true);
 }
 
 namespace {
@@ -757,10 +733,12 @@ namespace {
 template <class Fn>
 void forField(std::vector<std::unique_ptr<FvOption>>& opts, const std::string& field, Fn fn) {
     for (auto& o : opts) {
-        if (!o->isActive()) continue;
+        // OpenFOAM marks a source applied when its field's equation asks
+        // for it, active (e.g. in its time window) or not.
         const label fi = o->applyToField(field);
         if (fi < 0) continue;
         o->applied()[fi] = true;
+        if (!o->isActive()) continue;
         fn(*o, fi);
     }
 }
@@ -781,6 +759,17 @@ void FvOptions::addSup(fvScalarMatrix& eqn) {
         else
             o.addSup(eqn, fi);
     });
+}
+bool FvOptions::addSupNamed(fvScalarMatrix& eqn, const std::string& field) {
+    bool any = false;
+    forField(options_, field, [&](FvOption& o, label fi) {
+        if (o.type() != "scalarSemiImplicitSource")
+            io::refuse("fvOptions", o.name() + ": a " + o.type() + " source of " + field +
+                                        " is not supported here (scalarSemiImplicitSource)");
+        any = true;
+        o.addSup(eqn, fi);
+    });
+    return any;
 }
 void FvOptions::addSupKinematic(fvScalarMatrix& eqn) {
     forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });

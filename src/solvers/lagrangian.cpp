@@ -1,15 +1,19 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// Lagrangian particle solvers (icoUncoupledKinematicParcelFoam).
+// Lagrangian particle solvers (icoUncoupledKinematicParcelFoam,
+// uncoupledKinematicParcelFoam).
 #include "vela/solvers/lagrangian.hpp"
 
 #include <ostream>
+#include <set>
 #include <stdexcept>
 
+#include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -20,10 +24,13 @@ std::string& IcoUncoupledKinematicParcelSolver::cloudName() {
     return name;
 }
 
-IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
+IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log,
+                                                                     bool movingMesh)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [movingMesh] {
           Setup s;
           s.passive = true;
+          s.movingMesh = movingMesh;
+          s.writeUf = false;
           return s;
       }()) {
     const fv::FvContext& ctx = *ctx_;
@@ -79,7 +86,84 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
         cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr,
                                muP_.size() ? &muP_ : nullptr);
     }
+    if (motion_) {
+        setupMeshMotion();
+    }
+    updateAmiCrossing();
+    updateWallVelocity();
     reportNotices(false);
+}
+
+namespace {
+
+// cyclicAMIPolyPatch::pointFace: v1912's AMI tgtPointFace/srcPointFace take
+// the first overlapping neighbour face that the ray (FULL_RAY) hits or
+// misses eligibly, which is the first face of the AMI addressing unless all
+// its triangles are degenerate.
+void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm) {
+    bool any = false;
+    for (const auto& pt : pm.patches) {
+        if (pt.type == "cyclicAMI") {
+            any = true;
+        } else if (pt.type.rfind("cyclic", 0) == 0 && pt.size > 0) {
+            io::refuse("patches", "particle tracking across " + pt.type + " patches (" + pt.name +
+                                      ") is not supported yet (cyclicAMI only)");
+        }
+    }
+    if (!any) return;
+    const Couplings& cp = fm.couplings();
+    const label nb = pm.nFaces() - pm.nInternalFaces();
+    std::vector<label> recv(static_cast<std::size_t>(nb), -2);
+    for (label g = 0; g < cp.nGhosts; ++g) {
+        const label f = cp.ghostFace[static_cast<std::size_t>(g)];
+        const label patch = pm.whichPatch(f);
+        if (pm.patches[static_cast<std::size_t>(patch)].type != "cyclicAMI") continue;
+        if (cp.ghostTransform[static_cast<std::size_t>(g)] >= 0 ||
+            (!cp.patchPointShift.empty() && mag(cp.patchPointShift[static_cast<std::size_t>(patch)]) != 0))
+            io::refuse("patches", "particle tracking across transformed (rotational or translational) cyclicAMI "
+                                  "patches is not supported yet");
+        const label k = cp.donorOffsets[static_cast<std::size_t>(g)];
+        const label k1 = cp.donorOffsets[static_cast<std::size_t>(g) + 1];
+        recv[static_cast<std::size_t>(f - pm.nInternalFaces())] = k < k1 ? cp.donorFaces[static_cast<std::size_t>(k)] : -1;
+    }
+    tm.setAmiReceive(recv);
+}
+
+}  // namespace
+
+// KinematicCloud::patchData: U's boundary values and fixesValue flags.
+void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud, bool lazyOld) {
+    // Per PolyMesh boundary face (the boundary arrays share its numbering).
+    const std::vector<Vec3> Ub = U.boundary().toHost();
+    std::vector<char> fix(Ub.size(), 0);
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const auto& pf = U.patchField(i);
+        if (!pf.fixesValue()) continue;
+        for (label k = 0; k < pf.size(); ++k) fix[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
+    }
+    cloud.setWallVelocity(Ub, fix, lazyOld);
+}
+
+void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() { setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_); }
+
+void IcoUncoupledKinematicParcelSolver::updateWallVelocity() { setCloudWallVelocity(*U_, *cloud_); }
+
+// mesh.update(); U.correctBoundaryConditions(): the points move to the new
+// time; the particles keep their barycentric coordinates and are tracked
+// through tets that move from the old to the new points across the step.
+void IcoUncoupledKinematicParcelSolver::moveMeshAndCloudGeometry() {
+    const std::vector<Vec3> oldPoints = polyMesh_->points;
+    moveMesh(false, true);
+    U_->correctBoundaryConditions();
+    polyGeometry_ = computeGeometry(*polyMesh_);
+    trackMesh_->movePoints(oldPoints);
+    updateAmiCrossing();
+    if (pointInterp_) {
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        if (rhoP_.size()) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
+        if (UP_.size()) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
+        if (muP_.size()) pointInterp_->interpolate(mu_->internal(), mu_->boundary(), muP_);
+    }
 }
 
 IcoUncoupledKinematicParcelSolver::~IcoUncoupledKinematicParcelSolver() = default;
@@ -109,8 +193,272 @@ int IcoUncoupledKinematicParcelSolver::run() {
         log_ << "Time = " << time_->timeName() << "\n\n";
         mem::orderFreeBlocks();
         clearSolverRecords();
+        if (motion_) {
+            moveMeshAndCloudGeometry();
+            updateWallVelocity();
+        }
+        cloud_->setMeshDeltaT(time_->deltaT());
         log_ << "Evolving " << cloud_->name() << "\n";
-        cloud_->evolve(time_->value(), time_->deltaT());
+        cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
+        profileMark("cloud");
+        ++nIterations_;
+        if (time_->writeTime()) writeFields();
+        logExecutionTime();
+        executeFunctionObjects();
+        if (stopRequested_) {
+            if (!time_->writeTime()) {
+                time_->forceWrite();
+                writeFields();
+            }
+            break;
+        }
+        if (nIterations_ == 1) reportNotices(true);
+    }
+    endFunctionObjects();
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+}  // namespace vela::solvers
+
+namespace vela::solvers {
+
+// uncoupledKinematicParcelFoam: psiThermo carrier read once (rho = psi p
+// and mu from the start T, never corrected), turbulence model constructed
+// but never corrected (its k and epsilon feed the dispersion models), cloud
+// evolved every step with a fixed time step. Nothing is solved on the mesh.
+
+namespace {
+// Marks every entry of a dictionary used (read but not used, as OpenFOAM's
+// turbulence model constructor does here).
+void markAllUsed(const io::Dictionary& d) {
+    for (const std::string& key : d.keys())
+        if (const io::Entry* e = d.findEntry(key)) {
+            e->markUsed();
+            if (e->isDict()) markAllUsed(e->dict());
+        }
+}
+}  // namespace
+
+std::string& UncoupledKinematicParcelSolver::cloudName() {
+    static std::string name = "kinematicCloud";
+    return name;
+}
+
+UncoupledKinematicParcelSolver::UncoupledKinematicParcelSolver(const std::string& caseDir, std::ostream& log,
+                                                               bool movingMesh)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [movingMesh] {
+          Setup s;
+          s.passive = true;
+          s.writePhi = false;
+          s.movingMesh = movingMesh;
+          s.writeUf = false;
+          return s;
+      }()) {
+    const fv::FvContext& ctx = *ctx_;
+    if (parallel::active())
+        io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
+    readGravity();
+    (void)case_.fvSolution().findDict("solvers");
+    log_ << "Reading thermophysical properties\n\n";
+    pData_ = case_.readField("p", startTimeName_);
+    pThermo_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, pData_));
+    ctx_->registry().add(*pThermo_);
+    thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pThermo_);
+    if (!thermo_->psiThermo() || thermo_->unburnt() || thermo_->nSpecies() > 0)
+        io::refuse("thermophysicalProperties",
+                   "uncoupledKinematicParcelFoam needs a single-component psiThermo (type hePsiThermo, "
+                   "mixture pureMixture)");
+    ctx_->registry().add(thermo_->T());
+    ctx_->registry().add(thermo_->mu());
+    rho_ = std::make_unique<fv::volScalarField>(ctx, "rho", scalar(0), "calculated");
+    massFlux_ = std::make_unique<fv::surfaceScalarField>(ctx, "phi", scalar(0));
+    computeCarrier();
+    ctx_->registry().add(*rho_);
+
+    // The turbulence model is constructed (fields read) but never solved.
+    const std::string turb = case_.constantDir() + "/turbulenceProperties";
+    static io::Dictionary td;
+    if (io::fileExists(turb)) {
+        td = io::readDictionary(turb, case_.parseOptions());
+        io::notices().watch(td, turb, {});
+    } else {
+        td = io::Dictionary{};
+    }
+
+    polyGeometry_ = computeGeometry(*polyMesh_);
+    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
+    log_ << "Constructing kinematicCloud " << cloudName() << "\n";
+    // A basicKinematicCloud (not colliding); the carrier viscosity is the
+    // thermo's (thermo:mu).
+    cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_, "", false,
+                                                          lagrangian::CloudKind::kinematic, false, "thermo:mu",
+                                                          /*colliding*/ false);
+    if (const std::string un = cloud_->collisionUName(); !un.empty() && un != "U")
+        io::refuse("pairCollisionCoeffs", "constant/" + cloudName() + "Properties: pairCollisionCoeffs U " + un +
+                                              " (this solver's carrier velocity is U)");
+    const fv::volScalarField& mu = thermo_->mu();
+    cloud_->setCarrier(&rho_->internal(), &U_->internal(), &mu.internal(), &U_->boundary());
+    if (cloud_->dispersion()) {
+        readTurbulenceFields(td);
+        // gradientDispersionRAS: fvc::grad(k) (cached once: k never changes).
+        if (cloud_->gradientDispersion()) gradk_ = fv::fvc::grad(*k_, schemes_.grad("grad(k)")).internal().clone();
+        cloud_->setTurbulence(&k_->internal(), epsilon_ ? &epsilon_->internal() : &epsilonC_,
+                              cloud_->gradientDispersion() ? &gradk_ : nullptr);
+    } else {
+        markAllUsed(td);
+    }
+    cloud_->readRestart(case_.dir() + "/" + startTimeName_);
+    if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
+            io::refuse("interpolationSchemes",
+                       "cellPoint interpolation of U on a mesh with symmetry or wedge patches (point constraints) "
+                       "is not supported yet");
+        if (cloud_->needsPointValues("rho")) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
+        if (cloud_->needsPointValues("U")) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
+        if (cloud_->needsPointValues("mu")) pointInterp_->interpolate(mu.internal(), mu.boundary(), muP_);
+        cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr,
+                               muP_.size() ? &muP_ : nullptr);
+    }
+    if (motion_) setupMeshMotion();
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
+    setCloudWallVelocity(*U_, *cloud_);
+    reportNotices(false);
+}
+
+// As icoUncoupledKinematicParcelDyMFoam: mesh.update(),
+// U.correctBoundaryConditions(), then the cloud's geometry follows (and
+// gradientDispersionRAS's grad(k), which OpenFOAM computes every step).
+void UncoupledKinematicParcelSolver::moveMeshAndCloudGeometry() {
+    const std::vector<Vec3> oldPoints = polyMesh_->points;
+    moveMesh(false, true);
+    U_->correctBoundaryConditions();
+    polyGeometry_ = computeGeometry(*polyMesh_);
+    trackMesh_->movePoints(oldPoints);
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
+    if (pointInterp_) {
+        const fv::volScalarField& mu = thermo_->mu();
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        if (rhoP_.size()) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
+        if (UP_.size()) pointInterp_->interpolate(U_->internal(), U_->boundary(), UP_);
+        if (muP_.size()) pointInterp_->interpolate(mu.internal(), mu.boundary(), muP_);
+    }
+    if (cloud_->dispersion() && cloud_->gradientDispersion())
+        gradk_ = fv::fvc::grad(*k_, schemes_.grad("grad(k)")).internal().clone();
+    setCloudWallVelocity(*U_, *cloud_);
+}
+
+UncoupledKinematicParcelSolver::~UncoupledKinematicParcelSolver() = default;
+
+void UncoupledKinematicParcelSolver::computeCarrier() {
+    // rho = thermo.rho() = psi p (cells and boundary faces), and the mass
+    // flux phi = linearInterpolate(rho U) & Sf (compressibleCreatePhi.H,
+    // written only).
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    const scalar* pc = pThermo_->internal().data();
+    const scalar* pb = pThermo_->boundary().data();
+    const scalar* sc = thermo_->psi().internal().data();
+    const scalar* sb = thermo_->psi().boundary().data();
+    scalar* rc = rho_->internal().data();
+    scalar* rb = rho_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { rc[c] = pc[c] * sc[c]; });
+    parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = pb[b] * sb[b]; });
+    fv::volVectorField rhoU(*ctx_, "rhoU", Vec3{}, "calculated");
+    const Vec3* uc = U_->internal().data();
+    const Vec3* ub = U_->boundary().data();
+    Vec3* oc = rhoU.internal().data();
+    Vec3* ob = rhoU.boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
+    const fv::surfaceVectorField rUf = fv::fvc::interpolate(rhoU);
+    const fv::FvView v = ctx_->view();
+    const Vec3* uf = rUf.values().data();
+    scalar* ph = massFlux_->values().data();
+    parallel_for(ctx_->nFaces(),
+                 VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? dot(uf[f], v.m.Sf[f]) : scalar(0); });
+}
+
+void UncoupledKinematicParcelSolver::readTurbulenceFields(const io::Dictionary& td) {
+    // DispersionRASModel::cacheFields: the RAS model's k and epsilon.
+    const std::string type = td.getOrDefault<std::string>("simulationType", "laminar");
+    if (type != "RAS") io::refuse("dispersionModel", "the dispersion model needs a RAS turbulence model");
+    const io::Dictionary& ras = td.subDict("RAS");
+    const std::string model = ras.get<std::string>("RASModel");
+    markAllUsed(td);
+    static const std::set<std::string> kEps{"kEpsilon", "RNGkEpsilon", "realizableKE", "LaunderSharmaKE"};
+    if (!kEps.count(model) && model != "kOmegaSST")
+        io::refuse("RAS", "the dispersion model with RASModel " + model +
+                              " is not supported yet (kEpsilon family or kOmegaSST)");
+    const fv::FvContext& ctx = *ctx_;
+    // Only the cell values are used: the wall functions' entries are read
+    // by the (never corrected) model.
+    auto markPatches = [](const io::FieldData& f) {
+        for (const io::PatchFieldData& pf : f.patches) markAllUsed(pf.dict);
+        markAllUsed(f.boundaryField);
+    };
+    kData_ = case_.readField("k", startTimeName_);
+    markPatches(kData_);
+    k_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, kData_));
+    if (kEps.count(model)) {
+        epsilonData_ = case_.readField("epsilon", startTimeName_);
+        markPatches(epsilonData_);
+        epsilon_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, epsilonData_));
+        return;
+    }
+    // kOmegaSST::epsilon() = betaStar k omega.
+    scalar bs = scalar(0.09);
+    if (const io::Dictionary* c = ras.findDict("kOmegaSSTCoeffs"))
+        bs = static_cast<scalar>(c->getOrDefault<double>("betaStar", 0.09));
+    const io::FieldData od = case_.readField("omega", startTimeName_);
+    markPatches(od);
+    const fv::volScalarField omega = makeVolField<scalar>(ctx, od);
+    const label nc = ctx.nCells();
+    epsilonC_ = Array<scalar>(nc);
+    const scalar* kc = k_->internal().data();
+    const scalar* om = omega.internal().data();
+    scalar* e = epsilonC_.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { e[c] = bs * kc[c] * om[c]; });
+}
+
+const fv::volScalarField* UncoupledKinematicParcelSolver::findExtraScalarField(const std::string& name) const {
+    if (name == "rho") return rho_.get();
+    if (name == "p") return pThermo_.get();
+    if (name == "T") return &thermo_->T();
+    if (name == "thermo:mu") return &thermo_->mu();
+    return nullptr;
+}
+
+void UncoupledKinematicParcelSolver::extraWriteData(std::vector<io::FieldData>& data) const {
+    data.push_back(toFieldData(*pThermo_, pData_));
+    data.push_back(toFieldData(thermo_->T(), thermo_->Tdata()));
+    data.push_back(toFieldData(*rho_, dimensions(1, -3, 0)));
+    data.push_back(toFieldData(*massFlux_, dimensions(1, 0, -1)));
+    if (k_) data.push_back(toFieldData(*k_, kData_));
+    if (epsilon_) data.push_back(toFieldData(*epsilon_, epsilonData_));
+}
+
+void UncoupledKinematicParcelSolver::writeExtraFiles(const std::string& timeDir) const {
+    cloud_->write(timeDir, case_.control().writePrecision);
+}
+
+int UncoupledKinematicParcelSolver::run() {
+    log_ << "\nStarting time loop\n\n";
+    startFunctionObjects();
+    while (time_->running()) {
+        time_->increment();
+        ctx_->registry().setTime(time_->value());
+        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        mem::orderFreeBlocks();
+        clearSolverRecords();
+        if (motion_) moveMeshAndCloudGeometry();
+        cloud_->setMeshDeltaT(time_->deltaT());
+        log_ << "Evolving " << cloud_->name() << "\n";
+        cloud_->evolve(time_->value(), time_->deltaT(), -1, time_->writeTime());
         profileMark("cloud");
         ++nIterations_;
         if (time_->writeTime()) writeFields();

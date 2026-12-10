@@ -1,0 +1,1 @@
+- Spray clouds (`sprayFoam`, `simpleSprayFoam`) support the `TAB` (both `SMDCalculationMethod`s), `ETAB`, `PilchErdman`, `ReitzKHRT` and `SHF` (child parcels) breakup models, validated against OpenFOAM v1912 on the aachenBomb tutorial.

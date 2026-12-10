@@ -1,0 +1,1 @@
+- reactingParcelFoam applies fvOptions sources of `rho` (rhoEqn and pEqn); `rebound` patch interactions without `e`/`mu` default to 1 and 0; fvOptions point selections pick OpenFOAM's cell for points on shared faces or vertices (the lowest-numbered cell holding the point).

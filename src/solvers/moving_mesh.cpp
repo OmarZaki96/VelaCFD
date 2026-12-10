@@ -52,7 +52,7 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     meshPoints0_ = polyMesh_->points;
     if (t0 != 0) {
         // A restart: the points written at the start time (as OpenFOAM
-        // reads them), else, for a solid-body motion, its points at t0.
+        // reads them), else, for a solid-body motion, constant/polyMesh's.
         const std::string f = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
         if (io::fileExists(f)) {
             movedMesh_->points = io::readPoints(f);
@@ -61,7 +61,8 @@ void IncompressibleSolver::createMeshMotion(double t0) {
                                          " points, the mesh has " + std::to_string(polyMesh_->points.size()));
             }
         } else if (motion_->solidBody()) {
-            movedMesh_->points = motion_->points(t0);
+            // v1912 reads the mesh of constant/polyMesh: the first move
+            // jumps to the motion's points at the first new time.
         } else {
             io::refuse("dynamicMesh", "restarting a " + motion_->solver() + " mesh-motion run needs " + f);
         }
@@ -116,8 +117,8 @@ void IncompressibleSolver::setupMeshMotion() {
     Uf_ = Array<Vec3>(ctx_->nFaces());
     if (momentumUf_) {
         // filled by the solver
-    } else if (case_.hasField("Uf", startTimeName_)) {
-        Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
+    } else if (case_.hasField(setup_.ufName, startTimeName_)) {
+        Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(setup_.ufName, startTimeName_)));
     } else {
         const fv::FvView v = ctx_->view();
         const auto Ui = fv::fvc::interpolate(*U_);
@@ -331,7 +332,7 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] -= b[f]; });
         }
     }
-    continuityErrors();
+    correctPhiContinuityErrors();
 }
 
 void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
@@ -345,8 +346,8 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         // rhoCentralDyMFoam keeps no face velocity
     } else if (momentumUf_)
         data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
-    else
-        data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+    else if (setup_.writeUf)
+        data.push_back(toFieldData(*ctx_, setup_.ufName, Uf_, dimensions(0, 1, -1)));
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
     if (bodyMotion_) data.push_back(bodyMotion_->writeData());

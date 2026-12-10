@@ -31,7 +31,10 @@ public:
     // MPPICFoam: the cloud is an MPPIC cloud (set before construction).
     static bool& mppic();
 
-    DPMSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: DPMDyMFoam (a dynamicMeshDict moves the mesh at the start
+    // of each step; the flux is that of the face velocity Ucf, corrected by
+    // CorrectPhi, then made relative to the mesh motion).
+    DPMSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~DPMSolver() override;
     int run() override;
     // One time step after the time increment (cloud, alphac, PIMPLE loop).
@@ -43,11 +46,15 @@ public:
     std::unique_ptr<fv::fvVectorMatrix> assembleUcEqn(bool finalOuter);
     void correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner);
     void continuityErrorsDPM();
+    // mesh.update() and the cloud's tracking geometry, point interpolation
+    // and wall velocities on the moved mesh.
+    void moveMeshAndCloudGeometry();
     void updatePointValues();
     // The volume-fraction equation of the implicit MPPIC packing model.
     void implicitPacking(lagrangian::ImplicitPackingData& d);
 
 protected:
+    void correctPhiContinuityErrors() override { continuityErrorsDPM(); }
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
         if (cloud_) return {cloud_.get()};
@@ -93,9 +100,15 @@ private:
     MeshGeometry polyGeometry_;
     std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
     std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
+    bool pointConstraintsMade_ = false;  // on the first moved mesh
     std::unique_ptr<lagrangian::KinematicCloud> cloud_;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
+};
+
+class DPMDyMSolver : public DPMSolver {
+public:
+    DPMDyMSolver(const std::string& caseDir, std::ostream& log) : DPMSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

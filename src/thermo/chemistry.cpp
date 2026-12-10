@@ -36,6 +36,8 @@ ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
     if (model != "EDC" && !coeffs.getOrDefault<bool>("integrateReactionRate", true))
         io::refuse("combustionModel", cp + ": " + model + " integrateReactionRate false is not supported yet");
     if (model == "PaSR") s.Cmix = static_cast<scalar>(coeffs.get<double>("Cmix"));
+    if (model != "EDC" && coeffs.found("maxIntegrationTime"))
+        s.maxIntegrationTime = static_cast<scalar>(coeffs.get<double>("maxIntegrationTime"));
     if (model == "EDC") {
         const std::string v = coeffs.getOrDefault<std::string>("version", "v2005");
         const char* names[] = {"v1981", "v1996", "v2005", "v2016"};
@@ -1221,7 +1223,9 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     const std::size_t budgetBytes =
         std::max(std::size_t(256) << 20, std::min(mem::deviceMemoryBytes() / 8, std::size_t(4) << 30));
     const label budget = static_cast<label>(budgetBytes / (sizeof(scalar) * std::size_t(nScalar)));
-    const label chunk = std::max<label>(1, std::min<label>(nc, budget));
+    label chunk = std::max<label>(1, std::min<label>(nc, budget));
+    if (const char* e = std::getenv("VELA_CHEM_CHUNK"); e && std::atol(e) > 0)  // cells per launch (tuning)
+        chunk = std::min<label>(chunk, static_cast<label>(std::atol(e)));
     if (work_.size() != chunk * nScalar) work_ = Array<scalar>(chunk * nScalar);
     if (iwork_.size() != chunk * nInt) iwork_ = Array<int>(chunk * nInt);
     scalar* work = work_.data();

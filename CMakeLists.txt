@@ -223,6 +223,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/dsmc.cpp
   src/solvers/md.cpp
   src/solvers/dpm.cpp
+  src/solvers/mppic_inter.cpp
   src/solvers/reacting_parcel.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp

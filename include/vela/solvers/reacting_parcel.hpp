@@ -30,6 +30,9 @@ class ReactingParcelSolver : public ReactingSolver {
 public:
     // -cloud <name> (set by the app before construction).
     static std::string& cloudName();
+    // reactingHeterogenousParcelFoam: the cloud is a
+    // ReactingHeterogeneousCloud (set by the app before construction).
+    static bool& heterogeneous();
 
     ReactingParcelSolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, false) {}
     ~ReactingParcelSolver() override;
@@ -56,16 +59,36 @@ public:
     void evolveCloud();
     // sprayFoam's time step (SpraySolver).
     void sprayStep();
+    // simpleReactingParcelFoam's iteration (SimpleReactingParcelSolver).
+    void simpleStep();
+    // coalChemistryFoam's time step (CoalChemistrySolver).
+    void coalStep();
+    // The clouds' rhoEff (rhoEffLagrangian), pDyn = 0.5 rho |U|^2, and the
+    // clouds' radiation absorption and emission for P1.
+    void updateCoalFields();
+    void updateDispersedRadiation();
+    void logTMinMax(bool equals) const;
+    // The carrier turbulence the dispersion model reads (k, epsilon).
+    void updateCloudTurbulence();
 
 protected:
-    // spray: sprayFoam (SpraySolver).
-    ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray);
+    // spray: sprayFoam (SpraySolver); simple: simpleReactingParcelFoam
+    // (SimpleReactingParcelSolver).
+    // coal: coalChemistryFoam (CoalChemistrySolver); simple and coalModels:
+    // simpleCoalParcelFoam (SimpleCoalParcelSolver).
+    ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple = false,
+                         bool coal = false, bool coalModels = false, bool movingMesh = false);
+    // sprayDyMFoam: mesh.update() (and CorrectPhi), then the cloud's
+    // tracking geometry, point interpolation and wall velocities follow.
+    void moveMeshAndCloudGeometry(bool correctPhi);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
-    bool spray_ = false;
+    bool spray_ = false, simple_ = false, coal_ = false, simpleCoal_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
-        if (cloud_) return {cloud_.get()};
-        return {};
+        std::vector<const lagrangian::KinematicCloud*> v;
+        if (cloud_) v.push_back(cloud_.get());
+        if (limestone_) v.push_back(limestone_.get());
+        return v;
     }
 
 private:
@@ -73,6 +96,10 @@ private:
     std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
     std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
     std::unique_ptr<lagrangian::KinematicCloud> cloud_;
+    // coalChemistryFoam: the limestone cloud (basicThermoCloud).
+    std::unique_ptr<lagrangian::KinematicCloud> limestone_;
+    std::unique_ptr<fv::volScalarField> rhoEffL_, pDyn_;
+    Array<scalar> aDisp_, EDisp_, rhoEffTmp_, hsSum_;
     Array<scalar> Cpc_, kappac_, rhoP_, muP_;
     // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
     Array<scalar> rhoSrc_, Srho_;
@@ -80,6 +107,12 @@ private:
     // the film's Srho (pEqn).
     Array<scalar> filmSrho_, filmSh_, filmSrcV_, SrhoAll_;
     Array<Vec3> UP_;
+    Array<scalar> epsilonC_;  // kOmegaSST: epsilon = betaStar k omega
+    // gradientDispersionRAS: grad(k) of the current evolve.
+    Array<Vec3> gradk_;
+    long long gradkStamp_ = -1;
+    const Array<Vec3>* gradk(const fv::volScalarField& k);
+    bool pointConstraintsMade_ = false;
     // Surface film (constant/surfaceFilmProperties), null without one.
     std::unique_ptr<SurfaceFilm> film_;
 };
@@ -94,6 +127,72 @@ private:
 class SpraySolver : public ReactingParcelSolver {
 public:
     SpraySolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, true) {}
+
+protected:
+    SpraySolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+        : ReactingParcelSolver(caseDir, log, true, false, false, false, movingMesh) {}
+};
+
+// sprayDyMFoam (OpenFOAM v1912): sprayFoam on a moving mesh
+// (constant/dynamicMeshDict). Per time step: divrhoU on the old mesh, the
+// mesh moves (CorrectPhi from rhoUf, correctPhi on by default), the cloud
+// tracks through the moving cells, then sprayFoam's step with the moving
+// mesh's ddt, the relative flux in the pressure equation and rhoUf
+// corrected after the velocity.
+class SprayDyMSolver : public SpraySolver {
+public:
+    SprayDyMSolver(const std::string& caseDir, std::ostream& log) : SpraySolver(caseDir, log, true) {}
+};
+
+// coalChemistryFoam (OpenFOAM v1912): transient compressible reacting flow
+// (hePsiThermo, multi-component mixture, PaSR or another combustion model)
+// with a coal cloud (constant/coalCloud1Properties: reacting multiphase
+// parcels with devolatilisation and char surface reaction) and a limestone
+// cloud (constant/limestoneCloud1Properties: thermo parcels), both
+// optionally exchanging radiation with P1 (cloudAbsorptionEmission). Per
+// time step: rhoEffLagrangian and pDyn, the coal and limestone clouds
+// evolve, rhoEqn, the PIMPLE outer correctors (momentum with rho*g and both
+// clouds' sources, species with the coal cloud's, energy with both clouds'
+// and the radiation, sprayFoam's pressure correctors without density
+// clipping, turbulence) and rho = thermo.rho().
+class CoalChemistrySolver : public ReactingParcelSolver {
+public:
+    CoalChemistrySolver(const std::string& caseDir, std::ostream& log)
+        : ReactingParcelSolver(caseDir, log, false, false, true) {}
+};
+
+// simpleReactingParcelFoam (OpenFOAM v1912): steady compressible reacting
+// flow (heRhoThermo, multi-component mixture) with one reacting multiphase
+// parcel cloud (constant/reactingCloud1Properties) tracked in steady mode:
+// every calcFrequency iterations (and at write times) the cloud injects its
+// steady parcels, tracks them over maxTrackTime and relaxes its sources.
+// Per SIMPLE iteration: the cloud, then momentum (rho*g + the cloud's),
+// species, energy, the pressure equation with the cloud's mass source and
+// rho = thermo.rho() (clipped, relaxed), then the turbulence.
+class SimpleReactingParcelSolver : public ReactingParcelSolver {
+public:
+    SimpleReactingParcelSolver(const std::string& caseDir, std::ostream& log)
+        : ReactingParcelSolver(caseDir, log, false, true) {}
+};
+
+// simpleSprayFoam (OpenFOAM v1912): simpleReactingParcelFoam with a spray
+// cloud (constant/sprayCloud1Properties: a reacting cloud with atomization
+// and breakup models) tracked in steady mode.
+class SimpleSpraySolver : public ReactingParcelSolver {
+public:
+    SimpleSpraySolver(const std::string& caseDir, std::ostream& log) : ReactingParcelSolver(caseDir, log, true, true) {}
+};
+
+// simpleCoalParcelFoam (OpenFOAM v1912): simpleReactingParcelFoam with a
+// coal cloud (constant/reactingCloud1Properties: devolatilisation, char
+// surface reaction and cloud radiation allowed). Differences: the energy
+// sources sum rho*(U&g) + Qdot before the cloud's, and the pressure
+// equation updates thermo.rho() by -psi*p before and +psi*p after the
+// solution.
+class SimpleCoalParcelSolver : public ReactingParcelSolver {
+public:
+    SimpleCoalParcelSolver(const std::string& caseDir, std::ostream& log)
+        : ReactingParcelSolver(caseDir, log, false, true, false, true) {}
 };
 
 }  // namespace vela::solvers
