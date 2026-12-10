@@ -2987,7 +2987,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const int fPps = film_.parcelsPerSplash;
     const thermo::LiquidMixtureView* fLiq = filmSplash ? liquidView_.data() : nullptr;
     const scalar* fPc = filmSplash ? pc_->data() : nullptr;
-    const scalar* fM0 = filmSplash && P.mass0.size() == n ? P.mass0.data() : nullptr;
+    if (filmSplash && P.mass0.size() != n) throw std::logic_error("cloud " + name_ + ": parcel mass0 missing");
+    const scalar* fM0 = filmSplash ? P.mass0.data() : nullptr;
     const scalar childY0 = static_cast<scalar>(reacting_.y0), childYDot0 = static_cast<scalar>(reacting_.yDot0);
     const bool seq = cvsc || disp || brkRnd || kids || (coupled && !transient_ && !correct) || (exactSrc && !correct);
     const bool live = seq && coupled;
@@ -3508,7 +3509,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                     cRho[k] = rhoP;
                                                     cD[k] = scalar(dNew[q]);
                                                     cNp[k] = scalar(npNew[q]);
-                                                    cM0[k] = fM0 ? fM0[i] : mass1;
+                                                    cM0[k] = fM0[i];
                                                     cAge[k] = age[i];
                                                     for (int w = 0; w < nYp; ++w)
                                                         cY[static_cast<std::size_t>(k) * nYp + w] =
@@ -4098,7 +4099,8 @@ void KinematicCloud::attachFilm(const std::string& patchName) {
 
 void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::vector<Vec3>& Uw) {
     if (film_.patch < 0) throw std::logic_error("cloud " + name_ + ": setFilmState before attachFilm");
-    if (delta.size() != filmNf_.size() || Uw.size() != filmNf_.size())
+    const auto np = static_cast<std::size_t>(filmNf_.size());
+    if (delta.size() != np || Uw.size() != np)
         throw std::logic_error("cloud " + name_ + ": setFilmState: wrong patch size");
     filmDelta_.assign(delta);
     filmUw_.assign(Uw);
