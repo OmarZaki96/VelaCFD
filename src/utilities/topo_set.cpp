@@ -55,7 +55,6 @@ SetType setType(const std::string& type, const std::string& where) {
                              " (cellSet, faceSet, pointSet, cellZoneSet, faceZoneSet or pointZoneSet)");
 }
 
-
 void writeSetFile(const fs::path& dir, const char* cls, const std::string& name, const std::vector<label>& labels,
                   io::WriteOptions o) {
     o.binary = false;  // OpenFOAM writes set labels as text in binary cases too
