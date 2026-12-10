@@ -15,7 +15,8 @@ for tgz in "$res"/fields/*-input.tgz; do
     w=$(mktemp -d)
     tar -C "$w" -xzf "$tgz"
     t0=$(date +%s.%N)
-    "$vela" -case "$w" > "$w/log.cpu" 2>&1 || { echo "== $name: CPU run failed"; tail -3 "$w/log.cpu"; continue; }
+    # GPUs run DIC GAMG smoothers as Gauss-Seidel (gamg.cpp dicBlockSize): do the same.
+    VELA_GAMG_DIC=0 "$vela" -case "$w" > "$w/log.cpu" 2>&1 || { echo "== $name: CPU run failed"; tail -3 "$w/log.cpu"; continue; }
     echo "== $name (CPU $(printf '%.1f' "$(echo "$(date +%s.%N) - $t0" | bc)") s)"
     for td in "$gpu"/*; do
         t=$(basename "$td")
