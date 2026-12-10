@@ -1085,6 +1085,7 @@ std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::s
     if (type == "tabulatedAccelerationSource")
         return std::make_unique<TabulatedAccelerationSource>(name, type, dict, host);
     if (type == "buoyancyForce") return std::make_unique<BuoyancyForce>(name, type, dict, host);
+    if (auto o = makeMangroveOption(name, type, dict, host)) return o;
     return makeCodedSourceOption(name, type, dict, host);
 }
 

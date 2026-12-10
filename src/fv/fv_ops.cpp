@@ -252,6 +252,21 @@ void tvdWeightsVector(const FvView v, const scalar* phi, const Vec3* vi, const T
         });
 }
 
+// interfaceCompression: limiter from the owner and neighbour values.
+void interfaceCompressionWeights(const FvView v, const scalar* phi, const scalar* vi, scalar* w) {
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (f >= v.m.nInternalFaces) {
+                w[f] = 1;
+                return;
+            }
+            const scalar pP = vi[v.m.owner[f]], pN = vi[v.m.neighbour[f]];
+            const scalar a = 1 - 4 * pP * (1 - pP), b = 1 - 4 * pN * (1 - pN);
+            const scalar lim = minS(maxS(1 - maxS(a * a, b * b), scalar(0)), scalar(1));
+            w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
+        });
+}
+
 void simpleWeights(const FvView v, const scalar* phi, scalar linearFrac, scalar* w) {
     // w = a*linear + (1-a)*upwind
     parallel_for(
@@ -379,6 +394,14 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         case Interp::upwind:
             simpleWeights(v, pphi, 0, w.data());
             return;
+        case Interp::interfaceCompression:
+            if constexpr (std::is_same_v<T, scalar>) {
+                interfaceCompressionWeights(v, pphi, vf.internal().data(), w.data());
+                return;
+            } else {
+                throw std::runtime_error("interfaceCompression interpolation applies to scalar fields (field " +
+                                         vf.name() + ")");
+            }
         case Interp::cubic: {
             linalg::copy(w.span(), Span<const scalar>(v.m.weights, ctx.nFaces()));
             if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
