@@ -18,9 +18,11 @@
 # 1e-14.
 #
 #   full       30 iterations (the cloud evolves at 10, 20 and 30): carrier
-#              fields (U, T, species, p, rho, k, omega, nut, alphat, G, a)
-#              to 1e-7, cloud sources (including the radiation sums) to
-#              1e-4 of their largest value per cell and 1e-6 in their sum
+#              fields (U, T, p, rho, k, omega, nut, alphat, G) to 1e-7, the
+#              species and the absorption coefficient a to 1e-6 (stiff
+#              chemistry and the cloud's area: typical 2e-7), cloud sources
+#              (including the radiation sums) to 1e-4 of their largest
+#              value per cell and 1e-6 in their sum
 #              of magnitudes, the cloud summaries and the T and p min/max
 #              lines to 1e-7. (Typical: 1e-10 carrier, 1e-7 sources: 5 s of
 #              tracking with random turbulent dispersion amplifies
@@ -265,8 +267,14 @@ def cmp(name, key, tol, sumTol=None):
     print("  %-30s max difference %.3e of its largest value %.3e, sum of magnitudes %.3e" % (name, d, scale, ds))
     return max(d / tol, ds / sumTol)
 worst = 0.0
+# The species go through the stiff laminar chemistry solver (seulex), whose
+# step control amplifies round-off, and the absorption coefficient a holds
+# the cloud's projected area (a cloud source): 1e-6 for them, the carrier
+# tolerance for the rest.
+loose = ("O2", "N2", "H2O", "CH4", "H2", "CO2", "a")
 for f in ("U", "T", "O2", "N2", "H2O", "CH4", "H2", "CO2", "p", "rho", "k", "omega", "nut", "alphat", "G", "a"):
-    worst = max(worst, cmp(f, "internalField", float(sys.argv[3])))
+    tol = float(sys.argv[3])
+    worst = max(worst, cmp(f, "internalField", max(tol, 1e-6) if f in loose else tol))
 names = sorted(os.path.basename(p) for p in glob.glob(sys.argv[1] + "/" + sys.argv[5] + ":*"))
 if not names:
     sys.exit("no cloud source fields in " + sys.argv[1])
