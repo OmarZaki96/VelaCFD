@@ -99,7 +99,8 @@ Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
 
 - `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
-  polynomial, sine, square, ramps, and `scale`: a scalar Function1 `scale`
+  tableFile (`file` with a list of `(x y)` pairs), csvFile, polynomial,
+  sine, square, ramps, and `scale`: a scalar Function1 `scale`
   times a Function1 `value`; `fv/function1.hpp`).
 - `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate`, as a
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses

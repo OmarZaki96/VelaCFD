@@ -1382,6 +1382,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | steamInjectionTransonic(Face) | as steamInjection(Face) with transonic yes (div(phid.*,p_rgh) upwind, PBiCGStab p_rgh) | 0.03 | <1e-7 |
 | steamInjectionSource | as steamInjection with the tutorial's fvOptions injection (steam mass, energy and the commented-out momentum source) from t = 0 | 0.03 | ~3e-10 |
 | steamInjectionSourceFace | as steamInjectionSource with faceMomentum yes | 0.03 | ~3e-9 |
+| steamInjectionTableFile | as steamInjection with the tutorial's setTimeStep function object (a tableFile deltaT) and adjustTimeStep yes | 0.02025 | ~1e-12 |
 | bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace, bubbleColumnDispersionSwappedFace | those cases with faceMomentum yes | 0.02 | ~2e-9 |
 | fluidisedBed | laminar fluidisedBed tutorial (phasePressure particles, implicit phase pressure, GidaspowErgunWenYu drag, virtual mass), faceMomentum no, linear energy convection, 5 steps | 0.001 | ~6e-10 |
 | fluidisedBedFace | as fluidisedBed with faceMomentum yes, as the tutorial ships | 0.001 | ~1e-10 |

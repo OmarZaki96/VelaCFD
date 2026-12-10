@@ -652,7 +652,9 @@ from its first step. Other condition types are refused.
 - `setTimeStep` (`deltaT`, a Function1 of time; needs `adjustTimeStep
   yes`): every time step is deltaT(t), replacing the solver's Courant-number
   step and its adjustment to write times, as v1912 (so adjustableRunTime
-  writes fall on the first step past each write time).
+  writes fall on the first step past each write time). As v1912 it acts
+  at most once per time index: the first step keeps the solver's own
+  initial step when that one was set from a Courant number.
 - `timeActivatedFileUpdate` (`fileToUpdate`, `timeVsFile ((t "file")
   ...)`): copies the file of the last time reached onto `fileToUpdate`, at
   the start and after each time step that reaches the next entry, as v1912.

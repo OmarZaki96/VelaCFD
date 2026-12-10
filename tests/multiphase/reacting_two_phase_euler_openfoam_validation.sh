@@ -42,6 +42,7 @@
 #                           equations, face drag and virtual mass), as the
 #                           tutorial runs
 #   steamInjectionTransonic(Face)  the same (pU and pUf) with PIMPLE transonic yes
+#   steamInjectionTableFile the tutorial's setTimeStep with a tableFile deltaT
 #   bubbleColumnLimitT      bubbleColumnLinear with phase limitTemperature options
 #   bubbleColumnLTS(Face), bubbleColumnCyclicLTS
 #                           bubbleColumnLinear with local time stepping
@@ -710,6 +711,27 @@ for n in steamInjectionTransonic steamInjectionTransonicFace; do
     extra[$n]=${extra[steamInjection]}
     ctrl[$n]=${ctrl[steamInjection]}
 done
+
+# The tutorial's time-step table: the setTimeStep function object with a
+# tableFile deltaT (system/deltaTvalues) and the tutorial's adjustable time
+# step (maxCo 0.1) and write times. As v1912's setTimeStep acts once per
+# time index and the solver's setInitialDeltaT already used index 0, the
+# first step is the solver's (1.2 deltaT adjusted to the write time,
+# 0.01/8), then 1e-3 from the table: writes at 0.01025 and 0.02025.
+c2="$WORK/steamInjectionTableFile"
+rm -rf "$c2"
+cp -r "$c" "$c2"
+cp "$TUT/multiphase/$APP/laminar/steamInjection/system/deltaTvalues" "$c2/system/"
+fd -entry functions -add '{ timeStepping { type setTimeStep; libs ( utilityFunctionObjects ); enabled yes; deltaT tableFile; file "system/deltaTvalues"; } }' "$c2/system/controlDict"
+fd -entry adjustTimeStep -set yes "$c2/system/controlDict"
+fd -entry maxCo -set 0.1 "$c2/system/controlDict"
+fd -entry endTime -set 0.02 "$c2/system/controlDict"
+fd -entry writeControl -set adjustable "$c2/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c2/system/controlDict"
+cases+=("steamInjectionTableFile 0.02025")
+base[steamInjectionTableFile]=${base[steamInjection]}
+extra[steamInjectionTableFile]=${extra[steamInjection]}
+ctrl[steamInjectionTableFile]=${ctrl[steamInjection]}
 
 # The tutorial's injection (fvOptions: semi-implicit mass, energy and the
 # commented-out momentum source of the steam), started at 0 instead of 1 s,

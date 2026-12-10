@@ -82,8 +82,15 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
     if (adjustToWrite && (control_.writeControl == "adjustableRunTime" || control_.writeControl == "adjustable"))
         adjustDeltaTForWrite();
     // setTimeStep overrides the solver's choice and the write-time
-    // adjustment, as OpenFOAM v1912.
-    if (dtFunction_) dt_ = dtFunction_(t_);
+    // adjustment, as OpenFOAM v1912, whose function object acts once per
+    // time index (a static index): when the solver's setInitialDeltaT
+    // already set the step at index 0, the first step keeps the solver's
+    // (write-adjusted) step.
+    if (adjustToWrite) adjustIndex_ = index_;
+    if (dtFunction_ && adjustToWrite && index_ != dtFunctionIndex_) {
+        dtFunctionIndex_ = index_;
+        dt_ = dtFunction_(t_);
+    }
 }
 
 // OpenFOAM Time::adjustDeltaT: land exactly on the next write time.

@@ -67,7 +67,17 @@ public:
     bool writeTime() const { return writeTime_; }
     void setDeltaT(double dt, bool adjustToWrite = true);
     // Replaces every deltaT the solver sets by f(time) (setTimeStep).
-    void setDeltaTFunction(std::function<double(double)> f) { dtFunction_ = std::move(f); }
+    // OpenFOAM builds the function objects when the time step is first
+    // adjusted (functionObjectList::adjustTimeStep reads them): if the
+    // solver already adjusted the step at this index (setInitialDeltaT),
+    // the function acts on it now, as it did there.
+    void setDeltaTFunction(std::function<double(double)> f) {
+        dtFunction_ = std::move(f);
+        if (adjustIndex_ == index_ && dtFunctionIndex_ != index_) {
+            dtFunctionIndex_ = index_;
+            dt_ = dtFunction_(t_);
+        }
+    }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -93,6 +103,8 @@ private:
     bool writeTime_ = false;
     std::string name_;
     std::function<double(double)> dtFunction_;
+    long long dtFunctionIndex_ = -1;  // the time index setTimeStep last acted at
+    long long adjustIndex_ = -1;      // the time index of the last adjusting setDeltaT
 };
 
 // What a solver rebuilt on a refined mesh takes over from the solver it
