@@ -1256,6 +1256,26 @@ c19="$WORK/pipeCyclicRotational"
 pipeCase "$c19" cyclic
 cases+=("pipeCyclicRotational simpleFoam velaSimple 10 U p phi k epsilon nut")
 
+# swirlInletVelocity on the same pipe: axial 1 m/s, a small radial inflow
+# and a tangential velocity tabulated against the radius (each component
+# a Function1 of the face's distance from the x axis). The tutorial's
+# `cache { grad(U); }` is removed: realizableKE's constructor caches
+# grad(U) with the inlet still at its file value, and v1912 reuses that
+# stale gradient in the first momentum equation (changing a patch value
+# does not invalidate the cache).
+c19s="$WORK/pipeSwirlInlet"
+pipeCase "$c19s" cyclic
+fd -entry cache -remove "$c19s/system/fvSolution"
+fd -entry boundaryField/inlet -set '{ type swirlInletVelocity; origin (0 0 0); axis (1 0 0); axialVelocity constant 1; radialVelocity constant -0.1; tangentialVelocity table ((0 0) (0.2 1) (0.5 1.5) (1 0.5)); value uniform (1 0 0); }' "$c19s/0/U"
+cases+=("pipeSwirlInlet simpleFoam velaSimple 10 U p phi k epsilon nut")
+# scaledFixedValue: the same swirl inlet as the reference condition,
+# scaled by a table of the (iteration) time from 0.5 to 1.5.
+c19c="$WORK/pipeScaledInlet"
+pipeCase "$c19c" cyclic
+fd -entry cache -remove "$c19c/system/fvSolution"
+fd -entry boundaryField/inlet -set '{ type scaledFixedValue; scale table ((0 0.5) (10 1.5)); refValue { type swirlInletVelocity; origin (0 0 0); axis (1 0 0); axialVelocity constant 1; radialVelocity constant -0.1; tangentialVelocity table ((0 0) (0.2 1) (0.5 1.5) (1 0.5)); value uniform (1 0 0); } }' "$c19c/0/U"
+cases+=("pipeScaledInlet simpleFoam velaSimple 10 U p phi k epsilon nut")
+
 # The tutorial as it is meant to be: cyclicAMI sides, first on the original
 # (matching) faces, then with the cells next to part of side1 refined
 # (refineHexMesh), so the AMI weights interpolate across non-matching faces.

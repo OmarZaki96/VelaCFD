@@ -487,6 +487,31 @@ fd -entry PIMPLE/maxDeltaT -set 5e-05 "$c/system/fvSolution"
 fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
 cases+=("ductLTSTransonic rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
 
+# outletMachNumberPressure on the compressible T-junction (k-epsilon,
+# uniformTotalPressure inlet, adjustable time step): outlet2 choked at
+# M = 0.05 with relax 0.1, outlet1 from the nozzle relation with
+# A1/(c1 |outlet1|) = 1 (A1 = 4e-4 m2, c1 = 1) and pBack 0.99e5 Pa (about
+# M = 0.12). The condition reads the old-time boundary p and U. The inlet T
+# is a fixed 293 K (the tutorial's outletMappedUniformInletHeatAddition is
+# gated elsewhere). linearUpwind for U and upwind for k, epsilon and h
+# (limited schemes follow round-off on the uniform start), every equation
+# to 1e-13, and v1912 fvOptions read "active", not the tutorial's "enabled".
+c="$WORK/TJunctionMachNumber"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/TJunction" "$c"
+sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry 'divSchemes/div(phi,U)' -set 'Gauss linearUpwind grad(U)' "$c/system/fvSchemes"
+for f in k epsilon h; do fd -entry "divSchemes/div(phi,$f)" -set "Gauss upwind" "$c/system/fvSchemes"; done
+fd -entry viscousDissipation/enabled -remove "$c/constant/fvOptions"
+fd -entry solvers -set '{ "p|pFinal" { solver GAMG; smoother GaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; } "(rho|U|k|epsilon|h)(|Final)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; } }' "$c/system/fvSolution"
+fd -entry boundaryField/inlet -set '{ type fixedValue; value uniform 293; }' "$c/0/T"
+fd -entry boundaryField/outlet1 -set '{ type outletMachNumberPressure; pBack 99000; choked false; A1 4e-4; c1 1; value uniform 100000; }' "$c/0/p"
+fd -entry boundaryField/outlet2 -set '{ type outletMachNumberPressure; pBack 101325; choked true; M 0.05; relax 0.1; value uniform 100000; }' "$c/0/p"
+cases+=("TJunctionMachNumber rhoPimpleFoam 0.05 U p T rho phi k epsilon nut alphat")
+tolerance[TJunctionMachNumber]=1e-8
+
 # Reynolds-stress models on the cavity: LRR (with wall reflection) and SSG
 # from R = 2/3 k I of the tutorial's k (kqRWallFunction walls). They bring their own rho-weighted momentum
 # stress (div((rho*R)), OpenFOAM's divDevRhoReff).
