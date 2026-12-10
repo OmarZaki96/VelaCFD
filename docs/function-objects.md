@@ -703,13 +703,32 @@ values from each processor's own faces.
 
 ## setFlow, valueAverage, writeDictionary, Curle, randomise, columnAverage, energyTransport
 
-- `setFlow` (`mode function`, `scale` (Function1 of time, default 1),
-  `velocity` (vector Function1 of time), `reverseTime`): sets U in the cells
-  to `sign * scale(t) * velocity(t)` and its fixedValue patches to
-  `sign * velocity(t)` (not scaled, as v1912), and the flux to U.Sf on
-  every face; `sign` is -1 after `reverseTime`. Writes U and phi. The
-  rotating and vortex modes are refused: v1912 computes them with a wrong
-  position vector. Incompressible solvers; validated with `-postProcess`.
+- `setFlow` (`mode`, `scale` (Function1 of time, default 1),
+  `reverseTime`), as v1912 in every mode, including its quirks. After
+  `reverseTime` U and phi are negated, then both are multiplied by
+  `scale(t)`. The modes:
+  - `function` (`velocity`, a vector Function1 of time): U in the cells
+    `velocity(t)`, its fixedValue patches `velocity(t)` (with the reverse
+    sign but not scaled), phi = U.Sf on every face.
+  - `rotation` (`omega` Function1, `origin`, `refDir`, `axis`): U =
+    `omega(t) (-z, 0, x)` with (x, y, z) = C - origin, then `U & R`, and
+    phi = flux(U) (linear interpolation).
+  - `vortex2D` (`origin`, `refDir`, `axis`): U = `(-sin(2 pi z) sin^2(pi x),
+    0, sin(2 pi x) sin^2(pi z)) & R`; phi from the stream function
+    `sin^2(pi x) sin^2(pi z)/pi` at the points, summed along each face's
+    edges times their y extent (R is not applied to phi).
+  - `vortex3D` (`origin`, `refDir`, `axis`): U = the 3-D deformation field
+    `(2 sin^2(pi x) sin(2 pi y) sin(2 pi z), -sin(2 pi x) sin^2(pi y)
+    sin(2 pi z), -sin(2 pi x) sin(2 pi y) sin^2(pi z)) & R`; phi = the same
+    field at the face centres & Sf, with the face centre relative to
+    `origin` on internal faces but absolute on boundary faces (v1912).
+
+  R has the rows `refDir`, `axis` and `refDir ^ axis` (normalised). The
+  rotation and vortex modes accept only zeroGradient and empty U patches.
+  Writes U and phi. Incompressible solvers only. The function mode is
+  validated with `-postProcess`; the other three with interIsoFoam's
+  discInReversedVortexFlow, notchedDiscInSolidBodyRotation and
+  sphereInReversedVortexFlow tutorials (U and phi identical to OpenFOAM).
 - `valueAverage` (`functionObject`, `fields`, `window`, default no window,
   `resetOnRestart`): running time averages of the named results of another
   function object (`max(p)`, `min(p)`, `max(mag(U))` of fieldMinMax,

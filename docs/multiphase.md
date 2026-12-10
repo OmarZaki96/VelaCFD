@@ -1558,7 +1558,12 @@ damBreakWithObstacle tutorial (adaptive refinement, serial) for 25 steps of
 frozen flow) to 10 s; with `gradAlphaNormal`, damBreak to 0.1 s, the
 skewed sphere for 3 steps and the cyclic disc started at a corner (it
 crosses both cyclic pairs) to 1 s (compared to 1e-7: a one-ULP change of U
-moves OpenFOAM's own alpha by 8e-9 there). They agree to
+moves OpenFOAM's own alpha by 8e-9 there); and the three setFlow
+tutorials: discInReversedVortexFlow (vortex2D, refined mesh) to 1 s,
+notchedDiscInSolidBodyRotation (rotation, reversed at 0.1 s) to 0.2 s and
+sphereInReversedVortexFlow (vortex3D, 24^3 cells) to 0.1 s, where U and phi
+are identical (OpenFOAM's own alpha moves 1e-4 by 0.25 s on the sphere when
+the flow scale changes by one ULP). They agree to
 1e-10 or better, with identical time steps, except damBreakSqueezed (1e-8,
 compared to 1e-7): in its first step the flux through the atmosphere is
 round-off, so the inflow switch of pressureInletOutletVelocity at the top

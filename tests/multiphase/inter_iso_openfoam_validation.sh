@@ -28,6 +28,13 @@
 #                        patches, to 10 s
 #   discCyclicGradAlpha  the same with gradAlphaNormal and the disc at a
 #                        corner, to 1 s (tolerance 1e-7)
+#   discInReversedVortexFlow  the setFlow vortex2D tutorial (refined mesh,
+#                        cosine-scaled reversing vortex), to 1 s
+#   notchedDiscInSolidBodyRotation  setFlow rotation, the flow reversed at
+#                        0.1 s, to 0.2 s
+#   sphereInReversedVortexFlow  setFlow vortex3D on 24^3 cells, to 0.1 s
+#                        (OpenFOAM's own alpha moves 1e-4 by 0.25 s when the
+#                        flow scale changes by one ULP)
 #   sloshingTank2D       the moving-mesh tutorial (solidBody SDA), to 0.5 s
 #   damBreakSqueezed     the damBreak tank with its right wall moving in
 #                        (displacementLaplacian, correctPhi, 3 sub-cycles),
@@ -45,7 +52,8 @@
 # VelaCFD runs with -strict.
 #
 # Must-fail controls: each comparison is repeated with rho of water raised by
-# 0.1% (frozen-flow cases: the velocity raised by 0.1%) in the VelaCFD copy,
+# 0.1% (frozen-flow cases: the velocity raised by 0.1%; setFlow cases: the
+# flow's amplitude or angular velocity) in the VelaCFD copy,
 # and must FAIL. A determinism gate runs damBreak to 0.05 s twice with binary
 # output and requires identical bytes; its control changes rho of water by
 # one unit in the last place and requires different bytes.
@@ -268,6 +276,55 @@ tutorialCase discInConstantFlowCyclicBCs "$c"
 cases+=("discCyclicGradAlpha 1 frozen U:(-0.2002_0_-0.05005)")
 tol[discCyclicGradAlpha]=1e-7
 
+# setFlowCase name dst endTime [n]: a setFlow tutorial (U and phi set by
+# the setFlow function object every step) on its own mesh (n cells per
+# direction when given), with setAlphaField.
+setFlowCase() {
+    rm -rf "$2"
+    cp -r "$TUT/$APP/$1" "$2"
+    chmod -R u+w "$2"
+    (
+        cd "$2" && rm -rf 0 && cp -r 0.orig 0
+        # sed, not foamDictionary: that rewrites every number with 6 digits
+        # (setFlow's omega).
+        sed -i "s/^\(writePrecision *\).*;/\117;/; s/^\(writeFormat *\).*;/\1ascii;/" system/controlDict
+        sed -i "s/^\(endTime *\).*;/\1$3;/; s/^\(writeInterval *\).*;/\1$3;/" system/controlDict
+        [ -n "${4:-}" ] && sed -i "s/^n\\([xyz]\\) .*;/n\\1 $4;/" system/blockMeshDict
+        of blockMesh > log.blockMesh 2>&1
+        if [ -f system/topoSetDict2 ]; then
+            of topoSet > log.topoSet1 2>&1 && of refineMesh -overwrite > log.refineMesh1 2>&1 &&
+                of topoSet -dict system/topoSetDict2 > log.topoSet2 2>&1 &&
+                of refineMesh -overwrite > log.refineMesh2 2>&1
+        fi
+        of setAlphaField > log.setAlphaField 2>&1
+        # Left-overs that OpenFOAM does not read either (-strict).
+        fd -entry DT -remove constant/transportProperties
+        fd -entry phase1 -remove constant/transportProperties
+        fd -entry phase2 -remove constant/transportProperties
+        rm -f log.*
+    ) || { echo "$1: set-up failed"; tail "$2"/log.*; exit 1; }
+}
+# setFlow vortex2D (the tutorial: a disc in a reversing vortex, refined
+# mesh, cosine-scaled flow), to 1 s.
+c="$WORK/discInReversedVortexFlow"
+setFlowCase discInReversedVortexFlow "$c" 1
+cases+=("discInReversedVortexFlow 1 setFlow s/amplitude       1;/amplitude       1.001;/")
+# setFlow rotation (the tutorial's slotted disc in solid-body rotation)
+# with the flow reversed after 0.1 s, to 0.2 s.
+c="$WORK/notchedDiscInSolidBodyRotation"
+setFlowCase notchedDiscInSolidBodyRotation "$c" 0.2
+sed -i "s/^\( *reverseTime *\)1;/\10.1;/" "$c/system/controlDict"
+cases+=("notchedDiscInSolidBodyRotation 0.2 setFlow s/6.28318530718;/6.28946849249;/")
+# setFlow vortex3D (the tutorial's sphere in a reversing 3-D deformation
+# flow) on 24^3 cells, to 0.1 s: OpenFOAM's own alpha moves 1e-4 by 0.25 s
+# when the flow scale changes by one ULP.
+c="$WORK/sphereInReversedVortexFlow"
+setFlowCase sphereInReversedVortexFlow "$c" 0.1 24
+# p_rgh has a fixed level here: no reference cell is read.
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+cases+=("sphereInReversedVortexFlow 0.1 setFlow s/amplitude       1;/amplitude       1.001;/")
+
 # Moving meshes. sloshingTank2D: the tutorial (m4 blockMesh, solidBody SDA
 # roll/heave/sway, 3 alpha sub-cycles, correctPhi off) to 0.5 s. The tilted
 # cells make the Debian v1912 build's fvc::reconstruct defect act (in even
@@ -390,6 +447,7 @@ for entry in "${cases[@]}"; do
     fields="U p_rgh p phi alpha.water"
     [ "$kind" = RAS ] && fields="$fields k epsilon nut"
     [ "$kind" = frozen ] && fields="phi alpha.water"
+    [ "$kind" = setFlow ] && fields="U phi alpha.water"
     c="$WORK/$name"
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
@@ -410,6 +468,11 @@ for entry in "${cases[@]}"; do
     # Must-fail control: rho of water, or the frozen velocity, x 1.001.
     if [ "$control" = rho ]; then
         fd -entry water/rho -set 1001 "${v}_control/constant/transportProperties"
+    elif [ "$kind" = setFlow ]; then
+        sed -i "${control//_/ }" "${v}_control/system/controlDict"
+        if cmp -s "${v}_control/system/controlDict" "$c/system/controlDict"; then
+            echo "  must-fail control: the perturbation did not apply"; fail=1; continue
+        fi
     else
         u=${control#U:}
         u=${u//_/ }
