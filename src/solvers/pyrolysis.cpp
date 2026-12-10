@@ -585,6 +585,16 @@ struct Pyrolysis::Impl {
     std::vector<Link> links;
     std::vector<char> qrNbr;  // per patch: the coupled condition adds the gas qr
     Pyrolysis::GasDataFn gasData;
+    // filmPyrolysisRadiativeCoupledMixed patches: the wet/dry thicknesses,
+    // the convective scaling and the refGradient (never changed by it).
+    struct FilmBC {
+        bool on = false;
+        double dry = 0, wet = 0, scaling = 1;
+        std::vector<double> refGrad;
+    };
+    std::vector<FilmBC> filmBC;  // per patch
+    std::string filmRegion;
+    Pyrolysis::FilmDataFn filmData;
     const Link* linkOfPatch(label i) const {
         for (const Link& l : links)
             if (l.patch == i) return &l;
@@ -1261,6 +1271,14 @@ void Pyrolysis::Impl::coupledBoundary(label i) {
                                  ": the coupled temperature condition needs the gas solved (solvePrimaryRegion true)");
     const Pyrolysis::GasPatchData g = gasData(l->gasPatch);
     const bool withQr = qrNbr[static_cast<std::size_t>(i)] != 0;
+    const FilmBC& fb = filmBC[static_cast<std::size_t>(i)];
+    Pyrolysis::FilmPatchData film;
+    if (fb.on) {
+        if (!filmData)
+            throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
+                                     ": filmPyrolysisRadiativeCoupledMixed needs the surface film");
+        film = filmData(l->gasPatch);
+    }
     if (withQr && g.qr.empty())
         throw std::runtime_error("pyrolysis region " + region + ", patch " + patch(i).name +
                                  ": qrNbr needs a radiation model in the gas");
@@ -1279,9 +1297,23 @@ void Pyrolysis::Impl::coupledBoundary(label i) {
         const double kappa = mf.Cp * alphaB[b];
         const double KDelta = kappa * dc;
         const double KDeltaNbr = g.KDelta[j];
-        const double vf = KDeltaNbr / (KDeltaNbr + KDelta);
-        const double rv = g.Tc[j];
-        const double rg = (withQr ? g.qr[j] : 0.0) / kappa;
+        double vf, rv, rg;
+        if (fb.on) {
+            // filmPyrolysisRadiativeCoupledMixed: the film's convection on
+            // the wet part, the radiation (qr) on the dry part.
+            const double Tp = TB[b];
+            const double ratio = std::min(std::max((film.delta[j] - fb.dry) / (fb.wet - fb.dry), 0.0), 1.0);
+            const double qConv = ratio * film.htcw[j] * (film.Ts[j] - Tp) * fb.scaling;
+            const double qRad = (1.0 - ratio) * (withQr ? g.qr[j] : 0.0);
+            const double alpha = KDeltaNbr - (qRad + qConv) / Tp;
+            vf = alpha / (alpha + (1.0 - ratio) * KDelta);
+            rv = ratio * film.Ts[j] + (1.0 - ratio) * (KDeltaNbr * g.Tc[j]) / alpha;
+            rg = fb.refGrad[kk];
+        } else {
+            vf = KDeltaNbr / (KDeltaNbr + KDelta);
+            rv = g.Tc[j];
+            rg = (withQr ? g.qr[j] : 0.0) / kappa;
+        }
         TB[b] = vf * rv + (1.0 - vf) * (TC[ck] + rg / dc);
         tv[kk] = static_cast<scalar>(vf);
         tr[kk] = static_cast<scalar>(rv);
@@ -1433,6 +1465,11 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.qrHSource = coeffs.get<bool>("qrHSource");
     im.moveMesh = coeffs.getOrDefault<bool>("moveMesh", false);
     im.useOde = coeffs.getOrDefault<bool>("useChemistrySolvers", true);
+    // Read by v1912's reactingOneDim but without effect: filmCoupled,
+    // gasHSource (its source is commented out) and radFluxName (only with
+    // qrHSource, which reads qr).
+    for (const char* k : {"filmCoupled", "gasHSource", "radFluxName"})
+        if (const io::Entry* e = coeffs.findEntry(k)) e->markUsed();
     im.maxDi = primary.control().dict.get<double>("maxDi");
 
     // Region mesh (moved points of the start time if written).
@@ -1635,6 +1672,7 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
     im.Tdata = im.rc->readField("T", startTime);
     im.TKind.assign(static_cast<std::size_t>(np), Impl::tOther);
     im.qrNbr.assign(static_cast<std::size_t>(np), 0);
+    im.filmBC.assign(static_cast<std::size_t>(np), Impl::FilmBC{});
     im.qrIncident.resize(static_cast<std::size_t>(np));
     std::vector<char> TfileGradient(static_cast<std::size_t>(np), 0);
     for (label i = 0; i < np; ++i) {
@@ -1666,6 +1704,35 @@ std::unique_ptr<Pyrolysis> Pyrolysis::New(const io::Case& primary, const std::st
             }
             if (d.found("thicknessLayers") || d.found("kappaLayers"))
                 io::refuse("T", where + "thicknessLayers/kappaLayers are not supported in the pyrolysis region");
+            markAll(d);
+        } else if (pd.type == "filmPyrolysisRadiativeCoupledMixed") {
+            im.TKind[ik] = Impl::tCoupled;
+            const std::string where = "region " + im.region + ": patch " + pd.name + ": " + pd.type + ": ";
+            const io::Dictionary& d = pd.dict;
+            if (d.get<std::string>("Tnbr") != "T") io::refuse("T", where + "Tnbr " + d.get<std::string>("Tnbr") + " (T is supported)");
+            if (d.getOrDefault<std::string>("kappaMethod", "fluidThermo") != "solidThermo")
+                io::refuse("T", where + "kappaMethod " + d.getOrDefault<std::string>("kappaMethod", "fluidThermo") +
+                                    " (solidThermo is supported in the pyrolysis region)");
+            if (d.getOrDefault<std::string>("pyrolysisRegion", "pyrolysisProperties") != im.region)
+                io::refuse("T", where + "pyrolysisRegion " +
+                                    d.getOrDefault<std::string>("pyrolysisRegion", "pyrolysisProperties") +
+                                    " is not this region");
+            // qr: the gas's radiative flux on the dry part (none: zero);
+            // qrNbr is not read by this condition.
+            const std::string q = d.get<std::string>("qr");
+            if (q != "none" && q != "qr") io::refuse("T", where + "qr " + q + " (qr or none is supported)");
+            im.qrNbr[ik] = q != "none";
+            Impl::FilmBC& fb = im.filmBC[ik];
+            fb.on = true;
+            fb.dry = d.get<double>("filmDeltaDry");
+            fb.wet = d.get<double>("filmDeltaWet");
+            fb.scaling = d.getOrDefault<double>("convectiveScaling", 1.0);
+            const std::size_t n = static_cast<std::size_t>(ctx.patches()[ik].size);
+            fb.refGrad = d.found("refValue") ? io::readPatchEntry(d, "refGradient", 1, n) : std::vector<double>(n, 0.0);
+            const std::string fr = d.getOrDefault<std::string>("filmRegion", "surfaceFilmProperties");
+            if (!im.filmRegion.empty() && im.filmRegion != fr)
+                io::refuse("T", where + "filmRegion " + fr + " (one film region is supported)");
+            im.filmRegion = fr;
             markAll(d);
         } else if (pd.type == "fixedIncidentRadiation") {
             im.TKind[ik] = Impl::tIncident;
@@ -1981,6 +2048,20 @@ Pyrolysis::GasPatchData Pyrolysis::regionSide(label gasPatch) const {
         out.Tc[j] = im.TC[static_cast<std::size_t>(im.faceCell(b))];
         out.KDelta[j] = kappa * im.deltaCoeffs[static_cast<std::size_t>(pp.start + k)];
     }
+    return out;
+}
+
+void Pyrolysis::coupleFilm(FilmDataFn data) { impl_->filmData = std::move(data); }
+std::string Pyrolysis::filmRegionName() const { return impl_->filmRegion; }
+const std::string& Pyrolysis::regionName() const { return impl_->region; }
+
+std::vector<double> Pyrolysis::boundaryTemperature(label gasPatch) const {
+    const Impl& im = *impl_;
+    const Impl::Link& l = im.linkOfGas(gasPatch);
+    const label b0 = im.patch(l.patch).start - im.ni();
+    std::vector<double> out(l.fromGas.size());
+    for (std::size_t j = 0; j < l.fromGas.size(); ++j)
+        out[j] = im.TB[static_cast<std::size_t>(b0 + l.fromGas[j])];
     return out;
 }
 

@@ -6,7 +6,9 @@
 // pRef, a singleStepReactingMixture and its combustion models (EDM,
 // infinitelyFastChemistry), radiation (fvDOM, P1) before the energy
 // equation, and the optional hydrostatic initialisation of p_rgh. The
-// Lagrangian clouds, surface film and pyrolysis regions must be inactive.
+// Lagrangian clouds must be inactive; a pyrolysis region (pyrolysis.hpp)
+// and a thermal surface film over it (surface_film.hpp, coupled through
+// filmPyrolysisRadiativeCoupledMixed) evolve before the gas.
 #pragma once
 
 #include <memory>
@@ -15,6 +17,7 @@
 
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/pyrolysis.hpp"
+#include "vela/solvers/surface_film.hpp"
 
 namespace vela::solvers {
 
@@ -64,6 +67,13 @@ public:
     void updateGasCoupling();
     std::vector<double> gasKappaEff(label patchi) const;
     Pyrolysis::GasPatchData gasPatchData(label patchi) const;
+    // The surface film (thermoSingleLayer over the pyrolysis panel): its
+    // phase-change sources of the last step (surfaceFilm.Srho() into
+    // rhoEqn, pEqn and the vapour specie, Sh() into the energy) and its
+    // view for filmPyrolysisRadiativeCoupledMixed.
+    void updateFilmSources();
+    void addFilmSource(fv::fvScalarMatrix& eqn, const Array<scalar>& src) const;
+    Pyrolysis::FilmPatchData filmPatchData(label gasPatch) const;
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
@@ -86,8 +96,15 @@ private:
     struct GasCoupling {
         label patch = -1;
         bool qr = false;  // refGrad takes the gas's radiative flux
+        // filmPyrolysisRadiativeCoupledMixed: wet/dry thicknesses, the
+        // convective scaling and the refGradient it keeps.
+        bool film = false;
+        double dry = 0, wet = 0, scaling = 1;
+        std::vector<double> refGrad;
     };
     std::vector<GasCoupling> gasCouplings_;
+    std::unique_ptr<SurfaceFilm> film_;
+    Array<scalar> filmSrho_, filmSh_, filmSrcV_;
 };
 
 }  // namespace vela::solvers

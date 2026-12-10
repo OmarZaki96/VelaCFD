@@ -397,6 +397,10 @@ inline const char* coupledTemperatureType() { return "compressible::turbulentTem
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
 // externalWallHeatFluxTemperature (multi-region cases set its coefficients).
 inline const char* externalWallTemperatureType() { return "externalWallHeatFluxTemperature"; }
+// filmPyrolysisRadiativeCoupledMixed (fireFoam with a surface film over a
+// pyrolysis region; the fire solver turns it on and sets the coefficients).
+void setFilmPyrolysisCouplingActive(bool active);
+inline const char* filmPyrolysisTemperatureType() { return "filmPyrolysisRadiativeCoupledMixed"; }
 inline bool isCoupledTemperatureType(const std::string& t) {
     return t == coupledTemperatureType() || t == radCoupledTemperatureType();
 }

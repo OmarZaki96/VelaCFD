@@ -608,8 +608,10 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 // ---------------------------------------------------------- factory
 namespace {
 bool regionCoupling = false;
-}
+bool filmPyrolysisCoupling = false;
+}  // namespace
 void setRegionCouplingActive(bool active) { regionCoupling = active; }
+void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = active; }
 
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
@@ -693,6 +695,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "compressible::turbulentTemperatureRadCoupledMixed (multi-region cases)",
             "externalWallHeatFluxTemperature (multi-region cases)",
+            "filmPyrolysisRadiativeCoupledMixed (fireFoam with a surface film over a pyrolysis region)",
             "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
             "MarshakRadiationFixedTemperature (P1 radiation)",
@@ -888,6 +891,17 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
+    if (t == filmPyrolysisTemperatureType()) {
+        if (!filmPyrolysisCoupling)
+            io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
+                                                 " couples fireFoam's gas, surface film and pyrolysis regions");
+        if (spec.refValue.empty()) {
+            spec.refValue = spec.value.empty() ? std::vector<T>(1, FieldTraits<T>::uniform(0)) : spec.value;
+            spec.refGradient = {FieldTraits<T>::uniform(0)};
+            spec.valueFraction = {scalar(1)};
+        }
+        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+    }
     if (isCoupledTemperatureType(t)) {
         if (!regionCoupling)
             io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
