@@ -32,6 +32,12 @@ struct SingleStepReaction {
     scalar s = 0, stoicRatio = 0, qFuel = 0;
 };
 
+// FSD: Cv, ftVarMin; relaxation C, alpha; the fuel's consumptionSpeed.
+// At namespace scope: device lambdas cannot capture private member types.
+struct FsdCoeffs {
+    scalar Cv = 0, ftVarMin = 0, C = 0, alpha = 0, omega0 = 0, eta = 0, sigmaExt = 0, omegaMin = 0;
+};
+
 class FireSolver : public ReactingSolver {
 public:
     FireSolver(const std::string& caseDir, std::ostream& log);
@@ -65,10 +71,7 @@ protected:
 
 private:
     enum class Model { EDM, infinitelyFast, diffusion, FSD };
-    // FSD: Cv, ftVarMin; relaxation C, alpha; the fuel's consumptionSpeed.
-    struct FsdCoeffs {
-        scalar Cv = 0, ftVarMin = 0, C = 0, alpha = 0, omega0 = 0, eta = 0, sigmaExt = 0, omegaMin = 0;
-    } fsd_;
+    FsdCoeffs fsd_;
     io::FieldData fsdOmegaData_;
     std::unique_ptr<fv::volScalarField> fsdOmega_, ft_;
     long long fsdTimeIndex_ = -1;
