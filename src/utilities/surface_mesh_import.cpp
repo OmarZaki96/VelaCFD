@@ -152,7 +152,8 @@ int runSurfaceMeshImport(const std::vector<std::string>& argv) {
         const std::string loc = rel + "/surfMesh";
         std::cout << "writing surfMesh:\n  \"" << absCase(a.caseDir) << "/" << rel << "\"\n";
         std::vector<Vec3> pts;
-        for (const auto& p : s.points) pts.push_back({p[0], p[1], p[2]});
+        for (const auto& p : s.points)
+            pts.push_back({static_cast<scalar>(p[0]), static_cast<scalar>(p[1]), static_cast<scalar>(p[2])});
         io::writePoints(pts, dir.string(), loc, wo);
         {
             std::string t;

@@ -276,7 +276,7 @@ int runSurfaceInertia(const std::vector<std::string>& argv) {
         if (m < 0) warning(114, "Negative mass detected, the surface may be inside-out.");
 
         auto eigen = [&](V& eVal, T& eVec) {
-            double t[3][3], l[3], e[3][3];
+            scalar t[3][3], l[3], e[3][3];
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 3; ++j) t[i][j] = J[i][j];
             if (foamEigen::eigenValues(t, l) != 0)

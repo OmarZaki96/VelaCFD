@@ -396,7 +396,7 @@ bool Cutter::cutGeom(label c, const Vec3& refDir, Loop& loop, std::vector<double
     auto minEdgeLen = [&](label v) {
         double minLen = kGreat;
         for (label e : a_.pointEdges[static_cast<std::size_t>(v)])
-            minLen = std::min(minLen, std::sqrt(magSqr(a_.edgeVec(e))));
+            minLen = std::min(minLen, static_cast<double>(std::sqrt(magSqr(a_.edgeVec(e)))));
         return minLen;
     };
     Loop local;

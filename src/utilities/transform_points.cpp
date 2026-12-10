@@ -620,7 +620,7 @@ int runFlattenMesh(const std::vector<std::string>& argv) {
         const fs::path pmDir = root / instance / "polyMesh";
         std::vector<Vec3> pts = io::readPoints((pmDir / "points").string());
         if (pts.empty()) throw std::runtime_error("no points");
-        auto cmp = [](Vec3& v, int k) -> double& { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
+        auto cmp = [](Vec3& v, int k) -> scalar& { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
         auto ccmp = [](const Vec3& v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
         Vec3 lo = pts[0], hi = pts[0], sum{0, 0, 0};
         for (const Vec3& p : pts) {
@@ -638,7 +638,7 @@ int runFlattenMesh(const std::vector<std::string>& argv) {
         };
         std::cout << "bounding box: min = " << vtext(lo) << " max = " << vtext(hi) << " metres.\n";
         const double n = static_cast<double>(pts.size());
-        const Vec3 mid{sum.x / n, sum.y / n, sum.z / n};
+        const Vec3 mid{static_cast<scalar>(sum.x / n), static_cast<scalar>(sum.y / n), static_cast<scalar>(sum.z / n)};
 
         // twoDPointCorrector of the mesh as read.
         for (const Patch& p : mesh.patches)
@@ -659,7 +659,7 @@ int runFlattenMesh(const std::vector<std::string>& argv) {
         }
         const double mpn = std::sqrt(pn.x * pn.x + pn.y * pn.y + pn.z * pn.z);
         if (mpn < 1e-300) throw std::runtime_error("Cannot determine normal vector from patches.");
-        pn = {pn.x / mpn, pn.y / mpn, pn.z / mpn};
+        pn = {static_cast<scalar>(pn.x / mpn), static_cast<scalar>(pn.y / mpn), static_cast<scalar>(pn.z / mpn)};
         constexpr double tol = 1.0 - 1e-4;
         int dir = -1;
         for (int k = 0; k < 3 && dir < 0; ++k)
@@ -668,7 +668,9 @@ int runFlattenMesh(const std::vector<std::string>& argv) {
         std::array<int, 3> solD{1, 1, 1};
         if (anyEmpty) {
             const double m = std::sqrt(emptyDir.x * emptyDir.x + emptyDir.y * emptyDir.y + emptyDir.z * emptyDir.z);
-            const Vec3 e = m < 1e-300 ? Vec3{0, 0, 0} : Vec3{emptyDir.x / m, emptyDir.y / m, emptyDir.z / m};
+            const Vec3 e = m < 1e-300 ? Vec3{0, 0, 0}
+                                      : Vec3{static_cast<scalar>(emptyDir.x / m), static_cast<scalar>(emptyDir.y / m),
+                                             static_cast<scalar>(emptyDir.z / m)};
             for (int k = 0; k < 3; ++k) solD[static_cast<std::size_t>(k)] = ccmp(e, k) > 1e-6 ? -1 : 1;
         }
         const int nGeom = (solD[0] > 0) + (solD[1] > 0) + (solD[2] > 0);
@@ -686,7 +688,9 @@ int runFlattenMesh(const std::vector<std::string>& argv) {
                     const Vec3& pb = mesh.points[static_cast<std::size_t>(b)];
                     Vec3 v{pb.x - pa.x, pb.y - pa.y, pb.z - pa.z};
                     const double m = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-                    v = m < 1e-300 ? Vec3{0, 0, 0} : Vec3{v.x / m, v.y / m, v.z / m};
+                    v = m < 1e-300 ? Vec3{0, 0, 0}
+                                   : Vec3{static_cast<scalar>(v.x / m), static_cast<scalar>(v.y / m),
+                                          static_cast<scalar>(v.z / m)};
                     if (std::abs(v.x * pn.x + v.y * pn.y + v.z * pn.z) > tol) normalEdges.push_back({a, b});
                 }
             if (pts.size() % 2 != 0)
@@ -707,12 +711,14 @@ int runFlattenMesh(const std::vector<std::string>& argv) {
             for (const auto& [a, b] : normalEdges) {
                 Vec3& ps = pts[static_cast<std::size_t>(a)];
                 Vec3& pe = pts[static_cast<std::size_t>(b)];
-                Vec3 A{0.5 * (ps.x + pe.x), 0.5 * (ps.y + pe.y), 0.5 * (ps.z + pe.z)};
+                Vec3 A{static_cast<scalar>(0.5 * (ps.x + pe.x)), static_cast<scalar>(0.5 * (ps.y + pe.y)),
+                       static_cast<scalar>(0.5 * (ps.z + pe.z))};
                 for (int k = 0; k < 3; ++k)
                     if (solD[static_cast<std::size_t>(k)] == -1) cmp(A, k) = 0.5 * (ccmp(blo, k) + ccmp(bhi, k));
                 for (Vec3* q : {&ps, &pe}) {
                     const double d = pn.x * (q->x - A.x) + pn.y * (q->y - A.y) + pn.z * (q->z - A.z);
-                    *q = {A.x + pn.x * d, A.y + pn.y * d, A.z + pn.z * d};
+                    *q = {static_cast<scalar>(A.x + pn.x * d), static_cast<scalar>(A.y + pn.y * d),
+                          static_cast<scalar>(A.z + pn.z * d)};
                 }
             }
         }

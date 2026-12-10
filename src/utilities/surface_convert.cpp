@@ -720,20 +720,21 @@ int runSurfaceSubset(const std::vector<std::string>& argv) {
                 const double a = e.get<double>("a"), b = e.get<double>("b"), c = e.get<double>("c"),
                              d = e.get<double>("d");
                 if (std::abs(a) > 1e-300)
-                    origin = {-d / a, 0, 0};
+                    origin = {static_cast<scalar>(-d / a), 0, 0};
                 else if (std::abs(b) > 1e-300)
-                    origin = {0, -d / b, 0};
+                    origin = {0, static_cast<scalar>(-d / b), 0};
                 else if (std::abs(c) > 1e-300)
-                    origin = {0, 0, -d / c};
+                    origin = {0, 0, static_cast<scalar>(-d / c)};
                 else
                     throw std::runtime_error("At least one plane coefficient must have a value");
-                normal = {a, b, c};
+                normal = {static_cast<scalar>(a), static_cast<scalar>(b), static_cast<scalar>(c)};
             } else {
                 throw std::runtime_error("Invalid plane type: " + type);
             }
             const double mn = std::sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
             if (mn < 1e-300) throw std::runtime_error("Plane normal has zero length.");
-            normal = {normal.x / mn, normal.y / mn, normal.z / mn};
+            normal = {static_cast<scalar>(normal.x / mn), static_cast<scalar>(normal.y / mn),
+                      static_cast<scalar>(normal.z / mn)};
             const double distance = pd.get<double>("distance"), cosAngle = pd.get<double>("cosAngle");
             for (std::size_t f = 0; f < nF; ++f) {
                 const auto c = centre(f);

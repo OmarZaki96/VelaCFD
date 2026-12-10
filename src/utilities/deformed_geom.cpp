@@ -160,7 +160,8 @@ int runDeformedGeom(const std::vector<std::string>& argv) {
                 const std::vector<double> cells = f.internalValues(static_cast<std::size_t>(mesh.nCells));
                 st.cells.resize(static_cast<std::size_t>(mesh.nCells));
                 for (std::size_t c = 0; c < st.cells.size(); ++c)
-                    st.cells[c] = {cells[3 * c], cells[3 * c + 1], cells[3 * c + 2]};
+                    st.cells[c] = {static_cast<scalar>(cells[3 * c]), static_cast<scalar>(cells[3 * c + 1]),
+                                   static_cast<scalar>(cells[3 * c + 2])};
                 st.boundary.assign(static_cast<std::size_t>(mesh.nBoundaryFaces()), Vec3{0, 0, 0});
                 for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
                     const Patch& mp = mesh.patches[q];
@@ -176,8 +177,9 @@ int runDeformedGeom(const std::vector<std::string>& argv) {
                         io::refuse(kTool, where + ": empty field on a " + mp.type + " patch");
                     const std::vector<double> v = patchValueOnRead(f, q, mp, mesh.owner, cells, libs, wo, where, kTool);
                     for (label i = 0; i < mp.size; ++i)
-                        st.boundary[static_cast<std::size_t>(mp.start + i - nInt)] = {v[3 * i], v[3 * i + 1],
-                                                                                      v[3 * i + 2]};
+                        st.boundary[static_cast<std::size_t>(mp.start + i - nInt)] = {
+                            static_cast<scalar>(v[3 * i]), static_cast<scalar>(v[3 * i + 1]),
+                            static_cast<scalar>(v[3 * i + 2])};
                 }
             }
             steps.push_back(std::move(st));
@@ -193,7 +195,8 @@ int runDeformedGeom(const std::vector<std::string>& argv) {
                 const std::vector<Vec3> pv = interp.pointValues(st.cells, st.boundary);
                 std::vector<Vec3> newPoints(zeroPoints.size());
                 for (std::size_t p = 0; p < newPoints.size(); ++p) {
-                    const Vec3 d{factor * pv[p].x, factor * pv[p].y, factor * pv[p].z};
+                    const Vec3 d{static_cast<scalar>(factor * pv[p].x), static_cast<scalar>(factor * pv[p].y),
+                                 static_cast<scalar>(factor * pv[p].z)};
                     newPoints[p] = {zeroPoints[p].x + d.x, zeroPoints[p].y + d.y, zeroPoints[p].z + d.z};
                 }
                 const std::string loc = st.name + "/" + (region.empty() ? std::string() : region + "/") + "polyMesh";
