@@ -188,6 +188,13 @@ env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMes
 estimate = 1370
 
 [[gate]]
+name = "meshConversion"
+title = "Mesh converter validation against OpenFOAM (gmshToFoam, ...)"
+shard = "utilities"
+script = "tests/utilities/mesh_conversion_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"

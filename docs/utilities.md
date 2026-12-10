@@ -41,6 +41,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createZeroDirectory` | createZeroDirectory | done |
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
+| `vela gmshToFoam` | gmshToFoam | done (ASCII formats 1, 2 and 4.1) |
 
 ## setFields
 
@@ -1562,3 +1563,37 @@ every output format, the distributedTriSurfaceMesh tutorial's chain
 2 MB (every fourth also into ASCII and binary STL): 154 files, all
 identical. A must-fail control refines another level.
 
+## gmshToFoam
+
+```bash
+vela gmshToFoam [-case <dir>] [-region <name>] [-keepOrientation] <file.msh>
+```
+
+Converts a Gmsh mesh to `constant/polyMesh` as OpenFOAM v1912 does. Reads
+ASCII files of format 1 (`$NOD`/`$ELM`), 2.x and 4.1 (with `$Entities`;
+an entity without a physical tag takes the next number as its physical
+id, as v1912 reads it). Tetrahedra, pyramids, prisms and hexahedra become
+cells, triangles and quadrilaterals become faces; other element types are
+skipped in formats 1 and 2 and refused in format 4, where v1912 does not
+skip their lines and misreads the rest of the file. Hexahedra and prisms
+whose faces point inwards are turned round unless `-keepOrientation` is
+given (v1912 swaps only points 1 and 2 of a prism). Internal faces are
+numbered cell by cell as v1912's polyMesh-from-shapes constructor numbers
+them. Faces of a physical surface on the boundary go to a patch named
+after it (`type patch`), other boundary faces to `defaultFaces` (dropped
+when empty), and a physical surface made of internal faces becomes a
+faceZone and faceSet (its patch stays, empty). Each physical volume becomes
+a cellZone and cellSet. Binary files are refused.
+
+### Validation
+
+`tests/utilities/mesh_conversion_validation.sh` compares the whole
+`constant/` tree with OpenFOAM v1912 for synthetic meshes
+(`tests/utilities/make_gmsh_mesh.py`) in formats 1, 2.2 and 4.1: mixed
+hexahedra, prisms and pyramids, tetrahedra, inside-out cells with and
+without `-keepOrientation`, point and line elements, an internal faceZone,
+unassigned boundary faces and `-region`. A must-fail control converts the
+inside-out mesh with `-keepOrientation` in VelaCFD only; binary files and
+point elements in format 4 must be refused, and two runs must write the
+same bytes. The four Gmsh samples in OpenFOAM's source tree (formats 1,
+2.3, 2.4, 4.1) also convert identically.
