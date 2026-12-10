@@ -167,6 +167,32 @@ private:
     scalar gamma_ = 1;
 };
 
+// inletOutletTotalTemperature: inletOutlet whose inflow value is the
+// totalTemperature value T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2).
+class InletOutletTotalTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    InletOutletTotalTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    Array<scalar> T0_;
+    std::string UName_, psiName_;
+    scalar gamma_ = 1;
+};
+
+// uniformDensityHydrostaticPressure: fixed value pRefValue + rho g.(Cf -
+// pRefPoint). Starts from the file's value when there is one.
+class UniformDensityHydrostaticPressurePatchField : public MixedPatchField<scalar> {
+public:
+    UniformDensityHydrostaticPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return fromFile_; }
+    bool updateOnConstruction() const override { return !fromFile_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    double rho_ = 0, pRefValue_ = 0;
+    Vec3 pRefPoint_{};
+    bool fromFile_ = false;
+};
+
 // outletMappedUniformInletHeatAddition (temperature): a fixed value equal
 // to the flux-weighted mean T of `outletPatch` plus Q/(sum(phi) <Cp>)
 // (<Cp> the plain mean over the outlet faces), clipped to [TMin, TMax];
@@ -421,6 +447,36 @@ public:
     std::unique_ptr<Function1<scalar>> ramp_;
 };
 
+// uniformNormalFixedValue: uniformValue n ramp(t), uniformValue a
+// PatchFunction1 (uniform/nonuniform/constant per face, or a Function1 of
+// time). Starts from the file's value when there is one.
+class UniformNormalFixedValuePatchField : public MixedPatchField<Vec3> {
+public:
+    UniformNormalFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return fromFile_; }
+    bool updateOnConstruction() const override { return !fromFile_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    Array<scalar> normalValue_;  // per face, when not a Function1 of time
+    std::unique_ptr<Function1<scalar>> value_, ramp_;
+    bool fromFile_ = false;
+};
+
+// matchedFlowRateOutletVelocity: the cells' velocity with its normal
+// component (outflow only) scaled, or shifted, so that the outlet flow rate
+// (volumetric, or mass with `rho`) equals the inflow through `inletPatch`.
+class MatchedFlowRateOutletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    MatchedFlowRateOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return fromFile_; }
+    bool updateOnConstruction() const override { return !fromFile_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    label inlet_ = -1;
+    bool volumetric_ = true, fromFile_ = false;
+    std::string rhoName_ = "rho", fieldName_;
+};
+
 // fixedShearStress: the wall velocity that gives the shear stress tau
 // (kinematic) with the model's effective viscosity:
 // U = t (t . (tau/(nuEff deltaCoeff) + U_P)), t = tau/|tau|.
@@ -565,15 +621,54 @@ private:
 // fixedMean: fixed value equal to the adjacent cell values, scaled (or, when
 // that is ill-conditioned, offset) so that the area-weighted patch mean is
 // meanValue(t).
+// fixedMeanOutletInlet (outletInlet = true): the same values where the flux
+// leaves (refValue of an outletInlet condition), zero gradient where it
+// enters.
 template <class T>
 class FixedMeanPatchField : public MixedPatchField<T> {
 public:
-    FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool outletInlet = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
     std::unique_ptr<Function1<T>> meanValue_;
     scalar area_ = 0;
+    bool outletInlet_ = false;
+};
+
+// uniformFixedGradient: fixed gradient uniformGradient(t), a Function1 of
+// time; evaluated at construction (OpenFOAM's
+// uniformFixedGradientFvPatchField).
+template <class T>
+class UniformFixedGradientPatchField : public MixedPatchField<T> {
+public:
+    UniformFixedGradientPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    std::unique_ptr<Function1<T>> gradient_;
+};
+
+// fixedProfile: fixed value profile(d . Cf - origin), profile a Function1 of
+// the distance along the unit `direction` (OpenFOAM's
+// fixedProfileFvPatchField); set at construction.
+template <class T>
+class FixedProfilePatchField : public MixedPatchField<T> {
+public:
+    FixedProfilePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+};
+
+// outletMappedUniformInlet: fixed value equal to the flux-weighted mean of
+// the field on `outletPatch` (area-weighted while the outlet flux is not
+// positive).
+template <class T>
+class OutletMappedUniformInletPatchField : public MixedPatchField<T> {
+public:
+    OutletMappedUniformInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    std::string fieldName_, phiName_;
+    label outlet_ = -1;
 };
 
 // scaledFixedValue: the value of another fixed-value condition (the
