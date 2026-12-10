@@ -72,6 +72,7 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
           DeferSetup d{false, false};
           d.movingMesh = true;
           d.refiningMesh = true;
+          d.mrf = MRFUse::full;
           return d;
       }()) {
     if (lts_) io::refuse("interIsoFoamLTS", "local time stepping (localEuler) is not available in interIsoFoam");

@@ -175,7 +175,7 @@ void diagonalUpdate(fv::volScalarField& psi, const Array<scalar>& psi0, scalar r
 // ============================================================== set-up
 
 InterMixingSolver::InterMixingSolver(const std::string& caseDir, std::ostream& log)
-    : InterSolver(caseDir, log, DeferSetup{false, true}) {
+    : InterSolver(caseDir, log, DeferSetup{false, true, "p_rgh", false, false, MRFUse::full}) {
     if (lts_)
         io::refuse("interMixingFoamLTS", "local time stepping (localEuler) in interMixingFoam cases is not implemented yet");
     for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
