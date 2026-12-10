@@ -8,6 +8,7 @@
 // remainder, or every fraction is normalised when there is none).
 #include <string>
 
+#include "euler_cn.hpp"
 #include "euler_io.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
@@ -69,6 +70,8 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
             const std::string yn = Y.name();
             const fv::GradScheme gs = schemes_.grad("grad(" + yn + ")");
             fv::fvScalarMatrix M = fv::fvm::div(*ph.alphaRhoPhi, Y, schemes_.div(divName), gs);
+            if (cn_ && ph.Y00.size() != static_cast<std::size_t>(th.nSpecies()))
+                ph.Y00.resize(static_cast<std::size_t>(th.nSpecies()));
             {
                 scalar* D = M.ldu().diag().data();
                 scalar* S = M.source().data();
@@ -77,11 +80,30 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                 const scalar* r = th.rhoField()->internal().data();
                 const scalar* r0 = ph.rho0.data();
                 const scalar* y0 = Y.oldTime().data();
+                // Crank-Nicolson fvm::ddt(alpha, rho, Yi): diag rDtCoef alpha
+                // rho V, source (rDtCoef alpha0 rho0 Y0 + oc ddt0) V.
+                CnStep st;
+                st.rDtCoef = rDt;
+                const scalar* d0 = nullptr;
+                if (cn_) {
+                    const std::string key = ph.alpha->name() + ",thermo:rho." + ph.name + "," + yn;
+                    CnDdt0<scalar>& z = cnScalar("ddt0(" + key + ")", 0);
+                    st = cnStep("ddt(" + key + ")", z.start, z.index);
+                    const scalar* y00 = ph.Y00[static_cast<std::size_t>(k)].use(Y.oldTime());
+                    const scalar* a00 = ph.alpha00.use(ph.alpha0);
+                    const scalar* r00 = ph.rho00.use(ph.rho0);
+                    if (st.evaluate)
+                        euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, a0, r0, y0, a00, r00, y00);
+                    d0 = z.c.data();
+                }
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
                         const scalar V = v.m.V[c];
-                        D[c] = rDt * a[c] * r[c] * V + D[c];
-                        S[c] = rDt * a0[c] * r0[c] * y0[c] * V + S[c];
+                        D[c] = st.rDtCoef * a[c] * r[c] * V + D[c];
+                        if (d0)
+                            S[c] = (st.rDtCoef * a0[c] * r0[c] * y0[c] + st.oc * d0[c]) * V + S[c];
+                        else
+                            S[c] = rDt * a0[c] * r0[c] * y0[c] * V + S[c];
                     });
             }
             M -= fv::fvm::laplacian(gamma, Y,
@@ -96,13 +118,44 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                 const scalar* r = th.rhoField()->internal().data();
                 const scalar* y = Y.internal().data();
                 const scalar* y0 = Y.oldTime().data();
+                // Crank-Nicolson: both terms use ddt0((residualAlpha*rho), Yi)
+                // and advance it in turn; the temporary density's old levels
+                // are itself.
+                CnStep st;
+                st.rDtCoef = rDt;
+                Array<scalar> z1;
+                const scalar *d1 = nullptr, *d2 = nullptr;
+                if (cn_) {
+                    Array<scalar> arr(nc);
+                    {
+                        scalar* o = arr.data();
+                        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rA * r[c]; });
+                    }
+                    const std::string key = "(residualAlpha*thermo:rho." + ph.name + ")," + yn;
+                    CnDdt0<scalar>& z = cnScalar("ddt0(" + key + ")", 0);
+                    st = cnStep("ddt(" + key + ")", z.start, z.index);
+                    const scalar* y00 = ph.Y00[static_cast<std::size_t>(k)].use(Y.oldTime());
+                    if (st.evaluate)
+                        euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, arr.data(), y0, nullptr,
+                                                        arr.data(), y00);
+                    z1 = z.c.clone();
+                    if (st.evaluate)
+                        euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, arr.data(), y0, nullptr,
+                                                        arr.data(), y00);
+                    // OpenFOAM v1912 (gcc) builds the fvm term first: it
+                    // sees the first advance, the fvc term the second.
+                    d2 = z1.data();
+                    d1 = z.c.data();
+                }
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
                         const scalar V = v.m.V[c];
                         const scalar ar = rA * r[c];
-                        const scalar fc = rDt * (ar * y[c] - ar * y0[c]);
-                        const scalar dR = -(rDt * ar * V);
-                        const scalar sR = -(V * fc) - rDt * ar * y0[c] * V;
+                        scalar fc = st.rDtCoef * (ar * y[c] - ar * y0[c]);
+                        if (d1) fc -= st.oc * d1[c];
+                        const scalar dR = -(st.rDtCoef * ar * V);
+                        const scalar sR = d2 ? -(V * fc) - (st.rDtCoef * ar * y0[c] + st.oc * d2[c]) * V
+                                             : -(V * fc) - rDt * ar * y0[c] * V;
                         D[c] = D[c] - dR;
                         S[c] = S[c] - sR;
                     });

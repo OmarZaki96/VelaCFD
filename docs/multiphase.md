@@ -1182,13 +1182,17 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated and Henry
 interface-composition phase change. `CrankNicolson` time stepping works
-for single-component compressible phases (laminar, no faceMomentum, IATE or
-phase change; reactingMultiphaseEulerFoam below too), as v1912 runs it: every ddt term of
-the phase models (continuity error, momentum, energy, kinetic energy,
-pressure work), the pressure equation's compressibility and `dpdt` keeps a
-`ddt0` field advanced at every use; `dpdt` is first evaluated at the set-up,
-and after a restart the first phase's lazy `DUDt` sees its `ddt0(U)`
-advanced by its own momentum matrix first. Refused:
+for compressible phases (laminar, no faceMomentum or IATE; single- or
+multi-component, with or without thermal or interface-composition phase
+change; reactingMultiphaseEulerFoam below too), as v1912 runs it: every ddt
+term of the phase models (continuity error, momentum, energy, kinetic
+energy, pressure work, species), the pressure equation's compressibility
+and `dpdt` keeps a `ddt0` field advanced at every use; `dpdt` is first
+evaluated at the set-up, and after a restart the first phase's lazy `DUDt`
+sees its `ddt0(U)` advanced by its own momentum matrix first. The species
+equations' residual-alpha pair `fvc::ddt(residualAlpha*rho, Yi) -
+fvm::ddt(residualAlpha*rho, Yi)` shares one `ddt0` field, advanced by the
+fvm term first (the temporary density's old levels are itself). Refused:
 other phase systems (population balance, phase change with more than two
 phases), multi-component phases in N-phase systems, the `Raoult` and
 `nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
@@ -1235,6 +1239,8 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | fluidisedBedRASFace | as fluidisedBedRAS with faceMomentum yes, as the tutorial ships | 0.001 | ~9e-8 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
+| bubbleColumnSpeciesCN, bubbleColumnEvaporatingCN | bubbleColumnSpecies and bubbleColumnEvaporating with `CrankNicolson 0.2` (0.5 makes OpenFOAM's species case diverge in its third step) | 0.01, 0.03 | ~2e-9, ~7e-10 |
+| steamInjectionCN, steamInjectionSourceCN | steamInjection and steamInjectionSource with `CrankNicolson 0.2` | 0.03 | ~7e-10 |
 | bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |

@@ -45,7 +45,7 @@ inline io::DimensionSet ddt0Dimensions(const std::string& key) {
         if (c == std::string::npos) c = args.size();
         const std::string n = args.substr(b, c - b);
         io::DimensionSet d;
-        if (n.rfind("thermo:rho.", 0) == 0) d = dimensions(1, -3, 0);
+        if (n.rfind("thermo:rho.", 0) == 0 || n.find("*thermo:rho.") != std::string::npos) d = dimensions(1, -3, 0);
         if (n.rfind("U.", 0) == 0) d = dimensions(0, 1, -1);
         if (n.rfind("phi.", 0) == 0) d = dimensions(0, 3, -1);
         if (n.rfind("e.", 0) == 0 || n.rfind("h.", 0) == 0 || n.rfind("K.", 0) == 0) d = dimensions(0, 2, -2);

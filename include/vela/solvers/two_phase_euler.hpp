@@ -131,6 +131,7 @@ public:
         // of the old level where OpenFOAM first asks for it, then shifted at
         // every time step.
         OldOld<scalar> alpha00, rho00, K00, he00;
+        std::vector<OldOld<scalar>> Y00;  ///< CN: per specie (multi-component phases)
         OldOld<Vec3> U00;
         // Momentum transport (constant/turbulenceProperties.<phase>; null
         // for laminar Stokes, formed in the momentum equation), with what it

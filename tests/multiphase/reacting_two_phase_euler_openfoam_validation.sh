@@ -508,6 +508,19 @@ EOP
     ctrl[$n]=${ctrl[steamInjection]}
 done
 
+# steamInjection and steamInjectionSource with CrankNicolson 0.2 (thermal
+# phase change adds no ddt terms of its own).
+for n in steamInjection steamInjectionSource; do
+    c2="$WORK/${n}CN"
+    rm -rf "$c2"
+    cp -r "$WORK/$n" "$c2"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.2" "$c2/system/fvSchemes"
+    cases+=("${n}CN 0.03")
+    base[${n}CN]=${base[steamInjection]}
+    extra[${n}CN]=${extra[steamInjection]}
+    ctrl[${n}CN]=${ctrl[steamInjection]}
+done
+
 # Multi-component gas and interface-composition phase change, on the
 # bubbleColumnEvaporating tutorial (gas: air and H2O, janaf/sutherland;
 # water: eConst) with deltaT 0.0025, upwind convection, a seeded vapour
@@ -593,6 +606,25 @@ cases+=("bubbleColumnEvaporating 0.03")
 base[bubbleColumnEvaporating]="$evapFields"
 extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
+
+# The same two with CrankNicolson 0.2 (with 0.5 OpenFOAM's species case
+# diverges in its third step): fvm::ddt(alpha, rho, Yi) and the
+# residual-alpha pair fvc::ddt(residualAlpha*rho, Yi) - fvm::ddt(...), which
+# share one ddt0 field advanced by each, the fvm term first (the temporary
+# density's old levels are itself). The order shows with the evaporation.
+for n in bubbleColumnSpeciesCN bubbleColumnEvaporatingCN; do
+    if [ $n = bubbleColumnSpeciesCN ]; then
+        evaporatingCase "$WORK/$n" 4 2 1
+        cases+=("$n 0.01")
+    else
+        evaporatingCase "$WORK/$n" 12 4 0
+        cases+=("$n 0.03")
+        extra[$n]="Tf.gasAndLiquid"
+    fi
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.2" "$WORK/$n/system/fvSchemes"
+    base[$n]="$evapFields"
+    tfile[$n]=constant/thermophysicalProperties.liquid
+done
 
 # The bubbleColumnEvaporatingDissolving tutorial as it ships (multi-component
 # const/eConst/perfectFluid liquid; saturated water vapour on the gas side,

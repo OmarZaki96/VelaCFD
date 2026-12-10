@@ -153,7 +153,9 @@ reactingTwoPhaseEulerFoam writes the same set plus `ddt0(alpha.<phase>)` of
 each phase's pressure work, with `p_0` from the second step (its `dpdt` is
 first evaluated at the set-up, so `ddt0(p)` read on a restart gives the
 set-up `dpdt` too); reactingMultiphaseEulerFoam writes the same files as
-reactingTwoPhaseEulerFoam. multiphaseEulerFoam writes `ddt0(alpha.<phase>,U.<phase>)`,
+reactingTwoPhaseEulerFoam. Multi-component phases add `<specie>.<phase>_0`
+and, per solved specie, `ddt0(alpha.<phase>,thermo:rho.<phase>,<specie>.<phase>)`
+and `ddt0((residualAlpha*thermo:rho.<phase>),<specie>.<phase>)`. multiphaseEulerFoam writes `ddt0(alpha.<phase>,U.<phase>)`,
 `ddt0(U.<phase>)`, `ddtCorrDdt0(U.<phase>)` and `ddtCorrDdt0(phi.<phase>)`,
 with `U.<phase>_0` (from the first step), `alpha.<phase>_0` (from the
 second) and `phi.<phase>_0` (from the third); its phase fluxes are written

@@ -128,16 +128,15 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     createTurbulence();
     createPhaseTurbulence();
     if (cn_) {
-        // Crank-Nicolson: twoPhaseEulerFoam's laminar phases (fvm and fvc
-        // ddt terms in the momentum, energy, continuity and pressure
-        // equations and in DDtU); the phase models' own ddt terms are not
-        // ported.
+        // Crank-Nicolson: laminar phases (fvm and fvc ddt terms in the
+        // momentum, energy, species, continuity and pressure equations and
+        // in DDtU); the kinetic-theory, phase-pressure and IATE models' own
+        // ddt terms are not ported.
         std::string what;
         if (multiphaseSystem_ && !mrf_->empty()) what = "MRF zones";
-        if (thermalPhaseChange_) what = "thermal phase change";
+        if (multiphaseSystem_ && thermalPhaseChange_) what = "phase change in reactingMultiphaseEulerFoam";
         if (faceMomentum_) what = "faceMomentum";
         for (const Phase& ph : phases_) {
-            if (reacting_ && ph.multiComponent) what = "multi-component phases";
             // v1912 leaves an incompressible phase out of the pressure
             // equation's compressibility (and its ddt terms).
             if (reacting_) {
@@ -4883,6 +4882,12 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
             if (ph.hasAlpha0) ph.alpha00.shift(ph.alpha0);
             ph.rho00.shift(ph.rho0);
             ph.K00.shift(ph.K0);
+            if (ph.multiComponent) {
+                if (ph.Y00.size() != static_cast<std::size_t>(ph.thermo->nSpecies()))
+                    ph.Y00.resize(static_cast<std::size_t>(ph.thermo->nSpecies()));
+                for (label k = 0; k < ph.thermo->nSpecies(); ++k)
+                    ph.Y00[static_cast<std::size_t>(k)].shift(ph.thermo->Y(k).oldTime());
+            }
         }
         if (hasPRghOld_) pRgh00_.shift(pRghOld_);
         if (hasPOld_) p00_.shift(pOld_);
@@ -5268,6 +5273,10 @@ void TwoPhaseEulerSolver::appendOldTimeData(std::vector<io::FieldData>& data) co
         if (ph.U00.writeOld)
             if (const io::FieldData* w = find(ph.U->name())) add.push_back(toOldTimeFieldData(*ph.U, *w));
         if (ph.alpha00.writeOld) old(ph.alpha->name(), ph.alpha0, *ph.alpha);
+        for (std::size_t k = 0; k < ph.Y00.size(); ++k) {
+            const fv::volScalarField& Y = ph.thermo->Y(static_cast<label>(k));
+            if (ph.Y00[k].writeOld) old(Y.name(), Y.oldTime(), Y);
+        }
     }
     if (pRgh00_.writeOld) old(p_->name(), pRghOld_, *p_);
     if (p00_.writeOld) old(pStatic_->name(), pOld_, *pStatic_);
@@ -5303,6 +5312,12 @@ void TwoPhaseEulerSolver::readExtraRestartOldTimes() {
             sk.push_back("ddt0(" + k + ")");
         vk.push_back("ddt0(" + ar + "," + ph.U->name() + ")");
         vk.push_back("ddt0(" + ph.U->name() + ")");
+        if (ph.multiComponent)
+            for (label k = 0; k < ph.thermo->nSpecies(); ++k) {
+                const std::string yn = ph.thermo->Y(k).name();
+                sk.push_back("ddt0(" + ar + "," + yn + ")");
+                sk.push_back("ddt0((residualAlpha*thermo:rho." + ph.name + ")," + yn + ")");
+            }
     }
     sk.push_back("ddt0(" + p_->name() + ")");
     sk.push_back("ddt0(" + pStatic_->name() + ")");
@@ -5338,6 +5353,16 @@ void TwoPhaseEulerSolver::readExtraRestartOldTimes() {
                 ph.alpha0 = ph.alpha->internal().clone();
                 ph.alpha0B = ph.alpha->boundary().clone();
                 ph.hasAlpha0 = true;
+            }
+        }
+        if (ph.multiComponent) {
+            ph.Y00.resize(static_cast<std::size_t>(ph.thermo->nSpecies()));
+            for (label k = 0; k < ph.thermo->nSpecies(); ++k) {
+                const std::string yn = ph.thermo->Y(k).name() + "_0";
+                if (!case_.hasField(yn, t)) continue;
+                // (Read with its conditions: v1912 writes Y's own patch types.)
+                const fv::VolField<scalar> f0 = makeOldTimeField<scalar>(*ctx_, case_.readField(yn, t));
+                ph.Y00[static_cast<std::size_t>(k)].pending = f0.internal().clone();
             }
         }
         if (case_.hasField(ph.U->name() + "_0", t)) {
