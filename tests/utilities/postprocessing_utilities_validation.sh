@@ -42,6 +42,15 @@
 #                     variable time step fails as v1912. The graphs must
 #                     agree to 1e-5 relative (1e-9 at writePrecision 12):
 #                     v1912 sums with FFTW, VelaCFD with its own transform.
+#   foamToTetDualMesh pitzDaily after 6 simpleFoam iterations with a copy of
+#                     its mesh as the tetDualMesh and a generated
+#                     pointDualAddressing (cells, inlet/outlet/wall faces,
+#                     unmapped points); times 0 (9 fields: hash order),
+#                     -latestTime, -time 2.9 at writePrecision 12, a
+#                     tetDualMesh in the time directory with a
+#                     volTensorField; an internal face and a size mismatch
+#                     fail as v1912. Wall-function types: v1912 fails (it
+#                     loads no turbulence library), VelaCFD refuses.
 #
 # Must-fail controls: each section has one (named "*_control") that
 # changes the input for VelaCFD only and must FAIL. Determinism: two
@@ -397,6 +406,122 @@ PYEOF
     NZ_VDICT=$(nz_dict "$hanning" 'file "postProcessing/probes/0/p";' 'N 4096;' 'rhoRef 1.2051;') \
         nz_pair noise_control fail 1e-5
     NZ_VDICT=''
+fi
+
+# ---------------------------------------------------------------- foamToTetDualMesh
+# td_case: pitzDaily after 6 simpleFoam iterations (fields at 0, 3 and 6),
+# with a copy of its mesh as constant/tetDualMesh and a generated
+# pointDualAddressing: every third point a cell, every third a face of the
+# inlet, outlet or wall patches, the rest unmapped.
+td_case() {
+    local dir=$WORK/td_src
+    [ -d "$dir" ] && return 0
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$dir"
+    (
+        cd "$dir"
+        foamDictionary -entry endTime -set 6 system/controlDict >/dev/null
+        foamDictionary -entry writeInterval -set 3 system/controlDict >/dev/null
+        # its streamlines function object needs dictionary::digest (broken on Ubuntu 24.04)
+        foamDictionary -entry functions -remove system/controlDict >/dev/null
+        blockMesh >log.blockMesh 2>&1
+        simpleFoam >log.simpleFoam 2>&1
+        mkdir -p constant/tetDualMesh system/tetDualMesh
+        cp -r constant/polyMesh constant/tetDualMesh/
+        cp system/fvSchemes system/fvSolution system/tetDualMesh/
+        # v1912's foamToTetDualMesh loads no turbulence library: wall
+        # functions become calculated (their values kept); wf0 keeps 0 as it was.
+        cp -r 0 wf0
+        find [0-9]* -maxdepth 1 -type f -exec sed -i -E 's/type( +)[A-Za-z0-9]+WallFunction;/type\1calculated;/' {} +
+        python3 - <<'PY'
+import re
+own = open("constant/polyMesh/owner").read()
+nCells = int(re.search(r"nCells:\s*(\d+)", own).group(1))
+nInternal = int(re.search(r"nInternalFaces:\s*(\d+)", own).group(1))
+bnd = open("constant/polyMesh/boundary").read()
+faces = []
+for name, body in re.findall(r"\n\s*(\w+)\s*\{([^}]*)\}", bnd):
+    if re.search(r"type\s+empty", body) or "nFaces" not in body: continue
+    n = int(re.search(r"nFaces\s+(\d+)", body).group(1)); st = int(re.search(r"startFace\s+(\d+)", body).group(1))
+    faces += range(st, st + n)
+pts = open("constant/polyMesh/points").read()
+nPoints = int(re.search(r"\n(\d+)\n\(", pts).group(1))
+m = []
+for i in range(nPoints):
+    m.append((i * 7) % nCells + 1 if i % 3 == 0 else -(faces[(i * 5) % len(faces)] + 1) if i % 3 == 1 else 0)
+with open("constant/tetDualMesh/polyMesh/pointDualAddressing", "w") as f:
+    f.write("FoamFile { version 2.0; format ascii; class labelList; object pointDualAddressing; }\n")
+    f.write("%d\n(\n%s\n)\n" % (len(m), "\n".join(map(str, m))))
+PY
+    )
+}
+# td_tensor: the tetDualMesh also in time 3 (findInstance picks it) and a
+# volTensorField gradU there (U's vectors repeated three times, noSlip
+# walls as zeroGradient).
+td_tensor() {
+    mkdir -p 3/tetDualMesh && cp -r constant/tetDualMesh/polyMesh 3/tetDualMesh/
+    python3 - <<'PY'
+import re
+s = open("3/U").read().replace("volVectorField", "volTensorField").replace("[0 1 -1", "[0 2 -2")
+s = s.replace("object      U;", "object      gradU;").replace("List<vector>", "List<tensor>").replace("noSlip;", "zeroGradient;")
+s = re.sub(r"\(([^()]*)\)", lambda m: "(" + " ".join(m.group(1).split() * 3) + ")" if len(m.group(1).split()) == 3 else m.group(0), s)
+open("3/gradU", "w").write(s)
+PY
+}
+# td_pair name expect args... ; TD_PREP edits both copies, TD_EDIT the VelaCFD one.
+td_pair() {
+    local name=$1 expect=$2
+    shift 2
+    selected "$name" || return 0
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$WORK/td_src" "$WORK/$name.of"
+    [ -n "${TD_PREP:-}" ] && (cd "$WORK/$name.of" && eval "$TD_PREP")
+    cp -r "$WORK/$name.of" "$WORK/$name.vela"
+    [ -n "${TD_EDIT:-}" ] && (cd "$WORK/$name.vela" && eval "$TD_EDIT")
+    local st=0 msg n=0
+    (cd "$WORK/$name.of" && foamToTetDualMesh "$@" >log.td 2>&1) || true
+    (cd "$WORK/$name.vela" && "$BUILD/vela" foamToTetDualMesh "$@" >log.td 2>&1) || true
+    sed -i "s#$WORK/$name.vela/#$WORK/$name.of/#" "$WORK/$name.vela/log.td"
+    msg=$($CMP log "$WORK/$name.vela/log.td" "$WORK/$name.of/log.td") || st=1
+    for t in "$WORK/$name.of"/[0-9]*/tetDualMesh "$WORK/$name.vela"/[0-9]*/tetDualMesh; do
+        [ -d "$t" ] || continue
+        local rel=${t#"$WORK/$name."*/}
+        if [ ! -d "$WORK/$name.of/$rel" ] || [ ! -d "$WORK/$name.vela/$rel" ]; then
+            st=1; msg="$rel written by only one of the tools"; break
+        fi
+        [ "${t#"$WORK/$name.of"}" != "$t" ] || continue
+        n=$((n + 1))
+        [ $st = 0 ] && { msg="$msg, $rel: $($CMP tree "$WORK/$name.vela/$rel" "$WORK/$name.of/$rel")" || st=1; }
+    done
+    result "$name" "$expect" $st "$msg"
+}
+
+if selected foamToTetDualMesh; then
+    td_case
+    TD_PREP='' td_pair foamToTetDualMesh_start pass
+    TD_PREP='' td_pair foamToTetDualMesh_latest pass -latestTime
+    TD_PREP='foamDictionary -entry writePrecision -set 12 system/controlDict >/dev/null' \
+        td_pair foamToTetDualMesh_nearest pass -time 2.9
+    # A time directory holding the tetDualMesh (findInstance) and a volTensorField.
+    TD_PREP='td_tensor' td_pair foamToTetDualMesh_tensor pass -time 3
+    TD_PREP="sed -i '0,/^-[0-9]*$/s//-6/' constant/tetDualMesh/polyMesh/pointDualAddressing" \
+        td_pair foamToTetDualMesh_internalFace pass
+    TD_PREP="python3 -c \"
+p='constant/tetDualMesh/polyMesh/pointDualAddressing'; l=open(p).read().split('\\n')
+n=int(l[1]); l[1]=str(n-1); del l[3]; open(p,'w').write('\\n'.join(l))\"" \
+        td_pair foamToTetDualMesh_sizeMismatch pass
+    # Wall-function patch types: v1912 fails (unknown patchField type), VelaCFD refuses.
+    if selected foamToTetDualMesh_wallFunctions; then
+        n=foamToTetDualMesh_wallFunctions
+        rm -rf "$WORK/$n" && cp -r "$WORK/td_src" "$WORK/$n" && rm -rf "$WORK/$n/0" && mv "$WORK/$n/wf0" "$WORK/$n/0"
+        (cd "$WORK/$n" && foamToTetDualMesh >log.of 2>&1) || true
+        st=0; (cd "$WORK/$n" && "$BUILD/vela" foamToTetDualMesh >log.vela 2>&1) || st=$?
+        if grep -q "Unknown patchField type" "$WORK/$n/log.of" && [ $st = 2 ]; then
+            echo "ok   $n (v1912 fails on the unknown type, VelaCFD refuses)"
+        else echo "FAIL $n: v1912 log / VelaCFD exit code $st"; fail=1; fi
+    fi
+    TD_PREP='' TD_EDIT="sed -i '0,/^22\$/s//23/' constant/tetDualMesh/polyMesh/pointDualAddressing" \
+        td_pair foamToTetDualMesh_control fail -latestTime
+    TD_EDIT=''
 fi
 
 if [ $fail = 0 ]; then echo "== all post-processing utility checks passed"; else echo "== FAILED"; fi

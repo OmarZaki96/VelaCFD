@@ -292,6 +292,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/smap_to_foam.cpp
   src/utilities/engine_comp_ratio.cpp
   src/utilities/noise.cpp
+  src/utilities/foam_to_tet_dual_mesh.cpp
   src/utilities/foam_upgrade_cyclics.cpp
   src/utilities/set_expr_boundary_fields.cpp
   src/utilities/set_expr_fields.cpp
