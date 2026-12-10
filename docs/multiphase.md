@@ -80,7 +80,17 @@ its source.
   interFoam. All keywords go in the PIMPLE dictionary. The smoothing waves
   run on the host in OpenFOAM's visiting order, because their 1% tolerance
   makes the result depend on that order. Turbulence equations use the
-  same per-cell time step.
+  same per-cell time step. With cyclic patches and in decomposed runs the
+  waves cross the coupled faces as OpenFOAM's FaceCellWave does (coupled
+  faces where alpha jumps start the spread and the sweep; each cyclic half
+  and processor patch passes its changed faces across before the first
+  sweep and after each cell-to-face sweep, the sweep's origins relative to
+  the face they cross). The sweep ties between equidistant faces, so a
+  decomposed run differs from the serial one wherever the visiting order
+  changes the winner, in OpenFOAM too (8e-3 in alpha after 30 steps of the
+  4-processor damBreak); VelaCFD matches OpenFOAM's decomposed run
+  (`tests/parallel/parallel_validation.sh`: damBreakLTS on 2 and 4 ranks,
+  damBreakCyclicLTS with processorCyclic faces, ~1e-8).
 - **Boundary conditions** used by the tutorials: `fixedFluxPressure`,
   `totalPressure` (in Pa, using `rho`), `pressureInletOutletVelocity`,
   `inletOutlet`, `noSlip`, `zeroGradient`, `empty`, and every other condition
@@ -130,8 +140,7 @@ its source.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
   within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
   non-rotating rotor wall, so there is no reference to validate against.
-- `backward`, and local time stepping together with a decomposed run or
-  coupled patches.
+- `backward`, and local time stepping with AMI patches (`localEulerAMI`).
 - Non-Newtonian phase transport models.
 - Function objects that need the two-phase stress or density: `forces`,
   `forceCoeffs`, `wallShearStress`, `yPlus`, `scalarTransport`, `pressure`.

@@ -146,8 +146,13 @@ Local time stepping (`default localEuler`; every ddt entry must then be
 of each cell from `maxCo` (and, transonic, the psi flux), limited by
 `maxDeltaT`, smoothed with `rDeltaTSmoothingCoeff` and damped with
 `rDeltaTDampingCoeff`. The field `rDeltaT` is written with the results and
-read on a restart. Not yet with decomposed runs or coupled (cyclic, AMI)
-patches.
+read on a restart. Cyclic patches and decomposed runs (processor,
+processorCyclic) are supported: the smoothing wave crosses them in
+OpenFOAM's order, and the damping also applies to the boundary values (as
+v1912's whole-field `max`). Not with AMI patches. Gated decomposed
+(`tests/parallel/parallel_validation.sh`: ductLTS on 2 and 4 ranks,
+forwardStepLTS for rhoCentralFoam on 4, ~1e-11 against OpenFOAM's
+decomposed runs).
 
 ### Moving meshes
 
@@ -173,8 +178,9 @@ see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
 
 ## Not yet supported
 
-Refused by name until implemented: local time stepping in decomposed runs
-or with coupled patches (`localEulerCoupled`). On moving meshes: other
+Refused by name until implemented: local time stepping with AMI patches
+(`localEulerAMI`).
+On moving meshes: other
 than Euler time schemes, local time stepping, the transonic pressure
 equation and `compressible::alphatJayatillekeWallFunction`;
 rhoSimpleFoam and the buoyant solvers refuse moving meshes.
@@ -441,8 +447,8 @@ central schemes of Kurganov and Tadmor in the form of Greenshields et al.
   entry `localEuler`): rhoCentralFoam's `setRDeltaT.H`, rDeltaT =
   max(1/maxDeltaT, sum of the face wave speeds/(2 maxCo V)) per cell
   (`maxCo`, `maxDeltaT` and `rDeltaTSmoothingCoeff`, default 0.02, from
-  `controlDict`), smoothed; the boundary takes the unsmoothed cell values,
-  and rDeltaT is written.
+  `controlDict`), smoothed (also across cyclic and processor faces); the
+  boundary takes the cell values, and rDeltaT is written.
 
 It needs `hePsiThermo` with `sensibleInternalEnergy` (`const` or `sutherland`
 transport, `hConst`, `eConst` or `janaf`) and the Euler or localEuler time

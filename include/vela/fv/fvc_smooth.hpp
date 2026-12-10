@@ -3,8 +3,9 @@
 #pragma once
 
 // Smoothing of the reciprocal local time step (OpenFOAM fvc::smooth,
-// fvc::spread, fvc::sweep), on the host. smooth also takes cyclic and
-// processor patches; spread and sweep need meshes without coupled patches.
+// fvc::spread, fvc::sweep), on the host. The overloads that take the
+// processor patches also run on meshes with cyclic and processor patches
+// (every rank must call them); the others refuse coupled patches.
 
 #include <vector>
 
@@ -27,10 +28,15 @@ void smooth(const PolyMesh& mesh, std::vector<scalar>& field, scalar coeff,
 // alphaDiff, nLayers cells deep.
 void spread(const PolyMesh& mesh, std::vector<scalar>& field, const std::vector<scalar>& alpha, label nLayers,
             scalar alphaDiff);
+void spread(const PolyMesh& mesh, std::vector<scalar>& field, const std::vector<scalar>& alpha, label nLayers,
+            scalar alphaDiff, const std::vector<parallel::ProcessorPatch>& procs);
 
 // Sweeps the value of the nearest face where alpha jumps by more than
 // alphaDiff, nLayers cells deep, keeping the larger of it and the field.
 void sweep(const PolyMesh& mesh, const MeshGeometry& geometry, std::vector<scalar>& field,
            const std::vector<scalar>& alpha, label nLayers, scalar alphaDiff);
+void sweep(const PolyMesh& mesh, const MeshGeometry& geometry, std::vector<scalar>& field,
+           const std::vector<scalar>& alpha, label nLayers, scalar alphaDiff,
+           const std::vector<parallel::ProcessorPatch>& procs);
 
 }  // namespace vela::fv::fvc

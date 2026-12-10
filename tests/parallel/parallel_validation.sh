@@ -253,6 +253,42 @@ fd -entry writePrecision -set 12 "$c6/system/controlDict"
 fd -entry endTime -set 0.05 "$c6/system/controlDict"
 fd -entry writeInterval -set 0.05 "$c6/system/controlDict"
 cases+=("forwardStepViscous rhoCentralFoam 0.05 2_2_1 4 U p T rho")
+# Local time stepping (as forwardStepLTS in
+# tests/compressible/rho_central_validation.sh): rDeltaT smoothed across
+# processor faces.
+c="$WORK/forwardStepLTS"
+newCase "$c6" "$c"
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 60 "$c/system/controlDict"
+fd -entry writeInterval -set 60 "$c/system/controlDict"
+fd -entry maxCo -set 0.5 "$c/system/controlDict"
+fd -entry rDeltaTSmoothingCoeff -set 0.1 "$c/system/controlDict"
+fd -entry thermoType/thermo -set janaf "$c/constant/thermophysicalProperties"
+fd -entry thermoType/transport -set sutherland "$c/constant/thermophysicalProperties"
+fd -entry mixture/transport -set "{ As 0.01; Ts 1; }" "$c/constant/thermophysicalProperties"
+fd -entry mixture/thermodynamics -set "{ Tlow 0.5; Thigh 5; Tcommon 1.5; \
+highCpCoeffs (3.625 -0.3 0.1 0 0 -1.0125 3); lowCpCoeffs (3.4 0 0 0 0 -0.9 3); }" \
+    "$c/constant/thermophysicalProperties"
+cases+=("forwardStepLTS rhoCentralFoam 60 2_2_1 4 U p T rho rDeltaT")
+# rhoPimpleFoam's local time stepping (the angledDuctLTS tutorial as
+# tests/compressible/openfoam_validation.sh's ductLTS, with damping 0.5):
+# smoothing across processor faces, damped boundary values.
+c="$WORK/ductLTS"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/angledDuctLTS" "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+fd -entry boundaryField/outlet -set '{ type inletOutlet; inletValue uniform (0 0 0); value uniform (47.8 0 0); }' "$c/0/U"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+tight "$c" p pFinal '"(rho|U|h|k|epsilon|omega)"' '"(rho|U|h|k|epsilon|omega)Final"'
+for k in '"(rho|U|h|k|epsilon|omega)"' '"(rho|U|h|k|epsilon|omega)Final"'; do
+    fd -entry "solvers/$k/solver" -set PBiCGStab "$c/system/fvSolution"
+    fd -entry "solvers/$k/preconditioner" -set DILU "$c/system/fvSolution"
+    fd -entry "solvers/$k/smoother" -remove "$c/system/fvSolution" || true
+done
+fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
+cases+=("ductLTS rhoPimpleFoam 20 2_2_1 4 U p T rho phi k epsilon nut alphat rDeltaT")
+cases+=("ductLTS rhoPimpleFoam 20 2_1_1 2 U p T rho phi k epsilon nut alphat rDeltaT")
 # Two-phase (interFoam) cases: the laminar damBreak cut through the water
 # column and the interface, its RAS variant (kEpsilon, wall functions), and
 # capillaryRise, whose contact-angle walls and interface are split between
@@ -290,6 +326,34 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     cases+=("damBreakRAS interFoam 0.05 2_2_1 4 alpha.water U p_rgh p phi k epsilon nut")
     interCase laminar/capillaryRise "$WORK/capillaryRise" 0.001 1e-5 yes
     cases+=("capillaryRise interFoam 0.001 1_4_1 4 alpha.water U p_rgh p phi")
+    # Local time stepping (as tests/multiphase/openfoam_validation.sh's
+    # damBreakLTS): smooth, spread and sweep cross processor faces, and in
+    # damBreakCyclicLTS (left and right walls made one translational cyclic)
+    # cyclic and processorCyclic faces.
+    for n in damBreakLTS damBreakCyclicLTS; do
+        c="$WORK/$n"
+        interCase laminar/damBreak/damBreak "$c" 30 1 no
+        fd -entry writeControl -set timeStep "$c/system/controlDict"
+        for k in adjustTimeStep maxCo maxAlphaCo; do fd -entry $k -remove "$c/system/controlDict"; done
+        fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+        fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+        fd -entry PIMPLE/maxAlphaCo -add 0.2 "$c/system/fvSolution"
+        fd -entry PIMPLE/maxDeltaT -add 0.01 "$c/system/fvSolution"
+        fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
+    done
+    c="$WORK/damBreakCyclicLTS"
+    for w in leftWall:rightWall:0.584 rightWall:leftWall:-0.584; do
+        IFS=: read -r a b d <<<"$w"
+        fd -entry "entry0/$a/type" -set cyclic "$c/constant/polyMesh/boundary"
+        fd -entry "entry0/$a/inGroups" -remove "$c/constant/polyMesh/boundary" || true
+        fd -entry "entry0/$a/neighbourPatch" -add "$b" "$c/constant/polyMesh/boundary"
+        fd -entry "entry0/$a/transform" -add translational "$c/constant/polyMesh/boundary"
+        fd -entry "entry0/$a/separationVector" -add "($d 0 0)" "$c/constant/polyMesh/boundary"
+        for f in U p_rgh alpha.water alpha.water.orig; do fd -entry "boundaryField/$a" -set "{ type cyclic; }" "$c/0/$f"; done
+    done
+    cases+=("damBreakLTS interFoam 30 2_2_1 4 alpha.water U p_rgh p rDeltaT")
+    cases+=("damBreakLTS interFoam 30 1_2_1 2 alpha.water U p_rgh p rDeltaT")
+    cases+=("damBreakCyclicLTS interFoam 30 2_1_1 2 alpha.water U p_rgh p rDeltaT")
 fi
 
 # Euler-Euler cases: the laminar bubbleColumn tutorials of
@@ -697,8 +761,13 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # processor 0 than in the serial mesh, and with the moving mesh's flux
 # round-off the reference cell is not a mere constant (OpenFOAM's
 # decomposed run differs from its serial one by 1e-3 in U, and by 2e-6 when
-# its serial run uses processor 0's first cell as pRefCell).
-decompRef=" mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple "
+# its serial run uses processor 0's first cell as pRefCell). interFoam's
+# local time stepping sweeps rDeltaT from the nearest interface face, and
+# equidistant faces tie: which one wins depends on the order the face-cell
+# wave visits them, which a processor boundary changes (OpenFOAM's damBreakLTS
+# on 4 processors differs from its serial run by 8e-3 in alpha after 30
+# steps).
+decompRef=" mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
 
 # --- run and compare -------------------------------------------------------------
 fail=0

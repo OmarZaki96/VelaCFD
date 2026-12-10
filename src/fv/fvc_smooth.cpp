@@ -8,9 +8,10 @@
 // the host in the same order as OpenFOAM's: changed faces in the order
 // they changed, each updating its owner then its neighbour; then changed
 // cells in order, each updating its faces in cell order (owned faces,
-// then neighbour faces, each ascending). smooth also runs on meshes with
-// cyclic and processor patches: as in OpenFOAM, every coupled face starts
-// changed with its owner's value, and before the first sweep and after each
+// then neighbour faces, each ascending). All three also run on meshes with
+// cyclic and processor patches: as in OpenFOAM, coupled faces start changed
+// with their owner's value (smooth: all of them; spread and sweep: those
+// across which alpha jumps), and before the first sweep and after each
 // cell-to-face sweep the changed faces of each cyclic's other half (patch
 // after patch), then of each processor patch's neighbour, are merged into
 // the faces they match; the loop ends when no rank has a changed cell or
@@ -47,6 +48,13 @@ struct SmoothInfo {
         }
         return false;
     }
+    // Message layout across processor patches; leaving or entering the
+    // domain changes nothing (smoothData).
+    static constexpr std::size_t kDoubles = 1;
+    void pack(double* d) const { d[0] = value; }
+    void unpack(const double* d) { value = d[0]; }
+    void leaveDomain(const Vec3&) {}
+    void enterDomain(const Vec3&) {}
 };
 
 // A value and the face centre it came from (sweepData).
@@ -54,8 +62,10 @@ struct SweepInfo {
     double value = -kGreat;
     Vec3 origin{kGreat, kGreat, kGreat};
     bool valid() const { return value > -kSmall; }
+    // Equal when the origins are (sweepData::operator== ignores the value),
+    // so information from the same origin never replaces the current one.
     bool equal(const SweepInfo& o) const {
-        return value == o.value && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
+        return origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
     }
     // Takes the neighbour's information when this one is unset, when it is
     // at its own origin and the neighbour's value is larger, or when the
@@ -81,6 +91,22 @@ struct SweepInfo {
         }
         return false;
     }
+    // Across a coupling the origin travels relative to the face it leaves
+    // by and is made absolute again at the face it enters by (sweepData),
+    // which carries it across translational cyclics.
+    static constexpr std::size_t kDoubles = 4;
+    void pack(double* d) const {
+        d[0] = value;
+        d[1] = double(origin.x);
+        d[2] = double(origin.y);
+        d[3] = double(origin.z);
+    }
+    void unpack(const double* d) {
+        value = d[0];
+        origin = Vec3{scalar(d[1]), scalar(d[2]), scalar(d[3])};
+    }
+    void leaveDomain(const Vec3& faceCentre) { origin -= faceCentre; }
+    void enterDomain(const Vec3& faceCentre) { origin += faceCentre; }
 };
 
 // Cell -> face lists in OpenFOAM's cell order.
@@ -172,35 +198,48 @@ void wave(const PolyMesh& m, const std::vector<std::vector<label>>& cf, std::vec
 // Cyclic halves (patch after patch, each taking the changed faces of its
 // other half) and processor patches (all ranks send the changed faces of
 // every processor patch, then merge what they receive patch after patch).
-// smoothData's leaveDomain/enterDomain/transform do nothing.
+// Each piece of information leaves the domain at the face it was sent from
+// and enters at the face it arrives on (face centres fc; only sweepData
+// uses them). Only parallel (untransformed) couplings: rotational ones are
+// refused by the callers that carry positions.
 struct Coupling {
     struct Cyclic {
         label start = 0, size = 0, nbrStart = 0;
     };
     std::vector<Cyclic> cyclics;
     const std::vector<parallel::ProcessorPatch>* procs = nullptr;
+    const Vec3* fc = nullptr;
     bool global = false;
     template <class Info, class Merge>
     void exchange(const std::vector<Info>& faces, const std::vector<char>& changed, Merge merge) const {
+        static const Vec3 zero{};
+        const auto centre = [&](label f) -> const Vec3& { return fc ? fc[f] : zero; };
         for (const Cyclic& c : cyclics) {
             std::vector<std::pair<label, Info>> recv;
             for (label k = 0; k < c.size; ++k)
                 if (changed[c.nbrStart + k]) recv.emplace_back(k, faces[c.nbrStart + k]);
-            for (const auto& r : recv) merge(c.start + r.first, r.second);
+            for (auto& r : recv) {
+                r.second.leaveDomain(centre(c.nbrStart + r.first));
+                r.second.enterDomain(centre(c.start + r.first));
+                merge(c.start + r.first, r.second);
+            }
         }
         if (!procs || procs->empty()) return;
-        // Per face: 1 and the value where it changed, else 0.
+        // Per face: a flag (1 where it changed) and the information.
         constexpr int kTag = 7300;
+        constexpr std::size_t w = 1 + Info::kDoubles;
         std::vector<std::vector<double>> out(procs->size()), in(procs->size());
         parallel::Exchange ex;
         for (std::size_t i = 0; i < procs->size(); ++i) {
             const parallel::ProcessorPatch& p = (*procs)[i];
-            out[i].assign(2 * static_cast<std::size_t>(p.size), 0.0);
-            in[i].assign(2 * static_cast<std::size_t>(p.size), 0.0);
+            out[i].assign(w * static_cast<std::size_t>(p.size), 0.0);
+            in[i].assign(w * static_cast<std::size_t>(p.size), 0.0);
             for (label k = 0; k < p.size; ++k) {
                 if (!changed[p.start + k]) continue;
-                out[i][2 * k] = 1;
-                out[i][2 * k + 1] = faces[p.start + k].value;
+                Info info = faces[p.start + k];
+                info.leaveDomain(centre(p.start + k));
+                out[i][w * k] = 1;
+                info.pack(&out[i][w * k + 1]);
             }
             ex.receive(p.neighbProcNo, kTag + p.tag, in[i].data(), in[i].size() * sizeof(double));
         }
@@ -212,9 +251,10 @@ struct Coupling {
         for (std::size_t i = 0; i < procs->size(); ++i) {
             const parallel::ProcessorPatch& p = (*procs)[i];
             for (label k = 0; k < p.size; ++k) {
-                if (in[i][2 * k] == 0) continue;
+                if (in[i][w * k] == 0) continue;
                 Info info;
-                info.value = in[i][2 * k + 1];
+                info.unpack(&in[i][w * k + 1]);
+                info.enterDomain(centre(p.start + k));
                 merge(p.start + k, info);
             }
         }
@@ -222,16 +262,11 @@ struct Coupling {
 };
 
 bool isProcessorType(const std::string& t) { return t == "processor" || t == "processorCyclic"; }
+bool isCoupled(const std::string& t) { return t == "cyclic" || isProcessorType(t); }
 
-}  // namespace
-
-void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff) {
-    checkUncoupled(m);
-    smooth(m, field, coeff, {});
-}
-
-void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff,
-            const std::vector<parallel::ProcessorPatch>& procs) {
+// The cyclic halves and processor patches of the mesh (AMI couplings are
+// refused).
+Coupling makeCoupling(const PolyMesh& m, const std::vector<parallel::ProcessorPatch>& procs) {
     Coupling cp;
     cp.procs = &procs;
     cp.global = parallel::nRanks() > 1;
@@ -251,6 +286,50 @@ void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff,
     }
     if (nProc != static_cast<label>(procs.size()))
         throw std::runtime_error("smooth: the processor patches of the mesh were not given");
+    return cp;
+}
+
+// The value of the cell on the other side of each coupled boundary face
+// (patchNeighbourField), per boundary face; 0 on uncoupled faces.
+std::vector<scalar> neighbourValues(const PolyMesh& m, const Coupling& cp, const std::vector<scalar>& v) {
+    const label ni = m.nInternalFaces();
+    std::vector<scalar> out(static_cast<std::size_t>(m.nFaces() - ni), scalar(0));
+    for (const auto& c : cp.cyclics)
+        for (label k = 0; k < c.size; ++k) out[c.start + k - ni] = v[m.owner[c.nbrStart + k]];
+    if (!cp.procs || cp.procs->empty()) return out;
+    constexpr int kTag = 7400;
+    const auto& procs = *cp.procs;
+    std::vector<std::vector<double>> snd(procs.size()), rcv(procs.size());
+    parallel::Exchange ex;
+    for (std::size_t i = 0; i < procs.size(); ++i) {
+        const parallel::ProcessorPatch& p = procs[i];
+        snd[i].resize(static_cast<std::size_t>(p.size));
+        rcv[i].resize(static_cast<std::size_t>(p.size));
+        for (label k = 0; k < p.size; ++k) snd[i][k] = double(v[m.owner[p.start + k]]);
+        ex.receive(p.neighbProcNo, kTag + p.tag, rcv[i].data(), rcv[i].size() * sizeof(double));
+    }
+    for (std::size_t i = 0; i < procs.size(); ++i) {
+        const parallel::ProcessorPatch& p = procs[i];
+        ex.send(p.neighbProcNo, kTag + p.tag, snd[i].data(), snd[i].size() * sizeof(double));
+    }
+    ex.waitAll();
+    for (std::size_t i = 0; i < procs.size(); ++i) {
+        const parallel::ProcessorPatch& p = procs[i];
+        for (label k = 0; k < p.size; ++k) out[p.start + k - ni] = static_cast<scalar>(rcv[i][k]);
+    }
+    return out;
+}
+
+}  // namespace
+
+void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff) {
+    checkUncoupled(m);
+    smooth(m, field, coeff, {});
+}
+
+void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff,
+            const std::vector<parallel::ProcessorPatch>& procs) {
+    const Coupling cp = makeCoupling(m, procs);
     const double maxRatio = 1 + double(coeff);
     std::vector<label> changed;
     std::vector<SmoothInfo> info;
@@ -266,7 +345,7 @@ void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff,
     }
     // Every face of a coupled patch, with its owner's value.
     for (const auto& p : m.patches) {
-        if (p.type != "cyclic" && !isProcessorType(p.type)) continue;
+        if (!isCoupled(p.type)) continue;
         for (label k = 0; k < p.size; ++k) {
             changed.push_back(p.start + k);
             info.push_back({double(field[m.owner[p.start + k]])});
@@ -288,6 +367,12 @@ void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff,
 void spread(const PolyMesh& m, std::vector<scalar>& field, const std::vector<scalar>& alpha, label nLayers,
             scalar alphaDiff) {
     checkUncoupled(m);
+    spread(m, field, alpha, nLayers, alphaDiff, {});
+}
+
+void spread(const PolyMesh& m, std::vector<scalar>& field, const std::vector<scalar>& alpha, label nLayers,
+            scalar alphaDiff, const std::vector<parallel::ProcessorPatch>& procs) {
+    const Coupling cp = makeCoupling(m, procs);
     std::vector<label> changed;
     std::vector<SmoothInfo> info;
     for (label f = 0; f < m.nInternalFaces(); ++f) {
@@ -297,6 +382,18 @@ void spread(const PolyMesh& m, std::vector<scalar>& field, const std::vector<sca
             info.push_back({double(field[o] > field[n] ? field[o] : field[n])});
         }
     }
+    // Coupled faces across which alpha jumps, with the owner's value.
+    const std::vector<scalar> an = neighbourValues(m, cp, alpha);
+    for (const auto& p : m.patches) {
+        if (!isCoupled(p.type)) continue;
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            if (std::abs(alpha[m.owner[f]] - an[f - m.nInternalFaces()]) > alphaDiff) {
+                changed.push_back(f);
+                info.push_back({double(field[m.owner[f]])});
+            }
+        }
+    }
     std::vector<SmoothInfo> cells(field.size()), faces(static_cast<std::size_t>(m.nFaces()));
     for (std::size_t c = 0; c < field.size(); ++c) cells[c].value = field[c];
     const auto cf = cellFaces(m);
@@ -304,13 +401,26 @@ void spread(const PolyMesh& m, std::vector<scalar>& field, const std::vector<sca
     wave(
         m, cf, cells, faces, changed, info, nLayers,
         [&](SmoothInfo& c, label, const SmoothInfo& n) { return c.update(n, 1.0, tol); },
-        [&](SmoothInfo& f, label, const SmoothInfo& n) { return f.update(n, 1.0, tol); });
+        [&](SmoothInfo& f, label, const SmoothInfo& n) { return f.update(n, 1.0, tol); }, cp);
     for (std::size_t c = 0; c < field.size(); ++c) field[c] = static_cast<scalar>(cells[c].value);
 }
 
 void sweep(const PolyMesh& m, const MeshGeometry& g, std::vector<scalar>& field, const std::vector<scalar>& alpha,
            label nLayers, scalar alphaDiff) {
     checkUncoupled(m);
+    sweep(m, g, field, alpha, nLayers, alphaDiff, {});
+}
+
+void sweep(const PolyMesh& m, const MeshGeometry& g, std::vector<scalar>& field, const std::vector<scalar>& alpha,
+           label nLayers, scalar alphaDiff, const std::vector<parallel::ProcessorPatch>& procs) {
+    // The origins would need the coupling's rotation (sweepData::transform).
+    for (const auto& p : m.patches) {
+        if (p.type == "cyclic" && p.coupling.transform == "rotational")
+            throw std::runtime_error("local time stepping with nAlphaSweepIter across the rotational cyclic " + p.name +
+                                     " is not supported yet");
+    }
+    Coupling cp = makeCoupling(m, procs);
+    cp.fc = g.faceCentres.data();
     std::vector<label> changed;
     std::vector<SweepInfo> info;
     for (label f = 0; f < m.nInternalFaces(); ++f) {
@@ -320,12 +430,23 @@ void sweep(const PolyMesh& m, const MeshGeometry& g, std::vector<scalar>& field,
             info.push_back({double(field[o] > field[n] ? field[o] : field[n]), g.faceCentres[f]});
         }
     }
+    const std::vector<scalar> an = neighbourValues(m, cp, alpha);
+    for (const auto& p : m.patches) {
+        if (!isCoupled(p.type)) continue;
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            if (std::abs(alpha[m.owner[f]] - an[f - m.nInternalFaces()]) > alphaDiff) {
+                changed.push_back(f);
+                info.push_back({double(field[m.owner[f]]), g.faceCentres[f]});
+            }
+        }
+    }
     std::vector<SweepInfo> cells(field.size()), faces(static_cast<std::size_t>(m.nFaces()));
     const auto cf = cellFaces(m);
     wave(
         m, cf, cells, faces, changed, info, nLayers,
         [&](SweepInfo& c, label ci, const SweepInfo& n) { return c.update(n, g.cellCentres[ci]); },
-        [&](SweepInfo& f, label fi, const SweepInfo& n) { return f.update(n, g.faceCentres[fi]); });
+        [&](SweepInfo& f, label fi, const SweepInfo& n) { return f.update(n, g.faceCentres[fi]); }, cp);
     for (std::size_t c = 0; c < field.size(); ++c) {
         if (cells[c].valid() && cells[c].value > field[c]) field[c] = static_cast<scalar>(cells[c].value);
     }

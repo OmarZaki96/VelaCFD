@@ -195,11 +195,12 @@ void InterSolver::checkSupport() {
                                            " must be Euler or CrankNicolson (or localEuler with a localEuler "
                                            "default) in interFoam cases (backward is not implemented)");
     }
+    if (lts_ && parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
     if (lts_) {
-        if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
-            io::refuse("interFoamLTSCoupled",
-                       "local time stepping (localEuler) in interFoam cases is not "
-                       "implemented yet for decomposed runs or coupled patches");
+        for (const auto& pp : polyMesh_->patches)
+            if (pp.type == "cyclicAMI" || pp.type == "cyclicACMI" || pp.type == "cyclicPeriodicAMI")
+                io::refuse("localEulerAMI", "local time stepping (localEuler) with AMI patches (" + pp.name +
+                                                ") is not implemented yet");
     }
     // Function objects that assume a single fluid (kinematic pressure,
     // one viscosity) would give wrong numbers.
@@ -395,6 +396,8 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     // initCorrectPhi.H: rAU is written (and read on a restart, or after a
     // refinement, mapped).
     if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
+    // Local time stepping: the reciprocal time step (createRDeltaT.H registers it AUTO_WRITE).
+    if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
 }
 
 // ============================================================== mixture
@@ -1228,11 +1231,24 @@ void InterSolver::setRDeltaT() {
     logScale("Flow time scale min/max");
     if (smoothingCoeff < 1 || nAlphaSpreadIter > 0 || nAlphaSweepIter > 0) {
         std::vector<scalar> h = rDeltaT_.toHost();
-        const std::vector<scalar> a = alpha1_->internal().toHost();
+        const std::vector<scalar> a0 = alpha1_->internal().toHost();
         const PolyMesh& pm = *polyMesh_;
-        if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff);
-        if (nAlphaSpreadIter > 0) fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff);
-        if (nAlphaSweepIter > 0) fv::fvc::sweep(pm, ctx.mesh().hostGeometry(), h, a, nAlphaSweepIter, alphaSpreadDiff);
+        h.resize(static_cast<std::size_t>(nc));
+        const std::vector<scalar> a(a0.begin(), a0.begin() + nc);
+        // PolyMesh face numbering (the FvMesh's puts coupled faces after the
+        // internal ones).
+        if (!ltsGeometry_) ltsGeometry_ = std::make_unique<MeshGeometry>(computeGeometry(pm));
+        const MeshGeometry& g = *ltsGeometry_;
+        if (parallel::nRanks() > 1 || ctx.nGhosts() > 0) {
+            // Coupled patches: the waves cross cyclic and processor faces.
+            if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff, ltsProcs_);
+            if (nAlphaSpreadIter > 0) fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff, ltsProcs_);
+            if (nAlphaSweepIter > 0) fv::fvc::sweep(pm, g, h, a, nAlphaSweepIter, alphaSpreadDiff, ltsProcs_);
+        } else {
+            if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff);
+            if (nAlphaSpreadIter > 0) fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff);
+            if (nAlphaSweepIter > 0) fv::fvc::sweep(pm, g, h, a, nAlphaSweepIter, alphaSpreadDiff);
+        }
         rDeltaT_.assign(h);
     }
     logScale("Smoothed flow time scale min/max");
@@ -1251,11 +1267,16 @@ void InterSolver::setRDeltaT() {
         const scalar n = static_cast<scalar>(nAlphaSubCycles_);
         parallel_for(nc, VELA_LAMBDA(label c) { rs[c] *= n; });
     }
-    // The registered copy that fvm::ddt's localEuler reads (turbulence).
+    // The registered copy that fvm::ddt's localEuler reads (turbulence):
+    // boundary = owner value, coupled faces interpolated.
     {
-        scalar* o = rDeltaTField_->internal().data();
+        rDeltaTField_->setInternal(rDeltaT_);
+        rDeltaTField_->updateGhosts();
+        scalar* ob = rDeltaTField_->boundary().data();
         const scalar* r = rDeltaT_.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
+        const label nInt = v.m.nInternalFaces;
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
+        rDeltaTField_->evaluateCoupled();
     }
 }
 

@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/radiation.hpp"
 #include "vela/solvers/thermal_baffle.hpp"
@@ -321,6 +322,8 @@ protected:
     bool lts_ = false;
     Array<scalar> rDeltaT_, rDeltaTf_;
     std::unique_ptr<fv::volScalarField> rDeltaTField_;
+    // Decomposed local time stepping: the processor patches for fvc::smooth.
+    std::vector<parallel::ProcessorPatch> ltsProcs_;
     long long startTimeIndex_ = 0;
     // Crank-Nicolson ddt0 fields by name.
     std::map<std::string, CnDdt0<scalar>> cnScalar_;

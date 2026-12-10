@@ -340,10 +340,11 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                                              term + ")");
         }
         if (lts_) {
-            if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
-                io::refuse("localEulerCoupled",
-                           "local time stepping (localEuler) in compressible cases is not "
-                           "implemented yet for decomposed runs or coupled patches");
+            if (parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
+            for (const auto& pp : polyMesh_->patches)
+                if (pp.type == "cyclicAMI" || pp.type == "cyclicACMI" || pp.type == "cyclicPeriodicAMI")
+                    io::refuse("localEulerAMI", "local time stepping (localEuler) with AMI patches (" + pp.name +
+                                                    ") is not implemented yet");
             log_ << "Using LTS\n";
             fillArray(rDeltaT_, ctx.nCells(), scalar(1));
             rDeltaTField_ = std::make_unique<fv::volScalarField>(ctx, "rDeltaT", scalar(1), "calculated");
@@ -2142,6 +2143,7 @@ void CompressibleSolver::setRDeltaT() {
     const scalar dampingCoeff = static_cast<scalar>(d.getOrDefault<double>("rDeltaTDampingCoeff", 1.0));
     const double maxDeltaT = d.getOrDefault<double>("maxDeltaT", 1e15);
     const Array<scalar> rDeltaT0 = rDeltaT_.clone();
+    const Array<scalar> rDeltaTB0 = rDeltaTField_->boundary().clone();
     // max(1/maxDeltaT, surfaceSum(|phi|)/((2 maxCo) V rho)); transonic also
     // surfaceSum(|phid|)/((2 maxCo) V psi) with phid = interpolate(psi) flux(U).
     std::unique_ptr<fv::surfaceScalarField> phid;
@@ -2184,30 +2186,42 @@ void CompressibleSolver::setRDeltaT() {
     logScale("Flow time scale min/max");
     if (smoothingCoeff < 1) {
         std::vector<scalar> h = rDeltaT_.toHost();
-        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+        if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_);
+        else
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
         rDeltaT_.assign(h);
     }
     logScale("Smoothed flow time scale min/max");
+    // The registered field: boundary = owner value (extrapolatedCalculated),
+    // coupled faces interpolated (correctBoundaryConditions).
+    const auto toField = [&](bool boundary) {
+        rDeltaTField_->setInternal(rDeltaT_);
+        rDeltaTField_->updateGhosts();
+        if (!boundary) return;
+        scalar* ob = rDeltaTField_->boundary().data();
+        const scalar* r = rDeltaT_.data();
+        const label nInt = v.m.nInternalFaces;
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
+        rDeltaTField_->evaluateCoupled();
+    };
+    toField(true);
     // Limit the rate of change: the time scale grows by at most a fraction
-    // of the old one (from the third step on).
+    // of the old one (from the third step on); the boundary values take the
+    // same arithmetic.
     if (dampingCoeff < 1 && time_->timeIndex() > startTimeIndex_ + 1) {
         scalar* rd = rDeltaT_.data();
         const scalar* r0 = rDeltaT0.data();
         const scalar k = 1 - dampingCoeff;
         parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = r0[c] * maxS(rd[c] / r0[c], k); });
+        scalar* rb = rDeltaTField_->boundary().data();
+        const scalar* b0 = rDeltaTB0.data();
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { rb[b] = b0[b] * maxS(rb[b] / b0[b], k); });
+        toField(false);
         logScale("Damped flow time scale min/max");
     }
-    // The registered field (boundary = owner value, extrapolatedCalculated)
-    // and its face interpolate for ddtCorr.
-    {
-        scalar* o = rDeltaTField_->internal().data();
-        scalar* ob = rDeltaTField_->boundary().data();
-        const scalar* r = rDeltaT_.data();
-        const label nInt = v.m.nInternalFaces;
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
-        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = r[v.m.owner[nInt + b]]; });
-        rDeltaTf_ = fv::fvc::interpolate(*rDeltaTField_).values().clone();
-    }
+    // Its face interpolate for ddtCorr.
+    rDeltaTf_ = fv::fvc::interpolate(*rDeltaTField_).values().clone();
 }
 
 namespace {

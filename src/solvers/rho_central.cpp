@@ -490,19 +490,30 @@ void RhoCentralSolver::setRDeltaTCentral() {
                 const scalar x = sm[c] / ((2 * maxCo) * m.V[c]);
                 rd[c] = rMaxDeltaT > x ? rMaxDeltaT : x;
             });
+        rDeltaTField_->setInternal(rDeltaT_);
         scalar* ob = rDeltaTField_->boundary().data();
         const label nInt = m.nInternalFaces;
         parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rd[m.owner[nInt + b]]; });
+        // Coupled faces interpolate across the coupling.
+        rDeltaTField_->evaluateCoupled();
     }
     if (smoothingCoeff < 1) {
         std::vector<scalar> h = rDeltaT_.toHost();
-        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+        if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_);
+        else
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
         rDeltaT_.assign(h);
     }
+    // v1912 smooth ends with correctBoundaryConditions (extrapolatedCalculated).
+    rDeltaTField_->setInternal(rDeltaT_);
+    rDeltaTField_->updateGhosts();
     {
-        scalar* o = rDeltaTField_->internal().data();
-        const scalar* r = rDeltaT_.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
+        const scalar* rd = rDeltaT_.data();
+        scalar* ob = rDeltaTField_->boundary().data();
+        const label nInt = m.nInternalFaces;
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rd[m.owner[nInt + b]]; });
+        rDeltaTField_->evaluateCoupled();
     }
     const scalar* rd = rDeltaT_.data();
     const scalar big = std::numeric_limits<scalar>::max();
