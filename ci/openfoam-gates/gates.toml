@@ -381,14 +381,14 @@ name = "interIso"
 title = "Geometric VOF (interIsoFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_iso_openfoam_validation.sh"
-estimate = 400
+estimate = 420
 
 [[gate]]
 name = "icoReactingMultiphase"
 title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
 shard = "multiphase-a"
 script = "tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh"
-estimate = 120
+estimate = 135
 
 [[gate]]
 name = "interMRF"
