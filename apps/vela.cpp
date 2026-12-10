@@ -38,15 +38,16 @@
 #include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
 #include "vela/solvers/shallow_water.hpp"
-#include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/solvers/engine.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
@@ -115,10 +116,13 @@ enum class Kind {
     dns,
     shallowWater,
     potentialFreeSurface,
+    potentialFreeSurfaceDyM,
     rhoSimple,
     rhoPimple,
     reacting,
     rhoReacting,
+    rhoReactingBuoyant,
+    coldEngine,
     xi,
     xiDyM,
     inter,
@@ -180,6 +184,8 @@ const std::vector<Application> applications = {
     {"potentialFreeSurfaceFoam", Kind::potentialFreeSurface,
      "transient incompressible PIMPLE on p_gh with a wave-height free surface (waveSurfacePressure; laminar, RAS, "
      "LES)"},
+    {"potentialFreeSurfaceDyMFoam", Kind::potentialFreeSurfaceDyM,
+     "potentialFreeSurfaceFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -224,6 +230,8 @@ const std::vector<Application> applications = {
     {"reactingFoam", Kind::reacting,
      "transient multi-species compressible, PIMPLE (janaf/sutherland mixtures, laminar finite-rate chemistry)"},
     {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
+    {"rhoReactingBuoyantFoam", Kind::rhoReactingBuoyant, "rhoReactingFoam with buoyancy (p_rgh pressure equation)"},
+    {"coldEngineFoam", Kind::coldEngine, "cold-flow engine: compressible PIMPLE on a layered piston mesh"},
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
     {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
@@ -507,6 +515,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ShallowWaterSolver>(o, label.c_str());
             case Kind::potentialFreeSurface:
                 return apps::runSolver<solvers::PotentialFreeSurfaceSolver>(o, label.c_str());
+            case Kind::potentialFreeSurfaceDyM:
+                return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:
@@ -517,6 +527,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ReactingSolver>(o, label.c_str());
             case Kind::rhoReacting:
                 return apps::runSolver<solvers::RhoReactingSolver>(o, label.c_str());
+            case Kind::rhoReactingBuoyant:
+                return apps::runSolver<solvers::RhoReactingBuoyantSolver>(o, label.c_str());
+            case Kind::coldEngine:
+                return apps::runSolver<solvers::ColdEngineSolver>(o, label.c_str());
             case Kind::xi:
                 return apps::runSolver<solvers::XiSolver>(o, label.c_str());
             case Kind::xiDyM:

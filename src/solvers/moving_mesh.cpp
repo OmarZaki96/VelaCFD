@@ -39,7 +39,8 @@ constexpr scalar kVSmallMotion = scalar(1e-300);
 }
 
 void IncompressibleSolver::createMeshMotion(double t0) {
-    motion_ = fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
+    motion_ = setup_.engineMesh ? fv::MeshMotion::Engine(case_.dir())
+                                : fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
     if (!motion_) return;
     if (motion_->overset() != setup_.overset) {
         io::refuse("dynamicMesh", motion_->overset()
