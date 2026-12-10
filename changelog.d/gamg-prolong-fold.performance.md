@@ -1,0 +1,1 @@
+- GAMG V-cycles read the caller's residual directly instead of copying it, and the scaled coarse correction reads the prolonged correction through the aggregation instead of a prolongation kernel. Results are bit-identical.

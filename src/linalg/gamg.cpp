@@ -714,6 +714,30 @@ void scaledCorrection(const LduMatrixViewT<V>& M, const V* r, const V* t, V* q, 
         });
 }
 
+// scaledCorrection with t = P x_coarse read through the aggregation
+// (t[c] = xc[agg[c]]) instead of from a prolonged copy: the same values and
+// arithmetic, without the prolongation kernel. No halo columns.
+template <class V>
+void scaledCorrectionProlonged(const LduMatrixViewT<V>& M, const V* r, const label* agg, const V* xc, V* q, V* x,
+                               bool add, Dot2* sums) {
+    parallel_sum_to_global<Dot2>(
+        M.addr.nCells,
+        VELA_LAMBDA(label c) {
+            const V tc = xc[agg[c]];
+            const V At = M.diag[c] * tc + M.rowOffDiagProductBy(c, [&](label j) { return xc[agg[j]]; });
+            q[c] = At;
+            return Dot2{scalar(tc) * scalar(r[c]), scalar(tc) * scalar(At)};
+        },
+        sums);
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) {
+            const V sf = static_cast<V>(scaleFactor(*sums));
+            const V tc = xc[agg[c]];
+            const V dx = sf * tc + (r[c] - sf * q[c]) / M.diag[c];
+            x[c] = add ? x[c] + dx : dx;
+        });
+}
+
 // r = b - A x, returning sum |r| (one kernel instead of two).
 scalar residualSumMag(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b) {
     A.addressing().updateHalo(x);
@@ -2178,10 +2202,14 @@ void runCycle(const CycleSetup<V>& S, label l, bool zeroed = false) {
 
     const bool postFromT = sweepsFromT(a, a.nPost);
     if (a.scale) {
-        // Prolongate: t = P x_coarse
-        prolong(n, c.agg, c.x, a.t);
-        updateLevelHalo(a, static_cast<const V*>(a.t));
-        scaledCorrection(a.M, r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
+        if (a.halo) {
+            // Prolongate: t = P x_coarse
+            prolong(n, c.agg, c.x, a.t);
+            updateLevelHalo(a, static_cast<const V*>(a.t));
+            scaledCorrection(a.M, r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
+        } else {
+            scaledCorrectionProlonged(a.M, r, c.agg, static_cast<const V*>(c.x), a.q, a.x, a.nPre > 0, S.sums + l);
+        }
         smoothLevel(a, a.nPost, a.postForward);
     } else {
         prolongCorrect(n, c.agg, static_cast<const V*>(c.x), static_cast<const V*>(a.x), postFromT ? a.t : a.x,
@@ -2215,7 +2243,7 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
             d.M = A.view();
             d.ellValues = A.sweepValues();
             d.x = lev.x.data();
-            d.b = lev.b.data();
+            d.b = l == 0 && topB_ ? const_cast<scalar*>(topB_) : lev.b.data();
             d.r = lev.r.data();
             d.t = lev.t.data();
             d.q = lev.q.data();
@@ -2326,8 +2354,15 @@ void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric,
             convertTo(x.size(), x.data(), top.xf.data(), accumulate);
             return;
         }
-        copy(top.b.span(), b);
+        // The cycle only reads the finest level's b, so it uses the caller's
+        // (not with one level: the coarsest-level solvers read lev.b).
+        if (levels_.size() > 1) {
+            topB_ = b.data();
+        } else {
+            copy(top.b.span(), b);
+        }
         cycleIn<scalar>(symmetric);
+        topB_ = nullptr;
         if (accumulate) {
             axpy(x, 1, top.x.cspan());
         } else {

@@ -115,6 +115,9 @@ private:
     label coarseDenseN_ = 0;
     Array<float> coarseInvF_;  // single-precision copy for mixed-precision cycles
     bool mixed_ = false;
+    // The finest level's right-hand side during a scalar cycle (the caller's
+    // b, read only, instead of a copy in levels_[0]->b).
+    const scalar* topB_ = nullptr;
     label fuseStart_ = 0;
     std::unique_ptr<LinearSolver> coarseSolver_;
     // Decomposed runs: the coarsest levels of all processes gathered into

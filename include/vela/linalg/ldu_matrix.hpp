@@ -62,6 +62,26 @@ struct LduMatrixViewT {
         }
         return s;
     }
+
+    // rowOffDiagProduct with x[j] given by value(j), the same arithmetic in
+    // the same order. No halo columns.
+    template <class F>
+    VELA_HD T rowOffDiagProductBy(label c, F&& value) const {
+        T s = 0;
+        if (rowValues) {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k)
+                s += rowValues[k] * value(addr.rowCols[k]);
+        } else if (addr.rowWeights) {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
+                s += offDiag(addr.rowEntries[k]) * static_cast<T>(addr.rowWeights[k]) * value(addr.rowCols[k]);
+            }
+        } else {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
+                s += offDiag(addr.rowEntries[k]) * value(addr.rowCols[k]);
+            }
+        }
+        return s;
+    }
 };
 
 using LduMatrixView = LduMatrixViewT<scalar>;
