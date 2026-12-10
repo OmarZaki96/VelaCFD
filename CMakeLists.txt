@@ -297,6 +297,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_to_patch.cpp
   src/utilities/surface_patch.cpp
   src/utilities/extrude_2d_mesh.cpp
+  src/utilities/particle_tracks.cpp
   src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp

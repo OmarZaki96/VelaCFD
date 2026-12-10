@@ -1335,6 +1335,25 @@ zones, coupled patches and meshes in time directories are refused. The log
 and mesh files match OpenFOAM's. Validated in the `refineWallLayer`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## particleTracks
+
+```bash
+vela particleTracks [-case <dir>] [-time <ranges>] [-latestTime] [-noZero]
+```
+
+Writes the tracks of a cloud's parcels to `VTK/particleTracks.vtk`, as
+OpenFOAM's particleTracks does with `constant/particleTrackProperties`
+(`cloud`, `sampleFrequency`, `maxPositions`, `setFormat vtk`). Each
+selected time's parcels are read from `<time>/lagrangian/<cloud>`
+(`coordinates`, `origId`, `origProcId`) and placed from their barycentric
+coordinates in their tet, as OpenFOAM does; parcels are numbered by origin
+processor then `origId`, and every `sampleFrequency`-th one gets a track
+of up to `maxPositions` positions. The log and the VTK file (points as
+single precision at `writePrecision`) match OpenFOAM's. Other set formats,
+binary or pre-v1706 clouds, moving meshes, and parcel numbers past the
+track list (where OpenFOAM crashes) are refused. Validated in the
+`particleTracks` section of `tests/utilities/openfoam_validation.sh`.
+
 ## pdfPlot
 
 ```bash

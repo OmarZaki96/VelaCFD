@@ -142,6 +142,12 @@
 #                 them, linearDirection/sector/wedge, layers with expansion,
 #                 binary, -overwrite; wedge on its axis and linearNormal
 #                 refused; control
+#   particleTracks `vela particleTracks` against particleTracks: log and VTK
+#                 tracks of the hopper tutorial cloud (no collisions; rebound
+#                 and escaping parcels), every parcel at 15 digits with a
+#                 position cap, time selection, parcels from three
+#                 processors; ids past the track list (OpenFOAM crashes) and
+#                 setFormat raw refused; control
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
 #                 log and every part file for the mixerVessel stirrer
 #                 (tutorial call), baffles, vessel and a cube with a fin
@@ -3828,6 +3834,110 @@ EOF
     e2d refuse onAxis small2D onAxis 0 polyMesh2D
     e2d refuse linearNormal small.obj normal 0 MeshedSurface
     e2d control control small.obj lin2 0 MeshedSurface
+    rm -rf "${S:?}"
+fi
+
+if selected particleTracks; then
+    S=$WORK/ptr-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # The hopper tutorial without collisions (walls rebound the parcels),
+    # 3300 parcels, written every 0.01 s to 0.05 s; and a variant where the
+    # side walls are a plain patch and the carrier moves (parcels escape).
+    cp -r "$TUT/lagrangian/icoUncoupledKinematicParcelFoam/hopper/hopperInitialState" "$S/hopper"
+    chmod -R u+w "$S/hopper"
+    python3 - "$S/hopper" <<'EOF'
+import re, sys
+d = sys.argv[1]
+def sub(f, a, b):
+    s = open(d + '/' + f).read()
+    open(d + '/' + f, 'w').write(re.sub(a, b, s))
+sub('constant/kinematicCloudProperties', r'collisionModel\s+\w+;', 'collisionModel none;')
+sub('constant/kinematicCloudProperties', r'patchInteractionModel\s+none;',
+    'patchInteractionModel standardWallInteraction;\n    standardWallInteractionCoeffs { type rebound; e 0.97; mu 0.09; }')
+sub('system/controlDict', r'\nendTime\s+[^;]*;', '\nendTime 0.05;')
+sub('system/controlDict', r'\nwriteInterval\s+[^;]*;', '\nwriteInterval 0.01;')
+EOF
+    (cd "$S/hopper" && blockMesh >/dev/null 2>&1)
+    cp -r "$S/hopper" "$S/escape"
+    python3 - "$S/escape" <<'EOF'
+import re, sys
+d = sys.argv[1]
+def sub(f, a, b):
+    s = open(d + '/' + f).read()
+    open(d + '/' + f, 'w').write(re.sub(a, b, s))
+sub('0/U', r'internalField\s+uniform\s*\([^)]*\);', 'internalField uniform (0.3 -0.5 0);')
+sub('constant/polyMesh/boundary', r'(walls\s*\{\s*type\s+)wall;\s*inGroups\s+(1|List<word> 1)\s*\(wall\);', r'\1patch;')
+sub('system/controlDict', r'\nendTime\s+[^;]*;', '\nendTime 0.12;')
+sub('system/controlDict', r'\nwriteInterval\s+[^;]*;', '\nwriteInterval 0.03;')
+EOF
+    (cd "$S/hopper" && icoUncoupledKinematicParcelFoam >/dev/null 2>&1)
+    (cd "$S/escape" && icoUncoupledKinematicParcelFoam >/dev/null 2>&1)
+    ptprops() {  # case sampleFrequency maxPositions [setFormat]
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object particleTrackProperties; }\ncloud kinematicCloud;\nsampleFrequency %s;\nmaxPositions %s;\nsetFormat %s;\n' \
+            "$2" "$3" "${4:-vtk}" >"$1/constant/particleTrackProperties"
+    }
+    ptprops "$S/hopper" 100 1000000
+    ptprops "$S/escape" 10 1000000
+    # Fine tracks at 15 digits, capped at 4 positions.
+    cp -r "$S/hopper" "$S/fine"
+    ptprops "$S/fine" 1 4
+    sed -i 's/^writePrecision .*/writePrecision 15;/' "$S/fine/system/controlDict"
+    # Parcels from three processors (origId split over origProcId), and the
+    # same with ids OpenFOAM indexes past its track list with (it crashes).
+    cp -r "$S/hopper" "$S/procs"
+    ptprops "$S/procs" 3 1000000
+    python3 - "$S/procs" <<'EOF'
+import glob, re, sys
+for t in glob.glob(sys.argv[1] + '/0.0*/lagrangian/kinematicCloud'):
+    ids = open(t + '/origId').read()
+    po = open(t + '/origProcId').read()
+    vals = [int(v) for v in re.search(r'\n(\d+)\n\(\n(.*?)\n\)', ids, re.S).group(2).split('\n')]
+    head = lambda s: s[:s.index('// * *')]
+    open(t + '/origProcId', 'w').write(head(po) + '\n%d\n(\n%s\n)\n' % (len(vals), '\n'.join(str(v % 3) for v in vals)))
+    open(t + '/origId', 'w').write(head(ids) + '\n%d\n(\n%s\n)\n' % (len(vals), '\n'.join(str(v // 3) for v in vals)))
+EOF
+    cp -r "$S/procs" "$S/pastEnd"
+    ptprops "$S/pastEnd" 7 1000000
+    cp -r "$S/hopper" "$S/raw"
+    ptprops "$S/raw" 100 1000000 raw
+    cp -r "$S/hopper" "$S/controlCase"
+    ptprops "$S/controlCase" 110 1000000
+    ptr_ok=0
+    ptr() {  # expect(pass|refuse|control) name case args...
+        local expect=$1 n=$2 c=$3 rc=0
+        shift 3
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"
+        cp -r "$S/$c" "$S/of_$n" && cp -r "$S/$c" "$S/vela_$n"
+        [ "$expect" = control ] && cp "$S/controlCase/constant/particleTrackProperties" "$S/vela_$n/constant/"
+        (cd "$S/vela_$n" && "$BUILD/vela" particleTracks "$@" >../vela_$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   particleTracks_$n (refused: $(tail -1 "$S/vela_$n.log"))"
+            else echo "FAIL particleTracks_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of_$n" && particleTracks "$@" >../of_$n.log 2>&1) || { echo "FAIL particleTracks_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL particleTracks_$n: vela failed:"; tail -3 "$S/vela_$n.log"; fail=1; return; fi
+        local ok=1
+        diff <(sed -n '/^Create time/,$p' "$S/of_$n.log" | sed "s|$S/of_$n|CASE|") \
+            <(sed "s|$S/vela_$n|CASE|" "$S/vela_$n.log") >/dev/null || ok=0
+        cmp -s "$S/of_$n/VTK/particleTracks.vtk" "$S/vela_$n/VTK/particleTracks.vtk" || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   particleTracks_$n (must-fail control failed as it should)"
+            else echo "FAIL particleTracks_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then ptr_ok=$((ptr_ok + 1))
+        else echo "FAIL particleTracks_$n ($c $*) differs"; fail=1; fi
+    }
+    ptr pass hopper hopper
+    ptr pass fine fine
+    ptr pass range fine -time 0.01:0.03
+    ptr pass latest hopper -latestTime
+    ptr pass noZero fine -noZero
+    ptr pass procs procs
+    ptr pass escape escape
+    echo "ok   particleTracks: $ptr_ok track sets identical"
+    ptr refuse pastEnd pastEnd
+    ptr refuse raw raw
+    ptr control control hopper
     rm -rf "${S:?}"
 fi
 
