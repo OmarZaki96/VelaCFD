@@ -8,7 +8,7 @@ runs every code on the same prepared cases, on one rented GPU pod. With
 |---|---|---|
 | vela | this repository's build | the pod's GPU |
 | brae | simd-ai/brae at `BRAE_COMMIT` (AGPL, built and run only) | the pod's GPU |
-| spuma | CINECA SPUMA (GPL, built and run only, unmodified), the case's own application with `-pool fixedSizeMemoryPool` | the pod's GPU |
+| spuma | CINECA SPUMA (GPL, built and run only, unmodified), the case's own application with `-pool fixedSizeMemoryPool`, smoothers and preconditioners swapped for SPUMA's GPU versions (see below) | the pod's GPU |
 | openfoam | OpenFOAM v2412 from the openfoam.com packages, decomposed with scotch, one rank per `OF_CELLS_PER_RANK` cells (default 20000), at most one per physical core and within the container's CPU quota; serial below that | the pod's CPU |
 | openfoam1 | the same OpenFOAM, serial on one core, stopped after `OF1_TIMEOUT` seconds (default 180; enough for the median time per iteration) | one CPU core |
 
@@ -59,6 +59,15 @@ and run.
   tutorial's, divided by the refinement factor (max Courant number about 2).
   The tutorial's 1e-4 relies on adjustTimeStep; held fixed it diverges in
   every code at r9.
+- SPUMA runs the classic smoothers and preconditioners on the CPU through
+  unified memory (run 10: 25-100x slower than serial OpenFOAM). Its runs
+  therefore swap in its GPU versions of the same methods, as its own
+  tutorials do: GaussSeidel and DICGaussSeidel -> twoStageGaussSeidel,
+  symGaussSeidel -> twoStageSymGaussSeidel, DIC/DILU -> aDIC/aDILU (the log
+  lists the settings). `SPUMA_STOCK=1` runs the cases unchanged. The
+  "memory pool : not available" line in its logs is OpenFOAM's own host
+  memory pool (an Umpire option); SPUMA's fixedSizeMemoryPool is created
+  ("Create fixedSizeMemoryPool", "Memory pool occupancy" every iteration).
 - Known differences to state with the results: OpenFOAM v2412 and SPUMA
   (based on it) read the v1912 tutorial cases, and decomposed OpenFOAM
   follows a slightly different iteration path than a serial run. SPUMA
