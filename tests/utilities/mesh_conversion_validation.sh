@@ -53,6 +53,10 @@
 #                 elements, an element group, boundary sets with values and
 #                 unlisted faces (defaultFaces, empty), -scale; other
 #                 element types and 2-D coordinates refused
+#   cfx4ToFoam    three glued curved blocks, one left-handed
+#                 (tests/utilities/make_cfx4_geo.py): every 2-D patch type,
+#                 a repeated patch name, a volume patch, -scale; a patch
+#                 range outside its block refused
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -396,6 +400,18 @@ if selected gambitToFoam; then
     sed 's/^\( *[0-9]*\)\(   *[-0-9.e+]*\)\(   *[-0-9.e+]*\)   *[-0-9.e+]*$/\1\2\3/' "$B/box.neu" >"$B/twoD.neu"
     refused gambitToFoam_2Dcoordinates gambitToFoam "$B/twoD.neu"
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${B:?}"
+fi
+
+if selected cfx4ToFoam; then
+    X=$WORK/cfx4
+    rm -rf "${X:?}" && mkdir -p "$X"
+    python3 "$HERE/make_cfx4_geo.py" "$X/blocks.geo"
+    conv_pair cfx4ToFoam_blocks pass cfx4ToFoam "$X/blocks.geo"
+    conv_pair cfx4ToFoam_scaled pass cfx4ToFoam "$X/blocks.geo" -scale 0.01
+    VELA_EXTRA="-scale 1.001" conv_pair cfx4ToFoam_control fail cfx4ToFoam "$X/blocks.geo"
+    sed 's/^\(BLKBDY  *b21  *3  *\)1 1 1 2 1 2/\11 1 1 3 1 2/' "$X/blocks.geo" >"$X/range.geo"
+    refused cfx4ToFoam_badRange cfx4ToFoam "$X/range.geo"
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${X:?}"
 fi
 
 if selected ansysToFoam; then

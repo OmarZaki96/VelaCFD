@@ -343,6 +343,7 @@ void printHelp() {
               << "  mshToFoam           convert an Adventure .msh mesh to polyMesh\n"
               << "  plot3dToFoam        convert an ASCII PLOT3D grid to polyMesh\n"
               << "  gambitToFoam        convert a GAMBIT neutral file to polyMesh\n"
+              << "  cfx4ToFoam          convert a CFX-4 geometry file to polyMesh\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
@@ -468,6 +469,8 @@ int main(int argc, char** argv) {
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "netgenNeutralToFoam")
         return utilities::runNetgenNeutralToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "cfx4ToFoam")
+        return utilities::runCfx4ToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "gambitToFoam")
         return utilities::runGambitToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "plot3dToFoam")

@@ -52,6 +52,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mshToFoam` | mshToFoam | done |
 | `vela plot3dToFoam` | plot3dToFoam | done (no collapsed cells) |
 | `vela gambitToFoam` | gambitToFoam | done (3-D linear elements) |
+| `vela cfx4ToFoam` | cfx4ToFoam | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1825,6 +1826,35 @@ compares the whole `constant/` tree with OpenFOAM's for grids written by
 one left-handed, with `-scale`; `-singleBlock -noBlank`; `-2D`). A
 must-fail control scales VelaCFD's copy, and a grid with collapsed cells
 must be refused.
+
+## cfx4ToFoam
+
+```bash
+vela cfx4ToFoam [-case <dir>] [-scale <f>] <file.geo>
+```
+
+Converts a CFX-4 multi-block geometry file to the same `constant/polyMesh`
+as OpenFOAM v1912's cfx4ToFoam:
+
+- block sizes are cell counts; each block's points follow as x y z
+  triples, and its handedness comes from its corner points;
+- glued patch pairs merge their points block to block (to the lowest
+  label, as v1912 does); the other points keep their block order;
+- patch types map WALL to `wall`, SYMMET to `symmetry` and INLET, OUTLET,
+  PRESS, CNDBDY and USER2D to `patch`; patches with the same name are
+  merged, BLKBDY and volume patches are dropped, and the remaining outside
+  faces go to `defaultFaces` (wall); `-scale` multiplies the points.
+
+Refused: glued points without a partner, patch ranges outside their
+block, cells with coincident corners and an existing
+`constant/polyMesh/boundary` (v1912 then keeps its patch types).
+
+The `cfx4ToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares the whole `constant/` tree with OpenFOAM's for three glued curved
+blocks written by `tests/utilities/make_cfx4_geo.py` (one left-handed,
+every 2-D patch type, a repeated name, a volume patch), also with
+`-scale`; a must-fail control scales VelaCFD's copy, and a patch range
+outside its block must be refused.
 
 ## gambitToFoam
 

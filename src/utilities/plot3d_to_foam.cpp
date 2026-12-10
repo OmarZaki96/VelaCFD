@@ -26,11 +26,30 @@
 //
 // Refused: cells with coincident corners (OpenFOAM collapses them to
 // prisms, pyramids, wedges, ...).
+//
+// `vela cfx4ToFoam`: a CFX-4 geometry file as OpenFOAM v1912's cfx4ToFoam
+// converts it. Tokens: block, patch and glue counts (and two unused
+// counts); per block a name and its cell counts in i, j, k; per patch type, name, number,
+// a 1-based cell range (imin imax jmin jmax kmin kmax), direction
+// (1/2/3 high i/j/k, 4/5/6 low), block and label; per glue the master and
+// slave patch and four unused labels; then each block's points as x y z
+// triples. A block is left-handed when (p[nx-1]-p0 ^ p[nx(ny-1)]-p0) .
+// (p[nx ny (nz-1)]-p0) <= 0. Glued patches are paired point by point (the
+// first slave point closer than a tenth of the master faces' smallest
+// squared edge) and merged to the lowest label, block points kept in
+// order otherwise (a merged point keeps the coordinates of its last block).
+// Cells are plain hexahedra (no shape matching). Patches: WALL -> wall,
+// SYMMET -> symmetry, INLET/OUTLET/PRESS/CNDBDY/USER2D -> patch, repeated
+// names merged, BLKBDY and volume patches (POROUS/SOLID/SOLCON/USER3D)
+// dropped; remaining faces in defaultFaces (wall). Refused besides: glued
+// points without a partner, ranges outside the block, and an existing
+// constant/polyMesh/boundary (v1912 keeps its patch types).
 #include "vela/utilities/plot3d_to_foam.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <numeric>
@@ -50,7 +69,8 @@ namespace {
 
 constexpr double kSmall = 1e-15;
 
-[[noreturn]] void fail(const std::string& msg) { throw std::runtime_error("plot3dToFoam: " + msg); }
+std::string gTool = "plot3dToFoam";
+[[noreturn]] void fail(const std::string& msg) { throw std::runtime_error(gTool + ": " + msg); }
 
 // Whitespace-separated tokens with C++ comments removed.
 class TokenStream {
@@ -92,6 +112,12 @@ public:
         if (*end != '\0') fail("expected a label, found '" + t + "'");
         return static_cast<label>(v);
     }
+    std::string word() {
+        const std::string t = next();
+        if (t.empty() || std::isdigit(static_cast<unsigned char>(t[0])) || t[0] == '-' || t[0] == '+' || t[0] == '.')
+            fail("expected a word, found '" + t + "'");
+        return t;
+    }
     double num() {
         const std::string t = next();
         char* end = nullptr;
@@ -117,6 +143,7 @@ struct Block {
 }  // namespace
 
 int runPlot3dToFoam(const std::vector<std::string>& argv) {
+    gTool = "plot3dToFoam";
     std::string caseDir = ".", file;
     double scale = 1, twoD = -1;
     bool readBlank = true, singleBlock = false;
@@ -277,6 +304,327 @@ int runPlot3dToFoam(const std::vector<std::string>& argv) {
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela plot3dToFoam):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+namespace {
+
+// cfx4ToFoam's hexBlock::patchFaces: the faces of block side `direc`
+// (1/2/3 = high i/j/k, 4/5/6 = low) over a 1-based cell range, turned
+// inside out (first point kept) in a left-handed block.
+std::vector<std::vector<label>> cfxPatchFaces(const Block& b, label direc, const std::vector<label>& r,
+                                              const std::string& patch) {
+    auto check = [&](label lo, label hi, label dim) {
+        if (lo < 1 || hi > dim || hi < lo)
+            io::refuse("cfx4ToFoam", "patch " + patch + " with a range outside its block");
+    };
+    std::vector<std::vector<label>> f;
+    switch (direc) {
+        case 1:
+        case 4:
+            check(r[2], r[3], b.yDim);
+            check(r[4], r[5], b.zDim);
+            for (label k = r[4] - 1; k <= r[5] - 1; ++k)
+                for (label j = r[2] - 1; j <= r[3] - 1; ++j) {
+                    if (direc == 1)
+                        f.push_back({b.vtx(b.xDim, j, k), b.vtx(b.xDim, j + 1, k), b.vtx(b.xDim, j + 1, k + 1),
+                                     b.vtx(b.xDim, j, k + 1)});
+                    else
+                        f.push_back({b.vtx(0, j, k), b.vtx(0, j, k + 1), b.vtx(0, j + 1, k + 1), b.vtx(0, j + 1, k)});
+                }
+            break;
+        case 2:
+        case 5:
+            check(r[0], r[1], b.xDim);
+            check(r[4], r[5], b.zDim);
+            for (label i = r[0] - 1; i <= r[1] - 1; ++i)
+                for (label k = r[4] - 1; k <= r[5] - 1; ++k) {
+                    if (direc == 2)
+                        f.push_back({b.vtx(i, b.yDim, k), b.vtx(i, b.yDim, k + 1), b.vtx(i + 1, b.yDim, k + 1),
+                                     b.vtx(i + 1, b.yDim, k)});
+                    else
+                        f.push_back({b.vtx(i, 0, k), b.vtx(i + 1, 0, k), b.vtx(i + 1, 0, k + 1), b.vtx(i, 0, k + 1)});
+                }
+            break;
+        case 3:
+        case 6:
+            check(r[0], r[1], b.xDim);
+            check(r[2], r[3], b.yDim);
+            for (label i = r[0] - 1; i <= r[1] - 1; ++i)
+                for (label j = r[2] - 1; j <= r[3] - 1; ++j) {
+                    if (direc == 3)
+                        f.push_back({b.vtx(i, j, b.zDim), b.vtx(i + 1, j, b.zDim), b.vtx(i + 1, j + 1, b.zDim),
+                                     b.vtx(i, j + 1, b.zDim)});
+                    else
+                        f.push_back({b.vtx(i, j, 0), b.vtx(i, j + 1, 0), b.vtx(i + 1, j + 1, 0), b.vtx(i + 1, j, 0)});
+                }
+            break;
+        default:
+            fail("direction out of range (1 to 6): " + std::to_string(direc));
+    }
+    if (!b.right)
+        for (auto& x : f) std::reverse(x.begin() + 1, x.end());
+    return f;
+}
+
+double magSqr(const Vec3& a, const Vec3& b) {
+    const double dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    return dx * dx + dy * dy + dz * dz;
+}
+
+}  // namespace
+
+int runCfx4ToFoam(const std::vector<std::string>& argv) {
+    gTool = "cfx4ToFoam";
+    std::string caseDir = ".", file;
+    double scale = 1;
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            if (s == "-case" && i + 1 < argv.size()) {
+                caseDir = argv[++i];
+            } else if (s == "-scale" && i + 1 < argv.size()) {
+                const std::string& v = argv[++i];
+                char* end = nullptr;
+                scale = std::strtod(v.c_str(), &end);
+                if (v.empty() || *end) fail("option -scale: bad number " + v);
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela cfx4ToFoam [-case <dir>] [-scale <f>] <CFX geom file>\n";
+                return 0;
+            } else if (!s.empty() && s[0] == '-') {
+                fail("unknown option " + s);
+            } else {
+                if (!file.empty()) fail("more than one file given");
+                file = s;
+            }
+        }
+        if (file.empty()) fail("no CFX geom file given");
+        const io::ControlDict control = io::readControlDict(caseDir);
+        TokenStream ts(file);
+        const label nblock = ts.lab(), npatch = ts.lab(), nglue = ts.lab();
+        ts.lab();  // elements
+        ts.lab();  // points
+        if (nblock < 1 || npatch < 0 || nglue < 0) fail("bad block, patch or glue count");
+        std::vector<Block> blocks(static_cast<std::size_t>(nblock));
+        for (Block& b : blocks) {
+            ts.word();
+            // CFX-4 gives cells per direction.
+            b.xDim = ts.lab();
+            b.yDim = ts.lab();
+            b.zDim = ts.lab();
+            if (b.xDim < 1 || b.yDim < 1 || b.zDim < 1) fail("bad block size");
+            b.points.resize(static_cast<std::size_t>((b.xDim + 1) * (b.yDim + 1) * (b.zDim + 1)));
+        }
+        struct CfxPatch {
+            std::string type, name;
+            std::vector<label> range;
+            label direc = 0, block = -1;
+            std::vector<std::vector<label>> faces;
+        };
+        std::vector<CfxPatch> patches(static_cast<std::size_t>(npatch));
+        for (CfxPatch& p : patches) {
+            p.type = ts.word();
+            p.name = ts.word();
+            ts.lab();
+            for (int r = 0; r < 6; ++r) p.range.push_back(ts.lab());
+            p.direc = ts.lab();
+            p.block = ts.lab() - 1;
+            ts.lab();
+        }
+        std::vector<std::pair<label, label>> glues;
+        for (label g = 0; g < nglue; ++g) {
+            const label m = ts.lab() - 1, sl = ts.lab() - 1;
+            for (int d = 0; d < 4; ++d) ts.lab();
+            if (m < 0 || m >= npatch || sl < 0 || sl >= npatch) fail("glue patch out of range");
+            glues.emplace_back(m, sl);
+        }
+        for (Block& b : blocks) {
+            for (Vec3& p : b.points) {
+                p.x = ts.num();
+                p.y = ts.num();
+                p.z = ts.num();
+            }
+            const Vec3 o = b.points[0];
+            const Vec3 a = b.points[static_cast<std::size_t>(b.xDim)] - o;
+            const Vec3 c = b.points[static_cast<std::size_t>((b.xDim + 1) * b.yDim)] - o;
+            const Vec3 d = b.points[static_cast<std::size_t>((b.xDim + 1) * (b.yDim + 1) * b.zDim)] - o;
+            const Vec3 x{a.y * c.z - a.z * c.y, a.z * c.x - a.x * c.z, a.x * c.y - a.y * c.x};
+            b.right = x.x * d.x + x.y * d.y + x.z * d.z > 0;
+            std::cout << (b.right ? "right-handed block\n" : "left-handed block\n");
+        }
+        std::vector<label> offset(blocks.size(), 0);
+        label nMeshPoints = 0;
+        for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+            offset[bi] = nMeshPoints;
+            nMeshPoints += static_cast<label>(blocks[bi].points.size());
+        }
+        for (CfxPatch& p : patches) {
+            if (p.type == "POROUS" || p.type == "SOLID" || p.type == "SOLCON" || p.type == "USER3D") {
+                p.block = -1;
+                continue;
+            }
+            if (p.block < 0 || p.block >= nblock) fail("patch " + p.name + ": block out of range");
+            p.faces = cfxPatchFaces(blocks[static_cast<std::size_t>(p.block)], p.direc, p.range, p.name);
+        }
+
+        // Glue points, as cfx4ToFoam merges them.
+        std::vector<label> merge(static_cast<std::size_t>(nMeshPoints), -1);
+        std::vector<std::vector<std::vector<label>>> pairs(glues.size());
+        auto at = [&](label l) -> label& { return merge[static_cast<std::size_t>(l)]; };
+        for (std::size_t g = 0; g < glues.size(); ++g) {
+            const CfxPatch& mp = patches[static_cast<std::size_t>(glues[g].first)];
+            const CfxPatch& sp = patches[static_cast<std::size_t>(glues[g].second)];
+            if (mp.block < 0 || sp.block < 0) io::refuse("cfx4ToFoam", "glueing a volume patch");
+            const Block& bP = blocks[static_cast<std::size_t>(mp.block)];
+            const Block& bN = blocks[static_cast<std::size_t>(sp.block)];
+            if (mp.faces.size() != sp.faces.size())
+                fail("Inconsistent number of faces for glue pair " + std::to_string(g));
+            double tol = 1.0e+15;  // GREAT
+            for (const auto& f : mp.faces)
+                for (std::size_t a = 0; a < f.size(); ++a)
+                    for (std::size_t c = 0; c < f.size(); ++c)
+                        if (a != c)
+                            tol = std::min(tol, magSqr(bP.points[static_cast<std::size_t>(f[a])],
+                                                       bP.points[static_cast<std::size_t>(f[c])]));
+            tol /= 10.0;
+            auto& cur = pairs[g];
+            cur.resize(mp.faces.size());
+            for (std::size_t fi = 0; fi < mp.faces.size(); ++fi) {
+                const auto& f = mp.faces[fi];
+                cur[fi].assign(f.size(), -1);
+                for (std::size_t pi = 0; pi < f.size(); ++pi) {
+                    bool found = false;
+                    for (const auto& nf : sp.faces) {
+                        for (label nv : nf) {
+                            if (magSqr(bP.points[static_cast<std::size_t>(f[pi])],
+                                       bN.points[static_cast<std::size_t>(nv)]) < tol) {
+                                found = true;
+                                cur[fi][pi] = nv;
+                                const label P = f[pi] + offset[static_cast<std::size_t>(mp.block)];
+                                const label N = nv + offset[static_cast<std::size_t>(sp.block)];
+                                label m = std::min(P, N);
+                                if (at(P) != -1) m = std::min(m, at(P));
+                                if (at(N) != -1) m = std::min(m, at(N));
+                                at(P) = at(N) = m;
+                                break;
+                            }
+                        }
+                        if (found) break;
+                    }
+                    if (!found)
+                        io::refuse("cfx4ToFoam",
+                                   "a glued point without a partner (OpenFOAM reads an "
+                                   "uninitialised label)");
+                }
+            }
+        }
+        bool changed = false;
+        int passes = 0;
+        do {
+            changed = false;
+            ++passes;
+            for (std::size_t g = 0; g < glues.size(); ++g) {
+                const CfxPatch& mp = patches[static_cast<std::size_t>(glues[g].first)];
+                const CfxPatch& sp = patches[static_cast<std::size_t>(glues[g].second)];
+                for (std::size_t fi = 0; fi < mp.faces.size(); ++fi)
+                    for (std::size_t pi = 0; pi < pairs[g][fi].size(); ++pi) {
+                        const label P = mp.faces[fi][pi] + offset[static_cast<std::size_t>(mp.block)];
+                        const label N = pairs[g][fi][pi] + offset[static_cast<std::size_t>(sp.block)];
+                        if (at(P) != at(N)) {
+                            changed = true;
+                            at(P) = at(N) = std::min(at(P), at(N));
+                        }
+                    }
+            }
+        } while (changed && passes < 8);
+        if (changed) fail("Point merging failed after max number of passes.");
+        for (const auto& [m, sl] : glues)
+            for (label pt : {m, sl}) {
+                const CfxPatch& p = patches[static_cast<std::size_t>(pt)];
+                for (const auto& f : p.faces)
+                    for (label v : f)
+                        if (at(v + offset[static_cast<std::size_t>(p.block)]) == -1)
+                            fail("Unable to merge a point of patch " + p.name);
+            }
+        label nNew = 0;
+        for (label p = 0; p < nMeshPoints; ++p) {
+            if (at(p) > p) fail("ouch");
+            if (at(p) == -1 || at(p) == p)
+                at(p) = nNew++;
+            else
+                at(p) = at(at(p));
+        }
+        std::vector<Vec3> points(static_cast<std::size_t>(nNew));
+        for (std::size_t bi = 0; bi < blocks.size(); ++bi)
+            for (std::size_t p = 0; p < blocks[bi].points.size(); ++p)
+                points[static_cast<std::size_t>(at(static_cast<label>(p) + offset[bi]))] = blocks[bi].points[p];
+        if (scale > 1.0 + kSmall || scale < 1.0 - kSmall)
+            for (Vec3& p : points) p = Vec3{p.x * scale, p.y * scale, p.z * scale};
+
+        std::vector<CellShape> cells;
+        for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+            const Block& b = blocks[bi];
+            for (label k = 0; k < b.zDim; ++k)
+                for (label j = 0; j < b.yDim; ++j)
+                    for (label i = 0; i < b.xDim; ++i) {
+                        const label lo = b.right ? k : k + 1, hi = b.right ? k + 1 : k;
+                        const label h[8] = {b.vtx(i, j, lo),         b.vtx(i + 1, j, lo), b.vtx(i + 1, j + 1, lo),
+                                            b.vtx(i, j + 1, lo),     b.vtx(i, j, hi),     b.vtx(i + 1, j, hi),
+                                            b.vtx(i + 1, j + 1, hi), b.vtx(i, j + 1, hi)};
+                        std::vector<label> v(8);
+                        for (int m = 0; m < 8; ++m) v[static_cast<std::size_t>(m)] = at(h[m] + offset[bi]);
+                        if (std::set<label>(v.begin(), v.end()).size() != 8)
+                            io::refuse("cfx4ToFoam", "cells with coincident corners");
+                        cells.push_back(CellShape{CellModel::hex, std::move(v)});
+                    }
+        }
+
+        std::vector<ShapePatch> out;
+        for (const CfxPatch& p : patches) {
+            if (p.faces.empty() || p.type == "BLKBDY") continue;
+            std::size_t idx = out.size();
+            for (std::size_t o = 0; o < out.size(); ++o)
+                if (out[o].name == p.name) {
+                    idx = o;
+                    break;
+                }
+            if (idx == out.size()) {
+                ShapePatch sp;
+                sp.name = p.name;
+                if (p.type == "WALL")
+                    sp.type = "wall";
+                else if (p.type == "SYMMET")
+                    sp.type = "symmetry";
+                else if (p.type == "INLET" || p.type == "OUTLET" || p.type == "PRESS" || p.type == "CNDBDY" ||
+                         p.type == "USER2D")
+                    sp.type = "patch";
+                else
+                    fail("Unrecognised CFX patch type " + p.type);
+                out.push_back(std::move(sp));
+            }
+            for (const auto& f : p.faces) {
+                std::vector<label> nf;
+                for (label v : f) nf.push_back(at(v + offset[static_cast<std::size_t>(p.block)]));
+                out[idx].faces.push_back(std::move(nf));
+            }
+        }
+
+        const std::string outDir = io::polyMeshDir(caseDir);
+        if (std::filesystem::exists(std::filesystem::path(outDir) / "boundary"))
+            io::refuse(
+                "cfx4ToFoam",
+                "an existing constant/polyMesh/boundary (v1912 keeps its patch types; remove the old mesh first)");
+        io::MeshExtras ox;
+        PolyMesh mesh = shapeMesh(points, cells, out, "defaultFaces", "wall", &ox);
+        io::WriteOptions wo = control.writeOptions();
+        wo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
+        removeMeshFiles(outDir);
+        io::writePolyMesh(mesh, outDir, wo, &ox, "constant/polyMesh");
+        std::cout << "End\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela cfx4ToFoam):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;
