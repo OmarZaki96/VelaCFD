@@ -1,1 +1,0 @@
-- `vela makeFaMesh` and `vela checkFaMesh`: OpenFOAM's finite-area mesh generator and checker, matching v1912's faceLabels/faBoundary files and logs on all six finite-area tutorials.

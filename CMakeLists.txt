@@ -349,7 +349,6 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_inflate.cpp
   src/utilities/surface_split_non_manifolds.cpp
   src/utilities/surface_coarsen.cpp
-  src/utilities/make_fa_mesh.cpp
   src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp

@@ -669,27 +669,6 @@ the mesh, `meshModifiers`, the volume fields (empty patch values) and a zero
 `-overwrite`) with at least 10 digits. Sliding-interface matches
 (`integral`, the command-line default, and `partial`) are refused.
 
-## makeFaMesh / checkFaMesh
-
-```bash
-vela makeFaMesh [-case <dir>]
-vela checkFaMesh [-case <dir>]
-```
-
-`makeFaMesh` runs OpenFOAM's makeFaMesh: the faces of the
-`polyMeshPatches` in `constant/faMesh/faMeshDefinition` become the
-finite-area mesh (`constant/faMesh/faceLabels`), and each boundary edge
-goes to the first area patch of `boundary` whose `ownerPolyPatch` and
-`neighbourPolyPatch` are the polyMesh patches on that edge (others to an
-`undefined` patch), written to `constant/faMesh/faBoundary` as OpenFOAM
-writes it (ASCII or binary). `checkFaMesh` prints OpenFOAM's statistics of
-that area mesh (counts, face areas, edge lengths, face normals). Both need
-`system/faSchemes` and `system/faSolution`, as OpenFOAM does. Area patch
-types other than patch, symmetry, empty and wedge, mesh edges with more
-than two boundary faces and binary `faBoundary` files in `checkFaMesh`
-are refused. Validated on the six v1912 finite-area tutorials in the
-`makeFaMesh` section of `tests/utilities/openfoam_validation.sh`.
-
 ## surfaceCoarsen
 
 ```bash

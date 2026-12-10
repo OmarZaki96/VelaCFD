@@ -91,7 +91,6 @@
 #include "vela/utilities/ideas_unv_to_foam.hpp"
 #include "vela/utilities/inside_cells.hpp"
 #include "vela/utilities/kiva_to_foam.hpp"
-#include "vela/utilities/make_fa_mesh.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/merge_meshes.hpp"
@@ -438,8 +437,6 @@ void printHelp() {
               << "  surfaceInflate   push a surface out along its point normals without self-intersection\n"
               << "  surfaceSplitNonManifolds  split edges with four faces by duplicating points\n"
               << "  surfaceCoarsen   reduce the vertices of a surface (progressive mesh)\n"
-              << "  makeFaMesh       finite-area mesh (constant/faMesh) from faMeshDefinition\n"
-              << "  checkFaMesh      statistics of the finite-area mesh\n"
               << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
@@ -640,10 +637,6 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceSplitNonManifolds(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceCoarsen")
         return utilities::runSurfaceCoarsen(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "makeFaMesh")
-        return utilities::runMakeFaMesh(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "checkFaMesh")
-        return utilities::runCheckFaMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "modifyMesh")
         return utilities::runModifyMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceHookUp")
