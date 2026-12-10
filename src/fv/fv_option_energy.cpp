@@ -54,15 +54,19 @@ std::string energyFieldName(const OptionsHost& host, const std::string& who, con
     return phase.empty() ? he : he + "." + phase;
 }
 
-const thermo::FluidThermo& requireThermo(const OptionsHost& host, const std::string& who,
-                                         const std::string& phase = {}) {
-    if (!phase.empty()) {
-        const thermo::FluidThermo* th = host.phaseThermo ? host.phaseThermo(phase) : nullptr;
-        if (!th) io::refuse("fvOptions", who + ": phase " + phase + ": no such phase thermophysical model");
-        return *th;
-    }
+// Two overloads (no defaulted phase argument): a defaulted std::string
+// temporary bound to a reference parameter trips gcc's -Wdangling-reference
+// at every call site that binds the returned reference.
+const thermo::FluidThermo& requireThermo(const OptionsHost& host, const std::string& who) {
     if (!host.thermo) io::refuse("fvOptions", who + " acts on the energy equation of the compressible solvers");
     return *host.thermo;
+}
+
+const thermo::FluidThermo& requireThermo(const OptionsHost& host, const std::string& who, const std::string& phase) {
+    if (phase.empty()) return requireThermo(host, who);
+    const thermo::FluidThermo* th = host.phaseThermo ? host.phaseThermo(phase) : nullptr;
+    if (!th) io::refuse("fvOptions", who + ": phase " + phase + ": no such phase thermophysical model");
+    return *th;
 }
 
 // he = clamp(he, HE(p, Tmin), HE(p, Tmax)) on the selected cells.
