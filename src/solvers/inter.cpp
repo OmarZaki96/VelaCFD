@@ -198,9 +198,10 @@ void InterSolver::checkSupport() {
     if (lts_ && parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
     if (lts_) {
         for (const auto& pp : polyMesh_->patches)
-            if (pp.type == "cyclicAMI" || pp.type == "cyclicACMI" || pp.type == "cyclicPeriodicAMI")
-                io::refuse("localEulerAMI", "local time stepping (localEuler) with AMI patches (" + pp.name +
-                                                ") is not implemented yet");
+            if (pp.type == "cyclicACMI" || pp.type == "cyclicPeriodicAMI")
+                io::refuse("localEulerAMI",
+                           "local time stepping (localEuler) with cyclicACMI and cyclicPeriodicAMI patches (" +
+                               pp.name + ") is not implemented yet");
     }
     // Function objects that assume a single fluid (kinematic pressure,
     // one viscosity) would give wrong numbers.
@@ -1241,9 +1242,11 @@ void InterSolver::setRDeltaT() {
         const MeshGeometry& g = *ltsGeometry_;
         if (parallel::nRanks() > 1 || ctx.nGhosts() > 0) {
             // Coupled patches: the waves cross cyclic and processor faces.
-            if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff, ltsProcs_);
-            if (nAlphaSpreadIter > 0) fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff, ltsProcs_);
-            if (nAlphaSweepIter > 0) fv::fvc::sweep(pm, g, h, a, nAlphaSweepIter, alphaSpreadDiff, ltsProcs_);
+            if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff, ltsProcs_, &ctx.mesh().couplings());
+            if (nAlphaSpreadIter > 0)
+                fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff, ltsProcs_, &ctx.mesh().couplings());
+            if (nAlphaSweepIter > 0)
+                fv::fvc::sweep(pm, g, h, a, nAlphaSweepIter, alphaSpreadDiff, ltsProcs_, &ctx.mesh().couplings());
         } else {
             if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff);
             if (nAlphaSpreadIter > 0) fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff);

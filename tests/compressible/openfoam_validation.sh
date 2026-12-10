@@ -486,6 +486,40 @@ fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
 fd -entry PIMPLE/maxDeltaT -set 5e-05 "$c/system/fvSolution"
 fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
 cases+=("ductLTSTransonic rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
+# Local time stepping across a cyclicAMI: the laminar cavity in two blocks
+# with different cell sizes (12x20 and 9x17 cells) joined by a
+# non-conformal cyclicAMI pair; rDeltaT smoothing crosses it (v1912's
+# FaceCellWave AMI transfer).
+c="$WORK/cavityAMILTS"
+newCase "$WORK/cavity" "$c"
+cat > "$c/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0 0 0) (0.5 0 0) (0.5 1 0) (0 1 0) (0 0 0.1) (0.5 0 0.1) (0.5 1 0.1) (0 1 0.1)
+           (0.5 0 0) (1 0 0) (1 1 0) (0.5 1 0) (0.5 0 0.1) (1 0 0.1) (1 1 0.1) (0.5 1 0.1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (12 20 1) simpleGrading (1 1 1)
+         hex (8 9 10 11 12 13 14 15) (9 17 1) simpleGrading (1 1 1) );
+edges ();
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2) (11 15 14 10)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (9 10 14 13) (0 1 5 4) (8 12 13 9)); }
+    amiA { type cyclicAMI; neighbourPatch amiB; transform noOrdering; faces ((1 2 6 5)); }
+    amiB { type cyclicAMI; neighbourPatch amiA; transform noOrdering; faces ((8 11 15 12)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7) (8 11 10 9) (12 13 14 15)); }
+);
+DICT
+for f in U p T; do
+    for a in amiA amiB; do fd -entry "boundaryField/$a" -add "{ type cyclicAMI; }" "$c/0/$f"; done
+done
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -add 0.1 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTSmoothingCoeff -add 0.05 "$c/system/fvSolution"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+cases+=("cavityAMILTS rhoPimpleFoam 20 U p T rho phi rDeltaT")
 
 # outletMachNumberPressure on the compressible T-junction (k-epsilon,
 # uniformTotalPressure inlet, adjustable time step): outlet2 choked at

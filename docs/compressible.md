@@ -178,8 +178,10 @@ see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
 
 ## Not yet supported
 
-Refused by name until implemented: local time stepping with AMI patches
-(`localEulerAMI`).
+Refused by name until implemented: local time stepping with cyclicACMI or
+cyclicPeriodicAMI patches (`localEulerAMI`; cyclicAMI works, as in
+v1912's FaceCellWave the smoothing crosses it from the faces whose cells
+changed, and a cyclicAMI pair split between processors stops the run).
 On moving meshes: other
 than Euler time schemes, local time stepping, the transonic pressure
 equation and `compressible::alphatJayatillekeWallFunction`;
@@ -212,6 +214,7 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityECrankNicolson | rhoPimpleFoam | `CrankNicolson 0.7`, e, 3 outer correctors, SIMPLEC |
 | ductLTS | rhoPimpleFoam | angledDuctLTS: `localEuler`, k-epsilon, explicit porosity, 20 iterations; also compares rDeltaT |
 | ductLTSTransonic | rhoPimpleFoam | the same with the transonic formulation, rDeltaT damping and maxDeltaT |
+| cavityAMILTS | rhoPimpleFoam | the laminar cavity in two blocks joined by a non-conformal cyclicAMI pair, `localEuler` with rDeltaT smoothing across it; also compares rDeltaT |
 | cavityJayatilleke | rhoPimpleFoam | `compressible::alphatJayatillekeWallFunction` on heated and cooled walls (30 m/s lid, y+ 4..15), nutUSpaldingWallFunction lid |
 | squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
 | squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |

@@ -91,6 +91,15 @@ its source.
   4-processor damBreak); VelaCFD matches OpenFOAM's decomposed run
   (`tests/parallel/parallel_validation.sh`: damBreakLTS on 2 and 4 ranks,
   damBreakCyclicLTS with processorCyclic faces, ~1e-8).
+  Across cyclicAMI patches the waves follow v1912's FaceCellWave: an AMI
+  face is not a coupled face, so it starts unchanged and only passes on
+  what its cell gives it; each face then takes the information of every
+  face it overlaps on the other half (changed or not), in AMI order; for a
+  translational or rotational AMI the sweep origins of the sending half
+  are moved relative to its face centres in place, as v1912 does.
+- **cyclicAMI patches** (as v1912): MULES limits each AMI half with its
+  own cell's factor only (the halves are not synchronised), and the
+  flux-correction term (ddtCorr) is left out on AMI faces.
 - **Boundary conditions** used by the tutorials: `fixedFluxPressure`,
   `totalPressure` (in Pa, using `rho`), `pressureInletOutletVelocity`,
   `inletOutlet`, `noSlip`, `zeroGradient`, `empty`, and every other condition
@@ -140,7 +149,8 @@ its source.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
   within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
   non-rotating rotor wall, so there is no reference to validate against.
-- `backward`, and local time stepping with AMI patches (`localEulerAMI`).
+- `backward`, and local time stepping with cyclicACMI or cyclicPeriodicAMI
+  patches (`localEulerAMI`; cyclicAMI works).
 - Non-Newtonian phase transport models.
 - Function objects that need the two-phase stress or density: `forces`,
   `forceCoeffs`, `wallShearStress`, `yPlus`, `scalarTransport`, `pressure`.
@@ -165,6 +175,9 @@ variants of it, and the capillaryRise tutorial:
 | damBreakPorosity | explicitPorositySource (DarcyForchheimer, rotated axes) on a cellZone | 0.05 | ~3e-8 |
 | damBreakSources | vectorSemiImplicitSource on a cellZone, limitVelocity | 0.05 | ~4e-8 |
 | damBreakLTS | localEuler, maxCo 0.5, maxAlphaCo 0.2, maxDeltaT 0.01, damping 0.5, 30 steps | 30 | ~5e-8 |
+| damBreakAMI | the tank in two blocks (20x40 and 17x33 cells) joined by a non-conformal cyclicAMI pair, water column across it, fixed time step 0.001 | 0.05 | ~1e-10 |
+| damBreakAMILTS | damBreakLTS on that mesh | 30 | ~1e-9 |
+| damBreakCyclicAMILTS | damBreakLTS with the side walls made one translational cyclicAMI | 30 | ~5e-8 |
 | damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
 | damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
 | damBreakPorousBaffle | RAS tutorial with its porousBafflePressure baffle (createBaffles), fixed time step 0.001; water reaches the baffle (jumps of about -700 Pa) | 0.3 | ~3e-8 |

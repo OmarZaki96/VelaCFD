@@ -169,6 +169,27 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
             });
     }
 
+    // cyclicAMI faces (per coupled face): v1912 limits each half with its own
+    // cell's factor only (it is not a coupledPolyPatch, so syncFaceList does
+    // not take the minimum over the two halves).
+    const FvMesh& fm = ctx.mesh();
+    const label nPolyInt = fm.nPolyInternalFaces();
+    Array<int> amiFace;
+    {
+        const Couplings& cpl = fm.couplings();
+        std::vector<int> h(static_cast<std::size_t>(cpl.nGhosts), 0);
+        bool any = false;
+        for (std::size_t i = 0; i < fm.patches().size(); ++i) {
+            const Patch& p = fm.patches()[i];
+            if (cpl.patchGhostStart.size() <= i || cpl.patchGhostStart[i] < 0) continue;
+            if (p.type != "cyclicAMI" && p.type != "cyclicACMI" && p.type != "cyclicPeriodicAMI") continue;
+            for (label j = 0; j < p.size; ++j) h[static_cast<std::size_t>(cpl.patchGhostStart[i] + j)] = 1;
+            any = any || p.size > 0;
+        }
+        if (any) amiFace.assign(h);
+    }
+    const int* ami = amiFace.size() > 0 ? amiFace.data() : nullptr;
+
     lambda = Array<scalar>(nf);
     scalar* lam = lambda.data();
     parallel_for(nf, VELA_LAMBDA(label f) { lam[f] = 1; });
@@ -228,6 +249,10 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                 nf, VELA_LAMBDA(label f) {
                     if (f < v.m.nInternalFaces) {
                         const label o = v.m.owner[f], n = v.m.neighbour[f];
+                        if (ami && f >= nPolyInt && ami[f - nPolyInt]) {
+                            lam[f] = minS(lam[f], pcorr[f] > 0 ? lp[o] : lm[o]);
+                            return;
+                        }
                         lam[f] = minS(lam[f], pcorr[f] > 0 ? minS(lp[o], lm[n]) : minS(lm[o], lp[n]));
                         return;
                     }

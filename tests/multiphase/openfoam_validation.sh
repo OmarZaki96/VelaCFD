@@ -23,6 +23,11 @@
 #                        limitVelocity
 #   damBreakLTS          local time stepping (localEuler): rDeltaT from
 #                        maxCo/maxAlphaCo, smoothed, spread, swept and damped
+#   damBreakAMI          a tank in two blocks joined by a non-conformal
+#                        cyclicAMI pair, fixed time step
+#   damBreakAMILTS, damBreakCyclicAMILTS
+#                        local time stepping across that cyclicAMI pair and
+#                        across translational cyclicAMI side walls
 #   damBreakRAS          RAS damBreak tutorial (kEpsilon with wall
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
@@ -312,6 +317,65 @@ fd -entry PIMPLE/maxAlphaCo -add 0.2 "$c/system/fvSolution"
 fd -entry PIMPLE/maxDeltaT -add 0.01 "$c/system/fvSolution"
 fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
 cases+=("damBreakLTS 30")
+# cyclicAMI patches. amiTank: a tank without the obstacle in two blocks
+# with different cell sizes (20x40 and 17x33 cells) joined by a
+# non-conformal cyclicAMI pair; the water column crosses it. damBreakAMI:
+# the fixed-step tutorial settings on it (v1912 limits MULES on each AMI
+# half with its own cell only and leaves out ddtCorr on AMI faces);
+# damBreakAMILTS: damBreakLTS on it (rDeltaT smoothing, spreading and
+# sweeping cross the AMI as FaceCellWave's AMI transfer does).
+# damBreakCyclicAMILTS: damBreakLTS with the left and right walls made one
+# translational cyclicAMI (v1912 moves the sweep origins of the sending
+# half in place).
+amiTank() {  # case made from a damBreak case
+    local c=$1
+    rm -rf "${c:?}/constant/polyMesh" "${c:?}"/[1-9]* "${c:?}"/0.[0-9]*
+    cat > "$c/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.146;
+vertices ( (0 0 0) (2 0 0) (2 4 0) (0 4 0) (0 0 0.1) (2 0 0.1) (2 4 0.1) (0 4 0.1)
+           (2 0 0) (4 0 0) (4 4 0) (2 4 0) (2 0 0.1) (4 0 0.1) (4 4 0.1) (2 4 0.1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (20 40 1) simpleGrading (1 1 1)
+         hex (8 9 10 11 12 13 14 15) (17 33 1) simpleGrading (1 1 1) );
+edges ();
+boundary
+(
+    leftWall { type wall; faces ((0 4 7 3)); }
+    rightWall { type wall; faces ((9 10 14 13)); }
+    lowerWall { type wall; faces ((0 1 5 4) (8 12 13 9)); }
+    atmosphere { type patch; faces ((3 7 6 2) (11 15 14 10)); }
+    amiA { type cyclicAMI; neighbourPatch amiB; transform noOrdering; faces ((1 2 6 5)); }
+    amiB { type cyclicAMI; neighbourPatch amiA; transform noOrdering; faces ((8 11 15 12)); }
+);
+defaultPatch { name defaultFaces; type empty; }
+DICT
+    for f in U p_rgh alpha.water alpha.water.orig; do
+        for a in amiA amiB; do fd -entry "boundaryField/$a" -set "{ type cyclicAMI; }" "$c/0/$f"; done
+    done
+    fd -entry regions -set '( boxToCell { box (0 0 -1) (0.35 0.2 1); fieldValues ( volScalarFieldValue alpha.water 1 ); } )' "$c/system/setFieldsDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water &&
+        setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+}
+c="$WORK/damBreakAMI"
+rm -rf "$c" && cp -r "$WORK/damBreak" "$c"
+amiTank "$c"
+cases+=("damBreakAMI 0.05")
+c="$WORK/damBreakAMILTS"
+rm -rf "$c" && cp -r "$WORK/damBreakLTS" "$c"
+amiTank "$c"
+cases+=("damBreakAMILTS 30")
+c="$WORK/damBreakCyclicAMILTS"
+rm -rf "$c" && cp -r "$WORK/damBreakLTS" "$c"
+for w in leftWall:rightWall:0.584 rightWall:leftWall:-0.584; do
+    IFS=: read -r a b d <<<"$w"
+    fd -entry "entry0/$a/type" -set cyclicAMI "$c/constant/polyMesh/boundary"
+    fd -entry "entry0/$a/inGroups" -remove "$c/constant/polyMesh/boundary" || true
+    fd -entry "entry0/$a/neighbourPatch" -add "$b" "$c/constant/polyMesh/boundary"
+    fd -entry "entry0/$a/transform" -add translational "$c/constant/polyMesh/boundary"
+    fd -entry "entry0/$a/separationVector" -add "($d 0 0)" "$c/constant/polyMesh/boundary"
+    for f in U p_rgh alpha.water; do fd -entry "boundaryField/$a" -set "{ type cyclicAMI; }" "$c/0/$f"; done
+done
+cases+=("damBreakCyclicAMILTS 30")
 
 # Turbulence (the incompressible model on the mixture's nu and phi). With
 # maxCo 1 the large steps amplify round-off; a fixed step keeps the

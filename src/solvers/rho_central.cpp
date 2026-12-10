@@ -500,7 +500,7 @@ void RhoCentralSolver::setRDeltaTCentral() {
     if (smoothingCoeff < 1) {
         std::vector<scalar> h = rDeltaT_.toHost();
         if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
-            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_);
+            fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_, &ctx.mesh().couplings());
         else
             fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
         rDeltaT_.assign(h);
