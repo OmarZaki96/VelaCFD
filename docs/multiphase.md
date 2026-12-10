@@ -947,6 +947,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnKEpsilon | RAS tutorial with kEpsilon in both phases, 1% of each phase in the other, linear energy | 0.015 | ~1.6e-8 |
 | bubbleColumnMixtureKEpsilon | RAS tutorial (mixtureKEpsilon), linear energy | 0.05 | ~3.4e-8 |
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (0.9 is unstable in OpenFOAM itself; gate 1e-6: v1912's own U moves by 2e-8 in the second step when the p_rgh tolerance changes) | 0.1 | ~5e-8 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
 | bubbleColumnLahey | as bubbleColumnKEpsilon with LaheyKEpsilon (water) and continuousGasKEpsilon (air), air fraction within [0.01, 0.75], PBiCGStab for k, epsilon and e, 1 ms steps | 0.004 | ~5e-8 |
@@ -1182,7 +1183,14 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `continuousGasKEpsilon`, `phasePressure` and `kineticTheory` and LES `Smagorinsky`,
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated and Henry
-interface-composition phase change. Refused:
+interface-composition phase change. `CrankNicolson` time stepping works
+for two-phase systems of single-component compressible phases (laminar,
+no faceMomentum, IATE or phase change), as v1912 runs it: every ddt term of
+the phase models (continuity error, momentum, energy, kinetic energy,
+pressure work), the pressure equation's compressibility and `dpdt` keeps a
+`ddt0` field advanced at every use; `dpdt` is first evaluated at the set-up,
+and after a restart the first phase's lazy `DUDt` sees its `ddt0(U)`
+advanced by its own momentum matrix first. Refused:
 other phase systems (population balance, phase change with more than two
 phases), multi-component phases in N-phase systems, the `Raoult` and
 `nonRandomTwoLiquid` compositions (v1912 builds their per-specie models

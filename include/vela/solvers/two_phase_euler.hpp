@@ -513,6 +513,7 @@ private:
     MBlending mblending_[6];
     scalar deltaN_ = 0;
     bool reacting_ = false;
+    bool deferFirstDUDt_ = false;  ///< CN: phase 1's first DUDt after its momentum matrix
     bool firstKinematics_ = true;  ///< reacting: DUDt and K not evaluated yet this run
     bool multiphaseSystem_ = false;
     io::FieldData pData_, dgdtData_;

@@ -133,9 +133,20 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         // equations and in DDtU); the phase models' own ddt terms are not
         // ported.
         std::string what;
-        if (reacting_) what = "reacting Euler solvers";
+        if (multiphaseSystem_) what = "reactingMultiphaseEulerFoam";
+        if (thermalPhaseChange_) what = "thermal phase change";
         if (faceMomentum_) what = "faceMomentum";
         for (const Phase& ph : phases_) {
+            if (reacting_ && ph.multiComponent) what = "multi-component phases";
+            // v1912 leaves an incompressible phase out of the pressure
+            // equation's compressibility (and its ddt terms).
+            if (reacting_) {
+                const int eos = ph.thermo->properties().eos;
+                if (eos == thermo::ThermoProperties::rhoConst ||
+                    eos == thermo::ThermoProperties::incompressiblePerfectGas ||
+                    eos == thermo::ThermoProperties::icoPolynomial)
+                    what = "incompressible phases";
+            }
             if (ph.turbProps && ph.turbProps->simulationType != "laminar") what = "phase turbulence models";
             if (ph.iate) what = "the IATE diameter model";
         }
@@ -143,6 +154,13 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             io::refuse("twoPhaseEulerFoamDdt", case_.fvSchemes().sourceName() +
                                                    ": CrankNicolson in twoPhaseEulerFoam cases with " + what +
                                                    " is not implemented yet");
+        // reactingEulerFoam evaluates dpdt = fvc::ddt(p) once at the set-up
+        // (ddt0(p) then exists before the first step, which advances it).
+        if (reacting_) {
+            bool need = false;
+            for (const Phase& ph : phases_) need = need || ph.thermo->dpdt();
+            if (need) (void)cnScalar("ddt0(" + pStatic_->name() + ")", 0);
+        }
     }
     reportNotices(false);
     mem::synchronize();
@@ -842,7 +860,10 @@ void TwoPhaseEulerSolver::initFields() {
     for (int i = 0; i < nPhases(); ++i) {
         Phase& ph = phases_[static_cast<std::size_t>(i)];
         ph.U->storeOldTime();
-        substantiveDerivative(i, false);
+        // reactingEulerFoam has no createDDtU: its DUDt is first evaluated
+        // with the virtual mass (with Crank-Nicolson, ddt0(U) must not
+        // exist before the first step).
+        if (!(reacting_ && cn_)) substantiveDerivative(i, false);
     }
     readAlphaSettings();
     // TwoResistanceHeatTransferPhaseSystem: the initial interface
@@ -3024,8 +3045,14 @@ void TwoPhaseEulerSolver::lazyFirstKinematics() {
     // them after every pressure solve.
     if (!firstKinematics_) return;
     firstKinematics_ = false;
+    // Crank-Nicolson (two phases): the virtual mass of the first phase asks
+    // for the second phase's DUDt, after its own fvm::ddt(U); the first
+    // phase's DUDt comes with the second phase's equation, after
+    // fvm::ddt(U1) advanced ddt0(U1) (which matters after a restart, where
+    // ddt0 is read and advanced at every use).
+    deferFirstDUDt_ = cn_ && !multiphaseSystem_ && !faceMomentum_ && nPhases() == 2;
     for (int i = 0; i < nPhases(); ++i) {
-        substantiveDerivative(i, false);
+        if (!(deferFirstDUDt_ && i == 0)) substantiveDerivative(i, false);
         updateKineticEnergy(i);
     }
 }
@@ -3466,13 +3493,30 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                     });
             }
         } else if (reacting_) {
-            // + fvm::SuSp(-contErr, U)
+            // + fvm::SuSp(-contErr, U); Crank-Nicolson fvm::ddt(alpha, rho, U)
+            // as in the twoPhaseEulerFoam branch below.
+            CnStep st;
+            st.rDtCoef = rDt;
+            const Vec3* d0 = nullptr;
+            if (cn_) {
+                const std::string k = ph.alpha->name() + ",thermo:rho." + ph.name + "," + un;
+                CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
+                st = cnStep("ddt(" + k + ")", z.start, z.index);
+                const Vec3* u00 = ph.U00.use(U.oldTime());
+                const scalar* a00 = ph.alpha00.use(ph.alpha0);
+                const scalar* r00 = ph.rho00.use(ph.rho0);
+                if (st.evaluate) euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, a0, r0, u0, a00, r00, u00);
+                d0 = z.c.data();
+            }
             const Vec3* u = U.internal().data();
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
-                    D[c] = rDt * a[c] * r[c] * V + D[c];
-                    S[c] = rDt * a0[c] * r0[c] * u0[c] * V + S[c];
+                    D[c] = st.rDtCoef * a[c] * r[c] * V + D[c];
+                    if (d0)
+                        S[c] = (st.rDtCoef * a0[c] * r0[c] * u0[c] + st.oc * d0[c]) * V + S[c];
+                    else
+                        S[c] = rDt * a0[c] * r0[c] * u0[c] * V + S[c];
                     const scalar sp = -ce[c];
                     D[c] += V * maxS(sp, scalar(0));
                     S[c] -= (V * minS(sp, scalar(0))) * u[c];
@@ -3863,12 +3907,16 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + kn + ")", 0);
                     sk = cnStep("ddt(" + kn + ")", z.start, z.index);
                     if (sk.evaluate)
+                        // reactingEulerFoam's K is a new field at every
+                        // use: its old and old-old levels are copies of it.
                         euler::cnAdvanceProduct<scalar>(z.c, nc, sk.rDtCoef0, sk.oc, a0, r0, k0, a00, r00,
-                                                        ph.K00.use(ph.K0));
+                                                        reacting_ ? k : ph.K00.use(ph.K0));
                     dk0 = z.c.data();
                 }
                 if (!enthalpy) {
-                    Phase& p1 = phases_[0];
+                    // ddt(alpha1) (twoPhaseEulerFoam) or the phase's own
+                    // ddt(alpha) (reactingEulerFoam).
+                    Phase& p1 = reacting_ ? ph : phases_[0];
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + p1.alpha->name() + ")", 0);
                     sa = cnStep("ddt(" + p1.alpha->name() + ")", z.start, z.index);
                     if (sa.evaluate)
@@ -4863,9 +4911,14 @@ void TwoPhaseEulerSolver::step() {
                     const scalar* vm = Vm.data();
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = vm[c] * ac[c]; });
                 }
-            for (int i = 0; i < 2; ++i)
+            for (int i = 0; i < 2; ++i) {
+                if (i == 1 && deferFirstDUDt_) {
+                    substantiveDerivative(0, false);
+                    deferFirstDUDt_ = false;
+                }
                 assembleMomentum(i, Kd.internal(), Vm, final, nullptr,
                                  mrf_->empty() ? nullptr : &vmMrf[static_cast<std::size_t>(i)]);
+            }
             profileMark("momentum");
             const label nE = std::max<label>(1, d->getOrDefault<label>("nEnergyCorrectors", 1));
             for (label e = 0; e < nE; ++e) {
@@ -5230,9 +5283,10 @@ void TwoPhaseEulerSolver::readExtraRestartOldTimes() {
             std::vector<Vec3> c;
             cells(ph.U->name() + "_0", c);
             ph.U00.pending.assign(c);
-            // createDDtU.H: fvc::ddt(U) at the start sees U_0 as U's old level.
-            substantiveDerivative(i, false, &ph.U00.pending);
-        } else if (cnVector_.count("ddt0(" + ph.U->name() + ")")) {
+            // createDDtU.H: fvc::ddt(U) at the start sees U_0 as U's old level
+            // (reactingEulerFoam has none: its DUDt is lazy).
+            if (!reacting_) substantiveDerivative(i, false, &ph.U00.pending);
+        } else if (!reacting_ && cnVector_.count("ddt0(" + ph.U->name() + ")")) {
             substantiveDerivative(i, false);
         }
     }
@@ -5263,6 +5317,15 @@ void TwoPhaseEulerSolver::readExtraRestartOldTimes() {
         if (!hasPOld_) {
             pOld_ = pStatic_->internal().clone();
             hasPOld_ = true;
+        }
+        // reactingEulerFoam's set-up dpdt = fvc::ddt(p): p's old level is
+        // p_0, with the read ddt0(p) (not advanced at the start).
+        if (reacting_) {
+            const Array<scalar> pNow = pOld_.clone();
+            pOld_ = Array<scalar>();
+            pOld_.assign(c);
+            updateDpdt();
+            pOld_ = pNow.clone();
         }
     }
 }
