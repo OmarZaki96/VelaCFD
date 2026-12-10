@@ -266,6 +266,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/primitive_patch.cpp
   src/utilities/view_factors_gen.cpp
   src/utilities/mirror_mesh.cpp
+  src/utilities/poly_dual_mesh.cpp
   src/utilities/shape_mesh.cpp
   src/utilities/gmsh_to_foam.cpp
   src/utilities/kiva_to_foam.cpp

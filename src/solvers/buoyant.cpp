@@ -12,10 +12,13 @@
 #include <ostream>
 
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
 
@@ -129,6 +132,119 @@ void CompressibleSolver::shiftThermoPressure(scalar shift) {
     parallel_for(nc, VELA_LAMBDA(label i) { pi[i] += shift; });
     parallel_for(nb, VELA_LAMBDA(label i) { pb[i] += shift; });
     pt_->updateGhosts();
+}
+
+void CompressibleSolver::thermoPressureFrom(const fv::volScalarField& pRgh, scalar pRef) {
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    const scalar* hi = pRgh.internal().data();
+    const scalar* hb = pRgh.boundary().data();
+    const scalar* ri = rho_->internal().data();
+    const scalar* rb = rho_->boundary().data();
+    const scalar* gi = gh_->internal().data();
+    const scalar* gb = gh_->boundary().data();
+    scalar* pi = pt_->internal().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = (hi[c] + ri[c] * gi[c]) + pRef; });
+    // OpenFOAM's GeometricField assignment: the patches that accept it.
+    Array<scalar> rhs(nb);
+    scalar* r = rhs.data();
+    parallel_for(nb, VELA_LAMBDA(label b) { r[b] = (hb[b] + rb[b] * gb[b]) + pRef; });
+    for (label i = 0; i < pt_->nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = pt_->patchField(i);
+        if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        pf.assign(r, pt_->boundary().data());
+    }
+    pt_->updateGhosts();
+}
+
+// v1912 functionObjects::hydrostaticPressure::calculateAndWrite.
+std::string CompressibleSolver::hydrostaticPressure(const functionObjects::HydrostaticPressureRequest& r) {
+    if (!buoyant_ || !gh_ || !ghf_ || !pt_) return IncompressibleSolver::hydrostaticPressure(r);
+    if (r.pRgh != p_->name()) return "p_rgh " + r.pRgh + ": the solver's p_rgh is " + p_->name();
+    if (r.rho != "rho") return "rho " + r.rho + ": the solver's density is rho";
+    if (r.U != U_->name()) return "U " + r.U + ": the solver's velocity is " + U_->name();
+    if (r.gh != "gh" || r.ghf != "ghf") return "gh/ghf: the solver's fields are gh and ghf";
+    if (meshDynamic()) return "moving meshes are not supported";
+    const fv::FvContext& ctx = *ctx_;
+    fv::volScalarField& ph = *r.phRgh;
+    const std::string tn = time_->timeName();
+    const std::string dir = case_.dir() + "/" + tn + "/";
+    const io::WriteOptions wo = case_.control().writeOptions();
+    const int eos = thermo_->properties().eos;
+    const bool incompressible = eos == thermo::ThermoProperties::rhoConst ||
+                                eos == thermo::ThermoProperties::incompressiblePerfectGas ||
+                                eos == thermo::ThermoProperties::icoPolynomial;
+    log_ << "Performing hydrostatic pressure initialisation";
+    if (incompressible) {
+        log_ << ": incompressible\n";
+        thermo_->correct();
+        rhoFromThermo();
+        thermoPressureFrom(ph, r.pRef);
+    } else {
+        log_ << ": compressible\n";
+        thermoPressureFrom(ph, r.pRef);
+        thermo_->correct();
+        rhoFromThermo();
+        const FvMeshView mv = ctx.mesh().view();
+        const fv::FvView v = ctx.view();
+        const label nf = ctx.nFaces(), ni = ctx.nInternalFaces();
+        const double relax = fv::relaxFactor(case_.fvSolution(), "equations", ph.name(), false);
+        for (label i = 0; i < r.nCorrectors; ++i) {
+            const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
+            // phig = -rhof ghf snGrad(rho) magSf
+            fv::surfaceScalarField phig(ctx, "phig", scalar(0));
+            {
+                const auto snR = fv::fvc::snGrad(*rho_, schemes_.snGrad("snGrad(" + rho_->name() + ")"),
+                                                 schemes_.grad("grad(" + rho_->name() + ")"));
+                const scalar* sr = snR.values().data();
+                const scalar* rr = rhof.values().data();
+                const scalar* gf = ghf_->values().data();
+                scalar* pg = phig.values().data();
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        pg[f] = v.active(f) > 0 ? ((-rr[f] * gf[f]) * sr[f]) * mv.magSf[f] : scalar(0);
+                    });
+            }
+            constrainPressureRho(ph, phig, rhof.values().data() + ni);
+            const fv::volScalarField divPhig = fv::fvc::div(phig);
+            fv::fvScalarMatrix eqn =
+                fv::fvm::laplacian(rhof, ph, schemes_.laplacian("laplacian(rhof," + ph.name() + ")"),
+                                   schemes_.grad("grad(" + ph.name() + ")")) == divPhig.internal();
+            if (relax > 0) eqn.relax(static_cast<scalar>(relax));
+            logSolve(eqn.solve(linearSolver(ph.name())), false);
+            thermoPressureFrom(ph, r.pRef);
+            thermo_->correct();
+            rhoFromThermo();
+            // max(ph_rgh) - min(ph_rgh) over the cells and boundary faces.
+            const std::vector<scalar> hc = ph.internal().toHost(), hb = ph.boundary().toHost();
+            scalar mx = std::numeric_limits<scalar>::lowest(), mn = std::numeric_limits<scalar>::max();
+            for (scalar x : hc) mx = std::max(mx, x), mn = std::min(mn, x);
+            for (scalar x : hb) mx = std::max(mx, x), mn = std::min(mn, x);
+            mx = parallel::max(mx);
+            mn = parallel::min(mn);
+            log_ << "Hydrostatic pressure variation " << num(mx - mn) << "\n";
+        }
+    }
+    // p_rgh = ph_rgh: the cells and the patches that accept assignment.
+    fv::volScalarField& pRgh = *p_;
+    mem::copyBackendToBackend(pRgh.internal().data(), ph.internal().data(), ph.internal().size() * sizeof(scalar));
+    for (label i = 0; i < pRgh.nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = pRgh.patchField(i);
+        if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        pf.assign(ph.boundary().data(), pRgh.boundary().data());
+    }
+    pRgh.updateGhosts();
+    if (!incompressible) {
+        if (r.log) log_ << "    writing field " << ph.name() << "\n";
+        io::writeField(dir + ph.name(), toFieldData(ph, *r.phRghData), tn, wo);
+    }
+    if (r.log) log_ << "    writing field " << rho_->name() << "\n";
+    io::writeField(dir + rho_->name(), toFieldData(*rho_, dimensions(1, -3, 0)), tn, wo);
+    if (r.log) log_ << "    writing field " << pRgh.name() << "\n";
+    io::writeField(dir + pRgh.name(), toFieldData(pRgh, pdata_), tn, wo);
+    if (r.log) log_ << "    writing field " << pt_->name() << "\n";
+    io::writeField(dir + pt_->name(), toFieldData(*pt_, ptData_), tn, wo);
+    mem::synchronize();
+    return {};
 }
 
 void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {

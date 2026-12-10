@@ -47,6 +47,12 @@ public:
     void addSpecieReactionRate(fv::fvScalarMatrix& eqn, label specie) override;
     // parcels.Srho(rho) of rhoEqn and parcels.Srho() of pEqn (per volume).
     void updateMassSources();
+    // The film's phase-change sources of its last step (surfaceFilm.Srho()
+    // into rhoEqn, pEqn and the vapour specie, surfaceFilm.Sh() into the
+    // energy) and the cloud's part of addSpecieReactionRate.
+    void updateFilmSources();
+    void addFilmSources(fv::fvScalarMatrix& eqn, const Array<scalar>& src) const;
+    void addCloudSpecieSource(fv::fvScalarMatrix& eqn, label specie);
     // The carrier values the cloud reads: Cp, kappa (cells) and the U
     // point values of cellPoint interpolation.
     void updateCloudCarrier();
@@ -97,6 +103,9 @@ private:
     Array<scalar> Cpc_, kappac_, rhoP_, muP_;
     // Coupled clouds: sum of rhoTrans/dt (kg/s) and Srho() (kg/m3/s).
     Array<scalar> rhoSrc_, Srho_;
+    // Film phase change: Srho and Sh per cell, V Srho, and the cloud's plus
+    // the film's Srho (pEqn).
+    Array<scalar> filmSrho_, filmSh_, filmSrcV_, SrhoAll_;
     Array<Vec3> UP_;
     Array<scalar> epsilonC_;  // kOmegaSST: epsilon = betaStar k omega
     // gradientDispersionRAS: grad(k) of the current evolve.

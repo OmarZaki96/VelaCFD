@@ -471,7 +471,19 @@ was extruded from. Supported so far:
   liquid` and `filmViscosityModel liquid` (the primary
   `thermophysicalProperties` liquid, `useReferenceValues`), `deltaWet` or
   `hydrophilic` wetting, `constant` heat transfer coefficients to the gas
-  and the wall, no phase change and no radiation;
+  and the wall, no radiation;
+- `phaseChangeModel standardPhaseChange` (thermo films; `deltaMin`, `L`,
+  `TbFactor`, `YInfZero`): evaporation into the gas next to the wall by a
+  laminar Sherwood-number correlation over the length `L` (the vapour is
+  the gas specie named as the film liquid), or boiling above the boiling
+  point, down to a film of thickness `deltaMin`. The vapour enters the gas
+  continuity, pressure, vapour specie and energy equations (with the
+  film's sensible enthalpy, as OpenFOAM does), and pushes back on the film
+  (vapour recoil pressure);
+- the gas wall functions of the film patch `nutkFilmWallFunction` (`B`,
+  `yPlusCrit`) and `alphatFilmWallFunction` (`B`, `yPlusCrit`, `Cmu`,
+  `kappa`, `Prt`): the momentum and thermal log laws blown by the film's
+  evaporated mass (zero without phase change);
 - `turbulence laminar` (`Cf`: surface shear against the gas next to the
   wall, wall shear `mu/(delta/3)` limited to 5000);
 - forces `thermocapillary`, `contactAngle` (`Ccf`, `theta`) and
@@ -484,17 +496,21 @@ was extruded from. Supported so far:
 The film writes `deltaf`, `Uf`, `phi`, `alpha`, `rhof`, `muf`, `sigmaf`,
 `contactAngle:contactForce` (a thermo film also `Tf`, `Cp`, `kappa`) and
 `uniform/regionModels/<region>/<region>OutputProperties` (`addedMassTotal`,
-read back on restart). It samples the gas `U`, `p`, `rho` (and `T`) next to
-the wall and gives nothing back to the gas. Refused for now: other film
-models, injection and transfer models, phase change, film radiation, other
+the `standardPhaseChange` `phaseChangeMass` and the `transferModelList`
+`massTransferred`, read back on restart). It samples the gas `U`, `p`,
+`rho` (and `T`, `thermo:mu` and the vapour) next to the wall and gives
+back only the evaporated mass. Refused for now: other film
+models, injection and transfer models, other phase change models, film radiation, other
 film turbulence models and forces, `zeroForcePatches`, more than one
 coupled patch and decomposed runs.
 
 The gate `tests/film/film_validation.sh` runs the rivuletPanel tutorial
 (0.005 s, and a restart from OpenFOAM's 0.0025 s output), kinematic and
-with a thermo film entering warmer than the gas, against OpenFOAM: the film
-fields agree to ~1e-7 of their largest values, the time steps are the
-same.
+with a thermo film entering warmer than the gas, and an evaporating film
+with the gas solved (laminar, and kEpsilon with the film wall
+functions), against OpenFOAM: the film fields agree to ~1e-7 of
+their largest values (the evaporating case and its gas to ~1e-9), the time
+steps are the same.
 
 ## simpleReactingParcelFoam cases
 
