@@ -78,6 +78,7 @@ WriteOptions ControlDict::writeOptions() const {
 
 namespace {
 std::string& functionsOverride();
+std::string& functionsDictFile();
 }  // namespace
 
 ControlDict readControlDict(const std::string& caseDir) {
@@ -85,9 +86,25 @@ ControlDict readControlDict(const std::string& caseDir) {
     po.caseDir = caseDir;
     ControlDict c;
     c.dict = readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), po);
-    if (!functionsOverride().empty()) {
-        Dictionary f = parseDictionary(functionsOverride(), "-func", po);
-        f.setSourceName("-func");
+    if (!functionsDictFile().empty() || !functionsOverride().empty()) {
+        // As OpenFOAM's postProcess: -dict replaces controlDict's functions
+        // with the file's, -func/-funcs add theirs.
+        Dictionary f;
+        if (!functionsDictFile().empty()) {
+            fs::path path(functionsDictFile());
+            if (path.is_relative()) path = fs::path(caseDir) / path;
+            Dictionary d = readDictionary(path.string(), po);
+            if (const Dictionary* fd = d.findDict("functions")) f = *fd;
+            f.setSourceName(functionsDictFile());
+        }
+        if (!functionsOverride().empty()) {
+            Dictionary o = parseDictionary(functionsOverride(), "-func", po);
+            if (functionsDictFile().empty())
+                f = std::move(o);
+            else
+                f.merge(o, Dictionary::MergeMode::Overwrite);
+            if (functionsDictFile().empty()) f.setSourceName("-func");
+        }
         c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
     }
     const Dictionary& d = c.dict;
@@ -174,6 +191,15 @@ std::string& functionsOverride() {
 }  // namespace
 
 void setFunctionsOverride(const std::string& entries) { functionsOverride() = entries; }
+
+namespace {
+std::string& functionsDictFile() {
+    static thread_local std::string path;
+    return path;
+}
+}  // namespace
+
+void setFunctionsDictFile(const std::string& path) { functionsDictFile() = path; }
 
 namespace {
 std::shared_ptr<const CaseOverlay>& overlaySlot() {

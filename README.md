@@ -41,6 +41,8 @@ OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
 `vela -help` lists every supported application, model, boundary condition
 and scheme for the build you have.
+Coming from OpenFOAM? See [Migrating from OpenFOAM](docs/migrating-from-openfoam.md)
+and the [supported-features matrix](docs/features.md).
 
 ## Running
 

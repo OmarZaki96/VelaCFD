@@ -19,6 +19,7 @@
 #include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/cavitating.hpp"
 #include "vela/solvers/chem.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
@@ -146,6 +147,7 @@ enum class Kind {
     shallowWater,
     potentialFreeSurface,
     potentialFreeSurfaceDyM,
+    cavitating,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -215,6 +217,8 @@ const std::vector<Application> applications = {
      "LES)"},
     {"potentialFreeSurfaceDyMFoam", Kind::potentialFreeSurfaceDyM,
      "potentialFreeSurfaceFoam on a moving mesh (dynamicMotionSolverFvMesh)"},
+    {"cavitatingFoam", Kind::cavitating,
+     "transient cavitation, homogeneous equilibrium model with barotropic compressibility, PIMPLE"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -486,6 +490,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::PotentialFreeSurfaceSolver>(o, label.c_str(), out);
             case Kind::potentialFreeSurfaceDyM:
                 return apps::runSolver<solvers::PotentialFreeSurfaceDyMSolver>(o, label.c_str(), out);
+            case Kind::cavitating:
+                return apps::runSolver<solvers::CavitatingSolver>(o, label.c_str(), out);
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str(), out);
             case Kind::rhoSimple:
