@@ -771,8 +771,47 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         d = std::move(out);
         return;
     }
-    for (const char* r :
-         {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed", "exprFixedValue"})
+    if (t == "exprFixedValue") {
+        // write(): value, evalOnConstruct if true, valueExpr, variables (a
+        // list of strings, written even if empty); the expression is not
+        // evaluated unless evalOnConstruct.
+        auto isTrue = [&](const char* k) {
+            const io::Entry* e = d.findEntry(k, false, false);
+            if (!e || !e->isStream() || e->stream().size() != 1) return false;
+            const std::string w = e->stream()[0].text;
+            return w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
+        };
+        if (!has("value"))
+            io::refuse(tool, where + ": exprFixedValue without a value (set from the cells, with a warning)");
+        if (isTrue("evalOnConstruct")) io::refuse(tool, where + ": exprFixedValue with evalOnConstruct");
+        const io::Entry* ve = d.findEntry("valueExpr", false, false);
+        if (!ve || !ve->isStream() || ve->stream().size() != 1 || !ve->stream()[0].isString())
+            io::refuse(tool, where + ": exprFixedValue without a valueExpr string");
+        for (const char* k : {"storedVariables", "delayedVariables", "globalScopes", "timelines", "lookuptables",
+                              "lookuptables2D", "variableValues"})
+            if (has(k)) io::refuse(tool, where + ": exprFixedValue " + k);
+        io::TokenList vars{io::Token::makePunct('('), io::Token::makePunct(')')};
+        if (const io::Entry* e = d.findEntry("variables", false, false)) {
+            bool ok = e->isStream();
+            if (ok) {
+                const io::TokenList& ts = e->stream();
+                ok = ts.size() >= 2 && ts.front().isPunct('(') && ts.back().isPunct(')');
+                for (std::size_t i = 1; ok && i + 1 < ts.size(); ++i) ok = ts[i].isString();
+                if (ok) vars = ts;
+            }
+            if (!ok) io::refuse(tool, where + ": exprFixedValue variables other than a list of strings");
+        }
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false)) out.set("patchType", e->stream());
+        out.set("value", d.findEntry("value", false, false)->stream());
+        out.set("valueExpr", ve->stream());
+        out.set("variables", vars);
+        d = std::move(out);
+        pd.valueInPlace = true;
+        return;
+    }
+    for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (const auto it = forms.find(t); it != forms.end()) {
         applyForm(it->second);

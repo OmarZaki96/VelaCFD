@@ -843,9 +843,11 @@ EOF
     # waveMaker keeps its entries (value in place), fixedValue without
     # points is an empty list.
     # flowRateInletVelocity without a value (squareBend: massFlowRate with
-    # rhoInlet) is evaluated from the face areas.
+    # rhoInlet) is evaluated from the face areas; exprFixedValue
+    # (TJunctionAverage) keeps its expression and variables.
     for fcase in incompressible/pimpleFoam/laminar/planarContraction combustion/reactingFoam/RAS/DLR_A_LTS \
-        multiphase/interFoam/laminar/waves/waveMakerPiston compressible/rhoSimpleFoam/squareBend; do
+        multiphase/interFoam/laminar/waves/waveMakerPiston compressible/rhoSimpleFoam/squareBend \
+        compressible/rhoPimpleFoam/RAS/TJunctionAverage; do
         fname=$(basename "$fcase")
         cp -r "$TUT/$fcase" "$D/$fname" && prepare "$D/$fname"
         write_dpd "$D/$fname/system/decomposeParDict" simple "2 1 1"

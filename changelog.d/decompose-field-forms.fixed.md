@@ -2,3 +2,4 @@
 - `vela transformPoints` and other field rewriters evaluate time-varying boundary entries at the field's own time and drop the tokens v1912 ignores after a `uniform` value (missing `;`).
 - `flowRateInletVelocity` without a `value` (volumetric, or mass flow with `rhoInlet`) is evaluated from the face areas as v1912's constructor does when `vela decomposePar` and other field rewriters read it; `#include "<constant>/..."` in decomposed field files resolves.
 - `fixedNormalInletOutletVelocity` is written with its nested `normalVelocity` patch field in v1912's form (uniform values; nonuniform ones are refused).
+- `exprFixedValue` patches are written in v1912's form (value, `valueExpr`, `variables`) instead of being refused.
