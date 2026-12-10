@@ -238,6 +238,7 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityFastWall | rhoPimpleFoam | the right wall recedes at 10 m/s (dt 2.5e-5, correctPhi); h convected linearly, since h is uniform to round-off after the first step and a TVD limiter would be picked by round-off (~1e-11) |
 | boxFastWall, -Restart | rhoPimpleFoam | a 70 x 35 mm box of 1 mm cells, symmetry planes, a wall receding at 10 m/s, 2 outer correctors; -Restart continues from a written time, reading dpdt (~2e-11) |
 | cavityStretchedCN, cavityEStretchedCN | rhoPimpleFoam | `CrankNicolson 0.9` on the deforming cavity, the right wall accelerating; h and e (~4e-9; without the off-centred mesh flux the results move by 6%) |
+| cavityKOmegaSSTStretchedCN | rhoPimpleFoam | cavityKOmegaSSTStretched with `CrankNicolson 0.9` and the accelerating wall (~1e-8) |
 | boxFastWallCN | rhoPimpleFoam | boxFastWall with `CrankNicolson 0.9`, the wall accelerating to 15 m/s (~1e-9) |
 | sixDoFRho, rigidBodyRho | rhoPimpleFoam | a light body (0.5 kg) on a spring in air on the floatingObject mesh, moved by sixDoFRigidBodyMotion (Newmark, line and axis constraints) or rigidBodyMotion (symplectic, Pa/Ra/Rz joints); fields and body state (~5e-11) |
 

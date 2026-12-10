@@ -63,7 +63,7 @@ name = "compressible"
 title = "Compressible solver validation against OpenFOAM"
 shard = "compressible"
 script = "tests/compressible/openfoam_validation.sh"
-estimate = 1500
+estimate = 1540
 
 [[gate]]
 name = "rhoCentral"

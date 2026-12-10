@@ -688,6 +688,15 @@ stretched "$WORK/cavityKOmegaSST" "$c"
 fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
 fd -entry 'divSchemes/div(phi,omega)' -set 'Gauss upwind' "$c/system/fvSchemes"
 cases+=("cavityKOmegaSSTStretched rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat meshPhi rhoUf")
+# The same with Crank-Nicolson and the accelerating wall (the model's divU
+# takes the off-centred mesh flux).
+c="$WORK/cavityKOmegaSSTStretchedCN"
+newCase "$WORK/cavityKOmegaSSTStretched" "$c"
+fd -entry ddtSchemes/default -set 'CrankNicolson 0.9' "$c/system/fvSchemes"
+fd -entry boundaryField/rightWall/uniformValue \
+    -set 'table ((0 (0 0 0)) (0.02 (0.0005 0 0)) (0.04 (0.002 0 0)) (0.06 (0.0045 0 0)) (0.08 (0.008 0 0)) (0.1 (0.0125 0 0)))' \
+    "$c/0/pointDisplacement"
+cases+=("cavityKOmegaSSTStretchedCN rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat meshPhi rhoUf")
 # Solid-body rotation of the whole cavity about its centre.
 c="$WORK/cavityRotating"
 stretched "$WORK/cavity" "$c"
