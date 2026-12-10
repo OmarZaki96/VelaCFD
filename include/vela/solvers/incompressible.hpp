@@ -503,7 +503,7 @@ protected:
     // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
     // force on its patches.
     std::unique_ptr<BodyMotion> bodyMotion_;
-    std::unique_ptr<functionObjects::PatchForces> bodyForces_;
+    std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);

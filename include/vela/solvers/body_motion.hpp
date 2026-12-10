@@ -44,6 +44,17 @@ public:
     // false, moveMeshOuterCorrectors) solve the step again from its start.
     virtual std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce, const Vec3& fluidMoment,
                                         bool firstIter) = 0;
+    // Bodies the fluid acts on separately (rigidBodyMotion with several
+    // bodies on patches): their number, each one's patches and the point
+    // its moment is taken about, and the step under each one's force and
+    // moment. One body by default: the calls above.
+    virtual std::size_t nForceBodies() const { return 1; }
+    virtual std::vector<std::string> forcePatches(std::size_t) const { return patches(); }
+    virtual Vec3 forceMomentPoint(std::size_t) const { return momentPoint(); }
+    virtual std::vector<Vec3> newPointsBodies(double deltaT, double deltaT0, const std::vector<Vec3>& fluidForce,
+                                              const std::vector<Vec3>& fluidMoment, bool firstIter) {
+        return newPoints(deltaT, deltaT0, fluidForce.at(0), fluidMoment.at(0), firstIter);
+    }
     // pointDisplacement (points - points0) for writing.
     virtual io::FieldData writeData() const = 0;
     // Writes the body state to <timeDir>/uniform.

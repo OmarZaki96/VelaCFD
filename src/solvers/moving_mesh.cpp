@@ -276,26 +276,35 @@ std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion,
         bodyMotion_ = BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_,
                                       meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
         log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
-        std::vector<label> ids;
-        const auto& pl = ctx_->patches();
-        for (const std::string& n : bodyMotion_->patches()) {
-            label id = -1;
-            for (std::size_t i = 0; i < pl.size(); ++i)
-                if (pl[i].name == n) id = static_cast<label>(i);
-            if (id < 0) throw std::runtime_error(motion.coeffs().path() + "/patches: no patch " + n);
-            ids.push_back(id);
-        }
         if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
             throw std::runtime_error(motion.coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
                                      ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
         }
-        bodyForces_ = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), ids, bodyMotion_->rhoName(),
-                                                                     static_cast<scalar>(bodyMotion_->rhoInf()),
-                                                                     forceDensityField());
+        const auto& pl = ctx_->patches();
+        bodyForces_.clear();
+        for (std::size_t b = 0; b < bodyMotion_->nForceBodies(); ++b) {
+            std::vector<label> ids;
+            for (const std::string& n : bodyMotion_->forcePatches(b)) {
+                label id = -1;
+                for (std::size_t i = 0; i < pl.size(); ++i)
+                    if (pl[i].name == n) id = static_cast<label>(i);
+                if (id < 0) throw std::runtime_error(motion.coeffs().path() + "/patches: no patch " + n);
+                ids.push_back(id);
+            }
+            bodyForces_.push_back(std::make_unique<functionObjects::PatchForces>(
+                functionObjectHost(), ids, bodyMotion_->rhoName(), static_cast<scalar>(bodyMotion_->rhoInf()),
+                forceDensityField()));
+        }
     }
-    Vec3 F{}, M{};
-    bodyForces_->compute(bodyMotion_->momentPoint(), F, M);
-    return bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+    if (bodyForces_.size() == 1) {
+        Vec3 F{}, M{};
+        bodyForces_[0]->compute(bodyMotion_->momentPoint(), F, M);
+        return bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+    }
+    std::vector<Vec3> F(bodyForces_.size()), M(bodyForces_.size());
+    for (std::size_t b = 0; b < bodyForces_.size(); ++b)
+        bodyForces_[b]->compute(bodyMotion_->forceMomentPoint(b), F[b], M[b]);
+    return bodyMotion_->newPointsBodies(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
 }
 
 void IncompressibleSolver::writeBodyState() const {

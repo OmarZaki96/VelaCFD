@@ -2405,6 +2405,46 @@ rigidBodyCase rigidBodyCrankNicolson "solver { type CrankNicolson; }" \
     "{ type Pxyz; } { type Rxyz; }" "$rbSpring"
 # Restart from the state written at the middle time (uniform/rigidBodyMotionState).
 restartGate rigidBodyRestart rigidBodySymplectic 0.025 0.05 Uf pointDisplacement
+# A tree of bodies: the box (Px, Pz, Ry) carries an arm (rotated transform,
+# Rz and Pa joints) that carries a sphere (Rx); springs and dampers on the
+# children. Then a child spun by prescribedRotation (a time table of omega,
+# a reference orientation off the body's, nIter 2 with relaxation).
+rbBox='floatingObject { type cuboid; mass 15; L (0.3 0.2 0.5); centreOfMass (0 0 0.25); parent root;
+            transform (1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1); joint { type composite; joints ( { type Px; } { type Pz; } { type Ry; } ); }
+            patches (floatingObject); innerDistance 0.05; outerDistance 0.35; }'
+bodyCase rigidBodyTree "motionSolverLibs (rigidBodyMeshMotion);
+motionSolver rigidBodyMotion;
+rhoInf 1000;
+rigidBodyMotionCoeffs
+{
+    report on; rho rhoInf; g (1 -3 -9.81);
+    solver { type Newmark; } accelerationRelaxation 0.8;
+    restraints { s1 { type linearSpring; body tip; anchor (0.3 0.45 0.5); refAttachmentPt (0.1 0 0); stiffness 50; damping 1; restLength 0.1; }
+                 d1 { type sphericalAngularDamper; body arm; coeff 0.01; } d2 { type linearDamper; body tip; coeff 0.5; } }
+    bodies
+    {
+        $rbBox
+        arm { type rigidBody; parent floatingObject; mass 2; centreOfMass (0.05 0.02 0.01); inertia (0.02 0.001 0.002 0.01 0.003 0.015);
+              transform (0.936 0.352 0 -0.352 0.936 0 0 0 1) (-0.2 0.03 0.15); joint { type composite; joints ( { type Rz; } { type Pa; axis (0.6 0 0.8); } ); } }
+        tip { type sphere; parent arm; mass 0.7; radius 0.05; centreOfMass (0.1 0 0); transform (1 0 0 0 0.6 0.8 0 -0.8 0.6) (0.1 0.05 -0.02); joint { type Rx; } }
+    }
+}"
+bodyCase rigidBodyPrescribedRotation "motionSolverLibs (rigidBodyMeshMotion);
+motionSolver rigidBodyMotion;
+rhoInf 1000;
+rigidBodyMotionCoeffs
+{
+    report on; rho rhoInf; g (1 -3 -9.81);
+    solver { type Newmark; } accelerationRelaxation 0.8; nIter 2;
+    restraints { spin { type prescribedRotation; body prop; referenceOrientation (0.6 0 0.8 0 1 0 -0.8 0 0.6); axis (0.6 -0.8 0);
+                        omega table ((0 (1 2 0)) (0.01 (6 -1 2)) (1 (9 0 0))); } }
+    bodies
+    {
+        $rbBox
+        prop { type rigidBody; parent floatingObject; mass 2; centreOfMass (0.01 0.02 0.01); inertia (0.02 0.001 0.002 0.01 0.003 0.015);
+               transform (0.6 0.8 0 -0.8 0.6 0 0 0 1) (-0.2 0.03 0.15); joint { type Rx; } }
+    }
+}"
 tolerance[rigidBodyRestart]=1e-9
 
 # Adaptive refinement of meshes with prism cells: a pipe (radius 0.01,

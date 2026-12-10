@@ -408,8 +408,9 @@ rigidBodyMotionCoeffs
     rho             rhoInf;             // or the density field (interFoam: rho, the default)
     accelerationRelaxation 0.7;
     solver          { type Newmark; }   // or symplectic, CrankNicolson
+    nIter           1;                  // solves per step (each from the step's start)
     restraints      { ... }             // linearSpring, linearDamper, linearAxialAngularSpring,
-                                        // sphericalAngularDamper
+                                        // sphericalAngularDamper, prescribedRotation
     bodies
     {
         floatingObject
@@ -443,10 +444,31 @@ inner/outer-distance weight as `sixDoFRigidBodyMotion`, the rotation
 interpolated by quaternion slerp; points on `fixedValue` patches of
 `pointDisplacement` keep their values. The joint state (`q`, `qDot`,
 `qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
-restart. Bodies attached to other bodies, more than one body, the
-quaternion (`Rs`, `floating`) joints, `accelerationDamping`, other
-restraints are refused for now (rhoPimpleFoam and decomposed runs work as
-for `sixDoFRigidBodyMotion`).
+restart.
+
+Bodies may form a tree: a body's `parent` names a body defined before it,
+its `transform` is relative to the parent's frame (after the parent's
+joints) and its joints follow; `q` lists the bodies' joints in the order
+the bodies are defined. Each body with `patches` takes the fluid force on
+them (bodies without patches move only through the joints and restraints)
+and moves the mesh points within its distances; a point within the
+distances of two bodies is refused for now. `nIter` repeats each solve
+from the step's start, evaluating the forces of restraints at the previous
+solve's state (the fluid force stays the one taken at the step's start,
+about its point of application).
+
+`prescribedRotation` (`body`, `axis`, `omega` a vector Function1 of time,
+`referenceOrientation`) drives the body's rotation about `axis` as v1912
+does: a moment 0.5 |I| ((omega - w) . axis)/deltaT along `axis`, with |I|
+the Frobenius norm of the body's inertia about its centre of mass, w the
+body's angular velocity in its own frame, omega taken at the end of the
+step, and no moment while the body's direction normal to the axis is
+exactly that of `referenceOrientation` (so a body starting in its
+reference orientation gets none in the first solve).
+
+The quaternion (`Rs`, `floating`) joints, `accelerationDamping`, `mergeWith`
+and other restraints are refused for now (rhoPimpleFoam and decomposed runs
+work as for `sixDoFRigidBodyMotion`).
 
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for
@@ -1554,6 +1576,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingChannelMRF | the deforming channel with an MRF zone (5 rad/s) over cells that deform with the top wall; the bottom wall inside the zone rotates with it, 20 steps | U, p, phi, meshPhi, Uf and cellDisplacement agree to about 3e-11 |
 | sixDoFNewmark, sixDoFSymplectic, sixDoFCrankNicolson, pimpleFoam (rigid body) | the floatingObject tutorial's box in a closed tank of one fluid (rhoInf 1000), `sixDoFRigidBodyMotion` with each integrator: Newmark with relaxation, damping, line and axis constraints, a spring and `moveMeshOuterCorrectors`; symplectic with all five restraints; Crank-Nicolson with an axial spring and a damper; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the body state (`uniform/sixDoFRigidBodyMotionState`) to about 1e-12 |
 | sixDoFPointConstraint, sixDoFOrientationConstraint, sixDoFAxisConstraintCrankNicolson, pimpleFoam (rigid body) | the same box: Newmark with the point (and an axis) constraint, Crank-Nicolson with the orientation constraint and with an axis constraint (`voc` 0.6), damped; the start's angular momentum is not along the allowed axes | as above |
+| rigidBodyTree, rigidBodyPrescribedRotation, pimpleFoam (rigid bodies on joints) | the box carrying an arm (rotated transform, Rz and Pa joints) carrying a sphere (Rx), springs and dampers on the children; the box carrying a body spun by `prescribedRotation` (a table of omega, a reference orientation off the body's, `nIter 2`, relaxation) | U, p, phi, meshPhi, Uf and pointDisplacement about 1e-11, the joint state about 1e-12 |
 | rigidBodyNewmark, rigidBodySymplectic, rigidBodyCrankNicolson, pimpleFoam (rigid body on joints) | the same box under `rigidBodyMotion` (rhoInf 1000): Newmark with a cuboid on Px, Pz and Rzyx joints, relaxation, a spring, a linear and a spherical angular damper and `moveMeshOuterCorrectors`; symplectic with a general rigid body (inertia tensor, offset centre of mass, rotated transform) on Pa, Ra and Rz joints and an axial angular spring; Crank-Nicolson with a sphere on Pxyz and Rxyz joints; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the joint state (`uniform/rigidBodyMotionState`) to about 1e-11 |
 | movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
