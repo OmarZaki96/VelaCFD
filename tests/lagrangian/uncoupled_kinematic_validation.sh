@@ -183,6 +183,7 @@ compareCase() {  # name times...
         python3 "$FIELDS" "$WORK/$name/$t" "$WORK/${name}_vela/$t" 1e-12 U T p rho phi || ok=0
     done
     python3 "$HERE/compare_cloud_log.py" "$WORK/$name/log.of" "$WORK/${name}_vela/log.vela" --tol 1e-9 || ok=0
+    python3 "$HERE/compare_cloud_fn_fields.py" "$WORK/$name" "$WORK/${name}_vela" 1e-12 0 || ok=0
     [ "$ok" = 1 ] && echo "== $name: PASS" || { echo "== $name: FAIL"; fail=1; }
 }
 
@@ -193,12 +194,17 @@ makeCase gradient kEpsilon gradientDispersionRAS
 # patchPostProcessing in the laminar case: the beads' state at every hit of
 # the walls (all properties, 20 per write) and of the walls and the empty
 # front and back (a regular-expression patch list and a field filter), plus
-# particleTracks (every third face crossing, at most 4 samples per parcel).
+# particleTracks (every third face crossing, at most 4 samples per parcel)
+# and the field-writing ones: voidFraction (kinematicCloudTheta),
+# particleErosion (kinematicCloudQ) and patchCollisionDensity.
 edit "$WORK/laminar/constant/kinematicCloudProperties" "re.sub(r'cloudFunctions\s*\{\s*\}', '''cloudFunctions
 {
     ppA { type patchPostProcessing; maxStoredParcels 20; patches ( walls ); }
     ppB { type patchPostProcessing; maxStoredParcels 100; fields (position \"U.*\" d nParticle); patches ( \"w.*\" frontAndBack ); }
     tracks { type particleTracks; trackInterval 3; maxSamples 4; resetOnWrite yes; }
+    voidFraction1 { type voidFraction; }
+    erosion { type particleErosion; patches ( walls ); p 5.4e8; }
+    collisions { type patchCollisionDensity; }
 }''', s)"
 for c in laminar kEpsilon kOmegaSST gradient; do
     copyCase "$c" "${c}_vela"
@@ -235,6 +241,8 @@ runVela "$WORK/control"
 runVela "$WORK/dym_vela"
 
 compareCase laminar 0.05 0.1
+python3 "$HERE/compare_cloud_fn_fields.py" "$WORK/laminar" "$WORK/laminar_vela" 1e-12 6 >/dev/null ||
+    { echo "laminar: the cloud function fields are missing"; fail=1; }
 python3 "$HERE/compare_post.py" "$WORK/laminar" "$WORK/laminar_vela" 0 100 || fail=1
 compareCase kEpsilon 0.05 0.1
 compareCase kOmegaSST 0.05 0.1

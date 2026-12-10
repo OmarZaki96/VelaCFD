@@ -11,7 +11,8 @@
 # vertex: the cell rule of polyMesh::findCell), kEpsilon and evaporation.
 # Cloud functions: patchPostProcessing on the baffle halves,
 # facePostProcessing on the baffle faceZone (.dat totals, .vtp surfaces)
-# and the localInteraction writeToFile table.
+# and the localInteraction writeToFile table, plus a voidFraction object
+# (the <cloud>Theta field).
 #
 # Changes to the tutorial (copied at run time): a rectangular channel (the
 # tutorial's tapered blocks hit the Debian v1912 tensor&vector aliasing
@@ -80,6 +81,7 @@ edit "$cd_" "re.sub(r'\nwriteFormat\s+[^;]+;', '\nwriteFormat ascii;', s)"
 edit "$cd_" "re.sub(r'\nwritePrecision\s+[^;]+;', '\nwritePrecision 15;', s)"
 edit "$cd_" "re.sub(r'\nfunctions\s*\{[^}]*\}', '\nfunctions\n{\n}', s)"
 edit "$base/constant/${CLOUD}Properties" "re.sub(r'(\n\s*SOI\s+)0\.5;', r'\g<1>0.02;', s)"
+edit "$base/constant/${CLOUD}Properties" "re.sub(r'\ncloudFunctions\s*\{', '\ncloudFunctions\n{\n    voidFraction1 { type voidFraction; }', s, count=1)"
 edit "$base/constant/parcelInjectionProperties" "re.sub(r'\n(\s*)\(0\.1 ', r'\n\1(1.3 ', s)"
 fs=$base/system/fvSolution
 python3 - "$fs" <<'PY'
@@ -126,10 +128,11 @@ for t in 0.3 0.6; do
     B=$WORK/filter_vela/$t
     python3 "$COMPARE" "$A/lagrangian/$CLOUD" "$B/lagrangian/$CLOUD" 1e-8 "T,Cp,d,U,rho,mass0,nParticle,age,YH2O(l)" ||
         ok=0
-    python3 "$FIELDS" "$A" "$B" 1e-9 U T p p_rgh rho phi O2 N2 H2O k epsilon nut alphat || ok=0
+    python3 "$FIELDS" "$A" "$B" 1e-9 U T p p_rgh rho phi O2 N2 H2O k epsilon nut alphat "${CLOUD}Theta" || ok=0
 done
 python3 "$HERE/compare_cloud_log.py" "$WORK/filter/log.of" "$WORK/filter_vela/log.vela" --tol 1e-8 || ok=0
 python3 "$HERE/compare_post.py" "$WORK/filter" "$WORK/filter_vela" 1e-8 50 || ok=0
+python3 "$HERE/compare_cloud_fn_fields.py" "$WORK/filter" "$WORK/filter_vela" 1e-8 12 || ok=0
 [ "$ok" = 1 ] && echo "== filter: PASS" || { echo "== filter: FAIL"; fail=1; }
 
 echo "-- control (VelaCFD, injector T + 0.1%), must FAIL"

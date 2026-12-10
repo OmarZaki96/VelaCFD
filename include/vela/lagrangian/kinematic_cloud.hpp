@@ -397,6 +397,11 @@ public:
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
     void accumulateSources(const ParcelArrays& p);
+    // voidFraction: adds the last move's slots to theta_ (n parcels), and
+    // divides theta_ by deltaT*V at the end of an evolve (public: device
+    // lambdas).
+    void accumulateTheta(label n);
+    void finishTheta();
     // SprayCloud::penetration.
     double penetration(double fraction) const;
     void resetThermoSources();
@@ -664,6 +669,29 @@ private:
     Array<scalar> fhMass_;
     void readFacePostProcessing(const std::string& name, const io::Dictionary& fd);
     void writeFaceFns(double time);
+    // voidFraction: theta = sum over the sub-steps of dt*nParticle*volume
+    // in each parcel's cell (postMove), per cell in parcel and sub-step
+    // order, divided by deltaT*V after the evolve; written as <cloud>Theta.
+    bool voidFraction_ = false, thetaValid_ = false;
+    double evolveDeltaT_ = 1;
+    Array<scalar> theta_;
+    Array<label> vfN_, vfCell_, vfOff_, vfList_, vfFill_, vfTot_;
+    Array<scalar> vfVal_;
+    // particleErosion (Q, per boundary face, accumulated over the run) and
+    // patchCollisionDensity (hits per area of every patch, and its rate
+    // between writes): the last move's boundary hits (postPatch, before
+    // the interaction), kWallHits slots per parcel.
+    static constexpr int kWallHits = 8;
+    bool erosionOn_ = false, collisionDensityOn_ = false, cdReady_ = false;
+    std::vector<char> erosionPatch_;  // per patch
+    double erosionP_ = 0, erosionPsi_ = 2, erosionK_ = 2, cdMinSpeed_ = -1, cdTime0_ = 0;
+    std::vector<double> erosionQ_, cd_, cd0_, cdOut_, cdRate_;  // per boundary face
+    Array<char> whSel_;
+    Array<label> whN_, whFace_;
+    Array<scalar> whQ_;
+    Array<char> whC_;
+    void collectWallHits(label n);
+    void readWallHitFns(const std::string& name, const std::string& type, const io::Dictionary& fd);
     Array<double> injTabX_, injTabY_;
     Array<label> childCount_, childParent_;
     Array<TrackState> childState_;

@@ -152,10 +152,23 @@ with `log yes`) and, with `surfaceFormat vtk`, the per-face total mass and
 mean mass flow rate as `<time>/<zone>.vtp`, as OpenFOAM v1912 (transient
 clouds; colliding and MPPIC clouds report them as ignored).
 
-The other post-processing cloud functions (`particleCollector`, `particleErosion`,
-`voidFraction`, `patchCollisionDensity`) do not change the solution:
-VelaCFD runs such cases and reports each as an ignored setting (their files
-are not written yet).
+`voidFraction` writes the cloud's volume fraction `<cloud>Theta` (the
+sum over each parcel's tracking sub-steps of dt*nParticle*volume in its
+cell, divided by deltaT*V) at each write time; steady clouds too. MPPIC
+clouds and sprays that make child parcels report it as ignored.
+
+`particleErosion` (Finnie's model: `p`, `psi` and `K`, default 2) adds each
+parcel impact on its `patches` to the boundary values of `<cloud>Q`, and
+`patchCollisionDensity` counts the hits of every patch per face area
+(`minSpeed`, default -1, on the normal impact speed), writing
+`<cloud>:collisionDensity` and its rate since the previous write. Both
+accumulate over the run and continue from the start time's files on a
+restart, as OpenFOAM v1912. Transient clouds; colliding, MPPIC,
+heterogeneous and child-making spray clouds report them as ignored.
+
+`particleCollector` does not change the solution (unless it removes the
+parcels it collects, which is refused): VelaCFD runs such cases and reports
+it as an ignored setting (its files are not written yet).
 
 ## uncoupledKinematicParcelFoam cases
 
