@@ -28,6 +28,8 @@
 
 #include "vela/fv/mules.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -133,7 +135,8 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const fv::volScalarField* forceDensityField() const override { return rho_.get(); }
-    const scalar* localRDeltaT() const override { return lts_ ? rDeltaT_.data() : nullptr; }
+    // With ghost values (coupled faces read the neighbour's value).
+    const scalar* localRDeltaT() const override { return lts_ ? rDeltaTField_->internal().data() : nullptr; }
 
     void readProperties();
     void checkSupport();
@@ -183,6 +186,10 @@ protected:
 
     io::FieldData alpha1data_;
     std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, nu_, rhoNu_, mu_, K_, rDeltaTField_;
+    // Local time stepping: the processor patches the smoothing waves cross.
+    std::vector<parallel::ProcessorPatch> ltsProcs_;
+    // ... and the geometry in PolyMesh face numbering (fvc::sweep's face centres).
+    std::unique_ptr<MeshGeometry> ltsGeometry_;
     std::unique_ptr<fv::surfaceScalarField> rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
     Array<scalar> rho0_;  // rho at the start of the time step
     // Crank-Nicolson ddt(rho,U): rho at the start of the previous step and

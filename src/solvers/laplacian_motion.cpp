@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <set>
@@ -13,11 +14,13 @@
 
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -25,9 +28,6 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
 #include "vela/solvers/wave_maker.hpp"
-#include "vela/fv/fv_options.hpp"
-#include "vela/io/parser.hpp"
-#include <filesystem>
 
 namespace vela::solvers {
 
@@ -636,8 +636,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
                 io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": waveMaker without a value");
             }
             (void)pointData_.patchValues(i, pp.points.size());
-            pp.waveMaker = std::make_shared<WaveMaker>(pd.dict, pts, g, std::stod(startTime),
-                                                       path + ": patch " + patches[i].name);
+            pp.waveMaker =
+                std::make_shared<WaveMaker>(pd.dict, pts, g, std::stod(startTime), path + ": patch " + patches[i].name);
             pp.value.assign(pp.points.size(), T{});
         } else if (kVector && pp.type == "fixedNormalSlip") {
             const std::vector<double> n = pd.dict.get<std::vector<double>>("n");

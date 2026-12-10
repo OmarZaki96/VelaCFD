@@ -1,0 +1,1 @@
+- Local time stepping in rhoPimpleFoam, rhoCentralFoam and interFoam cases on meshes with cyclic patches and in decomposed runs (processor and processorCyclic patches): rDeltaT smoothing, and interFoam's spread and sweep, cross coupled faces in OpenFOAM's FaceCellWave order. interFoam writes `rDeltaT` with local time stepping, as OpenFOAM does.

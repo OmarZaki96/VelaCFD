@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/functionObjects/population_balance_view.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
@@ -138,6 +139,12 @@ public:
     // rigidBody), or null (none, or not created yet).
     virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // The phaseForces fields of a phase (reacting Euler solvers): the
+    // interfacial force densities it receives; false if there are none.
+    virtual bool phaseForces(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // The population balance of that name (reacting Euler solvers), for
+    // sizeDistribution; false if there is none.
+    virtual bool populationBalance(const std::string& /*name*/, PopulationBalanceView& /*out*/) const { return false; }
     // hydrostaticPressure's calculateAndWrite: an empty string once done,
     // else why the solver cannot (only the buoyant p_rgh solvers can).
     virtual std::string hydrostaticPressure(const HydrostaticPressureRequest& /*r*/) {

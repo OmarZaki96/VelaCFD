@@ -569,6 +569,43 @@ the magnitude, and their running sum (incompressible solvers). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
 since the start of the run.
 
+## sizeDistribution
+
+The reactingEulerFoam function object of reacting Euler cases with a
+population balance (`populationBalance <name>`): the size groups' number
+concentrations `N_i = sum(V f_i alpha / x_i)/sum(V)` over `selectionMode
+cellZone` (`cellZone <zone>`) or `all`, written to `<name>.dat` as
+`functionType numberDensity` (`N_i/delta_i`), `volumeDensity`
+(`N_i x_i/delta_i`), `numberConcentration` (`N_i`) or `moments` (orders 0
+to `momentOrder`), over `abszissaType diameter` or `volume` (`delta_i`
+from the class boundaries), with `normalize` dividing by the sum of `N_i`
+(or of `N_i x_i`). As in v1912 the two header lines are written again
+before every row, and an empty `<name>_<startTime>.dat` is made next to the
+table. Decomposed runs gather the cells in processor order. Gate:
+bubbleColumnPolydisperse in
+`tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh`.
+
+## phaseForces
+
+The reactingEulerFoam function object of reactingTwoPhaseEulerFoam cases
+(`phase <name>`): at write times, the interfacial force densities the phase
+receives, for the models its pair has, as `dragForce.<phase>` (blended K
+times the velocity difference), `virtualMassForce.<phase>` (blended K times
+the difference of the phases' DUDt), `liftForce.<phase>`,
+`wallLubricationForce.<phase>` and `turbulentDispersionForce.<phase>`
+(the blended force of the pair, plus for the stored pair's first phase and
+minus for the other; v1912 orients the blended force by the table's first
+phase, so naming a pair the other way round flips these fields, as it flips
+the lift itself). Fixed-flux boundary faces of the pair's first phase are
+zero. reactingMultiphaseEulerFoam cases: the same for a phase that is in
+one phase pair; a phase in more than one pair is refused, because v1912's
+constructor creates each field once per pair and replaces the previous one,
+so the field it writes is never updated (it writes zero fields). Gates:
+bubbleColumnLiftSwapped(Face), bubbleColumnDispersionSwapped(Face) in
+`tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh`;
+bubbleColumnLiftForces, bubbleColumnDispersionGosman in
+`tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh`.
+
 ## runTimeControl
 
 Ends the run after the time step in which its `conditions` hold, writing
@@ -634,7 +671,9 @@ from its first step. Other condition types are refused.
 - `setTimeStep` (`deltaT`, a Function1 of time; needs `adjustTimeStep
   yes`): every time step is deltaT(t), replacing the solver's Courant-number
   step and its adjustment to write times, as v1912 (so adjustableRunTime
-  writes fall on the first step past each write time).
+  writes fall on the first step past each write time). As v1912 it acts
+  at most once per time index: the first step keeps the solver's own
+  initial step when that one was set from a Courant number.
 - `timeActivatedFileUpdate` (`fileToUpdate`, `timeVsFile ((t "file")
   ...)`): copies the file of the last time reached onto `fileToUpdate`, at
   the start and after each time step that reaches the next entry, as v1912.

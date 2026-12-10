@@ -81,9 +81,12 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             if (p.dict.get<std::string>("type") != "none") return true;
         return false;
     };
-    const char* modelNames[6] = {"drag", "virtualMass",     "heatTransfer",
-                                 "lift", "wallLubrication", "turbulentDispersion"};
-    for (int m = 0; m < 6; ++m) {
+    // (mblending_[6] is the interface composition's massTransfer.)
+    const char* modelNames[8] = {"drag",  "virtualMass",     "heatTransfer",
+                                 "lift",  "wallLubrication", "turbulentDispersion",
+                                 nullptr, "phaseTransfer"};
+    for (int m = 0; m < 8; ++m) {
+        if (!modelNames[m]) continue;
         const io::Dictionary* d = bd->findDict(modelNames[m]);
         if (!d) d = def;
         if (m >= 3 && !hasModels(modelNames[m])) continue;
@@ -93,6 +96,10 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         if (type == "none") {
             b.none = true;
             b.continuous = phaseIndex(d->get<std::string>("continuousPhase"));
+        } else if (type == "hyperbolic") {
+            b.hyperbolic = true;
+            b.scale = entryValue(*d, "transitionAlphaScale");
+            for (const Phase& ph : phases_) b.full.push_back(entryValue(*d, "minContinuousAlpha." + ph.name));
         } else if (type == "linear") {
             for (const Phase& ph : phases_) {
                 const scalar f = entryValue(*d, "minFullyContinuousAlpha." + ph.name);
@@ -104,7 +111,8 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                 b.part.push_back(q);
             }
         } else {
-            io::refuse("blendingMethod", src + ": blending type " + type + " is not implemented (linear, none)");
+            io::refuse("blendingMethod",
+                       src + ": blending type " + type + " is not implemented (linear, hyperbolic, none)");
         }
         mblending_[m] = b;
     }
@@ -130,26 +138,22 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             noSwarm(p.dict);
             continue;
         }
-        if (type != "SchillerNaumann")
-            io::refuse("dragModel", src + ": drag model " + type +
-                                        " in reactingMultiphaseEulerFoam cases is not implemented yet "
-                                        "(SchillerNaumann, segregated)");
         MPair* pr = nullptr;
         const int k = side(p, pr);
         pr->drag[k] = true;
-        pr->residualRe[k] = entryValue(p.dict, "residualRe");
-        noSwarm(p.dict);
+        pr->dragM[k] = readDragModel(src, p.dict, "(" + p.first + " in " + p.second + ")", phaseIndex(p.first));
     }
     for (const PairEntry& p : pairTable(pp, "virtualMass", false)) {
         const std::string type = p.dict.get<std::string>("type");
-        if (p.kind != "in" || type != "constantCoefficient")
+        if (p.kind != "in" || (type != "constantCoefficient" && type != "Lamb"))
             io::refuse("virtualMassModel", src + ": virtual mass model " + type + " for (" + p.first + " " + p.kind +
                                                " " + p.second +
-                                               ") is not implemented (constantCoefficient for an ordered pair)");
+                                               ") is not implemented (constantCoefficient, Lamb for an ordered pair)");
         MPair* pr = nullptr;
         const int k = side(p, pr);
         pr->vm[k] = true;
-        pr->Cvm[k] = entryValue(p.dict, "Cvm");
+        pr->vmLamb[k] = type == "Lamb";
+        if (type != "Lamb") pr->Cvm[k] = entryValue(p.dict, "Cvm");
     }
     // thermalPhaseChangeMultiphaseSystem: two-resistance heat transfer
     // (heatTransfer.<phase> tables, read with the saturation model below).
@@ -162,13 +166,17 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                 }
     for (const PairEntry& p : thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
         const std::string type = p.dict.get<std::string>("type");
-        if (p.kind != "in" || type != "RanzMarshall")
+        const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 1 : type == "constantNu" ? 2 : -1;
+        if (p.kind != "in" || ht < 0)
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
                                                 " " + p.second +
-                                                ") is not implemented (RanzMarshall for an ordered pair)");
+                                                ") is not implemented (RanzMarshall, spherical, constantNu for an "
+                                                "ordered pair)");
         MPair* pr = nullptr;
         const int k = side(p, pr);
         pr->ht[k] = true;
+        pr->htType[k] = ht;
+        if (ht == 2) pr->htNu[k] = entryValue(p.dict, "Nu");
         pr->htResidualAlpha[k] = p.dict.findEntry("residualAlpha")
                                      ? entryValue(p.dict, "residualAlpha")
                                      : phases_[static_cast<std::size_t>(k == 0 ? pr->a : pr->b)].residualAlpha;
@@ -189,17 +197,15 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             pr.hasCAlpha = true;
             pr.cAlpha = static_cast<scalar>(p.value);
         }
-    // Aspect ratios (constant E0) of the ordered pairs (Tomiyama lift).
+    // Aspect ratio models of the ordered pairs (Tomiyama lift and drag).
     if (pp.findEntry("aspectRatio"))
         for (const PairEntry& p : pairTable(pp, "aspectRatio", false)) {
-            const std::string type = p.dict.get<std::string>("type");
-            if (type != "constant" || p.kind != "in")
-                io::refuse("aspectRatioModel", src + ": aspect ratio model " + type + " for (" + p.first + " " +
-                                                   p.kind + " " + p.second +
-                                                   ") is not implemented (constant for an ordered pair)");
+            if (p.kind != "in")
+                io::refuse("aspectRatioModel", src + ": aspect ratio model for (" + p.first + " " + p.kind + " " +
+                                                   p.second + ") is not implemented (ordered pairs only)");
             MPair* pr = nullptr;
             const int k = side(p, pr);
-            pr->E0[k] = entryValue(p.dict, "E0");
+            pr->aspect[k] = readAspectModel(src, p.dict, "(" + p.first + " in " + p.second + ")");
         }
     // Lift: constantCoefficient, Tomiyama, LegendreMagnaudet, Moraga,
     // wallDamped; wall lubrication: Antal, Frank, Tomiyama.
@@ -273,8 +279,14 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
     for (const MPair& pr : mpairs_)
         for (int k = 0; k < 2; ++k)
             if ((pr.lift[k].present && (pr.lift[k].type == 1 || (pr.lift[k].type == 4 && pr.lift[k].inner == 1))) &&
-                pr.E0[k] <= 0)
+                pr.aspect[k].type < 0)
                 throw std::runtime_error(src + ": Tomiyama lift: no aspect ratio model for (" +
+                                         phases_[static_cast<std::size_t>(k == 0 ? pr.a : pr.b)].name + " in " +
+                                         phases_[static_cast<std::size_t>(k == 0 ? pr.b : pr.a)].name + ")");
+    for (const MPair& pr : mpairs_)
+        for (int k = 0; k < 2; ++k)
+            if (pr.drag[k] && pr.dragM[k].type == 9 && pr.aspect[k].type < 0)
+                throw std::runtime_error(src + ": TomiyamaAnalytic drag: no aspect ratio model for (" +
                                          phases_[static_cast<std::size_t>(k == 0 ? pr.a : pr.b)].name + " in " +
                                          phases_[static_cast<std::size_t>(k == 0 ? pr.b : pr.a)].name + ")");
     // Turbulent dispersion: constantCoefficient, LopezDeBertodano (Ctd),
@@ -313,16 +325,13 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             }
         }
     }
-    for (const char* key : {"phaseTransfer"}) {
-        if (!pp.findEntry(key)) continue;
-        for (const PairEntry& p : pairTable(pp, key, false))
-            if (p.dict.get<std::string>("type") != "none")
-                io::refuse(std::string("reacting") + key,
-                           src + ": " + key + " models in reactingMultiphaseEulerFoam cases are not implemented yet");
-    }
     if (thermalPhaseChange_) {
         readThermalPhaseChange(pp, src);
-        (void)pp.findEntry("interfaceComposition");
+        // interfaceComposition is not read by thermal phase change systems.
+        if (interfaceComposition_)
+            readInterfaceComposition(pp, src);
+        else
+            (void)pp.findEntry("interfaceComposition");
     }
     // deltaN = 1e-8/average(V)^(1/3) (the interface normals).
     {
@@ -350,9 +359,19 @@ void TwoPhaseEulerSolver::pairBlending(int model, const MPair& pr, fv::volScalar
         return;
     }
     const std::size_t a = static_cast<std::size_t>(pr.a), bi = static_cast<std::size_t>(pr.b);
-    const scalar fa = bl.full[a], qa = bl.part[a], fb = bl.full[bi], qb = bl.part[bi];
     const SP aa = rd(*phases_[a].alpha);
     const SP ab = rd(*phases_[bi].alpha);
+    if (bl.hyperbolic) {
+        // f = (1 + tanh((4/s)(alpha - minContinuousAlpha)))/2: f1 of b, f2 of a.
+        const scalar c = scalar(4) / bl.scale, ma = bl.full[a], mb = bl.full[bi];
+        cellsAndFaces(
+            *ctx_, VELA_LAMBDA(label k, bool b) {
+                o1(k, b) = (scalar(1) + std::tanh(c * (ab(k, b) - mb))) / scalar(2);
+                o2(k, b) = (scalar(1) + std::tanh(c * (aa(k, b) - ma))) / scalar(2);
+            });
+        return;
+    }
+    const scalar fa = bl.full[a], qa = bl.part[a], fb = bl.full[bi], qb = bl.part[bi];
     cellsAndFaces(
         *ctx_, VELA_LAMBDA(label k, bool b) {
             o1(k, b) = minS(maxS((ab(k, b) - qb) / (fb - qb + kSmallValue), scalar(0)), scalar(1));
@@ -372,8 +391,8 @@ void TwoPhaseEulerSolver::pairDrag(const MPair& pr, fv::volScalarField& Kd) cons
     fv::volScalarField K21 = calculated(ctx, "K21");
     const bool s = pr.segregated, d12 = pr.drag[0], d21 = pr.drag[1];
     if (s) segregatedDrag(pr.a, pr.b, pr.segM, pr.segN, Ks);
-    if (d12) dragOrCdRe(pr.a, pr.b, 0, pr.residualRe[0], K12, 0);
-    if (d21) dragOrCdRe(pr.b, pr.a, 0, pr.residualRe[1], K21, 0);
+    if (d12) dragOrCdRe(pr.a, pr.b, pr.dragM[0], pr.aspect[0], pr.sigma, K12, 0);
+    if (d21) dragOrCdRe(pr.b, pr.a, pr.dragM[1], pr.aspect[1], pr.sigma, K21, 0);
     const SP F1 = rd(f1);
     const SP F2 = rd(f2);
     const SP ks = rd(Ks);
@@ -409,18 +428,24 @@ void TwoPhaseEulerSolver::pairVirtualMass(const MPair& pr, Array<scalar>& Vm) co
     const scalar* r1 = pa.thermo->rhoField()->internal().data();
     const scalar* r2 = pb.thermo->rhoField()->internal().data();
     const bool v12 = pr.vm[0], v21 = pr.vm[1];
-    const scalar c12 = pr.Cvm[0], c21 = pr.Cvm[1];
+    fv::volScalarField C12 = calculated(ctx, "Cvm12");
+    fv::volScalarField C21 = calculated(ctx, "Cvm21");
+    if (v12) virtualMassCvm(pr.vmLamb[0], pr.Cvm[0], pr.a, pr.b, pr.aspect[0], pr.sigma, C12);
+    if (v21) virtualMassCvm(pr.vmLamb[1], pr.Cvm[1], pr.b, pr.a, pr.aspect[1], pr.sigma, C21);
+    const scalar* c12 = C12.internal().data();
+    const scalar* c21 = C21.internal().data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             scalar x = 0;
-            if (v12) x += a1[c] * (c12 * r2[c]) * F1[c];
-            if (v21) x += a2[c] * (c21 * r1[c]) * F2[c];
+            if (v12) x += a1[c] * (c12[c] * r2[c]) * F1[c];
+            if (v21) x += a2[c] * (c21[c] * r1[c]) * F2[c];
             o[c] = x;
         });
 }
 
 void TwoPhaseEulerSolver::pairHeatTransfer(const MPair& pr, Array<scalar>& Kh) const {
-    // RanzMarshall of each ordered side (Pr from Cpv), blended f1 and f2.
+    // The heat transfer model of each ordered side (Pr from Cpv), blended f1
+    // and f2.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     fv::volScalarField f1 = calculated(ctx, "f1");
@@ -430,35 +455,9 @@ void TwoPhaseEulerSolver::pairHeatTransfer(const MPair& pr, Array<scalar>& Kh) c
     for (int k = 0; k < 2; ++k) {
         if (!pr.ht[k]) continue;
         const int disp = k == 0 ? pr.a : pr.b, cont = k == 0 ? pr.b : pr.a;
-        const Phase& pd = phases_[static_cast<std::size_t>(disp)];
-        const Phase& pc = phases_[static_cast<std::size_t>(cont)];
-        fv::volScalarField d = calculated(ctx, "d");
-        fv::volScalarField nuc = calculated(ctx, "nu");
-        fv::volScalarField cpc = calculated(ctx, "Cp");
-        fv::volScalarField kc = calculated(ctx, "kappa");
-        phaseDiameter(disp, d);
-        phaseNu(cont, nuc);
-        phaseCp(cont, cpc, true);
-        phaseKappa(cont, kc);
         Array<scalar>& out = K[static_cast<std::size_t>(k)];
         out = Array<scalar>(nc);
-        scalar* o = out.data();
-        const scalar* dd = d.internal().data();
-        const scalar* nu = nuc.internal().data();
-        const scalar* cp = cpc.internal().data();
-        const scalar* ka = kc.internal().data();
-        const scalar* rc = pc.thermo->rhoField()->internal().data();
-        const scalar* ad = pd.alpha->internal().data();
-        const Vec3* Ud = pd.U->internal().data();
-        const Vec3* Uc = pc.U->internal().data();
-        const scalar resA = pr.htResidualAlpha[k];
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
-                const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
-                const scalar Nu = scalar(2) + scalar(0.6) * sqrtS(Re) * cbrtS(Pr);
-                o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
-            });
+        heatTransferK(pr.htType[k], pr.htNu[k], disp, cont, pr.htResidualAlpha[k], true, out.data());
     }
     Kh = Array<scalar>(nc);
     scalar* o = Kh.data();
@@ -551,10 +550,18 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     // fluid.correctKinematics().
     const int np = nPhases();
     solveAlphasMultiphase();
+    // PopulationBalancePhaseSystem::solve(): the size groups after the
+    // phase fractions.
+    solvePopulationBalance(final);
     correctDiameters();
     if (!mrf_->empty())
-        for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
+        for (Phase& ph : phases_)
+            if (!ph.stationary) mrf_->correctBoundaryVelocity(*ph.U);
     for (int i = 0; i < np; ++i) continuityErrors(i);
+    // PhaseTransferPhaseSystem::correct(): the phase transfer rates.
+    correctPhaseTransfer();
+    // YEqns.H: the multi-component phases' species.
+    solveSpecies(final);
     log_ << "Constructing momentum equations\n";
     for (Phase& ph : phases_) ph.U->updateCoeffs();
     lazyFirstKinematics();
@@ -562,6 +569,8 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     std::vector<std::unique_ptr<fv::volScalarField>> pairK;
     multiphaseTransfer(pt, pairK);
     for (int i = 0; i < np; ++i) {
+        // Stationary phases have no momentum equation.
+        if (phases_[static_cast<std::size_t>(i)].stationary) continue;
         PhaseTransfer& t = pt[static_cast<std::size_t>(i)];
         assembleMomentum(i, t.Kd->internal(), t.Vm, final, &t.VmDDtUOther, mrf_->empty() ? nullptr : &t.VmMrfOther);
     }
@@ -569,7 +578,10 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     const label nE = std::max<label>(1, d->getOrDefault<label>("nEnergyCorrectors", 1));
     for (label e = 0; e < nE; ++e) {
         solveEnergy(final);
+        // fluid.correct() at the end of EEqns.H: the diameters again.
+        correctLinearTsubDiameters();
         for (int i = 0; i < np; ++i) continuityErrors(i);
+        correctPhaseTransfer();
     }
     correctPressureMultiphaseN(pt, final);
     // DUDt (no MRF term in reactingEulerFoam) and K.
@@ -652,6 +664,52 @@ void TwoPhaseEulerSolver::addForceFlux(const fv::volScalarField& rAU, const fv::
     }
 }
 
+bool TwoPhaseEulerSolver::pairBlendedForce(int model, const MPair& pr, fv::volVectorField& x) {
+    // The blended lift (model 3) or wall lubrication (4) force of a pair as
+    // v1912 applies it to phase a: F_(a in b) f1 - F_(b in a) f2 in the
+    // stored pair's orientation, zero where the blended model's first phase
+    // has a fixed flux. False when the pair has no such model.
+    const fv::FvContext& ctx = *ctx_;
+    const label nb = ctx.nBoundaryFaces();
+    const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
+    if (!ms[0].present && !ms[1].present) return false;
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    pairBlending(model, pr, f1, f2);
+    {
+        const VW o = wr(x);
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = Vec3{}; });
+    }
+    for (int k = 0; k < 2; ++k) {
+        if (!ms[k].present) continue;
+        fv::volVectorField Fk = calculatedV(ctx, "Fk");
+        const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
+        pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
+        const VP Fm = rd(Fk);
+        const SP w = rd(k == 0 ? f1 : f2);
+        const VW o = wr(x);
+        if (k == 0)
+            cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + Fm(kk, b) * w(kk, b); });
+        else
+            cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) - Fm(kk, b) * w(kk, b); });
+    }
+    // v1912 applies the force in its stored pair's orientation.
+    const int w = model - 3;
+    if (pr.forceSign[w] < 0) {
+        const VW o = wr(x);
+        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = -o(kk, b); });
+    }
+    if (nb > 0) {
+        const scalar* fx = phases_[static_cast<std::size_t>(pr.fixedPhase[w])].phiFixed.data();
+        Vec3* xb = x.boundary().data();
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (fx[b] != 0) xb[b] = Vec3{};
+            });
+    }
+    return true;
+}
+
 void TwoPhaseEulerSolver::multiphaseForceFluxes(const std::vector<std::unique_ptr<fv::volScalarField>>& rAU,
                                                 std::vector<std::unique_ptr<fv::surfaceScalarField>>& phiF) {
     // MomentumTransferPhaseSystem::phiFs: for every lift pair, then every
@@ -659,48 +717,12 @@ void TwoPhaseEulerSolver::multiphaseForceFluxes(const std::vector<std::unique_pt
     // F_(b in a) f2, zero where phase a's flux is fixed) adds flux(rAU_a F)
     // to phase a and -flux(rAU_b F) to phase b.
     const fv::FvContext& ctx = *ctx_;
-    const label nb = ctx.nBoundaryFaces();
     phiF.clear();
     phiF.resize(phases_.size());
     for (int model = 3; model <= 4; ++model) {
         for (const MPair& pr : mpairs_) {
-            const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
-            if (!ms[0].present && !ms[1].present) continue;
-            fv::volScalarField f1 = calculated(ctx, "f1");
-            fv::volScalarField f2 = calculated(ctx, "f2");
-            pairBlending(model, pr, f1, f2);
             fv::volVectorField x = calculatedV(ctx, "F");
-            {
-                const VW o = wr(x);
-                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = Vec3{}; });
-            }
-            for (int k = 0; k < 2; ++k) {
-                if (!ms[k].present) continue;
-                fv::volVectorField Fk = calculatedV(ctx, "Fk");
-                const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
-                pairForce(model, ms[k], d, c, pr.E0[k], pr.sigma, Fk);
-                const VP Fm = rd(Fk);
-                const SP w = rd(k == 0 ? f1 : f2);
-                const VW o = wr(x);
-                if (k == 0)
-                    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + Fm(kk, b) * w(kk, b); });
-                else
-                    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) - Fm(kk, b) * w(kk, b); });
-            }
-            // v1912 applies the force in its stored pair's orientation.
-            const int w = model - 3;
-            if (pr.forceSign[w] < 0) {
-                const VW o = wr(x);
-                cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = -o(kk, b); });
-            }
-            if (nb > 0) {
-                const scalar* fx = phases_[static_cast<std::size_t>(pr.fixedPhase[w])].phiFixed.data();
-                Vec3* xb = x.boundary().data();
-                parallel_for(
-                    nb, VELA_LAMBDA(label b) {
-                        if (fx[b] != 0) xb[b] = Vec3{};
-                    });
-            }
+            if (!pairBlendedForce(model, pr, x)) continue;
             addForceFlux(*rAU[static_cast<std::size_t>(pr.a)], x, false, phiF[static_cast<std::size_t>(pr.a)]);
             addForceFlux(*rAU[static_cast<std::size_t>(pr.b)], x, true, phiF[static_cast<std::size_t>(pr.b)]);
         }
@@ -758,7 +780,7 @@ void TwoPhaseEulerSolver::multiphaseForceFluxes(const std::vector<std::unique_pt
     }
 }
 
-void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalarField& D) const {
+void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalarField& D, int only) const {
     // BlendedInterfacialModel::D: D_(a in b) f1 + D_(b in a) f2, zero on the
     // boundary faces where the blended model's first phase has a fixed
     // flux. With d dispersed and c continuous:
@@ -778,7 +800,7 @@ void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalar
     pairBlending(5, pr, f1, f2);
     for (int k = 0; k < 2; ++k) {
         const ForceModel& m = pr.td[k];
-        if (!m.present) continue;
+        if (!m.present || (only >= 0 && k != only)) continue;
         const int di = k == 0 ? pr.a : pr.b, ci = k == 0 ? pr.b : pr.a;
         const Phase& pd = phases_[static_cast<std::size_t>(di)];
         const Phase& pc = phases_[static_cast<std::size_t>(ci)];
@@ -792,7 +814,7 @@ void TwoPhaseEulerSolver::pairTurbulentDispersion(const MPair& pr, fv::volScalar
         fv::volScalarField nuc = calculated(ctx, "nu");
         fv::volScalarField d = calculated(ctx, "d");
         if (m.type >= 2) {
-            dragOrCdRe(di, ci, 0, pr.residualRe[k], cd, 1);
+            dragOrCdRe(di, ci, pr.dragM[k], pr.aspect[k], pr.sigma, cd, 1);
             phaseNu(ci, nuc);
             phaseDiameter(di, d);
         }

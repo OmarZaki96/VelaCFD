@@ -14,10 +14,10 @@
 #include "point_interpolation.hpp"
 #include "../fv/coded/coded_library.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
-#include "vela/fv/function1.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -803,6 +803,44 @@ public:
 private:
     double cpu0_ = 0, wall0_ = 0;
     bool headerWritten_ = false;
+};
+
+// phaseForces (reactingEulerFoam function objects): the interfacial force
+// densities a phase receives (drag, virtual mass, lift, wall lubrication,
+// turbulent dispersion), computed by the solver and written as
+// <model>Force.<phase> fields at write times.
+class PhaseForces : public FunctionObject {
+public:
+    PhaseForces(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseForces"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string phase_;
+};
+
+// sizeDistribution (reactingEulerFoam function objects): the size-group
+// number concentrations N_i = <f_i alpha / x_i> volume-averaged over a
+// cellZone or all cells, written as a number density (N_i/delta_i),
+// volume density (N_i x_i/delta_i), number concentration or moments,
+// over diameter or volume, optionally normalised. As v1912 the two header
+// lines are written again before every row.
+class SizeDistribution : public FunctionObject {
+public:
+    SizeDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sizeDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    enum class Function { numberDensity, volumeDensity, numberConcentration, moments };
+    Function function_ = Function::numberDensity;
+    bool diameter_ = true;
+    bool normalize_ = false;
+    int momentOrder_ = 0;
+    std::string popBal_;
+    std::vector<label> cells_;
 };
 
 // runTimeControl: stops the run (writing the fields) when its conditions

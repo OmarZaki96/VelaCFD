@@ -288,8 +288,7 @@ void ChemFoamSolver::readFunctions() {
         d.readIfPresent("timeEnd", s->timeEnd);
         const std::size_t nSp = static_cast<std::size_t>(thermo_->nSpecies());
         const std::size_t nR = static_cast<std::size_t>(chemistry_->nReactions());
-        for (auto* v : {&s->prod, &s->cons, &s->prodInt, &s->consInt})
-            v->assign(nSp, std::vector<double>(nR, 0.0));
+        for (auto* v : {&s->prod, &s->cons, &s->prodInt, &s->consInt}) v->assign(nSp, std::vector<double>(nR, 0.0));
         sensitivity_.push_back(std::move(s));
     }
 }
@@ -318,8 +317,9 @@ void ChemFoamSolver::executeFunctions() {
             std::filesystem::create_directories(dir);
             const int width = s.precision + 8;
             const auto pad = [](const std::string& x, int w) {
-                return x.size() >= static_cast<std::size_t>(w) ? x
-                                                               : x + std::string(static_cast<std::size_t>(w) - x.size(), ' ');
+                return x.size() >= static_cast<std::size_t>(w)
+                           ? x
+                           : x + std::string(static_cast<std::size_t>(w) - x.size(), ' ');
             };
             const std::pair<std::ofstream*, const char*> files[] = {{&s.prodFile, "production"},
                                                                     {&s.consFile, "consumption"},
@@ -381,7 +381,8 @@ void ChemFoamSolver::executeFunctions() {
             }
             for (std::ofstream* os : {&s.consFile, &s.consIntFile, &s.prodFile, &s.prodIntFile}) *os << '\n';
         }
-        for (std::ofstream* os : {&s.consFile, &s.consIntFile, &s.prodFile, &s.prodIntFile}) *os << "\n\n" << std::flush;
+        for (std::ofstream* os : {&s.consFile, &s.consIntFile, &s.prodFile, &s.prodIntFile})
+            *os << "\n\n" << std::flush;
         s.startTime = s.endTime;
     }
 }

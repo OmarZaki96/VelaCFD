@@ -1,0 +1,1 @@
+- A turbulenceProperties dictionary that has both `RASModel` (or `LESModel`, `laminarModel`) and `model` now selects the `RASModel` entry, as OpenFOAM v1912 does.

@@ -1,0 +1,1 @@
+- Local time stepping in the reacting Euler solvers on meshes with cyclic patches and in decomposed runs (processor and processorCyclic patches): the rDeltaT smoothing wave crosses coupled faces in OpenFOAM's order.

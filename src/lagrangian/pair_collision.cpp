@@ -7,10 +7,10 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "buckets.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
-#include "buckets.hpp"
 
 namespace vela::lagrangian {
 

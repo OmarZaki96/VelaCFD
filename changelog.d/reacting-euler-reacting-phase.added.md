@@ -1,0 +1,1 @@
+- reactingTwoPhaseEulerFoam cases: `reactingPhaseModel` phases with finite-rate chemistry (`chemistryProperties.<phase>`) and the `laminar` or `PaSR` combustion model (`combustionProperties.<phase>`), so the RAS bubbleColumnEvaporatingReacting tutorial runs (validated against OpenFOAM v1912 to ~1e-10).

@@ -300,28 +300,28 @@ name = "twoPhaseEuler"
 title = "Euler-Euler two-phase (twoPhaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/two_phase_euler_openfoam_validation.sh"
-estimate = 132
+estimate = 200
 
 [[gate]]
 name = "reactingTwoPhaseEuler"
 title = "Euler-Euler two-phase (reactingTwoPhaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh"
-estimate = 209
+estimate = 440
 
 [[gate]]
 name = "reactingMultiphaseEuler"
 title = "Euler-Euler multiphase (reactingMultiphaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh"
-estimate = 47
+estimate = 105
 
 [[gate]]
 name = "multiphaseEuler"
 title = "Euler-Euler N-phase (multiphaseEulerFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/multiphase/multiphase_euler_openfoam_validation.sh"
-estimate = 15
+estimate = 24
 
 [[gate]]
 name = "stressAnalysis"

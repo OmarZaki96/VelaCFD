@@ -13,6 +13,11 @@
 #   bubbleColumn            tutorial settings (two alpha sub-cycles), 0.1 s
 #   bubbleColumnLinear      linear convection of e, K and the pressure work,
 #                           0.1 s
+#   bubbleColumnCyclic, bubbleColumnCyclicFace
+#                           cyclic side walls, 0.02 s (faceMomentum: ten
+#                           steps of 1e-3 s)
+#   bubbleColumnSymmetry, bubbleColumnSymmetryFace
+#                           the left side wall as a symmetryPlane, likewise
 #   bubbleColumnOneCycle    as bubbleColumnLinear with one alpha sub-cycle
 #                           (OpenFOAM v1912's sub-cycled time re-stores the
 #                           phase fractions' old level, which the tutorial
@@ -24,22 +29,47 @@
 #                           (water) with Smagorinsky (air)
 #   bubbleColumnDispersion, bubbleColumnDispersionGosman
 #                           bubbleColumnKEpsilon with turbulent dispersion
+#   bubbleColumnLiftForces  lift and wall lubrication with the surface tension
+#                           pair named (water and air); with
+#                           bubbleColumnDispersionGosman it compares the
+#                           phaseForces fields
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1: the deltaT
 #                           sequence must be identical
 #   column3Phase            bubbleColumnLinear with a third phase (oil, a
 #                           fifth of the liquid): all six ordered drag,
 #                           virtual mass and heat transfer pairs, surface
 #                           tension, a trace of air in the liquid; 0.02 s
+#   column3PhasePartialElimination
+#                           column3Phase with partialElimination yes
+#   column3PhaseTransonic(Face)  column3Phase (pU and pUf) with transonic yes
+#   column3PhaseLTS         column3Phase with local time stepping (localEuler,
+#                           maxCo 0.04), three pseudo-steps
+#   bubbleColumnLimitT      bubbleColumnLinear with phase limitTemperature options
+#   column3PhaseStationary(PE)  column3Phase with a stationary oil bed
+#                     (pureStationaryIsothermalPhaseModel), and with
+#                     partialElimination; (PE)Face: with faceMomentum
+#   column3PhaseDeposition  column3Phase with deposition of the oil onto
+#                           the water (phaseTransfer)
 #   column3PhaseLift        column3Phase with lift and wall lubrication on
 #                           every pair
+#   column3PhaseAttou       column3Phase with the AttouFerschneider drag
+#   column3PhaseSpecies     column3Phase with a multi-component air (H2O)
+#   column3PhaseIsothermal  column3PhaseSpecies with isothermal air and water
+#   column3PhaseEvaporating column3PhaseSpecies with interface-composition
+#                           phase change (water evaporating into the air),
+#                           pU and faceMomentum
 #   column3PhaseCompression column3Phase with interface compression
 #   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
 #                           middle of the column; 0.06 s
-#   wallBoiling1D_2phase, wallBoiling1D_3phase
+#   wallBoiling1D_2phase, wallBoiling1D_3phase, wallBoiling1D_2phaseLinearTsub,
+#   wallBoiling1D_2phaseKI
 #                           the RAS wall-boiling tutorials
 #                           (thermalPhaseChangeMultiphaseSystem; one and two
 #                           boiling pairs), both walls heated, 4 ms (see
 #                           nphaseBoilingCase)
+#   bubbleColumnPolydisperseN
+#                           the bubbleColumnPolydisperse tutorial as three
+#                           phases with two velocity groups (see below)
 #   mixerVessel2D           the four-phase MRF tutorial (water, oil, mercury,
 #                           air; rotor zone at 10.472 rad/s), 3 steps of 1e-5
 #                           (see the aliasing note below)
@@ -103,7 +133,7 @@ if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "191
     cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
     PRELOAD="$WORK/shim/libdigest.so"
 fi
-of() { LD_PRELOAD="$PRELOAD" "$@"; }
+of() { LD_PRELOAD="$PRELOAD${OFPRE:+ $OFPRE}" "$@"; }
 fd() { foamDictionary "$@" >/dev/null; }
 tight='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
 tightPCG='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
@@ -201,9 +231,29 @@ linearEnergy() {
     ! grep -q "limitedLinear 1;" "$1/system/fvSchemes" || { echo "$1: linearEnergy edit failed"; exit 1; }
 }
 
+# phaseForces function objects for the given phases (the force fields are
+# compared like the solution fields).
+phaseForcesFOs() {  # case phases...
+    local c=$1 ph
+    shift
+    {
+        echo "functions"
+        echo "{"
+        for ph in "$@"; do
+            echo "    forces_$ph { type phaseForces; libs (reactingEulerFoamFunctionObjects); phase $ph; writeControl writeTime; }"
+        done
+        echo "}"
+    } >> "$c/system/controlDict"
+}
+forceFields() {  # "phases" model names
+    local m ph out=""
+    for m in "${@:2}"; do for ph in $1; do out+="${m}Force.$ph "; done; done
+    echo "$out"
+}
+
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate fieldsOf velaEnv ctrlOf tfileOf
+declare -A gate fieldsOf velaEnv ctrlOf tfileOf ofpre
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -216,6 +266,46 @@ c="$WORK/bubbleColumnLinear"
 columnCase "$c" 0.1 0.025
 linearEnergy "$c"
 cases+=("bubbleColumnLinear 0.1")
+
+# fvOptions limitTemperature with phase (the air heats from 300 K and is held
+# at 320 K; the water is held above 345 K).
+c="$WORK/bubbleColumnLimitT"
+columnCase "$c" 0.1 0.025
+linearEnergy "$c"
+cat > "$c/constant/fvOptions" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }
+limitAir { type limitTemperature; selectionMode all; min 290; max 320; phase air; }
+limitWater { type limitTemperature; selectionMode all; min 345; max 400; phase water; }
+EOF2
+cases+=("bubbleColumnLimitT 0.1")
+
+# bubbleColumnCyclic: cyclic side walls (euler_cyclic_variant.py: the walls
+# patch becomes the cyclic pair left/right), 0.02 s; also with faceMomentum
+# (bubbleColumnCyclicFace, below).
+c="$WORK/bubbleColumnCyclic"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+python3 "$HERE/euler_cyclic_variant.py" "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: cyclic variant failed"; exit 1; }
+cases+=("bubbleColumnCyclic 0.02")
+
+# bubbleColumnAMI: as bubbleColumnCyclic with the walls kept and the column
+# cut in two by a conformal cyclicAMI pair at x = 0.072 (ami_cut.sh): no
+# ddt flux correction on the AMI faces, as v1912.
+c="$WORK/bubbleColumnAMI"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+bash "$HERE/ami_cut.sh" "$c" 0.072 0.0015 || exit 1
+cases+=("bubbleColumnAMI 0.02")
+# bubbleColumnSymmetry: the left side wall as a symmetryPlane
+# (euler_cyclic_variant.py --symmetry; v1912 mirrors H and HbyA there, so no
+# flux), 0.02 s; also with faceMomentum (bubbleColumnSymmetryFace, below).
+c="$WORK/bubbleColumnSymmetry"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+python3 "$HERE/euler_cyclic_variant.py" --symmetry "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: symmetry variant failed"; exit 1; }
+cases+=("bubbleColumnSymmetry 0.02")
 # v1912 re-advects alpha from the previous outer corrector on every
 # sub-cycle (see the header), which amplifies round-off: phi.water and
 # U.water sit near 1e-7 relative with 2 sub-cycles, 2e-9 with one.
@@ -339,7 +429,27 @@ setEmptyTable "$WORK/bubbleColumnDispersionGosman/constant/phaseProperties" turb
     '    (water in air) { type constantCoefficient; Ctd 1.0; }
     (air in water) { type Gosman; sigma 0.7; }'
 fieldsOf[bubbleColumnDispersion]=${fieldsOf[bubbleColumnKEpsilon]}
-fieldsOf[bubbleColumnDispersionGosman]=${fieldsOf[bubbleColumnKEpsilon]}
+fieldsOf[bubbleColumnDispersionGosman]="${fieldsOf[bubbleColumnKEpsilon]} $(forceFields "air water" drag virtualMass turbulentDispersion)"
+phaseForcesFOs "$WORK/bubbleColumnDispersionGosman" air water
+
+# phaseForces with lift and wall lubrication, the surface tension pair named
+# (water and air) so that the stored pair's first phase is the water (the
+# lift and wall-lubrication fields keep the stored pair's orientation).
+# OpenFOAM writes zero fields for a phase in more than one pair, so the
+# function object is only compared on two-phase columns.
+c="$WORK/bubbleColumnLiftForces"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+wallDistMeshWave "$c"
+sed -i 's/^    (air and water)$/    (water and air)/' "$c/constant/phaseProperties"
+grep -q "^    (water and air)$" "$c/constant/phaseProperties" || { echo "$c: surfaceTension edit failed"; exit 1; }
+setEmptyTable "$c/constant/phaseProperties" lift '    (air in water) { type Tomiyama; }
+    (water in air) { type wallDamped; lift { type LegendreMagnaudet; residualRe 1e-3; } wallDamping { type sine; Cd 2; } }'
+setEmptyTable "$c/constant/phaseProperties" wallLubrication '    (air in water) { type Frank; Cwd 10; Cwc 10; p 1.7; }
+    (water in air) { type Tomiyama; Cwd 1; }'
+phaseForcesFOs "$c" air water
+cases+=("bubbleColumnLiftForces 0.02")
+fieldsOf[bubbleColumnLiftForces]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water $(forceFields "air water" drag virtualMass lift wallLubrication)"
 fieldsOf[bubbleColumnLES]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.water nut.air nut.water alphat.air alphat.water"
 
 threeFields="alpha.air alpha.water alpha.oil p_rgh p U.air U.water U.oil T.air T.water T.oil
@@ -352,6 +462,148 @@ cases+=("column3Phase 0.02")
 # relative at 0.02 s; the density control is ~1e-3.
 gate[column3Phase]=3e-7
 fieldsOf[column3Phase]=$threeFields
+
+# column3Phase with PIMPLE partialElimination (the drag system solved for
+# the velocities and fluxes after the pressure corrector).
+c="$WORK/column3PhasePartialElimination"
+rm -rf "$c"
+cp -r "$WORK/column3Phase" "$c"
+fd -entry PIMPLE/partialElimination -set yes "$c/system/fvSolution"
+cases+=("column3PhasePartialElimination 0.02")
+gate[column3PhasePartialElimination]=3e-7
+fieldsOf[column3PhasePartialElimination]=$threeFields
+
+# Local time stepping (ddt localEuler, maxCo 0.04; see the reacting two-phase
+# script). v1912 seeds maxPhi with the oriented mixture phi and takes max()
+# with the unoriented |phi_i|, which aborts: OpenFOAM runs with the
+# orientedType check disabled (as for the stationary cases below).
+c="$WORK/column3PhaseLTS"
+rm -rf "$c"
+cp -r "$WORK/column3Phase" "$c"
+sed -i 's/^\( *default  *\)Euler;/\1localEuler;/' "$c/system/fvSchemes"
+grep -q localEuler "$c/system/fvSchemes" || { echo "$c: localEuler edit failed"; exit 1; }
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry PIMPLE/maxCo -add 0.04 "$c/system/fvSolution"
+fd -entry 'solvers/"e.*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-30; relTol 0; maxIter 60; }' \
+    "$c/system/fvSolution"
+cases+=("column3PhaseLTS 3")
+fieldsOf[column3PhaseLTS]=$threeFields
+
+# PIMPLE transonic yes (pU and pUf): each compressible phase's part gains
+# (alpha/rho)(div(phid, p_rgh) - Sp(div(phid), p_rgh)) inside correction(),
+# relaxed as p_rgh; the pressure matrix is asymmetric.
+for n in column3PhaseTransonic column3PhaseTransonicFace; do
+    c="$WORK/$n"
+    rm -rf "$c"
+    cp -r "$WORK/column3Phase" "$c"
+    fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+    for f in p_rgh p_rghFinal; do
+        fd -entry "solvers/$f" -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+            "$c/system/fvSolution"
+    done
+    for ph in air water oil; do
+        fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c/system/fvSchemes"
+    done
+    fieldsOf[$n]=$threeFields
+    gate[$n]=3e-7
+done
+cases+=("column3PhaseTransonic 0.02")
+c="$WORK/column3PhaseTransonicFace"
+fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+cases+=("column3PhaseTransonicFace 0.01")
+
+# v1912 cannot build a stationary phase next to moving ones:
+# phaseSystem::calcPhi adds the stationary phase's zero flux (an unoriented
+# field) to the oriented mixture flux, and orientedType's check aborts. That
+# check only compares the fields' orientation flags (no values), so the
+# stationary-phase OpenFOAM runs preload a shim that lets it pass.
+mkdir -p "$WORK/shim"
+printf '%s\n' 'extern "C" bool _ZN4Foam12orientedType9checkTypeERKS0_S2_(const void*, const void*) { return true; }' \
+    > "$WORK/shim/oriented.cpp"
+c++ -shared -fPIC -O2 -o "$WORK/shim/liboriented.so" "$WORK/shim/oriented.cpp"
+ORIENTED_PRELOAD="$WORK/shim/liboriented.so"
+ofpre[column3PhaseLTS]=$ORIENTED_PRELOAD
+
+# column3Phase with a stationary oil (pureStationaryIsothermalPhaseModel):
+# a fixed porous bed in the liquid. The moving phases' fractions are limited
+# by the void fraction 1 - alpha.oil (MULES limit and limitSum with the oil's
+# correction fixed), and the oil has no momentum equation (its U and phi are
+# zero and not written) and no energy equation. (The anisothermal
+# pureStationaryPhaseModel crashes v1912: EEqns.H binds a reference to the
+# temporary its U() returns.)
+c="$WORK/column3PhaseStationary"
+rm -rf "$c"
+cp -r "$WORK/column3Phase" "$c"
+python3 -c 'import sys; f=sys.argv[1]; s=open(f).read(); o="oil\n{\n    type purePhaseModel;"; assert o in s; open(f,"w").write(s.replace(o, "oil\n{\n    type pureStationaryIsothermalPhaseModel;"))' "$c/constant/phaseProperties"
+rm -f "$c/0/U.oil" "$c/constant/turbulenceProperties.oil"
+# (the oil has no flux for an inletOutlet outlet to look up)
+fd -entry boundaryField/outlet -set '{ type zeroGradient; }' "$c/0/alpha.oil"
+fd -entry boundaryField/outlet -set '{ type zeroGradient; }' "$c/0/T.oil"
+ofpre[column3PhaseStationary]=$ORIENTED_PRELOAD
+cases+=("column3PhaseStationary 0.02")
+gate[column3PhaseStationary]=3e-7
+fieldsOf[column3PhaseStationary]="alpha.air alpha.water alpha.oil p_rgh p U.air U.water T.air T.water phi.air phi.water"
+# ... with partialElimination (the stationary rows are not solved).
+c="$WORK/column3PhaseStationaryPE"
+rm -rf "$c"
+cp -r "$WORK/column3PhaseStationary" "$c"
+fd -entry PIMPLE/partialElimination -set yes "$c/system/fvSolution"
+ofpre[column3PhaseStationaryPE]=$ORIENTED_PRELOAD
+cases+=("column3PhaseStationaryPE 0.02")
+gate[column3PhaseStationaryPE]=3e-7
+fieldsOf[column3PhaseStationaryPE]=${fieldsOf[column3PhaseStationary]}
+# ... with faceMomentum (pUf): the stationary oil has no face momentum
+# equation (rAUf and phiHbyA zero). v1912's momentumTransferf() reads an
+# unset UgradU for a stationary phase in a virtual mass pair, so this variant
+# keeps only the air-water virtual mass (Vela refuses the others: v1912
+# aborts on them). Ten steps of 1e-3 s, as the other
+# faceMomentum columns.
+c="$WORK/column3PhaseStationaryFace"
+rm -rf "$c"
+cp -r "$WORK/column3PhaseStationary" "$c"
+python3 -c 'import re,sys; f=sys.argv[1]; s=open(f).read(); i=s.index("\nvirtualMass"); j=s.index("\n);", i); b=re.sub(r"\n *\((air in oil|oil in water)\)\s*\{[^}]*\}(?=\n|\Z)", "", s[i:j]); assert b.count("{")==1, b; open(f,"w").write(s[:i]+b+s[j:])' "$c/constant/phaseProperties"
+fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+ofpre[column3PhaseStationaryFace]=$ORIENTED_PRELOAD
+cases+=("column3PhaseStationaryFace 0.01")
+gate[column3PhaseStationaryFace]=3e-7
+fieldsOf[column3PhaseStationaryFace]=${fieldsOf[column3PhaseStationary]}
+# ... and with partialElimination (partialEliminationf skips the stationary rows).
+c="$WORK/column3PhaseStationaryPEFace"
+rm -rf "$c"
+cp -r "$WORK/column3PhaseStationaryFace" "$c"
+fd -entry PIMPLE/partialElimination -set yes "$c/system/fvSolution"
+ofpre[column3PhaseStationaryPEFace]=$ORIENTED_PRELOAD
+cases+=("column3PhaseStationaryPEFace 0.01")
+gate[column3PhaseStationaryPEFace]=3e-7
+fieldsOf[column3PhaseStationaryPEFace]=${fieldsOf[column3PhaseStationary]}
+
+# column3Phase with deposition of the oil onto the water (phaseTransfer;
+# PhaseTransferPhaseSystem). The table names the pair (oil and water) while
+# the stored pair (from surfaceTension) is (water and oil): v1912's
+# rDmdt(key) then flips the sign the momentum and energy equations see.
+c="$WORK/column3PhaseDeposition"
+columnCase "$c" 0.02 0.01 3
+linearEnergy "$c"
+setEmptyTable "$c/constant/phaseProperties" phaseTransfer "    (oil and water)
+    {
+        type deposition;
+        droplet oil;
+        surface water;
+        efficiency 1;
+    }"
+cases+=("column3PhaseDeposition 0.02")
+gate[column3PhaseDeposition]=3e-7
+fieldsOf[column3PhaseDeposition]=$threeFields
 
 # column3Phase with lift and wall lubrication on every pair: Tomiyama,
 # constantCoefficient and cosine-damped LegendreMagnaudet lift; Antal,
@@ -370,6 +622,101 @@ setTable "$c/constant/phaseProperties" wallLubrication '    (air in water) { typ
 cases+=("column3PhaseLift 0.02")
 gate[column3PhaseLift]=3e-7
 fieldsOf[column3PhaseLift]=$threeFields
+
+# column3Phase with the AttouFerschneider drag (gas air, liquid water,
+# solid oil) on four ordered pairs covering all three of its pair forms
+# (water in air keeps SchillerNaumann, air and water keeps segregated).
+c="$WORK/column3PhaseAttou"
+columnCase "$c" 0.02 0.01 3
+linearEnergy "$c"
+af='{ type AttouFerschneider; gas air; liquid water; solid oil; E1 180; E2 1.8; swarmCorrection { type none; } }'
+setTable "$c/constant/phaseProperties" drag "    (air in water) $af
+    (water in air) { type SchillerNaumann; residualRe 1e-3; swarmCorrection { type none; } }
+    (air in oil) $af
+    (oil in air) $af
+    (oil in water) $af
+    (air and water) { type segregated; m 0.5; n 8; swarmCorrection { type none; } }"
+cases+=("column3PhaseAttou 0.02")
+gate[column3PhaseAttou]=3e-7
+fieldsOf[column3PhaseAttou]=$threeFields
+
+# column3Phase with a multi-component air (air and H2O, the gas mixture of
+# the reactingTwoPhaseEulerFoam bubbleColumnEvaporating tutorial) and a
+# seeded vapour fraction: the species equation of a multiComponentPhaseModel
+# in a multiphase system (euler_species_variant.py). With the variable gas
+# density the column is chaotic sooner: a tighter p_rgh tolerance moves
+# OpenFOAM's own U.air by 1.5e-7 relative at 0.01 s and 1e-5 at 0.02 s, so
+# the case stops at 0.01 s.
+c="$WORK/column3PhaseSpecies"
+columnCase "$c" 0.01 0.005 3
+linearEnergy "$c"
+python3 "$HERE/euler_species_variant.py" "$c" "$TUT/multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating"
+cases+=("column3PhaseSpecies 0.01")
+# OpenFOAM against itself with the pressure tolerance 1e-15 instead of 1e-13
+# already moves U.water by 2.3e-7 at 0.01 s (Vela: 4.2e-7 to the reference,
+# 1.9e-7 to the tighter run).
+gate[column3PhaseSpecies]=1e-6
+fieldsOf[column3PhaseSpecies]="$threeFields H2O.air air.air"
+
+# column3PhaseSpecies with isothermal phase models: the air a
+# multiComponentIsothermalPhaseModel, the water a pureIsothermalPhaseModel
+# (no energy equations; their temperatures stay at the start values while
+# the oil exchanges heat with them).
+c="$WORK/column3PhaseIsothermal"
+rm -rf "$c"
+cp -r "$WORK/column3PhaseSpecies" "$c"
+sed -i 's/type multiComponentPhaseModel;/type multiComponentIsothermalPhaseModel;/' "$c/constant/phaseProperties"
+python3 - "$c/constant/phaseProperties" <<'EOP'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+t = re.sub(r"(\nwater\n\{\n\s*type\s+)purePhaseModel;", r"\1pureIsothermalPhaseModel;", s, count=1)
+assert t != s and t.count("IsothermalPhaseModel") == 2
+open(f, "w").write(t)
+EOP
+cases+=("column3PhaseIsothermal 0.01")
+gate[column3PhaseIsothermal]=3e-7
+fieldsOf[column3PhaseIsothermal]="$threeFields H2O.air air.air"
+
+# column3PhaseSpecies as an interfaceCompositionPhaseChangeMultiphaseSystem
+# (euler_species_variant.py evaporating): two-resistance heat transfer on
+# all three pairs, saturated H2O (Arden Buck) on the air side of the
+# air-water pair, so the water evaporates into the unsaturated air; traces
+# of 0.01 of every phase everywhere. 6 steps of 1e-3 s, pU and faceMomentum:
+# the evaporation drives the gas to 20 m/s within two steps, and from there
+# the column is chaotic (a tighter Yi tolerance moves OpenFOAM's own U.air
+# by 2e-8 relative at 0.008 s and 4e-7 at 0.01 s).
+c="$WORK/column3PhaseEvaporating"
+columnCase "$c" 0.006 0.002 3
+linearEnergy "$c"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+python3 "$HERE/euler_species_variant.py" "$c" "$TUT/multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating" evaporating
+cases+=("column3PhaseEvaporating 0.006")
+fieldsOf[column3PhaseEvaporating]="$threeFields H2O.air air.air"
+rm -rf "$WORK/column3PhaseEvaporatingFace"
+cp -r "$c" "$WORK/column3PhaseEvaporatingFace"
+fd -entry PIMPLE/faceMomentum -set yes "$WORK/column3PhaseEvaporatingFace/system/fvSolution"
+cases+=("column3PhaseEvaporatingFace 0.006")
+fieldsOf[column3PhaseEvaporatingFace]="$threeFields H2O.air air.air"
+
+# The other v1912 drag models, the Tomiyama swarm correction and the aspect
+# ratio models on the two-phase column (interfacial_variant.py a, b, d, f),
+# with Tomiyama lift on the bubbles in A and B.
+# F (Lamb virtual mass, spherical/constantNu heat transfer, hyperbolic
+# blending) runs 0.01 s: by 0.02 s a tighter p_rgh tolerance moves
+# OpenFOAM's own velocities by 2e-6.
+for v in A B D F; do
+    c="$WORK/bubbleColumnDrag$v"
+    tEnd=0.02
+    [ $v != F ] || tEnd=0.01
+    columnCase "$c" $tEnd 0.005
+    linearEnergy "$c"
+    wallDistMeshWave "$c"
+    python3 "$HERE/interfacial_variant.py" "$(echo "$v" | tr '[:upper:]' '[:lower:]')" "$c"
+    sed -i '/^lift$/{n;s/^();$/(\n);/}' "$c/constant/phaseProperties"
+    case $v in A | B) setTable "$c/constant/phaseProperties" lift '    (air in water) { type Tomiyama; }' ;; esac
+    cases+=("bubbleColumnDrag$v $tEnd")
+done
 
 # column3Phase with interface compression (cAlpha 0.5 air/water, 1
 # water/oil), two steps: compression sharpens OpenFOAM's own round-off
@@ -481,15 +828,72 @@ nphaseBoilingCase wallBoiling1D_2phase wallBoiling1D_2phase gas \
     "alpha.gas alpha.liquid p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid
     k.liquid epsilon.liquid nut.liquid alphat.liquid
     iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
+# ... with the steam's diameter from the water's subcooling (linearTsub,
+# d1 0.1 mm at Tsub 2 K and d2 1 mm at -2 K: 0.45 mm at saturation),
+# recomputed after every energy corrector (fluid.correct() in EEqns.H).
+nphaseBoilingCase wallBoiling1D_2phaseLinearTsub wallBoiling1D_2phase gas \
+    "alpha.gas alpha.liquid p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid
+    k.liquid epsilon.liquid nut.liquid alphat.liquid d.gas
+    iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
+fd -entry gas/diameterModel -set linearTsub "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
+fd -entry gas/constantCoeffs -remove "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
+fd -entry gas/linearTsubCoeffs -set '{ liquidPhase liquid; d1 1e-4; Tsub1 2; d2 1e-3; Tsub2 -2; }' \
+    "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
+# The interface mass transfer is near saturation round-off in step 1: OpenFOAM
+# against itself with every tolerance at 1e-15 moves iDmdt by 1.1e-7 at
+# 0.001 s (Vela 2.4e-7), and both settle to ~1e-8 by 0.002 s.
+gate[wallBoiling1D_2phaseLinearTsub]=1e-6
+# ... with the KocamustafaogullariIshii departure diameter (contact angle
+# 45 degrees, the pair's surface tension 0.07 N/m).
+nphaseBoilingCase wallBoiling1D_2phaseKI wallBoiling1D_2phase gas "${fieldsOf[wallBoiling1D_2phase]}"
+sed -i 's/type  *TolubinskiKostanchuk;/type KocamustafaogullariIshii; phi 45;/' "$WORK/wallBoiling1D_2phaseKI/0/alphat.liquid"
+[ "$(grep -c KocamustafaogullariIshii "$WORK/wallBoiling1D_2phaseKI/0/alphat.liquid")" = 2 ] ||
+    { echo "wallBoiling1D_2phaseKI: departure model edit failed"; exit 1; }
+# ... with a population balance of the steam
+# (thermalPhaseChangePopulationBalanceMultiphaseSystem: phaseChange drift,
+# wallBoiling nucleation; tests/multiphase/wallboiling_polydisperse.py).
+nphaseBoilingCase wallBoiling1D_2phasePolydisperse wallBoiling1D_2phase gas \
+    "alpha.gas alpha.liquid p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid
+    k.liquid epsilon.liquid nut.liquid alphat.liquid
+    iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid
+    d.gas $(for i in $(seq 0 9); do printf 'f%d.gas.bubbles ' "$i"; done)"
+python3 "$HERE/wallboiling_polydisperse.py" "$WORK/wallBoiling1D_2phasePolydisperse"
+# The interface temperature sits on the saturation temperature to the last
+# bit, so its round-off moves iDmdt by 1e-11 relative in the first step; the
+# boiling start amplifies that to ~1e-7 by the third step (then it holds):
+# 3e-7.
+gate[wallBoiling1D_2phasePolydisperse]=3e-7
 nphaseBoilingCase wallBoiling1D_3phase wallBoiling1D_3phase "gas gas2" \
     "alpha.gas alpha.gas2 alpha.liquid p_rgh p U.gas U.gas2 U.liquid T.gas T.gas2 T.liquid
     phi.gas phi.gas2 phi.liquid k.liquid epsilon.liquid nut.liquid alphat.liquid
     iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid
     iDmdt.gas2AndLiquid wDmdt.gas2AndLiquid wMDotL.gas2AndLiquid Tf.gas2AndLiquid"
+# ... with both vapour phases velocity groups of one population balance
+# (gas the smaller five size groups, gas2 the larger five): bubbles drifting
+# across the boundary carry mass between them (pDmdt of (gas and gas2), in
+# the momentum, energy and pressure equations alongside the phase change).
+nphaseBoilingCase wallBoiling1D_3phasePolydisperse wallBoiling1D_3phase "gas gas2" \
+    "alpha.gas alpha.gas2 alpha.liquid p_rgh p U.gas U.gas2 U.liquid T.gas T.gas2 T.liquid
+    phi.gas phi.gas2 phi.liquid k.liquid epsilon.liquid nut.liquid alphat.liquid
+    iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid
+    iDmdt.gas2AndLiquid Tf.gas2AndLiquid pDmdt.gasAndGas2 d.gas d.gas2
+    $(for i in $(seq 0 4); do printf 'f%d.gas.bubbles ' "$i"; done)
+    $(for i in $(seq 5 9); do printf 'f%d.gas2.bubbles ' "$i"; done)"
+python3 "$HERE/wallboiling_polydisperse.py" "$WORK/wallBoiling1D_3phasePolydisperse"
+# Three steps: the interface temperatures sit on the saturation temperature
+# to the last bit, and the round-off moves iDmdt by ~1e-9 within the first
+# step; drift and pDmdt carry it into every field, ~1e-7 by the third step
+# and 1e-5 by the tenth (a 3e-10 K change of OpenFOAM's own initial gas2
+# temperature moves its iDmdt by 1e-6).
+fd -entry endTime -set 0.0003 "$WORK/wallBoiling1D_3phasePolydisperse/system/controlDict"
+fd -entry writeInterval -set 1 "$WORK/wallBoiling1D_3phasePolydisperse/system/controlDict"
+cases[${#cases[@]}-1]="wallBoiling1D_3phasePolydisperse 0.0003"
+gate[wallBoiling1D_3phasePolydisperse]=3e-7
 
 # faceMomentum yes variants (pUf/UEqns.H and pUf/pEqn.H): face drag and
 # virtual mass, face lift, turbulent dispersion and MRF zones.
-for n in bubbleColumnLinear column3Phase column3PhaseLift column3PhaseMRF; do
+for n in bubbleColumnLinear bubbleColumnCyclic bubbleColumnSymmetry column3Phase column3PhaseLift column3PhaseMRF column3PhaseAttou column3PhaseSpecies \
+    column3PhasePartialElimination column3PhaseDeposition; do
     for e in "${cases[@]}"; do
         read -r name tEnd <<<"$e"
         [ "$name" = "$n" ] || continue
@@ -509,6 +913,51 @@ for n in bubbleColumnLinear column3Phase column3PhaseLift column3PhaseMRF; do
         [ -z "${velaEnv[$n]:-}" ] || velaEnv[${n}Face]=${velaEnv[$n]}
     done
 done
+
+# Population balance with two velocity groups (populationBalanceMultiphaseSystem):
+# the reactingTwoPhaseEulerFoam bubbleColumnPolydisperse tutorial turned into
+# three phases by polydisperse_nphase.py (air1 holds size groups f0..f13,
+# air2 f14..f21, both laminar; kEpsilon water), so coalescence and breakup
+# move mass between the air phases (pDmdt in the pressure, momentum and
+# energy equations). Linear convection except the size groups' multivariate
+# upwind (as the two-phase gate), 2 steps of 1e-3 s. The energy is solved to
+# 1e-14: Vela's Gauss-Seidel sweeps run in colour order, so fixed sweeps of
+# this case's poorly conditioned air1 energy leave a different remainder.
+# The start is violent (air at 10 m/s within a step): a tighter p_rgh
+# tolerance moves OpenFOAM's own U.air1 by 1e-7 relative at the second step
+# and 2e-6 at the third, so the case is held to 1e-6 in the L2 norm.
+c="$WORK/bubbleColumnPolydisperseN"
+rm -rf "$c"
+cp -r "$TUT/multiphase/reactingTwoPhaseEulerFoam/RAS/bubbleColumnPolydisperse" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.*
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 &&
+    of topoSet > log.topoSet 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry deltaT -set 1e-3 "$c/system/controlDict"
+fd -entry endTime -set 0.002 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry writeCompression -set off "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"e.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 3000; minIter 1; }' "$c/system/fvSolution"
+fd -entry 'solvers/"(k|epsilon|Theta).*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"f.*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/; s/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+python3 -c 'import sys; f=sys.argv[1]; s=open(f).read(); o="\"div\\(alphaRhoPhi.*,(h|e|f).*\\)\"  Gauss linear;"; assert o in s, o; s=s.replace(o, "\"div\\(alphaRhoPhi.*,(h|e).*\\)\"  Gauss linear;\n    \"div\\(alphaRhoPhi.*,f\\)\" Gauss upwind;"); open(f,"w").write(s)' "$c/system/fvSchemes"
+python3 "$HERE/polydisperse_nphase.py" "$c" 14
+fd -entry application -set "$APP" "$c/system/controlDict"
+cases+=("bubbleColumnPolydisperseN 0.002")
+gate[bubbleColumnPolydisperseN]="--l2:1e-6"
+fieldsOf[bubbleColumnPolydisperseN]="alpha.air1 alpha.air2 alpha.water p_rgh p U.air1 U.air2 U.water
+    T.air1 T.air2 T.water phi.air1 phi.air2 phi.water d.air1 d.air2 pDmdt.air1AndAir2 alpha.bubbles d.bubbles
+    U.bubbles k.water epsilon.water $(for i in $(seq 0 13); do printf 'f%d.air1.bubbles ' "$i"; done)
+    $(for i in $(seq 14 21); do printf 'f%d.air2.bubbles ' "$i"; done)"
 
 # --- run and compare -----------------------------------------------------------
 bubbleFields="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water"
@@ -530,7 +979,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
+    (cd "$c" && OFPRE=${ofpre[$name]:-} of $APP > log.$APP 2>&1) || { echo "$name: $APP failed"; tail "$c/log.$APP"; exit 1; }
     vela "$v" "$v/log.vela" "${velaEnv[$name]:-}" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($APP)" "$v/log.vela" || { echo "$name: vela did not run $APP"; fail=1; }
     echo "== $name (gate ${opt:+L2 }$g)"

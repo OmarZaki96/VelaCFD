@@ -1,0 +1,1 @@
+- Reacting Euler solvers: `thermalPhaseChangePopulationBalanceTwoPhaseSystem` and `...MultiphaseSystem` (thermal phase change with a population balance of one velocity group), with the `phaseChange` drift and `wallBoiling` nucleation models, validated against OpenFOAM v1912.

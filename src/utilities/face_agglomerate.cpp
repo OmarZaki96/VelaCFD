@@ -218,7 +218,6 @@ std::vector<label> agglomeratePatch(const std::vector<std::vector<label>>& faces
     return top;
 }
 
-
 int runFaceAgglomerate(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, dictPath;
     try {

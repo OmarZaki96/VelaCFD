@@ -107,7 +107,10 @@ With `Omega = omega(t) * axis/|axis|`:
   `phi -= (Omega x (Cf - origin)) . Sf` on every internal face with a zone
   cell on either side and on boundary faces of zone cells on
   `nonRotatingPatches`; boundary faces of zone cells on other patches are
-  rotating walls (flux 0, velocity `Omega x (Cf - origin)`);
+  rotating walls (flux 0, velocity `Omega x (Cf - origin)`); faces of
+  cyclic and processor patches with a zone cell on either side get the
+  relative flux like internal faces (other coupled patch types next to a
+  case with MRF zones are refused);
 - the fixedFluxPressure gradient uses the relative boundary flux;
 - in `pimpleFoam` and `rhoPimpleFoam`, the `ddtCorr` flux correction is
   zero on the zone faces.

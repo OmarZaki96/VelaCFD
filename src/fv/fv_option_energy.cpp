@@ -36,21 +36,37 @@ using thermo::ThermoProperties;
 
 // Name of the energy variable from constant/thermophysicalProperties
 // ("h" or "e"); refuses cases without one (incompressible solvers).
-std::string energyFieldName(const OptionsHost& host, const std::string& who) {
-    const fs::path f = fs::path(host.dir("constant")) / "thermophysicalProperties";
-    if (!fs::exists(f)) io::refuse("fvOptions", who + " acts on the energy equation of the compressible solvers");
+// With `phase` (Euler-Euler solvers): constant/thermophysicalProperties.<phase>
+// and the phase's energy field ("h.<phase>" or "e.<phase>").
+std::string energyFieldName(const OptionsHost& host, const std::string& who, const std::string& phase = {}) {
+    const fs::path f = fs::path(host.dir("constant")) /
+                       (phase.empty() ? "thermophysicalProperties" : "thermophysicalProperties." + phase);
+    if (!fs::exists(f))
+        io::refuse("fvOptions", phase.empty() ? who + " acts on the energy equation of the compressible solvers"
+                                              : who + ": phase " + phase + ": no " + f.filename().string());
     io::ParseOptions po;
     po.caseDir = host.caseDir;
     const io::Dictionary d = io::readDictionary(f.string(), po);
     const io::Dictionary* tt = d.findDict("thermoType");
     std::string energy;
     if (tt) tt->readIfPresent("energy", energy);
-    return energy == "sensibleInternalEnergy" ? "e" : "h";
+    const std::string he = energy == "sensibleInternalEnergy" ? "e" : "h";
+    return phase.empty() ? he : he + "." + phase;
 }
 
+// Two overloads (no defaulted phase argument): a defaulted std::string
+// temporary bound to a reference parameter trips gcc's -Wdangling-reference
+// at every call site that binds the returned reference.
 const thermo::FluidThermo& requireThermo(const OptionsHost& host, const std::string& who) {
     if (!host.thermo) io::refuse("fvOptions", who + " acts on the energy equation of the compressible solvers");
     return *host.thermo;
+}
+
+const thermo::FluidThermo& requireThermo(const OptionsHost& host, const std::string& who, const std::string& phase) {
+    if (phase.empty()) return requireThermo(host, who);
+    const thermo::FluidThermo* th = host.phaseThermo ? host.phaseThermo(phase) : nullptr;
+    if (!th) io::refuse("fvOptions", who + ": phase " + phase + ": no such phase thermophysical model");
+    return *th;
 }
 
 // he = clamp(he, HE(p, Tmin), HE(p, Tmax)) on the selected cells.
@@ -82,11 +98,11 @@ public:
         sel_.read(coeffs(), host_);
         Tmin_ = static_cast<scalar>(coeffs().get<double>("min"));
         Tmax_ = static_cast<scalar>(coeffs().get<double>("max"));
-        if (coeffs().found("phase")) io::refuse("fvOptions", coeffs().path() + "/phase: multiphase thermo");
-        setFieldNames({energyFieldName(host, type_)});
+        coeffs().readIfPresent("phase", phase_);
+        setFieldNames({energyFieldName(host, type_, phase_)});
     }
     void correct(volScalarField& he) override {
-        const thermo::FluidThermo& th = requireThermo(host_, type_);
+        const thermo::FluidThermo& th = requireThermo(host_, type_, phase_);
         const ThermoProperties tp = th.properties();
         const volScalarField& p = th.p();
         limitCellsKernel(he.internal().data(), p.internal().data(), sel_.dev.data(), sel_.size(), tp, Tmin_, Tmax_);
@@ -102,6 +118,7 @@ public:
 private:
     CellSelection sel_;
     scalar Tmin_ = 0, Tmax_ = 0;
+    std::string phase_;
 };
 
 void fixedEnergyMaskKernel(Array<scalar>& mask, Array<scalar>& value, const CellSelection& sel, const scalar* p,

@@ -324,7 +324,7 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     t.dict.readIfPresent("simulationType", t.simulationType);
     if (t.simulationType == "laminar") {
         if (const Dictionary* lam = t.dict.findDict("laminar")) {
-            lam->readIfPresent("model", t.model) || lam->readIfPresent("laminarModel", t.model);
+            lam->readIfPresent("laminarModel", t.model) || lam->readIfPresent("model", t.model);
             // OpenFOAM laminarModel: coeffDict = optionalSubDict(<model>Coeffs).
             if (const Dictionary* c = lam->findDict(t.model + "Coeffs"))
                 t.coeffs = *c;
@@ -338,8 +338,10 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     if (t.simulationType != "RAS" && t.simulationType != "LES")
         throw ParseError(t.file + ": unknown simulationType '" + t.simulationType + "'");
     const Dictionary& sub = t.dict.subDict(t.simulationType);
-    if (!sub.readIfPresent("model", t.model))
-        t.model = sub.get<std::string>(t.simulationType == "RAS" ? "RASModel" : "LESModel");
+    // v1912 reads RASModel/LESModel only; "model" (newer releases) is the
+    // fallback, so a file with both selects what v1912 selects.
+    const char* key = t.simulationType == "RAS" ? "RASModel" : "LESModel";
+    if (!sub.readIfPresent(key, t.model) && !sub.readIfPresent("model", t.model)) t.model = sub.get<std::string>(key);
     sub.readIfPresent("turbulence", t.turbulence);
     sub.readIfPresent("printCoeffs", t.printCoeffs);
     if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;

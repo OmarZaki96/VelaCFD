@@ -8,6 +8,7 @@
 #include <limits>
 #include <ostream>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -27,6 +28,57 @@ namespace vela::solvers {
 
 using namespace euler;  // NOLINT(google-build-using-namespace)
 
+namespace {
+
+// MomentumTransferPhaseSystem::partialElimination(f): per cell (or face) the
+// drag system A x = b with A_ii = 1 and A_ij = -rAU_i K_ij (KdByA, or its
+// interpolate phiKd on the faces), decomposed in v1912's order (no pivoting,
+// row i scaled after the rows below it took its unscaled entries), then
+// forward and back substitution on the phases' velocities or fluxes.
+constexpr int kMaxPePhases = 8;
+template <class T>
+struct PeSystem {
+    int n = 0;
+    const scalar* a[kMaxPePhases][kMaxPePhases] = {};
+    T* x[kMaxPePhases] = {};
+    // Optional, per phase: entries with mask 0 keep their values (v1912's
+    // arithmetic on fixed-value boundary faces does nothing).
+    const scalar* mask[kMaxPePhases] = {};
+    // Stationary phases: their rows are not solved (the values stay zero).
+    bool fixed[kMaxPePhases] = {};
+};
+
+template <class T>
+void partialEliminationSolve(label count, const PeSystem<T>& s) {
+    parallel_for(
+        count, VELA_LAMBDA(label k) {
+            const int n = s.n;
+            scalar A[kMaxPePhases][kMaxPePhases];
+            T X[kMaxPePhases];
+            for (int i = 0; i < n; ++i) {
+                X[i] = s.x[i][k];
+                for (int j = 0; j < n; ++j) A[i][j] = i == j ? scalar(1) : s.a[i][j] ? s.a[i][j][k] : scalar(0);
+            }
+            for (int i = 0; i < n; ++i)
+                for (int j = i + 1; j < n; ++j) {
+                    A[i][j] = A[i][j] / A[i][i];
+                    for (int m = i + 1; m < n; ++m) A[j][m] = A[j][m] - A[j][i] * A[i][m];
+                }
+            bool on[kMaxPePhases];
+            for (int i = 0; i < n; ++i) on[i] = !s.fixed[i] && (!s.mask[i] || s.mask[i][k] != 0);
+            for (int i = 1; i < n; ++i)
+                for (int j = 0; j < i && on[i]; ++j) X[i] = X[i] - A[i][j] * X[j];
+            for (int i = n - 1; i >= 0; --i) {
+                if (!on[i]) continue;
+                for (int j = n - 1; j > i; --j) X[i] = X[i] - A[i][j] * X[j];
+                X[i] = X[i] / A[i][i];
+            }
+            for (int i = 0; i < n; ++i) s.x[i][k] = X[i];
+        });
+}
+
+}  // namespace
+
 // ============================================================== pressure
 
 void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTransfer>& pt, bool finalIter) {
@@ -36,6 +88,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
     fv::volScalarField& p = *p_;
     const std::string pName = p.name();
     const scalar dt = static_cast<scalar>(time_->deltaT());
+    const RDt rt = rdt();
     const label* own = v.m.owner;
     const auto I = [](int i) { return static_cast<std::size_t>(i); };
     const int np = nPhases();
@@ -69,6 +122,13 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
     for (int i = 0; i < np && !face; ++i) {
         const Phase& ph = phases_[I(i)];
         rAU[I(i)] = std::make_unique<fv::volScalarField>(calculated(ctx, "rAU." + ph.name));
+        if (ph.stationary) {
+            // fillFields: rAU and alpharAUf zero.
+            const SW o = wr(*rAU[I(i)]);
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0); });
+            alpharAUf[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "alpharAUf", scalar(0));
+            continue;
+        }
         const Array<scalar> A = UEqn_[I(i)]->A();
         const scalar* pa = A.data();
         const SP al = rd(*ph.alpha);
@@ -79,7 +139,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             cellsAndFaces(
                 ctx, VELA_LAMBDA(label k, bool b) {
                     const scalar Ak = pa[b ? own[ni + k] : k];
-                    o(k, b) = scalar(1) / (Ak + maxS(ra - al(k, b), scalar(0)) * rho(k, b) / dt);
+                    o(k, b) = scalar(1) / (Ak + rt.byDt(maxS(ra - al(k, b), scalar(0)) * rho(k, b), k, b));
                 });
         }
         fv::volScalarField x = calculated(ctx, "alpharAU");
@@ -113,6 +173,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         // from its velocity, relative to the rotating frames.
         if (nb > 0)
             for (Phase& ph : phases_) {
+                if (ph.stationary) continue;
                 Array<scalar> fb(nb);
                 scalar* o = fb.data();
                 const Vec3* ub = ph.U->boundary().data();
@@ -171,6 +232,9 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
 
         std::vector<std::unique_ptr<fv::volVectorField>> HbyA(nps);
         std::vector<std::unique_ptr<fv::surfaceScalarField>> phiHbyAi(nps);
+        // partialElimination: the explicit drag fluxes, subtracted from the
+        // mixture flux only (alphaf_i phiKdPhi_i).
+        std::vector<std::unique_ptr<fv::surfaceScalarField>> kdPhiPE(nps);
         if (face) {
             // phiHbyA_i = rAUf_i (flux(H_i) + alphaRho0f_i
             // byDt(MRF.absolute(phi_i.oldTime()))) - phigF_i, then -=
@@ -182,6 +246,11 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             }
             for (int i = 0; i < np; ++i) {
                 const Phase& ph = phases_[I(i)];
+                if (ph.stationary) {
+                    // fillFields: phiHbyA zero.
+                    phiHbyAi[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "phiHbyA." + ph.name, scalar(0));
+                    continue;
+                }
                 const Array<Vec3> H = UEqn_[I(i)]->H();
                 fv::volVectorField Hv = calculatedV(ctx, "H");
                 {
@@ -189,6 +258,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     const VW o = wr(Hv);
                     cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = h[b ? own[ni + k] : k]; });
                 }
+                evaluateSymmetryPatches(Hv);
                 const fv::surfaceScalarField fH = fv::fvc::flux(Hv);
                 Array<scalar> p0 = ph.phi0.clone();
                 if (mrf) mrf_->makeAbsolute(p0);
@@ -205,6 +275,8 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     });
             }
             for (int i = 0; i < np; ++i) {
+                // Stationary phases: rAUf is zero, so is their phiKdPhif.
+                if (phases_[I(i)].stationary) continue;
                 bool first = true;
                 fv::surfaceScalarField kdPhi(ctx, "phiKdPhif", scalar(0));
                 for (std::size_t q = 0; q < mpairs_.size(); ++q) {
@@ -227,6 +299,11 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     first = false;
                 }
                 if (first) continue;
+                if (partialElimination_) {
+                    // Partial elimination: only the mixture flux takes it.
+                    kdPhiPE[I(i)] = std::make_unique<fv::surfaceScalarField>(std::move(kdPhi));
+                    continue;
+                }
                 scalar* o = phiHbyAi[I(i)]->values().data();
                 const scalar* kp = kdPhi.values().data();
                 parallel_for(
@@ -241,6 +318,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         for (int i = 0; i < np; ++i) {
             const Phase& ph = phases_[I(i)];
             HbyA[I(i)] = std::make_unique<fv::volVectorField>(calculatedV(ctx, "HbyA." + ph.name));
+            if (ph.stationary) continue;  // fillFields: zero
             const Array<Vec3> H = UEqn_[I(i)]->H();
             const Vec3* hh = H.data();
             const SP al = rd(*ph.alpha);
@@ -255,9 +333,10 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             cellsAndFaces(
                 ctx, VELA_LAMBDA(label k, bool b) {
                     const Vec3 Hk = hh[b ? own[ni + k] : k];
-                    o(k, b) = r(k, b) * (Hk + (maxS(ra - al(k, b), scalar(0)) * rho(k, b) / dt) * u0(k, b));
+                    o(k, b) = r(k, b) * (Hk + rt.byDt(maxS(ra - al(k, b), scalar(0)) * rho(k, b), k, b) * u0(k, b));
                 });
             assignBoundaryLike(*ph.U, Hb.boundary().data(), tb);
+            evaluateSymmetryPatches(Hb);
         }
 
         // ddtCorrByA_i = -pos0(alphafBar_i - 0.99) (phi_i.oldTime() -
@@ -288,6 +367,10 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         // takes MRF.absolute(phi_i.oldTime()).
         for (int i = 0; i < np; ++i) {
             const Phase& ph = phases_[I(i)];
+            if (ph.stationary) {
+                phiHbyAi[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "phiHbyA." + ph.name, scalar(0));
+                continue;
+            }
             phiHbyAi[I(i)] = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*HbyA[I(i)]));
             fv::volVectorField U0 = calculatedV(ctx, "U0");
             U0.internal() = ph.U->oldTime().clone();
@@ -299,7 +382,8 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                 const SP r0 = rd(ph.rho0, ph.rho0B);
                 const SP r = rd(*rAU[I(i)]);
                 const SW o = wr(arrDt);
-                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a0(k, b) * r0(k, b) * r(k, b) / dt; });
+                cellsAndFaces(
+                    ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = rt.byDt(a0(k, b) * r0(k, b) * r(k, b), k, b); });
             }
             const fv::surfaceScalarField wf = fv::fvc::interpolate(arrDt);
             scalar* o = phiHbyAi[I(i)]->values().data();
@@ -310,13 +394,18 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             const scalar* fu0 = flU0.values().data();
             const scalar* pg = phig[I(i)]->values().data();
             const scalar* bi = bar[I(i)].data();
+            // phiCorrCoeff is zero on cyclicAMI faces too (v1912
+            // MomentumTransferPhaseSystem::ddtCorrByAs).
+            const scalar* gm = ddtCorrGhostMask();
+            const label npi = mesh_->nPolyInternalFaces();
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     if (v.active(f) == 0) {
                         o[f] = 0;
                         return;
                     }
-                    const scalar coeff = f < ni && bi[f] - scalar(0.99) >= 0 ? scalar(1) : scalar(0);
+                    scalar coeff = f < ni && bi[f] - scalar(0.99) >= 0 ? scalar(1) : scalar(0);
+                    if (gm != nullptr && f >= npi && f < ni) coeff *= gm[f - npi];
                     const scalar ddtCorr = (-coeff * (phi0[f] - fu0[f])) * w[f];
                     o[f] = (o[f] - pg[f]) - ddtCorr;
                 });
@@ -332,7 +421,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         }
         for (int i = 0; i < np; ++i) {
             const std::vector<std::pair<const fv::volScalarField*, int>>& drags = pt[I(i)].drags;
-            if (drags.empty()) continue;
+            if (drags.empty() || phases_[I(i)].stationary) continue;
             fv::volVectorField kdU = calculatedV(ctx, "KdUByA");
             fv::surfaceScalarField kdPhi(ctx, "phiKdPhi", scalar(0));
             for (std::size_t q = 0; q < drags.size(); ++q) {
@@ -364,6 +453,10 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                         const scalar t = v.active(f) != 0 ? -(x[f] * fo[f]) : scalar(0);
                         o[f] = first ? t : o[f] + t;
                     });
+            }
+            if (partialElimination_) {
+                kdPhiPE[I(i)] = std::make_unique<fv::surfaceScalarField>(std::move(kdPhi));
+                continue;
             }
             {
                 const Array<scalar> upd = reactingArithmeticFaces(*phases_[I(i)].U);
@@ -417,6 +510,16 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                     });
             }
         }
+        for (int i = 0; i < np; ++i) {
+            if (!kdPhiPE[I(i)]) continue;
+            scalar* o = phiHbyA.values().data();
+            const scalar* a = af[I(i)].values().data();
+            const scalar* kp = kdPhiPE[I(i)]->values().data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) != 0) o[f] = o[f] - a[f] * kp[f];
+                });
+        }
         if (mrf) mrf_->makeRelative(phiHbyA);
         // fixedFluxPressure: snGrad = (phiHbyA - sum alphaf_i phi_i)/(|Sf| rAUf).
         for (label i = 0; i < p.nPatches(); ++i) {
@@ -458,12 +561,13 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         }
         std::vector<Array<scalar>> dc(nps), sc(nps);
         for (int i = 0; i < np; ++i) {
-            phaseCompressibility(i, dc[I(i)], sc[I(i)]);
+            phaseCompressibility(i, dc[I(i)], sc[I(i)], finalIter);
             addOptionMassToPressure(i, sc[I(i)]);
             // pEqnComp_i -= dmdt_i/rho_i (the phase-change pairs).
-            if (thermalPhaseChange_) {
-                Array<scalar> md;
-                phaseChangeDmdt(i, md);
+            // (PhaseTransferPhaseSystem, PopulationBalancePhaseSystem: the
+            // pDmdt of the velocity group pairs.)
+            Array<scalar> md;
+            if (phaseMassTransferDmdt(i, md)) {
                 scalar* S = sc[I(i)].data();
                 const scalar* m = md.data();
                 const scalar* r = phases_[I(i)].thermo->rhoField()->internal().data();
@@ -482,7 +586,13 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             M.negate();
             // (The compressibility parts only change the diagonal and the
             // source, so M's face fluxes stay those of pEqnIncomp.)
-            {
+            std::unique_ptr<fv::fvScalarMatrix> Mt;
+            if (transonic_) {
+                M.addSource(divPhiHbyA.internal(), -1);
+                std::vector<const Array<scalar>*> srcs;
+                for (int i = 0; i < np; ++i) srcs.push_back(&sc[I(i)]);
+                Mt = transonicPressureMatrix(M, srcs, true);
+            } else {
                 scalar* D = M.ldu().diag().data();
                 scalar* S = M.source().data();
                 const scalar* dv = divPhiHbyA.internal().data();
@@ -499,7 +609,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             }
             const bool finalInner = finalIter && finalCorr && finalNonOrth;
             profileMark("pressure assembly");
-            logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+            logSolve((Mt ? *Mt : M).solve(linearSolver(finalInner ? pName + "Final" : pName)));
             profileMark("pressure solve");
             if (!finalNonOrth) continue;
 
@@ -520,6 +630,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             }
             for (int i = 0; i < np; ++i) {
                 Phase& ph = phases_[I(i)];
+                if (ph.stationary) continue;
                 // phi_i = phiHbyA_i + alpharAUf_i mSfGradp (fixed faces keep theirs).
                 {
                     const scalar* h = phiHbyAi[I(i)]->values().data();
@@ -538,15 +649,16 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                 ph.divU = Array<scalar>(nc);
                 {
                     scalar* g = ph.divU.data();
-                    const scalar* pr = p.internal().data();
-                    const scalar* d = dc[I(i)].data();
-                    const scalar* s = sc[I(i)].data();
-                    parallel_for(nc, VELA_LAMBDA(label c) { g[c] = -((-d[c] * pr[c] + s[c]) / (-v.m.V[c])); });
+                    const Array<scalar> ci = compressibilityApply(i, dc[I(i)], sc[I(i)]);
+                    const scalar* m = ci.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { g[c] = -m[c]; });
                 }
             }
+            if (partialElimination_ && face) partialEliminationFaces(rAUfi);
             // faceMomentum: U_i = reconstruct(MRF.absolute(phi_i)).
             for (int i = 0; i < np && face; ++i) {
                 Phase& ph = phases_[I(i)];
+                if (ph.stationary) continue;
                 fv::surfaceScalarField q(ctx, ph.phi->name(), scalar(0));
                 q.values() = ph.phi->values().clone();
                 if (mrf) mrf_->makeAbsolute(q);
@@ -557,6 +669,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             // U_i = HbyA_i + reconstruct(alpharAUf_i mSfGradp - phigF_i).
             for (int i = 0; i < np && !face; ++i) {
                 Phase& ph = phases_[I(i)];
+                if (ph.stationary) continue;
                 fv::surfaceScalarField q(ctx, "alpharAUfmSfGradp-phigF", scalar(0));
                 {
                     scalar* o = q.values().data();
@@ -574,7 +687,9 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                 cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = h(k, b) + rc(k, b); });
                 assignBoundary(*ph.U, tb);
             }
-            for (Phase& ph : phases_) ph.U->correctBoundaryConditions();
+            if (partialElimination_ && !face) partialEliminationCells(pt, rAU);
+            for (Phase& ph : phases_)
+                if (!ph.stationary) ph.U->correctBoundaryConditions();
             mixtureVelocity();
         }
 
@@ -610,6 +725,102 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
         pRghFromP();
         p.correctBoundaryConditions();
     }
+}
+
+void TwoPhaseEulerSolver::partialEliminationCells(const std::vector<PhaseTransfer>& pt,
+                                                  const std::vector<std::unique_ptr<fv::volScalarField>>& rAU) {
+    // KdByA_ij = -rAU_i K (cells and boundary faces), phiKd_ij =
+    // interpolate(KdByA_ij); the velocities (cells, and the boundary faces
+    // v1912's field arithmetic changes) and the fluxes (all faces).
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    const int np = nPhases();
+    const auto I = [](int i) { return static_cast<std::size_t>(i); };
+    if (np > kMaxPePhases)
+        io::refuse("reactingPartialElimination", "PIMPLE partialElimination with more than " +
+                                                     std::to_string(kMaxPePhases) + " phases is not implemented");
+    log_ << "Inverting drag systems: ";
+    std::vector<std::unique_ptr<fv::volScalarField>> kd;
+    std::vector<fv::surfaceScalarField> kdf;
+    PeSystem<Vec3> cu, bu;
+    PeSystem<scalar> fp;
+    cu.n = bu.n = fp.n = np;
+    std::vector<int> slot(I(np * np), -1);
+    for (int i = 0; i < np; ++i)
+        for (const auto& [K, o] : pt[I(i)].drags) {
+            auto x = std::make_unique<fv::volScalarField>(calculated(ctx, "KdByA"));
+            const SP r = rd(*rAU[I(i)]);
+            const SP k = rd(*K);
+            const SW w = wr(*x);
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { w(j, b) = -(r(j, b) * k(j, b)); });
+            slot[I(i * np + o)] = static_cast<int>(kd.size());
+            kd.push_back(std::move(x));
+        }
+    kdf.reserve(kd.size());
+    for (const auto& x : kd) kdf.push_back(fv::fvc::interpolate(*x));
+    std::vector<Array<scalar>> masks(I(np));
+    for (int i = 0; i < np; ++i) {
+        for (int o = 0; o < np; ++o) {
+            const int q = slot[I(i * np + o)];
+            if (q < 0) continue;
+            cu.a[i][o] = kd[I(q)]->internal().data();
+            bu.a[i][o] = kd[I(q)]->boundary().data();
+            fp.a[i][o] = kdf[I(q)].values().data();
+        }
+        cu.fixed[i] = bu.fixed[i] = fp.fixed[i] = phases_[I(i)].stationary;
+        cu.x[i] = phases_[I(i)].U->internal().data();
+        bu.x[i] = phases_[I(i)].U->boundary().data();
+        fp.x[i] = phases_[I(i)].phi->values().data();
+    }
+    partialEliminationSolve(nc, cu);
+    // The boundary faces: v1912's arithmetic leaves fixed-value faces as
+    // they are.
+    if (nb > 0) {
+        for (int i = 0; i < np; ++i) {
+            masks[I(i)] = reactingArithmeticFaces(*phases_[I(i)].U);
+            bu.mask[i] = masks[I(i)].data();
+        }
+        partialEliminationSolve(nb, bu);
+    }
+    partialEliminationSolve(nf, fp);
+    log_ << "done\n";
+}
+
+void TwoPhaseEulerSolver::partialEliminationFaces(const std::vector<std::unique_ptr<fv::surfaceScalarField>>& rAUf) {
+    // partialEliminationf: phiKdf_ij = -rAUf_i Kdf (each pair's face drag).
+    const fv::FvContext& ctx = *ctx_;
+    const label nf = ctx.nFaces();
+    const int np = nPhases();
+    const auto I = [](int i) { return static_cast<std::size_t>(i); };
+    if (np > kMaxPePhases)
+        io::refuse("reactingPartialElimination", "PIMPLE partialElimination with more than " +
+                                                     std::to_string(kMaxPePhases) + " phases is not implemented");
+    log_ << "Inverting drag system: ";
+    std::vector<Array<scalar>> kdf;
+    PeSystem<scalar> fp;
+    fp.n = np;
+    std::vector<std::pair<int, int>> where;
+    for (std::size_t q = 0; q < mpairs_.size(); ++q) {
+        if (!mKdf_[q]) continue;
+        const MPair& pr = mpairs_[q];
+        for (int side = 0; side < 2; ++side) {
+            const int i = side == 0 ? pr.a : pr.b, o = side == 0 ? pr.b : pr.a;
+            Array<scalar> x(nf);
+            scalar* w = x.data();
+            const scalar* r = rAUf[I(i)]->values().data();
+            const scalar* k = mKdf_[q]->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { w[f] = -(r[f] * k[f]); });
+            kdf.push_back(std::move(x));
+            where.emplace_back(i, o);
+        }
+    }
+    for (std::size_t q = 0; q < kdf.size(); ++q) fp.a[where[q].first][where[q].second] = kdf[q].data();
+    for (int i = 0; i < np; ++i) {
+        fp.x[i] = phases_[I(i)].phi->values().data();
+        fp.fixed[i] = phases_[I(i)].stationary;
+    }
+    partialEliminationSolve(nf, fp);
+    log_ << "done\n";
 }
 
 }  // namespace vela::solvers

@@ -78,6 +78,9 @@ struct ChemistrySettings {
     // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
     std::string combustionModel;
     scalar Cmix = 0;  // PaSR
+    // laminar/PaSR coeffs maxIntegrationTime (local time stepping only; <0:
+    // absent).
+    double maxIntegrationTime = -1;
     // EDC: version index (v1981, v1996, v2005, v2016) and coefficients.
     int edcVersion = 2;
     scalar C1 = 0, C2 = 0, Cgamma = 0, Ctau = 0, exp1 = 0, exp2 = 0;
@@ -98,10 +101,12 @@ struct ChemistrySettings {
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
 // what is not implemented. on = false when the chemistry is off or the
-// combustion model is none or inactive.
-ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true);
+// combustion model is none or inactive. With a phase name the files are
+// combustionProperties.<phase> and chemistryProperties.<phase> (the
+// reactingEulerFoam phase models).
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion = true, const std::string& phase = "");
 // constant/chemistryProperties alone (chemFoam: no combustion model), into s.
-ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s);
+ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase = "");
 
 // Parses the reactions of a foamChemistryFile (its "reactions" dictionary)
 // against the species and their thermo; refuses unsupported reaction types.

@@ -190,6 +190,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
   src/solvers/two_phase_euler.cpp
+  src/solvers/two_phase_euler_models.cpp
   src/solvers/reacting_multiphase_euler.cpp
   src/solvers/reacting_multiphase_alpha.cpp
   src/solvers/reacting_multiphase_pressure.cpp
@@ -197,9 +198,13 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_phase_change.cpp
   src/solvers/reacting_wall_boiling.cpp
   src/solvers/reacting_iate.cpp
+  src/solvers/reacting_phase_forces.cpp
+  src/solvers/reacting_population_balance.cpp
+  src/solvers/reacting_phase_transfer.cpp
   src/solvers/reacting_species.cpp
   src/solvers/reacting_interface_composition.cpp
   src/solvers/reacting_face_momentum.cpp
+  src/solvers/two_phase_euler_face.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
@@ -243,6 +248,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
+  src/functionObjects/euler_function_objects.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
   src/functionObjects/reaction_function_objects.cpp

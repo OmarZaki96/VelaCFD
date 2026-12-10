@@ -1,0 +1,1 @@
+- multiphaseEulerFoam cases accept alpha sub-cycles together with several outer correctors, with OpenFOAM v1912's first-step old-level quirk.

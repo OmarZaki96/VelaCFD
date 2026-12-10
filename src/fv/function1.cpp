@@ -6,10 +6,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
 #include "vela/io/dictionary.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 
 namespace vela::fv {
@@ -266,6 +268,38 @@ inline double csvNumber(const std::string& s, const std::string& ctx) {
     return v;
 }
 
+// The `file` entry of a csvFile or tableFile: a relative name is taken
+// from the case directory (OpenFOAM's working directory), found two levels
+// above the dictionary's file.
+inline std::string caseFile(const io::Dictionary& coeffs, const io::Dictionary& owner) {
+    std::string file = coeffs.get<std::string>("file");
+    if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) file = file.substr(file.find('/') + 1);
+    if (file.empty() || file[0] != '/') {
+        std::string src = owner.sourceName();
+        for (int up = 0; up < 2; ++up) {
+            const std::size_t k = src.find_last_of('/');
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
+        }
+        file = src + "/" + file;
+    }
+    return file;
+}
+
+// OpenFOAM's tableFile: the file holds the table's list of (x value)
+// pairs, read as the inline table of `table`.
+template <class T>
+std::vector<std::pair<double, T>> readTableFile(const io::Dictionary& coeffs, const io::Dictionary& owner,
+                                                const std::string& ctx) {
+    const std::string file = caseFile(coeffs, owner);
+    std::ifstream is(file);
+    if (!is) throw std::runtime_error(ctx + ": cannot open table file " + file);
+    std::stringstream text;
+    text << is.rdbuf();
+    const io::TokenList toks = io::tokenize(text.str(), file);
+    io::TokenStream ts(toks, ctx);
+    return readTable<T>(ts);
+}
+
 template <class T>
 std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io::Dictionary& owner,
                                           const std::string& ctx) {
@@ -289,16 +323,7 @@ std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io
     const std::string sepText = coeffs.getOrDefault<std::string>("separator", ",");
     const char sep = sepText.empty() ? ',' : sepText[0];
     const bool merge = coeffs.get<bool>("mergeSeparators");
-    std::string file = coeffs.get<std::string>("file");
-    if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) file = file.substr(file.find('/') + 1);
-    if (file.empty() || file[0] != '/') {
-        std::string src = owner.sourceName();
-        for (int up = 0; up < 2; ++up) {
-            const std::size_t k = src.find_last_of('/');
-            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
-        }
-        file = src + "/" + file;
-    }
+    const std::string file = caseFile(coeffs, owner);
     std::ifstream is(file);
     if (!is) throw std::runtime_error(ctx + ": cannot open CSV file " + file);
     std::string line;
@@ -406,6 +431,7 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         return makeTable<T>(readTable<T>(ts), coeffs, ctx);
     }
     if (type == "csvFile") return makeTable<T>(readCsv<T>(coeffs, owner, ctx), coeffs, ctx);
+    if (type == "tableFile") return makeTable<T>(readTableFile<T>(coeffs, owner, ctx), coeffs, ctx);
     if (type == "polynomial") {
         if (inlineArgs && !inlineArgs->eof()) return std::make_unique<PolynomialF<T>>(readPolynomial<T>(rest()));
         if (!coeffs.found("coeffs")) fail(owner, key, "polynomial needs coefficients");
@@ -453,6 +479,7 @@ std::vector<std::string> supportedFunction1Types() {
             "one",
             "table",
             "csvFile",
+            "tableFile",
             "polynomial",
             "sine",
             "square",

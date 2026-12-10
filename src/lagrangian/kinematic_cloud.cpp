@@ -4,7 +4,6 @@
 // Kinematic particle cloud: the algorithm of OpenFOAM v1912's KinematicCloud
 // and KinematicParcel, written from their documented behaviour.
 #include "vela/lagrangian/kinematic_cloud.hpp"
-#include "buckets.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -18,6 +17,7 @@
 #include <tuple>
 #include <type_traits>
 
+#include "buckets.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -2890,10 +2890,12 @@ KinematicCloud::Objects KinematicCloud::objects() const {
             for (std::size_t k = 0; k < np; ++k) v[k] = h.spray[k * kSprayFields + static_cast<std::size_t>(j)];
             return v;
         };
-        const std::pair<const char*, int> cols[] = {
-            {"d0", spD0},       {"sigma", spSigma}, {"mu", spMu},         {"liquidCore", spLiquidCore},
-            {"KHindex", spKHindex}, {"y", spY},     {"yDot", spYDot},     {"tc", spTc},
-            {"ms", spMs},       {"injector", spInjector}, {"tMom", spTMom}, {"user", spUser}};
+        const std::pair<const char*, int> cols[] = {{"d0", spD0},           {"sigma", spSigma},
+                                                    {"mu", spMu},           {"liquidCore", spLiquidCore},
+                                                    {"KHindex", spKHindex}, {"y", spY},
+                                                    {"yDot", spYDot},       {"tc", spTc},
+                                                    {"ms", spMs},           {"injector", spInjector},
+                                                    {"tMom", spTMom},       {"user", spUser}};
         for (const auto& [n, j] : cols) o.scalars.push_back({n, column(j)});
         std::vector<Vec3> p0(np);
         for (std::size_t k = 0; k < np; ++k)

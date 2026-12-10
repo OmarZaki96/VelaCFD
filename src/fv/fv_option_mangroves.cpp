@@ -61,8 +61,8 @@ void requireEulerDdt(const OptionsHost& host, const std::string& field, const st
             s = d->get<std::string>("default");
     }
     if (s != "Euler") {
-        io::refuse("fvOptions", where + ": the added-mass term needs the Euler ddt scheme for " + field + " (found '" +
-                                    s + "')");
+        io::refuse("fvOptions",
+                   where + ": the added-mass term needs the Euler ddt scheme for " + field + " (found '" + s + "')");
     }
 }
 
@@ -129,9 +129,7 @@ public:
         for (const std::string& f : fieldNames_) requireEulerDdt(host, f, coeffs().path());
     }
     void addSup(fvVectorMatrix& eqn, label) override { apply(eqn, nullptr); }
-    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
-        apply(eqn, rho.internal().data());
-    }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
 
 private:
     void apply(fvVectorMatrix& eqn, const scalar* rho) {
@@ -174,9 +172,7 @@ public:
         epsilonCoeff_.assign(ce);
     }
     void addSup(fvScalarMatrix& eqn, label) override { apply(eqn, nullptr); }
-    void addSup(const volScalarField& rho, fvScalarMatrix& eqn, label) override {
-        apply(eqn, rho.internal().data());
-    }
+    void addSup(const volScalarField& rho, fvScalarMatrix& eqn, label) override { apply(eqn, rho.internal().data()); }
 
 private:
     // k (kName k) and epsilon (epsilonName epsilon); other listed fields

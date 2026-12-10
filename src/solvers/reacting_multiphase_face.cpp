@@ -106,8 +106,18 @@ void TwoPhaseEulerSolver::pairFaceDrag(const MPair& pr, fv::surfaceScalarField& 
         if (!pr.drag[k]) continue;
         const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
         fv::volScalarField Ki = calculated(ctx, "Ki");
-        dragOrCdRe(d, c, 0, pr.residualRe[k], Ki, 2);
+        dragOrCdRe(d, c, pr.dragM[k], pr.aspect[k], pr.sigma, Ki, 2);
         const Phase& pd = phases_[I(d)];
+        if (pr.dragM[k].type == 14) {
+            // AttouFerschneider::Kf = interpolate(K).
+            const fv::surfaceScalarField kf = fv::fvc::interpolate(Ki);
+            const fv::surfaceScalarField& w = k == 0 ? f1f : f2f;
+            scalar* x = Kf.values().data();
+            const scalar* kv = kf.values().data();
+            const scalar* wv = w.values().data();
+            parallel_for(nf, VELA_LAMBDA(label j) { x[j] += kv[j] * wv[j]; });
+            continue;
+        }
         addDispersedKf(Kf, *pd.alpha, pd.residualAlpha, Ki, k == 0 ? f1f : f2f);
     }
     zeroFixed(Kf, phases_[I(pr.a)].phiFixed);
@@ -131,10 +141,12 @@ void TwoPhaseEulerSolver::pairFaceVirtualMass(const MPair& pr, fv::surfaceScalar
         const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
         fv::volScalarField Ki = calculated(ctx, "Ki");
         {
+            fv::volScalarField Cvm = calculated(ctx, "Cvm");
+            virtualMassCvm(pr.vmLamb[k], pr.Cvm[k], d, c, pr.aspect[k], pr.sigma, Cvm);
+            const SP cv = rd(Cvm);
             const SP r = rd(*phases_[I(c)].thermo->rhoField());
-            const scalar cvm = pr.Cvm[k];
             const SW o = wr(Ki);
-            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { o(j, b) = cvm * r(j, b); });
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { o(j, b) = cv(j, b) * r(j, b); });
         }
         addDispersedKf(Vmf, *phases_[I(d)].alpha, scalar(-1), Ki, k == 0 ? f1f : f2f);
     }
@@ -160,7 +172,7 @@ bool TwoPhaseEulerSolver::pairFaceForce(int model, const MPair& pr, fv::surfaceS
         if (!ms[k].present) continue;
         const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
         fv::volVectorField Fi = calculatedV(ctx, "Fi");
-        pairForce(model, ms[k], d, c, pr.E0[k], pr.sigma, Fi, true);
+        pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fi, true);
         const fv::surfaceScalarField fl = fv::fvc::flux(Fi);
         const fv::surfaceScalarField ad = fv::fvc::interpolate(*phases_[I(d)].alpha);
         // wallDamped lift: interpolate(limiter) Ff.
@@ -235,6 +247,9 @@ void TwoPhaseEulerSolver::multiphaseFaceCoefficients(std::vector<std::unique_ptr
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = maxS(a0(k, b), ra) * r0(k, b); });
             alphaRho0f[I(i)] = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(x));
         }
+        rAUf[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "rAUf." + ph.name, scalar(0));
+        // Stationary phases: fillFields, rAUf zero.
+        if (ph.stationary) continue;
         fv::volScalarField Af = calculated(ctx, "A");
         {
             const Array<scalar> A = UEqn_[I(i)]->A();
@@ -243,7 +258,6 @@ void TwoPhaseEulerSolver::multiphaseFaceCoefficients(std::vector<std::unique_ptr
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = pa[b ? own[ni + k] : k]; });
         }
         const fv::surfaceScalarField Aff = fv::fvc::interpolate(Af);
-        rAUf[I(i)] = std::make_unique<fv::surfaceScalarField>(ctx, "rAUf." + ph.name, scalar(0));
         scalar* o = rAUf[I(i)]->values().data();
         const scalar* ar = alphaRho0f[I(i)]->values().data();
         const scalar* aa = Aff.values().data();
@@ -368,10 +382,18 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
         ugradUPsi_.resize(nps);
     }
     solveAlphasMultiphase();
+    // PopulationBalancePhaseSystem::solve(): the size groups after the
+    // phase fractions.
+    solvePopulationBalance(final);
     correctDiameters();
     if (!mrf_->empty())
-        for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
+        for (Phase& ph : phases_)
+            if (!ph.stationary) mrf_->correctBoundaryVelocity(*ph.U);
     for (int i = 0; i < np; ++i) continuityErrors(i);
+    // PhaseTransferPhaseSystem::correct(): the phase transfer rates.
+    correctPhaseTransfer();
+    // YEqns.H: the multi-component phases' species.
+    solveSpecies(final);
     log_ << "Constructing face momentum equations\n";
     for (Phase& ph : phases_) ph.U->updateCoeffs();
     lazyFirstKinematics();
@@ -400,6 +422,8 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
     // U_i) + MRF.DDt(U_i).
     for (int i = 0; i < np; ++i) {
         Phase& ph = phases_[I(i)];
+        // Stationary phases have no UgradU (pairs with virtual mass are refused).
+        if (ph.stationary) continue;
         fv::volVectorField& U = *ph.U;
         const std::string un = U.name();
         fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, schemes_.div("div(" + ph.phi->name() + "," + un + ")"),
@@ -445,12 +469,16 @@ void TwoPhaseEulerSolver::stepMultiphaseFace(bool final, const io::Dictionary* d
     }
     Array<scalar> noDrag;
     zeroedArrayS(noDrag, nc);
-    for (int i = 0; i < np; ++i) assembleMomentum(i, noDrag, Vm[I(i)], final, &vmOther[I(i)], nullptr);
+    for (int i = 0; i < np; ++i)
+        if (!phases_[I(i)].stationary) assembleMomentum(i, noDrag, Vm[I(i)], final, &vmOther[I(i)], nullptr);
     profileMark("momentum");
     const label nE = std::max<label>(1, d->getOrDefault<label>("nEnergyCorrectors", 1));
     for (label e = 0; e < nE; ++e) {
         solveEnergy(final);
+        // fluid.correct() at the end of EEqns.H: the diameters again.
+        correctLinearTsubDiameters();
         for (int i = 0; i < np; ++i) continuityErrors(i);
+        correctPhaseTransfer();
     }
     const std::vector<PhaseTransfer> none;
     correctPressureMultiphaseN(none, final);

@@ -5,8 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <string>
 #include <stdexcept>
+#include <string>
 
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
@@ -136,8 +136,8 @@ std::vector<Vec3> WaveMaker::displacement(double time, const std::vector<Vec3>& 
         double& mx = motion[i];
         switch (motion_) {
             case Motion::flap: {
-                const double m1 = (4 * std::sinh(kh) / (std::sinh(2 * kh) + 2 * kh)) *
-                                  (std::sinh(kh) + 1 / kh * (1 - std::cosh(kh)));
+                const double m1 =
+                    (4 * std::sinh(kh) / (std::sinh(2 * kh) + 2 * kh)) * (std::sinh(kh) + 1 / kh * (1 - std::cosh(kh)));
                 const double stroke = waveHeight_ / m1;
                 mx = 0.5 * stroke * std::sin(phase - sigma * t);
                 if (secondOrder_)
