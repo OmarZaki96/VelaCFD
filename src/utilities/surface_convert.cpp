@@ -23,7 +23,9 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "primitive_patch.hpp"
 #include "tri_surface_io.hpp"
+#include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
@@ -629,6 +631,189 @@ int runSurfaceConvert(const std::vector<std::string>& argv) {
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceConvert):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+// `vela surfaceSubset <dict> <input> <output>`: OpenFOAM v1912's
+// surfaceSubset. Faces are marked by localPoints (labels in order of first
+// use), edges (PrimitivePatch numbering), face centres inside zone (min max,
+// inclusive), the plane entry (|signed distance| < distance and
+// |normal & face normal| > cosAngle), faces (+ addFaceNeighbours), then
+// inverted with invertSelection; the subset keeps every region and its
+// points in order of first use. The `surface` entry (inside/outside test)
+// is refused.
+int runSurfaceSubset(const std::vector<std::string>& argv) {
+    constexpr const char* tool = "surfaceSubset";
+    std::vector<std::string> args;
+    try {
+        for (const std::string& a : argv) {
+            if (a == "-help" || a == "-h" || a == "--help") {
+                std::cout << "Usage: vela surfaceSubset <dict> <input> <output>\n"
+                             "Write the faces of a surface selected by a surfaceSubsetDict, as OpenFOAM's\n"
+                             "surfaceSubset does (OBJ or STL).\n";
+                return 0;
+            }
+            if (a.size() > 1 && a[0] == '-') io::refuse(tool, a + " is not supported yet");
+            args.push_back(a);
+        }
+        if (args.size() != 3) throw std::runtime_error("expected <dict> <input> <output> (vela surfaceSubset -help)");
+        const std::string outExt = surfaceExt(args[2]);
+        if (outExt != "obj" && outExt != "stl" && outExt != "stlb" && outExt != "vtk")
+            io::refuse(tool, "writing surface format ." + outExt + " is not supported yet");
+        std::cout.precision(6);
+        std::cout << "Reading dictionary \"" << args[0] << "\" ...\n";
+        if (!io::fileExists(args[0])) throw std::runtime_error("cannot open " + args[0]);
+        const io::Dictionary dict = io::readDictionary(args[0]);
+        std::cout << "Reading surface \"" << args[1] << "\" ...\n";
+        TriSurfaceData s = readTriSurface(args[1], tool);
+        std::cout << "Original:\n";
+        writeStats(s, std::cout);
+        std::cout << "\n";
+        const auto markedPoints = dict.get<std::vector<label>>("localPoints");
+        const auto markedEdges = dict.get<std::vector<label>>("edges");
+        const auto markedFaces = dict.get<std::vector<label>>("faces");
+        const auto zone = dict.get<std::vector<Vec3>>("zone");
+        if (!zone.empty() && zone.size() != 2)
+            throw std::runtime_error("zone specification should be two points, min and max of the boundingbox");
+        const bool addNeighbours = dict.get<bool>("addFaceNeighbours");
+        const bool invert = dict.getOrDefault<bool>("invertSelection", false);
+        if (dict.found("surface")) io::refuse(tool, "the surface entry (inside/outside selection) is not supported yet");
+
+        const std::size_t nF = s.faces.size();
+        std::vector<std::vector<label>> faces(nF);
+        for (std::size_t f = 0; f < nF; ++f) faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
+        const PrimitivePatch pp(faces);
+        std::vector<char> mark(nF, 0);
+        if (!markedPoints.empty()) {
+            std::cout << "Found " << markedPoints.size() << " marked point(s).\n";
+            std::vector<std::vector<label>> pointFaces(pp.nPoints());
+            for (std::size_t f = 0; f < nF; ++f)
+                for (label v : pp.localFaces[f]) pointFaces[static_cast<std::size_t>(v)].push_back(static_cast<label>(f));
+            for (label p : markedPoints) {
+                if (p < 0 || static_cast<std::size_t>(p) >= pp.nPoints())
+                    throw std::runtime_error("localPoint label " + std::to_string(p) + "out of range. The mesh has got " +
+                                             std::to_string(pp.nPoints()) + " localPoints.");
+                for (label f : pointFaces[static_cast<std::size_t>(p)]) mark[static_cast<std::size_t>(f)] = 1;
+            }
+        }
+        if (!markedEdges.empty()) {
+            std::cout << "Found " << markedEdges.size() << " marked edge(s).\n";
+            for (label e : markedEdges) {
+                if (e < 0 || static_cast<std::size_t>(e) >= pp.edges.size())
+                    throw std::runtime_error("edge label " + std::to_string(e) + "out of range. The mesh has got " +
+                                             std::to_string(pp.edges.size()) + " edges.");
+                for (label f : pp.edgeFaces[static_cast<std::size_t>(e)]) mark[static_cast<std::size_t>(f)] = 1;
+            }
+        }
+        auto centre = [&](std::size_t f) {
+            const auto &a = s.points[static_cast<std::size_t>(s.faces[f][0])],
+                       &b = s.points[static_cast<std::size_t>(s.faces[f][1])],
+                       &c = s.points[static_cast<std::size_t>(s.faces[f][2])];
+            const double t = 1.0 / 3.0;
+            return std::array<double, 3>{t * (a[0] + b[0] + c[0]), t * (a[1] + b[1] + c[1]), t * (a[2] + b[2] + c[2])};
+        };
+        if (zone.size() == 2) {
+            const Vec3 &lo = zone[0], &hi = zone[1];
+            std::cout << "Using zone min:(" << lo.x << ' ' << lo.y << ' ' << lo.z << ") max:(" << hi.x << ' ' << hi.y
+                      << ' ' << hi.z << ")\n";
+            for (std::size_t f = 0; f < nF; ++f) {
+                const auto c = centre(f);
+                if (c[0] >= lo.x && c[1] >= lo.y && c[2] >= lo.z && c[0] <= hi.x && c[1] <= hi.y && c[2] <= hi.z)
+                    mark[f] = 1;
+            }
+        }
+        if (dict.found("plane")) {
+            const io::Dictionary& pd = dict.subDict("plane");
+            const std::string type = pd.get<std::string>("planeType");
+            Vec3 origin{0, 0, 0}, normal{0, 0, 0};
+            if (type == "embeddedPoints") {
+                const io::Dictionary& e = pd.subDict("embeddedPointsDict");
+                const Vec3 p1 = e.get<Vec3>("point1"), p2 = e.get<Vec3>("point2"), p3 = e.get<Vec3>("point3");
+                origin = {(p1.x + p2.x + p3.x) / 3, (p1.y + p2.y + p3.y) / 3, (p1.z + p2.z + p3.z) / 3};
+                const Vec3 l12{p1.x - p2.x, p1.y - p2.y, p1.z - p2.z}, l23{p2.x - p3.x, p2.y - p3.y, p2.z - p3.z};
+                normal = {l12.y * l23.z - l12.z * l23.y, l12.z * l23.x - l12.x * l23.z, l12.x * l23.y - l12.y * l23.x};
+            } else if (type == "pointAndNormal") {
+                const io::Dictionary& e = pd.subDict("pointAndNormalDict");
+                origin = e.found("point") ? e.get<Vec3>("point") : e.get<Vec3>("basePoint");
+                normal = e.found("normal") ? e.get<Vec3>("normal") : e.get<Vec3>("normalVector");
+            } else if (type == "planeEquation") {
+                const io::Dictionary& e = pd.subDict("planeEquationDict");
+                const double a = e.get<double>("a"), b = e.get<double>("b"), c = e.get<double>("c"),
+                             d = e.get<double>("d");
+                if (std::abs(a) > 1e-300) origin = {-d / a, 0, 0};
+                else if (std::abs(b) > 1e-300) origin = {0, -d / b, 0};
+                else if (std::abs(c) > 1e-300) origin = {0, 0, -d / c};
+                else throw std::runtime_error("At least one plane coefficient must have a value");
+                normal = {a, b, c};
+            } else {
+                throw std::runtime_error("Invalid plane type: " + type);
+            }
+            const double mn = std::sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
+            if (mn < 1e-300) throw std::runtime_error("Plane normal has zero length.");
+            normal = {normal.x / mn, normal.y / mn, normal.z / mn};
+            const double distance = pd.get<double>("distance"), cosAngle = pd.get<double>("cosAngle");
+            for (std::size_t f = 0; f < nF; ++f) {
+                const auto c = centre(f);
+                const auto &a = s.points[static_cast<std::size_t>(s.faces[f][0])],
+                           &b = s.points[static_cast<std::size_t>(s.faces[f][1])],
+                           &q = s.points[static_cast<std::size_t>(s.faces[f][2])];
+                const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {q[0] - a[0], q[1] - a[1], q[2] - a[2]};
+                const double n[3] = {0.5 * (u[1] * v[2] - u[2] * v[1]), 0.5 * (u[2] * v[0] - u[0] * v[2]),
+                                     0.5 * (u[0] * v[1] - u[1] * v[0])};
+                const double m = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                const double nf[3] = {m < 1e-150 ? 0 : n[0] / m, m < 1e-150 ? 0 : n[1] / m, m < 1e-150 ? 0 : n[2] / m};
+                const double sd = (c[0] - origin.x) * normal.x + (c[1] - origin.y) * normal.y + (c[2] - origin.z) * normal.z;
+                if (std::abs(sd) < distance && std::abs(normal.x * nf[0] + normal.y * nf[1] + normal.z * nf[2]) > cosAngle)
+                    mark[f] = 1;
+            }
+        }
+        label nNeighbours = 0;
+        if (!markedFaces.empty()) {
+            std::cout << "Found " << markedFaces.size() << " marked face(s).\n";
+            for (label f : markedFaces) {
+                if (f < 0 || static_cast<std::size_t>(f) >= nF)
+                    throw std::runtime_error("Face label " + std::to_string(f) + "out of range. The mesh has got " +
+                                             std::to_string(nF) + " faces.");
+                mark[static_cast<std::size_t>(f)] = 1;
+                if (addNeighbours)
+                    for (label g : pp.faceFaces[static_cast<std::size_t>(f)])
+                        if (!mark[static_cast<std::size_t>(g)]) {
+                            mark[static_cast<std::size_t>(g)] = 1;
+                            ++nNeighbours;
+                        }
+            }
+        }
+        if (addNeighbours) std::cout << "Added " << nNeighbours << " faces because of addFaceNeighbours\n";
+        if (invert) {
+            std::cout << "Inverting selection.\n";
+            for (char& m : mark) m = !m;
+        }
+        TriSurfaceData sub;
+        sub.regionNames = s.regionNames;
+        std::vector<int> map(s.points.size(), -1);
+        for (std::size_t f = 0; f < nF; ++f) {
+            if (!mark[f]) continue;
+            std::array<int, 3> t{};
+            for (std::size_t k = 0; k < 3; ++k) {
+                const std::size_t v = static_cast<std::size_t>(s.faces[f][k]);
+                if (map[v] < 0) {
+                    map[v] = static_cast<int>(sub.points.size());
+                    sub.points.push_back(s.points[v]);
+                }
+                t[k] = map[v];
+            }
+            sub.faces.push_back(t);
+            sub.region.push_back(s.region[f]);
+        }
+        std::cout << "Subset:\n";
+        writeStats(sub, std::cout);
+        std::cout << "\nWriting surface to \"" << args[2] << "\"\n";
+        writeTriSurface(sub, args[2], false, 6);
+        std::cout << "\nEnd\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceSubset):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;

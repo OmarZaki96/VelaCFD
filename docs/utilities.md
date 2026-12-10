@@ -778,6 +778,21 @@ refused. Validated in the `surfaceOrient` section of
 `tests/utilities/openfoam_validation.sh` (an inconsistent cube, open and
 closed, the foamyHexMesh tutorial calls and a scrambled flange).
 
+## surfaceSubset
+
+```bash
+vela surfaceSubset <surfaceSubsetDict> <input> <output>
+```
+
+Writes the faces of a surface picked by a surfaceSubsetDict, as OpenFOAM's
+surfaceSubset does: `localPoints` (in order of first use), `edges`
+(OpenFOAM's edge numbering), `zone` (face centres inside a box), `plane`
+(planeEquation, embeddedPoints or pointAndNormal, with `distance` and
+`cosAngle`), `faces` with `addFaceNeighbours`, then `invertSelection`. The
+subset keeps every region. The `surface` entry (inside/outside another
+surface) is refused. Validated in the `surfaceSubset` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## surfacePointMerge and surfaceSplitByPatch
 
 ```bash

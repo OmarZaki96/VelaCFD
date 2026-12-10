@@ -115,6 +115,10 @@
 #                 output bytes for an inconsistent cube (closed and open;
 #                 nearest vertex/edge/face, inside), the foamyHexMesh
 #                 tutorial calls and a scrambled flange; -usePierceTest refused
+#   surfaceSubset `vela surfaceSubset` against surfaceSubset: log and output
+#                 for 7 dictionaries (points, edges, zone, three plane
+#                 forms, faces + neighbours, invert, bad label) on a cube,
+#                 flange and motorBike; surface entry refused; control
 #   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
 #                 hanging vertices (make_hanging_points.py) on cavity blocks
 #                 and pitzDaily (sparse, dense, binary), zones, -region, a
@@ -3110,6 +3114,56 @@ sys.stdout.write("\n".join(out))' >"$S/flange.stl"
 fi
 
 
+
+if selected surfaceSubset; then
+    S=$WORK/ss-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    G=$TUT/resources/geometry
+    printf 'v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\ng bottom\nf 1 3 2\nf 1 4 3\ng top\nf 5 6 7\nf 5 7 8\ng sides\nf 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n' >"$S/cube.obj"
+    surfs=cube.obj
+    [ -f "$G/flange.stl.gz" ] && gunzip -c "$G/flange.stl.gz" >"$S/flange.stl" && surfs="$surfs flange.stl"
+    [ -f "$G/motorBike.obj.gz" ] && gunzip -c "$G/motorBike.obj.gz" >"$S/motorBike.obj" && surfs="$surfs motorBike.obj"
+    ssd() {  # name body
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object surfaceSubsetDict; }\n%s\n' "$2" >"$S/$1"
+    }
+    none='localPoints (); edges (); zone (); addFaceNeighbours no;'
+    ssd faces "faces (0 5); $none"
+    ssd mixed 'faces (0 5 10); localPoints (3 7); edges (2 11); zone ((0 -0.01 -0.01) (0.02 0.01 0.01)); addFaceNeighbours yes; invertSelection true;'
+    ssd pointNormal "faces (); $none plane { planeType pointAndNormal; pointAndNormalDict { point (0 0 0); normal (0 0 1); } distance 0.005; cosAngle 0.9; }"
+    ssd embedded "faces (); $none plane { planeType embeddedPoints; embeddedPointsDict { point1 (0 0 0.001); point2 (1 0 0.002); point3 (0 1 0.001); } distance 0.01; cosAngle 0.5; }"
+    ssd equation 'faces (1); localPoints (); edges (); zone ((-1 -1 -1) (0.5 0.5 0.5)); addFaceNeighbours yes; plane { planeType planeEquation; planeEquationDict { a 0; b 0; c 2; d -1; } distance 0.2; cosAngle 0.1; }'
+    ssd neighbours 'faces (2 3 4 9); localPoints (5); edges (7); zone ((0 0 0) (1 1 1)); addFaceNeighbours yes;'
+    ssd badPoint "faces (0); localPoints (99999999); edges (); zone (); addFaceNeighbours no;"
+    ss_ok=0
+    for d in faces mixed pointNormal embedded equation neighbours badPoint; do
+        for f in $surfs; do
+            for o in obj stl; do
+                a=$(cd "$S" && surfaceSubset "$d" "$f" "of.$o" 2>&1) && ar=0 || ar=$?
+                b=$(cd "$S" && "$BUILD/vela" surfaceSubset "$d" "$f" "vela.$o" 2>&1) && br=0 || br=$?
+                if [ $ar != 0 ]; then
+                    if [ $br = 1 ]; then ss_ok=$((ss_ok + 1)); else echo "FAIL surfaceSubset $d $f $o: OpenFOAM failed, vela exit $br"; fail=1; fi
+                    continue
+                fi
+                [ $br = 0 ] || { echo "FAIL surfaceSubset $d $f $o: vela failed: $(echo "$b" | tail -1)"; fail=1; continue; }
+                if [ "$(echo "$a" | sed -n '/^Reading dict/,$p' | sed 's/of\./X./')" = "$(echo "$b" | sed 's/vela\./X./')" ] &&
+                    cmp -s <(grep -av '^# Wavefront\|^o ' "$S/of.$o") <(grep -av '^# Wavefront\|^o ' "$S/vela.$o"); then
+                    ss_ok=$((ss_ok + 1))
+                else echo "FAIL surfaceSubset $d $f $o differs"; fail=1; fi
+            done
+        done
+    done
+    echo "ok   surfaceSubset: $ss_ok selections identical (or both stop)"
+    ssd surface "faces (); $none surface { name \"cube.obj\"; outside yes; }"
+    rc=0; (cd "$S" && "$BUILD/vela" surfaceSubset surface cube.obj x.obj >/dev/null 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   surfaceSubset surface entry refused"; else echo "FAIL surfaceSubset surface entry exit code $rc"; fail=1; fi
+    # Must-fail control: VelaCFD selects one more face.
+    ssd ctl "faces (0 6); $none"
+    (cd "$S" && surfaceSubset faces cube.obj a.obj >/dev/null 2>&1 && "$BUILD/vela" surfaceSubset ctl cube.obj b.obj >/dev/null 2>&1)
+    if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
+        echo "ok   surfaceSubset_control (must-fail control failed as it should)"
+    else echo "FAIL surfaceSubset_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
 # arguments passed on) and compares the log from "Create time" on and the
 # trees (compare_trees.py). expect = pass | fail (both must stop with an
