@@ -83,6 +83,11 @@ int runSnappyHexMesh(const std::vector<std::string>&) {
     return 2;
 }
 
+// The same exact geometry (insideCells uses it).
+std::vector<char> triSurfaceCalcInside(const TriSurfaceData&, const std::vector<Vec3>&, const char* tool) {
+    io::refuse(tool, "inside/outside tests of a surface in single-precision builds (VELA_SINGLE_PRECISION)");
+}
+
 #else
 
 namespace fs = std::filesystem;
