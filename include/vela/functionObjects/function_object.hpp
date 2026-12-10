@@ -90,7 +90,8 @@ public:
     // The finite-rate chemistry (reacting solvers with the chemistry on).
     virtual const thermo::Chemistry* chemistry() const { return nullptr; }
     // The Lagrangian clouds of particle solvers (cloudInfo, vtkCloud, ...).
-    virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return {}; }
+    // Includes the clouds of function objects (icoUncoupledKinematicCloud).
+    virtual std::vector<const lagrangian::KinematicCloud*> clouds() const { return functionObjectClouds; }
     // -postProcess: fields are read from time directories, nothing is solved.
     virtual bool postProcessing() const { return false; }
     // Ends the run. now: after this time step, writing the fields
@@ -120,6 +121,8 @@ public:
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
+    // Clouds evolved by function objects (icoUncoupledKinematicCloud).
+    std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;
     // Surfaces kept by the surfaces function object (store true), as
     // "<function object>.<surface>", for surfaceFieldValue's regionType
     // functionObjectSurface: one polygon per cut cell (this processor's).

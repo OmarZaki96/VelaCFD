@@ -14,6 +14,8 @@
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
+#include "vela/lagrangian/point_interpolation.hpp"
+#include "vela/lagrangian/track_mesh.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
@@ -1656,6 +1658,40 @@ private:
     };
     std::map<std::string, Written> props_;
     std::map<std::string, std::vector<std::pair<std::string, double>>> series_;
+};
+
+// particleDistribution: normalised histograms of parcel fields.
+class ParticleDistribution : public FunctionObject {
+public:
+    ParticleDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "particleDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string cloud_, tagField_ = "none", format_;
+    std::vector<std::pair<std::string, double>> bins_;
+};
+
+// icoUncoupledKinematicCloud: a kinematic cloud (constant/<name>Properties)
+// evolved through the flow of an incompressible solver at every execute,
+// with rho from transportProperties, mu = rho nu and g from constant/g.
+class IcoUncoupledKinematicCloud : public FunctionObject {
+public:
+    IcoUncoupledKinematicCloud(Host& host, std::string name, const io::Dictionary& dict);
+    ~IcoUncoupledKinematicCloud() override;
+    std::string type() const override { return "icoUncoupledKinematicCloud"; }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    MeshGeometry geometry_;
+    std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
+    std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
+    std::unique_ptr<lagrangian::KinematicCloud> cloud_;
+    std::unique_ptr<fv::volScalarField> rho_, mu_;
+    Array<scalar> rhoP_, muP_;
+    Array<Vec3> UP_;
 };
 
 }  // namespace vela::functionObjects

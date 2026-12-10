@@ -1,1 +1,2 @@
-- Function objects `cloudInfo`, `dataCloud` and `vtkCloud` for the particle solvers' clouds, with OpenFOAM v1912's parcel `selection` (stride and field filters), matching its output files.
+- Function objects `cloudInfo`, `dataCloud`, `vtkCloud` and `particleDistribution` for the particle solvers' clouds, with OpenFOAM v1912's parcel `selection` (stride and field filters), matching its output files.
+- Function object `icoUncoupledKinematicCloud`: tracks a kinematic particle cloud through the flow of an incompressible solver such as pimpleFoam, matching OpenFOAM v1912.

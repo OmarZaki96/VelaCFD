@@ -375,6 +375,7 @@ FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
     host_.functionObjectsByName.clear();
+    host_.functionObjectClouds.clear();
 }
 
 void FunctionObjectList::execute() {
@@ -497,6 +498,7 @@ std::vector<std::string> availableTypes() {
                                   "grad",
                                   "heatTransferCoeff",
                                   "histogram",
+                                  "icoUncoupledKinematicCloud",
                                   "lambVector",
                                   "limitFields",
                                   "patchProbes",
@@ -504,6 +506,7 @@ std::vector<std::string> availableTypes() {
                                   "magSqr",
                                   "momentum",
                                   "nearWallFields",
+                                  "particleDistribution",
                                   "pressure",
                                   "probes",
                                   "processorField",
@@ -594,6 +597,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "cloudInfo") return std::make_unique<CloudInfo>(host, name, dict);
     if (type == "dataCloud") return std::make_unique<DataCloud>(host, name, dict);
     if (type == "vtkCloud") return std::make_unique<VtkCloud>(host, name, dict);
+    if (type == "particleDistribution") return std::make_unique<ParticleDistribution>(host, name, dict);
+    if (type == "icoUncoupledKinematicCloud") return std::make_unique<IcoUncoupledKinematicCloud>(host, name, dict);
     if (type == "psiSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, false);
     if (type == "rhoSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, true);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);

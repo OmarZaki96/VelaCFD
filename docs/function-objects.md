@@ -69,7 +69,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `psiReactionsSensitivityAnalysis` | `production.dat`, `consumption.dat`, `productionInt.dat`, `consumptionInt.dat` | chemFoam; [details](#mole-fractions-and-specie-reaction-rates) |
 | `XiReactionRate` | `St`, `wdot` fields | XiFoam; [details](#mole-fractions-and-specie-reaction-rates) |
 | `extractEulerianParticles` | `lagrangian/eulerianParticleCloud` | [details](#extracteulerianparticles) |
-| `cloudInfo`, `dataCloud`, `vtkCloud` | `<cloud>.dat`, `<cloud>_<index>.dat`, `<cloud>_<index>.vtp` | particle solvers; [details](#cloudinfo-datacloud-and-vtkcloud) |
+| `cloudInfo`, `dataCloud`, `vtkCloud`, `particleDistribution` | `<cloud>.dat`, `<cloud>_<index>.dat`, `<cloud>_<index>.vtp`, `<field>_<field>.xy` | particle solvers; [details](#lagrangian-clouds) |
+| `icoUncoupledKinematicCloud` | `lagrangian/<cloud>` | tracks a kinematic cloud in an incompressible solver; [details](#lagrangian-clouds) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -922,10 +923,18 @@ holds a cloud. The fallingDrops case of
 through an internal zone and out of the bottom patch) compares every cloud
 file at three times; they agree to about 1e-12.
 
-## cloudInfo, dataCloud and vtkCloud
+## Lagrangian clouds
 
-For the clouds of the particle solvers (icoUncoupledKinematicParcelFoam,
-DPMFoam, MPPICFoam, reactingParcelFoam, sprayFoam):
+`icoUncoupledKinematicCloud` (`kinematicCloud`, default kinematicCloud)
+tracks a kinematic cloud (constant/<cloud>Properties) through the flow of
+an incompressible solver such as pimpleFoam, without affecting it: rho from
+transportProperties (`rho`), mu = rho nu, g from constant/g (zero without
+it), U (and its cellPoint values) of the current step. It evolves at every
+execute and writes `lagrangian/<cloud>` with the solver's fields, as v1912.
+
+The objects below read the clouds of the particle solvers
+(icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam,
+sprayFoam) and of icoUncoupledKinematicCloud:
 
 - `cloudInfo` (`clouds`, required) writes at each write the parcel count,
   the mass in the system, the largest diameter, D10 and D32 to
@@ -942,6 +951,15 @@ DPMFoam, MPPICFoam, reactingParcelFoam, sprayFoam):
   `postProcessing/<name>/<cloud>_<timeIndex>.vtp`, keeps
   `<cloud>.vtp.series`, and records the file and fields in
   `uniform/functionObjects/functionObjectProperties`.
+- `particleDistribution` (`cloud`, `nameVsBinWidth ((field width) ...)`,
+  `setFormat` raw or csv) writes, per scalar field or vector component, the
+  histogram of the parcel values normalised as distributionModels::general
+  does (by the trapezoidal area of the bin counts plus 1e-150, so a single
+  bin gives count/1e-150) to `postProcessing/<name>/<time>/<f>_<f>.xy` or
+  `.csv`. As in v1912, `tagField` groups nothing, label fields are not
+  binned, and identical values on a bin boundary give an empty table. A
+  maximum value that is an exact multiple of the bin width (v1912 writes
+  past its bin table there) stops the run.
 
 The parcel fields are those v1912's writeObjects gives: `origProc`,
 `origId`, `active`, `typeId`, `nParticle`, `d`, `dTarget`, `U`, `rho`,
@@ -959,11 +977,13 @@ fraction and no `mass0`; spray clouds add their parcel fields.
 or their long names; vector fields test their magnitude). Decomposed runs
 are refused for dataCloud and vtkCloud.
 
-`tests/lagrangian/kinematic_validation.sh` runs all three (with stride and
-field selections, ascii and binary, cellData) on the hopper rebound case
-and `tests/lagrangian/reacting_validation.sh` on the parcelInBox droplet;
-the files and the functionObjectProperties entries are identical to
-v1912's.
+`tests/lagrangian/kinematic_validation.sh` runs cloudInfo, dataCloud,
+vtkCloud (stride and field selections, ascii and binary, cellData) and
+particleDistribution on the hopper rebound case, and
+icoUncoupledKinematicCloud in pimpleFoam on a lid-driven cavity (parcels
+~1e-14); `tests/lagrangian/reacting_validation.sh` runs the first three on
+the parcelInBox droplet. The files and the functionObjectProperties
+entries are identical to v1912's.
 
 ## Running function objects on existing results (-postProcess)
 

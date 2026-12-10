@@ -6,6 +6,10 @@
 //              into postProcessing/<name>/<start>/<cloud>.dat;
 //   dataCloud  "x y z value" of one parcel field per write into
 //              postProcessing/<name>/<cloud>_<timeIndex>.dat;
+//   particleDistribution  histograms of parcel fields (normalised as
+//              distributionModels::general) per write;
+//   icoUncoupledKinematicCloud  a kinematic cloud evolved in the flow of an
+//              incompressible solver;
 //   vtkCloud   the parcels as VTK poly data (.vtp) with their fields, a
 //              .vtp.series file and the file/fields entries of
 //              uniform/functionObjects/functionObjectProperties.
@@ -27,7 +31,9 @@
 #include <stdexcept>
 
 #include "types.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vtk_xml.hpp"
@@ -564,6 +570,209 @@ std::string VtkCloud::stateEntry() const {
         s += ";\n    }\n";
     }
     return s + "}\n";
+}
+
+// ============================================================== particleDistribution
+
+ParticleDistribution::ParticleDistribution(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    cloud_ = dict.get<std::string>("cloud");
+    const io::TokenList& t = dict.lookupStream("nameVsBinWidth");
+    // ( (name width) ... )
+    std::size_t i = 0;
+    auto punct = [&](char c) {
+        if (i >= t.size() || t[i].type != io::Token::Type::Punctuation || t[i].punct != c)
+            throw std::runtime_error(dict.path() + "/nameVsBinWidth: expected ((name width) ...)");
+        ++i;
+    };
+    if (i < t.size() && t[i].type == io::Token::Type::Label) ++i;  // optional size
+    punct('(');
+    while (i < t.size() && !(t[i].type == io::Token::Type::Punctuation && t[i].punct == ')')) {
+        punct('(');
+        if (i + 1 >= t.size() || (t[i].type != io::Token::Type::Word && t[i].type != io::Token::Type::String))
+            throw std::runtime_error(dict.path() + "/nameVsBinWidth: expected a field name");
+        const std::string n = t[i].text;
+        const io::Token& w = t[i + 1];
+        const double v = w.type == io::Token::Type::Label ? double(w.labelValue) : w.scalarValue;
+        i += 2;
+        punct(')');
+        bins_.push_back({n, v});
+    }
+    punct(')');
+    dict.readIfPresent("tagField", tagField_);
+    format_ = dict.get<std::string>("setFormat");
+    if (format_ != "raw" && format_ != "csv")
+        io::refuse("functionObjects", dict.path() + ": particleDistribution setFormat " + format_ +
+                                          " (raw and csv are implemented)");
+    host.log() << type() << " " << name_ << " output:\n    Processing cloud : " << cloud_ << "\n\n";
+}
+
+void ParticleDistribution::write() {
+    if (log_) host_.log() << type() << " " << name_ << " output:\n";
+    const lagrangian::KinematicCloud* cloud = nullptr;
+    for (auto* c : host_.clouds())
+        if (c->name() == cloud_) cloud = c;
+    if (!cloud) {
+        io::notices().ignored(dict_.sourceName(), dict_.path() + "/cloud", "no cloud " + cloud_ + " in this run");
+        return;
+    }
+    const auto o = cloud->objects();
+    // v1912: a scalar tagField is looked up as a label field (fatal); any
+    // other tagField is found but its grouping is discarded (shadowed).
+    for (const auto& [k, v] : o.scalars)
+        if (k == tagField_)
+            throw std::runtime_error("particleDistribution " + name_ + ": tagField " + tagField_ +
+                                     " is a scalar field, which OpenFOAM v1912 looks up as a label field and stops");
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    const int P = host_.caseRef().control().writePrecision;
+    auto generate = [&](const std::string& fName, const std::vector<double>& field, double binWidth) {
+        if (field.empty()) return;
+        // distributionModels::general(sampleData, binWidth, rndGen).
+        double minV = 1e300, maxV = -1e300;
+        for (double x : field) {
+            minV = std::min(minV, x);
+            maxV = std::max(maxV, x);
+        }
+        const auto bin0 = static_cast<std::int32_t>(std::floor(minV / binWidth));
+        const auto bin1 = static_cast<std::int32_t>(std::ceil(maxV / binWidth));
+        const std::int32_t nEntries = bin1 - bin0;
+        std::vector<double> x, y;
+        if (nEntries == 0) {
+            if (log_) host_.log() << "    (" << fName << ": zero bins generated)\n";
+        } else {
+            x.resize(static_cast<std::size_t>(nEntries));
+            y.assign(static_cast<std::size_t>(nEntries), 0.0);
+            for (std::int32_t b = 0; b < nEntries; ++b) x[static_cast<std::size_t>(b)] = (bin0 + b) * binWidth;
+            for (double v : field) {
+                const auto b = static_cast<std::int32_t>(std::floor(v / binWidth)) - bin0;
+                if (b < 0 || b >= nEntries)
+                    throw std::runtime_error("particleDistribution " + name_ + ": " + fName + " = " + ofNum(v, 17) +
+                                             " is a multiple of the bin width " + ofNum(binWidth, 17) +
+                                             " at the top of the range: OpenFOAM v1912 writes past its bin table "
+                                             "there (choose another bin width)");
+                y[static_cast<std::size_t>(b)] += 1;
+            }
+            // general::initialise (normalisation by the trapezoidal area).
+            constexpr double eps = 1e-150;  // ROOTVSMALL
+            std::vector<double> integral(x.size(), 0.0);
+            for (std::size_t i = 1; i < x.size(); ++i) {
+                const double k = (y[i] - y[i - 1]) / (x[i] - x[i - 1] + eps);
+                const double d = y[i - 1] - k * x[i - 1];
+                const double y1 = x[i] * (0.5 * k * x[i] + d);
+                const double y0 = x[i - 1] * (0.5 * k * x[i - 1] + d);
+                const double area = y1 - y0;
+                integral[i] = area + integral[i - 1];
+            }
+            const double sumArea = integral.back();
+            for (double& v : y) v /= sumArea + eps;
+        }
+        fs::create_directories(dir);
+        const std::string base = fName + "_" + fName;
+        const fs::path out = dir / (base + (format_ == "csv" ? ".csv" : ".xy"));
+        if (log_) host_.log() << "    Writing distribution of " << fName << " to \"" << out.string() << "\"\n";
+        std::ofstream os(out);
+        if (format_ == "csv") os << "x," << fName << "\n";
+        const char* sep = format_ == "csv" ? "," : " \t";
+        for (std::size_t i = 0; i < x.size(); ++i) os << ofNum(x[i], P) << sep << ofNum(y[i], P) << "\n";
+    };
+    for (const auto& [field, width] : bins_) {
+        bool ok = false;
+        for (const auto& [k, v] : o.scalars)
+            if (!ok && k == field) {
+                generate(field, v, width);
+                ok = true;
+            }
+        for (const auto& [k, v] : o.vectors)
+            if (!ok && k == field) {
+                const char* cmpt[] = {"x", "y", "z"};
+                for (int c = 0; c < 3; ++c) {
+                    std::vector<double> comp;
+                    for (const Vec3& u : v) comp.push_back(c == 0 ? u.x : c == 1 ? u.y : u.z);
+                    generate(field + cmpt[c], comp, width);
+                }
+                ok = true;
+            }
+        if (!ok && log_)
+            host_.log() << "    Unable to find field " << field << " in the " << cloud_ << " cloud database\n";
+    }
+}
+
+// ============================================================== icoUncoupledKinematicCloud
+
+IcoUncoupledKinematicCloud::IcoUncoupledKinematicCloud(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": icoUncoupledKinematicCloud in decomposed runs");
+    if (host.compressible() || host.nuIsField())
+        io::refuse("functionObjects", dict.path() +
+                                          ": icoUncoupledKinematicCloud needs an incompressible solver with a "
+                                          "Newtonian transportProperties (singlePhaseTransportModel)");
+    if (dict.getOrDefault<std::string>("U", "U") != "U")
+        io::refuse("functionObjects", dict.path() + "/U: only the solver's velocity U");
+    const std::string cloudName = dict.getOrDefault<std::string>("kinematicCloud", "kinematicCloud");
+    const io::Case& c = host.caseRef();
+    io::ParseOptions po;
+    po.caseDir = c.dir();
+    // rho of constant/transportProperties (the solver reads nu from it).
+    const std::string tpFile = c.constantDir() + "/transportProperties";
+    static io::Dictionary tp;
+    tp = io::readDictionary(tpFile, po);
+    io::notices().watch(tp, tpFile, {});
+    const scalar rho = fv::options_detail::readDimensionedScalar(tp, "rho");
+    // g: constant/g if present, else zero (meshObjects::gravity).
+    Vec3 g{};
+    const std::string gFile = c.constantDir() + "/g";
+    if (io::fileExists(gFile)) {
+        static io::Dictionary gd;
+        gd = io::readDictionary(gFile, po);
+        io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
+        g = gd.get<Vec3>("value");
+    }
+    const fv::FvContext& ctx = host.context();
+    rho_ = std::make_unique<fv::volScalarField>(ctx, "rho", rho, "calculated");
+    mu_ = std::make_unique<fv::volScalarField>(ctx, "mu", rho * host.nu(), "calculated");
+    geometry_ = computeGeometry(host.polyMesh());
+    trackMesh_ = std::make_unique<lagrangian::TrackMesh>(host.polyMesh(), geometry_);
+    cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName, c, *trackMesh_, g, host.log());
+    cloud_->readRestart(c.dataDir() + "/" + host.fileStartTimeName());
+    if (const std::string un = cloud_->collisionUName(); !un.empty() && un != "U")
+        io::refuse("pairCollisionCoeffs", "constant/" + cloudName + "Properties: pairCollisionCoeffs U " + un);
+    const fv::volVectorField& U = host.U();
+    cloud_->setCarrier(&rho_->internal(), &U.internal(), &mu_->internal(), &U.boundary());
+    if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
+        pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(host.polyMesh(), geometry_);
+        if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())
+            io::refuse("interpolationSchemes",
+                       "cellPoint interpolation of U on a mesh with symmetry or wedge patches (point constraints) "
+                       "is not supported yet");
+        if (cloud_->needsPointValues("rho")) pointInterp_->interpolate(rho_->internal(), rho_->boundary(), rhoP_);
+        if (cloud_->needsPointValues("mu")) pointInterp_->interpolate(mu_->internal(), mu_->boundary(), muP_);
+    }
+    host.functionObjectClouds.push_back(cloud_.get());
+}
+
+IcoUncoupledKinematicCloud::~IcoUncoupledKinematicCloud() {
+    auto& v = host_.functionObjectClouds;
+    v.erase(std::remove(v.begin(), v.end(), cloud_.get()), v.end());
+}
+
+void IcoUncoupledKinematicCloud::execute() {
+    // The carrier of this time step (U changes; the point values with it).
+    const fv::volVectorField& U = host_.U();
+    cloud_->setCarrier(&rho_->internal(), &U.internal(), &mu_->internal(), &U.boundary());
+    if (pointInterp_) {
+        if (cloud_->needsPointValues("U")) pointInterp_->interpolate(U.internal(), U.boundary(), UP_);
+        cloud_->setPointValues(rhoP_.size() ? &rhoP_ : nullptr, UP_.size() ? &UP_ : nullptr,
+                               muP_.size() ? &muP_ : nullptr);
+    }
+    cloud_->evolve(host_.time(), host_.deltaT());
+}
+
+// The cloud is written with the solver's fields (OpenFOAM writes it as a
+// registered object at the write time).
+std::vector<io::FieldData> IcoUncoupledKinematicCloud::writeData() const {
+    cloud_->write(host_.caseRef().dataDir() + "/" + host_.timeName(), host_.caseRef().control().writePrecision);
+    return {};
 }
 
 }  // namespace vela::functionObjects
