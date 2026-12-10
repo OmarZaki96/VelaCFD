@@ -31,6 +31,10 @@ io::FieldData areaFieldData(const AreaField<T>& f);
 io::FieldData edgeFieldData(const FaMesh& mesh, const std::string& name, const io::DimensionSet& dims,
                             const std::vector<double>& values);
 
+// Reads <time>/<name> as an edgeScalarField (nEdges values) when the file
+// exists (READ_IF_PRESENT); false when it does not.
+bool readEdgeScalarField(const std::string& dataDir, const std::string& time, const std::string& name,
+                         const FaMesh& mesh, std::vector<double>& values);
 // A volume field created as `mesh, dimensioned(Zero)` (calculated patches,
 // constraint patches by type), its boundary values on the area faces set
 // from `area` (volSurfaceMapping::mapToVolume).

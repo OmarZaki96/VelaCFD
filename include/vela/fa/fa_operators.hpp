@@ -9,6 +9,7 @@
 // operation so results match OpenFOAM to round-off.
 #pragma once
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,105 @@ struct FaMatrix {
         const FaMesh& m = *psi->mesh;
         for (std::size_t i = 0; i < source.size(); ++i) source[i] = source[i] - m.S[i] * su[i];
     }
+    // fam == su: source += S*su.
+    void addEqSu(const std::vector<T>& su) {
+        const FaMesh& m = *psi->mesh;
+        for (std::size_t i = 0; i < source.size(); ++i) source[i] = source[i] + m.S[i] * su[i];
+    }
+    // fam::Sp(sp, psi) added: diag += S*sp.
+    void addSp(const std::vector<double>& sp) {
+        const FaMesh& m = *psi->mesh;
+        for (std::size_t i = 0; i < diag.size(); ++i) diag[i] += m.S[i] * sp[i];
+    }
+    // faMatrix::relax(alpha): diagonal dominance through the boundary
+    // internal coefficients, then under-relaxation of the diagonal.
+    void relax(double alpha) {
+        if (alpha <= 0) return;
+        const FaMesh& m = *psi->mesh;
+        const std::size_t ni = upper.size();
+        std::vector<double> D0 = diag;
+        std::vector<double> sumOff(diag.size(), 0.0);
+        for (std::size_t e = 0; e < ni; ++e) {
+            sumOff[static_cast<std::size_t>(m.neighbour[e])] += std::fabs(lower[e]);
+            sumOff[static_cast<std::size_t>(m.owner[e])] += std::fabs(upper[e]);
+        }
+        for (std::size_t p = 0; p < psi->bf.size(); ++p) {
+            if (psi->bf[p].kind == BcKind::Empty) continue;
+            for (std::size_t i = 0; i < psi->bf[p].value.size(); ++i) {
+                const std::size_t e = psi->edgeOf(p, i);
+                const std::size_t c = static_cast<std::size_t>(m.owner[e]);
+                T& ic = internalCoeffs[e - ni];
+                const T ic0 = ic;
+                ic = cmptMag(ic);
+                sumOff[c] -= cmptMin(ic);
+                ic = ic / alpha;
+                source[c] = source[c] + cmptMultiply(ic - ic0, psi->internal[c]);
+            }
+        }
+        for (std::size_t i = 0; i < diag.size(); ++i) {
+            diag[i] = diag[i] > sumOff[i] ? diag[i] : sumOff[i];
+            diag[i] /= alpha;
+        }
+        for (std::size_t i = 0; i < diag.size(); ++i) source[i] = source[i] + (diag[i] - D0[i]) * psi->internal[i];
+    }
+    // faMatrix::A(): (diag + cmptAv(internalCoeffs))/S.
+    std::vector<double> A() const {
+        const FaMesh& m = *psi->mesh;
+        std::vector<double> d = diag;
+        const std::size_t ni = upper.size();
+        for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
+            d[static_cast<std::size_t>(m.owner[e])] += cmptAv(internalCoeffs[e - ni]);
+        for (std::size_t i = 0; i < d.size(); ++i) d[i] = d[i] / m.S[i];
+        return d;
+    }
+    // faMatrix::H(): off-diagonal and source contributions, / S.
+    std::vector<T> H() const {
+        const FaMesh& m = *psi->mesh;
+        const std::size_t ni = upper.size();
+        const std::size_t ne = static_cast<std::size_t>(m.nEdges());
+        std::vector<T> h(diag.size(), zeroValue<T>());
+        for (int c = 0; c < nComponents<T>(); ++c) {
+            std::vector<double> bd(diag.size(), 0.0);
+            for (std::size_t e = ni; e < ne; ++e)
+                bd[static_cast<std::size_t>(m.owner[e])] += component(internalCoeffs[e - ni], c);
+            for (double& x : bd) x = -x;
+            for (std::size_t e = ni; e < ne; ++e)
+                bd[static_cast<std::size_t>(m.owner[e])] += cmptAv(internalCoeffs[e - ni]);
+            for (std::size_t i = 0; i < h.size(); ++i) component(h[i], c) = bd[i] * component(psi->internal[i], c);
+        }
+        std::vector<T> lh(diag.size(), zeroValue<T>());
+        for (std::size_t e = 0; e < ni; ++e) {
+            const std::size_t l = static_cast<std::size_t>(m.owner[e]);
+            const std::size_t u = static_cast<std::size_t>(m.neighbour[e]);
+            lh[u] = lh[u] - lower[e] * psi->internal[l];
+            lh[l] = lh[l] - upper[e] * psi->internal[u];
+        }
+        for (std::size_t i = 0; i < h.size(); ++i) h[i] = h[i] + (lh[i] + source[i]);
+        for (std::size_t e = ni; e < ne; ++e) {
+            const std::size_t c = static_cast<std::size_t>(m.owner[e]);
+            h[c] = h[c] + boundaryCoeffs[e - ni];
+        }
+        for (std::size_t i = 0; i < h.size(); ++i) h[i] = h[i] / m.S[i];
+        return h;
+    }
+    // faMatrix::flux() (no face-flux correction): upper psi_N - lower psi_P
+    // inside, internalCoeffs psi_P - boundaryCoeffs on the boundary.
+    EdgeField<T> flux() const {
+        const FaMesh& m = *psi->mesh;
+        const std::size_t ni = upper.size();
+        EdgeField<T> f(static_cast<std::size_t>(m.nEdges()), zeroValue<T>());
+        for (std::size_t e = 0; e < ni; ++e)
+            f[e] = upper[e] * psi->internal[static_cast<std::size_t>(m.neighbour[e])] -
+                   lower[e] * psi->internal[static_cast<std::size_t>(m.owner[e])];
+        for (std::size_t p = 0; p < psi->bf.size(); ++p) {
+            if (psi->bf[p].kind == BcKind::Empty) continue;
+            for (std::size_t i = 0; i < psi->bf[p].value.size(); ++i) {
+                const std::size_t e = psi->edgeOf(p, i);
+                f[e] = cmptMultiply(internalCoeffs[e - ni], psi->pif(p, i)) - boundaryCoeffs[e - ni];
+            }
+        }
+        return f;
+    }
     // Solves; psi is updated and its boundary conditions evaluated.
     std::vector<linalg::SolverPerformance> solve(const linalg::SolverControls& controls);
 };
@@ -96,8 +196,9 @@ EdgeField<T> interpolate(const AreaField<T>& f, const std::vector<double>& w) {
     EdgeField<T> r(static_cast<std::size_t>(m.nEdges()));
     for (std::size_t e = 0; e < static_cast<std::size_t>(m.nInternalEdges()); ++e) {
         const auto& tt = m.transforms[e];
-        r[e] = transform(transposed(tt[0]), w[e] * transform(tt[1], f.internal[static_cast<std::size_t>(m.owner[e])]) +
-                                                (1 - w[e]) * transform(tt[2], f.internal[static_cast<std::size_t>(m.neighbour[e])]));
+        r[e] = transform(transposed(tt[0]),
+                         w[e] * transform(tt[1], f.internal[static_cast<std::size_t>(m.owner[e])]) +
+                             (1 - w[e]) * transform(tt[2], f.internal[static_cast<std::size_t>(m.neighbour[e])]));
     }
     for (std::size_t p = 0; p < f.bf.size(); ++p)
         for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) r[f.edgeOf(p, i)] = f.bf[p].value[i];
@@ -132,6 +233,31 @@ AreaField<P3> gaussGrad(const AreaField<double>& f);
 // correctedLnGrad::correction: corrVecs & interpolate(grad f).
 EdgeField<double> lnGradCorrection(const AreaField<double>& f);
 
+// fac::grad (Gauss linear) of a scalar field: the Gauss gradient projected
+// onto the surface (internal values; the boundary is zeroGradient).
+std::vector<P3> facGrad(const AreaField<double>& f);
+// fac::lnGrad with the corrected (or uncorrected) scheme, on every edge.
+EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected);
+// fac::laplacian(f) (Gauss linear [un]corrected): internal values.
+std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected);
+// fac::average(f) = average(linearEdgeInterpolate(f)): internal values.
+std::vector<double> facAverage(const AreaField<double>& f);
+
+// Convection interpolation schemes of finiteArea (div terms): linear,
+// upwind and the NVD schemes Gamma k and linearUpwind.
+struct ConvectionScheme {
+    enum class Kind { Linear, Upwind, Gamma, LinearUpwind } kind = Kind::Linear;
+    double k = 0;  // Gamma: max(k/2, SMALL)
+};
+// Parses "Gauss <scheme ...>"; refuses (io::refuse) other schemes.
+ConvectionScheme parseConvectionScheme(const std::string& text, const std::string& term, const char* app);
+// The scheme's interpolation weights for psi transported by `flux` (NVD
+// schemes limit on psi, or on magSqr(psi) for vectors).
+std::vector<double> convectionWeights(const ConvectionScheme& s, const EdgeField<double>& flux,
+                                      const AreaField<double>& psi);
+std::vector<double> convectionWeights(const ConvectionScheme& s, const EdgeField<double>& flux,
+                                      const AreaField<P3>& psi);
+
 // ---- implicit (fam) ----------------------------------------------------------
 
 // Euler fam::ddt(psi): diag S/dt, source S/dt psi.oldTime.
@@ -143,6 +269,20 @@ FaMatrix<T> famDdtEuler(AreaField<T>& psi, double deltaT) {
     for (std::size_t i = 0; i < a.diag.size(); ++i) {
         a.diag[i] = rDeltaT * m.S[i];
         a.source[i] = rDeltaT * psi.oldInternal[i] * m.S[i];
+    }
+    return a;
+}
+
+// Euler fam::ddt(rho, psi): diag S rho/dt, source S rho.oldTime psi.oldTime/dt.
+template <class T>
+FaMatrix<T> famDdtEuler(const std::vector<double>& rho, const std::vector<double>& rhoOld, AreaField<T>& psi,
+                        double deltaT) {
+    FaMatrix<T> a(psi);
+    const FaMesh& m = *psi.mesh;
+    const double rDeltaT = 1.0 / deltaT;
+    for (std::size_t i = 0; i < a.diag.size(); ++i) {
+        a.diag[i] = rDeltaT * rho[i] * m.S[i];
+        a.source[i] = rDeltaT * rhoOld[i] * psi.oldInternal[i] * m.S[i];
     }
     return a;
 }

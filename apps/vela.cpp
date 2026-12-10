@@ -118,6 +118,7 @@ enum class Kind {
     chem,
     surfactant,
     sphereSurfactant,
+    liquidFilm,
     compressibleInter,
     compressibleMultiphaseInter,
     fire,
@@ -269,6 +270,7 @@ const std::vector<Application> applications = {
     {"chemFoam", Kind::chem, "single-cell chemistry at constant pressure or volume (initialConditions)"},
     {"surfactantFoam", Kind::surfactant, "finite-area passive scalar transport on a surface (constant/faMesh)"},
     {"sphereSurfactantFoam", Kind::sphereSurfactant, "surfactantFoam on a sphere with a set flow (constant/faMesh)"},
+    {"liquidFilmFoam", Kind::liquidFilm, "finite-area thin liquid film driven by gravity and surface tension"},
     {"fireFoam", Kind::fire,
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
@@ -677,6 +679,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SurfactantSolver>(o, label.c_str());
             case Kind::sphereSurfactant:
                 return apps::runSolver<solvers::SphereSurfactantSolver>(o, label.c_str());
+            case Kind::liquidFilm:
+                return apps::runSolver<solvers::LiquidFilmSolver>(o, label.c_str());
             case Kind::fire:
                 return apps::runSolver<solvers::FireSolver>(o, label.c_str());
             case Kind::inter:

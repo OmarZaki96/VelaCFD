@@ -60,19 +60,39 @@ inline P3 cmptMultiply(const P3& a, const P3& b) { return {a[0] * b[0], a[1] * b
 template <class T>
 T zeroValue();
 template <>
-inline double zeroValue<double>() { return 0.0; }
+inline double zeroValue<double>() {
+    return 0.0;
+}
 template <>
-inline P3 zeroValue<P3>() { return {0, 0, 0}; }
+inline P3 zeroValue<P3>() {
+    return {0, 0, 0};
+}
 template <class T>
 constexpr int nComponents();
 template <>
-constexpr int nComponents<double>() { return 1; }
+constexpr int nComponents<double>() {
+    return 1;
+}
 template <>
-constexpr int nComponents<P3>() { return 3; }
+constexpr int nComponents<P3>() {
+    return 3;
+}
 inline double& component(double& v, int) { return v; }
 inline double component(const double& v, int) { return v; }
 inline double& component(P3& v, int d) { return v[static_cast<std::size_t>(d)]; }
 inline double component(const P3& v, int d) { return v[static_cast<std::size_t>(d)]; }
 inline double cmptMultiply(double a, double b) { return a * b; }
+inline double cmptMag(double a) { return std::fabs(a); }
+inline P3 cmptMag(const P3& a) { return {std::fabs(a[0]), std::fabs(a[1]), std::fabs(a[2])}; }
+inline double cmptMin(double a) { return a; }
+inline double cmptMin(const P3& a) {
+    double m = a[0];
+    m = a[1] < m ? a[1] : m;
+    m = a[2] < m ? a[2] : m;
+    return m;
+}
+// OpenFOAM cmptAv: ((x + y) + z)/3.
+inline double cmptAv(double a) { return a; }
+inline double cmptAv(const P3& a) { return (a[0] + a[1] + a[2]) / 3; }
 
 }  // namespace vela::fa

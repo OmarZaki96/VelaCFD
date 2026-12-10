@@ -70,6 +70,7 @@ public:
     std::vector<P3> Ne;         // edge normals
     std::vector<P3> pointNormals;
     std::vector<double> weights;      // owner weight (1 on boundary edges)
+    std::vector<double> lPN;          // owner-neighbour distance (internal edges)
     std::vector<double> deltaCoeffs;  // 1/distance
     std::vector<P3> corrVecs;         // non-orthogonal correction (empty when orthogonal)
     std::vector<P3> skewCorr;         // skew correction (empty when not skew)

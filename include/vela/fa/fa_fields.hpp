@@ -50,8 +50,8 @@ public:
         for (const FaPatch& p : m.patches) {
             PatchField<T> pf;
             pf.kind = p.type == "empty" ? BcKind::Empty : (p.type == "symmetry" ? BcKind::Symmetry : kind);
-            pf.type = pf.kind == BcKind::Symmetry ? "symmetry"
-                      : pf.kind == BcKind::Empty  ? "empty"
+            pf.type = pf.kind == BcKind::Symmetry       ? "symmetry"
+                      : pf.kind == BcKind::Empty        ? "empty"
                       : pf.kind == BcKind::ZeroGradient ? "zeroGradient"
                                                         : "calculated";
             pf.value.assign(static_cast<std::size_t>(p.size()), v);
@@ -104,21 +104,21 @@ public:
             PatchField<T>& pf = bf[p];
             const std::size_t n = pf.value.size();
             switch (pf.kind) {
-            case BcKind::ZeroGradient:
-                for (std::size_t i = 0; i < n; ++i) pf.value[i] = pif(p, i);
-                break;
-            case BcKind::Mixed:
-            case BcKind::InletOutlet:
-                for (std::size_t i = 0; i < n; ++i) {
-                    const double f = pf.valueFraction[i];
-                    pf.value[i] = f * pf.refValue[i] + (1.0 - f) * (pif(p, i) + pf.refGrad[i] / dc(p, i));
-                }
-                break;
-            case BcKind::Symmetry:
-                for (std::size_t i = 0; i < n; ++i) pf.value[i] = symmetryValue(p, i);
-                break;
-            default:
-                break;
+                case BcKind::ZeroGradient:
+                    for (std::size_t i = 0; i < n; ++i) pf.value[i] = pif(p, i);
+                    break;
+                case BcKind::Mixed:
+                case BcKind::InletOutlet:
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const double f = pf.valueFraction[i];
+                        pf.value[i] = f * pf.refValue[i] + (1.0 - f) * (pif(p, i) + pf.refGrad[i] / dc(p, i));
+                    }
+                    break;
+                case BcKind::Symmetry:
+                    for (std::size_t i = 0; i < n; ++i) pf.value[i] = symmetryValue(p, i);
+                    break;
+                default:
+                    break;
             }
             pf.updated = false;
         }
@@ -130,12 +130,21 @@ public:
         std::vector<T> r(pf.value.size());
         for (std::size_t i = 0; i < r.size(); ++i) {
             switch (pf.kind) {
-            case BcKind::FixedValue: r[i] = zeroValue<T>(); break;
-            case BcKind::ZeroGradient: r[i] = one(); break;
-            case BcKind::Mixed:
-            case BcKind::InletOutlet: r[i] = one() * (1.0 - pf.valueFraction[i]); break;
-            case BcKind::Symmetry: r[i] = minus(one(), transformDiag(p, i)); break;
-            default: notCoeffs(p);
+                case BcKind::FixedValue:
+                    r[i] = zeroValue<T>();
+                    break;
+                case BcKind::ZeroGradient:
+                    r[i] = one();
+                    break;
+                case BcKind::Mixed:
+                case BcKind::InletOutlet:
+                    r[i] = one() * (1.0 - pf.valueFraction[i]);
+                    break;
+                case BcKind::Symmetry:
+                    r[i] = minus(one(), transformDiag(p, i));
+                    break;
+                default:
+                    notCoeffs(p);
             }
         }
         return r;
@@ -145,18 +154,23 @@ public:
         std::vector<T> r(pf.value.size());
         for (std::size_t i = 0; i < r.size(); ++i) {
             switch (pf.kind) {
-            case BcKind::FixedValue: r[i] = pf.value[i]; break;
-            case BcKind::ZeroGradient: r[i] = zeroValue<T>(); break;
-            case BcKind::Mixed:
-            case BcKind::InletOutlet: {
-                const double f = pf.valueFraction[i];
-                r[i] = f * pf.refValue[i] + (1.0 - f) * pf.refGrad[i] / dc(p, i);
-                break;
-            }
-            case BcKind::Symmetry:
-                r[i] = minus(pf.value[i], cmptMultiply(minus(one(), transformDiag(p, i)), pif(p, i)));
-                break;
-            default: notCoeffs(p);
+                case BcKind::FixedValue:
+                    r[i] = pf.value[i];
+                    break;
+                case BcKind::ZeroGradient:
+                    r[i] = zeroValue<T>();
+                    break;
+                case BcKind::Mixed:
+                case BcKind::InletOutlet: {
+                    const double f = pf.valueFraction[i];
+                    r[i] = f * pf.refValue[i] + (1.0 - f) * pf.refGrad[i] / dc(p, i);
+                    break;
+                }
+                case BcKind::Symmetry:
+                    r[i] = minus(pf.value[i], cmptMultiply(minus(one(), transformDiag(p, i)), pif(p, i)));
+                    break;
+                default:
+                    notCoeffs(p);
             }
         }
         return r;
@@ -166,12 +180,21 @@ public:
         std::vector<T> r(pf.value.size());
         for (std::size_t i = 0; i < r.size(); ++i) {
             switch (pf.kind) {
-            case BcKind::FixedValue: r[i] = -one() * dc(p, i); break;
-            case BcKind::ZeroGradient: r[i] = zeroValue<T>(); break;
-            case BcKind::Mixed:
-            case BcKind::InletOutlet: r[i] = -one() * pf.valueFraction[i] * dc(p, i); break;
-            case BcKind::Symmetry: r[i] = symmetryGradInternal(p, i); break;
-            default: notCoeffs(p);
+                case BcKind::FixedValue:
+                    r[i] = -one() * dc(p, i);
+                    break;
+                case BcKind::ZeroGradient:
+                    r[i] = zeroValue<T>();
+                    break;
+                case BcKind::Mixed:
+                case BcKind::InletOutlet:
+                    r[i] = -one() * pf.valueFraction[i] * dc(p, i);
+                    break;
+                case BcKind::Symmetry:
+                    r[i] = symmetryGradInternal(p, i);
+                    break;
+                default:
+                    notCoeffs(p);
             }
         }
         return r;
@@ -181,18 +204,23 @@ public:
         std::vector<T> r(pf.value.size());
         for (std::size_t i = 0; i < r.size(); ++i) {
             switch (pf.kind) {
-            case BcKind::FixedValue: r[i] = dc(p, i) * pf.value[i]; break;
-            case BcKind::ZeroGradient: r[i] = zeroValue<T>(); break;
-            case BcKind::Mixed:
-            case BcKind::InletOutlet: {
-                const double f = pf.valueFraction[i];
-                r[i] = f * dc(p, i) * pf.refValue[i] + (1.0 - f) * pf.refGrad[i];
-                break;
-            }
-            case BcKind::Symmetry:
-                r[i] = minus(snGrad(p, i), cmptMultiply(symmetryGradInternal(p, i), pif(p, i)));
-                break;
-            default: notCoeffs(p);
+                case BcKind::FixedValue:
+                    r[i] = dc(p, i) * pf.value[i];
+                    break;
+                case BcKind::ZeroGradient:
+                    r[i] = zeroValue<T>();
+                    break;
+                case BcKind::Mixed:
+                case BcKind::InletOutlet: {
+                    const double f = pf.valueFraction[i];
+                    r[i] = f * dc(p, i) * pf.refValue[i] + (1.0 - f) * pf.refGrad[i];
+                    break;
+                }
+                case BcKind::Symmetry:
+                    r[i] = minus(snGrad(p, i), cmptMultiply(symmetryGradInternal(p, i), pif(p, i)));
+                    break;
+                default:
+                    notCoeffs(p);
             }
         }
         return r;
@@ -200,14 +228,17 @@ public:
     T snGrad(std::size_t p, std::size_t i) const {
         const PatchField<T>& pf = bf[p];
         switch (pf.kind) {
-        case BcKind::ZeroGradient: return zeroValue<T>();
-        case BcKind::Mixed:
-        case BcKind::InletOutlet: {
-            const double f = pf.valueFraction[i];
-            return f * (pf.refValue[i] - pif(p, i)) * dc(p, i) + (1.0 - f) * pf.refGrad[i];
-        }
-        case BcKind::Symmetry: return symmetrySnGrad(p, i);
-        default: return (pf.value[i] - pif(p, i)) * dc(p, i);  // faPatchField::snGrad
+            case BcKind::ZeroGradient:
+                return zeroValue<T>();
+            case BcKind::Mixed:
+            case BcKind::InletOutlet: {
+                const double f = pf.valueFraction[i];
+                return f * (pf.refValue[i] - pif(p, i)) * dc(p, i) + (1.0 - f) * pf.refGrad[i];
+            }
+            case BcKind::Symmetry:
+                return symmetrySnGrad(p, i);
+            default:
+                return (pf.value[i] - pif(p, i)) * dc(p, i);  // faPatchField::snGrad
         }
     }
 
@@ -236,11 +267,17 @@ private:
 };
 
 template <>
-inline double AreaField<double>::one() { return 1.0; }
+inline double AreaField<double>::one() {
+    return 1.0;
+}
 template <>
-inline P3 AreaField<P3>::one() { return {1.0, 1.0, 1.0}; }
+inline P3 AreaField<P3>::one() {
+    return {1.0, 1.0, 1.0};
+}
 template <>
-inline double AreaField<double>::transformDiag(std::size_t, std::size_t) const { return 1.0; }
+inline double AreaField<double>::transformDiag(std::size_t, std::size_t) const {
+    return 1.0;
+}
 template <>
 inline P3 AreaField<P3>::transformDiag(std::size_t p, std::size_t i) const {
     const P3 n = nHat(p, i);
@@ -256,21 +293,27 @@ inline T33 reflection(const P3& n) {
     return t;
 }
 template <>
-inline double AreaField<double>::symmetryValue(std::size_t p, std::size_t i) const { return pif(p, i); }
+inline double AreaField<double>::symmetryValue(std::size_t p, std::size_t i) const {
+    return pif(p, i);
+}
 template <>
 inline P3 AreaField<P3>::symmetryValue(std::size_t p, std::size_t i) const {
     const P3 v = pif(p, i);
     return (v + transform(reflection(nHat(p, i)), v)) / 2.0;
 }
 template <>
-inline double AreaField<double>::symmetrySnGrad(std::size_t, std::size_t) const { return 0.0; }
+inline double AreaField<double>::symmetrySnGrad(std::size_t, std::size_t) const {
+    return 0.0;
+}
 template <>
 inline P3 AreaField<P3>::symmetrySnGrad(std::size_t p, std::size_t i) const {
     const P3 v = pif(p, i);
     return (transform(reflection(nHat(p, i)), v) - v) * (dc(p, i) / 2.0);
 }
 template <>
-inline double AreaField<double>::symmetryGradInternal(std::size_t, std::size_t) const { return 0.0; }
+inline double AreaField<double>::symmetryGradInternal(std::size_t, std::size_t) const {
+    return 0.0;
+}
 template <>
 inline P3 AreaField<P3>::symmetryGradInternal(std::size_t p, std::size_t i) const {
     return -dc(p, i) * transformDiag(p, i);

@@ -7,11 +7,11 @@
 #include <filesystem>
 #include <stdexcept>
 
+#include "../utilities/primitive_patch.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
-#include "../utilities/primitive_patch.hpp"
 
 namespace fs = std::filesystem;
 
@@ -19,9 +19,7 @@ namespace vela::fa {
 
 namespace {
 
-[[noreturn]] void unsupported(const std::string& what) {
-    throw std::runtime_error("finiteArea: unsupported: " + what);
-}
+[[noreturn]] void unsupported(const std::string& what) { throw std::runtime_error("finiteArea: unsupported: " + what); }
 
 T33 frame(const P3& E, const P3& from, const P3& n, bool fromE) {
     P3 il = fromE ? E - from : from - E;
@@ -40,7 +38,8 @@ FaMesh::FaMesh(const std::vector<P3>& meshPointCoords, const std::vector<std::ve
     const utilities::PrimitivePatch pp(areaFaces);
     meshPoints = pp.meshPoints;
     points.resize(meshPoints.size());
-    for (std::size_t i = 0; i < meshPoints.size(); ++i) points[i] = meshPointCoords[static_cast<std::size_t>(meshPoints[i])];
+    for (std::size_t i = 0; i < meshPoints.size(); ++i)
+        points[i] = meshPointCoords[static_cast<std::size_t>(meshPoints[i])];
     faces = pp.localFaces;
     ppEdges = pp.edges;
     nPpInternalEdges = pp.nInternalEdges;
@@ -135,9 +134,11 @@ void FaMesh::calcPointNormals() {
                     else if (curLabel != -1)
                         seq.push_back(mp);
                 }
-                for (long i = 0; i < curLabel; ++i) seq.push_back(cur.meshPoints[static_cast<std::size_t>(loop[static_cast<std::size_t>(i)])]);
+                for (long i = 0; i < curLabel; ++i)
+                    seq.push_back(cur.meshPoints[static_cast<std::size_t>(loop[static_cast<std::size_t>(i)])]);
                 for (std::size_t i = 0; i + 1 < seq.size(); ++i)
-                    contribution(p, points[static_cast<std::size_t>(seq[i])], points[static_cast<std::size_t>(seq[i + 1])]);
+                    contribution(p, points[static_cast<std::size_t>(seq[i])],
+                                 points[static_cast<std::size_t>(seq[i + 1])]);
             }
         }
     }
@@ -170,7 +171,8 @@ void FaMesh::calcGeometry() {
         const P3 v = vec(e);
         const double s = mag(v);
         const P3 u = s < kRootVSmall ? P3{0, 0, 0} : v / s;
-        P3 n = pointNormals[static_cast<std::size_t>(edges[e][0])] + pointNormals[static_cast<std::size_t>(edges[e][1])];
+        P3 n =
+            pointNormals[static_cast<std::size_t>(edges[e][0])] + pointNormals[static_cast<std::size_t>(edges[e][1])];
         n -= u * dot(u, n);
         Ne[e] = n;
     }
@@ -193,14 +195,15 @@ void FaMesh::calcGeometry() {
             const P3& N = Cf[static_cast<std::size_t>(neighbour[e])];
             const P3& Sp = points[static_cast<std::size_t>(edges[e][0])];
             const P3 ev = vec(e);
-            const double alpha = -(dot(cross(N - P, Sp - P), cross(N - P, ev))) / dot(cross(N - P, ev), cross(N - P, ev));
+            const double alpha =
+                -(dot(cross(N - P, Sp - P), cross(N - P, ev))) / dot(cross(N - P, ev), cross(N - P, ev));
             const P3 E = Sp + alpha * ev;
             sc[e] = Ce[e] - E;
         }
         for (std::size_t e = 0; e < ni; ++e) {
-            const double lPN = mag(Ce[e] - sc[e] - Cf[static_cast<std::size_t>(owner[e])]) +
+            const double dPN = mag(Ce[e] - sc[e] - Cf[static_cast<std::size_t>(owner[e])]) +
                                mag(Cf[static_cast<std::size_t>(neighbour[e])] - Ce[e] + sc[e]);
-            const double r = mag(sc[e]) / mag(lPN);
+            const double r = mag(sc[e]) / mag(dPN);
             if (e == 0 || r > skewCoeff) skewCoeff = r;
         }
         if (ni > 0 && skewCoeff >= 0.1) skewCorr = std::move(sc);
@@ -208,12 +211,14 @@ void FaMesh::calcGeometry() {
     auto skewVec = [&](std::size_t e) { return skew() ? skewCorr[e] : P3{0, 0, 0}; };
 
     weights.assign(ne, 1.0);
+    lPN.assign(ni, 0.0);
     deltaCoeffs.assign(ne, 0.0);
     for (std::size_t e = 0; e < ni; ++e) {
         const P3 sv = skewVec(e);
         const double lPE = mag(Ce[e] - sv - Cf[static_cast<std::size_t>(owner[e])]);
         const double lEN = mag(Cf[static_cast<std::size_t>(neighbour[e])] - Ce[e] + sv);
         weights[e] = lEN / (lPE + lEN);
+        lPN[e] = lPE + lEN;
     }
     for (std::size_t e = 0; e < ni; ++e) {
         P3 edgeNormal = normalised(cross(Le[e], vec(e)));
@@ -223,9 +228,9 @@ void FaMesh::calcGeometry() {
         const P3 sv = skewVec(e);
         const double lPE = mag(Ce[e] - sv - Cf[static_cast<std::size_t>(owner[e])]);
         const double lEN = mag(Cf[static_cast<std::size_t>(neighbour[e])] - Ce[e] + sv);
-        const double lPN = lPE + lEN;
+        const double dPN = lPE + lEN;
         edgeNormal = normalised(Le[e]);
-        deltaCoeffs[e] = 1.0 / std::max(lPN * dot(unitDelta, edgeNormal), 0.05 * lPN);
+        deltaCoeffs[e] = 1.0 / std::max(dPN * dot(unitDelta, edgeNormal), 0.05 * dPN);
     }
     for (std::size_t e = ni; e < ne; ++e) {
         const P3 eN = Le[e] / magLe[e];

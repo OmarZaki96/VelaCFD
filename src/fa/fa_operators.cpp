@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fa/fa_operators.hpp"
 
+#include <algorithm>
+#include <cstdlib>
+#include <sstream>
 #include <string>
 
 #include "vela/core/memory.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/linalg/ldu_matrix.hpp"
 
@@ -49,6 +53,167 @@ EdgeField<double> lnGradCorrection(const AreaField<double>& f) {
     EdgeField<double> r(gi.size(), 0.0);
     for (std::size_t e = 0; e < r.size(); ++e) r[e] = dot(m.corrVecs[e], gi[e]);
     return r;
+}
+
+std::vector<P3> facGrad(const AreaField<double>& f) {
+    const FaMesh& m = *f.mesh;
+    const AreaField<P3> g = gaussGrad(f);
+    std::vector<P3> r = g.internal;
+    for (std::size_t i = 0; i < r.size(); ++i) r[i] = r[i] - m.Nf[i] * dot(m.Nf[i], r[i]);
+    return r;
+}
+
+EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected) {
+    const FaMesh& m = *f.mesh;
+    EdgeField<double> r(static_cast<std::size_t>(m.nEdges()), 0.0);
+    for (std::size_t e = 0; e < static_cast<std::size_t>(m.nInternalEdges()); ++e)
+        r[e] = m.deltaCoeffs[e] * (f.internal[static_cast<std::size_t>(m.neighbour[e])] -
+                                   f.internal[static_cast<std::size_t>(m.owner[e])]);
+    for (std::size_t p = 0; p < f.bf.size(); ++p)
+        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) r[f.edgeOf(p, i)] = f.snGrad(p, i);
+    if (corrected && !m.orthogonal()) {
+        const EdgeField<double> c = lnGradCorrection(f);
+        for (std::size_t e = 0; e < r.size(); ++e) r[e] += c[e];
+    }
+    return r;
+}
+
+std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected) {
+    const FaMesh& m = *f.mesh;
+    EdgeField<double> s = lnGrad(f, corrected);
+    for (std::size_t e = 0; e < s.size(); ++e) s[e] = s[e] * m.magLe[e];
+    return divEdge(m, s);
+}
+
+std::vector<double> facAverage(const AreaField<double>& f) {
+    const FaMesh& m = *f.mesh;
+    const EdgeField<double> fe = interpolate(f);
+    std::vector<double> num(static_cast<std::size_t>(m.nFaces()), 0.0), den(num.size(), 0.0);
+    const std::size_t ni = static_cast<std::size_t>(m.nInternalEdges());
+    for (std::size_t e = 0; e < ni; ++e) {
+        const double v = m.magLe[e] * fe[e];
+        num[static_cast<std::size_t>(m.owner[e])] += v;
+        num[static_cast<std::size_t>(m.neighbour[e])] += v;
+        den[static_cast<std::size_t>(m.owner[e])] += m.magLe[e];
+        den[static_cast<std::size_t>(m.neighbour[e])] += m.magLe[e];
+    }
+    for (std::size_t e = ni; e < fe.size(); ++e) {
+        num[static_cast<std::size_t>(m.owner[e])] += m.magLe[e] * fe[e];
+        den[static_cast<std::size_t>(m.owner[e])] += m.magLe[e];
+    }
+    for (std::size_t i = 0; i < num.size(); ++i) num[i] = num[i] / den[i];
+    return num;
+}
+
+ConvectionScheme parseConvectionScheme(const std::string& text, const std::string& term, const char* app) {
+    std::istringstream is(text);
+    std::vector<std::string> w;
+    for (std::string t; is >> t;) w.push_back(t);
+    ConvectionScheme s;
+    auto bad = [&] {
+        io::refuse(app, "faSchemes " + term + " " + text + " (Gauss linear, upwind, Gamma or linearUpwind only)");
+    };
+    if (w.size() < 2 || w[0] != "Gauss") bad();
+    if (w[1] == "linear" && w.size() == 2) {
+        s.kind = ConvectionScheme::Kind::Linear;
+    } else if (w[1] == "upwind" && w.size() == 2) {
+        s.kind = ConvectionScheme::Kind::Upwind;
+    } else if (w[1] == "linearUpwind" && w.size() <= 3) {
+        // v1912's finite-area linearUpwindWeight ignores any further token.
+        s.kind = ConvectionScheme::Kind::LinearUpwind;
+    } else if (w[1] == "Gamma" && w.size() == 3) {
+        s.kind = ConvectionScheme::Kind::Gamma;
+        char* end = nullptr;
+        const double k = std::strtod(w[2].c_str(), &end);
+        if (!end || *end) bad();
+        if (k < 0 || k > 1)
+            io::refuse(app, "faSchemes " + term + ": Gamma coefficient " + w[2] + " (must be in [0, 1])");
+        s.k = std::max(k / 2.0, kSmall);
+    } else {
+        bad();
+    }
+    return s;
+}
+
+namespace {
+
+double stabilise(double s, double small) { return s >= 0 ? s + small : s - small; }
+
+// faNVDscheme::weights with `vf` the limited scalar (psi or magSqr(psi)).
+std::vector<double> nvdWeights(const ConvectionScheme& s, const EdgeField<double>& flux, const AreaField<double>& vf) {
+    const FaMesh& m = *vf.mesh;
+    std::vector<double> w = m.weights;
+    const std::vector<P3> gradc = facGrad(vf);
+    for (std::size_t e = 0; e < static_cast<std::size_t>(m.nInternalEdges()); ++e) {
+        const std::size_t P = static_cast<std::size_t>(m.owner[e]);
+        const std::size_t N = static_cast<std::size_t>(m.neighbour[e]);
+        const P3& n = flux[e] > 0 ? m.Nf[P] : m.Nf[N];
+        P3 d = m.Cf[N] - m.Cf[P];
+        d = d - n * dot(n, d);
+        d = d / (mag(d) / m.lPN[e]);
+        const double cdW = w[e];
+        const double phiP = vf.internal[P], phiN = vf.internal[N];
+        if (s.kind == ConvectionScheme::Kind::Gamma) {
+            const double magd = mag(d);
+            const P3 dHat = d / mag(d);
+            const double gradf = (phiN - phiP) / magd;
+            double gradcf, udW;
+            if (flux[e] > 0) {
+                gradcf = dot(dHat, gradc[P]);
+                udW = 1;
+            } else {
+                gradcf = dot(dHat, gradc[N]);
+                udW = 0;
+            }
+            gradcf = stabilise(gradcf, kSmall);
+            const double phict = 1 - 0.5 * gradf / gradcf;
+            const double limiter = std::min(std::max(phict / s.k, 0.0), 1.0);
+            w[e] = limiter * cdW + (1 - limiter) * udW;
+        } else {
+            double phif;
+            if (flux[e] > 0)
+                phif = phiP + (1 - cdW) * dot(d, gradc[P]);
+            else
+                phif = phiN - cdW * dot(d, gradc[N]);
+            phif = std::min(phif, std::max(phiN, phiP));
+            phif = std::max(phif, std::min(phiN, phiP));
+            w[e] = (phif - phiN) / stabilise(phiP - phiN, kSmall);
+        }
+    }
+    return w;
+}
+
+}  // namespace
+
+namespace {
+
+// Weights of the schemes that do not look at the field.
+std::vector<double> fixedWeights(const ConvectionScheme& s, const EdgeField<double>& flux, const FaMesh& m) {
+    if (s.kind == ConvectionScheme::Kind::Linear) return m.weights;
+    std::vector<double> w(flux.size());
+    for (std::size_t e = 0; e < w.size(); ++e) w[e] = pos(flux[e]);
+    return w;
+}
+bool isNvd(const ConvectionScheme& s) {
+    return s.kind == ConvectionScheme::Kind::Gamma || s.kind == ConvectionScheme::Kind::LinearUpwind;
+}
+
+}  // namespace
+
+std::vector<double> convectionWeights(const ConvectionScheme& s, const EdgeField<double>& flux,
+                                      const AreaField<double>& psi) {
+    return isNvd(s) ? nvdWeights(s, flux, psi) : fixedWeights(s, flux, *psi.mesh);
+}
+
+std::vector<double> convectionWeights(const ConvectionScheme& s, const EdgeField<double>& flux,
+                                      const AreaField<P3>& psi) {
+    if (!isNvd(s)) return fixedWeights(s, flux, *psi.mesh);
+    // limiter(areaVectorField) = magSqr(psi), boundary values included.
+    AreaField<double> ms(*psi.mesh, "magSqr(" + psi.name + ")", psi.dims, 0.0);
+    for (std::size_t i = 0; i < ms.internal.size(); ++i) ms.internal[i] = magSqr(psi.internal[i]);
+    for (std::size_t p = 0; p < ms.bf.size(); ++p)
+        for (std::size_t i = 0; i < ms.bf[p].value.size(); ++i) ms.bf[p].value[i] = magSqr(psi.bf[p].value[i]);
+    return nvdWeights(s, flux, ms);
 }
 
 void addConvectionCorrection(FaMatrix<double>&, const EdgeField<double>&, AreaField<double>&,

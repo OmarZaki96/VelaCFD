@@ -15,6 +15,7 @@
 
 #include "vela/fa/fa_fields.hpp"
 #include "vela/fa/fa_mesh.hpp"
+#include "vela/fa/fa_operators.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -52,6 +53,39 @@ private:
 class SphereSurfactantSolver : public SurfactantSolver {
 public:
     SphereSurfactantSolver(const std::string& caseDir, std::ostream& log) : SurfactantSolver(caseDir, log, true) {}
+};
+
+// liquidFilmFoam: thin liquid film (h, Us) on an area mesh, driven by
+// gravity, surface tension and Manning friction (v1912).
+class LiquidFilmSolver {
+public:
+    LiquidFilmSolver(const std::string& caseDir, std::ostream& log);
+    int run();
+    void postProcess(const std::vector<std::string>& times);
+
+private:
+    void readSchemes();
+    void computePs(bool correct);
+    fa::AreaField<double> psTimesH() const;
+    void write();
+    std::ostream& log_;
+    io::Case case_;
+    const PolyMesh* polyMesh_ = nullptr;
+    std::unique_ptr<fa::FaMesh> mesh_;
+    std::unique_ptr<RunTime> time_;
+    io::Dictionary faSchemes_, faSolution_;
+    fa::AreaField<double> h_, manning_, ps_, Gn_;
+    fa::AreaField<fa::P3> Us_;
+    std::vector<fa::P3> Gs_;
+    std::vector<double> phis_, phi2s_;
+    fa::P3 g_{0, 0, 0};
+    double rhol_ = 0, sigma_ = 0, h0_ = 0;
+    fa::ConvectionScheme divH_, divUs_;
+    bool laplacianCorrected_ = true, lnGradPshCorrected_ = true, lnGradHCorrected_ = true;
+    bool adjustTimeStep_ = false;
+    double maxCo_ = 1, maxDeltaT_ = 1e300;
+    int precision_ = 6;
+    double cpu0_ = 0;
 };
 
 }  // namespace vela::solvers

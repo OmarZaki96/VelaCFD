@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fa/fa_io.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <stdexcept>
 
@@ -112,7 +113,8 @@ AreaField<T> readAreaField(const std::string& dataDir, const std::string& time, 
         pf.type = pd.type;
         auto pif = [&] {
             std::vector<T> v(n);
-            for (std::size_t i = 0; i < n; ++i) v[i] = f.internal[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(patch.start) + i])];
+            for (std::size_t i = 0; i < n; ++i)
+                v[i] = f.internal[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(patch.start) + i])];
             return v;
         };
         auto entry = [&](const char* key) { return tuples<T>(io::readPatchEntry(pd.dict, key, nc, n)); };
@@ -197,13 +199,42 @@ io::FieldData edgeFieldData(const FaMesh& mesh, const std::string& name, const i
     for (const FaPatch& p : mesh.patches) {
         io::PatchFieldData pd;
         pd.name = p.name;
-        pd.type = p.type == "empty" ? "empty" : "calculated";
-        pd.hasValue = p.type != "empty";
+        // Constraint patches (symmetry, empty) take their own type and
+        // write no value.
+        pd.type = p.type == "empty" || p.type == "symmetry" ? p.type : "calculated";
+        pd.hasValue = pd.type == "calculated";
         std::vector<double> v(values.begin() + p.start, values.begin() + p.start + p.size());
         if (pd.hasValue) pd.value = flatten(v, pd.valueUniform);
         fd.patches.push_back(std::move(pd));
     }
     return fd;
+}
+
+bool readEdgeScalarField(const std::string& dataDir, const std::string& time, const std::string& name,
+                         const FaMesh& mesh, std::vector<double>& values) {
+    const std::string path = (fs::path(dataDir) / time / name).string();
+    if (!fs::exists(path)) return false;
+    const std::vector<io::PatchInfo> infos = patchInfos(mesh);
+    std::vector<label> sizes;
+    for (const FaPatch& p : mesh.patches) sizes.push_back(p.size());
+    io::FieldData fd = io::readField(path, &infos, &sizes, mesh.nInternalEdges());
+    if (fd.nComponents != 1) throw std::runtime_error(path + ": expected an edgeScalarField, found " + fd.className);
+    values.assign(static_cast<std::size_t>(mesh.nEdges()), 0.0);
+    const std::vector<double> in = fd.internalValues(static_cast<std::size_t>(mesh.nInternalEdges()));
+    std::copy(in.begin(), in.end(), values.begin());
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+        const FaPatch& patch = mesh.patches[p];
+        const io::PatchFieldData& pd = fd.patches[p];
+        const std::size_t n = static_cast<std::size_t>(patch.size());
+        if (pd.type != "calculated" && pd.type != "symmetry" && pd.type != "empty")
+            io::refuse("finiteArea", path + ": patch " + patch.name + ": faePatchField type " + pd.type);
+        // faePatchField dictionary constructor: value if present, else zero.
+        if (pd.type != "empty" && pd.dict.found("value")) {
+            const std::vector<double> v = io::readPatchEntry(pd.dict, "value", 1, n);
+            std::copy(v.begin(), v.end(), values.begin() + patch.start);
+        }
+    }
+    return true;
 }
 
 template <class T>
@@ -221,7 +252,8 @@ io::FieldData volFieldFromArea(const PolyMesh& mesh, const FaMesh& fa, const std
     for (std::size_t i = 0; i < fa.faceLabels.size(); ++i) {
         const label f = fa.faceLabels[i];
         const label p = mesh.whichPatch(f);
-        bvals[static_cast<std::size_t>(p)][static_cast<std::size_t>(f - mesh.patches[static_cast<std::size_t>(p)].start)] = area[i];
+        bvals[static_cast<std::size_t>(p)]
+             [static_cast<std::size_t>(f - mesh.patches[static_cast<std::size_t>(p)].start)] = area[i];
     }
     for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
         io::PatchFieldData pd;
@@ -268,7 +300,7 @@ template io::FieldData areaFieldData<double>(const AreaField<double>&);
 template io::FieldData areaFieldData<P3>(const AreaField<P3>&);
 template io::FieldData volFieldFromArea<double>(const PolyMesh&, const FaMesh&, const std::string&,
                                                 const io::DimensionSet&, const std::vector<double>&);
-template io::FieldData volFieldFromArea<P3>(const PolyMesh&, const FaMesh&, const std::string&,
-                                            const io::DimensionSet&, const std::vector<P3>&);
+template io::FieldData volFieldFromArea<P3>(const PolyMesh&, const FaMesh&, const std::string&, const io::DimensionSet&,
+                                            const std::vector<P3>&);
 
 }  // namespace vela::fa

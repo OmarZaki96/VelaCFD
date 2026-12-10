@@ -67,6 +67,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamToFireMesh` | foamToFireMesh | done |
 | `vela foamToStarMesh` | foamToStarMesh | done |
 | `vela writeMeshObj` | writeMeshObj | done |
+| `vela makeFaMesh`, `vela checkFaMesh` | makeFaMesh, checkFaMesh | done; see [finite-area.md](finite-area.md) |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |

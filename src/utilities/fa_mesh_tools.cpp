@@ -21,6 +21,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "primitive_patch.hpp"
 #include "vela/fa/fa_mesh.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
@@ -29,7 +30,6 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
-#include "primitive_patch.hpp"
 
 namespace fs = std::filesystem;
 
@@ -131,7 +131,8 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
         std::map<std::pair<label, label>, int> wanted;
         for (label e = pp.nInternalEdges; e < static_cast<label>(pp.edges.size()); ++e) {
             const auto& ed = pp.edges[static_cast<std::size_t>(e)];
-            wanted[key(pp.meshPoints[static_cast<std::size_t>(ed[0])], pp.meshPoints[static_cast<std::size_t>(ed[1])])] = 1;
+            wanted[key(pp.meshPoints[static_cast<std::size_t>(ed[0])],
+                       pp.meshPoints[static_cast<std::size_t>(ed[1])])] = 1;
         }
         for (label f = mesh.nInternalFaces(); f < mesh.nFaces(); ++f) {
             const label n = mesh.faceSize(f);
@@ -144,11 +145,12 @@ int runMakeFaMesh(const std::vector<std::string>& argv) {
         std::vector<label> bndEdgePatch;
         for (label e = pp.nInternalEdges; e < static_cast<label>(pp.edges.size()); ++e) {
             const auto& ed = pp.edges[static_cast<std::size_t>(e)];
-            const auto& ids =
-                edgePatches[key(pp.meshPoints[static_cast<std::size_t>(ed[0])], pp.meshPoints[static_cast<std::size_t>(ed[1])])];
+            const auto& ids = edgePatches[key(pp.meshPoints[static_cast<std::size_t>(ed[0])],
+                                              pp.meshPoints[static_cast<std::size_t>(ed[1])])];
             if (ids.size() > 2)
-                io::refuse("makeFaMesh", "an area-mesh boundary edge on more than two boundary faces (OpenFOAM "
-                                         "overruns its patch-pair list there)");
+                io::refuse("makeFaMesh",
+                           "an area-mesh boundary edge on more than two boundary faces (OpenFOAM "
+                           "overruns its patch-pair list there)");
             const label a = ids.size() > 0 ? ids[0] : -1, b = ids.size() > 1 ? ids[1] : -1;
             label found = -1;
             for (std::size_t p = 0; p < defs.size(); ++p) {
@@ -194,8 +196,7 @@ int runCheckFaMesh(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(caseDir);
         const int prec = control.writePrecision;
         const fa::FaMesh m = fa::FaMesh::read(caseDir);
-        std::cout << "Time = " << io::timeName(control.startTime, control.timeFormat, control.timePrecision)
-                  << "\n\n";
+        std::cout << "Time = " << io::timeName(control.startTime, control.timeFormat, control.timePrecision) << "\n\n";
         std::cout << "Number of points: " << m.nPoints() << "\n"
                   << "Number of internal edges: " << m.nInternalEdges() << "\n"
                   << "Number of edges: " << m.nEdges() << "\n"
@@ -215,8 +216,10 @@ int runCheckFaMesh(const std::vector<std::string>& argv) {
         fa::P3 nMin{1e300, 1e300, 1e300}, nMax{-1e300, -1e300, -1e300};
         for (const fa::P3& n : m.Nf)
             for (int d = 0; d < 3; ++d) {
-                nMin[static_cast<std::size_t>(d)] = std::min(nMin[static_cast<std::size_t>(d)], n[static_cast<std::size_t>(d)]);
-                nMax[static_cast<std::size_t>(d)] = std::max(nMax[static_cast<std::size_t>(d)], n[static_cast<std::size_t>(d)]);
+                nMin[static_cast<std::size_t>(d)] =
+                    std::min(nMin[static_cast<std::size_t>(d)], n[static_cast<std::size_t>(d)]);
+                nMax[static_cast<std::size_t>(d)] =
+                    std::max(nMax[static_cast<std::size_t>(d)], n[static_cast<std::size_t>(d)]);
             }
         std::cout << "Face area:  min = " << fmt(sMin, prec) << " max = " << fmt(sMax, prec) << "\n"
                   << "Internal edge length: min = min(magLe) [0 1 0 0 0 0 0] " << fmt(iMin, prec) << "\n"
