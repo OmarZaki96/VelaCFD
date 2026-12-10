@@ -166,7 +166,7 @@ for spec in ${MORE_CASES:-}; do
         command -v m4 >/dev/null || apt-get install -y -qq --no-install-recommends m4 >/dev/null
         m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
       fi
-      mesh "$c"
+      (mesh "$c") || { echo "WARNING: blockMesh failed for $name; skipped"; rm -rf "$c"; continue; }
       for u in topoSet setFields; do
         [ -f "$c/system/${u}Dict" ] || continue
         (cd "$c" && LD_PRELOAD="$SHIM" $u > log.$u 2>&1) || { echo "WARNING: $u failed for $name"; tail -5 "$c/log.$u"; }
