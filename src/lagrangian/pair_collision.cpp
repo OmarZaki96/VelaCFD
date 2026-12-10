@@ -473,13 +473,22 @@ label PairCollision::nSubCycles(const ParcelArrays& P, double deltaT) const {
     return nSub;
 }
 
+namespace {
+
+// Parcels by cell, each cell in parcel order (a free function: extended
+// device lambdas cannot sit in a private member function).
+void occupancyLists(const ParcelArrays& P, label nCells, Array<label>& off, Array<label>& list, Array<label>& fill,
+                    Array<label>& tot) {
+    const TrackState* st = P.state.data();
+    detail::deviceBuckets(P.size(), nCells, VELA_LAMBDA(label k) { return st[k].cell; }, off, list, fill, tot);
+}
+
+}  // namespace
+
 void PairCollision::cellOccupancy(const ParcelArrays& P) {
     // Parcels by cell, each cell in parcel order (Cloud::cellOccupancy),
     // built on the device.
-    const TrackState* st = P.state.data();
-    detail::deviceBuckets(
-        P.size(), mesh_.mesh().nCells, VELA_LAMBDA(label k) { return st[k].cell; }, occOffsets_, occ_, occFill_,
-        occTot_);
+    occupancyLists(P, mesh_.mesh().nCells, occOffsets_, occ_, occFill_, occTot_);
 }
 
 void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& wallU) {
