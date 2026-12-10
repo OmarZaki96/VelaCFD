@@ -2013,18 +2013,18 @@ void TwoPhaseEulerSolver::movingAlphaSum(Array<scalar>& cells, Array<scalar>& fa
     cells = Array<scalar>(ctx.nCells());
     faces = Array<scalar>(ctx.nBoundaryFaces());
     const SW o = {cells.data(), faces.data()};
-    Array<scalar> upd;
+    const scalar* upd = nullptr;
     bool first = true;
     for (const Phase& ph : phases_) {
         if (ph.stationary) continue;
         const SP a = rd(*ph.alpha);
         if (first) {
-            upd = reactingArithmeticFaces(*ph.alpha);
+            upd = reactingArithmeticFaces(*ph.alpha).data();
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b); });
             first = false;
             continue;
         }
-        const scalar* u = upd.data();
+        const scalar* u = upd;
         cellsAndFaces(
             ctx, VELA_LAMBDA(label k, bool b) {
                 if (b && u[k] == 0) return;

@@ -1,1 +1,2 @@
 - Euler solvers: the phase-fraction and temperature log lines take one or two device reductions instead of up to six, so the GPU waits less often per time step; results are unchanged.
+- Reacting Euler solvers: the mask of boundary faces that ignore arithmetic updates is uploaded once per patch layout instead of on every alpha and pressure corrector, removing per-step host-to-device copies that split the recorded GPU graphs.
