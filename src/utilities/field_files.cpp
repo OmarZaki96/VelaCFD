@@ -821,4 +821,59 @@ bool matchesWordRes(const std::vector<WordRe>& pats, const std::string& name, co
     return false;
 }
 
+// Iteration order of an OpenFOAM labelHashSet constructed with `requested`
+// buckets and filled in `inserted` order (repeats ignored): identity hash,
+// power-of-two capacity (at least 8), new entries at the head of their
+// bucket, doubled once size/capacity exceeds 0.8.
+std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested) {
+    auto canonical = [](label n) -> std::size_t {
+        std::size_t c = 8;
+        while (c < static_cast<std::size_t>(n)) c *= 2;
+        return c;
+    };
+    std::size_t cap = canonical(requested);
+    std::vector<std::vector<label>> table(cap);
+    std::set<label> seen;
+    auto rehash = [&](std::size_t newCap) {
+        std::vector<std::vector<label>> nt(newCap);
+        for (const auto& bucket : table)
+            for (label k : bucket) {
+                auto& b = nt[static_cast<std::size_t>(k) & (newCap - 1)];
+                b.insert(b.begin(), k);
+            }
+        table.swap(nt);
+        cap = newCap;
+    };
+    for (label k : inserted) {
+        if (!seen.insert(k).second) continue;
+        auto& b = table[static_cast<std::size_t>(k) & (cap - 1)];
+        b.insert(b.begin(), k);
+        if (static_cast<double>(seen.size()) / static_cast<double>(cap) > 0.8)
+            rehash(canonical(static_cast<label>(2 * cap)));
+    }
+    std::vector<label> out;
+    for (const auto& bucket : table) out.insert(out.end(), bucket.begin(), bucket.end());
+    return out;
+}
+
+void writeCellSet(const std::filesystem::path& setsDir, const std::string& name, const std::vector<label>& keys,
+                  const io::WriteOptions& wo) {
+    std::string body;
+    if (keys.size() <= 10) {
+        body = std::to_string(keys.size()) + "(";
+        for (std::size_t i = 0; i < keys.size(); ++i) body += (i ? " " : "") + std::to_string(keys[i]);
+        body += ")";
+    } else {
+        body = "\n" + std::to_string(keys.size()) + "\n(\n";
+        for (label k : keys) body += std::to_string(k) + "\n";
+        body += ")\n";
+    }
+    std::filesystem::create_directories(setsDir);
+    // The labels are text in binary files too (HashSet output); the header
+    // says binary (with arch) as the write format does.
+    io::writeFileContents((setsDir / name).string(),
+                          foamFileHeader("cellSet", "constant/polyMesh/sets", name, wo) + body + io::fileFooter(),
+                          wo.compress);
+}
+
 }  // namespace vela::utilities

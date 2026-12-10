@@ -230,6 +230,11 @@
 #                 foamToEnsightParts on the same cases (cellZones as parts,
 #                 -index, -no-mesh, a time without uniform/time in a reused
 #                 output directory); control
+#   insideCells   `vela insideCells` against insideCells: log and the
+#                 cellSet after the banner, for boxes on the cavity (ascii,
+#                 binary, compressed, a short inline set, an empty set) and
+#                 the blob (STL.gz, reoriented OBJ) and flange surfaces on 3-D
+#                 meshes; control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4442,6 +4447,93 @@ DICT
     fp regionHeater regions regions Ensight -region heater
     fp reuse reuse reuse Ensight -no-lagrangian
     fp control cavity cavityChanged Ensight
+    rm -rf "${S:?}"
+fi
+
+if selected insideCells; then
+    S=$WORK/ic-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1)
+    python3 - "$S/cavity" <<'PY'
+import sys
+d = sys.argv[1]
+def box(lo, hi, fn):
+    def v(i): return tuple(hi[k] if (i >> k) & 1 else lo[k] for k in range(3))
+    s = 'solid box\n'
+    for q in [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]:
+        for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+            s += ' facet normal 0 0 0\n  outer loop\n' + ''.join('   vertex %g %g %g\n' % v(i) for i in t)
+            s += '  endloop\n endfacet\n'
+    open(d + '/' + fn, 'w').write(s + 'endsolid box\n')
+box((0.021, 0.032, -0.5), (0.073, 0.081, 0.5), 'box.stl')
+box((0.026, 0.032, -0.5), (0.073, 0.081, 0.5), 'box2.stl')
+box((0.046, 0.046, -1), (0.054, 0.054, 1), 'tiny.stl')
+box((2, 2, 2), (3, 3, 3), 'far.stl')
+PY
+    cp -r "$S/cavity" "$S/binary" && sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/binary/system/controlDict"
+    cp -r "$S/cavity" "$S/compressed" && sed -i 's/^writeCompression .*/writeCompression on;/' "$S/compressed/system/controlDict"
+    # 3-D blocks around the blob and the flange.
+    for c in blob flange; do
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/$c"
+        python3 - "$S/$c/system/blockMeshDict" "$c" <<'PY'
+import sys, re
+p, c = sys.argv[1], sys.argv[2]
+lo, hi, n = ((-1.3, -1.1, -1.4), (0.6, 0.8, 0.5), '(23 21 22)') if c == 'blob' else \
+    ((-0.03, -0.03, -0.025), (0.03, 0.025, 0.004), '(31 27 17)')
+s = open(p).read()
+s = re.sub(r'(?m)^(scale|convertToMeters)\s.*$', r'\1 1;', s)
+pts = [(hi[0] if i in (1, 2) else lo[0], hi[1] if i in (2, 3) else lo[1], lo[2] if i < 4 else hi[2])
+       for i in list(range(4)) + list(range(4))]
+pts = pts[:4] + [(x, y, hi[2]) for x, y, _ in pts[4:]]
+s = re.sub(r'vertices\s*\((.|\n)*?\);', 'vertices\n(\n' + ''.join('    (%g %g %g)\n' % q for q in pts) + ');', s)
+s = s.replace('(20 20 1)', n).replace('type empty;', 'type wall;')
+open(p, 'w').write(s)
+PY
+        (cd "$S/$c" && blockMesh >/dev/null 2>&1)
+    done
+    cp "$TUT/resources/geometry/blob.stl.gz" "$S/blob/"
+    cp "$TUT/resources/geometry/flange.stl.gz" "$S/flange/"
+    (cd "$S/blob" && surfaceOrient blob.stl.gz '(5 5 5)' blobOut.obj >/dev/null 2>&1)
+    ic() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$c" "$S/vela/$n"
+        [ "$c" = "$vc" ] || cp "$S/vela/$n/box2.stl" "$S/vela/$n/box.stl"
+        (cd "$S/of/$n" && insideCells "$@" >../$n.log 2>&1) ||
+            { echo "FAIL insideCells_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela/$n" && "$BUILD/vela" insideCells "$@" >../$n.log 2>&1) ||
+            { echo "FAIL insideCells_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; }
+        local ok=1
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        python3 - "$S/of/$n/constant/polyMesh/sets" "$S/vela/$n/constant/polyMesh/sets" <<'PY' || ok=0
+import sys, os, gzip
+a, b = sys.argv[1], sys.argv[2]
+def body(p):
+    d = gzip.open(p).read() if p.endswith('.gz') else open(p, 'rb').read()
+    end = b'\\*---------------------------------------------------------------------------*/\n'
+    i = d.find(end)
+    return d[i + len(end):] if d.startswith(b'/*') and i >= 0 else d
+fa, fb = sorted(os.listdir(a)), sorted(os.listdir(b))
+sys.exit(0 if fa == fb and all(body(os.path.join(a, f)) == body(os.path.join(b, f)) for f in fa) else 1)
+PY
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   insideCells_$n (must-fail control failed as it should)"
+            else echo "FAIL insideCells_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   insideCells_$n"
+        else echo "FAIL insideCells_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    ic box cavity cavity box.stl inBox
+    ic binary binary binary box.stl inBox
+    ic compressed compressed compressed box.stl inBox
+    ic tiny cavity cavity tiny.stl tiny
+    ic empty cavity cavity far.stl none
+    ic blob blob blob blob.stl.gz inBlob
+    ic blobObj blob blob blobOut.obj inBlob
+    ic flange flange flange flange.stl.gz inFlange
+    ic control cavity cavityChanged box.stl inBox
     rm -rf "${S:?}"
 fi
 

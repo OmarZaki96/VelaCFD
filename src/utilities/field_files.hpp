@@ -113,4 +113,12 @@ std::vector<WordRe> parseWordRes(const std::string& arg, const std::string& opti
 // Whether a name matches an item (literal or whole-name regex).
 bool matchesWordRes(const std::vector<WordRe>& pats, const std::string& name, const char* tool);
 
+// Iteration order of an OpenFOAM labelHashSet constructed with `requested`
+// buckets and filled in `inserted` order (repeats ignored).
+std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested);
+// A cellSet file in <setsDir>/<name> (location constant/polyMesh/sets),
+// labels as text in the given order; header and compression as `wo` says.
+void writeCellSet(const std::filesystem::path& setsDir, const std::string& name, const std::vector<label>& keys,
+                  const io::WriteOptions& wo);
+
 }  // namespace vela::utilities

@@ -282,6 +282,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/deformed_geom.cpp
   src/utilities/orient_face_zone.cpp
   src/utilities/foam_to_ensight.cpp
+  src/utilities/inside_cells.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp

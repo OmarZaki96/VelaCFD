@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "vela/core/vector.hpp"
+
 namespace vela::utilities {
 
 struct TriSurfaceData {
@@ -66,5 +68,10 @@ void writeTriSurfaceStats(const TriSurfaceData& s, std::ostream& os);
 // The patch names of a surface as triSurface sets them (patch<i> when
 // unnamed), one per region up to the highest used.
 std::vector<std::string> patchNames(const TriSurfaceData& s);
+
+// triSurfaceSearch::calcInside of a closed surface (defined with the
+// snappyHexMesh surface search): outside the octree's bounding box is
+// outside, else the side of the nearest triangle. Open surfaces are refused.
+std::vector<char> triSurfaceCalcInside(const TriSurfaceData& d, const std::vector<Vec3>& samples, const char* tool);
 
 }  // namespace vela::utilities

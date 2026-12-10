@@ -23,6 +23,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -36,67 +37,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kTool = "refinementLevel";
-
-// Iteration order of an OpenFOAM labelHashSet constructed with `requested`
-// buckets and filled in `inserted` order (repeats ignored): identity hash,
-// power-of-two capacity (at least 8), new entries at the head of their
-// bucket, doubled once size/capacity exceeds 0.8.
-std::vector<label> hashSetOrder(const std::vector<label>& inserted, label requested) {
-    auto canonical = [](label n) -> std::size_t {
-        std::size_t c = 8;
-        while (c < static_cast<std::size_t>(n)) c *= 2;
-        return c;
-    };
-    std::size_t cap = canonical(requested);
-    std::vector<std::vector<label>> table(cap);
-    std::set<label> seen;
-    auto rehash = [&](std::size_t newCap) {
-        std::vector<std::vector<label>> nt(newCap);
-        for (const auto& bucket : table)
-            for (label k : bucket) {
-                auto& b = nt[static_cast<std::size_t>(k) & (newCap - 1)];
-                b.insert(b.begin(), k);
-            }
-        table.swap(nt);
-        cap = newCap;
-    };
-    for (label k : inserted) {
-        if (!seen.insert(k).second) continue;
-        auto& b = table[static_cast<std::size_t>(k) & (cap - 1)];
-        b.insert(b.begin(), k);
-        if (static_cast<double>(seen.size()) / static_cast<double>(cap) > 0.8) rehash(canonical(static_cast<label>(2 * cap)));
-    }
-    std::vector<label> out;
-    for (const auto& bucket : table) out.insert(out.end(), bucket.begin(), bucket.end());
-    return out;
-}
-
-std::string header(const std::string& cls, const std::string& location, const std::string& object,
-                   const io::WriteOptions& wo) {
-    std::string s = io::fileHeader(cls, location, object, wo);
-    if (const std::size_t a = s.find("    arch "); a != std::string::npos) s.erase(a, s.find('\n', a) + 1 - a);
-    return s;
-}
-
-void writeCellSet(const fs::path& setsDir, const std::string& name, const std::vector<label>& keys,
-                  const io::WriteOptions& wo) {
-    std::string body;
-    if (keys.size() <= 10) {
-        body = std::to_string(keys.size()) + "(";
-        for (std::size_t i = 0; i < keys.size(); ++i) body += (i ? " " : "") + std::to_string(keys[i]);
-        body += ")";
-    } else {
-        body = "\n" + std::to_string(keys.size()) + "\n(\n";
-        for (label k : keys) body += std::to_string(k) + "\n";
-        body += ")\n";
-    }
-    fs::create_directories(setsDir);
-    io::WriteOptions ascii = wo;
-    ascii.binary = false;
-    io::writeFileContents((setsDir / name).string(), header("cellSet", "constant/polyMesh/sets", name, ascii) + body +
-                                                         io::fileFooter(),
-                          wo.compress);
-}
 
 }  // namespace
 
@@ -168,7 +108,7 @@ int runRefinementLevel(const std::vector<std::string>& argv) {
             const std::string name = "vol" + std::to_string(b);
             std::cout << "    " << lower[b] << " .. " << upper[b] << "  : writing " << bins[b].size()
                       << " cells to cellSet " << name << "\n";
-            writeCellSet(setsDir, name, hashSetOrder(bins[b], static_cast<label>(bins[b].size())), wo);
+            writeCellSet(setsDir, name, labelHashSetOrder(bins[b], static_cast<label>(bins[b].size())), wo);
         }
 
         std::vector<label> level(nCells, 0);
@@ -180,7 +120,8 @@ int runRefinementLevel(const std::vector<std::string>& argv) {
             std::cout << "Setting field for patch \n";
             const Patch& pt = mesh.patches[p];
             for (label k = 0; k < pt.size; ++k)
-                patchValues[p].push_back(internal[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(pt.start + k)])]);
+                patchValues[p].push_back(
+                    internal[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(pt.start + k)])]);
         }
         std::cout << "Determined current refinement level and writing to refinementLevel (as volScalarField; for "
                      "post processing)\n\"region0/refinementLevel\" (as labelIOList; for meshing)\n\n";
@@ -213,7 +154,8 @@ int runRefinementLevel(const std::vector<std::string>& argv) {
                     if (c != std::string::npos) t.insert(t.find('\n', c) + 1, archLine);
                 }
             }
-            t += "dimensions      [0 0 -1 0 0 0 0];\n\n\ninternalField   " + valueText(internal) + "\nboundaryField\n{\n";
+            t += "dimensions      [0 0 -1 0 0 0 0];\n\n\ninternalField   " + valueText(internal) +
+                 "\nboundaryField\n{\n";
             for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
                 const Patch& pt = mesh.patches[p];
                 const bool constraint = pt.type != "patch" && pt.type != "wall";
@@ -252,7 +194,7 @@ int runRefinementLevel(const std::vector<std::string>& argv) {
             std::cout << "Collected " << refCells.size()
                       << " cells that need to be refined to get closer to overall 2:1 refinement level limit\n"
                          "Written cells to be refined to cellSet refCells\n\n";
-            writeCellSet(setsDir, "refCells", hashSetOrder(refCells, 100), wo);
+            writeCellSet(setsDir, "refCells", labelHashSetOrder(refCells, 100), wo);
             std::cout << "After refinement this tool can be run again to see if the 2:1 limit is observed all over "
                          "the mesh\n\n";
         } else {

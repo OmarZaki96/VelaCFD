@@ -1132,6 +1132,22 @@ directory is reused, not removed. The log and every output byte match
 OpenFOAM's; the refusals are those of foamToEnsight. Validated in the
 `foamToEnsight` section of `tests/utilities/openfoam_validation.sh`.
 
+## insideCells
+
+```bash
+vela insideCells [-case <dir>] <surfaceFile> <cellSet>
+```
+
+Writes `constant/polyMesh/sets/<cellSet>` with the cells whose centres lie
+inside a closed triangulated surface (STL, OBJ, optionally gzipped; the
+path is relative to the working directory), as OpenFOAM's insideCells does:
+centres outside the surface octree's slightly enlarged bounding box are
+outside, the others take the side of the nearest triangle. The set is
+written in OpenFOAM's hash-table order and the log matches OpenFOAM's.
+Surfaces that are not closed and meshes in time directories are refused.
+Validated in the `insideCells` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash
