@@ -8,6 +8,7 @@
 #include <cmath>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
@@ -1368,7 +1369,7 @@ void KEpsilon::storeOldTimes() {
     epsilon_.storeOldTime();
 }
 
-void KEpsilon::correctNut() {
+void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_;
     const scalar* ki = k_.internal().data();
@@ -1378,10 +1379,20 @@ void KEpsilon::correctNut() {
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
     // Cmu*sqr(k)/epsilon.
-    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c]; });
-    parallel_for(
-        v.nActiveBoundaryFaces,
-        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
+    if (!extra) {
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c]; });
+        parallel_for(
+            v.nActiveBoundaryFaces,
+            VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
+    } else {
+        const scalar* xi = extra->internal().data();
+        const scalar* xb = extra->boundary().data();
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c] + xi[c]; });
+        parallel_for(
+            v.nActiveBoundaryFaces, VELA_LAMBDA(label b) {
+                nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] + xb[b] : scalar(0);
+            });
+    }
     nutWallFunctions(k_);
     // Calculated and wall-function patches keep these values; other
     // patch types (zeroGradient, ...) are evaluated, as OpenFOAM's
@@ -1421,6 +1432,18 @@ void KEpsilon::correct(bool finalIter) {
                 g[c] = ni[c] * gbn;
             });
     }
+    // epsilon.boundaryFieldRef().updateCoeffs(): patch by patch, the first
+    // epsilonWallFunction patch setting the wall cells' epsilon for all of
+    // them, so a mapped patch before it samples the cells as they were.
+    // (The other conditions' updates do not read the cells.)
+    if (!epsWallPatches_.empty()) {
+        const label first = *std::min_element(epsWallPatches_.begin(), epsWallPatches_.end());
+        fv::PatchUpdateArgs args;
+        args.internal = epsilon_.internal().data();
+        args.boundary = epsilon_.boundary().data();
+        for (label p = 0; p < first; ++p)
+            if (epsilon_.patchField(p).type() == "mapped") epsilon_.patchField(p).update(args);
+    }
     epsilonWallFunction(G);
 
     const scalar* dU = divU.internal().data();
@@ -1459,6 +1482,7 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
+        addEpsilonSource(eqn);
         if (buoyant_) {
             const Array<scalar> b = buoyancyCoeff(true);
             if (b.size() > 0) eqn.addSuSp(b);
@@ -1485,6 +1509,7 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(G, 1);
+        addKSource(eqn);
         if (buoyant_) {
             const Array<scalar> b = buoyancyCoeff(false);
             if (b.size() > 0) eqn.addSuSp(b);
@@ -1495,6 +1520,67 @@ void KEpsilon::correct(bool finalIter) {
     }
 
     correctNut();
+}
+
+PhaseKEpsilon::PhaseKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs, std::string type)
+    : KEpsilon(mc, coeffs), type_(std::move(type)) {
+    if (!mc.services.volumetricFlux()) io::refuse(type_, type_ + " is a two-phase model (Euler-Euler phases only)");
+    // v1912: LaheyKEpsilon's C3 defaults to C2, but kEpsilon has already
+    // added its own C3 (0) to the coefficients, so both read the same C3.
+    alphaInversion_ = coeff(coeffs, "alphaInversion", lahey() ? scalar(0.3) : scalar(0.7));
+    if (lahey()) {
+        Cp_ = coeff(coeffs, "Cp", Cp_);
+        Cmub_ = coeff(coeffs, "Cmub", Cmub_);
+        return;
+    }
+    // nutEff: READ_IF_PRESENT, otherwise a copy of nut (patch types and
+    // values included).
+    const std::string n = mc.fieldName("nutEff");
+    if (mc.caseRef.hasField(n, mc.startTime)) {
+        nutEffData_ = mc.caseRef.readField(n, mc.startTime);
+    } else {
+        nutEffData_ = nutData_;
+    }
+    nutEffData_.name = n;
+    nutEff_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(mc.U.context(), nutEffData_));
+}
+
+void PhaseKEpsilon::addKSource(fv::fvScalarMatrix& eqn) {
+    if (!kSource) throw std::logic_error(type_ + ": the solver did not set the coupling");
+    const label nc = k_.context().nCells();
+    Array<scalar> su(nc), sp(nc);
+    kSource(su, sp);
+    eqn.addSource(su, 1);
+    eqn.addSp(sp);
+}
+
+void PhaseKEpsilon::addEpsilonSource(fv::fvScalarMatrix& eqn) {
+    if (!epsilonSource) throw std::logic_error(type_ + ": the solver did not set the coupling");
+    const label nc = k_.context().nCells();
+    Array<scalar> su(nc), sp(nc);
+    epsilonSource(su, sp);
+    eqn.addSource(su, 1);
+    eqn.addSp(sp);
+}
+
+void PhaseKEpsilon::correctNut() {
+    if (lahey()) {
+        // nut = Cmu k^2/epsilon + Cmub d_gas alpha_gas |U - U_gas|.
+        if (!nutExtra) throw std::logic_error(type_ + ": the solver did not set the coupling");
+        fv::volScalarField extra(k_.context(), "nutExtra", scalar(0), "calculated");
+        nutExtra(extra);
+        correctNutPlus(&extra);
+        return;
+    }
+    correctNutPlus(nullptr);
+    if (!nutEffUpdate) throw std::logic_error(type_ + ": the solver did not set the coupling");
+    nutEffUpdate();
+}
+
+std::vector<io::FieldData> PhaseKEpsilon::writeData() const {
+    std::vector<io::FieldData> out = KEpsilon::writeData();
+    if (nutEff_) out.push_back(solvers::toFieldData(*nutEff_, nutEffData_));
+    return out;
 }
 
 std::vector<io::FieldData> KEpsilon::writeData() const {

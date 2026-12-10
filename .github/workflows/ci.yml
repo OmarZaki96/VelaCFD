@@ -77,237 +77,140 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cuda-nvcc-${{ matrix.pkg }} cuda-cudart-dev-${{ matrix.pkg }} cuda-cccl-${{ matrix.pkg }} \
-            libopenmpi-dev
+            libopenmpi-dev ccache
           CUDA_DIR=/usr/local/cuda-$(echo "${{ matrix.pkg }}" | tr - .)
           echo "$CUDA_DIR/bin" >> "$GITHUB_PATH"
           echo "CUDAToolkit_ROOT=$CUDA_DIR" >> "$GITHUB_ENV"
+      # ccache: pull requests start from main's compiler cache; runs on main
+      # compile from scratch and save the cache.
+      - name: Restore compiler cache (pull requests)
+        if: github.event_name != 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-cuda-${{ matrix.cuda }}-${{ github.run_id }}
+          restore-keys: ccache-cuda-${{ matrix.cuda }}-
       - name: Configure
         run: |
           nvcc --version
           cmake -S . -B build -DVELA_ENABLE_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="80;89" \
-                -DCMAKE_CUDA_COMPILER="$CUDAToolkit_ROOT/bin/nvcc"
+                -DCMAKE_CUDA_COMPILER="$CUDAToolkit_ROOT/bin/nvcc" \
+                -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
       - name: Build
         # Two parallel nvcc jobs: unbounded -j runs every translation unit at
         # once (two architectures each) and exhausts the runner's memory.
-        run: cmake --build build -j 2
+        env:
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache --zero-stats
+          cmake --build build -j 2
+          ccache --show-stats
+      - name: Save compiler cache (main)
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-cuda-${{ matrix.cuda }}-${{ github.run_id }}
 
-  openfoam-compat:
-    # Generates the cavity and pitzDaily tutorials with a real OpenFOAM
-    # (Ubuntu's openfoam package), then checks that VelaCFD reads them and
-    # that OpenFOAM (checkMesh, solver restarts) and ParaView's reader
-    # (vtkOpenFOAMReader) accept the files VelaCFD writes; then runs
-    # vela and OpenFOAM on the same cases and compares fields (with must-fail
-    # controls and a determinism gate).
-    name: OpenFOAM case compatibility
+  gates-build:
+    # Builds vela once for every OpenFOAM gate job below. ccache: pull
+    # requests start from main's compiler cache; runs on main build from
+    # scratch (no cache restored) and save the cache for later PRs.
+    name: Build for OpenFOAM gates
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install OpenFOAM and VTK
+      - name: Check that every gate script runs in CI
+        run: python3 ci/openfoam-gates/run_gates.py --check
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+      - name: Restore compiler cache (pull requests)
+        if: github.event_name != 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-gates-${{ github.run_id }}
+          restore-keys: ccache-gates-
+      - name: Build
+        env:
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 500M
+        run: |
+          ccache --zero-stats
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror" \
+                -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          cmake --build build -j "$(nproc)"
+          ccache --show-stats
+      - name: Save compiler cache (main)
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-gates-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gates-build
+          # vela and the per-solver executables (velaSimple, ...) the gates
+          # call, and the OpenFOAM-cases reader test.
+          path: |
+            build/vela*
+            build/tests/test_io_openfoam_cases
+          retention-days: 3
+
+  openfoam-gates:
+    # Runs vela and a real OpenFOAM (Ubuntu's openfoam package, v1912) on
+    # the same cases and compares fields, with must-fail controls and
+    # determinism gates; also checks that OpenFOAM (checkMesh, solver
+    # restarts) and ParaView's reader (vtkOpenFOAMReader) accept the files
+    # VelaCFD writes. The gates are listed in ci/openfoam-gates/gates.toml
+    # with the shard each runs on and how many gates each shard runs at
+    # a time.
+    name: OpenFOAM gates (${{ matrix.shard }})
+    needs: gates-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [utilities, solvers-1, solvers-2, compressible, heat-a, heat-b, multiphase-a, multiphase-b]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install OpenFOAM
         run: |
           sudo apt-get update
           sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+      - name: Install VTK (vtkOpenFOAMReader check)
+        if: matrix.shard == 'heat-a'
+        run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet vtk
-      - name: Build
+      - uses: actions/download-artifact@v4
+        with:
+          name: gates-build
+          path: build
+      - name: OpenFOAM validation gates
         run: |
-          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
-          cmake --build build -j "$(nproc)"
-      - name: Compatibility checks
-        run: |
+          chmod +x build/vela* build/tests/test_io_openfoam_cases
           source /usr/share/openfoam/etc/bashrc || true
-          PYTHON="$RUNNER_TEMP/venv/bin/python" tests/io/openfoam_compat.sh build "$RUNNER_TEMP/compat"
-      - name: Solver validation against OpenFOAM
+          python3 ci/openfoam-gates/run_gates.py "${{ matrix.shard }}" --build build --work "$RUNNER_TEMP/gates"
+
+  openfoam-compat:
+    # The required check: passes only when the build and every gate shard
+    # passed (branch protection requires this name).
+    name: OpenFOAM case compatibility
+    needs: [gates-build, openfoam-gates]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every OpenFOAM gate shard passed
         run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/solvers/openfoam_validation.sh build "$RUNNER_TEMP/validation"
-      - name: Compressible solver validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/compressible/openfoam_validation.sh build "$RUNNER_TEMP/compressible"
-      - name: Density-based solver validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/compressible/rho_central_validation.sh build "$RUNNER_TEMP/rhoCentral"
-      - name: Trans-sonic solver validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/compressible/sonic_validation.sh build "$RUNNER_TEMP/sonic"
-      - name: Porous-media solver validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/compressible/porous_validation.sh build "$RUNNER_TEMP/porous"
-      - name: Multi-species solver (reactingFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/combustion/reacting_validation.sh build "$RUNNER_TEMP/reacting"
-      - name: Premixed combustion (XiFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/combustion/xi_validation.sh build "$RUNNER_TEMP/xi"
-      - name: Engine (coldEngineFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/combustion/engine_validation.sh build "$RUNNER_TEMP/engine"
-      - name: Fire (fireFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/combustion/fire_validation.sh build "$RUNNER_TEMP/fire"
-      - name: Single-cell chemistry (chemFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/combustion/chem_validation.sh build "$RUNNER_TEMP/chem"
-      - name: Isentropic aeroacoustics solver validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/compressible/adiabatic_validation.sh build "$RUNNER_TEMP/adiabatic"
-      - name: Compressible-liquid solver validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/compressible/sonic_liquid_validation.sh build "$RUNNER_TEMP/sonicLiquid"
-      - name: Lagrangian particle tracking validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/kinematic_validation.sh build "$RUNNER_TEMP/lagrangian"
-      - name: DSMC (dsmcFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/dsmc_validation.sh build "$RUNNER_TEMP/dsmc"
-      - name: Reacting parcel cloud validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/reacting_validation.sh build "$RUNNER_TEMP/reactingParcel"
-      - name: Spray (sprayFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/spray_validation.sh build "$RUNNER_TEMP/spray"
-      - name: Steady reacting and spray clouds (simpleReactingParcelFoam, simpleSprayFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/simple_reacting_validation.sh build "$RUNNER_TEMP/simple-reacting"
-      - name: Coal combustion (coalChemistryFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/coal_validation.sh build "$RUNNER_TEMP/coal"
-      - name: Steady coal cloud (simpleCoalParcelFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/simple_coal_validation.sh build "$RUNNER_TEMP/simple-coal"
-      - name: VOF with an MPPIC cloud (MPPICInterFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/mppic_inter_validation.sh build "$RUNNER_TEMP/mppic-inter"
-      - name: Kinematic cloud in a compressible flow (uncoupledKinematicParcelFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/uncoupled_kinematic_validation.sh build "$RUNNER_TEMP/uncoupled-kinematic"
-      - name: Heterogeneous reacting cloud (reactingHeterogenousParcelFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/heterogeneous_validation.sh build "$RUNNER_TEMP/heterogeneous"
-      - name: Molecular dynamics (mdFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/lagrangian/md_validation.sh build "$RUNNER_TEMP/md"
-      - name: Multi-region solver validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/cht/cht_validation.sh build "$RUNNER_TEMP/cht"
-      - name: Function object validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/functionObjects/openfoam_validation.sh build "$RUNNER_TEMP/functionObjects"
-      - name: Pre-processing utilities validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/utilities/openfoam_validation.sh build "$RUNNER_TEMP/utilities"
-      - name: fvOptions and MRF validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/fvOptions/openfoam_validation.sh build "$RUNNER_TEMP/fvOptions"
-      - name: Coded conditions and sources validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/coded/openfoam_validation.sh build "$RUNNER_TEMP/coded"
-      - name: Two-phase (interFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/openfoam_validation.sh build "$RUNNER_TEMP/multiphase"
-      - name: Compressible two-phase (compressibleInterFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/compressible_openfoam_validation.sh build "$RUNNER_TEMP/compressibleMultiphase"
-      - name: Cavitation (interPhaseChangeFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/phase_change_openfoam_validation.sh build "$RUNNER_TEMP/phaseChange"
-      - name: Condensation/evaporation (interCondensatingEvaporatingFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/condensating_evaporating_openfoam_validation.sh build "$RUNNER_TEMP/condensatingEvaporating"
-      - name: N-phase (multiphaseInterFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/multiphase_openfoam_validation.sh build "$RUNNER_TEMP/multiphaseN"
-      - name: Free surface (potentialFreeSurfaceFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/potential_free_surface_openfoam_validation.sh build "$RUNNER_TEMP/potentialFreeSurface"
-      - name: Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/potential_free_surface_dym_openfoam_validation.sh build "$RUNNER_TEMP/potentialFreeSurfaceDyM"
-      - name: Compressible N-phase VOF (compressibleMultiphaseInterFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/compressible_multiphase_openfoam_validation.sh build "$RUNNER_TEMP/compressibleMultiphase"
-      - name: Drift-flux (driftFluxFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/drift_flux_openfoam_validation.sh build "$RUNNER_TEMP/driftFlux"
-      - name: Two-liquid mixing (twoLiquidMixingFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/two_liquid_openfoam_validation.sh build "$RUNNER_TEMP/twoLiquid"
-      - name: Euler-Euler two-phase (twoPhaseEulerFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/two_phase_euler_openfoam_validation.sh build "$RUNNER_TEMP/twoPhaseEuler"
-      - name: Euler-Euler two-phase (reactingTwoPhaseEulerFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh build "$RUNNER_TEMP/reactingTwoPhaseEuler"
-      - name: Euler-Euler multiphase (reactingMultiphaseEulerFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh build "$RUNNER_TEMP/reactingMultiphaseEuler"
-      - name: Euler-Euler N-phase (multiphaseEulerFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/multiphase/multiphase_euler_openfoam_validation.sh build "$RUNNER_TEMP/multiphaseEuler"
-      - name: Stress-analysis validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/stressAnalysis/openfoam_validation.sh build "$RUNNER_TEMP/stressAnalysis"
-      - name: Buoyant heat-transfer validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/heatTransfer/openfoam_validation.sh build "$RUNNER_TEMP/heatTransfer"
-      - name: Solar radiation validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/heatTransfer/solar_validation.sh build "$RUNNER_TEMP/solar"
-      - name: Frozen-flow energy (thermoFoam) validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/heatTransfer/thermo_validation.sh build "$RUNNER_TEMP/thermo"
-      - name: Electromagnetics validation against OpenFOAM
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/electromagnetics/em_validation.sh build "$RUNNER_TEMP/em"
-      - name: Decomposed-run validation against OpenFOAM -parallel
-        run: |
-          source /usr/share/openfoam/etc/bashrc || true
-          tests/parallel/parallel_validation.sh build "$RUNNER_TEMP/parallel"
+          echo "build: ${{ needs.gates-build.result }}, gate shards: ${{ needs.openfoam-gates.result }}"
+          [ "${{ needs.gates-build.result }}" = success ] && [ "${{ needs.openfoam-gates.result }}" = success ]
 
   lagrangian-collisions:
     # Particle collisions (pairCollision) on the hopperInitialState tutorial
@@ -315,6 +218,7 @@ jobs:
     # OpenFOAM's own scatter (tests/lagrangian/collision_validation.sh).
     # A job of its own: OpenFOAM and VelaCFD both run 5000 steps.
     name: Particle collision validation
+    needs: gates-build
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -322,11 +226,12 @@ jobs:
       - name: Install OpenFOAM
         run: |
           sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev
-      - name: Build
-        run: |
-          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
-          cmake --build build --target vela_cli -j 3
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: gates-build
+          path: build
+      - run: chmod +x build/vela*
       - name: Particle collision validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -339,6 +244,7 @@ jobs:
     # MPPICFoam on the Goldschmidt and column tutorials the same way
     # (tests/lagrangian/mppic_validation.sh).
     name: DPMFoam and MPPICFoam validation
+    needs: gates-build
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -346,11 +252,12 @@ jobs:
       - name: Install OpenFOAM
         run: |
           sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev
-      - name: Build
-        run: |
-          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
-          cmake --build build --target vela_cli -j 3
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: gates-build
+          path: build
+      - run: chmod +x build/vela*
       - name: DPMFoam validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -366,6 +273,7 @@ jobs:
     # Spalart-Allmaras tutorials sbend lowRe and naca0012 lift with wall
     # functions (tests/adjoint/adjoint_optimisation_validation.sh).
     name: adjointOptimisationFoam validation
+    needs: gates-build
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -373,11 +281,12 @@ jobs:
       - name: Install OpenFOAM
         run: |
           sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev
-      - name: Build
-        run: |
-          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
-          cmake --build build --target vela_cli -j 3
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: gates-build
+          path: build
+      - run: chmod +x build/vela*
       - name: Adjoint optimisation (adjointOptimisationFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
