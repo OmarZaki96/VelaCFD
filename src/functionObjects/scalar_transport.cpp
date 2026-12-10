@@ -16,6 +16,12 @@ namespace vela::functionObjects {
 
 namespace {
 
+// o = a b over n entries (free function for nvcc device lambdas: a
+// constructor cannot enclose one).
+void productInto(scalar* o, const scalar* a, const scalar* b, label n) {
+    parallel_for(n, VELA_LAMBDA(label i) { o[i] = a[i] * b[i]; });
+}
+
 // D = alphaD nu + alphaDt nut on cells and boundary faces (free function for
 // nvcc device lambdas).
 // D = alphaD nu + alphaDt nut; nuField (generalised-Newtonian) overrides the constant nu.
@@ -235,8 +241,7 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
         const scalar* q = cp.internal().data();
         const label nc = host.context().nCells();
         rhoCp_ = Array<scalar>(nc);
-        scalar* o = rhoCp_.data();
-        parallel_for(nc, VELA_LAMBDA(label i) { o[i] = r[i] * q[i]; });
+        productInto(rhoCp_.data(), r, q, nc);
         return;
     }
     if (host.compressible()) io::refuse("functionObjects", dict.path() + ": energyTransport in compressible solvers");
