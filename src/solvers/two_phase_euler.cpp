@@ -90,11 +90,12 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
           s.readU = false;
           return s;
       }()) {
-    // Cyclic patches and decomposed runs (processor, processorCyclic) are
-    // supported; other coupled patches (cyclicAMI, ...) are not validated.
+    // Cyclic, cyclicAMI (also rotational cyclicPeriodicAMI) patches and
+    // decomposed runs (processor, processorCyclic) are supported; other
+    // coupled patches (cyclicACMI, ...) are not validated.
     for (const Patch& pt : ctx_->patches())
         if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic" && pt.type != "processor" &&
-            pt.type != "processorCyclic")
+            pt.type != "processorCyclic" && pt.type != "cyclicAMI" && pt.type != "cyclicPeriodicAMI")
             io::refuse("twoPhaseEulerFoamCoupled", "patch " + pt.name + ": " + pt.type +
                                                        " patches in twoPhaseEulerFoam cases are not implemented yet");
     for (const char* term : {"default"}) {
@@ -5646,18 +5647,26 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                 const fv::surfaceScalarField wf = fv::fvc::interpolate(arrDt);
                 const scalar* w2 = wf.values().data();
                 const scalar* bi = first ? bar.data() : bar2.data();
+                // phiCorrCoeff is zero on cyclicAMI faces too (v1912
+                // MomentumTransferPhaseSystem::ddtCorrByAs).
+                const scalar* gm = ddtCorrGhostMask();
+                const label npi = mesh_->nPolyInternalFaces();
                 parallel_for(
                     nf, VELA_LAMBDA(label f) {
                         if (v.active(f) == 0) {
                             o[f] = 0;
                             return;
                         }
-                        const scalar coeff = f < ni && bi[f] - scalar(0.99) >= 0 ? scalar(1) : scalar(0);
+                        scalar coeff = f < ni && bi[f] - scalar(0.99) >= 0 ? scalar(1) : scalar(0);
+                        if (gm != nullptr && f >= npi && f < ni) coeff *= gm[f - npi];
                         const scalar ddtCorr = (-coeff * (phi0[f] - fu0[f])) * w2[f];
                         o[f] = (o[f] - (pg[f] + pf[f])) - ddtCorr;
                     });
                 continue;
             }
+            // phiCorrCoeff_i is zero on cyclicAMI faces (v1912 pU/pEqn.H).
+            const scalar* gmp = ddtCorrGhostMask();
+            const label npip = mesh_->nPolyInternalFaces();
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     if (v.active(f) == 0) {
@@ -5668,6 +5677,7 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                     if (f < ni) {
                         coeff = first ? (br[f] - scalar(0.99) >= 0 ? scalar(1) : scalar(0))
                                       : (scalar(0.01) - br[f] >= 0 ? scalar(1) : scalar(0));
+                        if (gmp != nullptr && f >= npip) coeff *= gmp[f - npip];
                     }
                     o[f] = ((o[f] + coeff * w[f] * (phi0[f] - fu0[f]) / dt) - pf[f]) - pg[f];
                 });

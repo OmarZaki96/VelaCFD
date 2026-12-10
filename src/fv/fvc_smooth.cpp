@@ -342,9 +342,8 @@ bool isProcessorType(const std::string& t) { return t == "processor" || t == "pr
 // changed; they only pass on what their cells give them.
 bool isCoupled(const std::string& t) { return t == "cyclic" || isProcessorType(t); }
 
-// The cyclic and cyclicAMI halves and processor patches of the mesh
-// (cyclicAMI needs the mesh's couplings; cyclicACMI, cyclicPeriodicAMI and
-// cyclicAMI pairs split between processes are refused).
+// The cyclic, cyclicAMI (also ACMI and periodic, split between processes or
+// not) halves and processor patches of the mesh (AMI needs the couplings).
 Coupling makeCoupling(const PolyMesh& m, const std::vector<parallel::ProcessorPatch>& procs,
                       const Couplings* couplings) {
     Coupling cp;

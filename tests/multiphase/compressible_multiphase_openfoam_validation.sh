@@ -108,6 +108,14 @@ declare -A extraFields
 tutorialCase "$WORK/damBreak4phase" 0.1 0.05
 cases+=("damBreak4phase 0.1")
 
+# The same tank cut by a conformal cyclicAMI pair at x = 0.2793 (the
+# vertical plane of faces through the middle of the tank), with the water
+# column crossing it. The mixture rho keeps its ghost slots.
+c="$WORK/damBreak4phaseAMI"
+tutorialCase "$c" 0.05 0.05
+bash "$HERE/ami_cut.sh" "$c" 0.2793 0.0032 || exit 1
+cases+=("damBreak4phaseAMI 0.05")
+
 c="$WORK/damBreak4phaseOuter"
 tutorialCase "$c" 0.01 0.005
 fd -entry adjustTimeStep -set no "$c/system/controlDict"

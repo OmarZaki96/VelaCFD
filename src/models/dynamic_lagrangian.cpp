@@ -106,8 +106,9 @@ void DynamicLagrangian::correct(bool finalIter) {
     fv::volVectorField Uf(ctx, "Uf", fv::volVectorField::Unset{}, "calculated");
     {
         CellBoundary<Vec3> f = filter_(ui, ub, U_.name());
-        Uf.internal() = std::move(f.cells);
+        Uf.setInternal(f.cells);  // nCells values: keep the ghost slots
         Uf.boundary() = std::move(f.boundary);
+        if (ctx.nGhosts() > 0) Uf.updateGhosts();
     }
     const auto gradUf = fv::fvc::grad(Uf, schemes_.grad("grad(" + Uf.name() + ")"));
 

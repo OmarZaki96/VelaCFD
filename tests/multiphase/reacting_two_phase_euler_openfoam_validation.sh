@@ -427,6 +427,23 @@ linearEnergy "$c"
 cyclicColumn "$c"
 cases+=("bubbleColumnCyclic 0.02")
 
+# bubbleColumnAMI: as bubbleColumnCyclic with the walls kept and the column
+# cut in two by a conformal cyclicAMI pair at x = 0.072 (ami_cut.sh): no
+# ddt flux correction on the AMI faces, as v1912; bubbleColumnAMIFace with
+# faceMomentum yes, ten steps of 1e-3 s.
+c="$WORK/bubbleColumnAMI"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+bash "$HERE/ami_cut.sh" "$c" 0.072 0.0015 || exit 1
+cases+=("bubbleColumnAMI 0.02")
+c="$WORK/bubbleColumnAMIFace"
+columnCase "$c" 0.01 0.005
+linearEnergy "$c"
+bash "$HERE/ami_cut.sh" "$c" 0.072 0.0015 || exit 1
+fd -entry PIMPLE/faceMomentum -set yes "$c/system/fvSolution"
+fd -entry deltaT -set 0.001 "$c/system/controlDict"
+cases+=("bubbleColumnAMIFace 0.01")
+
 c="$WORK/bubbleColumnCyclicFace"
 columnCase "$c" 0.01 0.005
 linearEnergy "$c"

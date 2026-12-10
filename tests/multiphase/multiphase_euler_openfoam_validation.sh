@@ -173,6 +173,16 @@ python3 "$HERE/euler_cyclic_variant.py" "$c" && (cd "$c" && blockMesh > log.bloc
 cases+=("bubbleColumnCyclic 0.1")
 fieldsOf[bubbleColumnCyclic]=$bubbleFields
 
+# bubbleColumnAMI: as bubbleColumnCyclic with the walls kept and the column
+# cut in two by a conformal cyclicAMI pair at x = 0.072 (ami_cut.sh): no
+# ddt flux correction on the AMI faces, as v1912.
+c="$WORK/bubbleColumnAMI"
+makeCase bubbleColumn "$c" 0.1 0.05
+sed -i 's/Gauss limitedLinearV 1;/Gauss linear;/' "$c/system/fvSchemes"
+bash "$HERE/ami_cut.sh" "$c" 0.072 0.0015 || exit 1
+cases+=("bubbleColumnAMI 0.1")
+fieldsOf[bubbleColumnAMI]=$bubbleFields
+
 # bubbleColumnSymmetry: the left side wall as a symmetryPlane
 # (euler_cyclic_variant.py --symmetry; the H and HbyA face values there are
 # mirrored, so no flux), 0.1 s.

@@ -394,13 +394,18 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             const scalar* fu0 = flU0.values().data();
             const scalar* pg = phig[I(i)]->values().data();
             const scalar* bi = bar[I(i)].data();
+            // phiCorrCoeff is zero on cyclicAMI faces too (v1912
+            // MomentumTransferPhaseSystem::ddtCorrByAs).
+            const scalar* gm = ddtCorrGhostMask();
+            const label npi = mesh_->nPolyInternalFaces();
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     if (v.active(f) == 0) {
                         o[f] = 0;
                         return;
                     }
-                    const scalar coeff = f < ni && bi[f] - scalar(0.99) >= 0 ? scalar(1) : scalar(0);
+                    scalar coeff = f < ni && bi[f] - scalar(0.99) >= 0 ? scalar(1) : scalar(0);
+                    if (gm != nullptr && f >= npi && f < ni) coeff *= gm[f - npi];
                     const scalar ddtCorr = (-coeff * (phi0[f] - fu0[f])) * w[f];
                     o[f] = (o[f] - pg[f]) - ddtCorr;
                 });

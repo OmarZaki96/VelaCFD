@@ -327,6 +327,15 @@ columnCase "$c" 0.05
 linearEnergy "$c"
 cyclicColumn "$c"
 cases+=("bubbleColumnCyclic 0.05")
+
+# bubbleColumnAMI: as bubbleColumnCyclic with the walls kept and the column
+# cut in two by a conformal cyclicAMI pair at x = 0.072 (ami_cut.sh): no
+# ddt flux correction on the AMI faces, as v1912.
+c="$WORK/bubbleColumnAMI"
+columnCase "$c" 0.05
+linearEnergy "$c"
+bash "$HERE/ami_cut.sh" "$c" 0.072 0.0015 || exit 1
+cases+=("bubbleColumnAMI 0.05")
 # The left side wall as a symmetryPlane (euler_cyclic_variant.py --symmetry;
 # v1912 mirrors H and HbyA there, so no flux): bubbleColumnSymmetry, and
 # bubbleColumnSymmetryFace with faceMomentum (below).

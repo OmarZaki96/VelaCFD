@@ -327,11 +327,12 @@ MultiphaseEulerSolver::MultiphaseEulerSolver(const std::string& caseDir, std::os
           s.readU = false;
           return s;
       }()) {
-    // Cyclic patches and decomposed runs (processor, processorCyclic) are
-    // supported; other coupled patches (cyclicAMI, ...) are not validated.
+    // Cyclic, cyclicAMI (also rotational cyclicPeriodicAMI) patches and
+    // decomposed runs (processor, processorCyclic) are supported; other
+    // coupled patches (cyclicACMI, ...) are not validated.
     for (const Patch& pt : ctx_->patches())
         if (ctx_->coupledPatch(ctx_->patchIndex(pt.name)) && pt.type != "cyclic" && pt.type != "processor" &&
-            pt.type != "processorCyclic")
+            pt.type != "processorCyclic" && pt.type != "cyclicAMI" && pt.type != "cyclicPeriodicAMI")
             io::refuse(
                 "multiphaseEulerFoamCoupled",
                 "patch " + pt.name + ": " + pt.type + " patches in multiphaseEulerFoam cases are not implemented yet");
@@ -1451,6 +1452,9 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
             const scalar* p0 = ph.phi0.data();
             const scalar* ra = rAlphaAUf.back().values().data();
             const scalar* fu = fixU.data();
+            // ddtCouplingCoeff is zero on cyclicAMI faces.
+            const scalar* gm = ddtCorrGhostMask();
+            const label npi = mesh_->nPolyInternalFaces();
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     if (v.active(f) == 0) {
@@ -1461,6 +1465,7 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
                     const scalar phiCorr = p0[f] - f0[f];
                     scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
                     if (bf && fu[f - ni] != 0) coeff = 0;
+                    if (gm != nullptr && !bf && f >= npi) coeff *= gm[f - npi];
                     o[f] = ra[f] * (coeff * rDt * phiCorr);
                 });
             if (mrf) mrf_->zeroFilter(corr);

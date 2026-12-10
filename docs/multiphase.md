@@ -575,6 +575,7 @@ residual normalisation is meaningless on a nearly uniform temperature):
 | case | settings | largest difference |
 |---|---|---|
 | damBreak4phase | tutorial (4 alpha sub-cycles, PISO 2, maxCo 0.5) to t = 0.1; identical deltaT sequence | ~9e-10 |
+| damBreak4phaseAMI | the tank cut by a conformal cyclicAMI pair through its middle, to t = 0.05 | ~2e-9 |
 | damBreak4phaseOuter | no sub-cycles, 2 outer correctors, deltaT 1e-3 to t = 0.01 | ~1e-9 |
 | damBreak4phaseHotWall | lower wall at 350 K | ~3e-9 |
 | damBreak4phaseContactAngle | alphaContactAngle on water, oil and mercury, static and dynamic | ~3e-9 |
@@ -977,8 +978,8 @@ Refused: other phase turbulence models (other LES models),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
 and diameter models, fvOptions other than the semi-implicit sources and
 `limitTemperature` (which needs its `phase` entry, as in v1912),
-ddt schemes other than Euler (and localEuler, above), and coupled patches other than `cyclic`
-(cyclicAMI and the like). Plain `cyclic` patches and decomposed runs
+ddt schemes other than Euler (and localEuler, above), and coupled patches other than `cyclic`,
+`cyclicAMI` and `cyclicPeriodicAMI` (cyclicACMI and the like). Plain `cyclic` patches and decomposed runs
 (`mpirun -np N vela -parallel`, processor and processorCyclic patches) work
 in every Euler mode (twoPhaseEulerFoam, the reacting 2-phase and N-phase
 solvers, multiphaseEulerFoam; with or without `faceMomentum`, laminar or
@@ -988,6 +989,11 @@ column's side walls into a cyclic pair
 `tests/parallel/parallel_validation.sh` runs bubble columns of all four
 solvers decomposed (cut through the column, the interface and a cyclic
 pair) against OpenFOAM's own decomposed runs and VelaCFD's serial run.
+On cyclicAMI patches the ddt flux correction is zero, as in v1912 (its
+`phiCorrCoeff` / `ddtCouplingCoeff`); the gates' `bubbleColumnAMI` cases
+cut the column in two with a conformal cyclicAMI pair
+(`tests/multiphase/ami_cut.sh`) and match OpenFOAM to ~1e-8 in all four
+solvers (bubbleColumnAMIFace: with `faceMomentum`).
 Decomposed runs of the other features (RAS, IATE, population balance,
 thermal phase change and wall boiling, fvOptions sources, MRF without a
 zone next to a processor patch, damBreak4phase) were checked against
@@ -1658,7 +1664,8 @@ on a static mesh:
 Refused: phase turbulence, other diameter models, nested `blended` drag,
 a `p_rghFinal` relaxation factor without a `p_rgh` one (OpenFOAM stops),
 ddt schemes other than Euler, fvOptions, coupled patches other
-than `cyclic` (gate case `bubbleColumnCyclic`; decomposed runs work too).
+than `cyclic` and `cyclicAMI` (gate cases `bubbleColumnCyclic`,
+`bubbleColumnAMI`; decomposed runs work too).
 
 `tests/multiphase/multiphase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `multiphaseEulerFoam` and `vela -strict` on its
