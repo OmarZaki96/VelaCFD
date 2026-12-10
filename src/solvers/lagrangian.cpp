@@ -129,8 +129,10 @@ void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh&
     tm.setAmiReceive(recv);
 }
 
+}  // namespace
+
 // KinematicCloud::patchData: U's boundary values and fixesValue flags.
-void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud) {
+void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud, bool lazyOld) {
     // Per PolyMesh boundary face (the boundary arrays share its numbering).
     const std::vector<Vec3> Ub = U.boundary().toHost();
     std::vector<char> fix(Ub.size(), 0);
@@ -139,10 +141,8 @@ void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicClou
         if (!pf.fixesValue()) continue;
         for (label k = 0; k < pf.size(); ++k) fix[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
     }
-    cloud.setWallVelocity(Ub, fix, true);
+    cloud.setWallVelocity(Ub, fix, lazyOld);
 }
-
-}  // namespace
 
 void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() { setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_); }
 

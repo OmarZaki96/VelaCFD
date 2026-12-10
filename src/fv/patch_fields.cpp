@@ -513,9 +513,13 @@ void SymmetryPatchField<T>::valueInternalCoeffs(T* out) const {
 }
 
 template <class T>
-void SymmetryPatchField<T>::valueBoundaryCoeffs(const T* internal, const T*, T* out) const {
+void SymmetryPatchField<T>::valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const {
+    // transformFvPatchField: the stored boundary value (of the last
+    // evaluation; on a moving mesh it keeps the old face normals until the
+    // field is next corrected), minus the implicit part.
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
+    const T* bv = boundary + this->bstart_;
     T* o = out + this->bstart_;
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
@@ -523,7 +527,7 @@ void SymmetryPatchField<T>::valueBoundaryCoeffs(const T* internal, const T*, T* 
             const Vec3 n = m.Sf[f] / m.magSf[f];
             const T iF = internal[m.owner[f]];
             const T vic = FieldTraits<T>::uniform(1) - transformDiag(n, T{});
-            o[i] = mirrorHalf(n, iF) - cmptMultiply(vic, iF);
+            o[i] = bv[i] - cmptMultiply(vic, iF);
         });
 }
 

@@ -293,6 +293,8 @@ public:
     scalar cellValue(const fv::volScalarField& f, label cell) const;
     // Logs the continuity errors of phi (continuityErrs.H).
     void continuityErrors();
+    // The continuity errors printed after CorrectPhi (DPMDyMFoam: its own).
+    virtual void correctPhiContinuityErrors() { continuityErrors(); }
 
     void storeOldTimes();
     // Crank-Nicolson history of the pressure equation's flux correction
@@ -440,6 +442,8 @@ protected:
         bool writePhi = true;
         // Moving meshes: write Uf (solvers without a mesh-face velocity do not).
         bool writeUf = true;
+        // The file name of the mesh-face velocity (DPMDyMFoam: Ucf).
+        std::string ufName = "Uf";
         // The solved velocity field (SRF solvers: Urel).
         std::string velocityName = "U";
         // The derived solver creates the momentum transport model itself

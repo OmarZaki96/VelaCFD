@@ -18,6 +18,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/lagrangian.hpp"
 
 namespace vela::solvers {
 
@@ -53,15 +54,21 @@ std::string continuousPhaseOf(const std::string& caseDir) {
     return readConstant(caseDir, "transportProperties", false).get<std::string>("continuousPhase");
 }
 
-// rDt*(a - a0) + div_c: fvc::ddt(alphac) + fvc::div(flux) per cell.
-Array<scalar> ddtPlusDiv(const Array<scalar>& a, const Array<scalar>& a0, scalar rDt, const fv::volScalarField& div) {
+// rDt*(a - a0) + div_c: fvc::ddt(alphac) + fvc::div(flux) per cell. On a
+// moving mesh (V, V0 given) the Euler ddt is rDt*(a - a0*V0/V).
+Array<scalar> ddtPlusDiv(const Array<scalar>& a, const Array<scalar>& a0, scalar rDt, const fv::volScalarField& div,
+                         const scalar* V = nullptr, const scalar* V0 = nullptr) {
     const label n = a.size();
     Array<scalar> out(n);
     const scalar* pa = a.data();
     const scalar* p0 = a0.data();
     const scalar* d = div.internal().data();
     scalar* o = out.data();
-    parallel_for(n, VELA_LAMBDA(label c) { o[c] = rDt * (pa[c] - p0[c]) + d[c]; });
+    if (V) {
+        parallel_for(n, VELA_LAMBDA(label c) { o[c] = rDt * (pa[c] - p0[c] * V0[c] / V[c]) + d[c]; });
+    } else {
+        parallel_for(n, VELA_LAMBDA(label c) { o[c] = rDt * (pa[c] - p0[c]) + d[c]; });
+    }
     return out;
 }
 
@@ -77,11 +84,13 @@ bool& DPMSolver::mppic() {
     return on;
 }
 
-DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [&caseDir] {
+DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [&caseDir, movingMesh] {
           Setup s;
           s.twoPhase = true;
           s.phase = continuousPhaseOf(caseDir);
+          s.movingMesh = movingMesh;
+          s.ufName = "Ucf";
           return s;
       }()) {
     const fv::FvContext& ctx = *ctx_;
@@ -177,7 +186,46 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
     }
     createTurbulence(nullptr, false);
     updateNuEff();
+    if (motion_) {
+        if (turbulent_)
+            io::refuse("dynamicMesh", "DPMDyMFoam with a turbulence model is not supported yet (laminar)");
+        if (mppic())
+            io::refuse("dynamicMesh", "MPPIC clouds on a moving mesh (MPPICDyMFoam) are not supported yet");
+        const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
+        // createDyMControls: correctPhi defaults to on for a dynamic mesh.
+        if (pd && !pd->getOrDefault<bool>("correctPhi", true))
+            io::refuse("correctPhi", "system/fvSolution PIMPLE: correctPhi off on a moving mesh is not supported yet");
+        if (pd && pd->getOrDefault<bool>("checkMeshCourantNo", false))
+            io::refuse("checkMeshCourantNo", "system/fvSolution PIMPLE: checkMeshCourantNo is not supported yet");
+        if (pd && pd->getOrDefault<bool>("moveMeshOuterCorrectors", false))
+            io::notices().ignored("PIMPLE/moveMeshOuterCorrectors", "", "DPMDyMFoam moves the mesh once per step");
+        setupMeshMotion();
+    }
     reportNotices(false);
+}
+
+// mesh.update(); phic = Sf & Ucf; CorrectPhi (rAUf 1) and the continuity
+// errors; phic made relative. The parcels keep their barycentric
+// coordinates and are tracked through tets that move across the step.
+void DPMSolver::moveMeshAndCloudGeometry() {
+    const std::vector<Vec3> oldPoints = polyMesh_->points;
+    moveMesh(true, true);
+    polyGeometry_ = computeGeometry(*polyMesh_);
+    trackMesh_->movePoints(oldPoints);
+    V_.assign(mesh_->hostGeometry().cellVolumes);
+    if (pointInterp_) {
+        // volPointInterpolation's weights follow the mesh; its
+        // pointConstraints (made by the first interpolation, after the
+        // first move) keep their patch-edge constraints.
+        auto pi = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
+        if (pointConstraintsMade_) pi->keepEdgeConstraintsOf(*pointInterp_);
+        pointConstraintsMade_ = true;
+        pointInterp_ = std::move(pi);
+        if (rhoP_.size()) pointInterp_->interpolate(rhoc_->internal(), rhoc_->boundary(), rhoP_);
+        if (muP_.size()) pointInterp_->interpolate(muc_->internal(), muc_->boundary(), muP_);
+    }
+    setCloudWallVelocity(*U_, *cloud_, false);
+    cloud_->setMeshDeltaT(time_->deltaT());
 }
 
 void DPMSolver::updateNuEff() {
@@ -206,7 +254,7 @@ void DPMSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi
     parallel_for(
         ctx_->nCells(), VELA_LAMBDA(label c) {
             D[c] += rDt * a[c] * v.m.V[c];
-            S[c] += rDt * a0[c] * f0[c] * v.m.V[c];
+            S[c] += rDt * a0[c] * f0[c] * v.m.V0[c];
         });
 }
 
@@ -480,7 +528,8 @@ std::unique_ptr<fv::fvVectorMatrix> DPMSolver::assembleUcEqn(bool finalOuter) {
         const scalar* a0 = alphacOld_.data();
         const Vec3* u0 = U.oldTime().data();
         Vec3* S = M->source().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { S[c] = rDt * a0[c] * u0[c] * v.m.V[c]; });
+        // V0: the old cell volumes (the same as V on a static mesh).
+        parallel_for(nc, VELA_LAMBDA(label c) { S[c] = rDt * a0[c] * u0[c] * v.m.V0[c]; });
     }
     {
         const fv::fvc::GradReuse reuse({&U});
@@ -490,7 +539,9 @@ std::unique_ptr<fv::fvVectorMatrix> DPMSolver::assembleUcEqn(bool finalOuter) {
         *M += fv::fvm::div(*alphaPhic_, U, ds, dg);
         // - fvm::Sp(fvc::ddt(alphac) + fvc::div(alphaPhic), Uc)
         const fv::volScalarField divAPhi = fv::fvc::div(*alphaPhic_);
-        *M -= fv::fvm::Sp(ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, divAPhi), U);
+        *M -= fv::fvm::Sp(ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, divAPhi, meshMoving() ? v.m.V : nullptr,
+                                     v.m.V0),
+                          U);
 
         // divDevRhoReff(Uc) of the laminar phase model:
         // - fvc::div((alphac nuEff) dev2(T(grad(Uc)))) - fvm::laplacian(alphac nuEff, Uc)
@@ -616,7 +667,16 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
         }
         const Vec3* uo = U.oldTime().data();
         const Vec3* uob = UoldB_.data();
-        const scalar* po = phiOld_.data();
+        // ddtCorr(Uc, phic); on a moving mesh ddtCorr(Uc, Ucf): the old flux
+        // is that of the old face velocity through the current faces.
+        Array<scalar> phiUf0;
+        if (meshMoving()) {
+            phiUf0 = Array<scalar>(nf);
+            const Vec3* uf0 = UfOld_.data();
+            scalar* p0 = phiUf0.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
+        }
+        const scalar* po = meshMoving() ? phiUf0.data() : phiOld_.data();
         const scalar* af = alphacf.values().data();
         const scalar* rf = rAUcf.values().data();
         scalar* ph = phiHbyA.values().data();
@@ -640,7 +700,11 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
                 ph[f] += (af[f] * rf[f]) * (coeff * (rDt * phiCorr));
             });
     }
-    if (p.needReference()) adjustPhi(phiHbyA);
+    if (p.needReference()) {
+        if (meshMoving()) makeRelative(phiHbyA);
+        adjustPhi(phiHbyA);
+        if (meshMoving()) makeRelative(phiHbyA, -1);
+    }
     {
         scalar* ph = phiHbyA.values().data();
         const scalar* pf = phicForces.values().data();
@@ -681,7 +745,8 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
                 ap[f] = af[f] * ph[f];
             });
     }
-    const Array<scalar> rhs = ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, fv::fvc::div(aPhiHbyA));
+    const Array<scalar> rhs = ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, fv::fvc::div(aPhiHbyA),
+                                         meshMoving() ? v.m.V : nullptr, v.m.V0);
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian((alphacf*Dp)," + pName + ")");
     const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
     const label nNonOrth = pd ? pd->getOrDefault<label>("nNonOrthogonalCorrectors", 0) : 0;
@@ -722,6 +787,12 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
             parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + r[c] * rc[c]; });
         }
         U.correctBoundaryConditions();
+        if (meshMoving()) {
+            // Ucf = interpolate(Uc) with its normal part from phic; phic
+            // made relative to the mesh motion.
+            correctUf();
+            makeRelative(*phi_);
+        }
     }
     continuityErrorsDPM();
 }
@@ -739,7 +810,8 @@ void DPMSolver::continuityErrorsDPM() {
         parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { o[f] = af[f] * ph[f]; });
     }
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
-    const Array<scalar> ce = ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, fv::fvc::div(aPhi));
+    const Array<scalar> ce = ddtPlusDiv(alphac_->internal(), alphacOld_, rDt, fv::fvc::div(aPhi),
+                                        meshMoving() ? v.m.V : nullptr, v.m.V0);
     const scalar* e = ce.data();
     const SumsMaxes<3> r = parallel_sum<SumsMaxes<3>>(
         nc, VELA_LAMBDA(label c) {
@@ -763,6 +835,12 @@ void DPMSolver::step() {
     storeOldTimes();
     // alphac's old level: the previous step's value (none before its first use).
     if (!alphacOld_.empty()) alphacOld_ = alphac_->internal().clone();
+    if (meshMoving()) {
+        // CorrectPhi's continuity errors use ddt(alphac) before the cloud
+        // moves: the old level of the first step is the initial alphac.
+        if (alphacOld_.empty()) alphacOld_ = alphac_->internal().clone();
+        moveMeshAndCloudGeometry();
+    }
 
     log_ << "Evolving " << cloud_->name() << "\n";
     updatePointValues();

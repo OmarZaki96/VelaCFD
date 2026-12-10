@@ -53,6 +53,13 @@ private:
 };
 
 // icoUncoupledKinematicParcelDyMFoam.
+// KinematicCloud::patchData: hands U's boundary values and fixesValue flags to
+// the cloud (the wall velocity of the rebound models on moving meshes).
+// lazyOld: U.oldTime() is created only when a wall hit asks for it (solvers
+// that never otherwise use it); else the old level is the previous call's
+// (U's wall values change only when the mesh moves).
+void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud, bool lazyOld = true);
+
 class IcoUncoupledKinematicParcelDyMSolver : public IcoUncoupledKinematicParcelSolver {
 public:
     IcoUncoupledKinematicParcelDyMSolver(const std::string& caseDir, std::ostream& log)

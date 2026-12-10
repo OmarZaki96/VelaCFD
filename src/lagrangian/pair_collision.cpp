@@ -493,18 +493,10 @@ void PairCollision::cellOccupancy(const ParcelArrays& P) {
 }
 
 void PairCollision::meshMoved() {
-    using sz = std::size_t;
-    const PolyMesh& pm = mesh_.mesh();
-    std::vector<Vec3> centre(static_cast<sz>(pm.nFaces())), normal(static_cast<sz>(pm.nFaces()));
-    const auto& Sf = mesh_.geometry().faceAreas;
-    for (std::size_t i = 0; i < pm.patches.size(); ++i)
-        if (pm.patches[i].type == "wall")
-            for (label f = pm.patches[i].start; f < pm.patches[i].start + pm.patches[i].size; ++f) {
-                centre[static_cast<sz>(f)] = faceCentreOF(pm, f);
-                normal[static_cast<sz>(f)] = normalisedOF(Sf[static_cast<sz>(f)]);
-            }
-    faceCentre_.assign(centre);
-    faceNormal_.assign(normal);
+    // InteractionLists::sendReferredData: on a changing mesh v1912 rebuilds
+    // the interaction lists from scratch (at the current points) before
+    // every collision.
+    buildInteractionLists();
 }
 
 void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& wallU) {
