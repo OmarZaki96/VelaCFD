@@ -54,6 +54,7 @@ struct SixDoFMotion::Impl {
     // Settings.
     std::vector<std::string> patches;
     double innerDistance = 0, outerDistance = 0;
+    std::string velocityName;
     double mass = 0;
     V momentOfInertia{};  // principal, about the centre of mass
     V com0{}, cor0{};     // initial centre of mass and of rotation
@@ -123,7 +124,7 @@ struct SixDoFMotion::Impl {
                 const V att = transformInitial(r.refAttachment);
                 const V d = vsub(att, r.anchor);
                 const double L = vmag(d);
-                const V e = vscale(1 / L, d);
+                const V e = vscale(1 / (L + 1e-300), d);  // OpenFOAM: r/(mag(r) + VSMALL)
                 const V va = vadd(v, vcross(w, vsub(att, x)));
                 const V f = vsub(vscale(-r.stiffness * (L - r.restLength), e), vscale(r.damping * vdot(va, e), e));
                 F = vadd(F, f);
@@ -224,7 +225,10 @@ struct SixDoFMotion::Impl {
             pi = mv(rC, vadd(pi0, vscale(aDamp * dt, vadd(vscale(aoc, tau), vscale(1 - aoc, tau0)))));
             x = vadd(x0, mv(tC, vscale(dt, vadd(vscale(voc, v), vscale(1 - voc, v0)))));
             Q = Qs;
-            rotate(mv(rC, vadd(vscale(voc, pi), vscale(1 - voc, pi0))), aDamp * dt);
+            // As in v1912 the rotation is neither damped nor constrained
+            // again: the first step turns by an initial angular momentum
+            // that the constraints remove.
+            rotate(vadd(vscale(voc, pi), vscale(1 - voc, pi0)), dt);
         }
         ++nSolves;
     }
@@ -232,7 +236,25 @@ struct SixDoFMotion::Impl {
     void updatePoints() {
         // The body transform relative to its initial placement.
         const M R = mm(Q, mT(Q0init));
-        const auto q = quaternionOf(R);
+        // Partly moving points (v1912): the quaternion of Q^T Q0 is raised
+        // to the power s (exp(s log q), keeping |q|^s) and applied
+        // inversely without normalisation, so an initial orientation that
+        // is not exactly orthonormal scales those points by |q|^(2s).
+        const auto qr = quaternionOf(mm(mT(Q), Q0init));
+        const double qn = std::sqrt(qr[0] * qr[0] + qr[1] * qr[1] + qr[2] * qr[2] + qr[3] * qr[3]);
+        const double qang = std::acos(std::min(1.0, std::max(-1.0, qr[0] / qn)));
+        const double qvn = std::sqrt(qr[1] * qr[1] + qr[2] * qr[2] + qr[3] * qr[3]);
+        auto partial = [&](double s) {
+            const double f = std::pow(qn, s);
+            const double w = f * std::cos(s * qang);
+            const double k = qvn > 0 ? f * std::sin(s * qang) / qvn : 0.0;
+            // conj(q) applied to v as q* v q: the transpose of the
+            // (unnormalised) matrix of q.
+            const double x = -k * qr[1], y = -k * qr[2], z = -k * qr[3];
+            return M{w * w + x * x - y * y - z * z, 2 * (x * y - z * w),           2 * (x * z + y * w),
+                     2 * (x * y + z * w),           w * w - x * x + y * y - z * z, 2 * (y * z - x * w),
+                     2 * (x * z - y * w),           2 * (y * z + x * w),           w * w - x * x - y * y + z * z};
+        };
         const V dx = vsub(x, cor0);
         std::vector<Vec3>& points = mesh.points;
         const std::vector<Vec3>& points0 = mesh.points0;
@@ -248,7 +270,7 @@ struct SixDoFMotion::Impl {
                 points[i] = points0[i];
                 continue;
             }
-            const M Rs = s >= 1 ? R : matrixOf(slerpFromIdentity(q, s));
+            const M Rs = s >= 1 ? R : partial(s);
             points[i] = toVec(vadd(vadd(cor0, vscale(s, dx)), mv(Rs, vsub(p0, cor0))));
         }
     }
@@ -261,6 +283,11 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
     : d_(std::make_unique<Impl>()) {
     Impl& d = *d_;
     d.patches = c.get<std::vector<std::string>>("patches");
+    // In a list of motion solvers (dynamicOversetFvMesh's solvers) the
+    // moving cells (the mesh motion reads it) and the published velocity.
+    c.findEntry("cellSet");
+    c.findEntry("cellZone");
+    d.velocityName = c.getOrDefault<std::string>("CofGvelocity", "");
     d.innerDistance = c.get<scalar>("innerDistance");
     d.outerDistance = c.get<scalar>("outerDistance");
     d.mass = c.get<scalar>("mass");
@@ -312,13 +339,26 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
                 dir = vscale(1 / vmag(dir), dir);
                 d.tC = mm(d.tC, outer(dir, dir));
                 if (k.found("centreOfRotation")) d.cor0 = toV(k.get<Vec3>("centreOfRotation"));
+            } else if (t == "plane") {
+                // Translation in the plane normal to `normal`.
+                V n = toV(k.get<Vec3>("normal"));
+                n = vscale(1 / vmag(n), n);
+                d.tC = mm(d.tC, msub(eye(), outer(n, n)));
+                if (k.found("centreOfRotation")) d.cor0 = toV(k.get<Vec3>("centreOfRotation"));
+            } else if (t == "point") {
+                // No translation: rotation about the centre of rotation.
+                d.tC = M{};
+                if (k.found("centreOfRotation")) d.cor0 = toV(k.get<Vec3>("centreOfRotation"));
+            } else if (t == "orientation") {
+                // No rotation.
+                d.rC = M{};
             } else if (t == "axis") {
                 V ax = toV(k.get<Vec3>("axis"));
                 ax = vscale(1 / vmag(ax), ax);
                 d.rC = mm(d.rC, outer(ax, ax));
             } else {
                 io::refuse("dynamicMesh",
-                           k.path() + ": sixDoF constraint " + t + " is not supported yet (line and axis are)");
+                           k.path() + ": sixDoF constraint " + t + " is not supported yet (line, plane, point, orientation and axis are)");
             }
         }
     }
@@ -357,9 +397,8 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
         }
     }
     d.x = d.cor0;
-    // The initial velocity and angular momentum obey the constraints.
-    d.v = mv(d.tC, d.v);
-    d.pi = mv(d.rC, d.pi);
+    // The initial velocity and angular momentum are kept as given (v1912
+    // constrains only the updated ones).
 
     // A restart: the state written at the start time.
     namespace fs = std::filesystem;
@@ -418,6 +457,9 @@ void SixDoFMotion::writeState(const std::string& timeDir, const std::string& loc
     io::writeFileContents((std::filesystem::path(timeDir) / "uniform" / "sixDoFRigidBodyMotionState").string(), s,
                           false);
 }
+
+const std::string& SixDoFMotion::velocityName() const { return d_->velocityName; }
+Vec3 SixDoFMotion::velocity() const { return toVec(d_->v); }
 
 std::string SixDoFMotion::description() const {
     const Impl& d = *d_;

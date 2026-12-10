@@ -12,8 +12,10 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -161,17 +163,29 @@ VELA_HD inline Vec3 filteredDot(const Vec3& u, scalar s, const Vec3& d) {
     return Vec3{xx * d.x + xy * d.y + xz * d.z, xy * d.x + yy * d.y + yz * d.z, xz * d.x + yz * d.y + zz * d.z};
 }
 
-// U = 0 in the cells and on the patches that do not fix their value. A free
-// function: CUDA device lambdas cannot live in a constructor.
-void zeroUnfixedVelocity(const fv::FvContext& ctx, fv::volVectorField& U) {
+// filteredDot as the Debian v1912 build computes it (validation only): y
+// uses the new x in odd entries, z the new x, and the new y in even ones.
+inline Vec3 filteredDotAliased(const Vec3& u, scalar s, const Vec3& d, bool odd) {
+    const scalar den = magSqr(u) + s;
+    const scalar xx = (u.x * u.x) / den, xy = (u.x * u.y) / den, xz = (u.x * u.z) / den;
+    const scalar yy = (u.y * u.y) / den, yz = (u.y * u.z) / den, zz = (u.z * u.z) / den;
+    const scalar x = xx * d.x + xy * d.y + xz * d.z;
+    const scalar y = xy * (odd ? x : d.x) + yy * d.y + yz * d.z;
+    return Vec3{x, y, xz * x + yz * (odd ? d.y : y) + zz * d.z};
+}
+
+// U = dimensionedVector(Zero): 0 in the cells, and on each patch what
+// OpenFOAM's operator= leaves (fixed-value conditions ignore it,
+// inletOutlet keeps its inlet value where it is an inlet, the others take
+// 0). A free function: CUDA device lambdas cannot live in a constructor.
+void zeroVelocity(const fv::FvContext& ctx, fv::volVectorField& U) {
     Vec3* ui = U.internal().data();
     parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { ui[c] = Vec3{}; });
-    Vec3* ub = U.boundary().data();
+    const Array<Vec3> zeros(std::vector<Vec3>(static_cast<std::size_t>(ctx.nBoundaryFaces()), Vec3{}));
     for (label i = 0; i < U.nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U.patchField(i);
-        if (pf.fixesValue() || pf.isEmpty() || pf.coupled()) continue;
-        Vec3* b = ub + pf.boundaryStart();
-        parallel_for(pf.size(), VELA_LAMBDA(label k) { b[k] = Vec3{}; });
+        if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        pf.assign(zeros.data(), U.boundary().data());
     }
     if (ctx.nGhosts() > 0) U.updateGhosts();
 }
@@ -184,18 +198,23 @@ PotentialSolver::Options& PotentialSolver::options() {
 }
 
 PotentialSolver::PotentialSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "potentialFlow", [] {
+    : PotentialSolver(caseDir, log, [] {
           Setup s;
           s.passive = true;
           return s;
-      }()) {
+      }()) {}
+
+PotentialSolver::~PotentialSolver() {
+    if (overset_) ctx_->setOverset(nullptr);
+}
+
+PotentialSolver::PotentialSolver(const std::string& caseDir, std::ostream& log, Setup setup)
+    : IncompressibleSolver(caseDir, log, "potentialFlow", std::move(setup)) {
     const fv::FvContext& ctx = *ctx_;
     const Options& opt = options();
     if (!mrf_->empty()) io::refuse("MRFProperties", "potentialFoam with MRF zones is not implemented");
-    // U = 0 in the cells; patches that fix their value keep it (OpenFOAM's
-    // fixedValue conditions ignore assignment), the others become 0.
     fv::volVectorField& U = *U_;
-    zeroUnfixedVelocity(ctx, U);
+    zeroVelocity(ctx, U);
     if (opt.initialiseUBCs) U.correctBoundaryConditions();
     phi_->values() = fv::fvc::flux(U).values().clone();
 
@@ -233,7 +252,11 @@ std::unique_ptr<fv::volScalarField> PotentialSolver::scalarField(const std::stri
         for (std::size_t i = 0; i < patches.size(); ++i) {
             io::PatchFieldData pd;
             pd.name = patches[i].name;
-            pd.type = fv::isConstraintPatchType(patches[i].type) ? patches[i].type : types[i];
+            // A field created on an overset patch takes the overset
+            // condition whatever type is asked for (OpenFOAM's patch-type
+            // constructor table).
+            pd.type = fv::isConstraintPatchType(patches[i].type) || patches[i].type == "overset" ? patches[i].type
+                                                                                                : types[i];
             const bool fixed = pd.type == "fixedValue";
             pd.dict = io::parseDictionary("type " + pd.type + ";" + (fixed ? " value uniform 0;" : ""),
                                           name + " (" + pd.name + ")");
@@ -286,8 +309,26 @@ int PotentialSolver::run() {
 
     log_ << "\nCalculating potential flow\n";
     if (opt.withFunctionObjects) startFunctionObjects();
+    label nCorr = 1;
+    if (overset_) {
+        // mesh.update(): the motion and the stencil of the moved mesh.
+        overset_->setSolving(true);
+        moveMesh(false, false);
+        overset_->setSolving(false);
+        overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
+        const overset::CellCellStencil& st = overset_->stencil();
+        log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
+        log_ << "Overset analysis : nCells : " << nc << "\n"
+             << "    calculated   : " << st.count(overset::calculated) << "\n"
+             << "    interpolated : " << st.count(overset::interpolated) << "\n"
+             << "    hole         : " << st.count(overset::hole) << "\n\n";
+        nCorr = dict().getOrDefault<label>("nCorrectors", 1);
+    }
     if (pPot_->needReference()) adjustPhi(phi);
 
+    for (label pisoCorr = 1; pisoCorr <= nCorr; ++pisoCorr) {
+    // overPotentialFoam: each corrector starts from the flux of U.
+    if (overset_) phi.values() = fv::fvc::flux(U).values().clone();
     // Non-orthogonal velocity potential corrector loop.
     for (label corr = 0; corr <= nNonOrth; ++corr) {
         // fvm::laplacian(1, Phi) == fvc::div(phi)
@@ -307,7 +348,9 @@ int PotentialSolver::run() {
 
     // Continuity error = weighted average of |div(phi)|.
     {
-        const auto divPhi = fv::fvc::div(phi);
+        auto divPhi = fv::fvc::div(phi);
+        // Overset: the created field interpolates its interpolated cells.
+        if (overset_) overset_->interpolate(divPhi.internal().data());
         const scalar* d = divPhi.internal().data();
         const FvMeshView m = ctx.mesh().view();
         scalar sums[2] = {parallel_sum<scalar>(
@@ -335,10 +378,11 @@ int PotentialSolver::run() {
         parallel::sum(sums, 2);
         log_ << "Interpolated velocity error = " << num(std::sqrt(sums[0]) / sums[1]) << "\n";
     }
+    }
 
     std::vector<io::FieldData> data;
     data.push_back(toFieldData(U, Udata_));
-    if (opt.writephi) data.push_back(toFieldData(phi, dimensions(0, 3, -1)));
+    if (opt.writephi || overset_) data.push_back(toFieldData(phi, dimensions(0, 3, -1)));
     if (opt.writePhi) data.push_back(toFieldData(Phi, PhiData_));
 
     // Approximate pressure from the Euler equation.
@@ -354,7 +398,24 @@ int PotentialSolver::run() {
         scalar avg = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return magSqr(ui[c]); });
         avg = parallel::sum(avg) / static_cast<scalar>(parallel::sum(static_cast<scalar>(nc)));
         const scalar small = scalar(1e-15) * avg;
-        const auto divPhiU = fv::fvc::div(phi, U, schemes_.div("div(phi,U)"), schemes_.grad("grad(U)"));
+        fv::DivScheme dsU = schemes_.div("div(phi,U)");
+        // Overset: fvc::div's and surfaceIntegrate's results interpolate their
+        // interpolated cells; "bounded" subtracts surfaceIntegrate(phi) U
+        // after both are interpolated.
+        const bool boundedOverset = overset_ && dsU.bounded;
+        if (boundedOverset) dsU.bounded = false;
+        auto divPhiU = fv::fvc::div(phi, U, dsU, schemes_.grad("grad(U)"));
+        if (overset_) overset_->interpolate(divPhiU.internal().data());
+        if (boundedOverset) {
+            auto sI = fv::fvc::div(phi);
+            overset_->interpolate(sI.internal().data());
+            const scalar* si = sI.internal().data();
+            const scalar* sb = sI.boundary().data();
+            Vec3* di = divPhiU.internal().data();
+            Vec3* db = divPhiU.boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { di[c] -= si[c] * ui[c]; });
+            parallel_for(nb, VELA_LAMBDA(label b) { db[b] -= sb[b] * ub[b]; });
+        }
         // F & div(phi, U) on cells and boundary faces.
         fv::volVectorField FdivU(ctx, "(F&div(phi,U))", Vec3{}, "calculated");
         {
@@ -364,10 +425,31 @@ int PotentialSolver::run() {
             Vec3* ob = FdivU.boundary().data();
             parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = filteredDot(ui[c], small, di[c]); });
             parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = filteredDot(ub[b], small, db[b]); });
+            if (const char* e = std::getenv("VELA_EMULATE_V1912_ALIASING"); e && std::string(e) == "3d") {
+                // Validation only: the Debian v1912 build's symmTensor &
+                // vector writes into the vector while reading it (the "3d"
+                // pattern of fvc::reconstruct), in the cells and patch by
+                // patch.
+                const auto uih = U.internal().toHost();
+                const auto dih = divPhiU.internal().toHost();
+                const auto ubh = U.boundary().toHost();
+                const auto dbh = divPhiU.boundary().toHost();
+                std::vector<Vec3> oih = FdivU.internal().toHost();
+                std::vector<Vec3> obh = FdivU.boundary().toHost();
+                for (label c = 0; c < nc; ++c) oih[c] = filteredDotAliased(uih[c], small, dih[c], c % 2 == 1);
+                for (label i = 0; i < U.nPatches(); ++i) {
+                    const label b0 = U.patchField(i).boundaryStart();
+                    for (label k = 0; k < U.patchField(i).size(); ++k)
+                        obh[b0 + k] = filteredDotAliased(ubh[b0 + k], small, dbh[b0 + k], k % 2 == 1);
+                }
+                FdivU.internal().assign(oih);
+                FdivU.boundary().assign(obh);
+            }
             if (ctx.nGhosts() > 0) FdivU.updateGhosts();
         }
         // div(div(phi,U)): Gauss linear divergence of the filtered field.
-        const auto divDivUU = fv::fvc::div(fv::fvc::interpolate(FdivU));
+        auto divDivUU = fv::fvc::div(fv::fvc::interpolate(FdivU));
+        if (overset_) overset_->interpolate(divDivUU.internal().data());
         for (label corr = 0; corr <= nNonOrth; ++corr) {
             // fvm::laplacian(p) + divDivUU
             fv::fvScalarMatrix M = fv::fvm::laplacian(scalar(1), p, schemes_.laplacian("laplacian(" + p.name() + ")"),

@@ -569,6 +569,19 @@ the magnitude, and their running sum (incompressible solvers). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
 since the start of the run.
 
+## pointHistory and writeFreeSurface
+
+The interface tracking library's objects (`interfaceTrackingFvMesh`).
+`pointHistory` (`refHistoryPoint`, `fileName`) follows the mesh point
+nearest `refHistoryPoint` (the first of equally near ones) and writes its
+position at the start and after every time step to
+`history/<startTime>/<fileName>` (tab separated, 12 significant digits), as
+v1912; `historyPointID` and decomposed runs are refused. `writeFreeSurface`
+writes the free-surface control points at write times as legacy VTK
+vertices, `<time>/freeSurfaceControlPoints.vtk` (writePrecision), and needs
+an `interfaceTrackingFvMesh`. Validation: contactAngleCavity, its sloshing
+variant and its restart (tests/solvers/compare_history.py).
+
 ## runTimeControl
 
 Ends the run after the time step in which its `conditions` hold, writing

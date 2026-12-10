@@ -1,0 +1,1 @@
+- `vela moveMesh` and `vela moveEngineMesh`: OpenFOAM's mesh-motion utilities (the motionSolver of dynamicMeshDict alone; the layered engine mesh of engineGeometry), validated against v1912 (moveEngineMesh bit-identical on freePiston).

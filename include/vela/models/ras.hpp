@@ -43,6 +43,10 @@ struct WallData {
 // weighted face only acts above this weight.
 constexpr scalar wallFunctionWeightTolerance = 1e-5;
 
+// Recomputes the cyclicACMI nonOverlapPatch weights (faceWeight) and the
+// constrained-cell mask of `w` from the (moved) mesh.
+void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh);
+
 // The wall-function values of a cell from the values v0, g0 accumulated
 // over its wall faces (corner-weighted) and its current values v, g: faces
 // of weight 1 set them, weighted faces (cyclicACMI nonOverlapPatch) blend

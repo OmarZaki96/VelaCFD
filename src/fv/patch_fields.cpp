@@ -11,6 +11,7 @@
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::fv {
@@ -680,6 +681,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "pressureInletOutletParSlipVelocity",
             "fixedNormalInletOutletVelocity",
             "waveSurfacePressure (potentialFreeSurfaceFoam)",
+            "freeSurfacePressure, freeSurfaceVelocity (interfaceTrackingFvMesh)",
             "waveVelocity, waveAlpha (interFoam family; constant/waveProperties)",
             "fluxCorrectedVelocity",
             "flowRateInletVelocity",
@@ -712,6 +714,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "wideBandDiffusiveRadiation (fvDOM radiation with bands)",
             "compressible::thermalBaffle1D<hConstSolidThermoPhysics> (temperature, compressible fluid solvers)",
             "compressible::thermalBaffle (temperature, the thermalBaffle region model)",
+            "variableHeightFlowRate",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
@@ -883,6 +886,25 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
     }
+    // interfaceTrackingFvMesh's free surface: the gradient (velocity) and
+    // the value (pressure) are set by the solver at each mesh update
+    // (solvers::InterfaceTracking). The pressure starts at pa.
+    if (t == "freeSurfaceVelocity") {
+        if constexpr (!std::is_same_v<T, Vec3>) wrongRank<T>(t, p, "vector");
+        if (spec.gradient.empty()) spec.gradient = {FieldTraits<T>::uniform(0)};
+        return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec, t);
+    }
+    if (t == "freeSurfacePressure") {
+        if constexpr (!std::is_same_v<T, scalar>) wrongRank<T>(t, p, "scalar");
+        if (!spec.dict || !spec.dict->found("pa"))
+            throw std::runtime_error("patch " + p.name + ": freeSurfacePressure needs pa");
+        if (spec.value.empty()) {
+            const std::vector<double> pa = io::readPatchEntry(*spec.dict, "pa", 1, static_cast<std::size_t>(p.size));
+            spec.value.resize(pa.size());
+            for (std::size_t k = 0; k < pa.size(); ++k) spec.value[k] = FieldTraits<T>::uniform(static_cast<scalar>(pa[k]));
+        }
+        return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
+    }
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "nutkRoughWallFunction" ||
@@ -1023,6 +1045,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "smoluchowskiJumpT") return std::make_unique<SmoluchowskiJumpTPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
+        if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
         // phase fraction; the angles (thetaProperties) turn the interface
         // normal in the solver.
@@ -1049,7 +1072,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "totalTemperature" || t == "waveSurfacePressure" || t == "waveAlpha" || t == "smoluchowskiJumpT" ||
             t == "outletMappedUniformInletHeatAddition" || t == "wallHeatTransfer" || t == "copiedFixedValue" ||
             t == "fixedMultiPhaseHeatFlux" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
-            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
+            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" || t == "variableHeightFlowRate" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
             t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon")

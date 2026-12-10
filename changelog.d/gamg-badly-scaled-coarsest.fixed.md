@@ -1,0 +1,1 @@
+- GAMG: a coarsest-level matrix whose diagonals span many orders of magnitude (a mesh-motion diffusivity of 1/SMALL at a patch) is no longer mistaken for a singular pure-Neumann matrix and shifted; it is inverted with its diagonal scaled instead. The stock SnakeRiverCanyon tutorial's mesh moved tens of metres off before.

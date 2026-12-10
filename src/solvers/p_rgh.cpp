@@ -445,7 +445,8 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
             const scalar ref = cellValue(p, pRefCell_);
             if (pRefCell_ >= 0) pEqn.setReference(pRefCell_, ref);
         }
-        const bool finalInner = o.transient && o.finalOuter && o.finalCorrector && finalNonOrth;
+        // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
+        const bool finalInner = o.transient && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
         profileMark("pressure solve");

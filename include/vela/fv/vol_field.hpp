@@ -96,6 +96,17 @@ public:
     // Old-time levels for ddt schemes. storeOldTime() shifts
     // old -> oldOld and copies the current internal field into old.
     void storeOldTime();
+    // A restart that brings the previous level (OpenFOAM's <field>_0): the
+    // next storeOldTime() makes it the old-old level.
+    void presetOldTime(const Array<T>& internal, const Array<T>& boundary) {
+        old_ = internal.clone();
+        oldB_ = boundary.clone();
+        nOld_ = 1;
+    }
+    // After a mesh motion that changed the AMI weights: the old levels'
+    // ghost values are interpolated again (OpenFOAM interpolates an old
+    // field across a coupled patch with the current weights).
+    void refreshOldTimeGhosts();
     label nOldTimes() const { return nOld_; }
     const Array<T>& oldTime() const { return old_; }
     Array<T>& oldTimeRef() { return old_; }

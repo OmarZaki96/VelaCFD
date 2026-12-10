@@ -68,6 +68,7 @@ set(VELA_HOST_SOURCES
   src/io/case.cpp
   src/io/notices.cpp
   src/functionObjects/function_object.cpp
+  src/functionObjects/interface_tracking_fos.cpp
   src/functionObjects/func_specs.cpp
   src/functionObjects/solver_info.cpp
   src/functionObjects/point_interpolation.cpp
@@ -125,6 +126,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp
+  src/fv/table_file.cpp
   src/fv/overset.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
@@ -160,6 +162,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
+  src/solvers/move_dynamic_mesh.cpp
+  src/solvers/over_basic.cpp
   src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
   src/solvers/shallow_water.cpp
@@ -169,6 +173,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
   src/solvers/engine.cpp
+  src/solvers/interface_tracking.cpp
   src/solvers/sixdof_motion.cpp
   src/solvers/body_motion.cpp
   src/solvers/rigid_body_motion.cpp

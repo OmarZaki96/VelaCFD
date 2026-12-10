@@ -6,6 +6,8 @@
 // faces, cell results are gathers over the cell's faces.
 #include "vela/solvers/inter.hpp"
 
+#include <algorithm>
+#include <filesystem>
 #include <cmath>
 #include <optional>
 #include <ostream>
@@ -159,7 +161,18 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     if (!io::caseOverlay()) {
         // Overset: no stencil exists yet (OpenFOAM builds it at the first
         // mesh update), so pcorr is solved as on a plain mesh.
-        if (overset_) ctx_->setOverset(nullptr);
+        if (overset_) {
+            // A restart's flux makes the initial correction matter; v1912
+            // solves it differently (not reproduced yet).
+            if (std::filesystem::exists(std::filesystem::path(case_.dataDir()) / startTimeName_ / "phi")) {
+                const std::vector<scalar> ph = phi_->values().toHost();
+                if (std::any_of(ph.begin(), ph.end(), [](scalar f) { return f != 0; }))
+                    io::refuse("overset", "overInterDyMFoam: starting from a time with a written nonzero flux phi "
+                                          "(a restart) is not supported yet; its initial flux correction does not "
+                                          "match OpenFOAM v1912");
+            }
+            ctx_->setOverset(nullptr);
+        }
         correctPhiInitial();
         if (overset_) ctx_->setOverset(overset_);
     }
@@ -896,6 +909,14 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 parallel_for(nc, VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
                 parallel_for(nb, VELA_LAMBDA(label i) { ab[i] = scalar(0.5) * ab[i] + scalar(0.5) * a10b[i]; });
                 if (ctx.nGhosts() > 0) alpha1.updateGhosts();
+                // variableHeightFlowRate faces hold the cell value of the
+                // last coefficient update (OpenFOAM evaluates them again
+                // from those coefficients, not from the averaged values).
+                for (label p = 0; p < alpha1.nPatches(); ++p) {
+                    const fv::PatchField<scalar>& pf = alpha1.patchField(p);
+                    if (pf.size() > 0 && pf.type() == "variableHeightFlowRate")
+                        pf.evaluate(alpha1.internal().data(), alpha1.boundary().data());
+                }
                 parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += scalar(0.5) * c[f]; });
             }
         } else {

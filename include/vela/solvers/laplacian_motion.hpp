@@ -69,6 +69,15 @@ public:
     virtual std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                         bool finalIter, const MotionSolveServices& services) = 0;
 
+    // Overrides the values of a fixedValue point patch (vector point
+    // fields only): values[k] for mesh point points[k] (interfaceTracking
+    // drives its free-surface points this way). False if the patch is not
+    // a fixed vector patch.
+    virtual bool setFixedPointValues(label /*patchi*/, const std::vector<label>& /*points*/,
+                                     const std::vector<Vec3>& /*values*/) {
+        return false;
+    }
+
     // The cell and point fields for writing.
     virtual std::vector<io::FieldData> writeData() const = 0;
     virtual std::string description() const = 0;

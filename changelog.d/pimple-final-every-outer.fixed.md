@@ -1,0 +1,1 @@
+- PIMPLE solvers now use the `<p>Final` pressure solver settings on the last corrector of every outer iteration, as OpenFOAM v1912 does (pimpleFoam, interFoam family, rhoPimpleFoam, buoyantPimpleFoam, fireFoam, shallowWaterFoam, the Euler and overset solvers); sonicFoam and sonicLiquidFoam keep them for the final outer iteration only, also as v1912.

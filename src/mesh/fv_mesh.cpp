@@ -25,6 +25,23 @@ FvMesh::FvMesh(const PolyMesh& mesh, Couplings couplings)
     build(mesh);
 }
 
+FvMesh::FvMesh(const PolyMesh& mesh, BoundaryCouplingFn boundaryCoupling)
+    : nCells_(mesh.nCells), geometry_(computeGeometry(mesh)), boundaryCoupling_(std::move(boundaryCoupling)) {
+    mesh.validate();
+    couplings_ = buildCouplings(mesh, geometry_);
+    build(mesh);
+}
+
+BoundaryCoupledView FvMesh::boundaryCoupledView() const {
+    BoundaryCoupledView v;
+    if (bcOffsets_.size() == 0) return v;
+    v.offsets = bcOffsets_.data();
+    v.cells = bcCells_.data();
+    v.weights = bcWeights_.data();
+    v.ownerWeight = bcOwnerWeight_.data();
+    return v;
+}
+
 void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     const Couplings& cp = couplings_;
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
@@ -77,6 +94,33 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
         V.push_back(d1 > d0 ? g.cellVolumes[cp.donorCells[d0]] : g.cellVolumes[owner[nPI + gi]]);
     }
 
+    // Boundary-coupled faces (FvMesh(mesh, BoundaryCouplingFn)).
+    const label nBF = nFaces_ - nInternalFaces_;
+    std::vector<char> bcFace;
+    std::vector<Vec3> bcDelta;
+    if (boundaryCoupling_) {
+        bcFace.assign(static_cast<std::size_t>(nBF), 0);
+        bcDelta.assign(static_cast<std::size_t>(nBF), Vec3{});
+        std::vector<label> off(static_cast<std::size_t>(nBF) + 1, 0), cells;
+        std::vector<scalar> wts, ow(static_cast<std::size_t>(nBF), scalar(1));
+        BoundaryCoupledFace bc;
+        for (label b = 0; b < nBF; ++b) {
+            bc = BoundaryCoupledFace{};
+            if (boundaryCoupling_(polyFace[nInternalFaces_ + b], bc)) {
+                bcFace[b] = 1;
+                bcDelta[b] = bc.delta;
+                ow[b] = bc.weight;
+                cells.insert(cells.end(), bc.cells.begin(), bc.cells.end());
+                wts.insert(wts.end(), bc.weights.begin(), bc.weights.end());
+            }
+            off[b + 1] = static_cast<label>(cells.size());
+        }
+        bcOffsets_.assign(off);
+        bcCells_.assign(cells);
+        bcWeights_.assign(wts);
+        bcOwnerWeight_.assign(ow);
+    }
+    std::vector<Vec3> bk(boundaryCoupling_ ? static_cast<std::size_t>(nBF) : 0);
     std::vector<scalar> magSf(nFaces_), w(nFaces_), dc(nFaces_), ndc(nFaces_);
     hostParallelFor(nFaces_, [&](label f) {
         magSf[f] = mag(g.faceAreas[f]);
@@ -99,10 +143,13 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
             // OpenFOAM fvPatch::delta(): patch-normal component of Cf - C
             // for non-coupled patches.
             d = nf * dot(nf, g.faceCentres[f] - Co);
+            if (!bcFace.empty() && bcFace[f - nInternalFaces_]) d = bcDelta[f - nInternalFaces_];
         }
         const scalar magD = std::max(mag(d), scalar(1e-300));
         dc[f] = 1 / magD;
         ndc[f] = 1 / std::max(dot(nf, d), scalar(0.05) * magD);
+        if (f >= nInternalFaces_ && !bcFace.empty() && bcFace[f - nInternalFaces_])
+            bk[static_cast<std::size_t>(f - nInternalFaces_)] = nf - d * ndc[f];
     });
 
     if (!sameTopology) {
@@ -144,6 +191,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     weights_.assign(w);
     deltaCoeffs_.assign(dc);
     nonOrthDeltaCoeffs_.assign(ndc);
+    if (boundaryCoupling_) boundaryCorrVecs_.assign(bk);
     if (nG > 0) {
         donorOffsets_.assign(cp.donorOffsets);
         if (!cp.donorCells.empty()) {
@@ -161,8 +209,8 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         if (!couplings && (p.type == "processor" || p.type == "processorCyclic")) {
             throw std::logic_error("FvMesh::movePoints: a decomposed mesh needs the moved couplings");
         }
-        if (p.type == "cyclicACMI")
-            io::refuse("dynamicMesh", "moving meshes with cyclicACMI patches are not supported yet");
+        if (p.type == "cyclicACMI" && couplings)
+            io::refuse("dynamicMesh", "decomposed moving meshes with cyclicACMI patches are not supported yet");
     }
     if (static_cast<label>(oldPoints.size()) != moved.nPoints() || moved.nCells != nCells_) {
         throw std::invalid_argument("FvMesh::movePoints: the moved mesh does not match");
@@ -170,6 +218,12 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     if (newTimeStep || !moving_) {
         oldFaceCentres_ = geometry_.faceCentres;
         if (V0_.size() != V_.size()) V0_ = Array<scalar>(V_.size());
+        if (V00_.size() != V_.size()) V00_ = Array<scalar>(V_.size());
+        // V00 <- V0 (the volumes before the first move on the first one)
+        if (V_.size() > 0)
+            mem::copyBackendToBackend(V00_.data(), moving_ || presetV0_ ? V0_.data() : V_.data(),
+                                      sizeof(scalar) * V_.size());
+        presetV0_ = false;
         if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
     }
 
@@ -207,6 +261,7 @@ FvMeshView FvMesh::view() const {
     v.C = C_.data();
     v.V = V_.data();
     v.V0 = moving_ ? V0_.data() : V_.data();
+    v.V00 = moving_ ? V00_.data() : V_.data();
     v.weights = weights_.data();
     v.deltaCoeffs = deltaCoeffs_.data();
     v.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();
@@ -226,6 +281,12 @@ GhostView FvMesh::ghostView() const {
     v.transform = ghostTransform_.data();
     v.transforms = transforms_.data();
     return v;
+}
+
+void FvMesh::presetOldVolumes(const std::vector<scalar>& V0) {
+    if (static_cast<label>(V0.size()) != nCells_) throw std::invalid_argument("FvMesh::presetOldVolumes: size mismatch");
+    V0_.assign(V0);
+    presetV0_ = true;
 }
 
 }  // namespace vela

@@ -222,8 +222,13 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 break;
             case Token::Type::Variable: {
                 // "$name;" at keyword position merges a dictionary's entries.
+                // An undefined one is skipped silently (OpenFOAM v1912).
                 const Entry* e = dict.findScoped(tok.text);
-                if (!e) lx.error("undefined variable $" + tok.text);
+                if (!e) {
+                    Token semi;
+                    if (lx.next(semi) && !semi.isPunct(';')) lx.putBack(std::move(semi));
+                    break;
+                }
                 if (!e->isDict()) lx.error("$" + tok.text + " used as an entry must be a dictionary");
                 const Dictionary copy = e->dict();  // copy: `e` may live inside `dict`
                 dict.merge(copy, Dictionary::MergeMode::Merge);

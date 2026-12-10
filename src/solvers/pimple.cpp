@@ -19,6 +19,7 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool m
           Setup s;
           s.movingMesh = movingMesh;
           s.refiningMesh = movingMesh;
+          s.interfaceTracking = movingMesh;
           return s;
       }()) {}
 

@@ -792,6 +792,32 @@ private:
     bool headerWritten_ = false;
 };
 
+// pointHistory (interface tracking library): the position of the mesh
+// point nearest refHistoryPoint every time step, in
+// history/<startTime>/<fileName> (precision 12).
+class PointHistory : public FunctionObject {
+public:
+    PointHistory(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "pointHistory"; }
+    void execute() override;
+
+private:
+    void writeRow(std::ostream& f, double t) const;
+    label point_ = -1;
+    std::string fileName_, path_;
+};
+
+// writeFreeSurface (interface tracking library): the free-surface control
+// points as legacy VTK vertices, <time>/freeSurfaceControlPoints.vtk, at
+// write times (writePrecision).
+class WriteFreeSurface : public FunctionObject {
+public:
+    WriteFreeSurface(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "writeFreeSurface"; }
+    void execute() override;
+    void write() override;
+};
+
 class TimeInfo : public FunctionObject {
 public:
     TimeInfo(Host& host, std::string name, const io::Dictionary& dict);

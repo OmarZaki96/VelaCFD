@@ -1,0 +1,1 @@
+- `tabulated6DoFMotion` solid-body motion function (translations and Euler angles about `CofG` from a `timeDataFileName` table, spline-interpolated as in OpenFOAM v1912). Validated on the sloshingTank3D6DoF tutorial (tests/multiphase/openfoam_validation.sh). Table files may now start with a row count.

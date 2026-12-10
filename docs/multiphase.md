@@ -165,6 +165,7 @@ variants of it, and the capillaryRise tutorial:
 | damBreakStretched | displacementLaplacian: open tank without the obstacle, right wall moving out at 0.2 m/s | 0.05 | ~1.4e-8 |
 | damBreakStretchedRAS | the same with the RAS tutorial's kEpsilon | 0.05 | ~1e-8 |
 | sloshingTank2D | tutorial: solidBody SDA, 3 alpha sub-cycles, correctPhi off (with the v1912 reconstruct defect emulated) | 0.5 | ~1e-11 |
+| sloshingTank3D6DoF | tutorial: solidBody tabulated6DoFMotion from its 6DoF.dat (v1912 reconstruct defect emulated, `=3d`) | 0.2 | ~1e-11 |
 | floatingObject | RAS tutorial (kEpsilon): a box floating under `sixDoFRigidBodyMotion` (Newmark, line and axis constraints, 3 outer correctors with `moveMeshOuterCorrectors`), Euler ddt, closed at the top (with the open atmosphere the moving mesh's round-off flux switches `totalPressure` between inflow and outflow differently in the two codes); v1912 reconstruct defect emulated (`=3d`) | 0.1 | ~5e-9 (body state ~1e-11) |
 | floatingObjectRigidBody | the same with the tutorial's default `rigidBodyMotion` (a cuboid on Py and Ry joints, Newmark, 3 outer correctors with `moveMeshOuterCorrectors`) | 0.1 | ~5e-9 (joint state ~1e-11) |
 | testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
@@ -1609,11 +1610,35 @@ Refused by name: `correctPhi yes` (and a missing `correctPhi`, which
 defaults to yes), `massFluxInterpolation`, `moveMeshOuterCorrectors`, the
 momentum predictor, Crank-Nicolson alpha, MRF, turbulence models other than
 `kEpsilon`, `oversetAdjustPhi yes` (it matches v1912 on the first time
-step only), and the refusals of overPimpleDyMFoam. Overset zones may move
+step only), restarts from a time with a nonzero flux (v1912's initial
+flux correction on the overset mesh is not reproduced yet), and the
+refusals of overPimpleDyMFoam. Overset zones may move
 with `solidBody` or `sixDoFRigidBodyMotion` (floatingBody); as in
 OpenFOAM, a six-DoF body moves only the points that its patches reach
-through the mesh, so the other zones stay put. The boatAndPropeller
-tutorial (rigidBodyMotion with several bodies) is not run yet.
+through the mesh, so the other zones stay put. A `solvers` list in
+`dynamicMeshDict` (floatingBodyWithSpring) runs one motion solver per part,
+each moving the points of its `cellSet` or `cellZone`, and the
+displacements add up: `solidBody` parts and at most one
+`sixDoFRigidBodyMotion` body. A body with `CofGvelocity <name>` publishes its
+velocity at the end of each step, and a `solidBody` part with
+`solidBodyMotionFunction drivenLinearMotion` (same `CofGvelocity`, optional
+`normal` whose component is removed) moves by that velocity times the next
+time step, as v1912 does. `rigidBodyMotion` moves overset zones too, with
+body trees: each body moves the points its patches reach, so a child body on
+its own zone (a propeller or rudder inside a hull's zone, as in the
+boatAndPropeller tutorial) follows its parent's joints and then its own. The
+body forces take the velocity gradient interpolated at the acceptor cells,
+as v1912 does (it matters where cells next to a body wall are acceptors).
+The boatAndPropeller tutorial itself (725k cells after its refinements)
+is too large to gate; run as published with the linear solvers tightened,
+its first two time steps agree with v1912 to about 2e-10, with identical
+time steps and joint states.
+
+`variableHeightFlowRate` (alpha on open sides, `lowerBound`, `upperBound`,
+optional `phi`) is zero gradient where the flux leaves or is zero; where it
+enters, the face value is fixed to the cell value clipped to 0 below
+`lowerBound` and 1 above `upperBound`. As in v1912 the face value after the
+MULES corrector averaging stays the one of the last coefficient update.
 
 `tests/multiphase/over_inter_openfoam_validation.sh` runs the twoSimpleRotors
 tutorial (two counter-rotating rotors, cellVolumeWeight, a water/air
@@ -1629,4 +1654,13 @@ fail. It also runs the floatingBody tutorial on a coarsened mesh (a
 six-DoF box held to a vertical line, Newmark, kEpsilon, the tutorial's
 PIMPLE loop and time-step control to 0.1 s): fields agree to about 2e-11,
 the moved mesh points to 2e-14, with identical time steps; its control
-raises the body's density by 0.1%.
+raises the body's density by 0.1%. floatingBodyWithSpring runs the same way
+(the box on a linear spring with a plane constraint, its zone carried by a
+drivenLinearMotion part, variableHeightFlowRate sides, kEpsilon, to 0.1 s):
+fields about 2e-11, points 5e-14, identical time steps. hullPropellerRudder
+is a small boatAndPropeller-like case built by the gate (one blockMesh with
+four blocks, subsetMesh cuts three bodies): a floating hull on Pz and Ry
+joints with a propeller (Rx) and a rudder (Ry) as its children on nested
+zones, both turned by `prescribedRotation` (table and sine omega), Newmark
+with `nIter 3`, kEpsilon, to 0.05 s: fields about 7e-11, points 2e-15,
+identical time steps; its control raises the hull's mass by 0.1%.

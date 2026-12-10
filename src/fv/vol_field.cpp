@@ -112,6 +112,17 @@ void VolField<T>::fillGhosts() const {
 }
 
 template <class T>
+void VolField<T>::refreshOldTimeGhosts() {
+    for (Array<T>* a : {&old_, &oldOld_}) {
+        if (a->size() != internal_.size()) continue;
+        ctx_->fillGhosts(a->data());
+        if constexpr (std::is_same_v<T, scalar>) {
+            for (label i : jumpOwners_) static_cast<const JumpCyclicPatchField&>(*patches_[i]).applyToGhosts(a->data());
+        }
+    }
+}
+
+template <class T>
 void VolField<T>::evaluateCoupled() {
     fillGhosts();
     for (auto& p : patches_) {

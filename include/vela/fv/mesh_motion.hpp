@@ -58,7 +58,28 @@ public:
     virtual RigidTransform transformation(double t) const = 0;
     // Reads the function named `type` from `dict` (its <type>Coeffs
     // sub-dictionary when present).
-    static std::unique_ptr<SolidBodyMotionFunction> New(const std::string& type, const io::Dictionary& dict);
+    // caseDir locates timeDataFileName (tabulated6DoFMotion).
+    static std::unique_ptr<SolidBodyMotionFunction> New(const std::string& type, const io::Dictionary& dict,
+                                                        const std::string& caseDir = {});
+};
+
+// drivenLinearMotion: translation that follows the velocity another motion
+// solver publishes (sixDoFRigidBodyMotion's CofGvelocity), without its
+// component along `normal`. Driven once per time step by the flow solver,
+// with the velocity at the start of the step.
+class DrivenLinearMotion final : public SolidBodyMotionFunction {
+public:
+    explicit DrivenLinearMotion(const io::Dictionary& d);
+    RigidTransform transformation(double t) const override;
+    // Name of the published velocity followed.
+    const std::string& velocityName() const { return velocityName_; }
+    // Advance the displacement by velocity deltaT.
+    void advance(const Vec3& velocity, double deltaT);
+
+private:
+    std::string velocityName_;
+    Vec3 normal_{};
+    Vec3 displacement_{};
 };
 
 class MeshMotion {
@@ -67,6 +88,9 @@ public:
     // Refuses (io::refuse) motions VelaCFD cannot do.
     static std::unique_ptr<MeshMotion> New(const std::string& caseDir, const PolyMesh& mesh,
                                            const io::MeshExtras& extras);
+    // moveMesh (OpenFOAM's utility): New reads only the motionSolver of
+    // dynamicMeshDict, whatever its dynamicFvMesh selects. Process-wide.
+    static bool& motionSolverOnly();
     // The engine solvers' mesh (coldEngineFoam, XiEngineFoam):
     // constant/engineGeometry, solver() "engine", coeffs() the dictionary
     // (moved by solvers::LaplacianMotion's engine implementation).
@@ -85,6 +109,11 @@ public:
     const io::Dictionary& coeffs() const { return *coeffs_; }
     // dynamicOversetFvMesh (overset solvers only).
     bool overset() const { return overset_; }
+    // dynamicFvMesh interfaceTrackingFvMesh: a motion solver whose free-
+    // surface patch points the solver moves (solvers::InterfaceTracking).
+    bool interfaceTracking() const { return interfaceTracking_; }
+    // The dynamicMeshDict (top level).
+    const io::Dictionary& meshDict() const { return *dict_; }
     // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
     // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
     bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
@@ -97,6 +126,13 @@ public:
     bool multi() const { return !parts_.empty(); }
     const std::vector<std::unique_ptr<MeshMotion>>& parts() const { return parts_; }
     const std::vector<label>& zonePoints() const { return zonePoints_; }
+    // dynamicOversetFvMesh with a list of motion solvers (`solvers`, as
+    // OpenFOAM's dynamicMotionSolverListFvMesh): each part (solidBody or a
+    // body motion) moves the points of its cellSet/cellZone (zonePoints());
+    // the displacements add up.
+    bool list() const { return list_; }
+    // The solid-body function (drivenLinearMotion is advanced by the solver).
+    SolidBodyMotionFunction* function() const { return function_.get(); }
 
     ~MeshMotion();
 
@@ -105,6 +141,9 @@ private:
     // Reads one motion solver (dynamicMeshDict, or an entry of
     // dynamicMultiMotionSolverFvMeshCoeffs).
     void parse(const io::Dictionary& dict, const PolyMesh& mesh, const io::MeshExtras& extras);
+    std::vector<label> readCellSet(const std::string& name, const std::string& where) const;
+    std::vector<label> selectedPoints(const io::Dictionary& c, const PolyMesh& mesh,
+                                      const io::MeshExtras& extras) const;
     std::vector<std::unique_ptr<MeshMotion>> parts_;
     std::vector<label> zonePoints_;
     std::unique_ptr<io::Dictionary> dict_;
@@ -116,6 +155,9 @@ private:
     std::vector<std::vector<label>> extraMoving_;
     std::vector<std::unique_ptr<SolidBodyMotionFunction>> extraFunctions_;
     bool overset_ = false;
+    bool interfaceTracking_ = false;
+    bool list_ = false;
+    std::string caseDir_;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;

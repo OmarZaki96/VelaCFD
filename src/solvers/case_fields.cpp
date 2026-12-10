@@ -154,24 +154,32 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
         }
         // Gradient set by the solver (fixedFluxPressure) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "constantAlphaContactAngle" ||
-            pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle") {
+            pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle" ||
+            pd.type == "freeSurfaceVelocity") {
             if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
                 const auto g = m->refGrad().toHost();
                 std::vector<double> gd;
                 for (const T& v : g) appendDoubles(gd, v);
                 std::string text;
+                constexpr std::size_t nc = static_cast<std::size_t>(FieldTraits<T>::nComponents);
                 bool same = true;
-                for (std::size_t k = 1; k < g.size(); ++k) same = same && gd[k] == gd[0];
+                for (std::size_t k = nc; k < gd.size(); ++k) same = same && gd[k] == gd[k % nc];
                 char buf[64];
-                if (g.empty() || same) {
-                    std::snprintf(buf, sizeof(buf), "uniform %.17g", g.empty() ? 0.0 : gd[0]);
-                    text = buf;
-                } else {
-                    text = "nonuniform List<scalar> " + std::to_string(gd.size()) + "(";
-                    for (std::size_t k = 0; k < gd.size(); ++k) {
-                        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", gd[k]);
-                        text += buf;
+                // One value: "x" (scalar) or "(x y z)".
+                auto tuple = [&](std::size_t i) {
+                    std::string t = nc == 1 ? "" : "(";
+                    for (std::size_t c = 0; c < nc; ++c) {
+                        std::snprintf(buf, sizeof(buf), c ? " %.17g" : "%.17g", g.empty() ? 0.0 : gd[i * nc + c]);
+                        t += buf;
                     }
+                    return nc == 1 ? t : t + ")";
+                };
+                if (g.empty() || same) {
+                    text = "uniform " + tuple(0);
+                } else {
+                    text = std::string("nonuniform List<") + (nc == 1 ? "scalar" : "vector") + "> " +
+                           std::to_string(g.size()) + "(";
+                    for (std::size_t k = 0; k < g.size(); ++k) text += (k ? " " : "") + tuple(k);
                     text += ")";
                 }
                 pd.dict.setText("gradient", text);

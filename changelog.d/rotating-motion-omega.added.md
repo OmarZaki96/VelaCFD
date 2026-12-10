@@ -1,0 +1,1 @@
+- `rotatingMotion` with a time-varying `omega` (table and polynomial Function1s, integrated over time as OpenFOAM v1912 does); new mixerVesselAMI2DSpinUp/Polynomial gates.
