@@ -46,7 +46,7 @@ import tarfile
 import tempfile
 import time
 
-SCHEMA = "1"
+SCHEMA = "2"  # 2: directories (empty ones too) are part of the key and the result
 SKIP_APPS = {"paraFoam"}  # scripts, not solvers
 INCLUDE_RE = re.compile(rb'#include\s+"([^"]*)"')
 UNCACHEABLE_RE = re.compile(rb"externalCoupled|commsDir|clockTime|cpuTime")
@@ -84,10 +84,14 @@ def case_dir(args):
 
 
 def scan(root):
-    """{relative path: sha256} of every file under root (symlinks followed)."""
+    """{relative path: sha256} of every file under root (symlinks followed),
+    and {relative path: "dir"} of every directory below root, so that cases
+    differing only by an (empty) directory get different keys."""
     out = {}
     for d, dirs, files in os.walk(root, followlinks=True):
         dirs.sort()
+        for sub in dirs:
+            out[os.path.relpath(os.path.join(d, sub), root) + os.sep] = "dir"
         for f in sorted(files):
             p = os.path.join(d, f)
             try:
@@ -100,6 +104,8 @@ def scan(root):
 
 def cacheable(root, files):
     for rel in files:
+        if rel.endswith(os.sep):
+            continue
         if not ("system" in rel.split(os.sep) or "constant" in rel.split(os.sep)
                 or rel.split(os.sep)[0].replace(".", "").isdigit()):
             continue
@@ -175,6 +181,12 @@ def shim(app, args):
                 p = os.path.join(root, rel)
                 if os.path.isfile(p) or os.path.islink(p):
                     os.remove(p)
+            for rel in sorted(meta.get("removed_dirs", []), reverse=True):
+                p = os.path.join(root, rel)
+                if os.path.isdir(p) and not os.listdir(p):
+                    os.rmdir(p)
+            for rel in meta.get("created_dirs", []):
+                os.makedirs(os.path.join(root, rel), exist_ok=True)
             members = [m for m in tar.getmembers() if m.name.startswith("files/")]
             for m in members:
                 m.name = m.name[len("files/"):]
@@ -192,8 +204,10 @@ def shim(app, args):
     log_stat(cache, app, "miss", dt)
     if rc == 0:
         after = scan(root)
-        changed = sorted(r for r, h in after.items() if before.get(r) != h)
-        removed = sorted(r for r in before if r not in after)
+        changed = sorted(r for r, h in after.items() if h != "dir" and before.get(r) != h)
+        removed = sorted(r for r, h in before.items() if h != "dir" and r not in after)
+        created_dirs = sorted(r for r, h in after.items() if h == "dir" and r not in before)
+        removed_dirs = sorted(r for r, h in before.items() if h == "dir" and r not in after)
         os.makedirs(os.path.dirname(entry), exist_ok=True)
         tmp = f"{entry}.{os.getpid()}.tmp"
         with tarfile.open(tmp, "w:gz") as tar:
@@ -202,6 +216,7 @@ def shim(app, args):
                 ti.size = len(data)
                 tar.addfile(ti, io.BytesIO(data))
             add("meta.json", json.dumps({"status": rc, "removed": removed, "app": app,
+                                         "created_dirs": created_dirs, "removed_dirs": removed_dirs,
                                          "args": args, "seconds": round(dt, 1)}).encode())
             add("stdout", out)
             add("stderr", err)
