@@ -456,15 +456,21 @@ parcel state):
 - each step the parcel's liquid properties (Cp, density, surface tension,
   viscosity) at its temperature and pressure, the boiling-point limit of
   the temperature, the diameter rescaled with the density change;
-- `breakupModel none` or `ReitzDiwakar` (bag and stripping breakup;
-  `atomizationModel none`);
+- `breakupModel none`, `ReitzDiwakar` (bag and stripping breakup) or `TAB`
+  (Taylor analogy: the distortion `y`, `yDot` solved each step with
+  `Comega`, `Cmu` and `WeCrit` from `TABCoeffs`, product sizes drawn from
+  the `SMDCalculationMethod` `method1` or `method2` distribution with the
+  cloud's random numbers in OpenFOAM's order), `ETAB` (the TAB equation
+  with an exponential size decay; `k1`, `k2`, `WeTransition`, the TAB
+  constants from `TABCoeffs` when present) or `PilchErdman` (`B1`, `B2`);
+  `atomizationModel none`;
 - every spray field (`d0`, `position0`, `sigma`, `mu`, `liquidCore`,
   `KHindex`, `y`, `yDot`, `tc`, `ms`, `injector`, `tMom`, `user`) written
   and read on restart, the cloud summary with D10, D32, Dmax and the liquid
   penetration.
 
 Not yet: `flowType pressureDrivenVelocity`, atomization models (`liquidCore`
-parcels), the KHRT, TAB, ETAB, Pilch-Erdman and Schmehl breakup models, `stochasticCollision`, the other
+parcels), the ReitzKHRT and SHF breakup models (they create child parcels), `stochasticCollision`, the other
 injection models of SprayCloud and the CHEMKIN reader (convert the
 tutorial's `chemkin/` files with `chemkinToFoam` and set `chemistryReader
 foamChemistryReader`).
@@ -614,6 +620,15 @@ the per-step cloud summary to 2e-10; the gate allows 1e-8 and 1e-9. The
 same with breakup, the Bird correction and the source correction off
 (0.5 ms) and a restart from OpenFOAM's 0.5 ms output match as closely,
 and a 0.1% change of the injection temperature must fail the comparison.
+PilchErdman breakup (0.5 ms) matches to 1e-12 and ETAB (0.26 ms) to 1e-13;
+with the tutorial's write control ETAB parts at ~0.07 ms because a parcel
+takes a ~1e-21 s sub-step in OpenFOAM only (round-off), ends in another
+cell, and ETAB's size jump does not scale with the sub-step, so the gate
+writes ETAB every 20 steps. TAB breakup (both SMD methods, in 450 K gas so the small drops survive)
+matches to the same tolerances over 0.15 ms, and `WeCrit` 12.012 instead
+of 12 must fail. Later the TAB runs part: a 1e-11 change of the injection
+temperature moves OpenFOAM's own TAB run by 1e-2 within 0.3 ms (random
+product sizes, drawn against thresholds, amplify round-off).
 With the tutorial's chemistry on (PaSR, seulex ODE), the first 0.5 ms
 (before ignition) agree to ~1e-9 for the carrier and the parcels; through
 ignition (~0.6 ms) to 2 ms the runs are compared by the maximum and mean

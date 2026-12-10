@@ -100,6 +100,14 @@ struct ReactingSettings {
     int breakup = 0;
     double y0 = 0, yDot0 = 0;
     double Cbag = 6, Cb = 0.785, Cstrip = 0.5, Cs = 10;
+    // TAB (breakup 2): the oscillation equation's constants (TABCoeffs
+    // Comega, Cmu, 2 WeCrit) and the SMD method (1 or 2).
+    double TABComega = 8, TABCmu = 5, TABtwoWeCrit = 12;
+    int smdMethod = 2;
+    // ETAB (breakup 3; the TAB equation with the constants above) and
+    // PilchErdman (breakup 4) coefficients; ETABAWe = (k2/k1 sqrt(WeT) - 1)/WeT^4.
+    double ETABk1 = 0.2, ETABk2 = 0.2, ETABWeTransition = 100, ETABAWe = 0;
+    double PEB1 = 0.375, PEB2 = 0.2274;
     // Cloud radiation (subModels radiation on): constantProperties epsilon0
     // and f0.
     bool radiation = false;

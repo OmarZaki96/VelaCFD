@@ -48,6 +48,20 @@
 #            round-off of the parcel velocity) decides the step in which it
 #            vanishes. The PaSR model with Cmix 0.5 instead of 1 (1e-3 to
 #            6e-3 apart) must fail this comparison.
+#   etab     ETAB breakup (k1 0.25, k2 0.15, WeTransition 80), written every
+#            20 steps to 0.26 ms, compared as `full`; k1 0.25025 must fail.
+#            With the tutorial's adjustableRunTime writes a parcel takes a
+#            ~1e-21 s sub-step in OpenFOAM only (round-off), ends in another
+#            cell, and ETAB's size jump (not scaled by the sub-step) parts
+#            the runs at ~0.07 ms.
+#   pe       PilchErdman breakup (B1 0.4), 0.5 ms, compared as `full`;
+#            B1 0.4004 must fail.
+#   tab/tab1 TAB breakup with SMDCalculationMethod method2 / method1 in 450 K
+#            gas (at 800 K the TAB drops evaporate within a few steps),
+#            0.15 ms, compared as `full`; WeCrit 12 -> 12.012 must fail.
+#            Later the runs part: OpenFOAM's own TAB run moves by 1e-2
+#            within 0.3 ms for a 1e-11 change of the injection temperature
+#            (product sizes are drawn against thresholds).
 # tMom (the momentum relaxation time the breakup model is given; not used by
 # ReitzDiwakar) is compared to 25%: it is the value of a parcel's last
 # sub-step, and whether a step ends with one more sub-step of ~1e-21 s
@@ -155,6 +169,45 @@ edit "$WORK/control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*T0\s+)320;', r'
 rm -rf "${WORK:?}/ignition_control"
 cp -r "$WORK/ignition_vela" "$WORK/ignition_control"
 edit "$WORK/ignition_control/constant/combustionProperties" "re.sub(r'(\n\s*Cmix\s+)[^;]+;', r'\g<1>0.5;', s)"
+# TAB breakup (random child sizes), both SMD methods, in 450 K gas (at
+# 800 K the small TAB drops evaporate within a few steps).
+for c in tab tab1; do
+    mk $c
+    setControl "$WORK/$c" 1.5e-4 7.5e-5
+    edit "$WORK/$c/0/T" "re.sub(r'\ninternalField\s+uniform\s+800;', '\ninternalField uniform 450;', s)"
+    edit "$WORK/$c/constant/${CLOUD}Properties" "re.sub(r'(\n\s*breakupModel\s+)\w+;', r'\g<1>TAB;', s)"
+done
+edit "$WORK/tab/constant/${CLOUD}Properties" "re.sub(r'(TABCoeffs\s*\{)', r'\1\n        SMDCalculationMethod method2;', s)"
+edit "$WORK/tab1/constant/${CLOUD}Properties" "re.sub(r'(TABCoeffs\s*\{)', r'\1\n        SMDCalculationMethod method1;', s)"
+for c in tab tab1; do
+    rm -rf "${WORK:?}/${c}_vela"
+    cp -r "$WORK/$c" "$WORK/${c}_vela"
+done
+# ETAB and PilchErdman breakup with non-default coefficients (the tutorial
+# has none for them). ETAB writes every 20 steps: with the tutorial's
+# adjustableRunTime write control a parcel takes a ~1e-21 s sub-step in
+# OpenFOAM and not in VelaCFD (round-off), lands in another cell, and the
+# ETAB breakup (its size jump does not scale with the sub-step) parts the
+# runs at ~0.07 ms.
+mk etab
+setControl "$WORK/etab" 2.6e-4 20
+edit "$WORK/etab/system/controlDict" "re.sub(r'\nwriteControl\s+[^;]*;', '\nwriteControl timeStep;', s)"
+edit "$WORK/etab/constant/${CLOUD}Properties" "re.sub(r'(\n\s*breakupModel\s+)\w+;', r'\g<1>ETAB;', s)"
+edit "$WORK/etab/constant/${CLOUD}Properties" "re.sub(r'(\n    TABCoeffs\n)', '\n    ETABCoeffs\n    {\n        k1 0.25;\n        k2 0.15;\n        WeTransition 80;\n    }\n' + r'\1', s, count=1)"
+mk pe
+setControl "$WORK/pe" 5e-4 2.5e-4
+edit "$WORK/pe/constant/${CLOUD}Properties" "re.sub(r'(\n\s*breakupModel\s+)\w+;', r'\g<1>PilchErdman;', s)"
+edit "$WORK/pe/constant/${CLOUD}Properties" "re.sub(r'(\n    TABCoeffs\n)', '\n    PilchErdmanCoeffs\n    {\n        B1 0.4;\n        B2 0.2274;\n    }\n' + r'\1', s, count=1)"
+for c in etab pe; do
+    rm -rf "${WORK:?}/${c}_vela" "${WORK:?}/${c}_control"
+    cp -r "$WORK/$c" "$WORK/${c}_vela"
+    cp -r "$WORK/$c" "$WORK/${c}_control"
+done
+edit "$WORK/etab_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*k1\s+)0.25;', r'\g<1>0.25025;', s)"
+edit "$WORK/pe_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*B1\s+)0.4;', r'\g<1>0.4004;', s)"
+rm -rf "${WORK:?}/tab_control"
+cp -r "$WORK/tab_vela" "$WORK/tab_control"
+edit "$WORK/tab_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*WeCrit\s+)12;', r'\g<1>12.012;', s)"
 
 fail=0
 runOF() {
@@ -396,6 +449,47 @@ if compareGlobals "$WORK/ignition" "$WORK/ignition_control" 5e-4; then
     fail=1
 else
     echo "== ignition control: detected (PASS)"
+fi
+
+TOLP=1e-8 TOLC=1e-9 TOLS=1e-8 TOLSUM=1e-8
+for c in tab tab1; do
+    runOF "$WORK/$c"
+    runVela "$WORK/${c}_vela"
+    compareCase $c 7.5e-05 0.00015
+done
+grep -q "Added [1-9]" "$WORK/tab/log.of" && [ -d "$WORK/tab/0.00015/lagrangian/$CLOUD" ] ||
+    { echo "tab case: no parcels left (the case does not test the breakup)"; fail=1; }
+runOF "$WORK/etab"
+runVela "$WORK/etab_vela"
+compareCase etab 0.000120432 0.000187286 0.000255318
+runOF "$WORK/pe"
+runVela "$WORK/pe_vela"
+compareCase pe 0.00025 0.0005
+for c in etab pe; do
+    grep -q "^VelaCFD .* vela (sprayFoam)" "$WORK/${c}_vela/log.vela" || { echo "vela did not run sprayFoam in $c"; fail=1; }
+done
+runVela "$WORK/etab_control"
+runVela "$WORK/pe_control"
+echo "-- etab control (k1 0.25025), pe control (B1 0.4004), must FAIL"
+if compareTime "$WORK/etab" "$WORK/etab_control" 0.000120432; then
+    echo "== etab control: the comparison did not detect a 0.1% k1 change"
+    fail=1
+else
+    echo "== etab control: detected (PASS)"
+fi
+if compareTime "$WORK/pe" "$WORK/pe_control" 0.00025; then
+    echo "== pe control: the comparison did not detect a 0.1% B1 change"
+    fail=1
+else
+    echo "== pe control: detected (PASS)"
+fi
+runVela "$WORK/tab_control"
+echo "-- tab control (WeCrit 12.012), must FAIL"
+if compareTime "$WORK/tab" "$WORK/tab_control" 0.00015; then
+    echo "== tab control: the comparison did not detect a 0.1% WeCrit change"
+    fail=1
+else
+    echo "== tab control: detected (PASS)"
 fi
 
 # Must-fail control.

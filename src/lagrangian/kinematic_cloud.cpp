@@ -413,6 +413,10 @@ struct ReactingKernel {
     bool bird = false;
     int cidL[thermo::kMaxLiquids] = {};
     double Cbag = 6, Cb = 0.785, Cstrip = 0.5, Cs = 10;
+    double TABComega = 8, TABCmu = 5, TABtwoWeCrit = 12;
+    int smdMethod = 2;
+    double ETABk1 = 0.2, ETABk2 = 0.2, ETABWeTransition = 100, ETABAWe = 0;
+    double PEB1 = 0.375, PEB2 = 0.2274;
     // cellValueSourceCorrection: the corrected carrier temperature and heat
     // capacity of the parcel's cell (ReactingParcel::cellValueSourceCorrection).
     bool corrected = false;
@@ -1312,6 +1316,223 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
     return res;
 }
 
+// ETAB::update (the enhanced TAB model): with the distortion past 1 the
+// drop shrinks to exp(-Kbr dtbu) r, Kbr = k1 omega (AWe We^4 + 1) up to
+// WeTransition and k2 omega sqrt(We) above; nParticle keeps nParticle d^3.
+VELA_HD inline void etabUpdate(const ReactingKernel& K, scalar dt, scalar& d, scalar& np, scalar* sp, double rho,
+                               double mu, double sigma, double rhoc, double Urmag) {
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    const double r = 0.5 * double(d), r2 = r * r, r3 = r * r2;
+    const double dd = d;
+    const double semiMass = double(np) * (dd * (dd * dd));
+    const double rtd = 0.5 * K.TABCmu * mu / (rho * r2);
+    const double omega2 = K.TABComega * sigma / (rho * r3) - rtd * rtd;
+    double y = sp[spY], yDot = sp[spYDot];
+    double dNew = dd;
+    if (omega2 > 0) {
+        const double omega = std::sqrt(omega2);
+        const double romega = 1.0 / omega;
+        const double We = rhoc * (Urmag * Urmag) * r / sigma;
+        const double Wetmp = We / K.TABtwoWeCrit;
+        const double y1 = y - Wetmp, y2 = yDot * romega;
+        const double a = std::sqrt(y1 * y1 + y2 * y2);
+        if (a + Wetmp > 1.0) {
+            double phic = y1 / a;
+            phic = phic < 1 ? phic : 1;
+            phic = phic > -1 ? phic : -1;
+            const double phit = std::acos(phic);
+            double phi = phit;
+            const double quad = -y2 / a;
+            if (quad < 0) phi = twoPi - phit;
+            double tb = 0;
+            if ((y < 0 ? -y : y) < 1.0) {
+                double theta = std::acos((1.0 - Wetmp) / a);
+                if (theta < phi) {
+                    if (twoPi - theta >= phi) theta = -theta;
+                    theta += twoPi;
+                }
+                tb = (theta - phi) * romega;
+                if (double(dt) > tb) {
+                    y = 1.0;
+                    yDot = -a * omega * std::sin(omega * tb + phi);
+                }
+            }
+            if (double(dt) > tb) {
+                const double We2 = We * We;
+                double sqrtWe = K.ETABAWe * (We2 * We2) + 1.0;
+                double Kbr = K.ETABk1 * omega * sqrtWe;
+                if (We > K.ETABWeTransition) {
+                    sqrtWe = std::sqrt(We);
+                    Kbr = K.ETABk2 * omega * sqrtWe;
+                }
+                const double rWetmp = 1.0 / Wetmp;
+                double cosdtbu = 1.0 - rWetmp;
+                cosdtbu = cosdtbu < 1.0 ? cosdtbu : 1.0;
+                cosdtbu = cosdtbu > -1.0 ? cosdtbu : -1.0;
+                const double dtbu = romega * std::acos(cosdtbu);
+                const double decay = std::exp(-Kbr * dtbu);
+                const double rNew = decay * r;
+                if (rNew < r) {
+                    dNew = 2.0 * rNew;
+                    y = 0.0;
+                    yDot = 0.0;
+                }
+            }
+        }
+    } else {
+        y = 0;
+        yDot = 0;
+    }
+    d = scalar(dNew);
+    sp[spY] = scalar(y);
+    sp[spYDot] = scalar(yDot);
+    const double dn = d;
+    np = scalar(semiMass / (dn * (dn * dn)));
+}
+
+// PilchErdman::update: above the critical Weber number 12 (1 + 1.077
+// Oh^1.6) the drop relaxes implicitly towards the stable diameter over the
+// breakup time of its regime; nParticle keeps nParticle d^3 (unchanged
+// when the drop is already stable).
+VELA_HD inline void pilchErdmanUpdate(const ReactingKernel& K, scalar dt, scalar& d, scalar& np, double rho,
+                                      double mu, double sigma, double rhoc, double Urmag) {
+    const double dd = d;
+    const double We = rhoc * (Urmag * Urmag) * dd / sigma;
+    const double Oh = mu / std::sqrt(rho * dd * sigma);
+    const double Wec = 12.0 * (1.0 + 1.077 * std::pow(Oh, 1.6));
+    if (!(We > Wec)) return;
+    double taubBar = 5.5;
+    if (We < 2670) {
+        if (We > 351)
+            taubBar = 0.766 * std::pow(We - 12.0, 0.25);
+        else if (We > 45)
+            taubBar = 14.1 * std::pow(We - 12.0, 0.25);
+        else if (We > 18)
+            taubBar = 2.45 * std::pow(We - 12.0, 0.25);
+        else if (We > 12)
+            taubBar = 6.0 * std::pow(We - 12.0, -0.25);
+        else
+            taubBar = 1e15;  // GREAT
+    }
+    const double rho12 = std::sqrt(rhoc / rho);
+    const double Vd = Urmag * rho12 * (K.PEB1 * taubBar + K.PEB2 * (taubBar * taubBar));
+    double Vd1 = (1.0 - Vd / Urmag) * (1.0 - Vd / Urmag);
+    Vd1 = Vd1 > 1e-15 ? Vd1 : 1e-15;  // SMALL
+    const double dStable = Wec * sigma / (Vd1 * rhoc * (Urmag * Urmag));
+    if (dd < dStable) return;
+    const double semiMass = double(np) * (dd * (dd * dd));
+    const double taub = taubBar * dd / (Urmag * rho12);
+    const double frac = double(dt) / taub;
+    const double dn = (dd + frac * dStable) / (1.0 + frac);
+    d = scalar(dn);
+    const double dq = d;
+    np = scalar(semiMass / (dq * (dq * dq)));
+}
+
+// TAB::update: breakup when the distortion reaches 1 within the step; the
+// new radius from the SMD method (method1: the inverse Rosin-Rammler table
+// of the constructor; method2: an exponential distribution between
+// min(d/2, 0.04 rs) and 4 rs, with v1912's range kept from before the
+// small-range fallback), one random number per breakup; nParticle keeps
+// nParticle d^3.
+VELA_HD inline void tabUpdate(const ReactingKernel& K, scalar dt, scalar& d, scalar& np, scalar* sp, double rho,
+                              double mu, double sigma, double rhoc, double Urmag, CloudRandom* rnd) {
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    const double r = 0.5 * double(d), r2 = r * r, r3 = r * r2;
+    const double dd = d;
+    const double semiMass = double(np) * (dd * (dd * dd));
+    const double rtd = 0.5 * K.TABCmu * mu / (rho * r2);
+    const double omega2 = K.TABComega * sigma / (rho * r3) - rtd * rtd;
+    double y = sp[spY], yDot = sp[spYDot];
+    double dNew = dd;
+    if (omega2 > 0) {
+        const double omega = std::sqrt(omega2);
+        const double We = rhoc * (Urmag * Urmag) * r / sigma;
+        const double Wetmp = We / K.TABtwoWeCrit;
+        const double y1 = y - Wetmp, y2 = yDot / omega;
+        const double a = std::sqrt(y1 * y1 + y2 * y2);
+        if (a + Wetmp > 1.0) {
+            double phic = y1 / a;
+            phic = phic < 1 ? phic : 1;
+            phic = phic > -1 ? phic : -1;
+            const double phit = std::acos(phic);
+            double phi = phit;
+            const double quad = -y2 / a;
+            if (quad < 0) phi = twoPi - phit;
+            double tb = 0;
+            if ((y < 0 ? -y : y) < 1.0) {
+                double coste = 1.0;
+                if ((Wetmp - a < -1) && (yDot < 0)) coste = -1.0;
+                double theta = std::acos((coste - Wetmp) / a);
+                if (theta < phi) {
+                    if (twoPi - theta >= phi) theta = -theta;
+                    theta += twoPi;
+                }
+                tb = (theta - phi) / omega;
+                if (double(dt) > tb) {
+                    y = 1.0;
+                    yDot = -a * omega * std::sin(omega * tb + phi);
+                }
+            }
+            if (double(dt) > tb) {
+                const double rs = r / (1.0 + (4.0 / 3.0) * (y * y) + rho * r3 / (8 * sigma) * (yDot * yDot));
+                int n = 0;
+                double rNew = 0.0;
+                if (K.smdMethod == 1) {
+                    const double xx0 = 12.0;
+                    const double rrd100 =
+                        1.0 / (1.0 - std::exp(-xx0) * (1.0 + xx0 + (xx0 * xx0) / 2.0 + (xx0 * (xx0 * xx0)) / 6.0));
+                    bool found = false;
+                    const double random = rnd->sample01();
+                    while (!found && n < 99) {
+                        const double xx = 0.12 * (n + 1);
+                        const double rrd =
+                            (1.0 - std::exp(-xx) * (1.0 + xx + (xx * xx) / 2.0 + (xx * (xx * xx)) / 6.0)) * rrd100;
+                        if (rrd > random) found = true;
+                        n++;
+                    }
+                    rNew = 0.04 * n * rs;
+                } else {
+                    const double delta = rs / 1.0;
+                    double minValue = dd / 2.0 < 0.04 * rs ? dd / 2.0 : 0.04 * rs;
+                    double maxValue = rs * 4.0;
+                    const double range = maxValue - minValue;
+                    if (maxValue - minValue < kThermoSmall) {
+                        minValue = dd / 20.0;
+                        maxValue = dd;
+                    }
+                    const double nExp = 3.5;
+                    const double probFactorMin = std::exp(-std::pow(minValue / delta, nExp));
+                    const double probFactorMax = std::exp(-std::pow(maxValue / delta, nExp));
+                    const double probFactor = 1. / (probFactorMin - probFactorMax);
+                    bool found = false;
+                    const double random = rnd->sample01();
+                    while (!found && n < 100) {
+                        const double xx = minValue + range * n / 100;
+                        const double rrd = (probFactorMin - std::exp(-std::pow(xx / delta, nExp))) * probFactor;
+                        if (rrd > random) found = true;
+                        n++;
+                    }
+                    rNew = minValue + range * (n - 0.5) / 100.0;
+                }
+                if (rNew < r) {
+                    dNew = 2 * rNew;
+                    y = 0;
+                    yDot = 0;
+                }
+            }
+        }
+    } else {
+        y = 0;
+        yDot = 0;
+    }
+    d = scalar(dNew);
+    sp[spY] = scalar(y);
+    sp[spYDot] = scalar(yDot);
+    const double dn = d;
+    np = scalar(semiMass / (dn * (dn * dn)));
+}
+
 // SprayParcel::calc around ReactingParcel::calc: the liquids' properties
 // at the cell pressure and the parcel temperature (and the maximum parcel
 // temperature from the mixture's critical / boiling point), then after the
@@ -1320,7 +1541,8 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
 VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell, scalar dt, scalar rhoc, const Vec3& Uc,
                                             scalar muc, scalar& np, scalar& d, scalar& rhoP, scalar& T, scalar& Cp,
                                             scalar* Y, scalar* sp, Vec3& Up, int dragModel, scalar ac, bool grav,
-                                            const Vec3& g, int integ, ReactingSources* S, const int* geomD) {
+                                            const Vec3& g, int integ, ReactingSources* S, const int* geomD,
+                                            CloudRandom* rnd) {
     const double pi = 3.14159265358979323846;
     const thermo::LiquidMixtureView& liq = *K.liq;
     double pc = K.pc[cell];
@@ -1359,10 +1581,32 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
     rhoP = scalar(rho1);
     sp[spMu] = scalar(liq.mu(pc, T1, X));
     d = scalar(double(d) * std::cbrt(rho0 / rho1));
-    if (K.breakup == 1) {
+    if (K.breakup == 2 || K.breakup == 3) {
+        // SprayParcel::solveTABEq (TAB: the distortion y and its rate).
+        const double r = 0.5 * double(d), r2 = r * r, r3 = r * r2;
+        const double rtd = 0.5 * K.TABCmu * double(sp[spMu]) / (rho1 * r2);
+        const double omega2 = K.TABComega * sigma / (rho1 * r3) - rtd * rtd;
+        if (omega2 > 0) {
+            const double omega = std::sqrt(omega2);
+            const Vec3 dU = Up - Uc;
+            const double sg = sigma > kThermoRootVSmall ? sigma : kThermoRootVSmall;
+            const double We = double(rhoc) * double(dotOF(dU, dU)) * r / sg / K.TABtwoWeCrit;
+            const double y0 = double(sp[spY]) - We;
+            const double yDot0 = double(sp[spYDot]) + y0 * rtd;
+            const double c = std::cos(omega * double(dt)), s = std::sin(omega * double(dt));
+            const double e = std::exp(-rtd * double(dt));
+            const double yn = We + e * (y0 * c + (yDot0 / omega) * s);
+            sp[spY] = scalar(yn);
+            sp[spYDot] = scalar((We - double(scalar(yn))) * rtd + e * (yDot0 * c - omega * y0 * s));
+        } else {
+            sp[spY] = 0;
+            sp[spYDot] = 0;
+        }
+    }
+    if (K.breakup != 0) {
         // calcBreakup: the gas at the average temperature, the momentum
         // relaxation time of the (coupled and non-coupled) forces, then
-        // ReitzDiwakar::update.
+        // the model's update.
         double Tc = K.corrected ? K.TcCorr : double(K.Tc[cell]);
         if (Tc < K.TMin) Tc = K.TMin;
         const double Wc = double(rhoc) * kThermoRR * Tc / pc;
@@ -1379,6 +1623,18 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
         if (dragModel == 1) SpC = SpC + mass * 0.75 * muAv * double(CdReSphere(scalar(Re))) / (rho1 * (dd * dd));
         const double SpN = 0;
         sp[spTMom] = scalar(mass / (SpC + SpN + 1e-150));
+        if (K.breakup == 2) {
+            tabUpdate(K, dt, d, np, sp, rho1, double(sp[spMu]), sigma, rhoAv, Urmag, rnd);
+            return res;
+        }
+        if (K.breakup == 3) {
+            etabUpdate(K, dt, d, np, sp, rho1, double(sp[spMu]), sigma, rhoAv, Urmag);
+            return res;
+        }
+        if (K.breakup == 4) {
+            pilchErdmanUpdate(K, dt, d, np, rho1, double(sp[spMu]), sigma, rhoAv, Urmag);
+            return res;
+        }
         const double d1 = dd;
         double dn = dd;
         const double nuc = muAv / rhoAv;
@@ -1973,6 +2229,16 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
         }
         RK.breakup = r.breakup;
         RK.Cbag = r.Cbag;
+        RK.TABComega = r.TABComega;
+        RK.TABCmu = r.TABCmu;
+        RK.TABtwoWeCrit = r.TABtwoWeCrit;
+        RK.smdMethod = r.smdMethod;
+        RK.ETABk1 = r.ETABk1;
+        RK.ETABk2 = r.ETABk2;
+        RK.ETABWeTransition = r.ETABWeTransition;
+        RK.ETABAWe = r.ETABAWe;
+        RK.PEB1 = r.PEB1;
+        RK.PEB2 = r.PEB2;
         RK.Cb = r.Cb;
         RK.Cstrip = r.Cstrip;
         RK.Cs = r.Cs;
@@ -2101,7 +2367,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                            reacting_.kind == CloudKind::heterogeneous ||
                            (reacting_.kind == CloudKind::reactingMultiphase &&
                             (reacting_.coal.devol != 0 || reacting_.coal.surface != 0)));
-    const bool seq = cvsc || disp || (coupled && !transient_ && !correct) || (exactSrc && !correct);
+    const bool brkRnd = thermoCloud && reacting_.spray && reacting_.breakup == 2 && !correct;
+    const bool seq = cvsc || disp || brkRnd || (coupled && !transient_ && !correct) || (exactSrc && !correct);
     const bool live = seq && coupled;
     const scalar* Vc = cvsc ? cellV_.data() : nullptr;
     Vec3* utS = live ? UTrans_.data() : nullptr;
@@ -2119,9 +2386,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
     if (disp) {
         if (P.UTurb.size() != n || P.tTurb.size() != n)
             throw std::logic_error("cloud " + name_ + ": parcel dispersion state missing");
-        rndDevice_.assign(std::vector<CloudRandom>{rnd_});
     }
-    CloudRandom* rndD = disp ? rndDevice_.data() : nullptr;
+    if (disp || brkRnd) rndDevice_.assign(std::vector<CloudRandom>{rnd_});
+    CloudRandom* rndD = (disp || brkRnd) ? rndDevice_.data() : nullptr;
     Vec3* UTurbP = disp ? P.UTurb.data() : nullptr;
     scalar* tTurbP = disp ? P.tTurb.data() : nullptr;
     scalar* hsS = seqT ? hsTrans_.data() : nullptr;
@@ -2325,7 +2592,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                                                        Yp + static_cast<std::size_t>(i) * nYp,
                                                        sprayP + static_cast<std::size_t>(i) * kSprayFields, Up,
                                                        dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ,
-                                                       coupled ? &src : nullptr, geomD)
+                                                       coupled ? &src : nullptr, geomD, brkRnd ? rndD : nullptr)
                                            : reactingStep(KC, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar,
                                                           Yp + static_cast<std::size_t>(i) * nYp, Up, dragModel,
                                                           alc ? alc[s.cell] : scalar(1), grav, g, integ,
@@ -2505,7 +2772,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                                  " cells in one move (VelaCFD keeps that many momentum sources per parcel); reduce "
                                  "the time step or maxCo");
     if (coupled && !live) accumulateSources(P);
-    if (disp) rnd_ = rndDevice_.toHost()[0];
+    if (disp || brkRnd) rnd_ = rndDevice_.toHost()[0];
     if (failCode)
         throw std::runtime_error("cloud " + name_ +
                                  ": particle tracking failed (a parcel reached a constraint patch, which is not "
@@ -3477,9 +3744,10 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // checkParcelProperties: stepFraction = (carrierDt - lagrangianDt)/carrierDt
                 sf0.push_back(static_cast<scalar>((deltaT - dt) / deltaT));
                 fromInjector.push_back(static_cast<label>(ii));
-                // Dispersion draws random numbers in the move: each parcel
-                // moves before the next is created (OpenFOAM's order).
-                if (dispersion_) flushInjected();
+                // Dispersion and the TAB breakup draw random numbers in
+                // the move: each parcel moves before the next is created
+                // (OpenFOAM's order).
+                if (dispersion_ || (reacting_.spray && reacting_.breakup == 2)) flushInjected();
             }
         }
         in.delayedVolume = delayed;

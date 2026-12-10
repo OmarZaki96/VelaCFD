@@ -419,8 +419,55 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
             }
             s.y0 = c->getOrDefault<double>("y0", 0.0);
             s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "TAB") {
+            // TAB: the oscillation equation is always solved; Comega, Cmu
+            // and WeCrit from TABCoeffs (defaults 8, 5, 12 without it).
+            s.breakup = 2;
+            const io::Dictionary* c = sm.findDict("TABCoeffs");
+            if (!c) refuse("breakupModel", rel + ": TABCoeffs not found");
+            if (c->found("solveOscillationEq")) c->findEntry("solveOscillationEq")->markUsed();
+            s.TABComega = c->get<double>("Comega");
+            s.TABCmu = c->get<double>("Cmu");
+            s.TABtwoWeCrit = 2 * c->get<double>("WeCrit");
+            const std::string m = c->get<std::string>("SMDCalculationMethod");
+            s.smdMethod = m == "method1" ? 1 : 2;  // v1912: anything else is method2 (with a warning)
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "ETAB") {
+            // ETAB: the TAB equation with Comega, Cmu and WeCrit from
+            // TABCoeffs when the subModels dictionary has one (defaults 8,
+            // 5 and 2 WeCrit = 12 otherwise); k1, k2, WeTransition from
+            // ETABCoeffs unless defaultCoeffs.
+            s.breakup = 3;
+            const io::Dictionary* c = sm.findDict("ETABCoeffs");
+            if (!c) refuse("breakupModel", rel + ": ETABCoeffs not found");
+            if (const io::Dictionary* t = sm.findDict("TABCoeffs")) {
+                s.TABComega = t->get<double>("Comega");
+                s.TABCmu = t->get<double>("Cmu");
+                s.TABtwoWeCrit = 2 * t->get<double>("WeCrit");
+            }
+            if (!c->getOrDefault<bool>("defaultCoeffs", false)) {
+                s.ETABk1 = c->get<double>("k1");
+                s.ETABk2 = c->get<double>("k2");
+                s.ETABWeTransition = c->get<double>("WeTransition");
+            }
+            const double wt = s.ETABWeTransition;
+            s.ETABAWe = (s.ETABk2 / s.ETABk1 * std::sqrt(wt) - 1.0) / ((wt * wt) * (wt * wt));
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "PilchErdman") {
+            s.breakup = 4;
+            const io::Dictionary* c = sm.findDict("PilchErdmanCoeffs");
+            if (!c) refuse("breakupModel", rel + ": PilchErdmanCoeffs not found");
+            if (!c->getOrDefault<bool>("defaultCoeffs", false)) {
+                s.PEB1 = c->get<double>("B1");
+                s.PEB2 = c->get<double>("B2");
+            }
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
         } else if (b != "none") {
-            refuse("breakupModel", rel + ": breakup model " + b + " is not supported yet (none, ReitzDiwakar)");
+            refuse("breakupModel", rel + ": breakup model " + b +
+                                       " is not supported yet (none, ReitzDiwakar, TAB, ETAB, PilchErdman)");
         }
     }
     return s;
