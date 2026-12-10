@@ -50,10 +50,7 @@ struct RDt {
     VELA_HD scalar operator[](label i) const { return c ? c[i] : s; }
     VELA_HD scalar operator()(label k, bool bf) const { return c ? (bf ? b[k] : c[k]) : s; }
     // byDt(x): x rDeltaT (local) or x/deltaT.
-#ifdef __CUDACC__
-    __noinline__
-#endif
-    VELA_HD scalar byDt(scalar x, label k, bool bf = false) const { return c ? (bf ? b[k] : c[k]) * x : x / dt; }
+    VELA_HD scalar byDt(scalar x, label k, bool bf = false) const { return c ? (bf ? b[k] : c[k]) * x : x * (scalar(1) / dt); }
     scalar dt = 1;
 };
 
