@@ -1657,30 +1657,41 @@ in `system/controlDict` are reported as v1912 does, and binary
 `writeFormat` gives binary level files. On `symmetryPlane` patches the
 points slide along the plane normal (the average face normal of the mesh
 as read), and a geometry file named with its `.gz` (`propellerTip.obj.gz`)
-is read unzipped. An unnamed ASCII STL `solid` is the region `solid`.
+is read unzipped. An unnamed ASCII STL `solid` is the region `solid`,
+OBJ faces before any group the region `zone0`. Triangulated shells are
+reoriented first (made consistent, then flipped so a point beyond all
+shells lies outside), as shellSurfaces does, which also flips a refinement
+surface on the same geometry.
 FaceZones of zoned surfaces are snapped as v1912 does: the zone faces
 become baffle pairs on the master and slave patches for the morph (mesh
 quality checked across them, only one side counted in the patch
 smoothing), zone points are attracted to their own surface only (each
 region's octree in turn), zone faces to their own surface in the feature
-analysis, and the pairs are merged back into internal faces before
-repatching. The snapped mesh is written as a further time unless
-`-overwrite`.
+analysis, and the pairs of `faceType internal` zones are merged back into
+internal faces before repatching. Points only on `faceType boundary`
+zones are duplicated per side and their pairs stay on the two patches
+(as for an AMI); `faceType baffle` zones stay baffle pairs and are
+neither repatched nor merged with other faces. `locationsInMesh` gives
+one cellZone per point (`none` for no zone); faces between two cellZones
+that no named surface covers go into a faceZone `<a>_to_<b>` with
+patches `<a>_to_<b>` and `<b>_to_<a>`. Zone faces with the same zone on
+both sides (`allowFreeStandingZoneFaces true`) are oriented per
+connected region, consistently, and flipped where most of them oppose
+the surface. `mergePatchFaces false` merges only groups of four refined
+faces after castellation and nothing after snapping. The snapped mesh is
+written as a further time unless `-overwrite`.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): open triangulated shells, `faceType`
-`baffle` and `boundary`, zone faces between two different named-surface
-cellZones or free-standing (`allowFreeStandingZoneFaces true` with faces
-inside one zone), binary or compressed extendedFeatureEdgeMesh files, `distance` shells, gap and directional refinement,
+Refused (not approximated): open triangulated shells, `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, gap and directional refinement,
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
-with faceZones that are not from refinement surfaces, or with constraint patches other than symmetry and
+with faceZones that have no master/slave patches (zones already in the mesh), or with constraint patches other than symmetry and
 symmetryPlane, layers, meshes
-already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
+already refined, coupled patches, non-hexahedral cells, `locationsOutsideMesh`,
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
 (`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.
@@ -1713,7 +1724,16 @@ explicit `.obj.gz`), the snappyMultiRegionHeater tutorial as its Allrun
 meshes it and its castellation alone (five multi-region named surfaces
 with faceZones and cellZones), the reactingFoam membrane mesh
 (`cellZoneInside insidePoint`; the 922k-point interFoam mixerVesselAMI
-mesh was checked identical outside the gate), 9 shell variants on a plain and
+mesh was checked identical outside the gate), the simpleFoam rotorDisk
+mesh (a zoned OBJ surface that is also an inside shell), the
+chtMultiRegionFoam snappyMultiRegionHeater mesh (five `locationsInMesh`
+cellZones; the `<a>_to_<b>` faceZones between them get their patches and
+are snapped through zone baffles), the pimpleFoam rotatingFanInRoom mesh
+(`faceType boundary`), the rhoPimpleFoam annularThermalMixer mesh
+(`faceType baffle` zones without cellZones, free-standing zone faces), the
+interFoam motorBike mesh in serial (`mergePatchFaces off`; the 595k-point
+pimpleFoam propeller mesh with a `faceType boundary` zone was checked
+identical outside the gate), 9 shell variants on a plain and
 a sheared, graded block (box, sphere, cylinder, `outside` mode, levels up
 to 3, `nCellsBetweenLevels` 2 and 3, two shells, output to a new time) and 10
 sphere-surface variants (the mesh kept outside or inside the sphere,

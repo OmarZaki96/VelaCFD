@@ -4382,6 +4382,15 @@ if selected snappyHexMesh; then
         (cd "$S/motorbike" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_motorBike "$S/motorbike" -overwrite
     fi
+    # interFoam motorBike, serial: mergePatchFaces off (only 4-face sets
+    # merged after castellation, nothing after snapping).
+    IM=$TUT/multiphase/interFoam/RAS/motorBike
+    if [ -d "$IM" ] && [ -f "$TUT/resources/geometry/motorBike.obj.gz" ]; then
+        cp -r "$IM" "$S/intermotorbike" && chmod -R u+w "$S/intermotorbike"
+        cp "$TUT/resources/geometry/motorBike.obj.gz" "$S/intermotorbike/constant/triSurface/"
+        (cd "$S/intermotorbike" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_interFoamMotorBike "$S/intermotorbike" -overwrite
+    fi
     # MPPICFoam cyclone: two cell-cell segments run exactly along a surface
     # edge, where only the octree leaf walk decides hit or miss.
     CY=$TUT/lagrangian/MPPICFoam/cyclone
@@ -4427,6 +4436,33 @@ if selected snappyHexMesh; then
         shm_pair snappyHexMesh_snappyMultiRegionHeater "$S/heater" -overwrite
         shm_pair snappyHexMesh_snappyMultiRegionHeater_castellated "$S/heatercast" -overwrite
     fi
+    # chtMultiRegionFoam snappyMultiRegionHeater: one unnamed surface and
+    # five locationsInMesh with cellZones; faceZones "<a>_to_<b>" between
+    # the cellZones, their patches, snapped through those zone baffles.
+    CH=$TUT/heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater
+    if [ -d "$CH" ]; then
+        cp -r "$CH" "$S/chtheater" && chmod -R u+w "$S/chtheater"
+        (cd "$S/chtheater" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_chtSnappyMultiRegionHeater "$S/chtheater" -overwrite
+    fi
+    # rotatingFanInRoom (pimpleFoam): a zoned surface of faceType boundary
+    # (its points duplicated per side, the AMI patches kept), multi-region
+    # implicit feature snapping.
+    RF=$TUT/incompressible/pimpleFoam/RAS/rotatingFanInRoom
+    if [ -d "$RF" ]; then
+        cp -r "$RF" "$S/fanroom" && chmod -R u+w "$S/fanroom"
+        (cd "$S/fanroom" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_rotatingFanInRoom "$S/fanroom" -overwrite
+    fi
+    # annularThermalMixer (rhoPimpleFoam): faceZones of faceType baffle
+    # without cellZones (free-standing zone faces oriented per connected
+    # region, allowFreeStandingZoneFaces true), kept as baffle pairs.
+    AT=$TUT/compressible/rhoPimpleFoam/RAS/annularThermalMixer
+    if [ -d "$AT" ]; then
+        cp -r "$AT" "$S/annular" && chmod -R u+w "$S/annular"
+        (cd "$S/annular" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_annularThermalMixer "$S/annular" -overwrite
+    fi
     # membrane (reactingFoam): a named surface with cellZoneInside
     # insidePoint, regions renamed with patchInfo groups, snapped.
     MB=$TUT/combustion/reactingFoam/RAS/membrane
@@ -4436,6 +4472,15 @@ if selected snappyHexMesh; then
             "$S/membrane/constant/triSurface/"
         (cd "$S/membrane" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_membrane "$S/membrane" -overwrite
+    fi
+    # rotorDisk (simpleFoam): an ungrouped OBJ surface (region zone0) that
+    # is both a zoned refinement surface and an inside shell whose
+    # orientation shellSurfaces flips; surface-level inGroups ignored.
+    RD=$TUT/incompressible/simpleFoam/rotorDisk
+    if [ -d "$RD" ]; then
+        cp -r "$RD" "$S/rotordisk" && chmod -R u+w "$S/rotordisk"
+        (cd "$S/rotordisk" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_rotorDisk "$S/rotordisk" -overwrite
     fi
     # cavitatingBullet: castellation and snapping (symmetry patches, region
     # renaming, gzipped STL); layer addition switched off.
