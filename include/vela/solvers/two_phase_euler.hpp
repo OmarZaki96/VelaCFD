@@ -29,6 +29,7 @@
 
 #include "vela/fv/function1.hpp"
 #include "vela/fv/mules.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/thermo/chemistry.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -917,6 +918,8 @@ private:
     // time step) and with faceMomentum its face interpolate rDeltaTf.
     bool lts_ = false;
     std::unique_ptr<fv::volScalarField> rDeltaT_;
+    // Decomposed local time stepping: the processor patches for fvc::smooth.
+    std::vector<parallel::ProcessorPatch> ltsProcs_;
     Array<scalar> rDeltaTf_;
     void refuseLocalTimeStepping() const;
     RDt rdt() const {

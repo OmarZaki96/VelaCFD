@@ -8,11 +8,19 @@
 // the host in the same order as OpenFOAM's: changed faces in the order
 // they changed, each updating its owner then its neighbour; then changed
 // cells in order, each updating its faces in cell order (owned faces,
-// then neighbour faces, each ascending).
+// then neighbour faces, each ascending). smooth also runs on meshes with
+// cyclic and processor patches: as in OpenFOAM, every coupled face starts
+// changed with its owner's value, and before the first sweep and after each
+// cell-to-face sweep the changed faces of each cyclic's other half (patch
+// after patch), then of each processor patch's neighbour, are merged into
+// the faces they match; the loop ends when no rank has a changed cell or
+// face.
 #include "vela/fv/fvc_smooth.hpp"
 
 #include <cmath>
 #include <stdexcept>
+
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv::fvc {
 
@@ -93,10 +101,17 @@ void checkUncoupled(const PolyMesh& m) {
 
 // FaceCellWave: Info holds the per-element state; cellUpdate/faceUpdate
 // apply the element's update rule.
-template <class Info, class CellUpdate, class FaceUpdate>
+// No coupled patches.
+struct NoCoupling {
+    bool global = false;
+    template <class Info, class Merge>
+    void exchange(const std::vector<Info>&, const std::vector<char>&, Merge) const {}
+};
+
+template <class Info, class CellUpdate, class FaceUpdate, class Coupling = NoCoupling>
 void wave(const PolyMesh& m, const std::vector<std::vector<label>>& cf, std::vector<Info>& cells,
           std::vector<Info>& faces, const std::vector<label>& changedFaces, const std::vector<Info>& changedInfo,
-          label maxIter, CellUpdate cellUpdate, FaceUpdate faceUpdate) {
+          label maxIter, CellUpdate cellUpdate, FaceUpdate faceUpdate, const Coupling& coupling = Coupling{}) {
     const label nf = m.nFaces(), nc = m.nCells, ni = m.nInternalFaces();
     std::vector<char> faceChanged(static_cast<std::size_t>(nf), 0), cellChanged(static_cast<std::size_t>(nc), 0);
     std::vector<label> fList, cList;
@@ -106,6 +121,17 @@ void wave(const PolyMesh& m, const std::vector<std::vector<label>>& cf, std::vec
         faceChanged[f] = 1;
         fList.push_back(f);
     }
+    // mergeFaceInfo: a face takes information from the face it is coupled to.
+    const auto merge = [&](label f, const Info& info) {
+        if (!faces[f].equal(info) && faceUpdate(faces[f], f, info) && !faceChanged[f]) {
+            faceChanged[f] = 1;
+            fList.push_back(f);
+        }
+    };
+    const auto total = [&](std::size_t n) {
+        return coupling.global ? parallel::sum(static_cast<long long>(n)) : static_cast<long long>(n);
+    };
+    coupling.exchange(faces, faceChanged, merge);
     for (label iter = 0; iter < maxIter; ++iter) {
         // faceToCell
         for (const label f : fList) {
@@ -123,8 +149,7 @@ void wave(const PolyMesh& m, const std::vector<std::vector<label>>& cf, std::vec
             faceChanged[f] = 0;
         }
         fList.clear();
-        const label nCellsChanged = static_cast<label>(cList.size());
-        if (nCellsChanged == 0) break;
+        if (total(cList.size()) == 0) break;
         // cellToFace
         for (const label c : cList) {
             const Info info = cells[c];
@@ -139,14 +164,93 @@ void wave(const PolyMesh& m, const std::vector<std::vector<label>>& cf, std::vec
             cellChanged[c] = 0;
         }
         cList.clear();
-        if (fList.empty()) break;
+        coupling.exchange(faces, faceChanged, merge);
+        if (total(fList.size()) == 0) break;
     }
 }
+
+// Cyclic halves (patch after patch, each taking the changed faces of its
+// other half) and processor patches (all ranks send the changed faces of
+// every processor patch, then merge what they receive patch after patch).
+// smoothData's leaveDomain/enterDomain/transform do nothing.
+struct Coupling {
+    struct Cyclic {
+        label start = 0, size = 0, nbrStart = 0;
+    };
+    std::vector<Cyclic> cyclics;
+    const std::vector<parallel::ProcessorPatch>* procs = nullptr;
+    bool global = false;
+    template <class Info, class Merge>
+    void exchange(const std::vector<Info>& faces, const std::vector<char>& changed, Merge merge) const {
+        for (const Cyclic& c : cyclics) {
+            std::vector<std::pair<label, Info>> recv;
+            for (label k = 0; k < c.size; ++k)
+                if (changed[c.nbrStart + k]) recv.emplace_back(k, faces[c.nbrStart + k]);
+            for (const auto& r : recv) merge(c.start + r.first, r.second);
+        }
+        if (!procs || procs->empty()) return;
+        // Per face: 1 and the value where it changed, else 0.
+        constexpr int kTag = 7300;
+        std::vector<std::vector<double>> out(procs->size()), in(procs->size());
+        parallel::Exchange ex;
+        for (std::size_t i = 0; i < procs->size(); ++i) {
+            const parallel::ProcessorPatch& p = (*procs)[i];
+            out[i].assign(2 * static_cast<std::size_t>(p.size), 0.0);
+            in[i].assign(2 * static_cast<std::size_t>(p.size), 0.0);
+            for (label k = 0; k < p.size; ++k) {
+                if (!changed[p.start + k]) continue;
+                out[i][2 * k] = 1;
+                out[i][2 * k + 1] = faces[p.start + k].value;
+            }
+            ex.receive(p.neighbProcNo, kTag + p.tag, in[i].data(), in[i].size() * sizeof(double));
+        }
+        for (std::size_t i = 0; i < procs->size(); ++i) {
+            const parallel::ProcessorPatch& p = (*procs)[i];
+            ex.send(p.neighbProcNo, kTag + p.tag, out[i].data(), out[i].size() * sizeof(double));
+        }
+        ex.waitAll();
+        for (std::size_t i = 0; i < procs->size(); ++i) {
+            const parallel::ProcessorPatch& p = (*procs)[i];
+            for (label k = 0; k < p.size; ++k) {
+                if (in[i][2 * k] == 0) continue;
+                Info info;
+                info.value = in[i][2 * k + 1];
+                merge(p.start + k, info);
+            }
+        }
+    }
+};
+
+bool isProcessorType(const std::string& t) { return t == "processor" || t == "processorCyclic"; }
 
 }  // namespace
 
 void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff) {
     checkUncoupled(m);
+    smooth(m, field, coeff, {});
+}
+
+void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff,
+            const std::vector<parallel::ProcessorPatch>& procs) {
+    Coupling cp;
+    cp.procs = &procs;
+    cp.global = parallel::nRanks() > 1;
+    label nProc = 0;
+    for (const auto& p : m.patches) {
+        if (isProcessorType(p.type)) {
+            ++nProc;
+        } else if (p.type == "cyclic") {
+            label nbr = -1;
+            for (std::size_t j = 0; j < m.patches.size(); ++j)
+                if (m.patches[j].name == p.coupling.neighbourPatch) nbr = static_cast<label>(j);
+            if (nbr < 0) throw std::runtime_error("smooth: cyclic " + p.name + " has no neighbour patch");
+            cp.cyclics.push_back({p.start, p.size, m.patches[static_cast<std::size_t>(nbr)].start});
+        } else if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI") {
+            throw std::runtime_error("local time stepping with coupled patches (" + p.name + ") is not supported yet");
+        }
+    }
+    if (nProc != static_cast<label>(procs.size()))
+        throw std::runtime_error("smooth: the processor patches of the mesh were not given");
     const double maxRatio = 1 + double(coeff);
     std::vector<label> changed;
     std::vector<SmoothInfo> info;
@@ -160,14 +264,24 @@ void smooth(const PolyMesh& m, std::vector<scalar>& field, scalar coeff) {
             info.push_back({n});
         }
     }
+    // Every face of a coupled patch, with its owner's value.
+    for (const auto& p : m.patches) {
+        if (p.type != "cyclic" && !isProcessorType(p.type)) continue;
+        for (label k = 0; k < p.size; ++k) {
+            changed.push_back(p.start + k);
+            info.push_back({double(field[m.owner[p.start + k]])});
+        }
+    }
     std::vector<SmoothInfo> cells(field.size()), faces(static_cast<std::size_t>(m.nFaces()));
     for (std::size_t c = 0; c < field.size(); ++c) cells[c].value = field[c];
     const auto cf = cellFaces(m);
     const double tol = kPropagationTol;
+    label maxIter = m.nCells;
+    if (cp.global) maxIter = static_cast<label>(parallel::sum(static_cast<long long>(m.nCells)));
     wave(
-        m, cf, cells, faces, changed, info, m.nCells,
+        m, cf, cells, faces, changed, info, maxIter,
         [&](SmoothInfo& c, label, const SmoothInfo& n) { return c.update(n, maxRatio, tol); },
-        [&](SmoothInfo& f, label, const SmoothInfo& n) { return f.update(n, 1.0, tol); });
+        [&](SmoothInfo& f, label, const SmoothInfo& n) { return f.update(n, 1.0, tol); }, cp);
     for (std::size_t c = 0; c < field.size(); ++c) field[c] = static_cast<scalar>(cells[c].value);
 }
 

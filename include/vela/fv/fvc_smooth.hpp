@@ -3,18 +3,25 @@
 #pragma once
 
 // Smoothing of the reciprocal local time step (OpenFOAM fvc::smooth,
-// fvc::spread, fvc::sweep), on the host. Meshes without coupled patches.
+// fvc::spread, fvc::sweep), on the host. smooth also takes cyclic and
+// processor patches; spread and sweep need meshes without coupled patches.
 
 #include <vector>
 
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::fv::fvc {
 
 // Raises values so that no cell is more than (1 + coeff) times smaller than
-// a neighbour's (fixed point of a face-cell wave).
+// a neighbour's (fixed point of a face-cell wave). Meshes without coupled
+// patches.
 void smooth(const PolyMesh& mesh, std::vector<scalar>& field, scalar coeff);
+// The same on a mesh with cyclic and processor patches (procs: the mesh's
+// processor patches; every rank must call it).
+void smooth(const PolyMesh& mesh, std::vector<scalar>& field, scalar coeff,
+            const std::vector<parallel::ProcessorPatch>& procs);
 
 // Spreads the larger value across faces where alpha jumps by more than
 // alphaDiff, nLayers cells deep.

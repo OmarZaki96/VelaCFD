@@ -344,6 +344,24 @@ for k in p_rgh p_rghFinal; do
 done
 for ph in air water; do fd -entry "divSchemes/div(phid.$ph,p_rgh)" -add "Gauss upwind" "$c/system/fvSchemes"; done
 cases+=("bubbleColumnReactingTransonic reactingTwoPhaseEulerFoam 0.02 2_2_1 4 $eulerFields T.air T.water")
+# Local time stepping (maxCo 0.04, five pseudo-steps; PBiCGStab e as in the
+# serial gate): fvc::smooth's face-cell wave crosses processor and
+# processorCyclic patches as OpenFOAM's does.
+for n in bubbleColumnReactingLTS bubbleColumnReactingCyclicLTS; do
+    c="$WORK/$n"
+    eulerCase reactingTwoPhaseEulerFoam laminar/bubbleColumn "$c" 5
+    sed -i 's/^\( *default  *\)Euler;/\1localEuler;/' "$c/system/fvSchemes"
+    grep -q localEuler "$c/system/fvSchemes" || { echo "$c: localEuler edit failed"; exit 1; }
+    fd -entry deltaT -set 1 "$c/system/controlDict"
+    fd -entry PIMPLE/maxCo -add 0.04 "$c/system/fvSolution"
+    fd -entry 'solvers/"e.*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-30; relTol 0; maxIter 60; }' \
+        "$c/system/fvSolution"
+done
+cases+=("bubbleColumnReactingLTS reactingTwoPhaseEulerFoam 5 2_2_1 4 $eulerFields T.air T.water")
+python3 "$HERE/../multiphase/euler_cyclic_variant.py" "$WORK/bubbleColumnReactingCyclicLTS" ||
+    { echo "bubbleColumnReactingCyclicLTS: cyclic variant failed"; exit 1; }
+rm -rf "$WORK/bubbleColumnReactingCyclicLTS/constant/polyMesh"
+cases+=("bubbleColumnReactingCyclicLTS reactingTwoPhaseEulerFoam 5 2_1_1 2 $eulerFields T.air T.water")
 eulerCase reactingMultiphaseEulerFoam laminar/bubbleColumn "$WORK/bubbleColumnMultiphase" 0.02
 cases+=("bubbleColumnMultiphase reactingMultiphaseEulerFoam 0.02 1_3_1 3 $eulerFields T.air T.water")
 eulerCase multiphaseEulerFoam bubbleColumn "$WORK/bubbleColumnMultiphaseEuler" 0.05

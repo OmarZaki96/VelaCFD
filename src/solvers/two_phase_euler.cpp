@@ -132,10 +132,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     if (lts_) {
         // createRDeltaT.H: rDeltaT (1, extrapolatedCalculated) registered for
         // the localEuler time derivatives.
-        rDeltaT_ = std::make_unique<fv::volScalarField>(calculated(*ctx_, "rDeltaT"));
-        fillArray(rDeltaT_->internal(), ctx_->nCells(), scalar(1));
-        fillArray(rDeltaT_->boundary(), ctx_->nBoundaryFaces(), scalar(1));
+        rDeltaT_ = std::make_unique<fv::volScalarField>(*ctx_, "rDeltaT", scalar(1), "calculated");
         ctx_->registry().add(*rDeltaT_);
+        if (parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
         if (faceMomentum_) fillArray(rDeltaTf_, ctx_->nFaces(), scalar(1));
     }
     initFields();
@@ -6330,8 +6329,6 @@ void TwoPhaseEulerSolver::refuseLocalTimeStepping() const {
                                                ": twoPhaseEulerFoam has no local time stepping (OpenFOAM v1912 "
                                                "offers it in reactingTwoPhaseEulerFoam and "
                                                "reactingMultiphaseEulerFoam)");
-    if (ctx_->nGhosts() > 0 || parallel::nRanks() > 1)
-        io::refuse("twoPhaseEulerFoamDdt", src + " with coupled patches or in a decomposed run is not implemented yet");
     if (multiphaseSystem_ && faceMomentum_)
         io::refuse("twoPhaseEulerFoamDdt", src +
                                                " with faceMomentum in reactingMultiphaseEulerFoam has no reference "
@@ -6387,22 +6384,24 @@ void TwoPhaseEulerSolver::setRDeltaT() {
     }
     {
         std::vector<scalar> h = rDeltaT_->internal().toHost();
-        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
-        rDeltaT_->internal().assign(h);
+        h.resize(static_cast<std::size_t>(nc));
+        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_);
+        rDeltaT_->setInternal(h);
     }
     {
         // extrapolatedCalculated: the boundary takes the (smoothed) cell
-        // values.
+        // values; coupled faces interpolate across the coupling.
         const scalar* rd = rDeltaT_->internal().data();
         scalar* rb = rDeltaT_->boundary().data();
         const label ni = ctx.nInternalFaces();
         parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { rb[b] = rd[v.m.owner[ni + b]]; });
+        rDeltaT_->evaluateCoupled();
     }
     {
         const scalar* rd = rDeltaT_->internal().data();
         const scalar big = std::numeric_limits<scalar>::max();
-        const scalar mx = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / rd[c]; }, -big);
-        const scalar mn = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / rd[c]); }, -big);
+        const scalar mx = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / rd[c]; }, -big));
+        const scalar mn = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / rd[c]); }, -big));
         log_ << "Flow time scale min/max = " << num(mn) << ", " << num(mx) << "\n";
     }
     if (faceMomentum_) {

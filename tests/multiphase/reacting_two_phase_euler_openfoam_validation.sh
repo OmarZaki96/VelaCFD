@@ -43,7 +43,8 @@
 #                           tutorial runs
 #   steamInjectionTransonic(Face)  the same (pU and pUf) with PIMPLE transonic yes
 #   bubbleColumnLimitT      bubbleColumnLinear with phase limitTemperature options
-#   bubbleColumnLTS(Face)   bubbleColumnLinear with local time stepping
+#   bubbleColumnLTS(Face), bubbleColumnCyclicLTS
+#                           bubbleColumnLinear with local time stepping
 #                           (localEuler, maxCo 0.04), five pseudo-steps; pU
 #                           and pUf; more LTS cases with other models below
 #   injection               the laminar injection tutorial with its
@@ -223,6 +224,13 @@ for n in bubbleColumnLTS bubbleColumnLTSFace; do
     cases+=("$n 5")
 done
 fd -entry PIMPLE/faceMomentum -add yes "$WORK/bubbleColumnLTSFace/system/fvSolution"
+# ... with cyclic side walls (euler_cyclic_variant.py): fvc::smooth's wave
+# crosses the cyclic halves as OpenFOAM's FaceCellWave does.
+c="$WORK/bubbleColumnCyclicLTS"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnLTS" "$c"
+python3 "$HERE/euler_cyclic_variant.py" "$c" && (cd "$c" && blockMesh > log.blockMesh 2>&1) ||
+    { echo "$c: cyclic variant failed"; exit 1; }
+cases+=("bubbleColumnCyclicLTS 5")
 
 c="$WORK/bubbleColumnAdjustable"
 columnCase "$c" 0.1 0.025
