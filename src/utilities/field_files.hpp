@@ -116,6 +116,10 @@ bool controlDictLibs(const std::filesystem::path& root, const std::string& caseD
 enum class LibraryPatchType { builtIn, library, generic, unknown };
 LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,
                                   const std::vector<std::string>& libs);
+// True if the field class's patch field type is built in or defined by
+// one of the libraries patch_field_types.inc knows (false: a type only a
+// solver or another library defines, read as generic).
+bool anyLibraryPatchType(const std::string& cls, const std::string& type);
 
 // A GeometricField value entry as OpenFOAM writes it at run time: "uniform
 // X;" or "nonuniform List<T> " with the list on its own lines and ';' on the

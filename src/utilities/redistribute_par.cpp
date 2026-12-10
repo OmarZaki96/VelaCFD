@@ -130,10 +130,60 @@ using LibForm = std::vector<LibKey>;
 
 const std::map<std::string, LibForm>& libraryForms() {
     static const LibKey T{"type"}, V{"value"};
+    // A scalar entry (written at the write precision), default `def`.
+    const auto sc = [](const char* key, const char* def = nullptr) {
+        return LibKey{key, def, false, false, false, true};
+    };
     static const LibForm mixedRadiation = {
         T, {"refValue", "@zero", true}, {"refGradient", "@zero", true}, {"valueFraction", "@one", true}, V};
     static const std::map<std::string, LibForm> forms = {
-        {"nutkWallFunction", {T, {"Cmu", "0.09"}, {"kappa", "0.41"}, {"E", "9.8"}, V}},
+        {"nutkWallFunction", {T, {"U"}, {"Cmu", "0.09"}, {"kappa", "0.41"}, {"E", "9.8"}, V}},
+        {"nutUWallFunction", {T, {"U"}, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), V}},
+        {"nutLowReWallFunction", {T, {"U"}, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), V}},
+        {"nutUSpaldingWallFunction",
+         {T,
+          {"U"},
+          sc("Cmu", "0.09"),
+          sc("kappa", "0.41"),
+          sc("E", "9.8"),
+          {"maxIter", "10", false, false, true},
+          {"tolerance", "0.01", false, false, true, true},
+          V}},
+        // n follows the value.
+        {"nutUBlendedWallFunction",
+         {T, {"U"}, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), V, sc("n", "4")}},
+        {"nutkRoughWallFunction",
+         {T, {"U"}, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), {"Cs"}, {"Ks"}, V}},
+        {"alphatJayatillekeWallFunction", {T, sc("Prt"), sc("kappa", "0.41"), sc("E", "9.8"), V}},
+        {"compressible::alphatJayatillekeWallFunction", {T, sc("Prt", "0.85"), sc("kappa", "0.41"), sc("E", "9.8"), V}},
+        {"turbulentMixingLengthFrequencyInlet", {T, sc("mixingLength"), {"phi", "phi"}, {"k", "k"}, V}},
+        {"convectiveHeatTransfer", {T, sc("L"), V}},
+        // mixed (refValue = value, refGradient 0, valueFraction 1), then
+        // temperatureCoupledBase and the lumped mass after the value.
+        {"lumpedMassWallTemperature",
+         {T,
+          {"refValue", "@value", true},
+          {"refGradient", "@zero", true},
+          {"valueFraction", "@one", true},
+          V,
+          {"kappaMethod"},
+          {"kappa", "none"},
+          {"alphaAni", "none"},
+          {"alpha", "none"},
+          sc("Cp"),
+          sc("mass")}},
+        {"outletMachNumberPressure",
+         {T,
+          sc("pBack"),
+          {"c1", "0", false, false, true, true},
+          {"A1", "0", false, false, true, true},
+          {"choked"},
+          {"relax", "0", false, false, true, true},
+          {"phi", "phi", false, false, true},
+          {"rho", "rho", false, false, true},
+          {"U", "U", false, false, true},
+          {"M", "0", false, false, true, true},
+          V}},
         {"epsilonWallFunction", {{"lowReCorrection", "0", false, true}, T, V}},
         {"omegaWallFunction", {{"blended", "1", false, true}, {"beta1", "0.075"}, T, V}},
         {"compressible::alphatWallFunction", {T, {"Prt", "0.85"}, V}},
@@ -195,7 +245,7 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
         return dictFieldText(x, n, type, wo);
     };
     io::Dictionary out;
-    bool value = false;
+    bool value = false, inPlace = false;
     for (const LibKey& k : it->second) {
         const std::string key = k.key;
         if (key == "type") {
@@ -204,9 +254,14 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
             continue;
         }
         if (key == "value") {
-            // Every form ends with the value, which the writer puts last.
+            // The writer puts the value last; a form with entries after it
+            // (nutUBlendedWallFunction's n) writes it in place.
             if (!pd.hasValue) io::refuse(tool, where + ": " + pd.type + " without a value");
             value = true;
+            if (&k != &it->second.back()) {
+                out.setText("value", dictFieldText(full, nc, ltype, wo));
+                inPlace = true;
+            }
             continue;
         }
         if (k.fixed) {
@@ -244,6 +299,7 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
     }
     pd.hasValue = value;
     pd.typeInPlace = true;
+    if (inPlace) pd.valueInPlace = true;
     pd.dict = std::move(out);
 }
 
@@ -337,6 +393,15 @@ void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const P
                 pd.valueInPlace = false;
                 pd.hasValue = true;
             }
+            if (pd.type == "freeSurfacePressure" && !pd.hasValue && pd.dict.findEntry("pa", false, false)) {
+                // Without a value it is pa.
+                pd.value = io::readPatchEntry(pd.dict, "pa", 1, static_cast<std::size_t>(mp.size));
+                pd.valueUniform = false;
+                pd.hasValue = true;
+            }
+            // Types no library redistributePar loads defines (solver-only
+            // ones such as tractionDisplacement): generic, as read.
+            if (!anyLibraryPatchType(f.className, pd.type) && !libraryForms().count(pd.type)) continue;
             std::vector<double> full;
             if (pd.hasValue) full = f.patchValues(p, static_cast<std::size_t>(mp.size));
             libraryForm(pd, nc, mp.size, full, wo, path + ": patch " + mp.name);

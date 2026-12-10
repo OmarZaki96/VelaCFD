@@ -340,6 +340,11 @@ std::uint32_t hashString(const std::string& s) { return foamStringHash(s); }
 
 }  // namespace
 
+bool anyLibraryPatchType(const std::string& cls, const std::string& type) {
+    const int c = classIndex(cls);
+    return c < 0 || knownPatchFieldType(c, type, ~0u);
+}
+
 LibraryPatchType libraryPatchType(const std::string& cls, const std::string& type,
                                   const std::vector<std::string>& libs) {
     const int c = classIndex(cls);

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <type_traits>
 
@@ -439,8 +440,34 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
                 d.set(e->keyword(), std::move(toks));
             };
             if (info) {
-                for (const char* k : {"physicalType", "inGroups"})
-                    if (const Entry* e = info->dict.findEntry(k)) copy(e);
+                if (const Entry* e = info->dict.findEntry("physicalType")) copy(e);
+                const Entry* g = info->dict.findEntry("inGroups");
+                // polyPatch (constraint types) and wallPolyPatch add their
+                // own type to the groups read.
+                std::vector<std::string> groups;
+                bool plain = g && g->isStream();
+                if (plain)
+                    for (const Token& t : g->stream()) {
+                        if (t.isWord() && t.text != "List<word>")
+                            groups.push_back(t.text);
+                        else if (!t.isLabel() && !t.isPunct('(') && !t.isPunct(')'))
+                            plain = false;
+                    }
+                // (polyPatch::constraintType: the point patch constraint
+                // types; not overset or cyclicPeriodicAMI.)
+                static const std::set<std::string> ownGroup = {
+                    "wall",      "empty",          "symmetry",  "symmetryPlane", "wedge",
+                    "cyclic",    "cyclicSlip",     "cyclicAMI", "cyclicACMI",    "nonuniformTransformCyclic",
+                    "processor", "processorCyclic"};
+                const bool own = ownGroup.count(p.type) > 0;
+                if (own && (!g || plain) && std::find(groups.begin(), groups.end(), p.type) == groups.end()) {
+                    groups.push_back(p.type);
+                    std::string text = std::to_string(groups.size()) + "(";
+                    for (std::size_t i = 0; i < groups.size(); ++i) text += (i ? " " : "") + groups[i];
+                    d.setText("inGroups", text + ")");
+                } else if (g) {
+                    copy(g);
+                }
             } else if (p.type == "wall" || isConstraintPatchType(p.type)) {
                 d.setText("inGroups", "List<word> 1(" + p.type + ")");
             }

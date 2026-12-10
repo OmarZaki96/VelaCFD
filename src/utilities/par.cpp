@@ -792,9 +792,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                     // processor are empty lists, uniform ones too; a generic
                                     // (library) patch field writes its uniform entries as read.
                                     const char* empty = opts.binary ? "nonuniform 0" : "nonuniform 0()";
+                                    // (redistributePar: types no known library defines.)
                                     const bool generic =
-                                        !(hooks && hooks->field) && !finiteVolumeTypes().count(pd.type) &&
-                                        libraryPatchType(f.className, pd.type, libNames) != LibraryPatchType::library;
+                                        !finiteVolumeTypes().count(pd.type) &&
+                                        (hooks && hooks->field ? !anyLibraryPatchType(f.className, pd.type)
+                                                               : libraryPatchType(f.className, pd.type, libNames) !=
+                                                                     LibraryPatchType::library);
                                     std::vector<std::string> keys;
                                     for (const io::Entry* e : pd.dict.entries())
                                         if (e->isStream() && !e->stream().empty() && e->keyword() != "value" &&

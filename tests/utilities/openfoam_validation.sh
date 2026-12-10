@@ -4434,6 +4434,52 @@ if selected redistributePar; then
     rd_pair sineWave "$S/sineWave" 2 pass -decompose
     tablefile_case "$S/pitzDaily" "$S/tableFile" && dpdict "$S/tableFile" 2 simple "2 1 1"
     rd_pair tableFile "$S/tableFile" 2 pass -decompose
+    # Library wall-function and thermal forms (nut*WallFunction, alphat
+    # Jayatilleke, outletMachNumberPressure, ...; non-default entries, n
+    # after the value, processors without faces): inlet and outlet as walls.
+    rm -rf "$S/wallForms" && cp -r "$S/pitzDaily" "$S/wallForms" && rm -rf "$S/wallForms"/processor*
+    cp "$TUT/incompressible/simpleFoam/pitzDaily/0/U" "$TUT/incompressible/simpleFoam/pitzDaily/0/k" "$S/wallForms/0/"
+    python3 - "$S/wallForms" <<'WFEOF'
+import re, sys
+d = sys.argv[1]
+def patch(f, name, body):
+    s = open(f).read()
+    s = re.sub(name + r'\s*\{[^}]*\}', name + ' { ' + body + ' }', s, count=1)
+    open(f, 'w').write(s)
+patch(d + '/0/nut', 'upperWall', 'type nutUSpaldingWallFunction; U U; tolerance 0.001; maxIter 20; value uniform 0;')
+patch(d + '/0/nut', 'lowerWall', 'type nutUBlendedWallFunction; n 3; kappa 0.4; value uniform 0;')
+patch(d + '/0/nut', 'inlet', 'type nutkRoughWallFunction; Ks uniform 1e-3; Cs uniform 0.5; value uniform 0;')
+patch(d + '/0/nut', 'outlet', 'type nutLowReWallFunction; Cmu 0.0900; value uniform 0;')
+patch(d + '/0/p', 'outlet', 'type outletMachNumberPressure; pBack 1e5; choked yes; c1 0.5; relax 0.1; M 0.3; U U; value uniform 0;')
+patch(d + '/0/omega', 'inlet', 'type turbulentMixingLengthFrequencyInlet; mixingLength 0.01; k k; value uniform 1;')
+s = open(d + '/0/nut').read()
+s = s.replace('object      nut;', 'object      alphat;')
+for name, body in (('inlet', 'type alphatJayatillekeWallFunction; Prt 0.9; value uniform 0;'),
+                   ('outlet', 'type compressible::alphatJayatillekeWallFunction; E 9; value uniform 0;'),
+                   ('upperWall', 'type convectiveHeatTransfer; L 0.25; value uniform 0;'),
+                   ('lowerWall', 'type nutUWallFunction; value uniform 0;')):
+    s = re.sub(name + r'\s*\{[^}]*\}', name + ' { ' + body + ' }', s, count=1)
+open(d + '/0/alphat', 'w').write(s)
+b = d + '/constant/polyMesh/boundary'
+s = open(b).read()
+for name in ('inlet', 'outlet'):
+    i = s.index(name + '\n')
+    j = s.index('}', i)
+    s = s[:i] + s[i:j].replace('type            patch;', 'type            wall;') + s[j:]
+open(b, 'w').write(s)
+WFEOF
+    dpdict "$S/wallForms" 2 simple "2 1 1"
+    rd_pair wallForms "$S/wallForms" 2 pass -decompose
+    # controlDict libs (interfaceTrackingFvMesh): freeSurfacePressure
+    # without a value is pa, freeSurfaceVelocity the cells' values.
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/contactAngleCavity" "$S/contactAngleCavity"
+    prepare "$S/contactAngleCavity" && dpdict "$S/contactAngleCavity" 2 simple "1 2 1"
+    rd_pair contactAngleCavity "$S/contactAngleCavity" 2 pass -decompose
+    # lumpedMassWallTemperature: mixed entries from the value, then
+    # temperatureCoupledBase and Cp/mass after it.
+    cp -r "$TUT/heatTransfer/buoyantPimpleFoam/hotRoom" "$S/hotRoom"
+    prepare "$S/hotRoom" && dpdict "$S/hotRoom" 2 simple "1 2 1"
+    rd_pair hotRoom "$S/hotRoom" 2 pass -decompose
     # uniformFixedValue constant: Zero on every processor but the master
     # (and when reconstructed), a table kept.
     cp -r "$S/cavity" "$S/cavityUfv" && ufv_cavity "$S/cavityUfv" && dpdict "$S/cavityUfv" 3 simple "1 3 1"
