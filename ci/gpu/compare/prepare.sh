@@ -162,6 +162,10 @@ for spec in ${MORE_CASES:-}; do
         echo "NOTE: $name: lumpedMassWallTemperature -> fixedValue"
         perl -pi -e 's/type\s+lumpedMassWallTemperature;/type fixedValue;/' "$c"/0/*
       fi
+      if [ ! -f "$c/system/blockMeshDict" ] && [ -f "$c/system/blockMeshDict.m4" ]; then  # e.g. angledDuct
+        command -v m4 >/dev/null || apt-get install -y -qq --no-install-recommends m4 >/dev/null
+        m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+      fi
       mesh "$c"
       for u in topoSet setFields; do
         [ -f "$c/system/${u}Dict" ] || continue
