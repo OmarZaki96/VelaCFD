@@ -789,7 +789,8 @@ void FireSolver::correctFSD() {
         const std::vector<scalar> a = w1.toHost(), b = w2.toHost(), vol = w3.toHost();
         double sa = 0, sb = 0, sv = 0;
         for (label c = 0; c < nc; ++c) sa += a[c], sb += b[c], sv += vol[c];
-        sa = parallel::sum(sa), sb = parallel::sum(sb), sv = parallel::sum(sv);
+        sa = parallel::sum(static_cast<scalar>(sa)), sb = parallel::sum(static_cast<scalar>(sb)),
+        sv = parallel::sum(static_cast<scalar>(sv));
         const double wa = sv > small ? sa / sv : 0, wb = sv > small ? sb / sv : 0;
         dMgft = static_cast<scalar>(1.0e-3 * wa / (wb + small) + small);
     }
