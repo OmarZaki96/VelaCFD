@@ -372,13 +372,22 @@ void TwoPhaseEulerSolver::solveAlphasMultiphaseOnce(scalar dt, const std::vector
     {
         const scalar big = std::numeric_limits<scalar>::max();
         const auto stats = [&](const scalar* a, scalar& mean, scalar& mn, scalar& mx) {
-            scalar s[2] = {parallel_sum<scalar>(
-                               nc, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }),
-                           parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+            // Sums, max and -min in one reduction (one host wait instead of
+            // four; the same values as separate reductions).
+            const SumsMaxes<2> r = parallel_sum<SumsMaxes<2>>(
+                nc, VELA_LAMBDA(label c) {
+                    SumsMaxes<2> e;
+                    e.v[0] = a[c] * v.m.V[c];
+                    e.v[1] = v.m.V[c];
+                    e.v[2] = a[c];
+                    e.v[3] = -a[c];
+                    return e;
+                });
+            scalar s[2] = {r.v[0], r.v[1]};
             parallel::sum(s, 2);
             mean = s[0] / s[1];
-            mx = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return a[c]; }, -big));
-            mn = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -a[c]; }, -big));
+            mx = parallel::max(nc > 0 ? r.v[2] : -big);
+            mn = -parallel::max(nc > 0 ? r.v[3] : -big);
         };
         scalar mean = 0, mn = 0, mx = 0;
         for (const Phase& ph : phases_) {

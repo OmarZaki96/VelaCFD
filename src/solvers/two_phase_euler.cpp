@@ -2397,29 +2397,34 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
             // Phase-fraction report.
             const scalar* a = alpha1.internal().data();
             const scalar* ab = alpha1.boundary().data();
-            scalar s[2] = {parallel_sum<scalar>(
-                               nc, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }),
-                           parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+            // Sums, max and -min over cells in one reduction, then over the
+            // (non-empty) boundary faces in a second: two host waits instead
+            // of six, with the same values as separate reductions.
+            const scalar big = std::numeric_limits<scalar>::max();
+            const SumsMaxes<2> cr = parallel_sum<SumsMaxes<2>>(
+                nc, VELA_LAMBDA(label c) {
+                    SumsMaxes<2> e;
+                    e.v[0] = a[c] * v.m.V[c];
+                    e.v[1] = v.m.V[c];
+                    e.v[2] = a[c];
+                    e.v[3] = -a[c];
+                    return e;
+                });
+            scalar s[2] = {cr.v[0], cr.v[1]};
             parallel::sum(s, 2);
-            scalar mn = minOf(nc, a);
-            scalar mx =
-                parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return a[c]; }, std::numeric_limits<scalar>::lowest());
+            scalar mx = nc > 0 ? cr.v[2] : -big;
+            scalar mn = nc > 0 ? -cr.v[3] : big;
             const label nb = ctx.nBoundaryFaces();
             if (nb > 0) {
-                mn = std::min(mn, -parallel_max<scalar>(
-                                      nb,
-                                      VELA_LAMBDA(label b) {
-                                          return v.boundaryActive[b] != 0 ? -ab[b]
-                                                                          : std::numeric_limits<scalar>::lowest();
-                                      },
-                                      std::numeric_limits<scalar>::lowest()));
-                mx = std::max(mx, parallel_max<scalar>(
-                                      nb,
-                                      VELA_LAMBDA(label b) {
-                                          return v.boundaryActive[b] != 0 ? ab[b]
-                                                                          : std::numeric_limits<scalar>::lowest();
-                                      },
-                                      std::numeric_limits<scalar>::lowest()));
+                const SumsMaxes<0> br = parallel_sum<SumsMaxes<0>>(
+                    nb, VELA_LAMBDA(label b) {
+                        SumsMaxes<0> e;
+                        e.v[0] = v.boundaryActive[b] != 0 ? ab[b] : -big;
+                        e.v[1] = v.boundaryActive[b] != 0 ? -ab[b] : -big;
+                        return e;
+                    });
+                mx = std::max(mx, br.v[0]);
+                mn = std::min(mn, -br.v[1]);
             }
             log_ << an << " volume fraction = " << num(s[0] / s[1]) << "  Min(" << an << ") = " << num(mn) << "  Max("
                  << an << ") = " << num(mx) << "\n";
@@ -3097,16 +3102,17 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { dst[b] = src[b]; });
         }
         const scalar* T = th.T().internal().data();
-        scalar mn = minOf(nc, T);
-        if (ctx.nBoundaryFaces() > 0) {
-            const scalar* Tb = th.T().boundary().data();
-            mn = std::min(mn, -parallel_max<scalar>(
-                                  ctx.nBoundaryFaces(),
-                                  VELA_LAMBDA(label b) {
-                                      return v.boundaryActive[b] != 0 ? -Tb[b] : std::numeric_limits<scalar>::lowest();
-                                  },
-                                  std::numeric_limits<scalar>::lowest()));
-        }
+        // Cells and (non-empty) boundary faces in one reduction (exact in
+        // any order): one host wait instead of two.
+        const scalar* Tb = th.T().boundary().data();
+        const scalar mn = -parallel_max<scalar>(
+            nc + ctx.nBoundaryFaces(),
+            VELA_LAMBDA(label k) {
+                if (k < nc) return -T[k];
+                const label b = k - nc;
+                return v.boundaryActive[b] != 0 ? -Tb[b] : std::numeric_limits<scalar>::lowest();
+            },
+            std::numeric_limits<scalar>::lowest());
         log_ << "min T." << phases_[static_cast<std::size_t>(i)].name << " " << num(mn) << "\n";
     }
     profileMark("energy");
