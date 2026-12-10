@@ -67,9 +67,18 @@ void TwoPhaseEulerSolver::readSaturation(const io::Dictionary& pp, const std::st
         std::vector<scalar> xs(x.begin(), x.end());
         satX_ = Array<scalar>(xs);
         satY_ = Array<scalar>(y);
+    } else if (st == "polynomial") {
+        // Tsat = C<8>.value(p): c0 + c1 p + ... + c7 p^7 (Polynomial::value,
+        // powers by repeated products).
+        saturationType_ = 3;
+        const std::vector<double> c = sd.get<std::vector<double>>("C<8>");
+        if (c.size() != 8) throw std::runtime_error(src + ": saturationModel polynomial: C<8> needs 8 coefficients");
+        std::vector<scalar> cs(c.begin(), c.end());
+        satY_ = Array<scalar>(cs);
     } else {
+        // (AntoineExtended and ArdenBuck have no Tsat in v1912.)
         io::refuse("saturationModel",
-                   src + ": saturation model " + st + " is not implemented yet (constant, Antoine, function1)");
+                   src + ": saturation model " + st + " is not implemented (constant, Antoine, function1, polynomial)");
     }
     // fieldRelaxationFactor("iDmdt"): required.
     const double r = fv::relaxFactor(case_.fvSolution(), "fields", "iDmdt", false);
@@ -251,6 +260,21 @@ void TwoPhaseEulerSolver::saturationTemperature(const scalar* p, label n, scalar
     if (saturationType_ == 1) {
         const scalar A = satA_, B = satB_, C = satC_;
         parallel_for(n, VELA_LAMBDA(label c) { o[c] = B / (std::log(p[c]) - A) - C; });
+        return;
+    }
+    if (saturationType_ == 3) {
+        const scalar* cc = satY_.data();
+        parallel_for(
+            n, VELA_LAMBDA(label c) {
+                const scalar x = p[c];
+                scalar val = cc[0];
+                scalar powX = 1;
+                for (int i = 1; i < 8; ++i) {
+                    powX *= x;
+                    val += cc[i] * powX;
+                }
+                o[c] = val;
+            });
         return;
     }
     // OpenFOAM's TableBase: clamped at the ends, else the interval of the

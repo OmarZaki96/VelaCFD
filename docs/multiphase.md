@@ -1054,7 +1054,9 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   transfer without mass transfer. `iDmdt.<pair>` and `Tf.<pair>` are
   written (pair name as v1912, e.g. `steamAndWater`). The saturation model
   may also be `function1` (`Tsat` as a Function1 of `p`, such as the
-  wallBoiling tutorials' `csvFile` table).
+  wallBoiling tutorials' `csvFile` table) or `polynomial` (`Tsat` from the
+  eight coefficients `C<8>` in powers of `p`; v1912's `AntoineExtended` and
+  `ArdenBuck` have no `Tsat`).
 - **Wall boiling** (the wallBoiling tutorials): `alphat.<phase>` walls may
   be `compressible::alphatPhaseChangeJayatillekeWallFunction` (the
   Jayatilleke thermal wall law for the convective alphat, from the wall
@@ -1329,6 +1331,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
 | wallBoiling1DLinearTsub | wallBoiling1D with the steam's linearTsub diameter | 0.005 | ~1e-13 |
 | wallBoiling1DKI | wallBoiling1D with the KocamustafaogullariIshii departure diameter (surface tension 0.07 N/m added) | 0.005 | ~1e-13 |
+| wallBoiling1DPolynomialTsat | wallBoiling1D with a polynomial saturation temperature | 0.005 | ~1e-15 |
 | wallBoiling1DPolydisperse | wallBoiling1D with the steam a velocityGroup of 10 size groups (phaseChange drift, wallBoiling nucleation; `tests/multiphase/wallboiling_polydisperse.py`) | 0.005 | ~5e-13 |
 | wallBoiling1DPolydisperseNW | the same with the drift number weighted | 0.005 | ~5e-13 |
 | wallBoilingIATE | the wallBoilingIATE tutorial likewise (IATE steam diameter with all five sources, linear kappai convection), 20 steps (at this fixed step the run itself goes unstable after 0.0024 s in both codes) | 0.002 | ~6e-9 |

@@ -772,7 +772,9 @@ private:
         scalar Nu = 0;
     };
     bool thermalPhaseChange_ = false, phaseChange_ = false;
-    int saturationType_ = 0;  // 0 constant, 1 Antoine, 2 function1 (a linear table)
+    // 0 constant, 1 Antoine, 2 function1 (a linear table), 3 polynomial
+    // (satY_ = its 8 coefficients)
+    int saturationType_ = 0;
     scalar Tsat_ = 0, satA_ = 0, satB_ = 0, satC_ = 0;
     Array<scalar> satX_, satY_;  // function1: the table's points
     scalar iDmdtRelax_ = 1;

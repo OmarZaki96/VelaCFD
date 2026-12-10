@@ -60,7 +60,8 @@
 #   bubbleColumnPolydisperseFace
 #                           a population balance of air size groups (see
 #                           below)
-#   wallBoiling, wallBoiling1D, wallBoiling1DLinearTsub, wallBoiling1DKI
+#   wallBoiling, wallBoiling1D, wallBoiling1DLinearTsub, wallBoiling1DKI,
+#   wallBoiling1DPolynomialTsat
 #                           the RAS wallBoiling tutorials with the heat flux
 #                           of their second stage from time 0 (wall boiling,
 #                           see below), 50 steps
@@ -1151,6 +1152,11 @@ fd -entry surfaceTension -set '( (gas and liquid) { type constant; sigma 0.07; }
 sed -i 's/type  *TolubinskiKostanchuk;/type KocamustafaogullariIshii; phi 45;/' "$WORK/wallBoiling1DKI/0/alphat.liquid"
 [ "$(grep -c KocamustafaogullariIshii "$WORK/wallBoiling1DKI/0/alphat.liquid")" = 2 ] ||
     { echo "wallBoiling1DKI: departure model edit failed"; exit 1; }
+# ... with a polynomial saturation temperature, Tsat = 372.9899 + 1e-7 p +
+# 1e-14 p^2 (373 K at 1e5 Pa; a steeper Tsat(p) makes v1912's own run
+# diverge within ten steps)
+wallBoilingCase wallBoiling1DPolynomialTsat wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.liquid nut.liquid alphat.liquid"
+fd -entry saturationModel -set '{ type polynomial; C<8> (372.9899 1e-7 1e-14 0 0 0 0 0); }' "$(pp "$WORK/wallBoiling1DPolynomialTsat")"
 # Polydisperse wall boiling (thermalPhaseChangePopulationBalanceTwoPhaseSystem):
 # wallBoiling1D with the steam as a velocityGroup of ten size groups that
 # grow and shrink with the interfacial phase change (phaseChange drift) and
