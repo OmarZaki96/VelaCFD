@@ -885,6 +885,11 @@ void KinematicCloud::readProperties() {
     const std::string rel = "constant/" + name_ + "Properties";
     const io::Dictionary& sol = dict.subDict("solution");
     active_ = sol.getOrDefault<bool>("active", true);
+    if (!active_) {
+        // OpenFOAM reads nothing else of an inactive cloud (no models).
+        coupled_ = false;
+        return;
+    }
     coupled_ = sol.get<bool>("coupled");
     if (coupled_) {
         // sourceTerms schemes: U semiImplicit|explicit <relaxation>.
