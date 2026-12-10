@@ -159,7 +159,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate extra base ctrl tfile ofpre
+declare -A gate extra base ctrl tfile ofpre fo
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -882,7 +882,7 @@ tfile[bubbleColumnEvaporatingReactingLaminar]=constant/thermophysicalProperties.
 # multivariate limitedLinear depends on the last bits of the groups that
 # are equal across a face: their limiter takes the sign of a round-off
 # gradient, which moves the small groups by 1e-6 within one step):
-#   bubbleColumnPolydisperse          the tutorial's bubbles controls
+#   bubbleColumnPolydisperse          the tutorial's bubbles controls, with sizeDistribution tables
 #                                     (one iteration, final outer only)
 #   bubbleColumnPolydisperseRenorm    two iterations every outer corrector,
 #                                     sources every second iteration,
@@ -925,6 +925,47 @@ pbFields="d.air $(for i in $(seq 0 21); do printf 'f%d.air.bubbles ' "$i"; done)
 polydisperseCase "$WORK/bubbleColumnPolydisperse" 10
 cases+=("bubbleColumnPolydisperse 0.01")
 extra[bubbleColumnPolydisperse]="$pbFields"
+# The tutorial's sizeDistribution function object (number density over
+# diameter in its cellZone, written every 5 ms here) and the other function
+# and abscissa types, normalised or not, over all cells; the tables are
+# compared with OpenFOAM's (rows within 1e-8).
+cat >> "$WORK/bubbleColumnPolydisperse/system/controlDict" <<'EOF2'
+functions
+{
+    numberDensity.diameter.bubbles
+    {
+        type sizeDistribution; libs (reactingEulerFoamFunctionObjects);
+        writeControl runTime; writeInterval 0.005; log true;
+        functionType numberDensity; abszissaType diameter;
+        selectionMode cellZone; cellZone zone; populationBalance bubbles;
+    }
+    volumeDensity.volume
+    {
+        type sizeDistribution; libs (reactingEulerFoamFunctionObjects);
+        functionType volumeDensity; abszissaType volume; normalize true;
+        selectionMode all; populationBalance bubbles;
+    }
+    numberConcentration
+    {
+        type sizeDistribution; libs (reactingEulerFoamFunctionObjects);
+        functionType numberConcentration; abszissaType diameter; normalize true;
+        selectionMode all; populationBalance bubbles;
+    }
+    moments.diameter
+    {
+        type sizeDistribution; libs (reactingEulerFoamFunctionObjects);
+        functionType moments; abszissaType diameter; momentOrder 3;
+        selectionMode cellZone; cellZone zone; populationBalance bubbles;
+    }
+    moments.volume
+    {
+        type sizeDistribution; libs (reactingEulerFoamFunctionObjects);
+        functionType moments; abszissaType volume; momentOrder 2;
+        selectionMode all; populationBalance bubbles;
+    }
+}
+EOF2
+fo[bubbleColumnPolydisperse]=1
 c="$WORK/bubbleColumnPolydisperseRenorm"
 polydisperseCase "$c" 6
 fd -entry solvers/bubbles -set '{ nCorr 2; tolerance 1e-30; renormalize true; solveOnFinalIterOnly false; sourceUpdateInterval 2; }' "$c/system/fvSolution"
@@ -1335,6 +1376,10 @@ for entry in "${cases[@]}"; do
         echo "  time steps: identical"
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
+    fi
+    # Function-object tables (postProcessing) against OpenFOAM's.
+    if [ -n "${fo[$name]:-}" ]; then
+        python3 "$HERE/../functionObjects/compare_postprocessing.py" "$v" "$c" 1e-8 || fail=1
     fi
     # Must-fail control: water density x 1.001 (steamInjection: 959 -> 960).
     wf=${tfile[$name]:-$water}

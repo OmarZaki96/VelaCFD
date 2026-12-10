@@ -1228,4 +1228,27 @@ int TwoPhaseEulerSolver::popBalPcPair(const std::pair<std::string, std::string>&
     return -1;
 }
 
+bool TwoPhaseEulerSolver::populationBalanceView(const std::string& name,
+                                                functionObjects::PopulationBalanceView& out) const {
+    const PopulationBalance& pb = popBal_;
+    if (!pb.on || pb.name != name || pb.groups.empty()) return false;
+    out = {};
+    for (const PopulationBalance::Group& g : pb.groups) {
+        functionObjects::PopulationBalanceView::SizeGroup s;
+        s.f = g.f.get();
+        const int ph = pb.vgs[static_cast<std::size_t>(g.vg)].phase;
+        s.alpha = phases_[static_cast<std::size_t>(ph)].alpha.get();
+        s.x = g.x;
+        s.d = g.d;
+        s.formFactor = pb.formFactor;
+        out.groups.push_back(s);
+    }
+    // populationBalanceModel::add: v_0 = x_0, v_i = (x_i-1 + x_i)/2, v_N = x_N-1.
+    const std::size_t N = pb.groups.size();
+    out.v.push_back(pb.groups[0].x);
+    for (std::size_t i = 1; i < N; ++i) out.v.push_back(scalar(0.5) * (pb.groups[i - 1].x + pb.groups[i].x));
+    out.v.push_back(pb.groups[N - 1].x);
+    return true;
+}
+
 }  // namespace vela::solvers

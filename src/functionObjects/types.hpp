@@ -798,6 +798,29 @@ private:
     bool headerWritten_ = false;
 };
 
+// sizeDistribution (reactingEulerFoam function objects): the size-group
+// number concentrations N_i = <f_i alpha / x_i> volume-averaged over a
+// cellZone or all cells, written as a number density (N_i/delta_i),
+// volume density (N_i x_i/delta_i), number concentration or moments,
+// over diameter or volume, optionally normalised. As v1912 the two header
+// lines are written again before every row.
+class SizeDistribution : public FunctionObject {
+public:
+    SizeDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sizeDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    enum class Function { numberDensity, volumeDensity, numberConcentration, moments };
+    Function function_ = Function::numberDensity;
+    bool diameter_ = true;
+    bool normalize_ = false;
+    int momentOrder_ = 0;
+    std::string popBal_;
+    std::vector<label> cells_;
+};
+
 // runTimeControl: stops the run (writing the fields) when its conditions
 // hold: equationInitialResidual, equationMaxIter, maxDuration, minTimeStep.
 class RunTimeControl : public FunctionObject {

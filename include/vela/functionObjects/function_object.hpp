@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/functionObjects/population_balance_view.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
@@ -103,6 +104,9 @@ public:
     virtual const fv::volScalarField* rho() const { return nullptr; }
     virtual const fv::volScalarField* mu() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // The population balance of that name (reacting Euler solvers), for
+    // sizeDistribution; false if there is none.
+    virtual bool populationBalance(const std::string& /*name*/, PopulationBalanceView& /*out*/) const { return false; }
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function

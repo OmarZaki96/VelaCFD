@@ -550,6 +550,22 @@ the magnitude, and their running sum (incompressible solvers). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
 since the start of the run.
 
+## sizeDistribution
+
+The reactingEulerFoam function object of reacting Euler cases with a
+population balance (`populationBalance <name>`): the size groups' number
+concentrations `N_i = sum(V f_i alpha / x_i)/sum(V)` over `selectionMode
+cellZone` (`cellZone <zone>`) or `all`, written to `<name>.dat` as
+`functionType numberDensity` (`N_i/delta_i`), `volumeDensity`
+(`N_i x_i/delta_i`), `numberConcentration` (`N_i`) or `moments` (orders 0
+to `momentOrder`), over `abszissaType diameter` or `volume` (`delta_i`
+from the class boundaries), with `normalize` dividing by the sum of `N_i`
+(or of `N_i x_i`). As in v1912 the two header lines are written again
+before every row, and an empty `<name>_<startTime>.dat` is made next to the
+table. Decomposed runs gather the cells in processor order. Gate:
+bubbleColumnPolydisperse in
+`tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh`.
+
 ## runTimeControl
 
 Ends the run after the time step in which its `conditions` hold, writing

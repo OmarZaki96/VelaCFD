@@ -628,6 +628,7 @@ public:
     // Public (not protected/private) for nvcc's device lambdas, as above.
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    bool populationBalanceView(const std::string& name, functionObjects::PopulationBalanceView& out) const override;
     void initFields();
     class PhaseServices;
     void courant(scalar& mean, scalar& max) const;

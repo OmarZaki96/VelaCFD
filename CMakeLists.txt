@@ -235,6 +235,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
+  src/functionObjects/size_distribution.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
   src/utilities/topo_sources.cpp

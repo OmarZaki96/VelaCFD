@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/functionObjects/population_balance_view.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -450,6 +451,11 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // A population balance for the sizeDistribution function object.
+    virtual bool populationBalanceView(const std::string& /*name*/,
+                                       functionObjects::PopulationBalanceView& /*out*/) const {
+        return false;
+    }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
     // Further files written into the time directory at write times
