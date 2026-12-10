@@ -328,6 +328,7 @@ void printHelp() {
               << "  surfaceOrient    orient surface triangles consistently about a point\n"
               << "  zipUpMesh        close cells with hanging vertices\n"
               << "  surfaceSubset    faces of a surface picked by a surfaceSubsetDict\n"
+              << "  surfaceAdd       add two surfaces, merging common points\n"
               << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
               << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
               << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
@@ -419,6 +420,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceSplitByPatch(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "zipUpMesh")
         return utilities::runZipUpMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceAdd")
+        return utilities::runSurfaceAdd(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSubset")
         return utilities::runSurfaceSubset(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceOrient")

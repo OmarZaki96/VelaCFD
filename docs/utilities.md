@@ -778,6 +778,21 @@ refused. Validated in the `surfaceOrient` section of
 `tests/utilities/openfoam_validation.sh` (an inconsistent cube, open and
 closed, the foamyHexMesh tutorial calls and a scrambled flange).
 
+## surfaceAdd
+
+```bash
+vela surfaceAdd [-mergeRegions] [-points <file>] [-scale <factor>] <surface1> <surface2> <output>
+```
+
+Adds two surfaces as OpenFOAM's surfaceAdd does: the regions of the second
+are offset after the first's (or matched by name with `-mergeRegions`, which
+also sorts ASCII STL output by region), points closer than 1e-15 are merged
+(each merge reported), triangles that become degenerate or repeat another's
+vertices are removed and edges with more than two triangles are reported,
+with OpenFOAM's messages. `-points` adds the points of a list file to the
+first surface instead. Validated in the `surfaceAdd` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSubset
 
 ```bash

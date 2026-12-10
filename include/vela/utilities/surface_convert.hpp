@@ -21,5 +21,6 @@ int runSurfaceSplitByPatch(const std::vector<std::string>& args);
 int runSurfaceFind(const std::vector<std::string>& args);
 int runSurfaceOrient(const std::vector<std::string>& args);
 int runSurfaceSubset(const std::vector<std::string>& args);
+int runSurfaceAdd(const std::vector<std::string>& args);
 
 }  // namespace vela::utilities

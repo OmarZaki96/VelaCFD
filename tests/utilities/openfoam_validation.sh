@@ -119,6 +119,10 @@
 #                 for 7 dictionaries (points, edges, zone, three plane
 #                 forms, faces + neighbours, invert, bad label) on a cube,
 #                 flange and motorBike; surface entry refused; control
+#   surfaceAdd    `vela surfaceAdd` against surfaceAdd: log (point merges,
+#                 illegal-triangle and edge warnings) and output for the
+#                 mixerVessel surfaces, -mergeRegions, -scale, -points and
+#                 small OBJs with duplicate/degenerate triangles; control
 #   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
 #                 hanging vertices (make_hanging_points.py) on cavity blocks
 #                 and pitzDaily (sparse, dense, binary), zones, -region, a
@@ -3162,6 +3166,55 @@ if selected surfaceSubset; then
     if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
         echo "ok   surfaceSubset_control (must-fail control failed as it should)"
     else echo "FAIL surfaceSubset_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceAdd; then
+    S=$WORK/sa-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    R=$TUT/mesh/foamyHexMesh/mixerVessel/constant/triSurface/rawSurfaces
+    for f in outlet vessel shaft shaftRotating gasInlet sparger stirrer baffles; do
+        [ -f "$R/$f.stl" ] && cp "$R/$f.stl" "$S/"
+    done
+    # Cube with groups; triangles sharing an edge three times and a
+    # degenerate one; points that merge into a degenerate triangle.
+    printf 'v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\ng bottom\nf 1 3 2\nf 1 4 3\ng top\nf 5 6 7\nf 5 7 8\ng sides\nf 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n' >"$S/cube.obj"
+    printf 'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 -1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 1 2 5\n' >"$S/fan.obj"
+    printf 'v 5 5 5\nv 6 5 5\nv 5 6 5\nf 1 2 3\nf 1 2 2\n' >"$S/degen.obj"
+    printf 'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 0 0\nv 9 9 9\nf 1 2 3\nf 1 2 4\nf 2 3 1\n' >"$S/dup.obj"
+    printf '3((0 0 0) (7 7 7) (8 8 8))\n' >"$S/extra"
+    sa_ok=0
+    sa() {  # output args...
+        local o=$1; shift
+        local a b ar=0 br=0
+        a=$(cd "$S" && surfaceAdd "$@" "of_$o" 2>&1) || ar=$?
+        b=$(cd "$S" && "$BUILD/vela" surfaceAdd "$@" "vela_$o" 2>&1) || br=$?
+        if [ $ar != 0 ] || [ $br != 0 ]; then echo "FAIL surfaceAdd $o: exit codes OpenFOAM $ar, vela $br"; fail=1; return; fi
+        if [ "$(echo "$a" | sed -n '/^Reading/,$p' | sed "s/of_$o/X/")" = "$(echo "$b" | sed "s/vela_$o/X/")" ] &&
+            cmp -s <(grep -av '^# Wavefront\|^o \|^surface written' "$S/of_$o") <(grep -av '^# Wavefront\|^o \|^surface written' "$S/vela_$o"); then
+            sa_ok=$((sa_ok + 1))
+        else echo "FAIL surfaceAdd $o ($*) differs"; fail=1; fi
+    }
+    if [ -f "$S/vessel.stl" ]; then
+        sa vessel.stl outlet.stl vessel.stl          # the mixerVessel tutorial call
+        sa vesselMerged.obj outlet.stl vessel.stl -mergeRegions
+        sa vesselMerged.stl outlet.stl vessel.stl -mergeRegions
+        sa shaft.vtk shaft.stl shaftRotating.stl -scale 2
+        sa sparger.stl gasInlet.stl sparger.stl
+        sa stirrer.obj stirrer.stl baffles.stl -mergeRegions
+        sa mixed.stlb vessel.stl cube.obj
+    fi
+    sa cubes.obj cube.obj cube.obj                    # every triangle duplicated
+    sa cubesMerged.stl cube.obj cube.obj -mergeRegions
+    sa fan.obj fan.obj degen.obj
+    sa dup.obj dup.obj degen.obj
+    sa points.obj dup.obj unused -points extra
+    echo "ok   surfaceAdd: $sa_ok additions identical"
+    # Must-fail control: VelaCFD adds a different second surface.
+    (cd "$S" && surfaceAdd cube.obj fan.obj a.obj >/dev/null 2>&1 && "$BUILD/vela" surfaceAdd cube.obj dup.obj b.obj >/dev/null 2>&1)
+    if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
+        echo "ok   surfaceAdd_control (must-fail control failed as it should)"
+    else echo "FAIL surfaceAdd_control: must-fail control passed"; fail=1; fi
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

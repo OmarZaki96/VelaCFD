@@ -26,6 +26,7 @@
 #include "primitive_patch.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/values_impl.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
@@ -814,6 +815,324 @@ int runSurfaceSubset(const std::vector<std::string>& argv) {
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceSubset):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+namespace {
+
+std::string pointText(const std::array<double, 3>& p) {
+    std::ostringstream o;
+    o.precision(6);
+    o << '(' << p[0] << ' ' << p[1] << ' ' << p[2] << ')';
+    return o.str();
+}
+
+// triSurface::cleanup(true) with its messages: stitchTriangles (mergePoints
+// on every point within SMALL, about the origin, merged points numbered by
+// distance; triangles that lose a vertex removed and, if any, unused points
+// compacted), then checkTriangles (degenerate triangles and triangles with
+// the vertices of a higher edge neighbour removed; the warning is repeated
+// for every edge that finds the neighbour) and checkEdges (edges with more
+// than two triangles reported).
+void cleanupSurface(TriSurfaceData& s, std::ostream& os) {
+    const double tol = 1e-15;  // SMALL
+    const std::size_t n = s.points.size();
+    if (n > 0) {
+        std::vector<double> mag2(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& p = s.points[i];
+            mag2[i] = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+        }
+        std::vector<std::size_t> order(n);
+        for (std::size_t i = 0; i < n; ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return mag2[a] < mag2[b]; });
+        std::vector<int> map(n, -1);
+        int next = 0;
+        map[order[0]] = next++;
+        for (std::size_t si = 1; si < n; ++si) {
+            const std::size_t pi = order[si];
+            const auto& p = s.points[pi];
+            const double sortedTol = 2 * tol * (std::abs(p[0]) + std::abs(p[1]) + std::abs(p[2]));
+            long eq = -1;
+            for (std::size_t sj = si; sj-- > 0 && std::abs(mag2[order[sj]] - mag2[pi]) <= sortedTol;) {
+                const auto& q = s.points[order[sj]];
+                const double dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+                if (dx * dx + dy * dy + dz * dz <= tol * tol) {
+                    eq = static_cast<long>(order[sj]);
+                    break;
+                }
+            }
+            if (eq >= 0) {
+                map[pi] = map[static_cast<std::size_t>(eq)];
+                os << "Foam::mergePoints : Merging points " << pi << " and " << eq
+                   << " with coordinates:" << pointText(p) << " and " << pointText(s.points[static_cast<std::size_t>(eq)])
+                   << "\n";
+            } else {
+                map[pi] = next++;
+            }
+        }
+        if (static_cast<std::size_t>(next) != n) {
+            os << "stitchTriangles : Merged from " << n << " points down to " << next << "\n";
+            std::vector<std::array<double, 3>> np(static_cast<std::size_t>(next));
+            for (std::size_t i = 0; i < n; ++i) np[static_cast<std::size_t>(map[i])] = s.points[i];
+            s.points = std::move(np);
+            std::vector<std::array<int, 3>> nf;
+            std::vector<int> nr;
+            for (std::size_t f = 0; f < s.faces.size(); ++f) {
+                std::array<int, 3> t{};
+                for (std::size_t k = 0; k < 3; ++k) t[k] = map[static_cast<std::size_t>(s.faces[f][k])];
+                if (t[0] != t[1] && t[0] != t[2] && t[1] != t[2]) {
+                    nf.push_back(t);
+                    nr.push_back(s.region[f]);
+                } else {
+                    os << "stitchTriangles : Removing triangle " << f << " with non-unique vertices.\n    vertices   :(("
+                       << t[0] << ' ' << t[1] << ' ' << t[2] << ") " << s.region[f] << ")\n    coordinates:3("
+                       << pointText(s.points[static_cast<std::size_t>(t[0])]) << ' '
+                       << pointText(s.points[static_cast<std::size_t>(t[1])]) << ' '
+                       << pointText(s.points[static_cast<std::size_t>(t[2])]) << ")\n";
+                }
+            }
+            const std::size_t nRemoved = s.faces.size() - nf.size();
+            s.faces = std::move(nf);
+            s.region = std::move(nr);
+            if (nRemoved > 0) {
+                os << "stitchTriangles : Removed " << nRemoved << " triangles\n";
+                std::vector<int> used(s.points.size(), -1);
+                std::size_t nUsed = 0;
+                for (const auto& f : s.faces)
+                    for (int v : f)
+                        if (used[static_cast<std::size_t>(v)] < 0) {
+                            used[static_cast<std::size_t>(v)] = 0;
+                            ++nUsed;
+                        }
+                if (nUsed != s.points.size()) {
+                    std::vector<std::array<double, 3>> cp;
+                    for (std::size_t i = 0; i < s.points.size(); ++i)
+                        if (used[i] == 0) {
+                            used[i] = static_cast<int>(cp.size());
+                            cp.push_back(s.points[i]);
+                        }
+                    s.points = std::move(cp);
+                    for (auto& f : s.faces)
+                        for (int& v : f) v = used[static_cast<std::size_t>(v)];
+                }
+            }
+        }
+    }
+    const char* hdr = "--> FOAM Warning : \n    From function void Foam::triSurface::";
+    auto tri = [&](std::size_t f) {
+        const auto& t = s.faces[f];
+        os << "--> FOAM Warning :     vertex numbers:" << t[0] << ' ' << t[1] << ' ' << t[2] << "\n    vertex coords :"
+           << pointText(s.points[static_cast<std::size_t>(t[0])]) << ' '
+           << pointText(s.points[static_cast<std::size_t>(t[1])]) << ' '
+           << pointText(s.points[static_cast<std::size_t>(t[2])]) << "    region        :" << s.region[f] << "\n\n";
+    };
+    {
+        std::vector<std::vector<label>> faces(s.faces.size());
+        for (std::size_t f = 0; f < s.faces.size(); ++f) faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
+        const PrimitivePatch pp(faces);
+        std::vector<char> valid(s.faces.size(), 1);
+        for (std::size_t fi = 0; fi < s.faces.size(); ++fi) {
+            const auto& f = s.faces[fi];
+            if (f[0] == f[1] || f[0] == f[2] || f[1] == f[2]) {
+                valid[fi] = 0;
+                os << hdr << "checkTriangles(bool)\n    in file triSurface/triSurface.C at line 194\n    triangle " << fi
+                   << " does not have three unique vertices:\n";
+                tri(fi);
+                continue;
+            }
+            for (label e : pp.faceEdges[fi])
+                for (label nb : pp.edgeFaces[static_cast<std::size_t>(e)]) {
+                    if (nb <= static_cast<label>(fi)) continue;
+                    const auto& g = s.faces[static_cast<std::size_t>(nb)];
+                    auto in = [&](int v) { return v == g[0] || v == g[1] || v == g[2]; };
+                    if (in(f[0]) && in(f[1]) && in(f[2])) {
+                        valid[fi] = 0;
+                        os << hdr << "checkTriangles(bool)\n    in file triSurface/triSurface.C at line 230\n"
+                           << "    triangles share the same vertices:\n    face 1 :" << fi << "\n";
+                        tri(fi);
+                        os << "--> FOAM Warning : \n    face 2 :" << nb << "\n";
+                        tri(static_cast<std::size_t>(nb));
+                        break;
+                    }
+                }
+        }
+        std::size_t nValid = 0;
+        for (char v : valid) nValid += v ? 1 : 0;
+        if (nValid != s.faces.size()) {
+            std::vector<std::array<int, 3>> nf;
+            std::vector<int> nr;
+            for (std::size_t f = 0; f < s.faces.size(); ++f)
+                if (valid[f]) {
+                    nf.push_back(s.faces[f]);
+                    nr.push_back(s.region[f]);
+                }
+            os << hdr << "checkTriangles(bool)\n    in file triSurface/triSurface.C at line 261\n    Removing "
+               << s.faces.size() - nf.size() << " illegal faces.\n";
+            s.faces = std::move(nf);
+            s.region = std::move(nr);
+        }
+    }
+    std::vector<std::vector<label>> faces(s.faces.size());
+    for (std::size_t f = 0; f < s.faces.size(); ++f) faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
+    const PrimitivePatch pp(faces);
+    for (std::size_t e = 0; e < pp.edges.size(); ++e) {
+        const auto& ef = pp.edgeFaces[e];
+        if (ef.size() <= 2) continue;
+        std::string list;
+        appendInnerList(list, ef);
+        while (!list.empty() && list.back() == '\n') list.pop_back();
+        os << hdr << "checkEdges(bool)\n    in file triSurface/triSurface.C at line 291\n    Edge " << e
+           << " with vertices (" << pp.edges[e][0] << ' ' << pp.edges[e][1] << ") has more than 2 faces connected to it : "
+           << list << "\n";
+    }
+}
+
+// The patch names of a surface as triSurface sets them (patch<i> when
+// unnamed), one per region up to the highest used.
+std::vector<std::string> patchNames(const TriSurfaceData& s) {
+    std::size_t n = s.regionNames.size();
+    for (int r : s.region) n = std::max(n, static_cast<std::size_t>(r) + 1);
+    std::vector<std::string> names(n);
+    for (std::size_t i = 0; i < n; ++i)
+        names[i] = i < s.regionNames.size() && !s.regionNames[i].empty() ? s.regionNames[i] : "patch" + std::to_string(i);
+    return names;
+}
+
+}  // namespace
+
+// `vela surfaceAdd <surface1> <surface2> <output>`: OpenFOAM v1912's
+// surfaceAdd. The points of surface 2 follow those of surface 1 (with
+// -points, the listed points follow instead and surface 2 is not read);
+// regions of surface 2 are offset by the number of surface 1's, or with
+// -mergeRegions matched by name (new names appended in order). Then
+// triSurface::cleanup(true) merges points, removes illegal triangles and
+// reports edges with more than two triangles; the output is sorted by
+// region with -mergeRegions (ASCII STL only).
+int runSurfaceAdd(const std::vector<std::string>& argv) {
+    constexpr const char* tool = "surfaceAdd";
+    std::vector<std::string> args;
+    std::string pointsFile;
+    bool mergeRegions = false;
+    double scale = -1;
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& a = argv[i];
+            if (a == "-scale" && i + 1 < argv.size()) {
+                scale = std::stod(argv[++i]);
+            } else if (a == "-points" && i + 1 < argv.size()) {
+                pointsFile = argv[++i];
+            } else if (a == "-mergeRegions") {
+                mergeRegions = true;
+            } else if (a == "-help" || a == "-h" || a == "--help") {
+                std::cout << "Usage: vela surfaceAdd [-mergeRegions] [-points <file>] [-scale <factor>] <surface1> "
+                             "<surface2> <output>\n"
+                             "Add two surfaces, merging their common points, as OpenFOAM's surfaceAdd does.\n";
+                return 0;
+            } else if (a.size() > 1 && a[0] == '-' && !std::isdigit(static_cast<unsigned char>(a[1])) && a[1] != '.') {
+                io::refuse(tool, a + " is not supported yet");
+            } else {
+                args.push_back(a);
+            }
+        }
+        if (args.size() != 3)
+            throw std::runtime_error("expected <surface1> <surface2> <output> (vela surfaceAdd -help)");
+        const std::string in1 = args[0], in2 = args[1], out = args[2];
+        const std::string outExt = surfaceExt(out);
+        if (outExt != "obj" && outExt != "stl" && outExt != "stlb" && outExt != "vtk")
+            io::refuse(tool, "writing surface format ." + outExt + " is not supported yet");
+        const bool addPoints = !pointsFile.empty();
+        std::ostream& os = std::cout;
+        os.precision(6);
+        auto q = [](const std::string& f) { return "\"" + f + "\""; };
+        if (addPoints) {
+            os << "Reading a surface and adding points from a file; merging the points and writing the surface to "
+                  "another file\n\nSurface  : "
+               << q(in1) << "\nPoints   : " << q(pointsFile) << "\nWriting  : " << q(out) << "\n\n";
+        } else {
+            os << "Reading two surfaces; merging points and writing the surface to another file\n\n";
+            if (mergeRegions)
+                os << "Regions from the two files will get merged\nDo not use this option if you want to keep the "
+                      "regions separate\n\n";
+            else
+                os << "Regions from the two files will not get merged\nRegions from " << q(in2)
+                   << " will get offset so as not to overlap with the regions in " << q(in1) << "\n\n";
+            os << "Surface1 : " << q(in1) << "\nSurface2 : " << q(in2) << "\nWriting  : " << q(out) << "\n\n";
+        }
+        if (scale > 0) os << "Scaling  : " << scale << "\n";
+        auto readScaled = [&](const std::string& f) {
+            TriSurfaceData s = readTriSurface(f, tool);
+            if (scale > 1e-15 && scale != 1.0)
+                for (auto& p : s.points)
+                    for (double& c : p) c *= scale;
+            return s;
+        };
+        const TriSurfaceData s1 = readScaled(in1);
+        os << "Surface1:\n";
+        writeStats(s1, os);
+        os << "\n";
+        TriSurfaceData all;
+        if (addPoints) {
+            if (!io::fileExists(pointsFile)) throw std::runtime_error("cannot open " + pointsFile);
+            const io::TokenList toks = io::tokenize(io::readFileContents(pointsFile), pointsFile);
+            io::TokenStream ts(toks, pointsFile);
+            std::vector<Vec3> extra;
+            io::readValue(ts, extra);
+            os << "Additional Points:" << extra.size() << "\n";
+            all = s1;
+            all.regionNames = patchNames(s1);
+            for (const Vec3& p : extra) all.points.push_back({p.x, p.y, p.z});
+        } else {
+            const TriSurfaceData s2 = readScaled(in2);
+            os << "Surface2:\n";
+            writeStats(s2, os);
+            os << "\n";
+            const std::vector<std::string> n1 = patchNames(s1), n2 = patchNames(s2);
+            std::vector<int> map1(n1.size()), map2(n2.size());
+            std::vector<std::string> names;
+            if (mergeRegions) {
+                auto lookup = [&](const std::string& nm) {
+                    for (std::size_t i = 0; i < names.size(); ++i)
+                        if (names[i] == nm) return static_cast<int>(i);
+                    names.push_back(nm);
+                    return static_cast<int>(names.size() - 1);
+                };
+                for (std::size_t i = 0; i < n1.size(); ++i) map1[i] = lookup(n1[i]);
+                for (std::size_t i = 0; i < n2.size(); ++i) map2[i] = lookup(n2[i]);
+            } else {
+                os << "Surface " << q(in1) << " has " << n1.size() << " regions\nAll region numbers in " << q(in2)
+                   << " will be offset by this amount\n\n";
+                names = n1;
+                names.insert(names.end(), n2.begin(), n2.end());
+                for (std::size_t i = 0; i < n1.size(); ++i) map1[i] = static_cast<int>(i);
+                for (std::size_t i = 0; i < n2.size(); ++i) map2[i] = static_cast<int>(n1.size() + i);
+            }
+            all.points = s1.points;
+            all.points.insert(all.points.end(), s2.points.begin(), s2.points.end());
+            for (std::size_t f = 0; f < s1.faces.size(); ++f) {
+                all.faces.push_back(s1.faces[f]);
+                all.region.push_back(map1[static_cast<std::size_t>(s1.region[f])]);
+            }
+            const int off = static_cast<int>(s1.points.size());
+            for (std::size_t f = 0; f < s2.faces.size(); ++f) {
+                all.faces.push_back({s2.faces[f][0] + off, s2.faces[f][1] + off, s2.faces[f][2] + off});
+                all.region.push_back(map2[static_cast<std::size_t>(s2.region[f])]);
+            }
+            all.regionNames = names;
+            os << "New patches:\n";
+            for (std::size_t i = 0; i < names.size(); ++i) os << "    " << i << '\t' << names[i] << "\n";
+            os << "\n";
+        }
+        cleanupSurface(all, os);
+        os << "Merged surface:\n";
+        writeStats(all, os);
+        os << "\nWriting : " << q(out) << "\n";
+        writeTriSurface(all, out, mergeRegions, 6);
+        os << "End\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceAdd):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;
