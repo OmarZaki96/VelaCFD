@@ -1,0 +1,1 @@
+- reactingTwoPhaseEulerFoam and reactingMultiphaseEulerFoam cases accept local time stepping (`localEuler`, PIMPLE `maxCo`, `maxDeltaT`, `rDeltaTSmoothingCoeff`), with `faceMomentum` in the two-phase solver; three new validation gates.

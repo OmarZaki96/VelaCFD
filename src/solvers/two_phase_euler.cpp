@@ -20,9 +20,11 @@
 #include "euler_io.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/io/notices.hpp"
@@ -96,7 +98,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             io::refuse("twoPhaseEulerFoamCoupled", "patch " + pt.name + ": " + pt.type +
                                                        " patches in twoPhaseEulerFoam cases are not implemented yet");
     for (const char* term : {"default"}) {
-        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
+        lts_ = schemes_.ddt(term).kind == fv::DdtScheme::Kind::localEuler;
+        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler && !lts_)
             io::refuse("twoPhaseEulerFoamDdt", case_.fvSchemes().sourceName() +
                                                    ": twoPhaseEulerFoam cases need the Euler ddt scheme (others "
                                                    "are not implemented yet)");
@@ -126,7 +129,17 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         return nullptr;
     });
     if (faceMomentum_) refuseFaceMomentum();
+    if (lts_) {
+        // createRDeltaT.H: rDeltaT (1, extrapolatedCalculated) registered for
+        // the localEuler time derivatives.
+        rDeltaT_ = std::make_unique<fv::volScalarField>(calculated(*ctx_, "rDeltaT"));
+        fillArray(rDeltaT_->internal(), ctx_->nCells(), scalar(1));
+        fillArray(rDeltaT_->boundary(), ctx_->nBoundaryFaces(), scalar(1));
+        ctx_->registry().add(*rDeltaT_);
+        if (faceMomentum_) fillArray(rDeltaTf_, ctx_->nFaces(), scalar(1));
+    }
     initFields();
+    if (lts_) refuseLocalTimeStepping();
     // createMRF.H: the rotating walls of the zones move with them.
     for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
     // The momentum transport placeholder of the solver base, then the
@@ -1392,7 +1405,7 @@ public:
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override {
         const Phase& p = ph();
         const fv::FvView v = s_.ctx_->view();
-        const scalar rDt = scalar(1) / static_cast<scalar>(s_.time_->deltaT());
+        const RDt rDt = s_.rdt();
         scalar* D = eqn.ldu().diag().data();
         scalar* S = eqn.source().data();
         const scalar* a = p.alpha->internal().data();
@@ -1403,8 +1416,8 @@ public:
         parallel_for(
             s_.ctx_->nCells(), VELA_LAMBDA(label c) {
                 const scalar V = v.m.V[c];
-                D[c] = rDt * a[c] * r[c] * V + D[c];
-                S[c] = rDt * a0[c] * r0[c] * x0[c] * V + S[c];
+                D[c] = rDt[c] * a[c] * r[c] * V + D[c];
+                S[c] = rDt[c] * a0[c] * r0[c] * x0[c] * V + S[c];
             });
     }
 
@@ -4040,13 +4053,13 @@ void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf) {
     const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
     const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, gs);
     const auto divPhi = fv::fvc::div(*ph.phi);
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rDt = rdt();
     Vec3* o = ph.DDtU.data();
     const Vec3* u = ph.U->internal().data();
     const Vec3* u0 = ph.U->oldTime().data();
     const Vec3* dpu = divPhiU.internal().data();
     const scalar* dp = divPhi.internal().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (rDt * (u[c] - u0[c]) + dpu[c]) - dp[c] * u[c]; });
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (rDt[c] * (u[c] - u0[c]) + dpu[c]) - dp[c] * u[c]; });
     if (mrf) mrf_->addAcceleration(*ph.U, ph.DDtU);
 }
 
@@ -4222,6 +4235,15 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
         if (nAlphaSubCycles_ > 1) {
             const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
             const scalar rDts = scalar(1) / dts;
+            // LTS: localRSubDeltaT = nAlphaSubCycles rDeltaT.
+            Array<scalar> rSub;
+            if (lts_) {
+                rSub = Array<scalar>(nc);
+                scalar* o = rSub.data();
+                const scalar* r = rDeltaT_->internal().data();
+                const scalar n = static_cast<scalar>(nAlphaSubCycles_);
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = n * r[c]; });
+            }
             Array<scalar> psi0 = p1.alpha0.clone();
             for (label idx = 1; idx <= nAlphaSubCycles_; ++idx) {
                 if (idx > 1) psi0 = alpha1.internal().clone();
@@ -4242,7 +4264,7 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
                         });
                 }
                 fv::mules::explicitSolve(alpha1, psi0, rDts, *phi_, alphaPhic10, psiMax, scalar(0), mulesControls_,
-                                         nullptr, spk.data(), suk.data());
+                                         lts_ ? rSub.data() : nullptr, spk.data(), suk.data());
                 scalar* o = p1.alphaPhi->values().data();
                 const scalar* x = alphaPhic10.values().data();
                 if (idx == 1) {
@@ -4256,7 +4278,8 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
             parallel_for(nf, VELA_LAMBDA(label f) { o[f] /= n; });
         } else {
             fv::mules::explicitSolve(alpha1, p1.alpha0, scalar(1) / dt, *phi_, alphaPhic1, psiMax, scalar(0),
-                                     mulesControls_, nullptr, Sp.data(), Su.data());
+                                     mulesControls_, lts_ ? rDeltaT_->internal().data() : nullptr, Sp.data(),
+                                     Su.data());
             p1.alphaPhi->values() = alphaPhic1.values().clone();
         }
         // fvm::ddt(alpha1) - fvc::ddt(alpha1)
@@ -4270,7 +4293,7 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
                 scalar* o = gam.values().data();
                 parallel_for(nf, VELA_LAMBDA(label f) { o[f] = a[f] * pp[f]; });
             }
-            const scalar rdt = static_cast<scalar>(1.0 / time_->deltaT());
+            const RDt rdtv = rdt();
             fv::fvScalarMatrix M(alpha1);
             {
                 scalar* D = M.ldu().diag().data();
@@ -4279,9 +4302,9 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
                 const scalar* a0 = p1.alpha0.data();
                 parallel_for(
                     nc, VELA_LAMBDA(label c) {
-                        D[c] = rdt * v.m.V[c];
-                        S[c] = rdt * a0[c] * v.m.V[c];
-                        S[c] += v.m.V[c] * (rdt * (a[c] - a0[c]));
+                        D[c] = rdtv[c] * v.m.V[c];
+                        S[c] = rdtv[c] * a0[c] * v.m.V[c];
+                        S[c] += v.m.V[c] * (rdtv[c] * (a[c] - a0[c]));
                     });
             }
             M -= fv::fvm::laplacian(gam, alpha1, schemes_.laplacian("bounded"), gs);
@@ -4386,7 +4409,7 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
     if (ph.stationary) {
         // StationaryPhaseModel: no continuity error; the pressure equation's
         // compressibility part still takes ddt(alpha, rho) (contErrFlow).
-        const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+        const RDt rDt = rdt();
         ph.contErrSrc = Array<scalar>();
         ph.contErrFlow = Array<scalar>(nc);
         scalar* o = ph.contErr.data();
@@ -4398,19 +4421,19 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 o[c] = 0;
-                fl[c] = rDt * (a[c] * r[c] - a0[c] * r0[c]);
+                fl[c] = rDt[c] * (a[c] * r[c] - a0[c] * r0[c]);
             });
         return;
     }
     const auto div = fv::fvc::div(*ph.alphaRhoPhi);
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rDt = rdt();
     scalar* o = ph.contErr.data();
     const scalar* a = ph.alpha->internal().data();
     const scalar* a0 = ph.alpha0.data();
     const scalar* r = ph.thermo->rhoField()->internal().data();
     const scalar* r0 = ph.rho0.data();
     const scalar* d = div.internal().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (a[c] * r[c] - a0[c] * r0[c]) + d[c]; });
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt[c] * (a[c] * r[c] - a0[c] * r0[c]) + d[c]; });
     // - (fvOptions(alpha, rho) & rho): the mass sources of the phase.
     ph.contErrSrc = Array<scalar>();
     ph.contErrFlow = Array<scalar>();
@@ -4467,7 +4490,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                                           : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
     fv::volVectorField& U = *ph.U;
     const std::string un = U.name();
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rDt = rdt();
     const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
 
     // fvm::ddt(alpha, rho, U) + fvm::div(alphaRhoPhi, U) - fvm::Sp(contErr, U)
@@ -4505,8 +4528,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
-                    D[c] = rDt * a[c] * r[c] * V + D[c];
-                    S[c] = rDt * a0[c] * r0[c] * u0[c] * V + S[c];
+                    D[c] = rDt[c] * a[c] * r[c] * V + D[c];
+                    S[c] = rDt[c] * a0[c] * r0[c] * u0[c] * V + S[c];
                     const scalar sp = -ce[c];
                     D[c] += V * maxS(sp, scalar(0));
                     S[c] -= (V * minS(sp, scalar(0))) * u[c];
@@ -4515,8 +4538,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
-                    D[c] = rDt * a[c] * r[c] * V + D[c];
-                    S[c] = rDt * a0[c] * r0[c] * u0[c] * V + S[c];
+                    D[c] = rDt[c] * a[c] * r[c] * V + D[c];
+                    S[c] = rDt[c] * a0[c] * r0[c] * u0[c] * V + S[c];
                     D[c] -= V * ce[c];
                 });
         }
@@ -4613,8 +4636,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                         if (dd) S[c] += V * dd[c];
                         return;
                     }
-                    D[c] = rDt * V + D[c];
-                    S[c] = rDt * u0[c] * V + S[c];
+                    D[c] = rDt[c] * V + D[c];
+                    S[c] = rDt[c] * u0[c] * V + S[c];
                     D[c] -= V * dp[c];
                     if (dd) S[c] += V * dd[c];
                 });
@@ -4741,7 +4764,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces();
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rDt = rdt();
     const int np = nPhases();
     Array<scalar> Kh;
     // Multiphase: the heat transfer of all pairs into each phase's matrix,
@@ -4876,10 +4899,10 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
-                    D[c] = rDt * a[c] * r[c] * V + D[c];
-                    S[c] = rDt * a0[c] * r0[c] * h0[c] * V + S[c];
+                    D[c] = rDt[c] * a[c] * r[c] * V + D[c];
+                    S[c] = rDt[c] * a0[c] * r0[c] * h0[c] * V + S[c];
                     D[c] -= V * ce[c];
-                    const scalar ddtK = rDt * (a[c] * r[c] * k[c] - a0[c] * r0[c] * k0[c]);
+                    const scalar ddtK = rDt[c] * (a[c] * r[c] * k[c] - a0[c] * r0[c] * k0[c]);
                     S[c] -= V * ddtK;
                     S[c] -= V * dk[c];
                     S[c] += V * (ce[c] * k[c]);
@@ -4891,7 +4914,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                         }
                         return;
                     }
-                    scalar pw = dpp[c] + p[c] * (rDt * (b1[c] - b10[c]));
+                    scalar pw = dpp[c] + p[c] * (rDt[c] * (b1[c] - b10[c]));
                     // filterPressureWork: max(alpha - L, 0)/max(alpha - L, L).
                     if (pwL > 0) pw = (maxS(a[c] - pwL, scalar(0)) / maxS(a[c] - pwL, pwL)) * pw;
                     S[c] -= V * pw;
@@ -5056,7 +5079,7 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
     const label nc = ctx.nCells();
     const Phase& ph = phases_[static_cast<std::size_t>(i)];
     const auto divAP = fv::fvc::div(*ph.alphaPhi);
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rDt = rdt();
     diag = Array<scalar>(nc);
     source = Array<scalar>(nc);
     scalar* D = diag.data();
@@ -5072,12 +5095,12 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar V = v.m.V[c];
-            const scalar d0 = rDt * V;
-            const scalar s0 = rDt * p0[c] * V;
+            const scalar d0 = rDt[c] * V;
+            const scalar s0 = rDt[c] * p0[c] * V;
             const scalar Mphi = (-(d0 * p[c]) + s0) / (-V);
             const scalar s1 = s0 + V * Mphi;
             const scalar fct = a[c] * ps[c] / r[c];
-            const scalar e = (ce[c] - (rDt * (a[c] - a0[c]) + dap[c]) * r[c]) / r[c];
+            const scalar e = (ce[c] - (rDt[c] * (a[c] - a0[c]) + dap[c]) * r[c]) / r[c];
             D[c] = d0 * fct;
             S[c] = s1 * fct - V * e;
         });
@@ -5100,7 +5123,7 @@ void TwoPhaseEulerSolver::transonicCompressibility(int i, Array<scalar>& diag, A
     const Phase& ph = phases_[static_cast<std::size_t>(i)];
     fv::volScalarField& p = *p_;
     const fv::volScalarField& psi = ph.thermo->psi();
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rDt = rdt();
 
     const fv::surfaceScalarField psif = fv::fvc::interpolate(psi);
     fv::surfaceScalarField phid(ctx, "phid." + ph.name, scalar(0));
@@ -5125,8 +5148,8 @@ void TwoPhaseEulerSolver::transonicCompressibility(int i, Array<scalar>& diag, A
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar V = v.m.V[c];
-                D[c] = (rDt * V) * ps[c];
-                S[c] = (rDt * p0[c] * V) * ps[c];
+                D[c] = (rDt[c] * V) * ps[c];
+                S[c] = (rDt[c] * p0[c] * V) * ps[c];
             });
     }
     *M += fv::fvm::div(phid, p, dS, gS);
@@ -5188,7 +5211,7 @@ void TwoPhaseEulerSolver::transonicCompressibility(int i, Array<scalar>& diag, A
         const scalar* dap = divAP.internal().data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                const scalar e = (ce[c] - (rDt * (a[c] - a0[c]) + dap[c]) * r[c]) / r[c];
+                const scalar e = (ce[c] - (rDt[c] * (a[c] - a0[c]) + dap[c]) * r[c]) / r[c];
                 D[c] = 0;
                 S[c] = -(v.m.V[c] * e);
             });
@@ -5276,10 +5299,11 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
         const SP rho = rd(*ph.thermo->rhoField());
         const scalar ra = ph.residualAlpha;
         const SW o = wr(r);
+        const RDt rt = rdt();
         cellsAndFaces(
             ctx, VELA_LAMBDA(label k, bool b) {
                 const scalar Ak = pa[b ? own[ni + k] : k];
-                o(k, b) = scalar(1) / (Ak + maxS(ra - al(k, b), scalar(0)) * rho(k, b) / dt);
+                o(k, b) = scalar(1) / (Ak + rt.byDt(maxS(ra - al(k, b), scalar(0)) * rho(k, b), k, b));
             });
         fv::volScalarField x = calculated(ctx, "alpharAU");
         {
@@ -5485,11 +5509,12 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             Array<Vec3> tb(nb);
             const VW o = {Hb.internal().data(), tb.data()};
             const bool re = reacting_;
+            const RDt rt = rdt();
             cellsAndFaces(
                 ctx, VELA_LAMBDA(label k, bool b) {
                     const Vec3 Hk = ph_[b ? own[ni + k] : k];
                     // reacting: byDt(max(residualAlpha - alpha, 0) rho) U.oldTime()
-                    o(k, b) = re ? r(k, b) * (Hk + (maxS(ra - al(k, b), scalar(0)) * rho(k, b) / dt) * u0(k, b))
+                    o(k, b) = re ? r(k, b) * (Hk + rt.byDt(maxS(ra - al(k, b), scalar(0)) * rho(k, b), k, b) * u0(k, b))
                                  : r(k, b) * (Hk + maxS(ra - al(k, b), scalar(0)) * rho(k, b) * u0(k, b) / dt);
                 });
             assignBoundaryLike(*ph.U, Hb.boundary().data(), tb);
@@ -5610,7 +5635,8 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                 {
                     const SP x = rd(arr);
                     const SW ox = wr(arrDt);
-                    cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { ox(k, b) = x(k, b) / dt; });
+                    const RDt rt = rdt();
+                    cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { ox(k, b) = rt.byDt(x(k, b), k, b); });
                 }
                 const fv::surfaceScalarField wf = fv::fvc::interpolate(arrDt);
                 const scalar* w2 = wf.values().data();
@@ -6100,10 +6126,10 @@ void TwoPhaseEulerSolver::updateDpdt() {
         hasPOld_ = true;
     }
     if (dpdt_.size() != nc) zeroedArrayS(dpdt_, nc);
-    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const RDt rDt = rdt();
     const scalar* p0 = pOld_.data();
     scalar* o = dpdt_.data();
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (p[c] - p0[c]); });
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt[c] * (p[c] - p0[c]); });
 }
 
 void TwoPhaseEulerSolver::correctDiameters() {
@@ -6291,15 +6317,117 @@ void TwoPhaseEulerSolver::setDeltaT(bool initial, scalar co) {
     log_ << "deltaT = " << num(time_->deltaT()) << "\n";
 }
 
+void TwoPhaseEulerSolver::refuseLocalTimeStepping() const {
+    const std::string src = case_.fvSchemes().sourceName() + ": ddtSchemes localEuler";
+    if (!reacting_)
+        io::refuse("twoPhaseEulerFoamDdt", src +
+                                               ": twoPhaseEulerFoam has no local time stepping (OpenFOAM v1912 "
+                                               "offers it in reactingTwoPhaseEulerFoam and "
+                                               "reactingMultiphaseEulerFoam)");
+    if (ctx_->nGhosts() > 0 || parallel::nRanks() > 1)
+        io::refuse("twoPhaseEulerFoamDdt", src + " with coupled patches or in a decomposed run is not implemented yet");
+    if (multiphaseSystem_ && faceMomentum_)
+        io::refuse("twoPhaseEulerFoamDdt", src +
+                                               " with faceMomentum in reactingMultiphaseEulerFoam has no reference "
+                                               "behaviour (OpenFOAM v1912 has no rDeltaTf field there and stops)");
+    if (popBal_.on) io::refuse("twoPhaseEulerFoamDdt", src + " with a population balance is not implemented yet");
+    for (const Phase& ph : phases_) {
+        const std::string w = src + ": phase " + ph.name;
+        if (ph.iate) io::refuse("twoPhaseEulerFoamDdt", w + ": the IATE diameter model is not implemented yet");
+        if (ph.multiComponent)
+            io::refuse("twoPhaseEulerFoamDdt", w + ": multi-component phases are not implemented yet");
+        if (ph.turbProps && (ph.turbProps->model == "kineticTheory" || ph.turbProps->model == "mixtureKEpsilon"))
+            io::refuse("twoPhaseEulerFoamDdt", w + ": " + ph.turbProps->model + " is not implemented yet");
+    }
+    if (implicitPhasePressure_)
+        io::refuse("twoPhaseEulerFoamDdt", src + " with implicitPhasePressure is not implemented yet");
+}
+
+// setRDeltaT.H: rDeltaT = max(1/maxDeltaT, surfaceSum(maxPhi)/((2 maxCo) V)),
+// maxPhi = max(|phi1|, |phi2|) (two phases) or max(phi, |phi_i|) (N
+// phases), boundary = cell values, then fvc::smooth(rDeltaTSmoothingCoeff).
+// With faceMomentum (two phases) also rDeltaTf = interpolate(rDeltaT).
+void TwoPhaseEulerSolver::setRDeltaT() {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nf = ctx.nFaces();
+    const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+    static const io::Dictionary empty;
+    const io::Dictionary& d = pd ? *pd : empty;
+    const scalar maxCo = d.getOrDefault<scalar>("maxCo", scalar(0.2));
+    const double maxDeltaT = d.getOrDefault<double>("maxDeltaT", 1e300);
+    const scalar smoothingCoeff = d.getOrDefault<scalar>("rDeltaTSmoothingCoeff", scalar(0.02));
+    Array<scalar> maxPhi(nf);
+    {
+        scalar* m = maxPhi.data();
+        if (multiphaseSystem_) {
+            const scalar* ph = phi_->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { m[f] = ph[f]; });
+            for (const Phase& p : phases_) {
+                const scalar* q = p.phi->values().data();
+                parallel_for(nf, VELA_LAMBDA(label f) { m[f] = maxS(m[f], absS(q[f])); });
+            }
+        } else {
+            const scalar* a = phases_[0].phi->values().data();
+            const scalar* b = phases_[1].phi->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { m[f] = maxS(absS(a[f]), absS(b[f])); });
+        }
+    }
+    {
+        scalar* rd = rDeltaT_->internal().data();
+        const scalar* m = maxPhi.data();
+        const scalar rMax = static_cast<scalar>(1.0 / maxDeltaT);
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                scalar sum = 0;
+                for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                    const label f = v.m.cellFaces[k];
+                    if (v.active(f) != 0) sum += m[f];
+                }
+                rd[c] = maxS(rMax, sum / ((2 * maxCo) * v.m.V[c]));
+            });
+    }
+    {
+        std::vector<scalar> h = rDeltaT_->internal().toHost();
+        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+        rDeltaT_->internal().assign(h);
+    }
+    {
+        // extrapolatedCalculated: the boundary takes the (smoothed) cell
+        // values.
+        const scalar* rd = rDeltaT_->internal().data();
+        scalar* rb = rDeltaT_->boundary().data();
+        const label ni = ctx.nInternalFaces();
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { rb[b] = rd[v.m.owner[ni + b]]; });
+    }
+    {
+        const scalar* rd = rDeltaT_->internal().data();
+        const scalar big = std::numeric_limits<scalar>::max();
+        const scalar mx = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / rd[c]; }, -big);
+        const scalar mn = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / rd[c]); }, -big);
+        log_ << "Flow time scale min/max = " << num(mn) << ", " << num(mx) << "\n";
+    }
+    if (faceMomentum_) {
+        const fv::surfaceScalarField f = fv::fvc::interpolate(*rDeltaT_);
+        rDeltaTf_ = f.values().clone();
+    }
+}
+
 int TwoPhaseEulerSolver::run() {
     scalar mean = 0, co = 0;
-    courant(mean, co);
-    setDeltaT(true, co);
+    if (!lts_) {
+        courant(mean, co);
+        setDeltaT(true, co);
+    }
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     while (time_->running()) {
-        courant(mean, co);
-        setDeltaT(false, co);
+        if (lts_) {
+            setRDeltaT();
+        } else {
+            courant(mean, co);
+            setDeltaT(false, co);
+        }
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());

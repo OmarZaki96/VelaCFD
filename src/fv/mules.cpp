@@ -402,7 +402,8 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 }
 
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* psiMaxCells) {
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* psiMaxCells,
+               const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     psi.updateGhosts();
@@ -434,7 +435,7 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
                   rDeltaT,
                   psiMax,
                   psiMin,
-                  nullptr,
+                  rDeltaTc,
                   nullptr,
                   nullptr};
     a.psiMaxc = psiMaxCells;
@@ -492,7 +493,7 @@ void limitSum(const std::vector<surfaceScalarField*>& phiCorrs) {
 }
 
 void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi,
-                    const scalar* Sp, const scalar* Su) {
+                    const scalar* Sp, const scalar* Su, const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     const Array<int> kinds = boundaryKinds(psi);
@@ -512,12 +513,13 @@ void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDelt
                 }
             }
             s /= v.m.V[cell];
+            const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
             if (Sp || Su) {
                 const scalar su = Su ? Su[cell] : scalar(0);
                 const scalar sp = Sp ? Sp[cell] : scalar(0);
-                p[cell] = (p0[cell] * rDeltaT + su - s) / (rDeltaT - sp);
+                p[cell] = (p0[cell] * rdt + su - s) / (rdt - sp);
             } else {
-                p[cell] = (p0[cell] * rDeltaT - s) / rDeltaT;
+                p[cell] = (p0[cell] * rdt - s) / rdt;
             }
         });
     psi.correctBoundaryConditions();

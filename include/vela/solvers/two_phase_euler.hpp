@@ -39,6 +39,20 @@ class FixedMultiPhaseHeatFluxPatchField;
 
 namespace vela::solvers {
 
+// 1/deltaT of the time derivatives: the uniform value, or with local time
+// stepping (ddtSchemes localEuler) the per-cell field rDeltaT (its boundary
+// values on the boundary faces).
+struct RDt {
+    scalar s = 0;
+    const scalar* c = nullptr;
+    const scalar* b = nullptr;
+    VELA_HD scalar operator[](label i) const { return c ? c[i] : s; }
+    VELA_HD scalar operator()(label k, bool bf) const { return c ? (bf ? b[k] : c[k]) : s; }
+    // byDt(x): x rDeltaT (local) or x/deltaT.
+    VELA_HD scalar byDt(scalar x, label k, bool bf = false) const { return c ? (bf ? b[k] : c[k]) * x : x / dt; }
+    scalar dt = 1;
+};
+
 class TwoPhaseEulerSolver : public IncompressibleSolver {
 public:
     TwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log);
@@ -314,7 +328,8 @@ public:
     void solveAlpha(bool finalIter = false);
     // multiphaseSystem::solve (reactingMultiphaseEulerFoam).
     void solveAlphasMultiphase();
-    void solveAlphasMultiphaseOnce(scalar dt, const std::vector<Array<scalar>>& psi0);
+    // rDtc: the per-cell 1/deltaT of local time stepping (null otherwise).
+    void solveAlphasMultiphaseOnce(scalar dt, const std::vector<Array<scalar>>& psi0, const scalar* rDtc = nullptr);
     int nPhases() const { return static_cast<int>(phases_.size()); }
 
     // reactingMultiphaseEulerFoam (basicMultiphaseSystem of any number of
@@ -616,6 +631,7 @@ public:
     void initFields();
     class PhaseServices;
     void courant(scalar& mean, scalar& max) const;
+    void setRDeltaT();
 
 private:
     void readPhaseProperties();
@@ -881,6 +897,23 @@ private:
     // faceMomentum: the face drag and virtual mass of the momentum
     // equations (momentumTransfer's Kdfs_, Vmfs_) and DUDtf.
     bool faceMomentum_ = false;
+    // Local time stepping (ddtSchemes default localEuler; the reacting
+    // solvers): the per-cell 1/deltaT "rDeltaT" (setRDeltaT.H, before each
+    // time step) and with faceMomentum its face interpolate rDeltaTf.
+    bool lts_ = false;
+    std::unique_ptr<fv::volScalarField> rDeltaT_;
+    Array<scalar> rDeltaTf_;
+    void refuseLocalTimeStepping() const;
+    RDt rdt() const {
+        RDt r;
+        r.dt = static_cast<scalar>(time_->deltaT());
+        r.s = scalar(1) / r.dt;
+        if (lts_) {
+            r.c = rDeltaT_->internal().data();
+            r.b = rDeltaT_->boundary().data();
+        }
+        return r;
+    }
     // reactingMultiphaseEulerFoam: PIMPLE partialElimination.
     bool partialElimination_ = false;
     bool alpha1OldEvaluated_ = false;

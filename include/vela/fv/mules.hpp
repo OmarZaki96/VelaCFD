@@ -66,10 +66,11 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
 // replaces the high-order flux phiPsi by its limited correction
 // lambda (phiPsi - phiBD), phiBD the upwind flux of psi on internal faces
 // and phiPsi itself on boundary faces (where the correction is zero).
-// psiMaxCells: a per-cell maximum instead of psiMax (null: psiMax).
+// psiMaxCells: a per-cell maximum instead of psiMax (null: psiMax);
+// rDeltaTc: a per-cell 1/deltaT (local time stepping; null: rDeltaT).
 void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
                surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
-               const scalar* psiMaxCells = nullptr);
+               const scalar* psiMaxCells = nullptr, const scalar* rDeltaTc = nullptr);
 
 // OpenFOAM's MULES::limitSum for N corrections: on each face, the
 // corrections of the sign that dominates are scaled so that they sum to
@@ -81,6 +82,6 @@ void limitSum(const std::vector<surfaceScalarField*>& phiCorrs);
 // With Sp and Su (per cell; null is zero):
 // psi = (psi0 rDeltaT + Su - div(phiPsi))/(rDeltaT - Sp).
 void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi,
-                    const scalar* Sp = nullptr, const scalar* Su = nullptr);
+                    const scalar* Sp = nullptr, const scalar* Su = nullptr, const scalar* rDeltaTc = nullptr);
 
 }  // namespace vela::fv::mules

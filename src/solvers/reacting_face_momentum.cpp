@@ -246,7 +246,8 @@ const Array<scalar>& TwoPhaseEulerSolver::faceDUDt(int i) {
         scalar* o = dudtf_[I(i)].data();
         const scalar* p = ph.phi->values().data();
         const scalar* p0 = ph.phi0.data();
-        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = (p[f] - p0[f]) / dt; });
+        const scalar* rf = lts_ ? rDeltaTf_.data() : nullptr;
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = byDtf(rf, f, p[f] - p0[f], dt); });
         dudtfValid_[I(i)] = true;
     }
     return dudtf_[I(i)];
@@ -391,10 +392,11 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
         const scalar* aa = Aff.values().data();
         const scalar* kd = KdfU.values().data();
         const scalar* vm = VmfU.values().data();
+        const scalar* rf = lts_ ? rDeltaTf_.data() : nullptr;
         parallel_for(
             nf, VELA_LAMBDA(label f) {
-                const scalar AFf = kd[f] + vm[f] / dt;
-                o[f] = v.active(f) != 0 ? scalar(1.0) / ((ar[f] / dt + aa[f]) + AFf) : scalar(0);
+                const scalar AFf = kd[f] + byDtf(rf, f, vm[f], dt);
+                o[f] = v.active(f) != 0 ? scalar(1.0) / ((byDtf(rf, f, ar[f], dt) + aa[f]) + AFf) : scalar(0);
             });
     }
 
@@ -410,9 +412,10 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             const scalar* vm = VmfU.values().data();
             const scalar* p0 = mrf ? phi0Abs[I(i)].data() : phases_[I(i)].phi0.data();
             const scalar* d = dd.data();
+            const scalar* rf = lts_ ? rDeltaTf_.data() : nullptr;
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
-                    o[f] = v.active(f) != 0 ? ((-r[f]) * vm[f]) * (p0[f] / dt + d[f]) : scalar(0);
+                    o[f] = v.active(f) != 0 ? ((-r[f]) * vm[f]) * (byDtf(rf, f, p0[f], dt) + d[f]) : scalar(0);
                 });
         }
     }
@@ -601,6 +604,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             const scalar* pg = phigF[I(i)].values().data();
             const scalar* pc = ph.phi->values().data();
             const scalar* fx = ph.phiFixed.data();
+            const scalar* rf = lts_ ? rDeltaTf_.data() : nullptr;
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     if (v.active(f) == 0) {
@@ -611,7 +615,7 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
                         o[f] = pc[f];
                         return;
                     }
-                    o[f] = r[f] * (ar[f] * (p0[f] / dt) + fh[f]) - pg[f];
+                    o[f] = r[f] * (ar[f] * byDtf(rf, f, p0[f], dt) + fh[f]) - pg[f];
                 });
         }
 

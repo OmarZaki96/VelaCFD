@@ -36,6 +36,8 @@
 #   column3PhasePartialElimination
 #                           column3Phase with partialElimination yes
 #   column3PhaseTransonic(Face)  column3Phase (pU and pUf) with transonic yes
+#   column3PhaseLTS         column3Phase with local time stepping (localEuler,
+#                           maxCo 0.04), three pseudo-steps
 #   bubbleColumnLimitT      bubbleColumnLinear with phase limitTemperature options
 #   column3PhaseStationary(PE)  column3Phase with a stationary oil bed
 #                     (pureStationaryIsothermalPhaseModel), and with
@@ -407,6 +409,24 @@ cases+=("column3PhasePartialElimination 0.02")
 gate[column3PhasePartialElimination]=3e-7
 fieldsOf[column3PhasePartialElimination]=$threeFields
 
+# Local time stepping (ddt localEuler, maxCo 0.04; see the reacting two-phase
+# script). v1912 seeds maxPhi with the oriented mixture phi and takes max()
+# with the unoriented |phi_i|, which aborts: OpenFOAM runs with the
+# orientedType check disabled (as for the stationary cases below).
+c="$WORK/column3PhaseLTS"
+rm -rf "$c"
+cp -r "$WORK/column3Phase" "$c"
+sed -i 's/^\( *default  *\)Euler;/\1localEuler;/' "$c/system/fvSchemes"
+grep -q localEuler "$c/system/fvSchemes" || { echo "$c: localEuler edit failed"; exit 1; }
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry PIMPLE/maxCo -add 0.04 "$c/system/fvSolution"
+fd -entry 'solvers/"e.*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-30; relTol 0; maxIter 60; }' \
+    "$c/system/fvSolution"
+cases+=("column3PhaseLTS 3")
+fieldsOf[column3PhaseLTS]=$threeFields
+
 # PIMPLE transonic yes (pU and pUf): each compressible phase's part gains
 # (alpha/rho)(div(phid, p_rgh) - Sp(div(phid), p_rgh)) inside correction(),
 # relaxed as p_rgh; the pressure matrix is asymmetric.
@@ -444,6 +464,7 @@ printf '%s\n' 'extern "C" bool _ZN4Foam12orientedType9checkTypeERKS0_S2_(const v
     > "$WORK/shim/oriented.cpp"
 c++ -shared -fPIC -O2 -o "$WORK/shim/liboriented.so" "$WORK/shim/oriented.cpp"
 ORIENTED_PRELOAD="$WORK/shim/liboriented.so"
+ofpre[column3PhaseLTS]=$ORIENTED_PRELOAD
 
 # column3Phase with a stationary oil (pureStationaryIsothermalPhaseModel):
 # a fixed porous bed in the liquid. The moving phases' fractions are limited

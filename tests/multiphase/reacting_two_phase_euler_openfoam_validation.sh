@@ -41,6 +41,9 @@
 #                           tutorial runs
 #   steamInjectionTransonic(Face)  the same (pU and pUf) with PIMPLE transonic yes
 #   bubbleColumnLimitT      bubbleColumnLinear with phase limitTemperature options
+#   bubbleColumnLTS(Face)   bubbleColumnLinear with local time stepping
+#                           (localEuler, maxCo 0.04), five pseudo-steps; pU
+#                           and pUf
 #   injection               the laminar injection tutorial with its
 #                           fvOptions sources from time 0 (see below)
 #   steamInjectionSource, steamInjectionSourceFace
@@ -178,6 +181,25 @@ limitAir { type limitTemperature; selectionMode all; min 290; max 320; phase air
 limitWater { type limitTemperature; selectionMode all; min 345; max 400; phase water; }
 EOF2
 cases+=("bubbleColumnLimitT 0.1")
+
+# Local time stepping (ddt localEuler): rDeltaT from the phase fluxes with
+# maxCo 0.04 (the default 0.2 gives pseudo-steps of 0.027 s, where OpenFOAM's
+# own result moves by 2e-8 when the p_rgh tolerance changes), smoothed, then
+# five pseudo-steps. The tutorial's symGaussSeidel e.water solve stops at
+# maxIter in the first step: PBiCGStab converges it.
+for n in bubbleColumnLTS bubbleColumnLTSFace; do
+    c="$WORK/$n"
+    columnCase "$c" 5 1
+    linearEnergy "$c"
+    sed -i 's/^\( *default  *\)Euler;/\1localEuler;/' "$c/system/fvSchemes"
+    grep -q localEuler "$c/system/fvSchemes" || { echo "$c: localEuler edit failed"; exit 1; }
+    fd -entry deltaT -set 1 "$c/system/controlDict"
+    fd -entry PIMPLE/maxCo -add 0.04 "$c/system/fvSolution"
+    fd -entry 'solvers/"e.*"' -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-30; relTol 0; maxIter 60; }' \
+        "$c/system/fvSolution"
+    cases+=("$n 5")
+done
+fd -entry PIMPLE/faceMomentum -add yes "$WORK/bubbleColumnLTSFace/system/fvSolution"
 
 c="$WORK/bubbleColumnAdjustable"
 columnCase "$c" 0.1 0.025

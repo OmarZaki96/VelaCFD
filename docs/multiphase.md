@@ -916,6 +916,21 @@ thermophysical model, one dispersed in the other
   `min`/`max` at the phase's pressure (`selectionMode all` also the boundary
   values); the energy equations also take the options' constraints before
   their solves. Gates bubbleColumnLimitT in the three scripts (~5e-10).
+- **Local time stepping** (`ddtSchemes { default localEuler; }`;
+  reactingTwoPhaseEulerFoam and reactingMultiphaseEulerFoam cases, as in
+  v1912 where twoPhaseEulerFoam has none): each step sets
+  `rDeltaT = max(1/maxDeltaT, sum(maxPhi)/(2 maxCo V))` (PIMPLE `maxCo`
+  default 0.2, `maxDeltaT` default great) with `maxPhi` the largest phase
+  flux magnitude per face, then smooths it with `rDeltaTSmoothingCoeff`
+  (default 0.02). Every time derivative (phase continuity, MULES and its
+  sub-cycles, momentum, virtual mass, energy and pressure work, the
+  pressure correctors' compressibility, `rAU` and `ddtCorr`) uses the local
+  time step; with `faceMomentum` the faces use the interpolated `rDeltaT`.
+  v1912 has no face form in the N-phase solver, so N-phase `faceMomentum`
+  with local time stepping is refused, as are local time stepping with
+  population balances, IATE, multi-component phases, kinetic-theory or
+  implicit phase pressure, mixtureKEpsilon, and coupled or decomposed
+  meshes. Gates bubbleColumnLTS(Face) and column3PhaseLTS (~1e-10).
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
   when the momentum equations are constructed (before the drag) and
@@ -925,7 +940,7 @@ Refused: other phase turbulence models (other LES models),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
 and diameter models, fvOptions other than the semi-implicit sources and
 `limitTemperature` (which needs its `phase` entry, as in v1912),
-ddt schemes other than Euler, and coupled patches other than `cyclic`
+ddt schemes other than Euler (and localEuler, above), and coupled patches other than `cyclic`
 (cyclicAMI and the like). Plain `cyclic` patches and decomposed runs
 (`mpirun -np N vela -parallel`, processor and processorCyclic patches) work
 in every Euler mode (twoPhaseEulerFoam, the reacting 2-phase and N-phase

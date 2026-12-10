@@ -88,6 +88,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
     fv::volScalarField& p = *p_;
     const std::string pName = p.name();
     const scalar dt = static_cast<scalar>(time_->deltaT());
+    const RDt rt = rdt();
     const label* own = v.m.owner;
     const auto I = [](int i) { return static_cast<std::size_t>(i); };
     const int np = nPhases();
@@ -138,7 +139,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             cellsAndFaces(
                 ctx, VELA_LAMBDA(label k, bool b) {
                     const scalar Ak = pa[b ? own[ni + k] : k];
-                    o(k, b) = scalar(1) / (Ak + maxS(ra - al(k, b), scalar(0)) * rho(k, b) / dt);
+                    o(k, b) = scalar(1) / (Ak + rt.byDt(maxS(ra - al(k, b), scalar(0)) * rho(k, b), k, b));
                 });
         }
         fv::volScalarField x = calculated(ctx, "alpharAU");
@@ -331,7 +332,7 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             cellsAndFaces(
                 ctx, VELA_LAMBDA(label k, bool b) {
                     const Vec3 Hk = hh[b ? own[ni + k] : k];
-                    o(k, b) = r(k, b) * (Hk + (maxS(ra - al(k, b), scalar(0)) * rho(k, b) / dt) * u0(k, b));
+                    o(k, b) = r(k, b) * (Hk + rt.byDt(maxS(ra - al(k, b), scalar(0)) * rho(k, b), k, b) * u0(k, b));
                 });
             assignBoundaryLike(*ph.U, Hb.boundary().data(), tb);
         }
@@ -379,7 +380,8 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
                 const SP r0 = rd(ph.rho0, ph.rho0B);
                 const SP r = rd(*rAU[I(i)]);
                 const SW o = wr(arrDt);
-                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a0(k, b) * r0(k, b) * r(k, b) / dt; });
+                cellsAndFaces(
+                    ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = rt.byDt(a0(k, b) * r0(k, b) * r(k, b), k, b); });
             }
             const fv::surfaceScalarField wf = fv::fvc::interpolate(arrDt);
             scalar* o = phiHbyAi[I(i)]->values().data();
