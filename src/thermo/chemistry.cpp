@@ -1178,6 +1178,22 @@ scalar Chemistry::deltaTChem(label cell) const {
     return deltaTChem_.toHost()[static_cast<std::size_t>(cell)];
 }
 
+namespace {
+// Sort the cells by chemical time step before the ODE solve: on by default on
+// GPU builds; VELA_CHEM_SORT=0/1 overrides (1 on the CPU backend for tests).
+bool chemSortCells() {
+    static const int env = [] {
+        const char* e = std::getenv("VELA_CHEM_SORT");
+        return e && *e ? std::atoi(e) : -1;
+    }();
+#if defined(VELA_ENABLE_CUDA)
+    return env != 0;
+#else
+    return env == 1;
+#endif
+}
+}  // namespace
+
 void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
@@ -1231,11 +1247,39 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     int* failed = failed_.data();
     parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
 
+    // On a GPU the 32 threads of a warp run until the slowest of their cells
+    // is done, and the cells near a flame or a spray take many more ODE steps
+    // than the rest. Handing the cells out in the order of their chemical
+    // time step (a counting sort on its binary exponent; smallest first) puts
+    // the costly cells in the same warps. Each cell's arithmetic is the same
+    // in any order. Not on the CPU backend, whose static OpenMP blocks would
+    // then give one thread all the costly cells.
+    const label* order = nullptr;
+    if (chemSortCells()) {
+        const std::vector<scalar> dt = deltaTChem_.toHost();
+        constexpr int kLo = -1100, kBins = 2200;
+        std::vector<label> start(kBins + 1, 0);
+        std::vector<int> bin(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c) {
+            int e = 0;
+            std::frexp(static_cast<double>(dt[static_cast<std::size_t>(c)]), &e);
+            const int b = std::clamp(e - kLo, 0, kBins - 1);
+            bin[static_cast<std::size_t>(c)] = b;
+            ++start[static_cast<std::size_t>(b) + 1];
+        }
+        for (int b = 0; b < kBins; ++b) start[static_cast<std::size_t>(b) + 1] += start[static_cast<std::size_t>(b)];
+        std::vector<label> perm(static_cast<std::size_t>(nc));
+        for (label c = 0; c < nc; ++c) perm[static_cast<std::size_t>(start[static_cast<std::size_t>(bin[static_cast<std::size_t>(c)])]++)] = c;
+        if (order_.size() != nc) order_ = Array<label>(nc);
+        order_.assign(perm);
+        order = order_.data();
+    }
+
     for (label base = 0; base < nc; base += chunk) {
         const label count = std::min<label>(chunk, nc - base);
         parallel_for(
             count, VELA_LAMBDA(label t) {
-                const label cell = base + t;
+                const label cell = order ? order[base + t] : base + t;
                 const scalar deltaT = deltaTCells ? deltaTCells[cell] : deltaTUniform;
 #if defined(VELA_ENABLE_CUDA)
                 const label stride = chunk;

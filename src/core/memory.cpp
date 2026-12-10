@@ -11,6 +11,7 @@
 #include <map>
 #include <new>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -252,15 +253,44 @@ auto timed(const char* name, F f) {
 }  // namespace
 
 // HostScope: the host copies of device arrays, by device address.
-int hostModeDepth = 0;
+thread_local int hostModeDepth = 0;  // per thread (vela ensemble runs cases on threads)
 namespace {
+// Page-locked buffers for the host copies, kept between scopes by size (the
+// same arrays come back every time step; pinned copies run at full PCIe speed).
+std::multimap<std::size_t, void*>& pinnedPool() {
+    thread_local std::multimap<std::size_t, void*> p;
+    return p;
+}
+struct PinnedBuffer {
+    void* p = nullptr;
+    std::size_t bytes = 0;
+    explicit PinnedBuffer(std::size_t n) : bytes(n) {
+        auto& pool = pinnedPool();
+        auto it = pool.lower_bound(n);
+        if (it != pool.end() && it->first <= 2 * n + 4096) {
+            p = it->second;
+            bytes = it->first;
+            pool.erase(it);
+        } else {
+            p = allocatePinned(n);
+        }
+    }
+    PinnedBuffer(const PinnedBuffer&) = delete;
+    PinnedBuffer& operator=(const PinnedBuffer&) = delete;
+    PinnedBuffer(PinnedBuffer&& o) noexcept : p(o.p), bytes(o.bytes) { o.p = nullptr; }
+    ~PinnedBuffer() {
+        if (p) pinnedPool().emplace(bytes, p);
+    }
+    unsigned char* data() const { return static_cast<unsigned char*>(p); }
+};
 struct HostMirror {
     std::size_t bytes = 0;
-    std::vector<unsigned char> host;
+    PinnedBuffer host;
     bool dirty = false;
+    explicit HostMirror(std::size_t n) : bytes(n), host(n) {}
 };
 std::map<const void*, HostMirror>& hostMirrors() {
-    static std::map<const void*, HostMirror> m;
+    thread_local std::map<const void*, HostMirror> m;
     return m;
 }
 void rawToHost(void* dst, const void* src, std::size_t bytes) {
@@ -329,13 +359,16 @@ void hostModeEnd() {
             ++nBack;
         }
     }
-    static const bool report = [] {
+    static const int report = [] {
         const char* e = std::getenv("VELA_HOST_SCOPE_REPORT");
-        return e && *e == '1';
+        return e ? std::atoi(e) : 0;
     }();
-    if (report)
+    if (report > 0)
         std::fprintf(stderr, "host scope: %zu arrays (%zu bytes) copied in, %zu (%zu bytes) back\n",
                      hostMirrors().size(), in, nBack, back);
+    if (report > 1)  // every copy: size, written back or not
+        for (auto& [dev, mr] : hostMirrors())
+            std::fprintf(stderr, "  %p %zu%s\n", dev, mr.bytes, mr.dirty ? " back" : "");
     hostMirrors().clear();
 }
 
@@ -348,11 +381,8 @@ void* hostView(void* dev, std::size_t bytes, bool write) {
             if (it->second.dirty) rawToBackend(dev, it->second.host.data(), it->second.bytes);
             m.erase(it);
         }
-        HostMirror mr;
-        mr.bytes = bytes;
-        mr.host.resize(bytes);
-        rawToHost(mr.host.data(), dev, bytes);
-        it = m.emplace(dev, std::move(mr)).first;
+        it = m.emplace(std::piecewise_construct, std::forward_as_tuple(dev), std::forward_as_tuple(bytes)).first;
+        rawToHost(it->second.host.data(), dev, bytes);
     }
     if (write) it->second.dirty = true;
     return it->second.host.data();

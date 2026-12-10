@@ -61,7 +61,7 @@ void orderFreeBlocks();
 // the device. Serial work that must run in order (one parcel after the
 // other) is far faster on a CPU core than on one GPU thread. CPU builds can
 // force it on (testing the bookkeeping) with VELA_HOST_SCOPE=1.
-extern int hostModeDepth;
+extern thread_local int hostModeDepth;
 inline bool hostMode() { return hostModeDepth > 0; }
 void* hostView(void* dev, std::size_t bytes, bool write);
 void hostModeBegin();

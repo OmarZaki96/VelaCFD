@@ -160,6 +160,9 @@ private:
     Array<scalar> work_;
     Array<int> iwork_;
     Array<int> failed_;
+    // Cells in the order their threads take them (GPU: similar chemical time
+    // steps share a warp; see solveImpl).
+    Array<label> order_;
     Array<scalar> RR_;
     Array<scalar> Hc_;
 };
