@@ -623,6 +623,7 @@ functionObjects::Host& IncompressibleSolver::functionObjectHost() {
 }
 
 void IncompressibleSolver::startFunctionObjects() {
+    registerFunctionObjectFields();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
     if (refinement_) {
@@ -651,6 +652,7 @@ void IncompressibleSolver::carryFunctionObjects(ResumeState& st, const std::func
 
 void IncompressibleSolver::adoptFunctionObjects(ResumeState& st) {
     if (!st.functionObjects) return;
+    registerFunctionObjectFields();
     foHost_.reset(static_cast<FunctionObjectHost*>(st.foHost.release()));
     foHost_->rebind(*this);
     functionObjects_ = std::move(st.functionObjects);

@@ -207,8 +207,9 @@ points outside the mesh are marked `# Not Found` and written as -1e+300.
 
 ## surfaceFieldValue
 
-`regionType patch` (volume fields or `phi`) or `regionType faceZone`
-(`phi` only, as in OpenFOAM v1912, which stops on volume fields there),
+`regionType patch` (volume fields, `phi`, or another flux the solver
+registers: `rhoPhi` of the VOF solvers) or `regionType faceZone` (the
+fluxes only, as in OpenFOAM v1912, which stops on volume fields there),
 with `name`, `operation`, `fields`, `weightField` for the weighted
 operations, and `scaleFactor`. faceZone values follow the zone's flipMap
 (a flipped face counts with the opposite sign). In a decomposed run, zone

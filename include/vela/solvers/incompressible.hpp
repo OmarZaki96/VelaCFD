@@ -289,6 +289,9 @@ public:
     // every completed time step (after the field write), ended after the
     // last one, as OpenFOAM's Time::run().
     void startFunctionObjects();
+    // Registers solver fields that only the function objects look up (run
+    // at the start of startFunctionObjects, after the solver's set-up).
+    virtual void registerFunctionObjectFields() {}
     void executeFunctionObjects();
     // Adaptive refinement: hands the function objects (released from this
     // mesh, their fields mapped by `map`) to the rebuilt solver, which

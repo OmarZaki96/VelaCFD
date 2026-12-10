@@ -669,6 +669,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "waveSurfacePressure (potentialFreeSurfaceFoam)",
             "fluxCorrectedVelocity",
             "flowRateInletVelocity",
+            "flowRateOutletVelocity (volumetricFlowRate)",
             "interstitialInletVelocity (DPMFoam, MPPICFoam)",
             "surfaceNormalFixedValue",
             "fixedMean",
@@ -974,6 +975,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "flowRateOutletVelocity") return std::make_unique<FlowRateOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "interstitialInletVelocity")
             return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "surfaceNormalFixedValue")
@@ -996,12 +998,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "cylindricalInletVelocity")
             return std::make_unique<CylindricalInletVelocityPatchField>(ctx, patchi, spec);
     } else {
-        if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity" ||
-            t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" ||
-            t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
-            t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
-            t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
+        if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "flowRateOutletVelocity" ||
+            t == "surfaceNormalFixedValue" || t == "freestreamVelocity" || t == "fluxCorrectedVelocity" ||
+            t == "interstitialInletVelocity" || t == "freestreamVelocity" || t == "partialSlip" ||
+            t == "maxwellSlipU" || t == "supersonicFreestream" || t == "SRFVelocity" || t == "SRFWallVelocity" ||
+            t == "SRFFreestreamVelocity" || t == "adjointOutletVelocity" || t == "rotatingWallVelocity" ||
+            t == "cylindricalInletVelocity" || t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
             t == "fixedNormalInletOutletVelocity")
             wrongRank<T>(t, p, "vector");
     }

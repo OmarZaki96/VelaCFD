@@ -191,6 +191,37 @@ void extrapolatedProfile(const FvMeshView m, label start, label n, const Vec3* U
         });
 }
 
+// flowRateOutletVelocity's profile (v1912 updateValues, volumetric):
+// Up = Ui - (n.Ui) n + nUp n with nUp = max(n.Ui, 0) scaled by
+// |Q|/|estimated| when estimated/Q > 0.5, else shifted by
+// (Q - estimated)/area. Decomposed runs: every processor takes part in the
+// sums, also those without faces of this patch.
+void outletProfile(const FvMeshView m, label start, label n, const Vec3* Ui, scalar flowRate, scalar area, Vec3* rv) {
+    const scalar local = n == 0 ? scalar(0)
+                                : parallel_sum<scalar>(
+                                      n, VELA_LAMBDA(label i) {
+                                          const label f = start + i;
+                                          const Vec3 nf = m.Sf[f] / m.magSf[f];
+                                          return m.magSf[f] * maxS(dot(nf, Ui[m.owner[f]]), scalar(0));
+                                      });
+    const scalar estimated = parallel::sum(local);
+    if (n == 0) return;
+    // estimated/flowRate as IEEE (flowRate 0: +inf when estimated > 0).
+    const bool scale = flowRate != 0 ? estimated / flowRate > scalar(0.5) : estimated > 0;
+    const scalar a = scale ? absS(flowRate) / absS(estimated) : scalar(1);
+    const scalar b = scale ? scalar(0) : (flowRate - estimated) / area;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 u = Ui[m.owner[f]];
+            const scalar un = dot(nf, u);
+            const Vec3 ut = u - un * nf;
+            const scalar nUp = maxS(un, scalar(0));
+            rv[i] = ut + (scale ? nUp * a : nUp + b) * nf;
+        });
+}
+
 template <class T>
 void cellValuesKernel(const FvMeshView m, label start, label n, const T* internal, T* out) {
     parallel_for(n, VELA_LAMBDA(label i) { out[i] = internal[m.owner[start + i]]; });
@@ -468,8 +499,7 @@ PatchFieldSpec<scalar> prghPressureSpec(const FvContext& ctx, label patchi, Patc
     const char* type = total ? "prghTotalPressure" : "prghPressure";
     const char* key = total ? "p0" : "p";
     const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
-    if (!d.found(key))
-        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs " + key);
+    if (!d.found(key)) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs " + key);
     // Without a value entry the condition starts at p (p0).
     if (s.value.empty()) s.value = readPatchValues<scalar>(d, key, ctx.patches()[patchi].size);
     return s;
@@ -485,7 +515,8 @@ void prghTotalPressureKernel(const FvMeshView m, label start, label n, const sca
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar in = scalar(1) - (phi[i] >= 0 ? scalar(1) : scalar(0));
-            out[i] = (p0[i] - ((scalar(0.5) * rho[i]) * in) * magSqr(U[i])) - rho[i] * (dot(g, m.Cf[start + i]) - ghRef);
+            out[i] =
+                (p0[i] - ((scalar(0.5) * rho[i]) * in) * magSqr(U[i])) - rho[i] * (dot(g, m.Cf[start + i]) - ghRef);
         });
 }
 }  // namespace
@@ -507,8 +538,8 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
     const FieldRegistry& r = ctx_.registry();
     if (!r.hasGravity())
-        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
-                                 ": " + type() + " needs a solver with gravity (p_rgh)");
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": " + type() +
+                                 " needs a solver with gravity (p_rgh)");
     // Until the solver registers the density the condition keeps its value.
     if (!r.scalarField(rhoName_)) return;
     if (total_) {
@@ -878,6 +909,33 @@ void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) 
         if (size_ == 0) return;
         uniformNormalKernel(m, start_, size_, -Q / rhoArea, refValue().data());
     }
+}
+
+// ------------------------------------------------- flowRateOutletVelocity
+FlowRateOutletVelocityPatchField::FlowRateOutletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                   const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "flowRateOutletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "flowRateOutletVelocity");
+    const std::string& pn = patchName(ctx, patchi);
+    if (d.found("volumetricFlowRate")) {
+        flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
+    } else if (d.found("massFlowRate")) {
+        io::refuse("bc", "patch " + pn +
+                             ": flowRateOutletVelocity with massFlowRate is not implemented yet "
+                             "(volumetricFlowRate is)");
+    } else {
+        throw std::runtime_error("patch " + pn + ": flowRateOutletVelocity needs volumetricFlowRate or massFlowRate");
+    }
+    d.found("rhoOutlet");  // only used with massFlowRate
+    fileValue_ = !spec.value.empty();
+    area_ = patchArea(ctx, patchi);
+}
+
+void FlowRateOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0 && !parallel::active()) return;
+    if (!args.internal) return;
+    outletProfile(ctx_.mesh().view(), start_, size_, static_cast<const Vec3*>(args.internal),
+                  flowRate_->value(ctx_.registry().time()), area_, refValue().data());
 }
 
 // ----------------------------------------------- interstitialInletVelocity

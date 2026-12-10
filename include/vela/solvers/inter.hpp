@@ -103,6 +103,10 @@ public:
     virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
 
 protected:
+    // rhoPhi for the function objects (surfaceFieldValue of rhoPhi).
+    void registerFunctionObjectFields() override {
+        if (rhoPhi_) ctx_->registry().add(*rhoPhi_);
+    }
     // For a derived solver that reads its own phase properties and fields:
     // only the common set-up (support checks) runs here.
     struct DeferSetup {

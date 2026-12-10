@@ -89,8 +89,7 @@ private:
 // rho).
 class PrghPressurePatchField : public MixedPatchField<scalar> {
 public:
-    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
-                           bool total = false);
+    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec, bool total = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
@@ -312,6 +311,23 @@ private:
     bool hasDensityField() const;        // mass flow rate with a registered density
     const scalar* densityField() const;  // face density, null when none
     scalar rho0() const;                 // constant density (1 when volumetric)
+};
+
+// flowRateOutletVelocity (volumetricFlowRate): the cell velocity with its
+// outward normal component (reverse flow removed) scaled to the flow rate
+// when the extrapolated rate is above half of it, else shifted by the
+// missing rate over the patch area, as OpenFOAM v1912. Evaluated at
+// construction when the file has no value.
+class FlowRateOutletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FlowRateOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool updateOnConstruction() const override { return !fileValue_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    // Public for nvcc: the state used by the update kernels.
+    std::unique_ptr<Function1<scalar>> flowRate_;
+    bool fileValue_ = false;
+    scalar area_ = 0;
 };
 
 // interstitialInletVelocity: the interstitial velocity of a phase with

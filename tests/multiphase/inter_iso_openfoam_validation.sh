@@ -35,6 +35,9 @@
 #   sphereInReversedVortexFlow  setFlow vortex3D on 24^3 cells, to 0.1 s
 #                        (OpenFOAM's own alpha moves 1e-4 by 0.25 s when the
 #                        flow scale changes by one ULP)
+#   iobasin              the inlet/outlet basin tutorial (flowRateInletVelocity,
+#                        flowRateOutletVelocity, rhoPhi flux function
+#                        objects) at half resolution, to 0.2 s
 #   sloshingTank2D       the moving-mesh tutorial (solidBody SDA), to 0.5 s
 #   damBreakSqueezed     the damBreak tank with its right wall moving in
 #                        (displacementLaplacian, correctPhi, 3 sub-cycles),
@@ -324,6 +327,30 @@ setFlowCase sphereInReversedVortexFlow "$c" 0.1 24
 fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
 fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
 cases+=("sphereInReversedVortexFlow 0.1 setFlow s/amplitude       1;/amplitude       1.001;/")
+
+# iobasin: the tutorial (a basin between an inlet duct with
+# flowRateInletVelocity and an outlet duct with flowRateOutletVelocity, the
+# flux function objects on rhoPhi) on half its resolution (20^3 basin,
+# 6^3 ducts), to 0.2 s. The step that ends at 0.218 s is a knife-edge in
+# OpenFOAM itself (a 1e-12 pressure tolerance moves its alpha by 7e-7).
+c="$WORK/iobasin"
+rm -rf "$c"
+cp -r "$TUT/$APP/iobasin" "$c"
+chmod -R u+w "$c"
+(
+    cd "$c" && rm -rf 0 && cp -r 0.orig 0
+    sed -i 's/(40 40 40)/(20 20 20)/; s/(12 12 12)/(6 6 6)/g' system/blockMeshDict
+    sed -i "s/^\(writePrecision *\).*;/\117;/; s/^\(writeFormat *\).*;/\1ascii;/" system/controlDict
+    sed -i "s/^\(endTime *\).*;/\10.2;/; s/^\(writeInterval *\).*;/\10.2;/" system/controlDict
+    of blockMesh > log.blockMesh 2>&1 && of createPatch -overwrite > log.createPatch 2>&1 &&
+        of setFields > log.setFields 2>&1
+    # The fixed-level atmosphere: no reference cell is read.
+    fd -entry PIMPLE/pRefCell -remove system/fvSolution
+    fd -entry PIMPLE/pRefValue -remove system/fvSolution
+    rm -f log.*
+) || { echo "iobasin set-up failed"; exit 1; }
+converged "$c"
+cases+=("iobasin 0.2 laminar rho")
 
 # Moving meshes. sloshingTank2D: the tutorial (m4 blockMesh, solidBody SDA
 # roll/heave/sway, 3 alpha sub-cycles, correctPhi off) to 0.5 s. The tilted
