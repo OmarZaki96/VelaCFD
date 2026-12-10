@@ -1,0 +1,2 @@
+- Mesh-motion point conditions `angularOscillatingDisplacement`, `angularOscillatingVelocity`, `oscillatingVelocity`, `waveDisplacement`, `timeVaryingUniformFixedValue` and `zeroFixedValue` for the Laplacian motion solvers, matching OpenFOAM v1912 (gate `pointMotionBC`).
+- The `tableFile` Function1 type (an openFoam-format table file).
