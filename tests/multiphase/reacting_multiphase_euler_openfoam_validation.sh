@@ -652,7 +652,10 @@ columnCase "$c" 0.01 0.005 3
 linearEnergy "$c"
 python3 "$HERE/euler_species_variant.py" "$c" "$TUT/multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating"
 cases+=("column3PhaseSpecies 0.01")
-gate[column3PhaseSpecies]=3e-7
+# OpenFOAM against itself with the pressure tolerance 1e-15 instead of 1e-13
+# already moves U.water by 2.3e-7 at 0.01 s (Vela: 4.2e-7 to the reference,
+# 1.9e-7 to the tighter run).
+gate[column3PhaseSpecies]=1e-6
 fieldsOf[column3PhaseSpecies]="$threeFields H2O.air air.air"
 
 # column3PhaseSpecies with isothermal phase models: the air a
@@ -836,6 +839,10 @@ fd -entry gas/diameterModel -set linearTsub "$WORK/wallBoiling1D_2phaseLinearTsu
 fd -entry gas/constantCoeffs -remove "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
 fd -entry gas/linearTsubCoeffs -set '{ liquidPhase liquid; d1 1e-4; Tsub1 2; d2 1e-3; Tsub2 -2; }' \
     "$WORK/wallBoiling1D_2phaseLinearTsub/constant/phaseProperties"
+# The interface mass transfer is near saturation round-off in step 1: OpenFOAM
+# against itself with every tolerance at 1e-15 moves iDmdt by 1.1e-7 at
+# 0.001 s (Vela 2.4e-7), and both settle to ~1e-8 by 0.002 s.
+gate[wallBoiling1D_2phaseLinearTsub]=1e-6
 # ... with the KocamustafaogullariIshii departure diameter (contact angle
 # 45 degrees, the pair's surface tension 0.07 N/m).
 nphaseBoilingCase wallBoiling1D_2phaseKI wallBoiling1D_2phase gas "${fieldsOf[wallBoiling1D_2phase]}"
