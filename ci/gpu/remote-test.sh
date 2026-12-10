@@ -12,6 +12,9 @@ timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 
 $SUDO mkdir -p /opt/vela && $SUDO chown "$(id -u)" /opt/vela
 tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
+if [ "${BENCH:-}" = true ]; then  # microbenchmark mode
+  echo "== Microbenchmark"; /opt/vela/build/bench; exit $?
+fi
 # ctest, and a host C++ compiler for the coded conditions and fvOptions
 # (plain CUDA images, e.g. RunPod's, have neither).
 pkgs=""

@@ -44,6 +44,10 @@ on:
         type: choice
         options: [packet, runpod]
         default: packet
+      bench_cu:
+        description: "Microbenchmark mode: a .cu file in the repo, compiled with nvcc -O3 for sm_80/89 on the build runner and run on the pod (no VelaCFD build, no ctest)"
+        required: false
+        default: ""
       debug_cases:
         description: "Debug mode: refine factors (e.g. '9 12 20'). Builds RelWithDebInfo, skips ctest and runs velaSimple on pitzDailyLaminar_r<N> (endTime 2) under gdb"
         required: false
@@ -87,12 +91,20 @@ jobs:
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
     timeout-minutes: 60
     outputs:
-      ntests: ${{ steps.count.outputs.ntests }}
+      ntests: ${{ steps.count.outputs.ntests || steps.bench.outputs.ntests }}
     steps:
       - uses: actions/checkout@v4
       - name: Install CMake
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
+      - name: Build microbenchmark
+        if: inputs.bench_cu != ''
+        id: bench
+        run: |
+          mkdir -p /opt/vela/build /opt/vela/src
+          nvcc -O3 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_89,code=sm_89 "${{ inputs.bench_cu }}" -o /opt/vela/build/bench
+          echo "ntests=1" >> "$GITHUB_OUTPUT"
       - name: Configure and build
+        if: inputs.bench_cu == ''
         run: |
           # Fixed path so the build tree works unchanged on the GPU pod.
           mkdir -p /opt/vela/src
@@ -103,6 +115,7 @@ jobs:
           cmake --build /opt/vela/build -j"$(nproc)"
       - name: Count tests
         id: count
+        if: inputs.bench_cu == ''
         run: |
           n=$(ctest --test-dir /opt/vela/build -N | sed -n 's/^Total Tests: //p')
           echo "ntests=${n:-0}" >> "$GITHUB_OUTPUT"
@@ -110,7 +123,7 @@ jobs:
       - name: Prepare solver timing cases
         # Meshes are generated here with OpenFOAM's blockMesh (free runner), so the
         # paid GPU pod only runs VelaCFD on them. Skipped until the solvers exist.
-        if: steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != ''
+        if: inputs.bench_cu == '' && steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != ''
         continue-on-error: true
         run: |
           # The CUDA image excludes /usr/share/doc from packages; the tutorials live there.
@@ -124,12 +137,12 @@ jobs:
           fixed=""; [ "$PROFILE" = true ] && fixed=--fixed100
           bash ci/gpu/prepare-cases.sh /opt/vela/cases --baseline $fixed
       - name: Package
-        if: steps.count.outputs.ntests != '0'
+        if: steps.count.outputs.ntests != '0' || inputs.bench_cu != ''
         run: |
           dirs="src build"; [ -s /opt/vela/cases/cases.txt ] && dirs="$dirs cases"; [ -d /opt/vela/dbg ] && dirs="$dirs dbg"
           tar -C /opt/vela -czf vela-build.tgz $dirs
       - uses: actions/upload-artifact@v4
-        if: steps.count.outputs.ntests != '0'
+        if: steps.count.outputs.ntests != '0' || inputs.bench_cu != ''
         with:
           name: vela-build
           path: vela-build.tgz
@@ -223,7 +236,7 @@ jobs:
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "DEBUG_CASES='${{ inputs.debug_cases }}' PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
+            "BENCH='${{ inputs.bench_cu != '' }}' DEBUG_CASES='${{ inputs.debug_cases }}' PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'
