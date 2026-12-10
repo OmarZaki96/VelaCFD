@@ -524,10 +524,15 @@ Put the library in `dynamicMeshDict` (`dynamicFvMeshLibs
 (interfaceTrackingFvMesh);`) rather than `libs` in `controlDict` to run with
 `-strict`.
 
+`cyclicACMI` pairs may slide (oscillatingInletACMI2D): the overlap, the
+scaled face areas and the wall functions' share of the uncovered faces follow
+every move, and old-time fields are interpolated across the pair with the new
+weights (gate oscillatingInletACMI2D, 1e-10).
+
 Not yet: the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
 functions, the `CrankNicolson`
-time scheme and `cyclicACMI` patches on a moving mesh,
+time scheme on a moving mesh, decomposed moving `cyclicACMI` pairs,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 

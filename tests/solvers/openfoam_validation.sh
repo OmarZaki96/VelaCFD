@@ -1292,11 +1292,12 @@ cases+=("pipeCyclicAMIRefined simpleFoam velaSimple 10 U p phi k epsilon nut")
 # scaled by the overlap mask. Laminar and k-epsilon, 20 steps at the
 # tutorial's deltaT. p uses PCG: GAMG on the first step stalls at its
 # round-off floor in both codes, so its iteration paths differ.
-acmiCase() {  # dst model
+acmiCase() {  # dst model [moving]
     local c=$1
     newCase "$TUT/incompressible/pimpleFoam/RAS/oscillatingInletACMI2D" "$c"
-    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh staticFvMesh;\n' \
-        > "$c/constant/dynamicMeshDict"
+    [ "${3:-}" = moving ] ||
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh staticFvMesh;\n' \
+            > "$c/constant/dynamicMeshDict"
     if [ "$2" = laminar ]; then fd -entry simulationType -set laminar "$c/constant/turbulenceProperties"; fi
     cat > "$c/system/fvSolution" <<'EOF'
 FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
@@ -1304,10 +1305,11 @@ solvers
 {
     p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
     pFinal { $p; }
+    "pcorr.*" { $p; }
     "(U|k|epsilon)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }
     "(U|k|epsilon)Final" { $U; }
 }
-PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+PIMPLE { correctPhi no; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
 EOF
     fd -entry adjustTimeStep -set no "$c/system/controlDict"
     fd -entry endTime -set 0.1 "$c/system/controlDict"
@@ -1331,6 +1333,16 @@ cases+=("channelACMILaminarStep1 pimpleFoam velaPimple 0.005 U p phi")
 tolerance[channelACMILaminar]=1e-9
 tolerance[channelACMILaminarStep1]=1e-9
 tolerance[channelACMIKEpsilon]=1e-9
+# The tutorial itself: the inlet block slides along the cyclicACMI pair
+# (solidBody oscillatingLinearMotion), so the overlap, the scaled face areas
+# and the wall functions' share of the uncovered faces change every step;
+# the old velocity is interpolated across the pair with the new weights
+# (ddtCorr). k-epsilon, 20 steps of 1e-3.
+acmiCase "$WORK/oscillatingInletACMI2D" kEpsilon moving
+fd -entry deltaT -set 0.001 "$WORK/oscillatingInletACMI2D/system/controlDict"
+fd -entry endTime -set 0.02 "$WORK/oscillatingInletACMI2D/system/controlDict"
+cases+=("oscillatingInletACMI2D pimpleFoam velaPimple 0.02 U p phi k epsilon nut meshPhi")
+tolerance[oscillatingInletACMI2D]=1e-9
 
 # oscillatingInletPeriodicAMI2D on a static mesh: the inlet block is moved
 # once by the tutorial's own motion (moveDynamicMesh to t = 0.1, 0.154 m),

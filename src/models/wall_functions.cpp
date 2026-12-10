@@ -561,6 +561,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
     wall_.y.assign(nearWallDistance(polyMesh_, U_.context().mesh().hostGeometry().cellCentres));
+    // cyclicACMI: the overlap of the moved patches, so the weights of the
+    // nonOverlapPatch wall functions and the cells they constrain.
+    if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
 }
 
 void EddyViscosity::validateMapped() {
@@ -591,27 +594,35 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
     }
     std::vector<label> cells, offsets{0}, faces;
     std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
-    const std::vector<scalar> fw = acmiNonOverlapWeights(mesh);
     for (label c = 0; c < mesh.nCells; ++c) {
         if (cellFaces[c].empty()) continue;
         cells.push_back(c);
         faces.insert(faces.end(), cellFaces[c].begin(), cellFaces[c].end());
         offsets.push_back(static_cast<label>(faces.size()));
         mask[c] = 1;
-        if (!fw.empty()) {
-            // Constrained only through a face that acts.
-            mask[c] = 0;
-            for (label b : cellFaces[c])
-                if (wallFunctionWeightTolerance < fw[static_cast<std::size_t>(b)]) mask[c] = 1;
-        }
     }
-    if (!fw.empty()) w.faceWeight.assign(fw);
     w.nWallCells = static_cast<label>(cells.size());
     w.wallCells.assign(cells);
     w.wallOffsets.assign(offsets);
     w.wallFaces.assign(faces);
     w.wallCellMask.assign(mask);
+    if (!acmiNonOverlapWeights(mesh).empty()) updateAcmiWallWeights(w, mesh);
     return w;
+}
+
+void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {
+    const std::vector<scalar> fw = acmiNonOverlapWeights(mesh);
+    if (fw.empty()) return;
+    // A wall cell is constrained only through a face that acts.
+    const std::vector<label> cells = w.wallCells.toHost(), offsets = w.wallOffsets.toHost(),
+                             faces = w.wallFaces.toHost();
+    std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
+    for (std::size_t i = 0; i < cells.size(); ++i)
+        for (label k = offsets[i]; k < offsets[i + 1]; ++k)
+            if (wallFunctionWeightTolerance < fw[static_cast<std::size_t>(faces[static_cast<std::size_t>(k)])])
+                mask[static_cast<std::size_t>(cells[i])] = 1;
+    w.faceWeight.assign(fw);
+    w.wallCellMask.assign(mask);
 }
 
 }  // namespace vela::models

@@ -103,6 +103,10 @@ public:
         oldB_ = boundary.clone();
         nOld_ = 1;
     }
+    // After a mesh motion that changed the AMI weights: the old levels'
+    // ghost values are interpolated again (OpenFOAM interpolates an old
+    // field across a coupled patch with the current weights).
+    void refreshOldTimeGhosts();
     label nOldTimes() const { return nOld_; }
     const Array<T>& oldTime() const { return old_; }
     Array<T>& oldTimeRef() { return old_; }

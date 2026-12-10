@@ -268,6 +268,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
         ctx_->meshMoved();
     }
+    if (ctx_->nGhosts() > 0) U_->refreshOldTimeGhosts();
     if (turbulence_) turbulence_->meshMoved();
     if (interfaceTracking_) interfaceTracking_->meshMoved(*movedMesh_, *U_, *p_);
 

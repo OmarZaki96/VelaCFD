@@ -161,8 +161,8 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         if (!couplings && (p.type == "processor" || p.type == "processorCyclic")) {
             throw std::logic_error("FvMesh::movePoints: a decomposed mesh needs the moved couplings");
         }
-        if (p.type == "cyclicACMI")
-            io::refuse("dynamicMesh", "moving meshes with cyclicACMI patches are not supported yet");
+        if (p.type == "cyclicACMI" && couplings)
+            io::refuse("dynamicMesh", "decomposed moving meshes with cyclicACMI patches are not supported yet");
     }
     if (static_cast<label>(oldPoints.size()) != moved.nPoints() || moved.nCells != nCells_) {
         throw std::invalid_argument("FvMesh::movePoints: the moved mesh does not match");
