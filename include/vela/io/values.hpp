@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "vela/core/config.hpp"
+#include "vela/core/tensor.hpp"
 #include "vela/core/vector.hpp"
 #include "vela/io/token.hpp"
 
@@ -61,6 +62,8 @@ void readValue(TokenStream& ts, std::string& v);
 void readValue(TokenStream& ts, DimensionSet& v);
 // "(x y z)"
 void readValue(TokenStream& ts, Vec3& v);
+// (xx xy xz yy yz zz)
+void readValue(TokenStream& ts, SymmTensor& v);
 
 template <class T, std::size_t N>
 void readValue(TokenStream& ts, std::array<T, N>& v) {

@@ -108,6 +108,8 @@ void VolField<T>::fillGhosts() const {
     ctx_->fillGhosts(x);
     if constexpr (std::is_same_v<T, scalar>) {
         for (label i : jumpOwners_) static_cast<const JumpCyclicPatchField&>(*patches_[i]).applyToGhosts(x);
+    } else if constexpr (std::is_same_v<T, Vec3>) {
+        for (label i : jumpOwners_) static_cast<const JumpCyclicVectorPatchField&>(*patches_[i]).applyToGhosts(x);
     }
 }
 
@@ -149,7 +151,9 @@ void VolField<T>::correctBoundaryConditions() {
     // updates the coefficients before reading the neighbour values).
     if (!jumpOwners_.empty()) {
         for (auto& p : patches_) {
-            if (dynamic_cast<const JumpCyclicPatchField*>(p.get())) p->update(args);
+            if (dynamic_cast<const JumpCyclicPatchField*>(p.get()) ||
+                dynamic_cast<const JumpCyclicVectorPatchField*>(p.get()))
+                p->update(args);
         }
     }
     fillGhosts();

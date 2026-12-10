@@ -39,8 +39,9 @@ density-weighted forms, as `fvOptions(rho, psi)` in OpenFOAM v1912:
   `velocityDampingConstraint`, the mean-velocity forces and the coded
   sources are unchanged (OpenFOAM adds them without the density).
 
-Options are not applied to the pressure equation (OpenFOAM does not either)
-or to `scalarTransport` function objects (refused there).
+Options are not applied to the pressure equation (OpenFOAM does not either).
+A `scalarTransport` function object takes the options of its own
+`fvOptions` entry (incompressible solvers and interFoam).
 
 ## Common keywords
 
@@ -56,8 +57,8 @@ or to `scalarTransport` function objects (refused there).
 
 | Type | Field(s) | What it does |
 |---|---|---|
-| `scalarSemiImplicitSource`, `vectorSemiImplicitSource` | keys of `injectionRateSuSp` | `field (Su Sp)`: adds `Su + Sp*psi` (implicit where `Sp > 0`), divided by the selection volume with `volumeMode absolute`, per unit volume with `specific` |
-| `scalarFixedValueConstraint`, `vectorFixedValueConstraint` | keys of `fieldValues` | fixes the field to the value in the selected cells |
+| `scalarSemiImplicitSource`, `vectorSemiImplicitSource`, `symmTensorSemiImplicitSource` | keys of `injectionRateSuSp` | `field (Su Sp)`: adds `Su + Sp*psi` (implicit where `Sp > 0`), divided by the selection volume with `volumeMode absolute`, per unit volume with `specific` |
+| `scalarFixedValueConstraint`, `vectorFixedValueConstraint`, `symmTensorFixedValueConstraint` | keys of `fieldValues` | fixes the field to the value in the selected cells. The symmTensor forms act on the Reynolds-stress equation `R` (LRR, SSG, DeardorffDiffStress) and the viscoelastic stress `sigma` (Maxwell), whose equations now take fvOptions sources, constraints and corrections as OpenFOAM v1912. The tensor and sphericalTensor forms are not provided: no solver has an equation of those types |
 | `meanVelocityForce` | `fields (U)` | uniform pressure gradient along `Ubar` that drives the volume-averaged velocity to `|Ubar|` (`relaxation`, default 1); reads and writes `<time>/uniform/<name>Properties` (`gradient`) and logs `Pressure gradient source: ...` |
 | `patchMeanVelocityForce` | `fields (U)` | as `meanVelocityForce`, with the velocity averaged over the faces of `patch` (area-weighted) |
 | `limitVelocity` | `U` (keyword `U`) | scales the velocity down to `max` in the selected cells (and on non-fixed boundary faces with `selectionMode all`) |
@@ -74,6 +75,7 @@ or to `scalarTransport` function objects (refused there).
 | `fixedTemperatureConstraint` | the energy | compressible solvers: fixes the energy to that of a temperature, `mode uniform` (`temperature`, a Function1 of time) or `mode lookup` (the field named by `T`, default `T`) |
 | `buoyancyEnergy` | `fields` (the energy) | compressible solvers: adds the work of gravity `rho U.g` (`g` from `constant/g`, velocity `U`) |
 | `solidificationMeltingSource` | `U` and the energy | compressible solvers (`thermoMode thermo`): melting and solidification of a pure substance. Once per time step the liquid fraction `<name>:alpha1` (read if present, else 0; written) becomes `alpha1 + relax Cp (T - Tmelt)/L` clipped to [0, 1] in the selected cells; the energy equation loses `L ddt(rho, alpha1)` (none in a run's first step, as OpenFOAM v1912, whose old level of alpha1 is the updated one there), the momentum equation gets the sink `Cu (1 - alpha1)^2/(alpha1^3 + q)` and the Boussinesq force `-rhoRef g beta (T - Tmelt)` (`g` from the case's `constant/g`). `thermoMode lookup` (incompressible) is refused |
+| `effectivenessHeatExchangerSource` | the energy | compressible solvers: heat exchanged with a secondary flow, `Qt = e(|sum phi|, secondaryMassFlowRate) Cp_mean |sum phi| (secondaryInletT - T_primary)`, with the effectiveness `e` from an `interpolation2DTable` file (`file`, `outOfBounds` error/warn/clamp; warn clamps). `sum phi` is the mass flux through `faceZone` (faces signed by its flipMap; internal faces and non-coupled patch faces, empty faces skipped); `Cp_mean` and `T_primary` (unless `primaryInletT` is given) are `|phi|`-weighted means of the linearly interpolated Cp and T on those faces. `Qt` is spread over the selected cells with the weights `V |U| dT`, `dT` the distance of T below the cells' maximum (heating) or above their minimum (cooling). With `targetQdot`, `secondaryInletT += targetQdotRelax (targetQdot - Qt)/alpha` at every evaluation in time steps whose index is a multiple of `targetQdotCalcInterval` (default 5; relax 0.5); not written, so a restart starts from the dictionary value, as OpenFOAM v1912. Face zones on coupled patches are refused |
 | `viscousDissipation` | `fields` (default: the energy) | compressible solvers: viscous heating `-(devRhoReff && grad(U))` = `(mu + rho nut) dev(twoSymm(grad(U))) && grad(U)`, `grad(U)` with the `grad(U)` scheme (velocity `U`) |
 | `scalarCodedSource`, `vectorCodedSource` | `fields` | C++ in `codeAddSup`, `codeSetValue` (or `codeConstrain`) and `codeCorrect`, compiled at run time ([coded.md](coded.md)) |
 

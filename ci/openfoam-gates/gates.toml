@@ -244,7 +244,7 @@ name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/openfoam_validation.sh"
-estimate = 603
+estimate = 760
 
 [[gate]]
 name = "compressibleMultiphase"
@@ -443,6 +443,13 @@ script = "tests/multiphase/two_phase_transport_openfoam_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "compressibleDyM"
+title = "compressibleInterDyMFoam (compressible VOF on moving meshes) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/multiphase/compressible_dym_openfoam_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "overRho"
 title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) validation against OpenFOAM"
 shard = "multiphase-b"
@@ -450,8 +457,22 @@ script = "tests/compressible/overset_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "generalBC"
+title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/general_bc_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "cavitating"
 title = "Cavitation (cavitatingFoam)"
 shard = "multiphase-b"
 script = "tests/multiphase/cavitating_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "exprBC"
+title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/expr_bc_validation.sh"
+estimate = 3

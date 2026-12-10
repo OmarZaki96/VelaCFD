@@ -524,7 +524,8 @@ setFunctions "$c" '
         type forceCoeffs; libs ("libforces.so"); patches (movingWall fixedWalls); rho rhoInf; rhoInf 1; CofR (0.05 0.05 0);
         liftDir (0 1 0); dragDir (1 0 0); magUInf 1; lRef 0.1; Aref 0.001;
     }
-    s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 1e-3; }
+    s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 1e-3;
+        fvOptions { src1 { type scalarSemiImplicitSource; selectionMode all; volumeMode specific; injectionRateSuSp { s (0.5 -2); } } } }
     info { type solverInfo; libs ("libutilityFunctionObjects.so"); fields (U p); }
     wss1 { type wallShearStress; libs ("libfieldFunctionObjects.so"); patches (movingWall); }
     probes1 { type probes; libs ("libsampling.so"); fields (p U); probeLocations ((0.05 0.05 0.005) (0.0125 0.0925 0.005)); }

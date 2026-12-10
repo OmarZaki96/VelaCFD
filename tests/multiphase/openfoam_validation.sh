@@ -27,9 +27,15 @@
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
 #   damBreakRASLTS       RAS damBreak with local time stepping
+#   damBreakScalarTransport  RAS damBreak with the angledDuct tutorial's
+#                        two-phase scalarTransport function object (own
+#                        fvOptions source)
 #   damBreakPorousBaffle RAS damBreak with a porousBafflePressure baffle
 #   damBreakShaken       moving mesh: the closed tank shaken as a solid body
 #                        (oscillatingLinearMotion)
+#   sloshingTank2D, testTubeMixer, sloshingTank3D6DoF
+#                        v1912 moving-mesh tutorials (solidBody SDA,
+#                        multiMotion, tabulated6DoFMotion)
 #   damBreakStretched    moving mesh: displacementLaplacian, the open tank's
 #                        right wall moves out; damBreakStretchedRAS with
 #                        kEpsilon
@@ -128,7 +134,7 @@ damBreak() { tutorialCase damBreak/damBreak "$@"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A tolerance=() extraFields=() aliased=() refined=() clouds=()
+declare -A tolerance=() extraFields=() aliased=() aliasModes=() refined=() clouds=()
 
 c="$WORK/damBreak"
 damBreak "$c" 0.05 0.001 no 0.05
@@ -370,6 +376,16 @@ c="$WORK/testTubeMixer"
 dymTutorial testTubeMixer "$c" 0.02 0.0001
 cases+=("testTubeMixer 0.02")
 aliased[testTubeMixer]=1
+# sloshingTank3D6DoF: the 3-D tank moved by tabulated6DoFMotion (the
+# tutorial's 6DoF.dat table of translations and Euler angles, spline
+# interpolated, about CofG).
+c="$WORK/sloshingTank3D6DoF"
+dymTutorial sloshingTank3D6DoF "$c" 0.05 0.01
+cases+=("sloshingTank3D6DoF 0.05")
+aliased[sloshingTank3D6DoF]=1
+aliasModes[sloshingTank3D6DoF]=3d  # skips the odd and even tries (48 s each)
+# The codes agree to ~1e-11 here; water nu x 1.001 moves phi by 5e-9.
+tolerance[sloshingTank3D6DoF]=1e-9
 
 # floatingObject (RAS tutorial): a floating box moved by the flow under the
 # fluid force on its patch, its weight and moveMeshOuterCorrectors (3 outer
@@ -459,6 +475,33 @@ fd -entry PIMPLE/maxDeltaT -add 0.005 "$c/system/fvSolution"
 fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
 cases+=("damBreakRASLTS 15")
 extraFields[damBreakRASLTS]="k epsilon nut"
+
+# damBreakScalarTransport: the RAS damBreak with the angledDuct tutorial's
+# scalarTransport function object in its two-phase form (phase
+# alpha.water: diffusivity (nu + nut) where alpha > 0.99, v1912 interFoam's
+# alphaPhiUn flux, which stays zero, and a unit scalarSemiImplicitSource
+# from the object's own fvOptions, times alpha). angledDuct itself blows up
+# in the Debian v1912 build (from its first pressure solve, also without
+# its porosity zone), so the object runs on damBreak here. The angledDuct
+# entries write and enabled are unread in OpenFOAM too and left out.
+c="$WORK/damBreakScalarTransport"
+tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
+{ foamHeader volScalarField s
+  printf '%s\n' 'dimensions [0 0 0 0 0 0 0];' 'internalField uniform 0;' 'boundaryField {' \
+    '  "(leftWall|rightWall|lowerWall)" { type zeroGradient; }' \
+    '  atmosphere { type inletOutlet; inletValue uniform 0; value uniform 0; }' \
+    '  defaultFaces { type empty; } }'
+} > "$c/0/s"
+fd -entry functions -add '{ sTransport { type scalarTransport; libs (solverFunctionObjects);
+    writeControl outputTime; writeInterval 1; field s; bounded01 false; phase alpha.water;
+    fvOptions { unitySource { type scalarSemiImplicitSource;
+        scalarSemiImplicitSourceCoeffs { selectionMode all; volumeMode specific; injectionRateSuSp { s (1 0); } } } }
+    resetOnStartUp false; } }' "$c/system/controlDict"
+fd -entry 'divSchemes/div(phi,s)' -add 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry solvers/s -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+cases+=("damBreakScalarTransport 0.1")
+extraFields[damBreakScalarTransport]="k epsilon nut s"
 
 # Contact angle: the tutorial as it is, for about 300 adjustable steps.
 c="$WORK/capillaryRise"
@@ -726,7 +769,7 @@ for entry in "${cases[@]}"; do
     tol=${tolerance[$name]:-2e-7}
     unset VELA_EMULATE_V1912_ALIASING
     if [ -n "${aliased[$name]:-}" ]; then
-        for aliasMode in odd even 3d; do
+        for aliasMode in ${aliasModes[$name]:-odd even 3d}; do
             rm -rf "$v" && cp -r "${v}_pristine" "$v"
             VELA_EMULATE_V1912_ALIASING=$aliasMode vela "$v" "$v/log.vela" || break
             cmpFields "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} > /dev/null && break
