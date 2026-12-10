@@ -18,6 +18,7 @@
 #include "../utilities/tri_surface_io.hpp"
 #include "body_motion_detail.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/solvers/sixdof_motion.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_matrix.hpp"
@@ -602,6 +603,7 @@ private:
     // time directory (after its fixedValue conditions, in patch order).
     const std::vector<Vec3>& interpolatedValues(UniformInterpolated& u, const std::string& dir, const PolyMesh& mesh);
     const io::Case* case_ = nullptr;
+    const MotionSolveServices* services_ = nullptr;  // during newPoints
     scalar projectLen_ = 0;  // surfaceSlipDisplacement: the mesh bounding-box diagonal
     // pg: the geometry in PolyMesh face numbering (computeGeometry(mesh)).
     void correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh, const MeshGeometry& pg) const;
@@ -638,6 +640,14 @@ private:
         std::shared_ptr<SurfaceDisplacement> surfaceDisp;
         std::shared_ptr<UniformInterpolated> interpolated;
         std::shared_ptr<SurfaceSlip> surfaceSlip;
+        // (uncoupled)SixDoFRigidBodyDisplacement: the body, the patch points
+        // at its initial placement, the time of its last solve.
+        std::shared_ptr<SixDoFMotion> body;
+        std::vector<Vec3> initialPoints;
+        bool uncoupled = false;
+        double bodyTime = -1e300;
+        std::string rhoName;
+        double rhoInf = 1;
         // angularOscillatingDisplacement/Velocity: rotation by
         // angle0 + amplitude sin(omega t) about axis through origin of the
         // patch points p0; oscillatingVelocity: p0 + amplitude sin(omega t);
@@ -652,7 +662,8 @@ private:
                    type == "waveDisplacement" || type == "timeVaryingUniformFixedValue" || type == "zeroFixedValue" ||
                    type == "solidBodyMotionDisplacement" || type == "surfaceDisplacement" ||
                    type == "lumpedPointDisplacement" ||
-                   type == "uniformInterpolatedDisplacement";
+                   type == "uniformInterpolatedDisplacement" || type == "sixDoFRigidBodyDisplacement" ||
+                   type == "uncoupledSixDoFRigidBodyDisplacement";
         }
         bool hasP0() const {
             return type == "angularOscillatingDisplacement" || type == "angularOscillatingVelocity" ||
@@ -665,6 +676,7 @@ private:
     };
     std::vector<PointPatch> pointPatches_;
     void projectSurfaceSlip(PointPatch& pp, const PolyMesh& mesh);
+    label patchIndex(const PointPatch& pp) const { return static_cast<label>(&pp - pointPatches_.data()); }
     // Cell conditions read as uniformFixedValue (null elsewhere).
     std::vector<std::unique_ptr<fv::Function1<T>>> cellUniform_;
     std::vector<std::pair<std::size_t, io::Dictionary>> cellUniformDicts_;
@@ -1041,6 +1053,30 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             ss->patch = static_cast<label>(i);
             pp.surfaceSlip = ss;
             (void)pointData_.patchValues(i, pp.points.size());
+        } else if (kVector && (pp.type == "sixDoFRigidBodyDisplacement" ||
+                               pp.type == "uncoupledSixDoFRigidBodyDisplacement")) {
+            const std::string where = path + ": patch " + patches[i].name;
+            if (!displacement_ || solidBody_)
+                io::refuse("dynamicMesh", where + ": " + pp.type + " needs displacementLaplacian");
+            if (!pd.dict.found("value"))
+                io::refuse("dynamicMesh", where + ": " + pp.type + " without a value (v1912 moves the body then)");
+            pp.uncoupled = pp.type == "uncoupledSixDoFRigidBodyDisplacement";
+            pp.body = std::make_shared<SixDoFMotion>(pd.dict, SixDoFMotion::BodyOnly{}, !pp.uncoupled);
+            if (!pp.uncoupled) {
+                pp.rhoName = pd.dict.getOrDefault<std::string>("rho", "rho");
+                if (pp.rhoName == "rhoInf") pp.rhoInf = pd.dict.get<double>("rhoInf");
+            }
+            if (pd.dict.found("initialPoints")) {
+                pp.initialPoints =
+                    fv::readPatchValues<Vec3>(pd.dict, "initialPoints", static_cast<label>(pp.points.size()));
+                if (pp.initialPoints.size() == 1 && pp.points.size() != 1)
+                    pp.initialPoints.assign(pp.points.size(), pp.initialPoints[0]);
+            } else {
+                for (label q : pp.points) pp.initialPoints.push_back(mesh.points[static_cast<std::size_t>(q)]);
+            }
+            const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
+            pp.value.assign(pp.points.size(), T{});
+            for (std::size_t k = 0; k < pp.value.size() && !v.empty(); ++k) pp.value[k] = fromDoubles<T>(v, k);
         } else if (kVector && pp.type == "uniformInterpolatedDisplacement") {
             const std::string where = path + ": patch " + patches[i].name;
             auto u = std::make_shared<UniformInterpolated>();
@@ -1089,7 +1125,7 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
                            "oscillatingVelocity, angularOscillatingDisplacement, "
                            "angularOscillatingVelocity, waveDisplacement, waveMaker, lumpedPointDisplacement, "
                            "solidBodyMotionDisplacement, surfaceDisplacement, uniformInterpolatedDisplacement, "
-                           "surfaceSlipDisplacement, slip, "
+                           "surfaceSlipDisplacement, (uncoupled)SixDoFRigidBodyDisplacement, slip, "
                            "fixedNormalSlip and zeroGradient are)");
         }
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
@@ -1577,6 +1613,25 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
                         pp.value[k] = w0 * f0[q] + w1 * f1[q];
                     }
                 }
+            }
+        }
+        if constexpr (kVector) {
+            if (pp.body && !afterSolve) {
+                // v1912: once per solve (updateCoeffs), a new time step
+                // starting from the step's state; the fluid force from the
+                // fields at the start of the step, about the current centre
+                // of rotation.
+                const bool firstIter = pp.bodyTime != t;
+                pp.bodyTime = t;
+                Vec3 F{0, 0, 0}, M{0, 0, 0};
+                if (!pp.uncoupled) {
+                    if (!services_ || !services_->patchForce)
+                        throw std::runtime_error(pp.type + ": this solver gives no patch forces");
+                    services_->patchForce(patchIndex(pp), pp.rhoName, pp.rhoInf, pp.body->momentPoint(), F, M);
+                }
+                pp.body->solveBody(deltaT, F, M, firstIter);
+                for (std::size_t k = 0; k < pp.points.size(); ++k)
+                    pp.value[k] = pp.body->transformInitial(pp.initialPoints[k]) - pp.initialPoints[k];
             }
         }
         if (pp.uniformValue) std::fill(pp.value.begin(), pp.value.end(), pp.uniformValue->value(t));
@@ -2078,6 +2133,8 @@ template <class T>
 std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double t, double deltaT,
                                                     const fv::FvSchemes& schemes, bool finalIter,
                                                     const MotionSolveServices& services) {
+    deltaT_ = deltaT;
+    services_ = &services;
     updatePointBoundary(t, deltaT, mesh, true, services.host);
     if constexpr (kVector) {
         if (layeredMode_) return layeredPoints(mesh);
@@ -2257,10 +2314,28 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
                 p.patches[i].dict.setText("p0", txt + ")");
             }
         }
+        if constexpr (kVector) {
+            if (pointPatches_[i].body) {
+                // OpenFOAM's sixDoFRigidBodyMotion::write: the state and the
+                // initial placement (a restart reads them back), then the
+                // patch points at that placement.
+                for (const auto& [k, v] : pointPatches_[i].body->bodyEntries()) p.patches[i].dict.setText(k, v);
+                const auto num = [](scalar v) {
+                    char b[64];
+                    std::snprintf(b, sizeof b, "%.17g", static_cast<double>(v));
+                    return std::string(b);
+                };
+                const std::vector<Vec3>& ip = pointPatches_[i].initialPoints;
+                std::string txt = "nonuniform List<vector> " + std::to_string(ip.size()) + "(";
+                for (const Vec3& q : ip) txt += "(" + num(q.x) + " " + num(q.y) + " " + num(q.z) + ")";
+                p.patches[i].dict.setText("initialPoints", txt + ")");
+            }
+        }
         const std::string& wt = pointPatches_[i].type;
         if (wt == "fixedValue" || wt == "oscillatingDisplacement" || pointPatches_[i].waveMaker ||
             pointPatches_[i].hasP0() || wt == "angularOscillatingDisplacement" || wt == "waveDisplacement" ||
-            wt == "solidBodyMotionDisplacement" || wt == "surfaceDisplacement" || wt == "lumpedPointDisplacement") {
+            wt == "solidBodyMotionDisplacement" || wt == "surfaceDisplacement" || wt == "lumpedPointDisplacement" ||
+            wt == "uniformInterpolatedDisplacement" || pointPatches_[i].body) {
             p.patches[i].hasValue = true;
             p.patches[i].valueUniform = false;
             p.patches[i].value.clear();

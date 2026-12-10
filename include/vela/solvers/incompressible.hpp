@@ -620,6 +620,8 @@ protected:
     // force on its patches.
     std::unique_ptr<BodyMotion> bodyMotion_;
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
+    // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
+    std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);

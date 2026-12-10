@@ -26,6 +26,11 @@
 #               walls, onto an STL of the box with a bulged right side
 #   slipNormal, slipPointNormal  the same on the right side alone
 #               (projectMode fixedNormal and pointNormal)
+#   sixDoF      sixDoFRigidBodyDisplacement (fluid force, g, spring, spin,
+#               plane and axis constraints, Newmark, relaxation)
+#   sixDoFRestart  the same continued from OpenFOAM's 0.01 s (state read
+#               back from the condition)
+#   sixDoFUncoupled  uncoupledSixDoFRigidBodyDisplacement (spring, damper)
 #
 # The fields of the last time are compared: the largest difference below
 # 1e-8 times the largest value of the reference. Must-fail control: a
@@ -295,6 +300,39 @@ for n in slipNormal slipPointNormal; do
     cases+=("$n|0.02|0/pointDisplacement|s/omega 60/omega 60.05/|U p phi meshPhi cellDisplacement pointDisplacement|")
 done
 
+# sixDoFRigidBodyDisplacement: the body (mass 0.5, g in the condition,
+# a spring, an initial spin, kept in the plane) moved by the fluid force on
+# it; uncoupledSixDoFRigidBodyDisplacement: no fluid force and no gravity
+# (v1912 looks g up where no solver registers it), an initial velocity and
+# spin with a spring and a damper.
+body='centreOfMass (0.5 0.5 0.05); momentOfInertia (0.01 0.01 0.01); mass 0.5;
+        accelerationRelaxation 0.8; solver { type Newmark; }
+        constraints { plane { sixDoFRigidBodyMotionConstraint plane; normal (0 0 1); }
+                      axis { sixDoFRigidBodyMotionConstraint axis; axis (0 0 1); } }'
+spring='spring { sixDoFRigidBodyMotionRestraint linearSpring; anchor (0.5 0.9 0.05); refAttachmentPt (0.5 0.6 0.05);
+            stiffness 50; damping 0.5; restLength 0.25; }'
+c=$WORK/sixDoF
+makeBase "$c" displacementLaplacian pointDisplacement pointVectorField 0 cellDisplacement
+setBody "$c" pointDisplacement "type sixDoFRigidBodyDisplacement; $body rho rhoInf; rhoInf 1; g (0 -9.81 0);
+        angularMomentum (0 0 0.002); restraints { $spring } value uniform (0 0 0);"
+echo 'libs ("libsixDoFRigidBodyMotion.so");' >> "$c/system/controlDict"
+cases+=("sixDoF|0.02|0/pointDisplacement|s/stiffness 50;/stiffness 50.5;/|U p phi meshPhi cellDisplacement pointDisplacement|")
+c=$WORK/sixDoFRestart
+makeBase "$c" displacementLaplacian pointDisplacement pointVectorField 0 cellDisplacement
+setBody "$c" pointDisplacement "type sixDoFRigidBodyDisplacement; $body rho rhoInf; rhoInf 1; g (0 -9.81 0);
+        angularMomentum (0 0 0.002); restraints { $spring } value uniform (0 0 0);"
+echo 'libs ("libsixDoFRigidBodyMotion.so");' >> "$c/system/controlDict"
+# OpenFOAM's run to 0.01 continued by both codes from the state it wrote
+# into the condition (and initialPoints).
+cases+=("sixDoFRestart|0.02|0.01/pointDisplacement|s/stiffness *50;/stiffness 50.5;/|U p phi meshPhi cellDisplacement pointDisplacement|0.01")
+c=$WORK/sixDoFUncoupled
+makeBase "$c" displacementLaplacian pointDisplacement pointVectorField 0 cellDisplacement
+setBody "$c" pointDisplacement "type uncoupledSixDoFRigidBodyDisplacement; $body velocity (0.3 0.1 0);
+        angularMomentum (0 0 0.004); restraints { $spring damper { sixDoFRigidBodyMotionRestraint linearDamper; coeff 2; } }
+        value uniform (0 0 0);"
+echo 'libs ("libsixDoFRigidBodyMotion.so");' >> "$c/system/controlDict"
+cases+=("sixDoFUncoupled|0.02|0/pointDisplacement|s/coeff 2;/coeff 2.02;/|U p phi meshPhi cellDisplacement pointDisplacement|")
+
 # --- run and compare -------------------------------------------------------------------
 fail=0
 for entry in "${cases[@]}"; do
@@ -309,8 +347,10 @@ for entry in "${cases[@]}"; do
         foamDictionary -entry endTime -set "$mid" "$c/system/controlDict" >/dev/null
         (cd "$c" && pimpleFoam > log.pimpleFoam.1 2>&1) || { echo "$name: pimpleFoam failed"; tail "$c/log.pimpleFoam.1"; exit 1; }
         foamDictionary -entry endTime -set "$t" "$c/system/controlDict" >/dev/null
-        grep -q "^p0" "$c/$mid/pointMotionU" || grep -q " p0 " "$c/$mid/pointMotionU" ||
-            { echo "$name: OpenFOAM wrote no p0"; fail=1; }
+        if [ "$name" = angVelRestart ]; then
+            grep -q "^p0" "$c/$mid/pointMotionU" || grep -q " p0 " "$c/$mid/pointMotionU" ||
+                { echo "$name: OpenFOAM wrote no p0"; fail=1; }
+        fi
     fi
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
