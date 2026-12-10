@@ -1,8 +1,9 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// sizeDistribution: the size distribution of a reacting Euler population
-// balance (OpenFOAM v1912's reactingEulerFoam function object).
+// sizeDistribution and phaseForces: OpenFOAM v1912's reactingEulerFoam
+// function objects (population-balance size distributions, interfacial
+// force densities of a phase).
 #include <cmath>
 #include <fstream>
 #include <numeric>
@@ -150,6 +151,21 @@ void SizeDistribution::write() {
         }
     }
     f.endRow();
+}
+
+// ============================================================== phaseForces
+
+PhaseForces::PhaseForces(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict), phase_(dict.get<std::string>("phase")) {
+    std::vector<io::FieldData> fields;
+    if (!host_.phaseForces(phase_, fields))
+        throw std::runtime_error(dict.path() + ": phaseForces needs a reacting Euler case (reactingTwoPhaseEulerFoam)");
+}
+
+void PhaseForces::write() {
+    std::vector<io::FieldData> fields;
+    host_.phaseForces(phase_, fields);
+    for (const io::FieldData& f : fields) writeField(f);
 }
 
 }  // namespace vela::functionObjects

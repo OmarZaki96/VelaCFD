@@ -1,0 +1,1 @@
+- The `phaseForces` function object (drag, virtual mass, lift, wall lubrication and turbulent dispersion force fields of a phase) in reactingTwoPhaseEulerFoam cases.

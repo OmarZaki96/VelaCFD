@@ -214,6 +214,9 @@ public:
     const fv::volScalarField* rho() const override { return s().densityField(); }
     const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
+    bool phaseForces(const std::string& phase, std::vector<io::FieldData>& out) override {
+        return s().phaseForceFields(phase, out);
+    }
     bool populationBalance(const std::string& name, functionObjects::PopulationBalanceView& out) const override {
         return s().populationBalanceView(name, out);
     }

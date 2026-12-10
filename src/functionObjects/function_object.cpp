@@ -572,6 +572,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
     if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
+    if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);

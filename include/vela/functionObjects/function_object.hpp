@@ -104,6 +104,9 @@ public:
     virtual const fv::volScalarField* rho() const { return nullptr; }
     virtual const fv::volScalarField* mu() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // The phaseForces fields of a phase (reacting Euler solvers): the
+    // interfacial force densities it receives; false if there are none.
+    virtual bool phaseForces(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
     // The population balance of that name (reacting Euler solvers), for
     // sizeDistribution; false if there is none.
     virtual bool populationBalance(const std::string& /*name*/, PopulationBalanceView& /*out*/) const { return false; }

@@ -798,6 +798,21 @@ private:
     bool headerWritten_ = false;
 };
 
+// phaseForces (reactingEulerFoam function objects): the interfacial force
+// densities a phase receives (drag, virtual mass, lift, wall lubrication,
+// turbulent dispersion), computed by the solver and written as
+// <model>Force.<phase> fields at write times.
+class PhaseForces : public FunctionObject {
+public:
+    PhaseForces(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseForces"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string phase_;
+};
+
 // sizeDistribution (reactingEulerFoam function objects): the size-group
 // number concentrations N_i = <f_i alpha / x_i> volume-averaged over a
 // cellZone or all cells, written as a number density (N_i/delta_i),

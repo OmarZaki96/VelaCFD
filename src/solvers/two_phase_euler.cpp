@@ -3415,8 +3415,19 @@ void TwoPhaseEulerSolver::interfacialForce(fv::volVectorField& F) {
     }
     fv::volVectorField L = calculatedV(ctx, "lift");
     fv::volVectorField W = calculatedV(ctx, "wallLubrication");
-    const bool anyL = blendedForce(3, L);
-    const bool anyW = blendedForce(4, W);
+    bool anyL = false, anyW = false;
+    liftAndWallLubrication(L, W, anyL, anyW);
+    const VP l = rd(L);
+    const VP w = rd(W);
+    const VW o = wr(F);
+    cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = l(k, b) + w(k, b); });
+}
+
+void TwoPhaseEulerSolver::liftAndWallLubrication(fv::volVectorField& L, fv::volVectorField& W, bool& anyL, bool& anyW) {
+    const fv::FvContext& ctx = *ctx_;
+    const label nb = ctx.nBoundaryFaces();
+    anyL = blendedForce(3, L);
+    anyW = blendedForce(4, W);
     // correctFixedFluxBCs: zero where phase 1's flux is fixed; reacting
     // cases take v1912's pair orientation (MPair::forceSign).
     for (auto* x : {&L, &W}) {
@@ -3434,10 +3445,6 @@ void TwoPhaseEulerSolver::interfacialForce(fv::volVectorField& F) {
                     if (fx[b] != 0) xb[b] = Vec3{};
                 });
     }
-    const VP l = rd(L);
-    const VP w = rd(W);
-    const VW o = wr(F);
-    cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = l(k, b) + w(k, b); });
 }
 
 bool TwoPhaseEulerSolver::blendedForce(int model, fv::volVectorField& x) {
@@ -3695,7 +3702,7 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
     }
 }
 
-void TwoPhaseEulerSolver::turbulentDispersion(fv::volScalarField& D) const {
+void TwoPhaseEulerSolver::turbulentDispersion(fv::volScalarField& D, int only) const {
     // BlendedInterfacialModel::D: x += D_(1 in 2) (1 - f1) + D_(2 in 1) f2
     // (reactingEulerFoam: D_(1 in 2) f1), then zero where phase 1's flux is
     // fixed (reacting: the first phase of the turbulentDispersion table).
@@ -3713,7 +3720,7 @@ void TwoPhaseEulerSolver::turbulentDispersion(fv::volScalarField& D) const {
     const SP bf2 = rd(f2);
     for (int k = 0; k < 2; ++k) {
         const ForceModel& m = turbDisp_[static_cast<std::size_t>(k)];
-        if (!m.present) continue;
+        if (!m.present || (only >= 0 && only != k)) continue;
         const Phase& pd = phases_[static_cast<std::size_t>(k)];
         const Phase& pc = phases_[static_cast<std::size_t>(1 - k)];
         const fv::volScalarField* kc = pc.turbulence ? pc.turbulence->findField("k") : nullptr;

@@ -188,6 +188,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_phase_change.cpp
   src/solvers/reacting_wall_boiling.cpp
   src/solvers/reacting_iate.cpp
+  src/solvers/reacting_phase_forces.cpp
   src/solvers/reacting_population_balance.cpp
   src/solvers/reacting_phase_transfer.cpp
   src/solvers/reacting_species.cpp
@@ -235,7 +236,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
-  src/functionObjects/size_distribution.cpp
+  src/functionObjects/euler_function_objects.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
   src/utilities/topo_sources.cpp

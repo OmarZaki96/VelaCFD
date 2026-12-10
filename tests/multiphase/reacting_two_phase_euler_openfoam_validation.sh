@@ -52,6 +52,9 @@
 #                           the steam) from time 0
 #   bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace,
 #   bubbleColumnDispersionSwappedFace
+#                           (bubbleColumnLiftSwapped and
+#                           bubbleColumnDispersionSwapped, and their Face
+#                           forms, also compare the phaseForces fields)
 #                           those cases with faceMomentum yes
 #   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace,
 #   fluidisedBedRASHrenyaSinclair
@@ -155,6 +158,23 @@ wallDistMeshWave() { printf '\nwallDist\n{\n    method meshWave;\n    nRequired 
 linearEnergy() {
     sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$1/system/fvSchemes"
     ! grep -q "limitedLinear 1;" "$1/system/fvSchemes" || { echo "$1: linearEnergy edit failed"; exit 1; }
+}
+
+# phaseForces function objects for both phases (the force fields are
+# compared like the solution fields).
+phaseForcesFOs() {  # case
+    cat >> "$1/system/controlDict" <<'EOF2'
+functions
+{
+    forcesAir { type phaseForces; libs (reactingEulerFoamFunctionObjects); phase air; writeControl writeTime; }
+    forcesWater { type phaseForces; libs (reactingEulerFoamFunctionObjects); phase water; writeControl writeTime; }
+}
+EOF2
+}
+forceFields() {  # model names
+    local m out=""
+    for m in "$@"; do out+="${m}Force.air ${m}Force.water "; done
+    echo "$out"
 }
 
 # --- cases -------------------------------------------------------------------
@@ -267,6 +287,8 @@ rm -rf "$c" && cp -r "$WORK/bubbleColumnLift" "$c"
 sed -i 's/^    (air and water)$/    (water and air)/' "$(pp "$c")"
 grep -q "^    (water and air)$" "$(pp "$c")" || { echo "$c: surfaceTension edit failed"; exit 1; }
 cases+=("bubbleColumnLiftSwapped 0.02")
+phaseForcesFOs "$c"
+extra[bubbleColumnLiftSwapped]="${extra[bubbleColumnLiftSwapped]:-} $(forceFields drag virtualMass lift wallLubrication)"
 
 c="$WORK/bubbleColumnTomiyama"
 columnCase "$c" 0.02 0.01
@@ -507,7 +529,8 @@ setTable "$(pp "$c")" turbulentDispersion '    (air in water) { type LopezDeBert
 sed -i 's/^    (air and water)$/    (water and air)/' "$(pp "$c")"
 grep -q "^    (water and air)$" "$(pp "$c")" || { echo "$c: pair name edit failed"; exit 1; }
 cases+=("bubbleColumnDispersionSwapped 0.02")
-extra[bubbleColumnDispersionSwapped]="${extra[bubbleColumnRAS]}"
+extra[bubbleColumnDispersionSwapped]="${extra[bubbleColumnRAS]} $(forceFields drag virtualMass turbulentDispersion)"
+phaseForcesFOs "$c"
 
 c="$WORK/bubbleColumnEnthalpy"
 columnCase "$c" 0.05 0.025

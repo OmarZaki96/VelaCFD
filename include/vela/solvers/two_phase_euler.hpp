@@ -286,6 +286,9 @@ public:
     // One of them (model 3 lift, 4 wall lubrication) into x; false if no
     // pair has the model.
     bool blendedForce(int model, fv::volVectorField& x);
+    // The lift and wall-lubrication parts of interfacialForce (forces on
+    // phase 0, zero on phase 0's fixed-flux faces); any*: a model exists.
+    void liftAndWallLubrication(fv::volVectorField& L, fv::volVectorField& W, bool& anyL, bool& anyW);
     // The unblended force of one model on phase disp dispersed in phase
     // cont: alpha_d Fi (lift, model 3) or the wall lubrication (model 4),
     // wall-damped where the lift model asks for it, with the wall values
@@ -307,7 +310,9 @@ public:
     void zeroGradWallValues(fv::volVectorField& x);
     void eotvos(int disp, int cont, scalar sigma, const fv::volScalarField& dd, fv::volScalarField& Eo) const;
     // Turbulent dispersion diffusivity D (twoPhaseSystem::D).
-    void turbulentDispersion(fv::volScalarField& D) const;
+    // only: -1 every model, 0 the (phase 0 in phase 1) model alone, 1 the
+    // (phase 1 in phase 0) model alone (each with its blending weight).
+    void turbulentDispersion(fv::volScalarField& D, int only = -1) const;
     bool hasInterfacialForce() const;
     bool hasTurbulentDispersion() const;
     // Eo = |rho_d - rho_c| |g| d^2/sigma of the pair with phase disp
@@ -629,6 +634,7 @@ public:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     bool populationBalanceView(const std::string& name, functionObjects::PopulationBalanceView& out) const override;
+    bool phaseForceFields(const std::string& phase, std::vector<io::FieldData>& out) override;
     void initFields();
     class PhaseServices;
     void courant(scalar& mean, scalar& max) const;

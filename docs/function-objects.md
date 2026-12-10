@@ -566,6 +566,22 @@ table. Decomposed runs gather the cells in processor order. Gate:
 bubbleColumnPolydisperse in
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh`.
 
+## phaseForces
+
+The reactingEulerFoam function object of reactingTwoPhaseEulerFoam cases
+(`phase <name>`): at write times, the interfacial force densities the phase
+receives, for the models its pair has, as `dragForce.<phase>` (blended K
+times the velocity difference), `virtualMassForce.<phase>` (blended K times
+the difference of the phases' DUDt), `liftForce.<phase>`,
+`wallLubricationForce.<phase>` and `turbulentDispersionForce.<phase>`
+(the blended force of the pair, plus for the stored pair's first phase and
+minus for the other; v1912 orients the blended force by the table's first
+phase, so naming a pair the other way round flips these fields, as it flips
+the lift itself). Fixed-flux boundary faces of the pair's first phase are
+zero. reactingMultiphaseEulerFoam cases refuse it for now. Gates:
+bubbleColumnLiftSwapped(Face), bubbleColumnDispersionSwapped(Face) in
+`tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh`.
+
 ## runTimeControl
 
 Ends the run after the time step in which its `conditions` hold, writing

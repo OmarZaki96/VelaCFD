@@ -451,6 +451,9 @@ protected:
     // Further scalar fields for function objects and boundary conditions
     // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // The phaseForces function object's fields of one phase (reacting
+    // Euler solvers); false if the solver has none.
+    virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
     // A population balance for the sizeDistribution function object.
     virtual bool populationBalanceView(const std::string& /*name*/,
                                        functionObjects::PopulationBalanceView& /*out*/) const {
