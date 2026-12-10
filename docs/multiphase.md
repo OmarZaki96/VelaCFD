@@ -159,6 +159,7 @@ variants of it, and the capillaryRise tutorial:
 | damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
 | damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
 | damBreakPorousBaffle | RAS tutorial with its porousBafflePressure baffle (createBaffles), fixed time step 0.001; water reaches the baffle (jumps of about -700 Pa) | 0.3 | ~3e-8 |
+| damBreakPhaseHydrostatic | laminar damBreak with a `phaseHydrostaticPressure` p_rgh on the left wall (rho 1000, pRefValue 1000, pRefPoint (0 0.3 0)) | 0.05 | ~2e-8 |
 | damBreakRASLTS | RAS tutorial with localEuler (k and epsilon on the local time step), 15 steps | 15 | ~4e-9 |
 | damBreakShaken | closed tank (noSlip lid, pRefPoint) shaken by oscillatingLinearMotion; meshPhi and Uf compared too | 0.05 | ~2e-8 |
 | damBreakStretched | displacementLaplacian: open tank without the obstacle, right wall moving out at 0.2 m/s | 0.05 | ~1.4e-8 |
@@ -782,6 +783,25 @@ thermophysical model, one dispersed in the other
     drag) and the viscosity `Cmub d_gas alpha_gas |Ur|`. Each needs a model
     with k in the other phase. The gas is corrected first, so it sees the
     liquid's k of the previous step.
+  - RAS `LaheyKEpsilon` (the liquid) and `continuousGasKEpsilon` (the
+    gas): kEpsilon in each phase, with k and epsilon relaxed towards the
+    other phase's where the phase's own fraction is below `alphaInversion`
+    (0.3 liquid, 0.7 gas), at the rate `(alphaInversion - alpha) rho
+    min(epsilon_other/k_other, 1/deltaT)`. Lahey adds the bubble-induced
+    sources `alpha rho bubbleG` (k) and `alpha rho C3 epsilon bubbleG/k`
+    (epsilon), `bubbleG = Cp (|Ur|^3 + (CdRe nu_l/d_g)^(4/3) |Ur|^(5/3))
+    alpha_g/d_g` with the CdRe of the (gas in liquid) drag, and the
+    viscosity `Cmub d_gas alpha_gas |Ur|`. As in v1912, Lahey's `C3`
+    defaults to kEpsilon's (0), not to C2. continuousGas's stress uses
+    `nuEff = blend nut + (1 - blend) rhoEff nutEff/rho + nu`, `blend =
+    clamp((alpha - 0.5)/(alphaInversion - 0.5), 0, 1)`, `rhoEff = rho_g +
+    (Cvm + 3/20) rho_l`, with `nutEff = omega nut_liquid` written as
+    `nutEff.<gas>`. v1912's `omega` is `(1 - x)/(1 + x)` with `x =
+    min(exp(min(theta_l/theta_g, 50)), 1)`, which is 1, so `nutEff` is 0
+    (its fixed-value patches, the nut wall functions, keep their start
+    values, since `nutEff = ...` does not assign them). Each model needs a
+    k-epsilon model in the other phase; Lahey the (gas in liquid) drag,
+    continuousGas the (gas in liquid) virtual mass.
   - LES `Smagorinsky` in a phase, and `SmagorinskyZhang` (Smagorinsky
     plus Niceno's `Cmub d_gas alpha_gas |Ur|` viscosity) for the liquid.
   - RAS `kOmegaSST` and LES `kEqn` in a phase, the single-phase models on
@@ -859,6 +879,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
+| bubbleColumnLahey | as bubbleColumnKEpsilon with LaheyKEpsilon (water) and continuousGasKEpsilon (air), air fraction within [0.01, 0.75], PBiCGStab for k, epsilon and e, 1 ms steps | 0.004 | ~5e-8 |
 | bubbleColumnKOmegaSST | as bubbleColumnKEpsilon with kOmegaSST in both phases | 0.015 | ~1.2e-8 |
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99]; two steps (one ULP moves OpenFOAM's own velocities by 1e-7 after four) | 0.01 | ~1e-9 |
 | bubbleColumnLift | as bubbleColumnLinear with constantCoefficient lift and Antal wall lubrication on the air bubbles | 0.02 | ~1.3e-8 |
@@ -971,10 +992,45 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   Sp(dmdt, U)` on the receiving side) and the pressure equation
   (`dmdt/rho` per phase). `phaseChange off` keeps the two-resistance heat
   transfer without mass transfer. `iDmdt.<pair>` and `Tf.<pair>` are
-  written (pair name as v1912, e.g. `steamAndWater`).
+  written (pair name as v1912, e.g. `steamAndWater`). The saturation model
+  may also be `function1` (`Tsat` as a Function1 of `p`, such as the
+  wallBoiling tutorials' `csvFile` table).
+- **Wall boiling** (the wallBoiling tutorials): `alphat.<phase>` walls may
+  be `compressible::alphatPhaseChangeJayatillekeWallFunction` (the
+  Jayatilleke thermal wall law for the convective alphat, from the wall
+  heat flux of the previous values) or
+  `compressible::alphatWallBoilingWallFunction`, the RPI heat flux
+  partitioning: on the liquid side `Lavieville`, `phaseFraction`, `linear`
+  or `cosine` partitioning, `LemmertChawla` nucleation sites,
+  `TolubinskiKostanchuk` departure diameter and `Cole` departure frequency
+  give the quenching heat flux and the evaporation rate `dmdt` per wall face
+  (both relaxed by `relax`, a Function1 of time); on the vapour side the
+  convective alphat weighted by `1 - fLiquid`. The transition and film
+  boiling regimes (`CHFModel`, `TDNBModel`, ... ) are refused. The wall
+  evaporation enters the pair's mass transfer as `wDmdt.<pair>` (momentum,
+  energy and pressure equations, with `iDmdt`) and the liquid energy as
+  the latent heat `wMDotL.<pair>`; both are written. The wall temperature
+  conditions `fixedMultiPhaseHeatFlux` (the heat flux `q` shared by all
+  phases at the wall, relaxed by `relax`, at least `Tmin`) and
+  `copiedFixedValue` (another field's wall values) come with it. As in
+  v1912 the wall functions update with alphat at the start of every
+  energy corrector and after each turbulence correction, and the energy
+  and temperature conditions update once per energy corrector.
+- **IATE diameter** (the bubbleColumnIATE and wallBoilingIATE tutorials):
+  the dispersed phase's `kappai.<phase>` is transported with the
+  dilatation of the phase, its continuity error included, and alphaAv =
+  max(0.5 average(alpha + alpha0), residualAlpha); the sources act in list
+  order: `wakeEntrainmentCoalescence`, `randomCoalescence` and
+  `turbulentBreakUp` (both active here, unlike twoPhaseEulerFoam's copy;
+  Ut from the other phase's k, zero for a laminar phase), `phaseChange`
+  (`iDmdt` of `pairName`) and `wallBoiling` (the other phase's boiling walls'
+  `dmdt` and departure diameters). As v1912, `fluid.correct()` solves
+  `kappai` again after each energy corrector.
 - **Multi-component phases** (`multiComponentPhaseModel`, two-phase
   systems; `multiComponentMixture` with sutherland/janaf/perfectGas
-  species): the mass fraction equations of the active species are solved
+  species, or const transport with hConst or eConst and perfectGas,
+  perfectFluid, rhoConst or incompressiblePerfectGas, such as a liquid
+  with dissolved gas, mixed with OpenFOAM's mass-weighted `+=`): the mass fraction equations of the active species are solved
   after the phase fractions (convection `div(alphaRhoPhi.<phase>,Yi)`,
   diffusion `interpolate(alpha) interpolate(muEff/Sct)`, the residual-alpha
   stabilisation from `solvers/Yi/residualAlpha`). Before each thermo update
@@ -983,8 +1039,9 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
 - **Interface-composition phase change**
   (`type interfaceCompositionPhaseChangeTwoPhaseSystem`): the `saturated`
   interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
-  `constant` vapour pressure, `Yf = W_i/W pSat(Tf)/p`) on the side of a
-  multi-component phase, `spherical` and `Frossling` mass transfer
+  `constant` vapour pressure, `Yf = W_i/W pSat(Tf)/p`) and the `Henry`
+  dissolution (`Yf = k Y_other rho_other/rho`, one `k` per specie, no
+  latent-heat derivative) on the side of a multi-component phase, `spherical` and `Frossling` mass transfer
   coefficients (`massTransfer.<phase>` tables, the `massTransfer` blending)
   and the two-resistance heat transfer of thermal phase change. Species
   cross at `rho K D (Yf - Y)` (D = alphah/rho/Le of the specie), implicitly
@@ -1007,7 +1064,6 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   flux(Fi)` face forces (wall-damped lift with `interpolate(limiter)`),
   turbulent dispersion as `rAUf interpolate(D) snGrad(alpha)|Sf|`, the
   phase pressure as `rAUf_i interpolate(pPrime_i) snGrad(alpha_i)|Sf|`.
-  With faceMomentum, MRF is refused (not implemented yet).
 - **Granular phases** (the fluidisedBed tutorials): RAS `phasePressure` and
   `kineticTheory` particle phases and the `Ergun`, `WenYu` and
   `GidaspowErgunWenYu` drags, as in twoPhaseEulerFoam cases. The phase
@@ -1022,7 +1078,12 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   phase's `MRF.DDt(alpha rho, U)`, the virtual mass's
   `MRF.DDt(Vm, U - U_other)` (`DUDt` itself has no frame term), the
   absolute old and other-phase fluxes in the ddt and drag corrections, and
-  the relative mixture flux in the pressure equation.
+  the relative mixture flux in the pressure equation. With
+  `faceMomentum yes`: `MRF.DDt(alpha rho, U)` in each phase's face
+  momentum equation, `MRF.DDt(U)` in the virtual mass's `UgradU` terms,
+  the absolute old fluxes in the predicted and virtual-mass fluxes, the
+  absolute other-phase fluxes in the drag fluxes, the relative mixture
+  flux, and velocities reconstructed from the absolute phase fluxes.
 - As in v1912, a phase's substantive derivative `DUDt` and kinetic energy
   `K` are first evaluated when the virtual mass or the energy equation asks
   for them, after the momentum matrices updated the velocity conditions
@@ -1047,17 +1108,16 @@ mass, RanzMarshall heat transfer, linear or no blending, constant surface
 tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
 steps, lift, wall lubrication and turbulent dispersion, the Ergun, WenYu
 and GidaspowErgunWenYu drags, and the phase turbulence models RAS
-`kEpsilon`, `kOmegaSST`, `mixtureKEpsilon`, `phasePressure` and
-`kineticTheory` and LES `Smagorinsky`,
+`kEpsilon`, `kOmegaSST`, `mixtureKEpsilon`, `LaheyKEpsilon`,
+`continuousGasKEpsilon`, `phasePressure` and `kineticTheory` and LES `Smagorinsky`,
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
-gas phases and saturated interface-composition phase change. Refused:
+phases (gas or const/eConst liquid) and saturated and Henry
+interface-composition phase change. Refused:
 other phase systems (population balance, phase change with more than two
-phases), multi-component phases in N-phase systems, multi-component
-liquids (const/eConst species, so the `Henry`, `Raoult` and
-`nonRandomTwoLiquid` compositions and the bubbleColumnEvaporatingDissolving
-tutorial), other phase models, IATE,
-`phaseTransfer` models, wall boiling (`alphatPhaseChangeWallFunction`), MRF
-with `faceMomentum yes` (not implemented yet), and everything
+phases), multi-component phases in N-phase systems, the `Raoult` and
+`nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
+only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
+`phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, and everything
 `twoPhaseEulerFoam` cases refuse.
 
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`
@@ -1079,11 +1139,14 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (NicenoKEqn water, continuousGasKEqn air), linear convection | 0.02 | ~7e-9 |
 | bubbleColumnSmagorinsky | as bubbleColumnLES with SmagorinskyZhang and Smagorinsky | 0.02 | ~2e-8 |
 | bubbleColumnKOmegaSST | as bubbleColumnKEpsilon with kOmegaSST in both phases | 0.01 | ~5e-10 |
+| bubbleColumnLahey | as bubbleColumnKEpsilon with LaheyKEpsilon (water) and continuousGasKEpsilon (air), air fraction within [0.01, 0.75], PBiCGStab for k, epsilon and e, 1 ms steps | 0.004 | ~8e-9 |
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99] | 0.01 | ~5e-10 |
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
 | bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
+| bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter, wake entrainment), fixed 5 ms steps, linear kappai convection | 0.05 | ~6e-9 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF rotor zone (2 rad/s) across the water column, 6 steps of 1e-3 s (rotation amplifies round-off: v1912's own velocities move by 2e-7 within two tutorial steps when the p_rgh tolerance changes) | 0.006 | L2 ~1e-7 |
+| bubbleColumnMRFFace | the same with faceMomentum yes | 0.006 | L2 ~1e-10 |
 | steamInjection | thermal phase change: the steamInjection tutorial without its injection source, faceMomentum no, upwind convection, a seeded steam cloud and temperatures around Tsat, 30 steps | 0.03 | ~4e-10 |
 | steamInjectionFace | as steamInjection with faceMomentum yes, as the tutorial ships | 0.03 | ~3e-9 |
 | steamInjectionSource | as steamInjection with the tutorial's fvOptions injection (steam mass, energy and the commented-out momentum source) from t = 0 | 0.03 | ~3e-10 |
@@ -1095,6 +1158,11 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | fluidisedBedRASFace | as fluidisedBedRAS with faceMomentum yes, as the tutorial ships | 0.001 | ~9e-8 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
+| bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |
+| wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
+| wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
+| wallBoilingIATE | the wallBoilingIATE tutorial likewise (IATE steam diameter with all five sources, linear kappai convection), 20 steps (at this fixed step the run itself goes unstable after 0.0024 s in both codes) | 0.002 | ~6e-9 |
+| wallBoilingKOmegaSST | wallBoiling with kOmegaSST in both phases (mapped omega inlet), 20 steps; the steam's k moves by ~6e-8 in the two inlet corner cells | 0.002 | ~6e-7 (gate 1e-6) |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air` and `phi.water` relative
@@ -1116,7 +1184,7 @@ runs and different bytes after a one-ULP density change.
 
 A case whose `system/controlDict` names `application reactingMultiphaseEulerFoam;`
 and whose `constant/phaseProperties` names `type basicMultiphaseSystem;`
-runs the same solver with OpenFOAM v1912 reactingMultiphaseEulerFoam's
+(or `thermalPhaseChangeMultiphaseSystem;`) runs the same solver with OpenFOAM v1912 reactingMultiphaseEulerFoam's
 algorithm. It shares the blending, momentum and energy steps of
 [reactingTwoPhaseEulerFoam cases](#reactingtwophaseeulerfoam-cases) and
 differs in these places:
@@ -1163,6 +1231,24 @@ differs in these places:
   pair: with the pair's stored first phase s1, `phiF_s1 +=
   interpolate(rAU_s1 D) snGrad(alpha_s1)|Sf|` and the other phase gets the
   opposite with its own `rAU`, as v1912's MomentumTransferPhaseSystem.
+- **Face momentum** (`PIMPLE { faceMomentum yes; }`, pUf): as in
+  reactingTwoPhaseEulerFoam cases, per pair. Each pair's face drag and
+  virtual mass enter the face coefficient of both its phases
+  (`rAUf_i = 1/(byDt(alphaRho0f_i) + interpolate(A_i) + AFf_i)`, AFf_i the
+  sum over the phase's pairs, each phase its own, unlike the two-phase
+  solver), the explicit virtual-mass, lift (wall-damped too), wall
+  lubrication and turbulent dispersion fluxes are face fluxes, the drag
+  fluxes use each pair's face drag and the other phase's absolute flux,
+  and the velocities are reconstructed from the phase fluxes. MRF zones
+  work as with faceMomentum no.
+- **Thermal phase change** (`type thermalPhaseChangeMultiphaseSystem`): as
+  in reactingTwoPhaseEulerFoam cases, for every pair named in the
+  `heatTransfer.<phase>` tables (each pair `<phase1>And<Phase2>` keeps its
+  own interface temperature, interfacial and wall mass transfer), with one
+  saturation model for the system. Wall boiling
+  (`alphatWallBoilingWallFunction`) adds each wall's mass transfer to the
+  pair of the liquid and the wall's `otherPhase`, so different walls can
+  boil into different vapour phases.
 
 Refused in this mode: `partialElimination`, `phaseTransfer` models, the two-phase turbulence models (mixtureKEpsilon,
 continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
@@ -1171,8 +1257,9 @@ reactingTwoPhaseEulerFoam cases refuse except MRF.
 
 `tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `reactingMultiphaseEulerFoam` and `vela -strict` on the
-laminar bubbleColumn tutorial (to t = 0.1), a three-phase variant of it and
-the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
+laminar bubbleColumn tutorial (to t = 0.1), a three-phase variant of it,
+the four-phase MRF mixerVessel2D tutorial and the RAS wall-boiling
+tutorials, linear solvers at 1e-13:
 
 | case | settings | largest difference |
 |---|---|---|
@@ -1190,7 +1277,10 @@ the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
 | column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
+| bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
+| wallBoiling1D_2phase | the tutorial with both walls heated from t = 0 (q = 5e5), vapour seeded at 0.01, every phase at the saturation temperature, linear convection, 40 steps of 1e-4 s | ~5e-9 |
+| wallBoiling1D_3phase | the same with two vapour phases, each wall boiling into its own one (two phase-change pairs) | ~7e-10 |
 
 The sub-cycled cases are gated at 5e-7 (1e-4 in L2 for the tutorial,
 whose limitedLinear energy follows the last bit; the +0.1% density control
@@ -1199,7 +1289,11 @@ round-off; with one sub-cycle the gate is 1e-7. In column3Phase OpenFOAM's
 own result grows a one-ulp change ~16x per step after 0.02 s, so it is
 gated there at 3e-7 (column3PhaseLift too); with compression the growth
 starts earlier, so column3PhaseCompression stops at 0.01 s with a 1e-6
-gate. The Debian v1912 build blows up on mixerVessel2D
+gate. The wall-boiling tutorials start subcooled (368 K), which condenses
+the seeded vapour away within a few cells and drives OpenFOAM's own vapour
+temperature negative, so the gates start at saturation; after 4 ms the
+wall boiling switches on along the wall and that switch amplifies
+round-off, so they stop there. The Debian v1912 build blows up on mixerVessel2D
 within a few steps through its odd-cell `fvc::reconstruct` defect (see
 [multiphaseEulerFoam cases](#multiphaseeulerfoam-cases)); Vela emulates it
 there, and a control run without the emulation must differ. Each
@@ -1327,7 +1421,41 @@ the pressure `p_gh = p - g.C`:
   for U, and moving bodies `fixedNormalInletOutletVelocity` (see
   numerics.md).
 
-Not yet: potentialFreeSurfaceDyMFoam (moving meshes).
+`application potentialFreeSurfaceDyMFoam;` runs the same equations on a
+moving mesh (`constant/dynamicMeshDict` with `dynamicMotionSolverFvMesh`;
+the Laplacian and solid-body motion solvers of pimpleFoam, see
+solvers.md). As OpenFOAM v1912's solver:
+
+- `rAU` (1/A of the last pressure corrector) is a field: read from the
+  start time if present (1 otherwise) and written. CorrectPhi runs once at
+  start-up and after every move with `rAUf = interpolate(rAU)`, and the
+  flux correction always uses the face velocity `Uf` (`ddtCorr(U, Uf)`,
+  `Uf` written and read back on a restart).
+- `p = p_gh + g.C` uses the moved cell and face centres.
+- The point conditions of the tutorial are supported: `fixedNormalSlip`
+  (the point moves in the plane normal to `n`) and `oscillatingDisplacement`
+  (`amplitude sin(omega t)`), and `inverseDistance` takes OpenFOAM's sized
+  patch list (`inverseDistance 1(floatingObjectBottom)`). The cell
+  displacement keeps the `fixedNormalSlip` type, written with a zero
+  `fixedValue` entry as OpenFOAM does.
+- A static mesh (no motion solver) is refused: use potentialFreeSurfaceFoam.
+
+Two v1912 details matter for exact agreement: `zeta`'s old time level is
+created at its first update and stored again at the second update of the
+first time step (the field's time index is only set by that store), so in
+the first step every update after the first adds to the first update's
+height; and setting the `fixedFluxPressure` gradients (constrainPressure)
+updates no other `p_gh` condition, so the other patch values stay as the
+last solve (or the start-up assignment) left them until `p_gh` is solved.
+
+`tests/multiphase/potential_free_surface_dym_openfoam_validation.sh
+<build-dir>` runs OpenFOAM v1912 `potentialFreeSurfaceDyMFoam` and `vela
+-strict` on its oscillatingBox tutorial (the moving box bottom) with the
+linear solvers converged to round-off, comparing p, U, phi, Uf, rAU,
+pointDisplacement, the moved points and zeta to 1e-9: the tutorial's PISO
+for 50 steps, a PIMPLE variant (momentum predictor, 2 outer correctors),
+the tutorial's maxCo 0.4 time-step control with its function objects to
+0.1 s, and a restart from OpenFOAM's 0.025. They agree to ~1e-11 or better.
 
 `tests/multiphase/potential_free_surface_openfoam_validation.sh
 <build-dir>` runs OpenFOAM v1912 `potentialFreeSurfaceFoam` and `vela

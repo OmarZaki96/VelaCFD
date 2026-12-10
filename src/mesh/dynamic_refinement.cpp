@@ -31,35 +31,55 @@ void extendMarked(const HexRefinement& hex, std::vector<char>& marked) {
 
 }  // namespace
 
+std::vector<char> DynamicRefinement::refinementCandidates(const PolyMesh& m, const std::vector<scalar>& field,
+                                                          const DynamicRefinementControls& c) {
+    std::vector<std::vector<label>> cp(static_cast<std::size_t>(m.nCells));
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label* v = m.face(f);
+        for (label k = 0; k < m.faceSize(f); ++k) {
+            cp[m.owner[f]].push_back(v[k]);
+            if (f < m.nInternalFaces()) cp[m.neighbour[f]].push_back(v[k]);
+        }
+    }
+    std::vector<scalar> sum(m.points.size(), 0);
+    std::vector<label> count(m.points.size(), 0);
+    for (std::size_t ci = 0; ci < cp.size(); ++ci) {
+        auto& l = cp[ci];
+        std::sort(l.begin(), l.end());
+        l.erase(std::unique(l.begin(), l.end()), l.end());
+        for (label p : l) {
+            sum[p] += field[ci];
+            ++count[p];
+        }
+    }
+    std::vector<scalar> pErr(m.points.size());
+    for (std::size_t p = 0; p < pErr.size(); ++p) {
+        const scalar v = count[p] == 0 ? scalar(0) : sum[p] / scalar(count[p]);
+        pErr[p] = std::min(v - c.lowerRefineLevel, c.upperRefineLevel - v);
+    }
+    std::vector<char> out(cp.size(), 0);
+    for (std::size_t ci = 0; ci < cp.size(); ++ci) {
+        scalar e = -std::numeric_limits<scalar>::max();
+        for (label p : cp[ci]) e = std::max(e, pErr[p]);
+        if (e > 0) out[ci] = 1;
+    }
+    return out;
+}
+
 bool DynamicRefinement::update(
     std::vector<scalar> field,
     const std::function<void(const PolyMesh&, std::vector<Vec3>&, std::vector<Vec3>&)>& geometry,
-    const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log) {
+    const std::function<void(const HexRefinementMap&)>& changed, std::ostream& log,
+    const std::vector<char>* candidates) {
     const DynamicRefinementControls& c = controls_;
     bool hasChanged = false;
 
     // Candidates: cells with a point whose (cell-averaged) value lies
-    // strictly inside (lower, upper).
+    // strictly inside (lower, upper). A decomposed run gives them: v1912
+    // averages over each processor's own cells.
     const PolyMesh& m0 = hex_.mesh();
     const label nCells = m0.nCells;
-    std::vector<char> refineCell(static_cast<std::size_t>(nCells), 0);
-    {
-        const auto pc = hex_.pointCells();
-        std::vector<scalar> pErr(pc.size());
-        for (std::size_t p = 0; p < pc.size(); ++p) {
-            scalar s = 0;
-            for (label ci : pc[p]) s += field[ci];
-            const scalar v = pc[p].empty() ? scalar(0) : s / scalar(pc[p].size());
-            pErr[p] = std::min(v - c.lowerRefineLevel, c.upperRefineLevel - v);
-        }
-        const auto cp = hex_.cellPoints();
-        for (label ci = 0; ci < nCells; ++ci) {
-            scalar e = -std::numeric_limits<scalar>::max();
-            for (label p : cp[ci]) e = std::max(e, pErr[p]);
-            if (e > 0) refineCell[ci] = 1;
-        }
-    }
-
+    std::vector<char> refineCell = candidates ? *candidates : refinementCandidates(m0, field, c);
     if (nCells < c.maxCells) {
         const auto& level = hex_.cellLevel();
         label nCandidates = 0;

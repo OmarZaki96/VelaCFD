@@ -32,6 +32,10 @@ public:
     void syncZeta();
 
 protected:
+    // dynamicMesh: potentialFreeSurfaceDyMFoam (a moving mesh, the face
+    // velocity Uf, CorrectPhi with interpolate(rAU) at the start and after
+    // each move).
+    PotentialFreeSurfaceSolver(const std::string& caseDir, std::ostream& log, bool dynamicMesh);
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
 
@@ -39,6 +43,15 @@ private:
     io::FieldData pStaticData_, zetaData_;  // p (kinematic) is the base's pStatic_
     bool zetaFromFile_ = false;
     std::unique_ptr<fv::volVectorField> zeta_;
+};
+
+// potentialFreeSurfaceDyMFoam: the same equations on a moving mesh
+// (dynamicMotionSolverFvMesh). rAU = 1/A of the last pressure corrector is
+// a field (read if present, written), interpolated by CorrectPhi.
+class PotentialFreeSurfaceDyMSolver : public PotentialFreeSurfaceSolver {
+public:
+    PotentialFreeSurfaceDyMSolver(const std::string& caseDir, std::ostream& log)
+        : PotentialFreeSurfaceSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

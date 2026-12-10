@@ -163,6 +163,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/engine_motion.cpp
+  src/solvers/engine.cpp
   src/solvers/sixdof_motion.cpp
   src/solvers/body_motion.cpp
   src/solvers/rigid_body_motion.cpp
@@ -182,7 +184,10 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_multiphase_euler.cpp
   src/solvers/reacting_multiphase_alpha.cpp
   src/solvers/reacting_multiphase_pressure.cpp
+  src/solvers/reacting_multiphase_face.cpp
   src/solvers/reacting_phase_change.cpp
+  src/solvers/reacting_wall_boiling.cpp
+  src/solvers/reacting_iate.cpp
   src/solvers/reacting_species.cpp
   src/solvers/reacting_interface_composition.cpp
   src/solvers/reacting_face_momentum.cpp
@@ -258,6 +263,9 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_transform_points.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
+  src/utilities/create_zero_directory.cpp
+  src/utilities/chemkin_to_foam.cpp
+  src/utilities/pdr_block_mesh.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

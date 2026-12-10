@@ -545,28 +545,36 @@ void dicSweepShared(const CycleLevel<V>& L, V* r) {
 // nSweeps Gauss-Seidel sweeps of x (block-local ones alternate between x
 // and the work vector t).
 template <class V>
-void gsSmooth(const CycleLevel<V>& L, label nSweeps, bool forward) {
+void gsSmooth(const CycleLevel<V>& L, label nSweeps, bool forward, bool fromT = false) {
     if (!L.blockLocal) {
         for (label s = 0; s < nSweeps; ++s) gsSweep(L, forward);
         return;
     }
+    // Ping-pong between x and t. Started from t (fromT, odd counts only),
+    // the last sweep writes x and no copy is needed.
+    V* in = fromT ? L.t : L.x;
+    V* out = fromT ? L.x : L.t;
     for (label s = 0; s < nSweeps; ++s) {
-        if (s % 2 == 0) {
-            blockLocalSweep(L, forward, L.x, L.t);
-        } else {
-            blockLocalSweep(L, forward, static_cast<const V*>(L.t), L.x);
-        }
+        blockLocalSweep(L, forward, static_cast<const V*>(in), out);
+        std::swap(in, out);
     }
-    if (nSweeps % 2 == 1) copyV(L.M.addr.nCells, static_cast<const V*>(L.t), L.x);
+    if (in != L.x) copyV(L.M.addr.nCells, static_cast<const V*>(L.t), L.x);
+}
+
+// Whether nSweeps smoothing sweeps of L start from t (see gsSmooth): only
+// block-local Gauss-Seidel with an odd count, which then ends in x.
+template <class V>
+bool sweepsFromT(const CycleLevel<V>& L, label nSweeps) {
+    return L.blockLocal && !L.dic && nSweeps % 2 == 1;
 }
 
 // nSweeps sweeps of the level's smoother. DICGaussSeidel: DIC sweeps, then
 // Gauss-Seidel sweeps (OpenFOAM's order); in reverse for the backward
 // (adjoint) post-smoothing of a symmetric cycle.
 template <class V>
-void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
+void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward, bool fromT = false) {
     if (!L.dic) {
-        gsSmooth(L, nSweeps, forward);
+        gsSmooth(L, nSweeps, forward, fromT);
         return;
     }
     if (!forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
@@ -602,13 +610,44 @@ void denseMatVec(label n, const V* inv, const V* b, V* x) {
         });
 }
 
+// coarse = the sums of fine over each coarse cell's fine cells; zero, if
+// not null, is set to 0 on the coarse level (its pre-smoothing start).
 template <class V>
-void restrictSum(label nCoarse, const label* offsets, const label* fineCells, const V* fine, V* coarse) {
+void restrictSum(label nCoarse, const label* offsets, const label* fineCells, const V* fine, V* coarse,
+                 V* zero = nullptr) {
     parallel_for(
         nCoarse, VELA_LAMBDA(label c) {
             V s = 0;
             for (label k = offsets[c]; k < offsets[c + 1]; ++k) s += fine[fineCells[k]];
             coarse[c] = s;
+            if (zero) zero[c] = V(0);
+        });
+}
+
+// residualV on level a and restrictSum of the residual into level c in one
+// kernel: each coarse cell computes its fine cells' residuals (stored in
+// a.r too) and sums them in the same order, so the results are the same.
+template <class V>
+void residualRestrict(const CycleLevel<V>& a, const CycleLevel<V>& c, V* zero) {
+    const LduMatrixViewT<V> M = a.M;
+    V* pr = a.r;
+    const V* px = a.x;
+    const V* pb = a.b;
+    const label* offsets = c.cellOffsets;
+    const label* fineCells = c.fineCells;
+    V* coarse = c.b;
+    updateLevelHalo(a, px);
+    parallel_for(
+        c.M.addr.nCells, VELA_LAMBDA(label i) {
+            V s = 0;
+            for (label k = offsets[i]; k < offsets[i + 1]; ++k) {
+                const label f = fineCells[k];
+                const V rf = pb[f] - M.diag[f] * px[f] - M.rowOffDiagProduct(f, px);
+                pr[f] = rf;
+                s += rf;
+            }
+            coarse[i] = s;
+            if (zero) zero[i] = V(0);
         });
 }
 
@@ -617,13 +656,14 @@ void prolong(label nFine, const label* agg, const V* coarse, V* fine) {
     parallel_for(nFine, VELA_LAMBDA(label i) { fine[i] = coarse[agg[i]]; });
 }
 
-// x = t (add false) or x += t.
+// prolong and applyCorrection in one kernel, written to dst: x + P coarse
+// (add) or P coarse. Same arithmetic as the two kernels.
 template <class V>
-void applyCorrection(label n, V* x, const V* t, bool add) {
+void prolongCorrect(label nFine, const label* agg, const V* coarse, const V* x, V* dst, bool add) {
     if (add) {
-        parallel_for(n, VELA_LAMBDA(label i) { x[i] += t[i]; });
+        parallel_for(nFine, VELA_LAMBDA(label i) { dst[i] = x[i] + coarse[agg[i]]; });
     } else {
-        parallel_for(n, VELA_LAMBDA(label i) { x[i] = t[i]; });
+        parallel_for(nFine, VELA_LAMBDA(label i) { dst[i] = coarse[agg[i]]; });
     }
 }
 
@@ -2081,8 +2121,18 @@ struct CycleSetup {
     std::function<void()> coarseSolve;  // iterative coarsest-level solve (inv null)
 };
 
+// Whether level l runs as a separate level with pre-smoothing (not the
+// fused tail or the coarsest level).
 template <class V>
-void runCycle(const CycleSetup<V>& S, label l) {
+bool preSmoothed(const CycleSetup<V>& S, label l) {
+    const label L = static_cast<label>(S.lv.size()) - 1;
+    return l < L && !(l == S.fuseStart && S.inv) && S.lv[l].nPre > 0;
+}
+
+// zeroed: the level's pre-smoothing start vector was set to 0 by the
+// restriction into it.
+template <class V>
+void runCycle(const CycleSetup<V>& S, label l, bool zeroed = false) {
     const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG level " + std::to_string(l) : std::string());
     const label L = static_cast<label>(S.lv.size()) - 1;
     const CycleLevel<V>& a = S.lv[l];
@@ -2109,27 +2159,35 @@ void runCycle(const CycleSetup<V>& S, label l) {
 
     // Residual to restrict: b - A x after pre-smoothing from x = 0, which
     // without pre-smoothing is b itself (x is then set by the correction).
+    const CycleLevel<V>& c = S.lv[l + 1];
+    // The coarse level's pre-smoothing start is zeroed by the restriction.
+    const bool zeroCoarse = preSmoothed(S, l + 1);
+    V* cStart = zeroCoarse ? (sweepsFromT(c, c.nPre) ? c.t : c.x) : nullptr;
     const V* r = a.b;
     if (a.nPre > 0) {
-        fillV(n, a.x, V(0));
-        smoothLevel(a, a.nPre, true);
-        residualV(a);
+        const bool fromT = sweepsFromT(a, a.nPre);
+        if (!zeroed) fillV(n, fromT ? a.t : a.x, V(0));
+        smoothLevel(a, a.nPre, true, fromT);
+        residualRestrict(a, c, cStart);
         r = a.r;
+    } else {
+        restrictSum(c.M.addr.nCells, c.cellOffsets, c.fineCells, r, c.b, cStart);
     }
-    const CycleLevel<V>& c = S.lv[l + 1];
-    restrictSum(c.M.addr.nCells, c.cellOffsets, c.fineCells, r, c.b);
 
-    runCycle(S, l + 1);
+    runCycle(S, l + 1, zeroCoarse);
 
-    // Prolongate: t = P x_coarse
-    prolong(n, c.agg, c.x, a.t);
+    const bool postFromT = sweepsFromT(a, a.nPost);
     if (a.scale) {
+        // Prolongate: t = P x_coarse
+        prolong(n, c.agg, c.x, a.t);
         updateLevelHalo(a, static_cast<const V*>(a.t));
         scaledCorrection(a.M, r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
+        smoothLevel(a, a.nPost, a.postForward);
     } else {
-        applyCorrection(n, a.x, a.t, a.nPre > 0);
+        prolongCorrect(n, c.agg, static_cast<const V*>(c.x), static_cast<const V*>(a.x), postFromT ? a.t : a.x,
+                       a.nPre > 0);
+        smoothLevel(a, a.nPost, a.postForward, postFromT);
     }
-    smoothLevel(a, a.nPost, a.postForward);
 }
 
 }  // namespace
@@ -2512,6 +2570,7 @@ LinearSolver& GAMGKrylovSolver::pick(const LduMatrix& A) {
             SolverControls c = controls_;
             c.solver = "PCG";
             c.preconditioner = "GAMG";
+            if (c.krylovSingleSweeps) c.nFinestSweeps = c.nPostSweeps = c.maxPostSweeps = 1;
             pcg_ = std::make_unique<PCG>(c);
         }
         return *pcg_;
