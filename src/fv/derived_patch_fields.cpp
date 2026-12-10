@@ -1246,6 +1246,87 @@ void SwirlInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
     mem::copyHostToBackend(refValue().data(), v.data(), sizeof(Vec3) * v.size());
 }
 
+// -------------------------------------------- atmBoundaryLayerInlet*
+namespace {
+template <class T>
+PatchFieldSpec<T> ablSpec(PatchFieldSpec<T> s) {
+    // The inlet value is the profile, set after construction.
+    s.inletValue = {FieldTraits<T>::uniform(0)};
+    return s;
+}
+const char* ablName(int q) {
+    return q == 0   ? "atmBoundaryLayerInletVelocity"
+           : q == 1 ? "atmBoundaryLayerInletK"
+                    : "atmBoundaryLayerInletEpsilon";
+}
+}  // namespace
+
+template <class T>
+AtmBoundaryLayerInletPatchField<T>::AtmBoundaryLayerInletPatchField(const FvContext& ctx, label patchi,
+                                                                    const PatchFieldSpec<T>& spec, Quantity q)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::inletOutlet, ablSpec(spec),
+                         ablName(static_cast<int>(q))),
+      q_(q) {
+    const std::string type = ablName(static_cast<int>(q));
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
+    flowDir_ = Function1<Vec3>::New("flowDir", d);
+    zDir_ = Function1<Vec3>::New("zDir", d);
+    Uref_ = Function1<scalar>::New("Uref", d);
+    Zref_ = Function1<scalar>::New("Zref", d);
+    double v = 0;
+    if (d.readIfPresent("kappa", v)) kappa_ = static_cast<scalar>(v);
+    if (d.readIfPresent("Cmu", v)) Cmu_ = static_cast<scalar>(v);
+    const std::size_t n = static_cast<std::size_t>(this->size_);
+    z0_ = io::readPatchFunction1Constant(d, "z0", 1, n);
+    zGround_ = io::readPatchFunction1Constant(d, "zGround", 1, n);
+    Cf_.resize(n);
+    if (n) mem::copyBackendToHost(Cf_.data(), ctx.mesh().view().Cf + this->start_, sizeof(Vec3) * n);
+    constant_ = flowDir_->isConstant() && zDir_->isConstant() && Uref_->isConstant() && Zref_->isConstant();
+    const std::vector<T> p = profile();
+    if (n) mem::copyHostToBackend(this->refValue().data(), p.data(), sizeof(T) * n);
+    // Without a value entry the first evaluation (value fraction 1) gives
+    // the profile, as OpenFOAM's constructor.
+}
+
+template <class T>
+std::vector<T> AtmBoundaryLayerInletPatchField<T>::profile() const {
+    const double t = this->ctx_.registry().time();
+    auto unit = [&](const Function1<Vec3>& f, const char* name) {
+        const Vec3 dir = f.value(t);
+        const scalar m = mag(dir);
+        if (m < scalar(1e-15))
+            throw std::runtime_error("patch " + patchName(this->ctx_, this->patchi_) + ": magnitude of " + name +
+                                     " vector must be greater than zero");
+        return dir / m;
+    };
+    const Vec3 flowDir = unit(*flowDir_, "flowDir"), zDir = unit(*zDir_, "zDir");
+    const scalar Uref = static_cast<scalar>(Uref_->value(t)), Zref = static_cast<scalar>(Zref_->value(t));
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    std::vector<T> out(Cf_.size());
+    for (std::size_t i = 0; i < Cf_.size(); ++i) {
+        const scalar z0 = std::max(static_cast<scalar>(z0_[i]), rootVSmall);
+        const scalar Ustar = kappa_ * Uref / std::log((Zref + z0) / z0);
+        const scalar dz = dot(zDir, Cf_[i]) - static_cast<scalar>(zGround_[i]) + z0;
+        if constexpr (std::is_same_v<T, Vec3>) {
+            out[i] = flowDir * ((Ustar / kappa_) * std::log(dz / z0));
+        } else if (q_ == Quantity::k) {
+            out[i] = Ustar * Ustar / std::sqrt(Cmu_);
+        } else {
+            out[i] = Ustar * Ustar * Ustar / (kappa_ * dz);
+        }
+    }
+    return out;
+}
+
+template <class T>
+void AtmBoundaryLayerInletPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    if (!constant_ && this->size_ > 0) {
+        const std::vector<T> p = profile();
+        mem::copyHostToBackend(this->refValue().data(), p.data(), sizeof(T) * p.size());
+    }
+    MixedPatchField<T>::updateCoeffs(args);
+}
+
 // ------------------------------------------------------- uniformFixedValue
 namespace {
 template <class T>
@@ -2777,6 +2858,8 @@ template std::vector<Vec3> readPatchValues<Vec3>(const io::Dictionary&, const st
 template std::vector<Tensor> readPatchValues<Tensor>(const io::Dictionary&, const std::string&, label);
 template std::vector<SymmTensor> readPatchValues<SymmTensor>(const io::Dictionary&, const std::string&, label);
 template std::vector<SymmTensorGrad> readPatchValues<SymmTensorGrad>(const io::Dictionary&, const std::string&, label);
+template class AtmBoundaryLayerInletPatchField<scalar>;
+template class AtmBoundaryLayerInletPatchField<Vec3>;
 template class UniformFixedValuePatchField<scalar>;
 template class UniformFixedValuePatchField<Vec3>;
 template class FixedMeanPatchField<scalar>;
