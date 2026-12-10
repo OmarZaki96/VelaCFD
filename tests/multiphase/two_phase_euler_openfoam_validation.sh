@@ -510,6 +510,41 @@ caseFields[fluidisedBedKineticTheory]=${caseFields[fluidisedBed]}
 extraFields[fluidisedBedKineticTheory]="Theta.particles nut.particles k.air epsilon.air nut.air"
 ctrlFile[fluidisedBedKineticTheory]=${ctrlFile[fluidisedBed]}
 ctrlSed[fluidisedBedKineticTheory]=${ctrlSed[fluidisedBed]}
+# The other kineticTheory submodels on the same bed:
+#   fluidisedBedKTHrenyaSinclair  HrenyaSinclair viscosity and conductivity
+#                                 (L 1 mm), LunSavage radial distribution,
+#                                 JohnsonJacksonSchaeffer friction
+#   fluidisedBedKTEquilibrium     equilibrium on (algebraic Theta)
+kt=RAS/kineticTheoryCoeffs
+c="$WORK/fluidisedBedKTHrenyaSinclair"
+rm -rf "$c"
+cp -r "$WORK/fluidisedBedKineticTheory" "$c"
+tp="$c/constant/turbulenceProperties.particles"
+fd -entry $kt/viscosityModel -set HrenyaSinclair "$tp"
+fd -entry $kt/conductivityModel -set HrenyaSinclair "$tp"
+fd -entry $kt/radialModel -set LunSavage "$tp"
+fd -entry $kt/frictionalStressModel -set JohnsonJacksonSchaeffer "$tp"
+fd -entry $kt/HrenyaSinclairCoeffs -set '{ L 0.001; }' "$tp"
+fd -entry $kt/JohnsonJacksonSchaefferCoeffs -set '{ Fr 0.05; eta 2; p 5; phi 28.5; alphaDeltaMin 0.05; }' "$tp"
+fd -entry $kt/JohnsonJacksonCoeffs -remove "$tp"
+c="$WORK/fluidisedBedKTEquilibrium"
+rm -rf "$c"
+cp -r "$WORK/fluidisedBedKineticTheory" "$c"
+tp="$c/constant/turbulenceProperties.particles"
+fd -entry $kt/equilibrium -set on "$tp"
+# The algebraic Theta is (t1 |trD|/(residualAlpha K4))^2 ~ alpha^2 in the
+# nearly empty cells above the bed, where it reaches ~10 and drives the
+# particle viscosity: the last-bit differences of those cells' fractions
+# grow ~30x per step from the third, so the case stops after three steps
+# (Theta and the formula agree cell by cell with each code's own fields).
+fd -entry endTime -set 0.0006 "$c/system/controlDict"
+cases+=("fluidisedBedKTHrenyaSinclair 0.001" "fluidisedBedKTEquilibrium 0.0006")
+for n in fluidisedBedKTHrenyaSinclair fluidisedBedKTEquilibrium; do
+    caseFields[$n]=${caseFields[fluidisedBedKineticTheory]}
+    extraFields[$n]=${extraFields[fluidisedBedKineticTheory]}
+    ctrlFile[$n]=${ctrlFile[fluidisedBed]}
+    ctrlSed[$n]=${ctrlSed[fluidisedBed]}
+done
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"

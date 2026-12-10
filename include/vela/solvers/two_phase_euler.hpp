@@ -566,6 +566,8 @@ public:
     // kineticTheory of phase i: the granular temperature equation, then the
     // particle, bulk and frictional viscosities (OpenFOAM's correct()).
     void correctKineticTheory(int i, bool finalIter);
+    void equilibriumTheta(int i, const fv::volScalarField& alpha, const fv::volScalarField& gs0,
+                          const fv::volScalarField& da, const fv::volTensorField& gradU);
     // Its share of the momentum equation, OpenFOAM's divDevRhoReff:
     // -laplacian(rho nut, U) - div(rho nut dev2(T(grad U)) + rho lambda div(phi) I).
     void kineticTheoryStress(int i, fv::fvVectorMatrix& M);

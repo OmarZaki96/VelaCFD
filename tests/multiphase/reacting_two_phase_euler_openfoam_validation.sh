@@ -48,7 +48,8 @@
 #   bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace,
 #   bubbleColumnDispersionSwappedFace
 #                           those cases with faceMomentum yes
-#   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace
+#   fluidisedBed, fluidisedBedFace, fluidisedBedRAS, fluidisedBedRASFace,
+#   fluidisedBedRASHrenyaSinclair
 #                           granular particle phases (see below)
 #   bubbleColumnEvaporatingReacting, bubbleColumnEvaporatingReactingLaminar
 #                           a reacting gas phase (see below)
@@ -941,6 +942,28 @@ for n in fluidisedBed fluidisedBedRAS; do
         [ $n = fluidisedBed ] || extra[$m]="Theta.particles k.air epsilon.air nut.air alphat.air nut.particles"
     done
 done
+# The RAS bed with the other kineticTheory submodels (HrenyaSinclair
+# viscosity and conductivity, LunSavage radial distribution,
+# JohnsonJacksonSchaeffer friction), faceMomentum no.
+c="$WORK/fluidisedBedRASHrenyaSinclair"
+rm -rf "$c"
+cp -r "$WORK/fluidisedBedRAS" "$c"
+kt=RAS/kineticTheoryCoeffs
+tp="$c/constant/turbulenceProperties.particles"
+fd -entry $kt/viscosityModel -set HrenyaSinclair "$tp"
+fd -entry $kt/conductivityModel -set HrenyaSinclair "$tp"
+fd -entry $kt/radialModel -set LunSavage "$tp"
+fd -entry $kt/frictionalStressModel -set JohnsonJacksonSchaeffer "$tp"
+fd -entry $kt/HrenyaSinclairCoeffs -set '{ L 0.001; }' "$tp"
+fd -entry $kt/JohnsonJacksonSchaefferCoeffs -set '{ Fr 0.05; eta 2; p 5; phi 28.5; alphaDeltaMin 0.05; }' "$tp"
+fd -entry $kt/JohnsonJacksonCoeffs -remove "$tp"
+m=fluidisedBedRASHrenyaSinclair
+cases+=("$m 0.001")
+gate[$m]=1e-6
+base[$m]=$bedFields
+ctrl[$m]=$bedUp
+tfile[$m]=constant/thermophysicalProperties.particles
+extra[$m]=${extra[fluidisedBedRAS]}
 
 # Kinetic theory with Johnson-Jackson walls: the RAS LBend tutorial (solids
 # entering a bend, faceMomentum, Syamlal viscosity and conductivity,

@@ -1246,23 +1246,26 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
         return 0;
     };
     equilibrium = coeffs.get<bool>("equilibrium");
-    if (equilibrium)
-        io::refuse("kineticTheory equilibrium",
-                   coeffs.sourceName() + ": kineticTheory with equilibrium on is not implemented yet");
     e = num(coeffs, "e");
     alphaMax = num(coeffs, "alphaMax");
     alphaMinFriction = num(coeffs, "alphaMinFriction");
     residualAlpha = num(coeffs, "residualAlpha");
     maxNut = coeff(coeffs, "maxNut", 1000);
-    viscosityModel = model("viscosityModel", {"Gidaspow", "Syamlal"});
-    conductivityModel = model("conductivityModel", {"Gidaspow", "Syamlal"});
+    viscosityModel = model("viscosityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
+    conductivityModel = model("conductivityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair"});
     granularPressureModel = model("granularPressureModel", {"Lun", "SyamlalRogersOBrien"});
-    radialModel = model("radialModel", {"SinclairJackson", "CarnahanStarling"});
-    frictionalStressModel = model("frictionalStressModel", {"JohnsonJackson", "Schaeffer"});
-    const char* fricName = frictionalStressModel == 0 ? "JohnsonJacksonCoeffs" : "SchaefferCoeffs";
+    radialModel = model("radialModel", {"SinclairJackson", "CarnahanStarling", "LunSavage"});
+    frictionalStressModel = model("frictionalStressModel", {"JohnsonJackson", "Schaeffer", "JohnsonJacksonSchaeffer"});
+    if (viscosityModel == 2 || conductivityModel == 2) {
+        // HrenyaSinclair: L from HrenyaSinclairCoeffs (or the coefficients).
+        const io::Dictionary* hd = coeffs.findDict("HrenyaSinclairCoeffs");
+        L = num(hd ? *hd : coeffs, "L");
+    }
+    static const char* const fricNames[] = {"JohnsonJacksonCoeffs", "SchaefferCoeffs", "JohnsonJacksonSchaefferCoeffs"};
+    const char* fricName = fricNames[frictionalStressModel];
     const io::Dictionary* jd = coeffs.findDict(fricName);
     const io::Dictionary& j = jd ? *jd : coeffs;
-    if (frictionalStressModel == 0) {
+    if (frictionalStressModel != 1) {
         Fr = num(j, "Fr");
         eta = num(j, "eta");
         pExp = num(j, "p");

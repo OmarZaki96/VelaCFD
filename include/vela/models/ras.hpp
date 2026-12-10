@@ -440,6 +440,8 @@ public:
     // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin; Schaeffer:
     // phi (radians).
     scalar Fr = 0, eta = 0, pExp = 0, phiFric = 0, alphaDeltaMin = 0;
+    // HrenyaSinclair viscosity and conductivity: the length L.
+    scalar L = 0;
 
 private:
     io::FieldData thetaData_, nuFricData_;

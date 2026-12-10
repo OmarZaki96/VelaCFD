@@ -1772,10 +1772,13 @@ namespace {
 struct KtCoeffs {
     scalar e, alphaMax, alphaMinFriction, residualAlpha, maxNut;
     scalar Fr, eta, p, phi, alphaDeltaMin;
-    // Submodels: viscosity, conductivity (Gidaspow, Syamlal), granular
-    // pressure (Lun, SyamlalRogersOBrien), radial (SinclairJackson,
-    // CarnahanStarling), friction (JohnsonJackson, Schaeffer).
+    // Submodels: viscosity (Gidaspow, Syamlal, HrenyaSinclair, none),
+    // conductivity (Gidaspow, Syamlal, HrenyaSinclair), granular pressure
+    // (Lun, SyamlalRogersOBrien), radial (SinclairJackson, CarnahanStarling,
+    // LunSavage), friction (JohnsonJackson, Schaeffer,
+    // JohnsonJacksonSchaeffer).
     int visc, cond, press, radial, fric;
+    scalar L;  // HrenyaSinclair
 };
 KtCoeffs ktCoeffs(const models::KineticTheory& m) {
     return {m.e,
@@ -1792,12 +1795,15 @@ KtCoeffs ktCoeffs(const models::KineticTheory& m) {
             m.conductivityModel,
             m.granularPressureModel,
             m.radialModel,
-            m.frictionalStressModel};
+            m.frictionalStressModel,
+            m.L};
 }
 constexpr scalar ktSqrtPi = scalar(1.7724538509055159);  // sqrt(pi)
 // SinclairJackson g0 = 1/(1 - cbrt(min(alpha, alphaMinFriction)/alphaMax));
 // CarnahanStarling 1/(1 - a) + 3a/(2(1 - a)^2) + a^2/(2(1 - a)^3).
 VELA_HD inline scalar ktG0(const KtCoeffs& c, scalar a) {
+    // LunSavage pow(1 - a/alphaMax, -2.5 alphaMax).
+    if (c.radial == 2) return powS(scalar(1) - a / c.alphaMax, scalar(-2.5) * c.alphaMax);
     if (c.radial == 1) {
         const scalar m = scalar(1) - a;
         return ((scalar(1.0) / m) + (3 * a) / (2 * sqrS(m))) + sqrS(a) / (2 * (m * m * m));
@@ -1807,6 +1813,8 @@ VELA_HD inline scalar ktG0(const KtCoeffs& c, scalar a) {
 // SinclairJackson g0prime; CarnahanStarling 2.5/(1 - a)^2 + 4a/(1 - a)^3
 // + 1.5 a^2/(1 - a)^4.
 VELA_HD inline scalar ktG0Prime(const KtCoeffs& c, scalar a) {
+    // LunSavage 2.5 pow(1 - a/alphaMax, -2.5 alphaMax - 1).
+    if (c.radial == 2) return scalar(2.5) * powS(scalar(1) - a / c.alphaMax, scalar(-2.5) * c.alphaMax - scalar(1));
     if (c.radial == 1) {
         const scalar m = scalar(1) - a;
         const scalar m2 = sqrS(m);
@@ -1815,9 +1823,28 @@ VELA_HD inline scalar ktG0Prime(const KtCoeffs& c, scalar a) {
     const scalar r = cbrtS(minS(maxS(a, scalar(1e-3)), c.alphaMinFriction) / c.alphaMax);
     return (scalar(1.0) / (3 * c.alphaMax)) / sqrS(r - sqrS(r));
 }
-// Gidaspow viscosity nu (Syamlal: see below).
+// HrenyaSinclair's lamda = 1 + da/(6 sqrt(2) (a + 1e-5))/L.
+VELA_HD inline scalar ktHsLamda(const KtCoeffs& c, scalar a, scalar da) {
+    return scalar(1) + (da / (scalar(6 * 1.4142135623730951) * (a + scalar(1e-5)))) / c.L;
+}
+// Gidaspow viscosity nu (Syamlal, HrenyaSinclair, none: see below).
 VELA_HD inline scalar ktNu(const KtCoeffs& c, scalar a, scalar Theta, scalar g0, scalar da) {
     const scalar e1 = scalar(1.0) + c.e;
+    if (c.visc == 3) return scalar(0) * a;  // none
+    if (c.visc == 2) {
+        // HrenyaSinclair: Syamlal's first two terms, then (1/6) sqrt(pi) a
+        // (0.5 lamda + 0.25 (3e - 1))/(0.5 (3 - e) lamda) + (10/96) sqrt(pi)
+        // /((1 + e) 0.5 (3 - e) g0 lamda).
+        const scalar lam = ktHsLamda(c, a, da);
+        const scalar t1 = scalar(4.0 / 5.0) * sqrS(a) * g0 * e1 / ktSqrtPi;
+        const scalar t2 =
+            (scalar(1.0 / 15.0) * ktSqrtPi) * g0 * e1 * (3 * c.e - scalar(1)) * sqrS(a) / (scalar(3) - c.e);
+        const scalar t3 = ((scalar(1.0 / 6.0) * ktSqrtPi) * a) *
+                          (scalar(0.5) * lam + scalar(0.25) * (3 * c.e - scalar(1))) /
+                          ((scalar(0.5) * (scalar(3) - c.e)) * lam);
+        const scalar t4 = (scalar(10.0 / 96.0) * ktSqrtPi) / ((e1 * scalar(0.5) * (scalar(3) - c.e)) * g0 * lam);
+        return da * sqrtS(Theta) * (((t1 + t2) + t3) + t4);
+    }
     if (c.visc == 1) {
         // Syamlal: (4/5) a^2 g0 (1 + e)/sqrt(pi) + (1/15) sqrt(pi) g0 (1 + e)
         // (3e - 1) a^2/(3 - e) + (1/6) a sqrt(pi)/(3 - e).
@@ -1836,6 +1863,20 @@ VELA_HD inline scalar ktNu(const KtCoeffs& c, scalar a, scalar Theta, scalar g0,
 // Gidaspow conductivity kappa.
 VELA_HD inline scalar ktKappa(const KtCoeffs& c, scalar a, scalar Theta, scalar g0, scalar rho, scalar da) {
     const scalar e1 = scalar(1.0) + c.e;
+    if (c.cond == 2) {
+        // HrenyaSinclair: Syamlal's first two terms, then (15/16) sqrt(pi) a
+        // (0.5 e^2 + 0.25 e - 0.75 + lamda)/(den lamda) + (25/64) sqrt(pi)
+        // /((1 + e) den lamda g0).
+        const scalar lam = ktHsLamda(c, a, da);
+        const scalar den = scalar(49.0 / 16.0) - 33 * c.e / scalar(16.0);
+        const scalar t1 = 2 * sqrS(a) * g0 * e1 / ktSqrtPi;
+        const scalar t2 =
+            (scalar(9.0 / 8.0) * ktSqrtPi) * g0 * scalar(0.25) * sqrS(e1) * (2 * c.e - scalar(1)) * sqrS(a) / den;
+        const scalar k0 = (scalar(0.5) * sqrS(c.e) + scalar(0.25) * c.e) - scalar(0.75);
+        const scalar t3 = ((scalar(15.0 / 16.0) * ktSqrtPi) * a) * (k0 + lam) / (den * lam);
+        const scalar t4 = (scalar(25.0 / 64.0) * ktSqrtPi) / (((e1 * den) * lam) * g0);
+        return rho * da * sqrtS(Theta) * (((t1 + t2) + t3) + t4);
+    }
     if (c.cond == 1) {
         // Syamlal: 2 a^2 g0 (1 + e)/sqrt(pi) + (9/8) sqrt(pi) g0 0.25 (1 + e)^2
         // (2e - 1) a^2/(49/16 - 33e/16) + (15/32) sqrt(pi) a/(49/16 - 33e/16).
@@ -2012,150 +2053,155 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
     const SW nutW = wr(nut);
     const SW lamW = wr(lambda);
 
-    {
-        // nut and lambda from the old Theta.
-        const SP th = rd(Theta);
-        cellsAndFaces(
-            ctx, VELA_LAMBDA(label k, bool b) {
-                nutW(k, b) = ktNu(kc, a(k, b), th(k, b), g0(k, b), dd(k, b));
-                lamW(k, b) = ktLambda(kc, a(k, b), sqrtS(th(k, b)), g0(k, b), dd(k, b));
-            });
-    }
-    // Drag of the phase dispersed in the other (unblended, as
-    // lookupSubModel<dragModel>(phase, otherPhase).K()).
-    fv::volScalarField beta = calculated(ctx, "beta");
-    dispersedDrag(i, beta);
-    // The kappa field (cells and faces) for the conduction term.
-    fv::volScalarField kappa = calculated(ctx, "kappa." + ph.name);
-    {
-        const SP th = rd(Theta);
-        const SW o = wr(kappa);
-        cellsAndFaces(
-            ctx,
-            VELA_LAMBDA(label k, bool b) { o(k, b) = ktKappa(kc, a(k, b), th(k, b), g0(k, b), rho(k, b), dd(k, b)); });
-    }
-    // The model keeps gs0 and kappa (OpenFOAM's gs0_ and kappa_, which the
-    // Johnson-Jackson wall conditions read while Theta's equation is built).
-    m.gs0().internal() = gs0.internal().clone();
-    m.gs0().boundary() = gs0.boundary().clone();
-    m.kappa().internal() = kappa.internal().clone();
-    m.kappa().boundary() = kappa.boundary().clone();
-    // Per cell: the SuSp coefficient (PsCoeff I) && grad(U), the explicit
-    // source tau && grad(U), and the implicit coefficients -gammaCoeff - J1 +
-    // J2/(Theta + ThetaSmall), each a separate fvm::Sp.
-    Array<scalar> susp(nc), tauG(nc), spG(nc), spJ1(nc), spJ2(nc);
-    {
-        scalar* oSu = susp.data();
-        scalar* oTau = tauG.data();
-        scalar* oG = spG.data();
-        scalar* oJ1 = spJ1.data();
-        scalar* oJ2 = spJ2.data();
-        const Tensor* g = gradU.internal().data();
-        const scalar* th = Theta.internal().data();
-        const scalar* nu = nut.internal().data();
-        const scalar* lam = lambda.internal().data();
-        const scalar* bt = beta.internal().data();
-        const Vec3* U = ph.U->internal().data();
-        const Vec3* Uc = po.U->internal().data();
-        const scalar thSmall = scalar(1.0e-6);
-        const scalar thSmallSqrt = sqrtS(thSmall);
-        const scalar c12 = scalar(12.0) * (scalar(1.0) - sqrS(kc.e));
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const Tensor& G = g[c];
-                const scalar al = a(c, false), r = rho(c, false), gc = g0(c, false), d = dd(c, false);
-                const scalar sqrtTh = sqrtS(th[c]);
-                // D = symm(grad U); tau = rho (2 nut D + (lambda - 2/3 nut) tr(D) I)
-                const scalar Dxx = G.xx, Dyy = G.yy, Dzz = G.zz;
-                const scalar Dxy = scalar(0.5) * (G.xy + G.yx);
-                const scalar Dxz = scalar(0.5) * (G.xz + G.zx);
-                const scalar Dyz = scalar(0.5) * (G.yz + G.zy);
-                const scalar trD = (Dxx + Dyy) + Dzz;
-                const scalar n2 = scalar(2.0) * nu[c];
-                const scalar q = (lam[c] - scalar(2.0 / 3.0) * nu[c]) * trD;
-                const scalar txx = r * (n2 * Dxx + q), tyy = r * (n2 * Dyy + q), tzz = r * (n2 * Dzz + q);
-                const scalar txy = r * (n2 * Dxy), txz = r * (n2 * Dxz), tyz = r * (n2 * Dyz);
-                oTau[c] = txx * G.xx + txy * G.xy + txz * G.xz + txy * G.yx + tyy * G.yy + tyz * G.yz + txz * G.zx +
-                          tyz * G.zy + tzz * G.zz;
-                const scalar Ps = ktPsCoeff(kc, al, gc, r);
-                oSu[c] = Ps * G.xx + Ps * G.yy + Ps * G.zz;
-                const scalar gam =
-                    c12 * maxS(sqrS(al), kc.residualAlpha) * r * gc * (scalar(1.0) / d) * sqrtTh / ktSqrtPi;
-                oG[c] = -gam;
-                oJ1[c] = -(scalar(3.0) * bt[c]);
-                const Vec3 dU = U[c] - Uc[c];
-                const scalar J2 = scalar(0.25) * sqrS(bt[c]) * d * dot(dU, dU) /
-                                  (maxS(al, kc.residualAlpha) * r * ktSqrtPi * (sqrtTh + thSmallSqrt));
-                oJ2[c] = J2 / (th[c] + thSmall);
-            });
-    }
+    if (m.equilibrium) {
+        equilibriumTheta(i, alpha, gs0, da, gradU);
+    } else {
+        {
+            // nut and lambda from the old Theta.
+            const SP th = rd(Theta);
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label k, bool b) {
+                    nutW(k, b) = ktNu(kc, a(k, b), th(k, b), g0(k, b), dd(k, b));
+                    lamW(k, b) = ktLambda(kc, a(k, b), sqrtS(th(k, b)), g0(k, b), dd(k, b));
+                });
+        }
+        // Drag of the phase dispersed in the other (unblended, as
+        // lookupSubModel<dragModel>(phase, otherPhase).K()).
+        fv::volScalarField beta = calculated(ctx, "beta");
+        dispersedDrag(i, beta);
+        // The kappa field (cells and faces) for the conduction term.
+        fv::volScalarField kappa = calculated(ctx, "kappa." + ph.name);
+        {
+            const SP th = rd(Theta);
+            const SW o = wr(kappa);
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label k, bool b) {
+                    o(k, b) = ktKappa(kc, a(k, b), th(k, b), g0(k, b), rho(k, b), dd(k, b));
+                });
+        }
+        // The model keeps gs0 and kappa (OpenFOAM's gs0_ and kappa_, which the
+        // Johnson-Jackson wall conditions read while Theta's equation is built).
+        m.gs0().internal() = gs0.internal().clone();
+        m.gs0().boundary() = gs0.boundary().clone();
+        m.kappa().internal() = kappa.internal().clone();
+        m.kappa().boundary() = kappa.boundary().clone();
+        // Per cell: the SuSp coefficient (PsCoeff I) && grad(U), the explicit
+        // source tau && grad(U), and the implicit coefficients -gammaCoeff - J1 +
+        // J2/(Theta + ThetaSmall), each a separate fvm::Sp.
+        Array<scalar> susp(nc), tauG(nc), spG(nc), spJ1(nc), spJ2(nc);
+        {
+            scalar* oSu = susp.data();
+            scalar* oTau = tauG.data();
+            scalar* oG = spG.data();
+            scalar* oJ1 = spJ1.data();
+            scalar* oJ2 = spJ2.data();
+            const Tensor* g = gradU.internal().data();
+            const scalar* th = Theta.internal().data();
+            const scalar* nu = nut.internal().data();
+            const scalar* lam = lambda.internal().data();
+            const scalar* bt = beta.internal().data();
+            const Vec3* U = ph.U->internal().data();
+            const Vec3* Uc = po.U->internal().data();
+            const scalar thSmall = scalar(1.0e-6);
+            const scalar thSmallSqrt = sqrtS(thSmall);
+            const scalar c12 = scalar(12.0) * (scalar(1.0) - sqrS(kc.e));
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const Tensor& G = g[c];
+                    const scalar al = a(c, false), r = rho(c, false), gc = g0(c, false), d = dd(c, false);
+                    const scalar sqrtTh = sqrtS(th[c]);
+                    // D = symm(grad U); tau = rho (2 nut D + (lambda - 2/3 nut) tr(D) I)
+                    const scalar Dxx = G.xx, Dyy = G.yy, Dzz = G.zz;
+                    const scalar Dxy = scalar(0.5) * (G.xy + G.yx);
+                    const scalar Dxz = scalar(0.5) * (G.xz + G.zx);
+                    const scalar Dyz = scalar(0.5) * (G.yz + G.zy);
+                    const scalar trD = (Dxx + Dyy) + Dzz;
+                    const scalar n2 = scalar(2.0) * nu[c];
+                    const scalar q = (lam[c] - scalar(2.0 / 3.0) * nu[c]) * trD;
+                    const scalar txx = r * (n2 * Dxx + q), tyy = r * (n2 * Dyy + q), tzz = r * (n2 * Dzz + q);
+                    const scalar txy = r * (n2 * Dxy), txz = r * (n2 * Dxz), tyz = r * (n2 * Dyz);
+                    oTau[c] = txx * G.xx + txy * G.xy + txz * G.xz + txy * G.yx + tyy * G.yy + tyz * G.yz + txz * G.zx +
+                              tyz * G.zy + tzz * G.zz;
+                    const scalar Ps = ktPsCoeff(kc, al, gc, r);
+                    oSu[c] = Ps * G.xx + Ps * G.yy + Ps * G.zz;
+                    const scalar gam =
+                        c12 * maxS(sqrS(al), kc.residualAlpha) * r * gc * (scalar(1.0) / d) * sqrtTh / ktSqrtPi;
+                    oG[c] = -gam;
+                    oJ1[c] = -(scalar(3.0) * bt[c]);
+                    const Vec3 dU = U[c] - Uc[c];
+                    const scalar J2 = scalar(0.25) * sqrS(bt[c]) * d * dot(dU, dU) /
+                                      (maxS(al, kc.residualAlpha) * r * ktSqrtPi * (sqrtTh + thSmallSqrt));
+                    oJ2[c] = J2 / (th[c] + thSmall);
+                });
+        }
 
-    // 1.5 (ddt(alpha, rho, Theta) + div(alphaRhoPhi, Theta)
-    //      - Sp(ddt(alpha, rho) + div(alphaRhoPhi), Theta))
-    // - laplacian(kappa, Theta)
-    // == -SuSp(PsCoeff tr(grad U), Theta) + tau && grad(U) + Sp(-gammaCoeff)
-    //    + Sp(-J1) + Sp(J2/(Theta + ThetaSmall))
-    // alpha here is the local max(alpha, 0), whose old time is itself.
-    const fv::GradScheme gs = schemes_.grad("grad(" + tn + ")");
-    fv::fvScalarMatrix M =
-        fv::fvm::div(*ph.alphaRhoPhi, Theta, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + tn + ")"), gs);
-    {
-        const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
-        scalar* D = M.ldu().diag().data();
-        scalar* S = M.source().data();
-        const scalar* r0 = ph.rho0.data();
-        const scalar* t0 = Theta.oldTime().data();
-        const Array<scalar> divARP = fv::fvc::surfaceIntegrate(*ph.alphaRhoPhi);
-        const scalar* dv = divARP.data();
-        const scalar* th = Theta.internal().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar V = v.m.V[c];
-                const scalar al = a(c, false), r = rho(c, false);
-                D[c] = rDt * al * r * V + D[c];
-                S[c] = rDt * al * r0[c] * t0[c] * V + S[c];
-                // - fvc::Sp(ddt(alpha, rho) + div(alphaRhoPhi), Theta)
-                const scalar x = rDt * (al * r - al * r0[c]) + dv[c] / V;
-                S[c] += V * (x * th[c]);
-            });
-    }
-    M.scale(scalar(1.5));
-    {
-        fv::volScalarField& kap = kappa;
-        M -= fv::fvm::laplacian(kap, Theta, schemes_.laplacian("laplacian(kappa,Theta)"), gs);
-    }
-    {
-        // The right-hand side as its own matrix (diagonal and source only),
-        // then M -= it.
-        scalar* D = M.ldu().diag().data();
-        scalar* S = M.source().data();
-        const scalar* su = susp.data();
-        const scalar* tg = tauG.data();
-        const scalar* sg = spG.data();
-        const scalar* s1 = spJ1.data();
-        const scalar* s2 = spJ2.data();
-        const scalar* th = Theta.internal().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar V = v.m.V[c];
-                const scalar mn = su[c] < 0 ? su[c] : scalar(0);
-                const scalar mx = su[c] > 0 ? su[c] : scalar(0);
-                scalar bD = -(V * mx);
-                scalar bS = -(-(V * mn * th[c]));
-                bS -= V * tg[c];
-                bD += V * sg[c];
-                bD += V * s1[c];
-                bD += V * s2[c];
-                D[c] -= bD;
-                S[c] -= bS;
-            });
-    }
-    if (!fvOptions_->empty()) fvOptions_->addSup(M);
-    const double relax = fv::relaxFactor(case_.fvSolution(), "equations", tn, finalIter);
-    if (relax > 0) M.relax(static_cast<scalar>(relax));
-    fvOptions_->constrain(M);
-    logSolve(M.solve(linearSolver(finalIter ? tn + "Final" : tn)));
-    fvOptions_->correct(Theta);
+        // 1.5 (ddt(alpha, rho, Theta) + div(alphaRhoPhi, Theta)
+        //      - Sp(ddt(alpha, rho) + div(alphaRhoPhi), Theta))
+        // - laplacian(kappa, Theta)
+        // == -SuSp(PsCoeff tr(grad U), Theta) + tau && grad(U) + Sp(-gammaCoeff)
+        //    + Sp(-J1) + Sp(J2/(Theta + ThetaSmall))
+        // alpha here is the local max(alpha, 0), whose old time is itself.
+        const fv::GradScheme gs = schemes_.grad("grad(" + tn + ")");
+        fv::fvScalarMatrix M =
+            fv::fvm::div(*ph.alphaRhoPhi, Theta, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + tn + ")"), gs);
+        {
+            const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+            scalar* D = M.ldu().diag().data();
+            scalar* S = M.source().data();
+            const scalar* r0 = ph.rho0.data();
+            const scalar* t0 = Theta.oldTime().data();
+            const Array<scalar> divARP = fv::fvc::surfaceIntegrate(*ph.alphaRhoPhi);
+            const scalar* dv = divARP.data();
+            const scalar* th = Theta.internal().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    const scalar al = a(c, false), r = rho(c, false);
+                    D[c] = rDt * al * r * V + D[c];
+                    S[c] = rDt * al * r0[c] * t0[c] * V + S[c];
+                    // - fvc::Sp(ddt(alpha, rho) + div(alphaRhoPhi), Theta)
+                    const scalar x = rDt * (al * r - al * r0[c]) + dv[c] / V;
+                    S[c] += V * (x * th[c]);
+                });
+        }
+        M.scale(scalar(1.5));
+        {
+            fv::volScalarField& kap = kappa;
+            M -= fv::fvm::laplacian(kap, Theta, schemes_.laplacian("laplacian(kappa,Theta)"), gs);
+        }
+        {
+            // The right-hand side as its own matrix (diagonal and source only),
+            // then M -= it.
+            scalar* D = M.ldu().diag().data();
+            scalar* S = M.source().data();
+            const scalar* su = susp.data();
+            const scalar* tg = tauG.data();
+            const scalar* sg = spG.data();
+            const scalar* s1 = spJ1.data();
+            const scalar* s2 = spJ2.data();
+            const scalar* th = Theta.internal().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    const scalar mn = su[c] < 0 ? su[c] : scalar(0);
+                    const scalar mx = su[c] > 0 ? su[c] : scalar(0);
+                    scalar bD = -(V * mx);
+                    scalar bS = -(-(V * mn * th[c]));
+                    bS -= V * tg[c];
+                    bD += V * sg[c];
+                    bD += V * s1[c];
+                    bD += V * s2[c];
+                    D[c] -= bD;
+                    S[c] -= bS;
+                });
+        }
+        if (!fvOptions_->empty()) fvOptions_->addSup(M);
+        const double relax = fv::relaxFactor(case_.fvSolution(), "equations", tn, finalIter);
+        if (relax > 0) M.relax(static_cast<scalar>(relax));
+        fvOptions_->constrain(M);
+        logSolve(M.solve(linearSolver(finalIter ? tn + "Final" : tn)));
+        fvOptions_->correct(Theta);
+    }  // !equilibrium
     {
         // Theta.max(0), Theta.min(100), cells and boundary faces.
         scalar* ti = Theta.internal().data();
@@ -2174,9 +2220,11 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
         const SW fr = wr(m.nuFric());
         const scalar sinPhi = std::sin(kc.phi);
         Array<scalar> nfI, nfB;
-        if (kc.fric == 1) schaefferNu(ctx, kc, *ph.alpha, *ph.thermo->rhoField(), *ph.U, gradU, nfI, nfB);
-        const scalar* sfi = kc.fric == 1 ? nfI.data() : nullptr;
-        const scalar* sfb = kc.fric == 1 ? nfB.data() : nullptr;
+        // (JohnsonJacksonSchaeffer: JohnsonJackson's pressure, Schaeffer's nu.)
+        const bool schaeffer = kc.fric == 1 || kc.fric == 2;
+        if (schaeffer) schaefferNu(ctx, kc, *ph.alpha, *ph.thermo->rhoField(), *ph.U, gradU, nfI, nfB);
+        const scalar* sfi = schaeffer ? nfI.data() : nullptr;
+        const scalar* sfb = schaeffer ? nfB.data() : nullptr;
         cellsAndFaces(
             ctx, VELA_LAMBDA(label k, bool b) {
                 scalar n = ktNu(kc, a(k, b), th(k, b), g0(k, b), dd(k, b));
@@ -2196,6 +2244,82 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
     }
     m.fixNutPatchValues();
     nut.updateGhosts();
+}
+
+void TwoPhaseEulerSolver::equilibriumTheta(int i, const fv::volScalarField& alpha, const fv::volScalarField& gs0,
+                                           const fv::volScalarField& da, const fv::volTensorField& gradU) {
+    // kineticTheoryModel equilibrium on (dissipation = production, Eq. 4.14):
+    // K1 = 2 (1 + e) rho g0, K3 = 0.5 da rho (sqrt(pi)/(3 (3 - e)) (1 + 0.4
+    // (1 + e) (3e - 1) alpha g0) + 1.6 alpha g0 (1 + e)/sqrt(pi)), K2 = 4 da
+    // rho (1 + e) alpha g0/(3 sqrt(pi)) - 2 K3/3, K4 = 12 (1 - e^2) rho g0
+    // /(da sqrt(pi)), trD = alpha/(alpha + residualAlpha) div(phi), t1 = K1
+    // alpha + rho, Theta = sqr((-t1 trD + sqrt(t1^2 trD^2 + 4 K4 alpha (2 K3
+    // tr(D & D) + K2 trD^2)))/(2 max(alpha, residualAlpha) K4)), assigned to
+    // Theta (fixed-value patches keep theirs; div(phi) on the boundary is
+    // the cell's); then kappa from it.
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label ni = ctx.nInternalFaces();
+    const label* own = v.m.owner;
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    auto& m = dynamic_cast<models::KineticTheory&>(*ph.turbulence);
+    const KtCoeffs kc = ktCoeffs(m);
+    fv::volScalarField& Theta = m.Theta();
+    m.gs0().internal() = gs0.internal().clone();
+    m.gs0().boundary() = gs0.boundary().clone();
+    const SP a = rd(alpha);
+    const SP g0 = rd(gs0);
+    const SP dd = rd(da);
+    const SP rho = rd(*ph.thermo->rhoField());
+    const Array<scalar> divPhi = fv::fvc::surfaceIntegrate(*ph.phi);
+    const scalar* dp = divPhi.data();
+    const Tensor* gi = gradU.internal().data();
+    const Tensor* gb = gradU.boundary().data();
+    fv::volScalarField th = calculated(ctx, "Theta");
+    {
+        const SW o = wr(th);
+        const scalar e = kc.e, res = kc.residualAlpha;
+        const scalar e1 = scalar(1) + e;
+        const scalar c3 = ktSqrtPi / (3 * (scalar(3.0) - e));
+        const scalar k34 = (scalar(0.4) * e1) * (3 * e - scalar(1));
+        const scalar c4 = 12 * (scalar(1) - sqrS(e));
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label k, bool b) {
+                const scalar al = a(k, b), r = rho(k, b), gc = g0(k, b), d = dd(k, b);
+                const Tensor& G = b ? gb[k] : gi[k];
+                const label cc = b ? own[ni + k] : k;
+                const scalar dv = dp[cc] / v.m.V[cc];  // surfaceIntegrate: the face sum
+                const scalar K1 = (2 * e1) * r * gc;
+                const scalar K3 =
+                    (scalar(0.5) * d) * r * (c3 * (scalar(1) + k34 * al * gc) + scalar(1.6) * al * gc * e1 / ktSqrtPi);
+                const scalar K2 = (4 * d) * r * e1 * al * gc / (3 * ktSqrtPi) - 2 * K3 / scalar(3.0);
+                const scalar K4 = c4 * r * gc / (d * ktSqrtPi);
+                const scalar trD = (al / (al + res)) * dv;
+                const scalar tr2D = sqrS(trD);
+                const scalar Dxx = G.xx, Dyy = G.yy, Dzz = G.zz;
+                const scalar Dxy = scalar(0.5) * (G.xy + G.yx);
+                const scalar Dxz = scalar(0.5) * (G.xz + G.zx);
+                const scalar Dyz = scalar(0.5) * (G.yz + G.zy);
+                const scalar txx = (Dxx * Dxx + Dxy * Dxy) + Dxz * Dxz;
+                const scalar tyy = (Dxy * Dxy + Dyy * Dyy) + Dyz * Dyz;
+                const scalar tzz = (Dxz * Dxz + Dyz * Dyz) + Dzz * Dzz;
+                const scalar trD2 = (txx + tyy) + tzz;
+                const scalar t1 = K1 * al + r;
+                const scalar l1 = (-t1) * trD;
+                const scalar l2 = sqrS(t1) * tr2D;
+                const scalar l3 = (scalar(4.0) * K4) * al * ((2 * K3) * trD2 + K2 * tr2D);
+                o(k, b) = sqrS((l1 + sqrtS(l2 + l3)) / ((2 * maxS(al, res)) * K4));
+            });
+    }
+    Theta.setInternal(th.internal());
+    assignBoundaryLike(Theta, Theta.boundary().data(), th.boundary());
+    {
+        const SP t = rd(Theta);
+        const SW o = wr(m.kappa());
+        cellsAndFaces(
+            ctx,
+            VELA_LAMBDA(label k, bool b) { o(k, b) = ktKappa(kc, a(k, b), t(k, b), g0(k, b), rho(k, b), dd(k, b)); });
+    }
 }
 
 void TwoPhaseEulerSolver::kineticTheoryStress(int i, fv::fvVectorMatrix& M) {
