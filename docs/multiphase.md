@@ -116,6 +116,8 @@ its source.
   and the mixture is updated. Validated against OpenFOAM v1912 on
   damBreakWithObstacle (16^3, 50 steps with refinement and unrefinement,
   2e-10).
+- **Rotating frames** (`constant/MRFProperties`), see
+  [MRF zones in the interFoam family](#mrf-zones-in-the-interfoam-family).
 - **Output**: `alpha.<phase1>`, `U`, `p_rgh`, `p`, `phi` and
   `alphaPhi0.<phase1>` are written in OpenFOAM's layout, so OpenFOAM can
   restart from them.
@@ -127,9 +129,6 @@ its source.
   [Adaptive mesh refinement](solvers.md#adaptive-mesh-refinement).
 - Mesh motion with local time stepping or a ddt scheme other than Euler, and mesh motion in compressibleInterFoam,
   multiphaseInterFoam and interPhaseChangeFoam.
-- `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
-  within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
-  non-rotating rotor wall, so there is no reference to validate against.
 - `backward`, and local time stepping together with a decomposed run or
   coupled patches.
 - Non-Newtonian phase transport models.
@@ -206,6 +205,56 @@ updated x in odd cells, z uses the updated x in odd cells and the updated x
 and y in even cells (found by trying each combination; it brings U from
 4e-4 to 1e-8).
 
+## MRF zones in the interFoam family
+
+`constant/MRFProperties` zones (OpenFOAM's MRF: `cellZone`, `origin`,
+`axis`, `omega`, `nonRotatingPatches`) act in interFoam, interIsoFoam,
+interMixingFoam, multiphaseInterFoam, driftFluxFoam and compressibleInterFoam,
+the members of the family whose v1912 solvers apply them:
+
+- the Coriolis force `rho Omega x U` in the zone's cells (`MRF.DDt(rho, U)`);
+- wall faces of the zone that are not in `nonRotatingPatches` move with the
+  frame (`MRF.correctBoundaryVelocity`), except in compressibleInterFoam,
+  whose v1912 momentum equation leaves them as they are;
+- the predicted flux is made relative to the frames (zone faces), the
+  `ddtCorr` flux correction is zeroed on the zone's faces, and
+  `fixedFluxPressure` gradients use the relative wall flux.
+
+interPhaseChangeFoam, interCondensatingEvaporatingFoam, twoLiquidMixingFoam,
+cavitatingFoam, icoReactingMultiphaseInterFoam and
+compressibleMultiphaseInterFoam never read `MRFProperties` in v1912, so a
+case with MRF zones is refused there.
+
+`tests/multiphase/inter_mrf_openfoam_validation.sh <build-dir>` runs OpenFOAM
+v1912 and `vela -strict` on each solver's tutorial physics on a 32x32 box
+whose lower-left quarter is an MRF zone (4 rad/s about its centre; the
+bottom wall rotates with it, the others are `nonRotatingPatches`; the free
+surface crosses the zone boundary), fixed time steps and linear solvers at
+round-off:
+
+| case | physics | end | agreement |
+|---|---|---|---|
+| interFoamBox | interFoam mixerVessel2D | 0.2 s (200 steps) | ~2e-14 |
+| interIsoBox | the same with isoAdvector | 0.2 s | ~4e-15 |
+| multiphaseInterBox | multiphaseInterFoam mixerVessel2D, four layers, closed (pRefCell) | 0.1 s | ~4e-12 |
+| driftFluxBox | driftFluxFoam RAS mixerVessel2D (kEpsilon) | 0.1 s | ~4e-11 |
+| interMixingBox | interMixingFoam damBreak, no surface tension | 0.1 s | ~3e-10 |
+| compressibleInterBox | compressibleInterFoam depthCharge2D | 0.05 s (500 steps) | ~7e-10 |
+| mixerVessel2D | the interFoam tutorial itself | 2 steps of 1e-4 s | ~1e-13 |
+
+The tolerance is 1e-9 (1e-8 for compressibleInterBox, where OpenFOAM's own
+response to one ULP of the initial pressure is 6e-10 of U after 500 steps).
+The v1912 mixerVessel2D tutorials (interFoam, multiphaseInterFoam,
+driftFluxFoam) do not run in the Debian v1912 build: its `fvc::reconstruct`
+defect (see [multiphaseEulerFoam cases](#multiphaseeulerfoam-cases)) gives
+velocities of 1e4 m/s in the first step on the curved mesh, and OpenFOAM
+stops with a floating-point exception a few steps later. The mixerVessel2D
+case runs VelaCFD with `VELA_EMULATE_V1912_ALIASING=1` for the two steps
+OpenFOAM completes; on the Cartesian boxes the product is exact. Each
+comparison has a must-fail control (omega +0.1%), and a determinism gate
+runs interFoamBox twice (identical bytes; one ULP of omega must change
+them).
+
 ## compressibleInterFoam cases
 
 A case whose `system/controlDict` names `application compressibleInterFoam;`
@@ -235,7 +284,7 @@ same. On top of it:
   kinetic energy terms and the phase-weighted `1/Cv`, then the phases'
   thermo at the new temperature.
 - **p_rgh**, with each phase's compressibility switched on where its
-  volume fraction is not negative (`pos(alpha)`); afterwards `p` is limited
+  volume fraction is positive (`pos(alpha)`, 0 where alpha is exactly 0); afterwards `p` is limited
   to `pMin`, the phase densities follow the pressure change, and `p_rgh` is
   recomputed from `p`.
 
@@ -267,19 +316,20 @@ DIC-PCG):
 
 | case | settings | steps | after the first step | at the end |
 |---|---|---|---|---|
-| depthCharge2D | tutorial (explicit MULES, 2 sub-cycles, PISO 2), 20x40 | 20 | ~2e-10 | ~1.2e-6 |
+| depthCharge2D | tutorial (explicit MULES, 2 sub-cycles, PISO 2), 20x40 | 20 | ~2e-10 | ~1.4e-7 |
 | depthCharge2DMULESCorr | semi-implicit MULES, 2 alpha correctors, no sub-cycles | 10 | ~2e-10 | ~4e-8 |
-| depthCharge2DPimple | momentum predictor, 2 outer correctors | 10 | ~1.4e-10 | ~1.2e-7 |
-| depthCharge2DAdjustable | maxCo/maxAlphaCo 0.25; identical deltaT sequence | 10 | | ~3e-7 |
-| depthCharge2DOpen | open top: fixedValue `p_rgh`, inletOutlet alpha and T | 10 | ~2e-10 | ~1.6e-7 |
-| depthCharge3D | tutorial (water `rPolynomial`), 12x24x12 | 5 | ~3e-10 | ~1.5e-7 |
+| depthCharge2DPimple | momentum predictor, 2 outer correctors | 10 | ~1.4e-10 | ~7e-10 |
+| depthCharge2DAdjustable | maxCo/maxAlphaCo 0.25; identical deltaT sequence | 10 | | ~5e-11 |
+| depthCharge2DOpen | open top: fixedValue `p_rgh`, inletOutlet alpha and T | 10 | ~2e-10 | ~1e-9 |
+| depthCharge3D | tutorial (water `rPolynomial`), 12x24x12 | 5 | ~3e-10 | ~5e-10 |
 
 The first time step is held to 1e-8, later steps to 2e-5. The gap is
-OpenFOAM's `pos(alpha)`: MULES leaves alpha values of order +-1e-20 near the
-interface, and in a few cells they take opposite signs in the two codes,
-which switches a phase's compressibility term on in one and off in the
-other. The local pressure difference this makes (up to ~3e-6 of the largest
-value) does not grow. Must-fail controls change the water compressibility by
+OpenFOAM's `pos(alpha)` (0 where alpha is exactly 0): MULES leaves alpha
+values of order +-1e-20 near the interface, and in a cell they can take
+opposite signs in the two codes, which switches a phase's compressibility
+term on in one and off in the other. The local difference this makes (up
+to ~3e-6 of the largest value in depthCharge2D's steps 3 and 4) does not
+grow. Must-fail controls change the water compressibility by
 0.1% (perfectFluid `R`, rPolynomial `C3`), which gives differences of about
 3e-4, and each must fail. A determinism gate runs depthCharge2D twice with
 binary output and requires identical bytes, and a one-ULP change of the water
@@ -472,7 +522,11 @@ runs any number of incompressible, isothermal, immiscible fluids
 Turbulence (RAS and LES) is the incompressible model of interFoam, on the
 mixture viscosity.
 
-Refused: fvOptions, MRF, local time stepping, ddt schemes other than Euler,
+A closed domain (no boundary fixes `p_rgh`) is anchored with `pRefCell` or
+`pRefPoint` and `pRefValue`, as in interFoam. MRF zones work as in interFoam
+(see [MRF zones in the interFoam family](#mrf-zones-in-the-interfoam-family)).
+
+Refused: fvOptions, local time stepping, ddt schemes other than Euler,
 and alpha sub-cycles together with more than one outer corrector.
 
 `tests/multiphase/multiphase_openfoam_validation.sh <build-dir>` runs OpenFOAM
@@ -604,9 +658,11 @@ velocity (`src/solvers/drift_flux.cpp`), as OpenFOAM's `driftFluxFoam`
 - **Time step** limited by the flow Courant number `maxCo` only; unlike
   interFoam there is no initial time step from `maxCo`.
 
-Refused: MRF (so the mixerVessel2D tutorial does not run; OpenFOAM v1912's
-driftFluxFoam stops on it with a floating-point exception anyway), fvOptions,
-local time stepping and ddt schemes other than Euler.
+MRF zones work as in interFoam (see
+[MRF zones in the interFoam family](#mrf-zones-in-the-interfoam-family); the
+v1912 mixerVessel2D tutorial itself stops with a floating-point exception in
+OpenFOAM). Refused: fvOptions, local time stepping and ddt schemes other
+than Euler.
 
 `tests/multiphase/drift_flux_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `driftFluxFoam` and `vela -strict` on the dahl tutorial (8000

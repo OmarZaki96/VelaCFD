@@ -64,7 +64,7 @@ void writeBox(const std::string& c, const std::string& oilRho) {
                                             "    \"U.*\" { solver smoothSolver; smoother symGaussSeidel; tolerance " +
                                             tol +
                                             "; relTol 0; }\n}\n"
-                                            "PIMPLE { momentumPredictor no; nOuterCorrectors 1; nCorrectors 2; "
+                                            "PIMPLE { momentumPredictor no; nOuterCorrectors 1; nCorrectors 2; pRefCell 0; pRefValue 0; "
                                             "nNonOrthogonalCorrectors 0; }\n");
     writeText(c + "/constant/g", header("uniformDimensionedVectorField", "constant", "g") +
                                      "dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n");

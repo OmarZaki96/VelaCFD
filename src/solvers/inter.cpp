@@ -142,7 +142,8 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSet
           s.movingMesh = d.movingMesh;
           s.refiningMesh = d.refiningMesh;
           return s;
-      }()) {
+      }()),
+      mrfUse_(d.mrf) {
     checkSupport();
 }
 
@@ -182,10 +183,11 @@ void InterSolver::setupCorrectPhiAndMotion() {
 InterSolver::~InterSolver() = default;
 
 void InterSolver::checkSupport() {
-    // The MRF terms below follow interFoam, but OpenFOAM v1912's interFoam
-    // diverges within a few steps on its own MRF tutorial (mixerVessel2D),
-    // so there is no reference to validate them against yet.
-    if (!mrf_->empty()) io::refuse("interFoamMRF", "MRF zones in interFoam cases are not implemented yet");
+    // Of the interFoam family, OpenFOAM v1912 applies MRF zones in interFoam,
+    // interIsoFoam, interMixingFoam, multiphaseInterFoam, driftFluxFoam and
+    // compressibleInterFoam; the others never read MRFProperties.
+    if (!mrf_->empty() && mrfUse_ == MRFUse::none)
+        io::refuse("interFoamMRF", "MRF: OpenFOAM v1912 " + case_.control().application + " does not apply it");
     const io::Dictionary& fs = case_.fvSchemes();
     // Local time stepping: ddtSchemes default localEuler (as OpenFOAM's
     // fv::localEulerDdt::enabled).
@@ -970,7 +972,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
             if (ctx.nGhosts() > 0) mu_->updateGhosts();
         }
     }
-    if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
+    if (!mrf_->empty() && mrfUse_ == MRFUse::full) mrf_->correctBoundaryVelocity(U);
     const fv::DivScheme ds = schemes_.div("div(rhoPhi," + U.name() + ")");
     const fv::GradScheme gs = schemes_.grad("grad(" + U.name() + ")");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gs : schemes_.grad(ds.interp.gradName);

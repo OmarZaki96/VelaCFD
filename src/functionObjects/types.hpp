@@ -93,16 +93,32 @@ private:
 class EnergyTransport : public FunctionObject {
 public:
     EnergyTransport(Host& host, std::string name, const io::Dictionary& dict);
+    // Multiphase form (phaseThermos, mass flux phi): rho Cp from the
+    // mixture density and the phase-fraction-weighted Cp. Public only
+    // because nvcc device lambdas cannot sit in private members.
+    fv::volScalarField mixtureCp() const;
+    void executeMultiphase();
     std::string type() const override { return "energyTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
 
 private:
-    std::string fieldName_, phiName_, schemesField_;
+    std::string fieldName_, phiName_, schemesField_, rhoName_;
     io::FieldData data_;
     std::unique_ptr<fv::volScalarField> s_;
     scalar Cp_ = 0, kappa_ = 0, rhoInf_ = 0, Prt_ = 1;
     label nCorr_ = 0;
+    // phaseThermos: phase-fraction field names with their Cp and kappa, in
+    // dictionary order; rhoCp of the previous execution (OpenFOAM's
+    // rhoCp_.oldTime()).
+    std::vector<std::string> phaseNames_;
+    std::vector<scalar> Cps_, kappas_;
+    Array<scalar> rhoCp_;
+    // fvOptions viscousDissipation (multiphase form only): the heating
+    // rho nuEff dev(twoSymm(grad U)) && grad U, rho a field or rhoInf.
+    bool viscousDissipation_ = false;
+    std::string vdU_ = "U", vdRho_ = "none";
+    scalar vdRhoInf_ = 0;
 };
 
 // solverInfo (OpenFOAM v1912 solverInfo.dat: solver name, initial and final

@@ -76,7 +76,13 @@ Array<scalar> updatableFaces(const fv::volScalarField& f) {
 // ============================================================== set-up
 
 MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::ostream& log)
-    : InterSolver(caseDir, log, DeferSetup{}) {
+    : InterSolver(caseDir, log, [] {
+          DeferSetup d;
+          // An incompressible mixture: a closed domain needs pRefCell.
+          d.pressureReference = true;
+          d.mrf = MRFUse::full;
+          return d;
+      }()) {
     if (lts_)
         io::refuse("multiphaseInterFoamLTS",
                    "local time stepping (localEuler) in multiphaseInterFoam cases is not implemented yet");

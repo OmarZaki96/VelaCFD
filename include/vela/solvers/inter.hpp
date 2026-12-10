@@ -109,6 +109,11 @@ protected:
     }
     // For a derived solver that reads its own phase properties and fields:
     // only the common set-up (support checks) runs here.
+    // How an application applies MRF zones: not at all, or interFoam's
+    // terms (Coriolis force, relative flux, zero-filtered ddtCorr, pressure
+    // constraint) with or without MRF.correctBoundaryVelocity(U) in UEqn
+    // (compressibleInterFoam has none).
+    enum class MRFUse { none, full, noBoundaryVelocity };
     struct DeferSetup {
         // The derived solver's momentum transport is in compressible form
         // (rho-weighted models), as compressibleInterFoam's and
@@ -124,6 +129,9 @@ protected:
         // then calls setupCorrectPhiAndMotion and handles the mesh update).
         bool movingMesh = false;
         bool refiningMesh = false;
+        // MRF zones as the derived application applies them (none: the
+        // application never reads MRFProperties, so MRF zones are refused).
+        MRFUse mrf = MRFUse::none;
     };
     // initCorrectPhi.H and createUfIfPresent.H: the start-up flux
     // correction and, on a dynamic mesh, the motion set-up and rAU.
@@ -145,6 +153,7 @@ protected:
 
     void readProperties();
     void checkSupport();
+    MRFUse mrfUse_ = MRFUse::full;
 
     // -fvm::Sp(momentumSp, U) in the momentum equation (compressible:
     // the continuity error), or null.

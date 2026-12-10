@@ -389,3 +389,10 @@ title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam
 shard = "multiphase-a"
 script = "tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "interMRF"
+title = "MRF zones in the interFoam family"
+shard = "multiphase-a"
+script = "tests/multiphase/inter_mrf_openfoam_validation.sh"
+estimate = 60
