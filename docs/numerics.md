@@ -89,8 +89,16 @@ interpolation, gradients, H and the fluxes see it, and adds it to the
 source of the field's own solve, with the residual normalisation computed
 on OpenFOAM's affine form (`LduMatrix::setNormShift`). The jump updates when
 the field's coefficients update (matrix assembly, or the next boundary
-correction). Vector jumps, `fixedJumpAMI`, `uniformJumpAMI`,
-`swirlFanVelocity` and the active baffles are refused. `fanPressure` is
+correction). Vector fields take `fixedJump`, `uniformJump` (a vector
+`jumpTable`) and `swirlFanVelocity` (OpenFOAM's tangential fan swirl: the
+owner's jump is (axis x (Cf - origin)) / |...| times
+|p_owner - p_neighbour| / (rEff fanEff rpm pi/30), or with the face's own
+radius when `useRealRadius` is on and rInner < r < rOuter; `origin` defaults
+to the patch centre and the pressure difference is divided by rho for a mass
+flux). For vectors the jump enters the source of the segregated component
+solves only, without the scalar norm shift, as in v1912. `fan` and
+`porousBafflePressure` stay scalar-only, as in OpenFOAM. `fixedJumpAMI`,
+`uniformJumpAMI` and the active baffles are refused. `fanPressure` is
 `totalPressure` with p0 raised (`direction in`) or lowered (`out`) by the
 fan curve (`file` read with the openFoam reader, clamp) at the patch's
 volume flow rate.
