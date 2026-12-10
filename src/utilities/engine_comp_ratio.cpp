@@ -62,7 +62,7 @@ double degToRad(double deg) { return deg * (M_PI / 180.0); }
 struct EngineTime {
     bool crank = false;
     double rpm = 0, conRodLength = 0, stroke = 0, clearance = 0;
-    std::unique_ptr<fv::Function1<double>> positionTime;
+    std::unique_ptr<fv::Function1<scalar>> positionTime;
     double value = 0;   // run time
     double deltaT = 0;  // run time
     // writeControl adjustableRunTime: Time::adjustDeltaT shortens steps to
@@ -147,7 +147,7 @@ struct EngineTime {
     double deltaTheta() const { return crank ? timeToDeg(deltaT) : deltaT; }
     double userTimeToTime(double th) const { return crank ? degToTime(th) : th; }
     double pistonPosition(double th) const {
-        if (!crank) return positionTime->value(th);
+        if (!crank) return static_cast<double>(positionTime->value(static_cast<scalar>(th)));
         return (conRodLength + stroke / 2.0 + clearance) -
                (stroke * std::cos(degToRad(th)) / 2.0 +
                 std::sqrt(conRodLength * conRodLength -
@@ -193,7 +193,7 @@ int runEngineCompRatio(const std::vector<std::string>& argv) {
             if (geo.findEntry("stroke")) rt.stroke = dimensioned(geo, "stroke");
             if (geo.findEntry("clearance")) rt.clearance = dimensioned(geo, "clearance");
         } else if (engineType == "freePiston") {
-            rt.positionTime = fv::Function1<double>::New("pistonPositionTime", geo);
+            rt.positionTime = fv::Function1<scalar>::New("pistonPositionTime", geo);
         } else {
             io::refuse(kTool, "engineType " + engineType + " (crankConRod and freePiston are supported)");
         }
