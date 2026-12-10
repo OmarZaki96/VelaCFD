@@ -233,6 +233,13 @@ script = "tests/utilities/postprocessing_utilities_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "polyHexcoreMesh"
+title = "polyHexcoreMesh quality, volume and determinism checks (checkMesh)"
+shard = "utilities"
+script = "tests/meshing/poly_hexcore_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"

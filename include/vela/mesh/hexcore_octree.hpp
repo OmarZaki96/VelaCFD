@@ -64,6 +64,22 @@ public:
     // Returns the number of leaves split.
     std::size_t refine(std::vector<char> flags, int buffer = 0);
 
+    // The corner lattice points of all leaves, needed by facePieces and
+    // toPolyMesh (call again after refining).
+    void indexCorners();
+
+    // A face piece of a leaf: the part of one of its faces shared with one
+    // neighbour leaf (nbr, boxFace -1) or on the box (nbr -1, boxFace 0..5),
+    // as lattice points outward from the leaf, hanging points included.
+    // A piece is shared by its two leaves, listed reversed by the other.
+    struct Piece {
+        long nbr;
+        int boxFace;
+        int dir;
+        std::vector<Lattice> v;
+    };
+    void facePieces(std::size_t leaf, std::vector<Piece>& out) const;
+
     // Patch of a boundary face: `boxFace` 0..5 for a face on the box, or -1
     // for a face exposed by a removed neighbour (then `cell` and `nbr` give
     // the kept leaf and the removed one).
@@ -87,6 +103,13 @@ private:
     std::array<int, 3> n0_;
     std::vector<Leaf> leaves_;
     std::unordered_map<std::uint64_t, std::size_t> index_;
+    struct LatticeHash {
+        std::size_t operator()(const Lattice& p) const;
+    };
+    std::unordered_map<Lattice, char, LatticeHash> corners_;
+    // Lattice points strictly between a and b on a leaf edge, in order.
+    void edgePoints(const Lattice& a, const Lattice& b, std::vector<Lattice>& out) const;
+    std::vector<Lattice> faceLattice(const Leaf& c, int d) const;
 };
 
 }  // namespace vela::mesher

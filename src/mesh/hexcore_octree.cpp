@@ -12,13 +12,6 @@ namespace {
 
 constexpr std::int64_t kIndexLimit = std::int64_t{1} << 20;
 
-struct LatticeHash {
-    std::size_t operator()(const Lattice& p) const {
-        return static_cast<std::size_t>((static_cast<std::uint64_t>(p[0]) << 42) ^
-                                        (static_cast<std::uint64_t>(p[1]) << 21) ^ static_cast<std::uint64_t>(p[2]));
-    }
-};
-
 }  // namespace
 
 Octree::Octree(const std::array<double, 3>& origin, double h0, const std::array<int, 3>& n0)
@@ -33,6 +26,76 @@ Octree::Octree(const std::array<double, 3>& origin, double h0, const std::array<
                 index_[key(0, {i, j, k})] = leaves_.size();
                 leaves_.push_back({0, {i, j, k}});
             }
+}
+
+std::size_t Octree::LatticeHash::operator()(const Lattice& p) const {
+    return static_cast<std::size_t>((static_cast<std::uint64_t>(p[0]) << 42) ^
+                                    (static_cast<std::uint64_t>(p[1]) << 21) ^ static_cast<std::uint64_t>(p[2]));
+}
+
+void Octree::indexCorners() {
+    corners_.clear();
+    corners_.reserve(leaves_.size() * 2);
+    for (const Leaf& c : leaves_) {
+        const std::int64_t s = std::int64_t{1} << (kMaxLevel - c.level);
+        for (int q = 0; q < 8; ++q)
+            corners_.emplace(
+                Lattice{(c.ijk[0] + (q & 1)) * s, (c.ijk[1] + ((q >> 1) & 1)) * s, (c.ijk[2] + (q >> 2)) * s}, 1);
+    }
+}
+
+// A point strictly inside a leaf edge is a corner of some leaf only if the
+// edge's midpoint is (the corner of a split cube is a corner of the leaf in
+// that corner of its subtree), so the subdivisions are found by bisection.
+void Octree::edgePoints(const Lattice& a, const Lattice& b, std::vector<Lattice>& out) const {
+    Lattice m;
+    for (int k = 0; k < 3; ++k) {
+        if ((a[k] + b[k]) % 2 != 0) return;
+        m[k] = (a[k] + b[k]) / 2;
+    }
+    if (m == a || m == b || !corners_.count(m)) return;
+    edgePoints(a, m, out);
+    out.push_back(m);
+    edgePoints(m, b, out);
+}
+
+std::vector<Lattice> Octree::faceLattice(const Leaf& c, int d) const {
+    const int a = d / 2, b = (a + 1) % 3, e = (a + 2) % 3;
+    const std::int64_t s = std::int64_t{1} << (kMaxLevel - c.level);
+    Lattice base{c.ijk[0] * s, c.ijk[1] * s, c.ijk[2] * s};
+    if (d % 2) base[a] += s;
+    std::array<Lattice, 4> q{base, base, base, base};
+    q[1][b] += s;
+    q[2][b] += s;
+    q[2][e] += s;
+    q[3][e] += s;
+    if (d % 2 == 0) std::swap(q[1], q[3]);  // normal -a
+    std::vector<Lattice> f;
+    for (int k = 0; k < 4; ++k) {
+        f.push_back(q[k]);
+        edgePoints(q[k], q[(k + 1) % 4], f);
+    }
+    return f;
+}
+
+void Octree::facePieces(std::size_t leaf, std::vector<Piece>& out) const {
+    out.clear();
+    std::vector<std::size_t> nb;
+    const Leaf& c = leaves_[leaf];
+    for (int d = 0; d < 6; ++d) {
+        neighbours(leaf, d, nb);
+        if (nb.empty()) {
+            out.push_back({-1, d, d, faceLattice(c, d)});
+        } else if (nb.size() == 1 && leaves_[nb[0]].level <= c.level) {
+            out.push_back({static_cast<long>(nb[0]), -1, d, faceLattice(c, d)});
+        } else {
+            for (std::size_t n : nb) {
+                std::vector<Lattice> f = faceLattice(leaves_[n], d ^ 1);
+                std::reverse(f.begin() + 1, f.end());
+                out.push_back({static_cast<long>(n), -1, d, std::move(f)});
+            }
+        }
+    }
 }
 
 std::uint64_t Octree::key(int level, const std::array<std::int64_t, 3>& ijk) const {
@@ -183,61 +246,24 @@ std::size_t Octree::refine(std::vector<char> flags, int buffer) {
 
 PolyMesh Octree::toPolyMesh(const std::vector<char>& keep, const std::vector<std::string>& patchNames,
                             const PatchOf& patchOf, std::vector<long>* cellOfLeaf) const {
+    if (corners_.empty()) throw std::logic_error("octree: indexCorners() not called");
     const std::size_t nLeaves = leaves_.size();
     std::vector<long> cell(nLeaves, -1);
     label nCells = 0;
     for (std::size_t l = 0; l < nLeaves; ++l)
         if (keep[l]) cell[l] = nCells++;
-    // Lattice points: the corners of every leaf (so that a point on an edge
-    // implies the points of the coarser subdivisions of that edge).
-    std::unordered_map<Lattice, char, LatticeHash> exists;
-    exists.reserve(nLeaves * 2);
-    auto cornerOf = [&](const Leaf& c, int q) {
-        const std::int64_t s = std::int64_t{1} << (kMaxLevel - c.level);
-        return Lattice{(c.ijk[0] + (q & 1)) * s, (c.ijk[1] + ((q >> 1) & 1)) * s, (c.ijk[2] + (q >> 2)) * s};
-    };
-    for (const Leaf& c : leaves_)
-        for (int q = 0; q < 8; ++q) exists.emplace(cornerOf(c, q), 1);
-
     std::unordered_map<Lattice, label, LatticeHash> pointId;
     std::vector<Lattice> pointLattice;
-    auto pid = [&](const Lattice& p) {
-        const auto [it, added] = pointId.emplace(p, static_cast<label>(pointLattice.size()));
-        if (added) pointLattice.push_back(p);
-        return it->second;
-    };
-    // Points strictly between a and b (lattice-aligned edge), in order.
-    std::function<void(const Lattice&, const Lattice&, std::vector<label>&)> edgePoints =
-        [&](const Lattice& a, const Lattice& b, std::vector<label>& out) {
-            Lattice m;
-            for (int k = 0; k < 3; ++k) {
-                if ((a[k] + b[k]) % 2 != 0) return;
-                m[k] = (a[k] + b[k]) / 2;
-            }
-            if (m == a || m == b || !exists.count(m)) return;
-            edgePoints(a, m, out);
-            out.push_back(pid(m));
-            edgePoints(m, b, out);
-        };
-    // The face of leaf c in direction d, outward, with its hanging points.
-    auto faceOf = [&](const Leaf& c, int d) {
-        const int a = d / 2, b = (a + 1) % 3, e = (a + 2) % 3;
-        const std::int64_t s = std::int64_t{1} << (kMaxLevel - c.level);
-        Lattice base{c.ijk[0] * s, c.ijk[1] * s, c.ijk[2] * s};
-        if (d % 2) base[a] += s;
-        std::array<Lattice, 4> q{base, base, base, base};
-        q[1][b] += s;
-        q[2][b] += s;
-        q[2][e] += s;
-        q[3][e] += s;
-        if (d % 2 == 0) std::swap(q[1], q[3]);  // normal -a
+    auto ids = [&](const std::vector<Lattice>& v) {
         std::vector<label> f;
-        for (int k = 0; k < 4; ++k) {
-            f.push_back(pid(q[k]));
-            edgePoints(q[k], q[(k + 1) % 4], f);
+        for (const Lattice& p : v) {
+            const auto [it, added] = pointId.emplace(p, static_cast<label>(pointLattice.size()));
+            if (added) pointLattice.push_back(p);
+            f.push_back(it->second);
         }
         return f;
     };
+    auto faceOf = [&](const Leaf& c, int d) { return ids(faceLattice(c, d)); };
 
     struct OutFace {
         std::vector<label> v;

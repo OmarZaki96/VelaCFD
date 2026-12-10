@@ -6,9 +6,27 @@ the same output as OpenFOAM v1912. The meshers here have no OpenFOAM
 equivalent; they are judged by mesh quality and by the solutions computed
 on their meshes.
 
-## Poly-hexcore mesher (design)
+## Poly-hexcore mesher
 
-Status: design. Nothing below is implemented yet.
+Status: experimental. Stages 1 to 3 run on the host (`vela polyHexcoreMesh`,
+dictionary `system/polyHexcoreMeshDict`); quality fixes, layers and the GPU
+paths are still to come. What is implemented:
+
+- the octree core with surface and region levels, `nCellsBetweenLevels`
+  buffer layers and 2:1 balance, written as a conformal polyMesh (a face
+  with hanging points is one polygon);
+- cut cells: lattice points are classed fluid or solid from
+  `locationInMesh` and the parity of surface crossings along cube edges;
+  points closer to the surface than `snapFraction` of an edge move onto it,
+  so no sliver is cut off; each cube face keeps its fluid part, and the
+  wall polygons close each cut cell (one cell per connected fluid part);
+- agglomeration of cut pieces under `minVolumeFraction` of their cube, or
+  inverted, into the neighbour across the largest face; two faces left
+  between the same pair of cells are joined, or the cells merged.
+
+Known limits: thin or open parts of a surface (motorBike's mud guards) still
+give some inverted face pyramids and skewed wall faces; `cutCells false`
+writes the staircase core only.
 
 `vela polyHexcoreMesh` builds a mesh for the volume inside or outside a set of
 closed triangulated surfaces:
