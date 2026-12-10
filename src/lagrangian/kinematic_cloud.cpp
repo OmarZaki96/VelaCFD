@@ -2790,7 +2790,9 @@ void KinematicCloud::readProperties() {
         const io::Dictionary& cd = sm.subDict(pim + "Coeffs");
         if (cd.getOrDefault<bool>("writeToFile", false)) {
             if (!transient_) {
-                io::notices().ignored(cd, "writeToFile", "the patch interaction file of a steady cloud is not written yet");
+                io::notices().ignored(cd, "writeToFile",
+                                      "the patch interaction file of a steady cloud is not written (OpenFOAM v1912 "
+                                      "stops with \"File pointer not allocated\" at the second evolve)");
             } else {
                 interactionFile_ = case_.dir() + "/postProcessing/lagrangian/" + name_ +
                                    "/patchInteractionModel/" +

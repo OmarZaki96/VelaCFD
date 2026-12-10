@@ -88,7 +88,8 @@ moves through it. Supported:
   default to 1 and 0) or `none`, with `writeToFile yes` writing the
   per-step fate table
   `postProcessing/lagrangian/<cloud>/patchInteractionModel/<start>/<model>.dat`
-  (transient clouds); parcels
+  (transient clouds: OpenFOAM v1912 stops at a steady cloud's second
+  evolve with it, so VelaCFD reports it as ignored there); parcels
   reaching a non-wall patch without a rule leave the domain, as in
   OpenFOAM (and are counted as escaped by the system even when a local
   rule rebounds them, as OpenFOAM does);
