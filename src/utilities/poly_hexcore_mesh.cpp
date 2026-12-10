@@ -222,8 +222,8 @@ struct EdgeKeyHash {
 
 struct CutStats {
     std::set<mesher::Lattice> unsnap;  // on points of cubes that could not be cut
-    std::size_t pockets = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0, unmatched = 0,
-                merged = 0, agglomerated = 0, joined = 0;
+    std::size_t pockets = 0, splitWalls = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0,
+                unmatched = 0, merged = 0, agglomerated = 0, joined = 0;
 };
 
 // Crossings of the segment a-b with the surface: parameters t in (0, 1)
@@ -922,6 +922,23 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         for (label c = 0; c < nCellsOut; ++c)
             cEst[static_cast<std::size_t>(c)] =
                 mul(1.0 / std::max(1, nf[static_cast<std::size_t>(c)]), cEst[static_cast<std::size_t>(c)]);
+        // Volume-weighted centres, as checkMesh's: the face pyramids are
+        // tested from them.
+        {
+            std::vector<D3> cc(static_cast<std::size_t>(nCellsOut), D3{0, 0, 0});
+            std::vector<double> cv(static_cast<std::size_t>(nCellsOut), 0.0);
+            for (std::size_t i = 0; i < out.size(); ++i)
+                for (int side = 0; side < 2; ++side) {
+                    const label c = side ? out[i].nei : out[i].own;
+                    if (c < 0) continue;
+                    const auto k = static_cast<std::size_t>(c);
+                    const double pv = (side ? -1.0 : 1.0) * dot(fa[i], sub(fc[i], cEst[k])) / 3.0;
+                    cv[k] += pv;
+                    cc[k] = add(cc[k], mul(pv, add(mul(0.75, fc[i]), mul(0.25, cEst[k]))));
+                }
+            for (std::size_t k = 0; k < cc.size(); ++k)
+                if (cv[k] > 0) cEst[k] = mul(1.0 / cv[k], cc[k]);
+        }
         std::vector<double> vol(static_cast<std::size_t>(nCellsOut), 0.0);
         std::vector<char> inverted(static_cast<std::size_t>(nCellsOut), 0);
         for (std::size_t i = 0; i < out.size(); ++i) {
@@ -952,8 +969,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             const auto k = static_cast<std::size_t>(c);
             // Inverted pieces merge in the first passes only: a merged cell
             // can stay non-convex, and must not keep growing.
-            if (isCut[k] && bestNbr[k] >= 0 && ((inverted[k] && pass < 3) || vol[k] < minVolumeFraction * refVol[k]))
-                order.push_back(c);
+            const bool small = vol[k] < minVolumeFraction * refVol[k];
+            const bool grow = inverted[k] && bestNbr[k] >= 0 &&
+                              (pass < 3 || vol[k] + vol[static_cast<std::size_t>(bestNbr[k])] < 1.5 * refVol[k]);
+            if (isCut[k] && bestNbr[k] >= 0 && (grow || small)) order.push_back(c);
         }
         std::sort(order.begin(), order.end(), [&](label x, label y) {
             return std::tie(vol[static_cast<std::size_t>(x)], x) < std::tie(vol[static_cast<std::size_t>(y)], y);
@@ -972,6 +991,98 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
         if (nMerge == 0) break;
         applyMerge(rep);
+    }
+    // A wall face whose pyramid from the cell centre is inverted (a wall
+    // loop folding around a thin part of the surface) is split along a
+    // diagonal into two faces whose pyramids are not, recursively.
+    {
+        auto faceGeom = [&](const std::vector<label>& v, D3& fcOut, D3& faOut) {
+            D3 avg{0, 0, 0};
+            for (label q : v) avg = add(avg, points[static_cast<std::size_t>(q)]);
+            avg = mul(1.0 / static_cast<double>(v.size()), avg);
+            D3 area{0, 0, 0}, cen{0, 0, 0};
+            double wsum = 0;
+            for (std::size_t k = 0; k < v.size(); ++k) {
+                const D3& p0 = points[static_cast<std::size_t>(v[k])];
+                const D3& p1 = points[static_cast<std::size_t>(v[(k + 1) % v.size()])];
+                const D3 n = cross(sub(p0, avg), sub(p1, avg));
+                const double w = std::sqrt(dot(n, n));
+                area = add(area, mul(0.5, n));
+                cen = add(cen, mul(w, mul(1.0 / 3.0, add(add(p0, p1), avg))));
+                wsum += w;
+            }
+            fcOut = wsum > 0 ? mul(1.0 / wsum, cen) : avg;
+            faOut = area;
+        };
+        std::vector<D3> fc(out.size()), fa(out.size());
+        std::vector<D3> cEst(static_cast<std::size_t>(nCellsOut), D3{0, 0, 0});
+        std::vector<int> nf(static_cast<std::size_t>(nCellsOut), 0);
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            faceGeom(out[i].v, fc[i], fa[i]);
+            for (label c : {out[i].own, out[i].nei})
+                if (c >= 0) {
+                    cEst[static_cast<std::size_t>(c)] = add(cEst[static_cast<std::size_t>(c)], fc[i]);
+                    ++nf[static_cast<std::size_t>(c)];
+                }
+        }
+        for (std::size_t k = 0; k < cEst.size(); ++k) cEst[k] = mul(1.0 / std::max(1, nf[k]), cEst[k]);
+        std::vector<D3> cc(cEst.size(), D3{0, 0, 0});
+        std::vector<double> cv(cEst.size(), 0.0);
+        for (std::size_t i = 0; i < out.size(); ++i)
+            for (int side = 0; side < 2; ++side) {
+                const label c = side ? out[i].nei : out[i].own;
+                if (c < 0) continue;
+                const auto k = static_cast<std::size_t>(c);
+                const double pv = (side ? -1.0 : 1.0) * dot(fa[i], sub(fc[i], cEst[k])) / 3.0;
+                cv[k] += pv;
+                cc[k] = add(cc[k], mul(pv, add(mul(0.75, fc[i]), mul(0.25, cEst[k]))));
+            }
+        for (std::size_t k = 0; k < cc.size(); ++k) cc[k] = cv[k] > 0 ? mul(1.0 / cv[k], cc[k]) : cEst[k];
+        auto positive = [&](const std::vector<label>& v, const D3& centre) {
+            D3 c, a;
+            faceGeom(v, c, a);
+            return dot(a, sub(c, centre)) > 0;
+        };
+        // Splits v into pieces with positive pyramids; false if it cannot.
+        std::function<bool(const std::vector<label>&, const D3&, std::vector<std::vector<label>>&)> split =
+            [&](const std::vector<label>& v, const D3& centre, std::vector<std::vector<label>>& parts) {
+                if (positive(v, centre)) {
+                    parts.push_back(v);
+                    return true;
+                }
+                const std::size_t n = v.size();
+                if (n < 4) return false;
+                for (std::size_t a = 0; a < n; ++a)
+                    for (std::size_t b = a + 2; b < n; ++b) {
+                        if (a == 0 && b == n - 1) continue;
+                        std::vector<label> p1(v.begin() + static_cast<long>(a), v.begin() + static_cast<long>(b) + 1);
+                        std::vector<label> p2(v.begin() + static_cast<long>(b), v.end());
+                        p2.insert(p2.end(), v.begin(), v.begin() + static_cast<long>(a) + 1);
+                        std::vector<std::vector<label>> trial;
+                        if (split(p1, centre, trial) && split(p2, centre, trial)) {
+                            parts.insert(parts.end(), trial.begin(), trial.end());
+                            return true;
+                        }
+                    }
+                return false;
+            };
+        const std::size_t n0 = out.size();
+        for (std::size_t i = 0; i < n0; ++i) {
+            if (out[i].nei >= 0 || out[i].patch < 6 || out[i].v.size() < 4) continue;
+            const D3& centre = cc[static_cast<std::size_t>(out[i].own)];
+            if (dot(fa[i], sub(fc[i], centre)) > 0) continue;
+            std::vector<std::vector<label>> parts;
+            if (!split(out[i].v, centre, parts)) continue;
+            const OutFace f = out[i];
+            for (std::size_t k = 0; k < parts.size(); ++k) {
+                OutFace t{parts[k], f.own, -1, f.patch};
+                if (k == 0)
+                    out[i] = std::move(t);
+                else
+                    out.push_back(std::move(t));
+            }
+            ++stats.splitWalls;
+        }
     }
     std::sort(out.begin(), out.end(), [](const OutFace& p, const OutFace& q) {
         const bool pi = p.nei >= 0, qi = q.nei >= 0;
@@ -1253,6 +1364,7 @@ int runPolyHexcoreMesh(const std::vector<std::string>& args) {
             if (st.joined) std::cout << ", " << st.joined << " face pairs joined";
             if (st.merged) std::cout << ", " << st.merged << " merges of cells sharing two faces";
             if (st.pockets) std::cout << ", " << st.pockets << " uncut cubes kept behind the surfaces";
+            if (st.splitWalls) std::cout << ", " << st.splitWalls << " folded wall faces split";
             if (st.unmatched) std::cout << ", " << st.unmatched << " unmatched faces made walls";
             std::cout << "\n";
         } else {
