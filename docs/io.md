@@ -52,8 +52,16 @@ c.writeParaViewStub();                        // <case>.foam for ParaView
   `$WM_PROJECT_DIR/etc`, with a built-in `caseDicts/setConstraintTypes`),
   `#remove`, `#inputMode merge|overwrite|protect|error`.
 - `#includeFunc` / `#includeModel` are ignored with a warning (function objects
-  are not implemented yet). `#calc` and `#codeStream` need run-time
-  compilation and are rejected with a message asking for a literal value.
+  are not implemented yet). `#calc` is rejected with a message asking for a
+  literal value.
+- `#codeStream { codeInclude ...; localCode ...; code ...; }` compiles its
+  code (with `$var` / `${var}` expanded, scalars at the stream precision)
+  against VelaCFD's OpenFOAM-style interface (docs/coded.md), runs it, and
+  reads what it writes to `os`: inside an entry as the entry's value (up to
+  the first `;`), at keyword level as entries. Scalars are written at the
+  stream precision (controlDict's `writePrecision` where the case's Time
+  sets it, as blockMesh), lists as OpenFOAM writes them. The library goes to
+  `<case>/dynamicCode/codeStream_<hash>`.
 - `#eval{ ... }`, `#eval "..."` and `#eval #{ ... #}` evaluate a scalar
   expression: `+ - * / % ^`, parentheses, `$var` / `${var}` substitution and
   the functions `sin cos tan asin acos atan atan2 sinh cosh tanh sqrt cbrt exp
