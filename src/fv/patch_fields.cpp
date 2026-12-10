@@ -649,6 +649,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "cyclic",
             "fixedJump",
             "uniformJump",
+            "swirlFanVelocity",
             "fan",
             "porousBafflePressure",
             "fanPressure",
@@ -769,12 +770,26 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                                   : t == "fan"         ? J::Kind::fan
                                                        : J::Kind::porousBafflePressure;
                 return std::make_unique<J>(ctx, patchi, spec, k);
+            } else if constexpr (std::is_same_v<T, Vec3>) {
+                using J = JumpCyclicVectorPatchField;
+                if (t == "fixedJump") return std::make_unique<J>(ctx, patchi, spec, J::Kind::fixedJump);
+                if (t == "uniformJump") return std::make_unique<J>(ctx, patchi, spec, J::Kind::uniformJump);
+                io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on vector fields is not available (v1912 "
+                                             "defines it for scalar fields only)");
             } else {
                 io::refuse("jumpCyclic", "patch " + p.name + ": " + t + " on " + rankName(FieldTraits<T>::nComponents) +
-                                             " fields is not implemented (scalar fields only)");
+                                             " fields is not implemented (scalar and vector fields only)");
             }
         }
-        if (t == "fixedJumpAMI" || t == "uniformJumpAMI" || t == "swirlFanVelocity" || t == "activeBaffleVelocity" ||
+        if (t == "swirlFanVelocity") {
+            if constexpr (std::is_same_v<T, Vec3>) {
+                return std::make_unique<JumpCyclicVectorPatchField>(ctx, patchi, spec,
+                                                                    JumpCyclicVectorPatchField::Kind::swirlFan);
+            } else {
+                wrongRank<T>(t, p, "vector");
+            }
+        }
+        if (t == "fixedJumpAMI" || t == "uniformJumpAMI" || t == "activeBaffleVelocity" ||
             t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }

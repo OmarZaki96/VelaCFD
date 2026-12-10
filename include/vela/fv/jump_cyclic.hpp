@@ -68,6 +68,44 @@ private:
     double rpm_ = 0, dm_ = 0;
 };
 
+// Vector jump cyclics: fixedJump and uniformJump on vector fields, and
+// swirlFanVelocity (a fixedJump whose jump is the tangential velocity a fan
+// of the given rpm and efficiency gives the flow from the pressure jump
+// across it). As OpenFOAM v1912's segregated vector solve, the jump enters
+// the equation as a source only (its updateInterfaceMatrix never sees the
+// original field), so the residual normalisation has no shift.
+class JumpCyclicVectorPatchField : public CoupledPatchField<Vec3> {
+public:
+    enum class Kind { fixedJump, uniformJump, swirlFan };
+    JumpCyclicVectorPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec, Kind kind);
+
+    Kind kind() const { return kind_; }
+    bool owner() const { return owner_; }
+    label neighbourPatch() const { return nbrPatch_; }
+
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    // Owner only: as JumpCyclicPatchField's, per vector.
+    void applyToGhosts(Vec3* internal) const;
+    // Owner only: b += a_f jumpEff_f (component cmpt) on the pair's rows.
+    void addJumpSource(const linalg::LduMatrix& A, int cmpt, scalar* b) const;
+    const Array<Vec3>& jump() const { return jump_; }
+
+private:
+    void calcSwirlFanJump();
+
+    Kind kind_;
+    bool owner_ = false;
+    label nbrPatch_ = -1;
+    label nbrCstart_ = 0;
+    Array<Vec3> jump_;
+    std::unique_ptr<Function1<Vec3>> table_;   // uniformJump
+    std::unique_ptr<Function1<scalar>> rpm_;   // swirlFanVelocity
+    std::string phiName_ = "phi", pName_ = "p", rhoName_ = "rho";
+    Vec3 origin_{};
+    double rEff_ = 0, fanEff_ = 1, rInner_ = 0, rOuter_ = 0;
+    bool useRealRadius_ = false;
+};
+
 // The owner patches of the field's jump cyclics; empty for other fields.
 // validate: check that both patches of each pair are jump cyclics of the
 // same type (OpenFOAM fails otherwise).
