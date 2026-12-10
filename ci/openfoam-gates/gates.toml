@@ -118,6 +118,13 @@ script = "tests/combustion/fire_validation.sh"
 estimate = 71
 
 [[gate]]
+name = "pyrolysis"
+title = "Pyrolysis region (fireFoam reactingOneDim) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/combustion/pyrolysis_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -196,6 +203,20 @@ shard = "utilities"
 script = "tests/utilities/openfoam_validation.sh"
 env = { VELA_SKIP_CASES = "^(tutorials|patchTypes|sources|decompose|map|checkMesh|foamToVTK|topoSet|createPatch|blockMesh|subsetMesh|changeDictionary|splitMeshRegions|createBaffles|transformPoints|extrudeMesh|refineMesh)$" }
 estimate = 1370
+
+[[gate]]
+name = "meshConversion"
+title = "Mesh converter and field pre-processing (boxTurb, applyBoundaryLayer, engineSwirl, wallFunctionTable, foamUpgradeCyclics, setExprFields, setExprBoundaryFields, mapFieldsPar, PDRsetFields) validation against OpenFOAM (gmsh, Fluent 2-D/3-D, I-DEAS, Netgen, TetGen, Adventure, PLOT3D, GAMBIT, CFX-4, STAR-CD, VTK, AVL/FIRE, ANSYS, KIVA, dat, foamMeshToFluent, foamToFireMesh, foamToStarMesh, writeMeshObj)"
+shard = "utilities"
+script = "tests/utilities/mesh_conversion_validation.sh"
+estimate = 40
+
+[[gate]]
+name = "thermoUtilities"
+title = "Thermophysical utilities validation against OpenFOAM (adiabaticFlameT, equilibriumFlameT, ...)"
+shard = "utilities"
+script = "tests/utilities/thermo_utilities_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "fvOptions"
@@ -349,7 +370,7 @@ name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_validation.sh"
-estimate = 150
+estimate = 200
 
 [[gate]]
 name = "spray"
@@ -387,8 +408,22 @@ script = "tests/multiphase/potential_free_surface_dym_openfoam_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "waves"
+title = "Wave generation (waveModels, waveMaker, mangroves) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/multiphase/waves_openfoam_validation.sh"
+estimate = 900
+
+[[gate]]
 name = "twoPhaseTransport"
 title = "Per-phase transport (compressibleInterFoam twoPhaseTransport)"
 shard = "multiphase-a"
 script = "tests/multiphase/two_phase_transport_openfoam_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "overRho"
+title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/compressible/overset_validation.sh"
+estimate = 240
