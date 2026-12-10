@@ -341,11 +341,6 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         }
         if (lts_) {
             if (parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
-            for (const auto& pp : polyMesh_->patches)
-                if (pp.type == "cyclicACMI" || pp.type == "cyclicPeriodicAMI")
-                    io::refuse("localEulerAMI",
-                               "local time stepping (localEuler) with cyclicACMI and cyclicPeriodicAMI patches (" +
-                                   pp.name + ") is not implemented yet");
             log_ << "Using LTS\n";
             fillArray(rDeltaT_, ctx.nCells(), scalar(1));
             rDeltaTField_ = std::make_unique<fv::volScalarField>(ctx, "rDeltaT", scalar(1), "calculated");

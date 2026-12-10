@@ -219,9 +219,17 @@ struct Coupling {
         bool moveOut = false;       // the neighbour half is transformed or separated
         bool moveIn = false;        // this half is
         const Tensor* R = nullptr;  // rotation (neighbour -> this side), or none
+        // A pair split between processes: the faces each local face
+        // overlaps, numbered over every process's faces of the other half.
+        const Couplings::SplitAmi* split = nullptr;
+        bool isA = false;     // this half is the split pair's patchA
+        label first = 0;      // position of this half's first local face in the split lists
+        label nbrOffset = 0;  // subtracted from a donor face to index the gathered other half
     };
     std::vector<Ami> amis;
     const Couplings* couplings = nullptr;
+    const label* owner = nullptr;  // the mesh's face owners
+    label m_owner(label f) const { return owner[f]; }
     const std::vector<parallel::ProcessorPatch>* procs = nullptr;
     const Vec3* fc = nullptr;
     bool global = false;
@@ -247,17 +255,37 @@ struct Coupling {
         // order, with a face update at the face of the same index on the
         // pair's owner half (v1912 names the owner's face on both halves);
         // faces below lowWeightCorrection take their own cell's information.
+        // cyclicACMI faces without overlap receive nothing; a pair split
+        // between processes first gathers the other half's faces from every
+        // process (in process order; collective).
         for (const Ami& a : amis) {
             if (a.moveOut)
                 for (label k = 0; k < a.nbrSize; ++k) faces[a.nbrStart + k].leaveDomain(centre(a.nbrStart + k));
             std::vector<Info> recv(static_cast<std::size_t>(a.size));
             const Couplings& cpl = *couplings;
-            for (label i = 0; i < a.size; ++i) {
+            if (a.split) {
+                std::vector<Info> local(faces.begin() + a.nbrStart, faces.begin() + a.nbrStart + a.nbrSize);
+                const std::vector<Info> other = parallel::allGathervOf(local);
+                const Couplings::SplitAmi& sp = *a.split;
+                for (label i = 0; i < a.size; ++i) {
+                    const label q = a.first + i;
+                    Info& x = recv[static_cast<std::size_t>(i)];
+                    if (sp.ownCell[q]) {
+                        x = cells[m_owner(a.start + i)];
+                        continue;
+                    }
+                    for (label k = sp.donorOffsets[q]; k < sp.donorOffsets[q + 1]; ++k) {
+                        const Info& y = other[static_cast<std::size_t>(sp.donorFaces[k] - a.nbrOffset)];
+                        if (y.valid()) faceUpdate(x, a.ownerStart + i, y);
+                    }
+                }
+            }
+            for (label i = 0; !a.split && i < a.size; ++i) {
                 const label g = a.ghostStart + i;
                 const label k0 = cpl.donorOffsets[g], k1 = cpl.donorOffsets[g + 1];
                 Info& x = recv[static_cast<std::size_t>(i)];
                 if (k1 - k0 == 1 && cpl.donorFaces[k0] < 0) {
-                    x = cells[cpl.donorCells[k0]];
+                    if (cpl.donorWeights[k0] != 0) x = cells[cpl.donorCells[k0]];
                     continue;
                 }
                 for (label k = k0; k < k1; ++k) {
@@ -322,6 +350,7 @@ Coupling makeCoupling(const PolyMesh& m, const std::vector<parallel::ProcessorPa
     Coupling cp;
     cp.procs = &procs;
     cp.couplings = couplings;
+    cp.owner = m.owner.data();
     cp.global = parallel::nRanks() > 1;
     label nProc = 0;
     for (const auto& p : m.patches) {
@@ -333,16 +362,15 @@ Coupling makeCoupling(const PolyMesh& m, const std::vector<parallel::ProcessorPa
                 if (m.patches[j].name == p.coupling.neighbourPatch) nbr = static_cast<label>(j);
             if (nbr < 0) throw std::runtime_error("smooth: cyclic " + p.name + " has no neighbour patch");
             cp.cyclics.push_back({p.start, p.size, m.patches[static_cast<std::size_t>(nbr)].start});
-        } else if (p.type == "cyclicAMI" && couplings) {
+        } else if ((p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI") && couplings) {
             const std::size_t pi = static_cast<std::size_t>(&p - m.patches.data());
+            const Couplings::SplitAmi* split = nullptr;
             for (const auto& sp : couplings->splitAmi)
-                if (sp.patchA == static_cast<label>(pi) || sp.patchB == static_cast<label>(pi))
-                    throw std::runtime_error("local time stepping with the cyclicAMI " + p.name +
-                                             " split between processors is not supported yet");
+                if (sp.patchA == static_cast<label>(pi) || sp.patchB == static_cast<label>(pi)) split = &sp;
             label nbr = -1;
             for (std::size_t j = 0; j < m.patches.size(); ++j)
                 if (m.patches[j].name == p.coupling.neighbourPatch) nbr = static_cast<label>(j);
-            if (nbr < 0) throw std::runtime_error("smooth: cyclicAMI " + p.name + " has no neighbour patch");
+            if (nbr < 0) throw std::runtime_error("smooth: " + p.type + " " + p.name + " has no neighbour patch");
             const Patch& nb = m.patches[static_cast<std::size_t>(nbr)];
             const auto moves = [](const Patch& q) {
                 return q.coupling.transform == "rotational" || q.coupling.transform == "translational";
@@ -356,9 +384,19 @@ Coupling makeCoupling(const PolyMesh& m, const std::vector<parallel::ProcessorPa
             a.ownerStart = static_cast<label>(pi) < nbr ? p.start : nb.start;
             a.moveOut = moves(nb);
             a.moveIn = moves(p);
-            if (p.size > 0) {
+            if (p.size > 0 && a.ghostStart >= 0) {
                 const label t = couplings->ghostTransform[static_cast<std::size_t>(a.ghostStart)];
                 if (t >= 0 && p.coupling.transform == "rotational") a.R = &couplings->transforms[t];
+            }
+            if (split) {
+                a.split = split;
+                a.isA = split->patchA == static_cast<label>(pi);
+                const int me = parallel::myRank();
+                label nA = 0;
+                for (label n : split->facesA) nA += n;
+                // Local positions: patchA's faces, then patchB's.
+                a.first = a.isA ? 0 : split->facesA[static_cast<std::size_t>(me)];
+                a.nbrOffset = a.isA ? nA : 0;
             }
             cp.amis.push_back(a);
         } else if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI") {

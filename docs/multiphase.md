@@ -97,6 +97,9 @@ its source.
   face it overlaps on the other half (changed or not), in AMI order; for a
   translational or rotational AMI the sweep origins of the sending half
   are moved relative to its face centres in place, as v1912 does.
+  cyclicACMI and cyclicPeriodicAMI patches work the same way (an
+  uncovered ACMI face receives nothing), and a cyclicAMI pair split between
+  processors gathers the other half's faces from every processor.
 - **cyclicAMI patches** (as v1912): MULES limits each AMI half with its
   own cell's factor only (the halves are not synchronised), and the
   flux-correction term (ddtCorr) is left out on AMI faces.
@@ -149,8 +152,7 @@ its source.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
   within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
   non-rotating rotor wall, so there is no reference to validate against.
-- `backward`, and local time stepping with cyclicACMI or cyclicPeriodicAMI
-  patches (`localEulerAMI`; cyclicAMI works).
+- `backward`.
 - Non-Newtonian phase transport models.
 - Function objects that need the two-phase stress or density: `forces`,
   `forceCoeffs`, `wallShearStress`, `yPlus`, `scalarTransport`, `pressure`.

@@ -231,13 +231,6 @@ void InterSolver::checkSupport() {
                                            "default) in interFoam cases (backward is not implemented)");
     }
     if (lts_ && parallel::nRanks() > 1) ltsProcs_ = parallel::processorPatches(*polyMesh_, case_.meshExtras());
-    if (lts_) {
-        for (const auto& pp : polyMesh_->patches)
-            if (pp.type == "cyclicACMI" || pp.type == "cyclicPeriodicAMI")
-                io::refuse("localEulerAMI",
-                           "local time stepping (localEuler) with cyclicACMI and cyclicPeriodicAMI patches (" +
-                               pp.name + ") is not implemented yet");
-    }
     // Function objects that assume a single fluid (kinematic pressure,
     // one viscosity) would give wrong numbers.
     if (const io::Dictionary* fos = case_.control().dict.findDict("functions")) {

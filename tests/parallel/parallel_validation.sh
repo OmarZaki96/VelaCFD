@@ -289,6 +289,48 @@ done
 fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
 cases+=("ductLTS rhoPimpleFoam 20 2_2_1 4 U p T rho phi k epsilon nut alphat rDeltaT")
 cases+=("ductLTS rhoPimpleFoam 20 2_1_1 2 U p T rho phi k epsilon nut alphat rDeltaT")
+# The same local time stepping across a cyclicAMI (the two-block laminar
+# cavity of tests/compressible/openfoam_validation.sh's cavityAMILTS): cut
+# at the AMI (each half on its own processor) and along it (each half split
+# between two), so the AMI transfer of the rDeltaT smoothing gathers the
+# neighbour half's faces from other processors.
+c="$WORK/cavityAMILTS"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/cavity" "$c"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$c/constant/turbulenceProperties"
+fd -entry functions -remove "$c/system/controlDict" || true
+rm -f "$c"/0/k "$c"/0/epsilon "$c"/0/omega "$c"/0/nut "$c"/0/alphat
+tight "$c" p pFinal '"rho.*"' '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+cat > "$c/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0 0 0) (0.5 0 0) (0.5 1 0) (0 1 0) (0 0 0.1) (0.5 0 0.1) (0.5 1 0.1) (0 1 0.1)
+           (0.5 0 0) (1 0 0) (1 1 0) (0.5 1 0) (0.5 0 0.1) (1 0 0.1) (1 1 0.1) (0.5 1 0.1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (12 20 1) simpleGrading (1 1 1)
+         hex (8 9 10 11 12 13 14 15) (9 17 1) simpleGrading (1 1 1) );
+edges ();
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2) (11 15 14 10)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (9 10 14 13) (0 1 5 4) (8 12 13 9)); }
+    amiA { type cyclicAMI; neighbourPatch amiB; transform noOrdering; faces ((1 2 6 5)); }
+    amiB { type cyclicAMI; neighbourPatch amiA; transform noOrdering; faces ((8 11 15 12)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7) (8 11 10 9) (12 13 14 15)); }
+);
+DICT
+for f in U p T; do
+    for a in amiA amiB; do fd -entry "boundaryField/$a" -add "{ type cyclicAMI; }" "$c/0/$f"; done
+done
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -add 0.1 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTSmoothingCoeff -add 0.05 "$c/system/fvSolution"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+cases+=("cavityAMILTS rhoPimpleFoam 20 2_1_1 2 U p T rho phi rDeltaT")
+cases+=("cavityAMILTS rhoPimpleFoam 20 1_2_1 2 U p T rho phi rDeltaT")
 # Two-phase (interFoam) cases: the laminar damBreak cut through the water
 # column and the interface, its RAS variant (kEpsilon, wall functions), and
 # capillaryRise, whose contact-angle walls and interface are split between

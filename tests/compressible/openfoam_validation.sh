@@ -521,6 +521,56 @@ fd -entry endTime -set 20 "$c/system/controlDict"
 fd -entry writeInterval -set 20 "$c/system/controlDict"
 cases+=("cavityAMILTS rhoPimpleFoam 20 U p T rho phi rDeltaT")
 
+# The same local time stepping through cyclicACMI (oscillatingInletACMI2D
+# mesh, made static) and rotational cyclicPeriodicAMI patches
+# (oscillatingInletPeriodicAMI2D mesh moved to t = 0.1, then static), as a
+# laminar air channel. The smoothing waves do not cross AMI faces at the
+# start (v1912 cyclicAMI coupled() is false), uncovered ACMI faces never
+# receive a value. U and h are linear: limitedLinear on the nearly uniform
+# h of this flow flips on round-off gradients.
+rhoAmiMesh() {  # tutorial; run in the case (meshing step)
+    local c=$PWD
+    blockMesh || return 1
+    if [ -f system/createBafflesDict ]; then
+        rm -rf "${c:?}/0"
+        topoSet -constant && createBaffles -overwrite && cp -r 0.orig 0 || return 1
+    fi
+    if [ "$1" = oscillatingInletPeriodicAMI2D ]; then
+        fd -entry endTime -set 0.1 system/controlDict
+        fd -entry writeInterval -set 0.1 system/controlDict
+        LD_PRELOAD="$PRELOAD" moveDynamicMesh || return 1
+        cp 0.1/polyMesh/points constant/polyMesh/points
+        rm -rf "${c:?}"/0.[0-9]*
+    fi
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh staticFvMesh;\n' \
+        > constant/dynamicMeshDict
+    python3 "$HERE/rho_channel_variant.py" . "$WORK/cavityAMILTS" || return 1
+    fd -entry 'divSchemes/div(phi,U)' -set "Gauss linear" system/fvSchemes
+    fd -entry 'divSchemes/div(phi,h)' -set "Gauss linear" system/fvSchemes
+    for k in '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'; do
+        fd -entry "solvers/$k/solver" -set PBiCGStab system/fvSolution
+        fd -entry "solvers/$k/preconditioner" -set DILU system/fvSolution
+        fd -entry "solvers/$k/smoother" -remove system/fvSolution || true
+    done
+    fd -entry application -set rhoPimpleFoam system/controlDict
+    fd -entry startFrom -set startTime system/controlDict
+    fd -entry startTime -set 0 system/controlDict
+    fd -entry deltaT -set 1 system/controlDict
+    fd -entry endTime -set 20 system/controlDict
+    fd -entry writeControl -set timeStep system/controlDict
+    fd -entry writeInterval -set 20 system/controlDict
+    fd -entry adjustTimeStep -set no system/controlDict
+    fd -entry writePrecision -set 12 system/controlDict
+    fd -entry functions -remove system/controlDict || true
+}
+rhoAmiChannel() {  # name tutorial
+    newCase "$TUT/incompressible/pimpleFoam/RAS/$2" "$WORK/$1"
+    meshCmd[$1]="rhoAmiMesh $2"
+    cases+=("$1 rhoPimpleFoam 20 U p T rho phi rDeltaT")
+}
+rhoAmiChannel channelACMILTS oscillatingInletACMI2D
+rhoAmiChannel channelPeriodicAMILTS oscillatingInletPeriodicAMI2D
+
 # outletMachNumberPressure on the compressible T-junction (k-epsilon,
 # uniformTotalPressure inlet, adjustable time step): outlet2 choked at
 # M = 0.05 with relax 0.1, outlet1 from the nozzle relation with

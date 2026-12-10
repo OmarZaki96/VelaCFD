@@ -149,10 +149,13 @@ of each cell from `maxCo` (and, transonic, the psi flux), limited by
 read on a restart. Cyclic patches and decomposed runs (processor,
 processorCyclic) are supported: the smoothing wave crosses them in
 OpenFOAM's order, and the damping also applies to the boundary values (as
-v1912's whole-field `max`). Not with AMI patches. Gated decomposed
+v1912's whole-field `max`). cyclicAMI, cyclicACMI and cyclicPeriodicAMI
+patches too, as v1912's FaceCellWave (an AMI face starts unchanged; an
+uncovered ACMI face receives nothing), also with an AMI pair split between
+processors. Gated decomposed
 (`tests/parallel/parallel_validation.sh`: ductLTS on 2 and 4 ranks,
-forwardStepLTS for rhoCentralFoam on 4, ~1e-11 against OpenFOAM's
-decomposed runs).
+forwardStepLTS for rhoCentralFoam on 4, cavityAMILTS cut at and along its
+AMI, ~1e-9..1e-11 against OpenFOAM's decomposed runs).
 
 ### Moving meshes
 
@@ -178,11 +181,7 @@ see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
 
 ## Not yet supported
 
-Refused by name until implemented: local time stepping with cyclicACMI or
-cyclicPeriodicAMI patches (`localEulerAMI`; cyclicAMI works, as in
-v1912's FaceCellWave the smoothing crosses it from the faces whose cells
-changed, and a cyclicAMI pair split between processors stops the run).
-On moving meshes: other
+Refused by name until implemented, on moving meshes: other
 than Euler time schemes, local time stepping, the transonic pressure
 equation and `compressible::alphatJayatillekeWallFunction`;
 rhoSimpleFoam and the buoyant solvers refuse moving meshes.
@@ -215,6 +214,8 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | ductLTS | rhoPimpleFoam | angledDuctLTS: `localEuler`, k-epsilon, explicit porosity, 20 iterations; also compares rDeltaT |
 | ductLTSTransonic | rhoPimpleFoam | the same with the transonic formulation, rDeltaT damping and maxDeltaT |
 | cavityAMILTS | rhoPimpleFoam | the laminar cavity in two blocks joined by a non-conformal cyclicAMI pair, `localEuler` with rDeltaT smoothing across it; also compares rDeltaT |
+| channelACMILTS | rhoPimpleFoam | a laminar air channel on the oscillatingInletACMI2D mesh (static), `localEuler` with rDeltaT smoothing across its cyclicACMI pair (uncovered faces receive nothing); also compares rDeltaT |
+| channelPeriodicAMILTS | rhoPimpleFoam | the same on the oscillatingInletPeriodicAMI2D mesh moved to t = 0.1 (rotational cyclicPeriodicAMI, static) |
 | cavityJayatilleke | rhoPimpleFoam | `compressible::alphatJayatillekeWallFunction` on heated and cooled walls (30 m/s lid, y+ 4..15), nutUSpaldingWallFunction lid |
 | squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
 | squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |
