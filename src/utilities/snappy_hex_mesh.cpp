@@ -122,6 +122,7 @@ struct Shape {
     std::vector<std::array<label, 3>> tf;
     std::vector<label> treg;
     std::vector<std::string> regionNames;
+    std::vector<std::string> regionUserNames;  // geometry regions { r { name n; } } ("" if unset)
     double tol = 1e-14;            // intersection tolerance (indexedOctree perturbTol)
     // Uniform bucket grid over the triangles (search acceleration only: a
     // query returns every triangle whose padded box meets the segment's
@@ -1796,8 +1797,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             io::refuse(kTool, "debug flags");
         // writeFlags: noRefinement skips the refinement data (cellLevel,
         // pointLevel, level0Edge, surfaceIndex); layerSets keeps the sets
-        // directory. scalarLevels is not ported.
-        bool writeRefinement = true, keepSets = false;
+        // directory; scalarLevels writes the levels as fields.
+        bool writeRefinement = true, keepSets = false, writeLevels = false;
         if (dict.found("writeFlags")) {
             for (const auto& tok : dict.lookupStream("writeFlags")) {
                 if (tok.isPunct()) continue;
@@ -1809,7 +1810,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 else if (w == "mesh" || w == "layerFields")
                     continue;
                 else if (w == "scalarLevels")
-                    io::refuse(kTool, "writeFlags scalarLevels");
+                    writeLevels = true;
                 else
                     fatal("Unknown writeFlags entry " + w);
             }
@@ -1883,9 +1884,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         rn = "solid";
                     }
                 // searchableSurfaces: user names for the surface's regions.
+                // The patch takes the user name as it is; the local name
+                // stays the key for refinementSurfaces' regions.
+                s.regionUserNames.assign(s.regionNames.size(), "");
                 if (const io::Dictionary* rd = g.findDict("regions"))
-                    for (std::string& rn : s.regionNames)
-                        if (const io::Dictionary* r = rd->findDict(rn)) rn = r->get<std::string>("name");
+                    for (std::size_t r = 0; r < s.regionNames.size(); ++r)
+                        if (const io::Dictionary* d2 = rd->findDict(s.regionNames[r]))
+                            s.regionUserNames[r] = d2->get<std::string>("name");
             } else {
                 io::refuse(kTool, "geometry of type " + g.get<std::string>("type") + " (" + e->keyword() + ")");
             }
@@ -1936,12 +1941,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (label r = 0; r < nReg; ++r) {
                     RefRegion rr = base;
                     const std::string rname = sh.type == "triSurface" ? sh.regionNames[static_cast<std::size_t>(r)] : "region0";
-                    rr.name = nReg == 1 ? rs.name : rs.name + "_" + rname;
+                    const std::string user =
+                        sh.type == "triSurface" ? sh.regionUserNames[static_cast<std::size_t>(r)] : std::string();
+                    rr.name = !user.empty() ? user : nReg == 1 ? rs.name : rs.name + "_" + rname;
                     if (regDict && regDict->isDict(rname)) {
                         unusedRegions.erase(rname);
                         const io::Dictionary& rd = regDict->subDict(rname);
                         for (const io::Entry* k : rd.entries())
-                            if (k->keyword() != "level" && k->keyword() != "patchInfo")
+                            if (k->keyword() != "level" && k->keyword() != "patchInfo" &&
+                                k->keyword() != "status")  // not read by v1912
                                 io::refuse(kTool, "refinementSurfaces region entries with " + k->keyword());
                         if (rd.found("level")) readLevel(rd, rs.name + " " + rname, rr);
                         readPatchInfo(rd, rr);
@@ -2059,14 +2067,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::vector<double> distances;
             std::vector<label> levels;
             label nFeaturePts = 0;  // points with more than two edges (numbered first)
+            std::vector<label> regionEdges;  // extendedEdgeMesh::regionEdges (all edges for an edgeMesh)
         };
         std::vector<Feature> features;
         // refinementFeatures::buildTrees (built on first use by feature snapping).
-        std::vector<octree::Tree> featureEdgeTrees, featurePointTrees;
+        std::vector<octree::Tree> featureEdgeTrees, featurePointTrees, featureRegionEdgeTrees;
         auto buildFeatureTrees = [&]() {
             if (featureEdgeTrees.size() == features.size()) return;
             featureEdgeTrees.assign(features.size(), {});
             featurePointTrees.assign(features.size(), {});
+            featureRegionEdgeTrees.assign(features.size(), {});
             for (std::size_t fi = 0; fi < features.size(); ++fi) {
                 const Feature& F = features[fi];
                 const octree::Box bb = octree::searchDomain(F.pts);
@@ -2076,6 +2086,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 });
                 featurePointTrees[fi].build(bb, F.nFeaturePts, [&](label q, const octree::Box& b) {
                     return b.contains(F.pts[static_cast<std::size_t>(q)]);
+                });
+                // refinementFeatures::regionEdgeTrees: shapes are the region
+                // edges in list order.
+                featureRegionEdgeTrees[fi].build(bb, static_cast<label>(F.regionEdges.size()), [&](label k, const octree::Box& b) {
+                    const auto& ed = F.edges[static_cast<std::size_t>(F.regionEdges[static_cast<std::size_t>(k)])];
+                    return b.intersectsSegment(F.pts[static_cast<std::size_t>(ed[0])], F.pts[static_cast<std::size_t>(ed[1])]);
                 });
             }
         };
@@ -2107,8 +2123,101 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 Feature ft;
                 ft.file = fd.get<std::string>("file");
                 const fs::path constDir = fs::path(caseDir) / "constant";
-                if (fs::exists(constDir / "extendedFeatureEdgeMesh" / ft.file))
-                    io::refuse(kTool, "features read as extendedFeatureEdgeMesh");
+                const fs::path extPath = constDir / "extendedFeatureEdgeMesh" / ft.file;
+                if (fs::exists(extPath.string() + ".gz")) io::refuse(kTool, "compressed extendedFeatureEdgeMesh files");
+                if (fs::exists(extPath)) {
+                    // extendedEdgeMesh IO: points, edges, the point and edge
+                    // class starts, normals, normalVolumeTypes,
+                    // normalDirections, edgeNormals, featurePointNormals,
+                    // featurePointEdges, regionEdges. Feature points (convex,
+                    // concave, mixed) come first.
+                    const std::string raw = io::readFileContents(extPath.string());
+                    const std::size_t h = raw.find("FoamFile");
+                    std::size_t pos = 0;
+                    if (h != std::string::npos) {
+                        const std::size_t close = raw.find('}', h);
+                        if (close == std::string::npos) fatal("cannot read " + extPath.string());
+                        if (raw.substr(h, close - h).find("binary") != std::string::npos)
+                            io::refuse(kTool, "binary extendedFeatureEdgeMesh files");
+                        pos = close + 1;
+                    }
+                    const io::TokenList tk = io::tokenize(std::string_view(raw).substr(pos), extPath.string());
+                    std::size_t i = 0;
+                    auto expect = [&](char c) {
+                        if (i >= tk.size() || !tk[i].isPunct(c)) fatal("cannot read " + extPath.string());
+                        ++i;
+                    };
+                    auto num = [&]() {
+                        if (i >= tk.size() || !tk[i].isNumber()) fatal("cannot read " + extPath.string());
+                        return tk[i++].number();
+                    };
+                    auto skipList = [&]() {  // N ( ... ) or N { v }, nested
+                        num();
+                        if (i >= tk.size() || !(tk[i].isPunct('(') || tk[i].isPunct('{'))) fatal("cannot read " + extPath.string());
+                        int depth = 0;
+                        do {
+                            if (tk[i].isPunct('(') || tk[i].isPunct('{')) ++depth;
+                            else if (tk[i].isPunct(')') || tk[i].isPunct('}')) --depth;
+                            ++i;
+                        } while (depth > 0 && i < tk.size());
+                    };
+                    const label np = static_cast<label>(num());
+                    expect('(');
+                    for (label k = 0; k < np; ++k) {
+                        expect('(');
+                        const double x = num(), y = num(), z = num();
+                        expect(')');
+                        ft.pts.push_back(Vec3{x, y, z});
+                    }
+                    expect(')');
+                    const label ne = static_cast<label>(num());
+                    expect('(');
+                    for (label k = 0; k < ne; ++k) {
+                        expect('(');
+                        const label ea = static_cast<label>(num()), eb = static_cast<label>(num());
+                        expect(')');
+                        ft.edges.push_back({ea, eb});
+                    }
+                    expect(')');
+                    label starts[7];
+                    for (label& v : starts) v = static_cast<label>(num());
+                    for (int k = 0; k < 6; ++k) skipList();
+                    const label nr = static_cast<label>(num());
+                    if (i < tk.size() && tk[i].isPunct('{')) {
+                        io::refuse(kTool, "uniform regionEdges lists");
+                    }
+                    expect('(');
+                    for (label k = 0; k < nr; ++k) ft.regionEdges.push_back(static_cast<label>(num()));
+                    expect(')');
+                    ft.nFeaturePts = starts[2];
+                    std::cout << "Read extendedFeatureEdgeMesh " << ft.file << "\n    points      : " << ft.pts.size()
+                              << "\n    edges       : " << ft.edges.size() << "\n    boundingBox : ";
+                    Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                    for (const Vec3& q : ft.pts) {
+                        lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                        hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                    }
+                    std::cout << "(" << out.num(lo.x) << " " << out.num(lo.y) << " " << out.num(lo.z) << ") ("
+                              << out.num(hi.x) << " " << out.num(hi.y) << " " << out.num(hi.z) << ")\n";
+                    auto row = [](const char* what, label n) {
+                        std::cout << "        " << what << std::setw(8) << n << "\n";
+                    };
+                    std::cout << "    point classification :\n";
+                    row("convex feature points          : ", starts[0]);
+                    row("concave feature points         : ", starts[1] - starts[0]);
+                    row("mixed feature points           : ", starts[2] - starts[1]);
+                    row("other (non-feature) points     : ", static_cast<label>(ft.pts.size()) - starts[2]);
+                    std::cout << "    edge classification :\n";
+                    row("external (convex angle) edges  : ", starts[3]);
+                    row("internal (concave angle) edges : ", starts[4] - starts[3]);
+                    row("flat region edges              : ", starts[5] - starts[4]);
+                    row("open edges                     : ", starts[6] - starts[5]);
+                    row("multiply connected edges       : ", static_cast<label>(ft.edges.size()) - starts[6]);
+                    std::cout << "\n";
+                    ft.pointEdges.assign(ft.pts.size(), {});
+                    for (std::size_t e = 0; e < ft.edges.size(); ++e)
+                        for (label v : ft.edges[e]) ft.pointEdges[static_cast<std::size_t>(v)].push_back(static_cast<label>(e));
+                } else {
                 const fs::path fpath = constDir / "triSurface" / ft.file;
                 if (!fs::exists(fpath)) fatal("Could not open " + fpath.string());
                 {
@@ -2245,6 +2354,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     ft.pointEdges.assign(ft.pts.size(), {});
                     for (std::size_t e = 0; e < ft.edges.size(); ++e)
                         for (label v : ft.edges[e]) ft.pointEdges[static_cast<std::size_t>(v)].push_back(static_cast<label>(e));
+                }
+                // Every edge of an edgeMesh is a region edge.
+                ft.regionEdges.resize(ft.edges.size());
+                std::iota(ft.regionEdges.begin(), ft.regionEdges.end(), 0);
                 }
                 if (fd.found("levels")) {
                     const io::TokenList& lt = fd.lookupStream("levels");
@@ -4628,6 +4741,62 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     io::writeFileContents((outDir / "level0Edge").string(), ls.str(), wo.compress);
                 }
             }
+            // meshRefinement::dumpRefinementLevel: volScalarField cellLevel
+            // (zeroGradient) and pointScalarField pointLevel (calculated) in
+            // the current time.
+            if (writeLevels) {
+                const std::string tdir = io::timeName(overwrite ? control.startTime : timeValue, control);
+                fs::create_directories(root / tdir);
+                const io::WriteOptions fo = control.writeOptions();
+                auto writeLevelField = [&](const char* cls, const char* name, const std::vector<label>& lv,
+                                           const char* defaultType) {
+                    std::string t = io::fileHeader(cls, tdir, name, fo);
+                    // Field headers carry the arch line only in binary, after the class.
+                    const std::size_t a = t.find("    arch ");
+                    if (a != std::string::npos) {
+                        const std::string archLine = t.substr(a, t.find('\n', a) + 1 - a);
+                        t.erase(a, archLine.size());
+                        if (fo.binary) {
+                            const std::size_t c = t.find("    class ");
+                            if (c != std::string::npos) t.insert(t.find('\n', c) + 1, archLine);
+                        }
+                    }
+                    t += "dimensions      [0 0 0 0 0 0 0];\n\n\n";
+                    std::vector<double> v(lv.begin(), lv.end());
+                    t += "internalField   ";
+                    bool same = !v.empty();
+                    for (double x : v) same = same && x == v[0];
+                    if (same) {
+                        std::ostringstream os;
+                        os.precision(control.writePrecision);
+                        os << "uniform " << v[0] << ";\n";
+                        t += os.str();
+                    } else {
+                        t += "nonuniform List<scalar> \n";
+                        io::appendScalarList(t, v.data(), v.size(), 1, fo);
+                        if (fo.binary) {
+                            while (!t.empty() && t.back() == '\n') t.pop_back();
+                        } else if (t.back() != '\n') {
+                            t += '\n';
+                        }
+                        t += ";\n";
+                    }
+                    t += "\nboundaryField\n{\n";
+                    for (const Patch& pt : mesh.patches) {
+                        static const std::set<std::string> constraint = {"empty", "symmetryPlane", "symmetry", "wedge",
+                                                                         "cyclic", "cyclicAMI", "processor"};
+                        if (pt.type != "patch" && pt.type != "wall" && !constraint.count(pt.type))
+                            io::refuse(kTool, "writeFlags scalarLevels with " + pt.type + " patches");
+                        t += "    " + pt.name + "\n    {\n        type            " +
+                             (constraint.count(pt.type) ? pt.type : std::string(defaultType)) + ";\n    }\n";
+                    }
+                    t += "}\n";
+                    t += io::fileFooter();
+                    io::writeFileContents((root / tdir / name).string(), t, fo.compress);
+                };
+                writeLevelField("volScalarField", "cellLevel", curCellLevel(), "zeroGradient");
+                writeLevelField("pointScalarField", "pointLevel", curPointLevel(), "calculated");
+            }
             std::cout << "Wrote mesh in = " << timer.increment() << " s.\n";
         };
         writeMesh("Refined mesh");
@@ -4651,6 +4820,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const bool explicitSnap = snapDict.getOrDefault<bool>("explicitFeatureSnap", true);
             const bool stringFeatures = snapDict.getOrDefault<bool>("stringFeatures", true);
             const label nFeatIter = doFeatures ? nFeatureSnap : 1;
+            const bool multiRegionSnap = snapDict.getOrDefault<bool>("multiRegionFeatureSnap", false);
             if (doFeatures) {
                 if (snapDict.getOrDefault<bool>("explicitFeatureSnap", true)) {
                     if (snapDict.getOrDefault<bool>("releasePoints", false)) io::refuse(kTool, "releasePoints");
@@ -4658,8 +4828,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (snapDict.getOrDefault<bool>("baffleFeaturePoints", false)) io::refuse(kTool, "baffleFeaturePoints");
                     if (!snapDict.getOrDefault<bool>("detectBaffles", true)) io::refuse(kTool, "detectBaffles false");
                 }
-                if (snapDict.getOrDefault<bool>("multiRegionFeatureSnap", false))
-                    io::refuse(kTool, "multiRegionFeatureSnap");
                 if (snapDict.getOrDefault<label>("nFaceSplitInterval", std::numeric_limits<label>::min()) > 0)
                     io::refuse(kTool, "face splitting (nFaceSplitInterval)");
             }
@@ -5277,7 +5445,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                           << "\n"
                              "   explicit features    : "
                           << (explicitSnap ? "true" : "false") << "\n"
-                             "   multi-patch features : false\n\n";
+                             "   multi-patch features : "
+                          << (multiRegionSnap ? "true" : "false") << "\n\n";
                 // pointConstraint: number of constraints and the direction.
                 struct PC {
                     int first = 0;
@@ -5493,9 +5662,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     };
                     std::vector<Vec3> reconD(nPP, Vec3{0, 0, 0});
                     std::vector<PC> reconC(nPP);
+                    // Per point: the normal bin of each point face (-1 none)
+                    // and the number of bins (faceToNormalBin, surfaceNormals).
+                    std::vector<std::vector<label>> reconBin(nPP);
+                    std::vector<label> reconNBins(nPP, 0);
                     for (std::size_t i = 0; i < nPP; ++i) {
                         std::vector<Vec3> sp, sn;
                         const double sd = snapDist[i];
+                        std::vector<label>& f2b = reconBin[i];
+                        f2b.assign(pfN[i].size(), -1);
                         for (std::size_t k = 0; k < pfN[i].size(); ++k) {
                             const Vec3& fSN = pfN[i][k];
                             const Vec3& fD = pfD[i][k];
@@ -5509,8 +5684,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     break;
                                 }
                             }
+                            f2b[k] = bin;
                             if (bin != -1) continue;
                             if (sp.size() <= 1) {
+                                f2b[k] = static_cast<label>(sn.size());
                                 sp.push_back(pt);
                                 sn.push_back(fSN);
                             } else if (sp.size() == 2) {
@@ -5518,6 +5695,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 planeIntersect(mkPlane(sp[0], sn[0]), mkPlane(sp[1], sn[1]), rp, dir);
                                 const Vec3 fnrm = dir / magV(dir);
                                 if (std::abs(dotV(fSN, fnrm)) >= 0.001) {
+                                    f2b[k] = static_cast<label>(sn.size());
                                     sp.push_back(pt);
                                     sn.push_back(fSN);
                                 }
@@ -5530,12 +5708,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (std::abs(dotV(fSN, fnrm)) >= 0.001) {
                                     const Vec3 p013 = planePlane(p0, p1, mkPlane(pt, fSN));
                                     if (magV(p012 - p013) > sd) {
+                                        f2b[k] = static_cast<label>(sn.size());
                                         sp.push_back(pt);
                                         sn.push_back(fSN);
                                     }
                                 }
                             }
                         }
+                        reconNBins[i] = static_cast<label>(sn.size());
                         const Vec3& pt = lp[i];
                         Vec3 d{0, 0, 0};
                         PC c;
@@ -5550,7 +5730,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         } else if (sn.size() == 3) {
                             d = planePlane(mkPlane(sp[0], sn[0]), mkPlane(sp[1], sn[1]), mkPlane(sp[2], sn[2])) - pt;
                         }
-                        if (sn.empty()) continue;
+                        // Four planes: no attraction, no constraint.
+                        if (sn.empty() || sn.size() > 3) continue;
                         if (dotV(d, d) > sd * sd) d *= std::sqrt(sd * sd / dotV(d, d));
                         for (const Vec3& n : sn) c.apply(n);
                         reconD[i] = d;
@@ -5582,7 +5763,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::vector<Vec3> rawAttr(nPP, Vec3{0, 0, 0});
                         std::vector<PC> rawCon(nPP);
                         // refinementFeatures::findNearestEdge / findNearestPoint.
-                        auto nearestEdge = [&](const Vec3& sample, double distSqr, label& feat, label& edgeI, Vec3& hitPt) {
+                        // region: findNearestRegionEdge (the region-edge trees).
+                        auto nearestEdge = [&](const Vec3& sample, double distSqr, label& feat, label& edgeI, Vec3& hitPt,
+                                               bool region) {
                             feat = -1;
                             edgeI = -1;
                             for (std::size_t ft = 0; ft < nFeat; ++ft) {
@@ -5590,10 +5773,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (F.edges.empty()) continue;
                                 const double d2 = feat != -1 ? dotV(hitPt - sample, hitPt - sample) : distSqr;
                                 Vec3 np{};
-                                const label e = featureEdgeTrees[ft].findNearest(
+                                const octree::Tree& tree = region ? featureRegionEdgeTrees[ft] : featureEdgeTrees[ft];
+                                label e = tree.findNearest(
                                     sample, d2, [&](const std::vector<label>& idx, const Vec3& smp, double& best, label& bi) {
                                         for (label k : idx) {
-                                            const auto& ed = F.edges[static_cast<std::size_t>(k)];
+                                            const auto& ed = F.edges[static_cast<std::size_t>(
+                                                region ? F.regionEdges[static_cast<std::size_t>(k)] : k)];
                                             const Vec3 hp = lineNearest(F.pts[static_cast<std::size_t>(ed[0])],
                                                                         F.pts[static_cast<std::size_t>(ed[1])], smp);
                                             const double dist = magV(smp - hp);
@@ -5605,6 +5790,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         }
                                     });
                                 if (e != -1) {
+                                    if (region) e = F.regionEdges[static_cast<std::size_t>(e)];
                                     feat = static_cast<label>(ft);
                                     edgeI = e;
                                     hitPt = np;
@@ -5642,10 +5828,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             return m < 1e-150 ? Vec3{0, 0, 0} : v / m;
                         };
                         // findNearFeatureEdge (not region edges).
-                        auto nearFeatureEdge = [&](std::size_t pi, const Vec3& estimatedPt) {
+                        auto nearFeatureEdge = [&](std::size_t pi, const Vec3& estimatedPt, bool region = false) {
                             label ft, e;
                             Vec3 hp{};
-                            nearestEdge(estimatedPt, snapDist[pi] * snapDist[pi], ft, e, hp);
+                            nearestEdge(estimatedPt, snapDist[pi] * snapDist[pi], ft, e, hp, region);
                             if (ft == -1) return false;
                             const Feature& F = features[static_cast<std::size_t>(ft)];
                             const auto& ed = F.edges[static_cast<std::size_t>(e)];
@@ -5659,11 +5845,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             return true;
                         };
                         // findNearFeaturePoint (not region points).
-                        auto nearFeaturePoint = [&](std::size_t pi, const Vec3& estimatedPt) {
+                        auto nearFeaturePoint = [&](std::size_t pi, const Vec3& estimatedPt, bool region = false) {
                             label ft, fp;
                             Vec3 featPt{};
                             nearestPoint(estimatedPt, snapDist[pi] * snapDist[pi], ft, fp, featPt);
-                            if (ft == -1) return -1;
+                            if (ft == -1) return false;
                             const Vec3& pt = lp[pi];
                             const double distSqr = dotV(featPt - pt, featPt - pt);
                             label& attractor = pointAttractor[static_cast<std::size_t>(ft)][static_cast<std::size_t>(fp)];
@@ -5671,7 +5857,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             PC& pcon = pointConstraints[static_cast<std::size_t>(ft)][static_cast<std::size_t>(fp)];
                             if (oldPointi != -1) {
                                 const Vec3 od = featPt - lp[static_cast<std::size_t>(oldPointi)];
-                                if (distSqr >= dotV(od, od)) return -1;
+                                if (distSqr >= dotV(od, od)) return true;
                                 attractor = static_cast<label>(pi);
                                 pcon.first = 3;
                                 pcon.second = Vec3{0, 0, 0};
@@ -5679,7 +5865,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 rawCon[pi] = pcon;
                                 rawAttr[static_cast<std::size_t>(oldPointi)] = Vec3{0, 0, 0};
                                 rawCon[static_cast<std::size_t>(oldPointi)] = PC{};
-                                nearFeatureEdge(static_cast<std::size_t>(oldPointi), lp[static_cast<std::size_t>(oldPointi)]);
+                                nearFeatureEdge(static_cast<std::size_t>(oldPointi), lp[static_cast<std::size_t>(oldPointi)], region);
                             } else {
                                 attractor = static_cast<label>(pi);
                                 pcon.first = 3;
@@ -5687,17 +5873,57 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 rawAttr[pi] = featPt - pt;
                                 rawCon[pi] = pcon;
                             }
-                            return ft;
+                            return true;
                         };
                         // determineFeatures.
                         for (std::size_t i = 0; i < nPP; ++i) {
                             if (!better(reconC[i], reconD[i], rawCon[i], rawAttr[i])) continue;
                             rawAttr[i] = reconD[i];
                             rawCon[i] = reconC[i];
-                            if (rawCon[i].first == 2)
-                                nearFeatureEdge(i, lp[i] + rawAttr[i]);
-                            else if (rawCon[i].first == 3)
-                                nearFeaturePoint(i, lp[i] + rawAttr[i]);
+                            // findMultiPatchPoint: -1 single patch, 0 the
+                            // patches split along geometric features, 1 a flat
+                            // region edge. (Features read from edgeMeshes have
+                            // every edge as a region edge, so region-edge
+                            // searches are the plain edge searches.)
+                            auto multiPatch = [&]() -> label {
+                                const auto& ids = pfP[i];
+                                if (ids.empty()) return -1;
+                                bool single = true;
+                                for (std::size_t k = 1; k < ids.size(); ++k)
+                                    if (ids[k] != ids[0]) single = false;
+                                if (single) return -1;
+                                if (reconNBins[i] == 1) return 1;
+                                std::vector<label> normalToPatch(static_cast<std::size_t>(reconNBins[i]), -1);
+                                for (std::size_t k = 0; k < reconBin[i].size(); ++k) {
+                                    const label b = reconBin[i][k];
+                                    if (b == -1) continue;
+                                    label& pt = normalToPatch[static_cast<std::size_t>(b)];
+                                    if (pt == -1) pt = ids[k];
+                                    else if (pt != -2 && pt != ids[k]) pt = -2;
+                                }
+                                for (label pt : normalToPatch)
+                                    if (pt == -2) return 1;
+                                return 0;
+                            };
+                            if (rawCon[i].first == 1) {
+                                if (multiRegionSnap && multiPatch() != -1) nearFeatureEdge(i, lp[i] + nearestDisp[i], true);
+                            } else if (rawCon[i].first == 2) {
+                                const Vec3 est = lp[i] + rawAttr[i];
+                                bool hasSnapped = false;
+                                if (multiRegionSnap) {
+                                    const label mp = multiPatch();
+                                    if (mp == 0) {
+                                        nearFeatureEdge(i, est, true);
+                                        hasSnapped = true;
+                                    } else if (mp == 1) {
+                                        if (!nearFeaturePoint(i, est, true)) nearFeatureEdge(i, est, true);
+                                        hasSnapped = true;
+                                    }
+                                }
+                                if (!hasSnapped) nearFeatureEdge(i, est);
+                            } else if (rawCon[i].first == 3) {
+                                nearFeaturePoint(i, lp[i] + rawAttr[i], multiRegionSnap && multiPatch() != -1);
+                            }
                         }
                         // determineBaffleFeatures: patch edges whose two faces
                         // fold back by more than 110 degrees.

@@ -4324,6 +4324,9 @@ if selected snappyHexMesh; then
                 cmp -s <(shm_body "$dir.of/$inst/polyMesh/$f") <(shm_body "$dir.vela/$inst/polyMesh/$f") || bad="$bad $f"
             fi
         done
+        for f in ${SHM_FIELDS:-}; do  # extra case files to compare (e.g. 0/cellLevel)
+            cmp -s <(shm_body "$dir.of/$f") <(shm_body "$dir.vela/$f") || bad="$bad $f"
+        done
         diff -q <(shm_norm "$dir.of/log.shm") <(shm_norm "$dir.vela/log.shm") >/dev/null || bad="$bad log"
         if [ -n "$bad" ]; then echo "FAIL $name: differs:$bad"; fail=1; return; fi
         echo "ok   $name ($res)"
@@ -4338,6 +4341,25 @@ if selected snappyHexMesh; then
         sed -i 's/^addLayers .*/addLayers       false;/' "$S/wab/system/snappyHexMeshDict"
         (cd "$S/wab" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_windAroundBuildings "$S/wab" -overwrite
+    fi
+    # simpleCarSolarPanel: explicit snapping with multiRegionFeatureSnap
+    # (renamed STL regions, 20 feature iterations); layers off.
+    SCSP=$TUT/heatTransfer/buoyantSimpleFoam/simpleCarSolarPanel
+    if [ -d "$SCSP" ]; then
+        cp -r "$SCSP" "$S/scsp" && chmod -R u+w "$S/scsp"
+        sed -i 's/^addLayers .*/addLayers       false;/' "$S/scsp/system/snappyHexMeshDict"
+        (cd "$S/scsp" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_simpleCarSolarPanel "$S/scsp" -overwrite
+    fi
+    # flange: extendedFeatureEdgeMesh features, multi-region explicit
+    # snapping and the scalarLevels fields; layers off.
+    FL=$TUT/mesh/snappyHexMesh/flange
+    if [ -d "$FL" ] && [ -f "$TUT/resources/geometry/flange.stl.gz" ]; then
+        cp -r "$FL" "$S/flange" && chmod -R u+w "$S/flange"
+        mkdir -p "$S/flange/constant/triSurface" && cp "$TUT/resources/geometry/flange.stl.gz" "$S/flange/constant/triSurface/"
+        sed -i 's/^addLayers .*/addLayers       false;/' "$S/flange/system/snappyHexMeshDict"
+        (cd "$S/flange" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        SHM_FIELDS="0/cellLevel 0/pointLevel" shm_pair snappyHexMesh_flange "$S/flange" -overwrite
     fi
     # cavitatingBullet: castellation and snapping (symmetry patches, region
     # renaming, gzipped STL); layer addition switched off.
