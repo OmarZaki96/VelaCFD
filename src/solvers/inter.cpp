@@ -167,11 +167,13 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
         // stored rAU (1 until the first pressure corrector).
         setupMeshMotion();
+        restartMovingWalls();
         if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
         for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
-            if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler) {
-                io::refuse("dynamicMesh",
-                           std::string("ddtSchemes ") + term + ": only Euler is supported on a moving mesh so far");
+            const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
+            if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::CrankNicolson) {
+                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
+                                              ": only Euler and CrankNicolson are supported on a moving mesh so far");
             }
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
@@ -416,10 +418,9 @@ void InterSolver::initFields() {
         std::vector<Vec3> c, b;
         readCellFieldValues<Vec3>(ctx, case_.readField("ddt0(rho,U)", startTimeName_), c, b);
         ddt0RhoU_.assign(c);
-        rhoUCoef_ = 1 + ddtRhoU.psi;
-        rhoUOffCentre_ = ddtRhoU.psi;
         rhoUCnSteps_ = 1;
-        rhoUCnIndex_ = -1;
+        rhoUCnStart_ = -2;
+        rhoUCnIndex_ = time_->startTimeIndex();
     }
 }
 
@@ -745,7 +746,15 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         phiCNp = std::make_unique<fv::surfaceScalarField>(ctx, "phiCN", scalar(0));
         scalar* o = phiCNp->values().data();
         const scalar* ph = phi.values().data();
-        const scalar* p0 = phiOld_.data();
+        // On a moving mesh (flux correction with Uf) nothing asks for
+        // phi.oldTime() before this: OpenFOAM creates it here, a copy of the
+        // current flux, so in that step the old flux is this one.
+        const long long ti = time_->timeIndex();
+        if (meshDynamic() && phiOldCNStep_ < 0) {
+            phiOldCN_ = phi.values().clone();
+            phiOldCNStep_ = ti;
+        }
+        const scalar* p0 = meshDynamic() && phiOldCNStep_ == ti ? phiOldCN_.data() : phiOld_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = cnCoeff * ph[f] + (scalar(1) - cnCoeff) * p0[f]; });
     }
     const fv::surfaceScalarField& phiCN = phiCNp ? *phiCNp : phi;
@@ -1019,6 +1028,8 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
 }
 
 std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
+    // fvMatrix construction: the movingWallVelocity patches' updateCoeffs.
+    movingWallsUpdateCoeffs();
     fv::volVectorField& U = *U_;
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -1060,27 +1071,42 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         // advanced once per step (zero, coef 1 and offCentre 0 in the first).
         const fv::DdtScheme ddtRhoU = schemes_.ddt("ddt(rho,U)");
         if (ddtRhoU.kind == fv::DdtScheme::Kind::CrankNicolson) {
-            if (rhoUCnIndex_ != U.timeIndex()) {
-                const scalar dt0 = static_cast<scalar>(time_->deltaT0());
-                if (rhoUCnSteps_ == 0 || dt0 <= 0 || rho00_.size() != nc || U.nOldTimes() < 2) {
-                    zeroedArray(ddt0RhoU_, nc);
-                    rhoUCoef_ = 1;
-                    rhoUOffCentre_ = 0;
+            if (meshMoving()) ctx.mesh().V00();  // created with the scheme
+            // DDt0Field: created zero in its first step, then advanced at
+            // every assembly (every outer corrector) of a later step:
+            //   ddt0 = coef0 (rho0 U0 - rho00 U00)/dt0 - offCentre ddt0.
+            const long long ti = time_->timeIndex();
+            const scalar psi = ddtRhoU.psi;
+            if (rhoUCnSteps_ == 0) {
+                zeroedArray(ddt0RhoU_, nc);
+                rhoUCnStart_ = rhoUCnIndex_ = ti;
+                rhoUCnSteps_ = 1;
+            }
+            const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+            if (ti != rhoUCnIndex_ && dt0 > 0) {
+                const scalar c = (ti > rhoUCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0, k = psi;
+                Vec3* d = ddt0RhoU_.data();
+                const scalar* r0 = rho0_.data();
+                const scalar* r00 = rho00_.size() == nc ? rho00_.data() : r0;
+                const Vec3* u0 = U.oldTime().data();
+                const Vec3* u00 = U.nOldTimes() >= 2 ? U.oldOldTime().data() : u0;
+                if (meshMoving()) {
+                    // (V0 rho0 U0 - V00 rho00 U00) and the old ddt0 in V00.
+                    const scalar* V0 = v.m.V0;
+                    const scalar* V00 = ctx.mesh().V00().data();
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c_) {
+                            d[c_] =
+                                (c * (V0[c_] * r0[c_] * u0[c_] - V00[c_] * r00[c_] * u00[c_]) - V00[c_] * (k * d[c_])) /
+                                V0[c_];
+                        });
                 } else {
-                    const scalar c = rhoUCoef_ / dt0, k = rhoUOffCentre_;
-                    Vec3* d = ddt0RhoU_.data();
-                    const scalar* r0 = rho0_.data();
-                    const scalar* r00 = rho00_.data();
-                    const Vec3* u0 = U.oldTime().data();
-                    const Vec3* u00 = U.oldOldTime().data();
                     parallel_for(
                         nc, VELA_LAMBDA(label c_) { d[c_] = c * (r0[c_] * u0[c_] - r00[c_] * u00[c_]) - k * d[c_]; });
-                    rhoUCoef_ = 1 + ddtRhoU.psi;
-                    rhoUOffCentre_ = ddtRhoU.psi;
                 }
-                ++rhoUCnSteps_;
-                rhoUCnIndex_ = U.timeIndex();
             }
+            rhoUCoef_ = ti > rhoUCnStart_ ? 1 + psi : scalar(1);
+            rhoUOffCentre_ = psi;
             const scalar c = rhoUCoef_ / static_cast<scalar>(time_->deltaT()), k = rhoUOffCentre_;
             const scalar* r = rho_->internal().data();
             const scalar* r0 = rho0_.data();
@@ -1090,9 +1116,8 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
             Vec3* S = M->source().data();
             parallel_for(
                 nc, VELA_LAMBDA(label c_) {
-                    const scalar V = v.m.V[c_];
-                    D[c_] += c * r[c_] * V;
-                    S[c_] += (c * r0[c_] * u0[c_] + k * d0[c_]) * V;
+                    D[c_] += c * r[c_] * v.m.V[c_];
+                    S[c_] += (c * r0[c_] * u0[c_] + k * d0[c_]) * v.m.V0[c_];
                 });
         } else {
             const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());

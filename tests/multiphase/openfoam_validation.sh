@@ -37,6 +37,7 @@
 #                        (RAS floatingObject tutorial, Euler ddt)
 #   floatingObjectRigidBody  the same with rigidBodyMotion (the tutorial's
 #                        default dynamicMeshDict)
+#   floatingObjectCN     floatingObject with the tutorial's CrankNicolson 0.5
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
@@ -378,9 +379,11 @@ aliased[testTubeMixer]=1
 # line and axis constraints); floatingObjectRigidBody: rigidBodyMotion (the
 # tutorial's default dynamicMeshDict: Newmark, Py and Ry joints). The
 # tutorial's #eval and #codeStream mass and inertia are written out as
-# numbers, and ddt is Euler (Vela's moving meshes refuse Crank-Nicolson).
-# The body state file is compared too.
-floatingObjectCase() {  # name dynamicMeshDict
+# numbers, and ddt is Euler (floatingObjectCN: the tutorial's
+# CrankNicolson 0.5 for every term: alpha, ddt(rho,U) and the turbulence
+# fields with the old volumes V0/V00, the flux correction with ddtCorrDdt0
+# of U and Uf). The body state file is compared too.
+floatingObjectCase() {  # name dynamicMeshDict [ddt scheme]
     local c="$WORK/$1"
     rm -rf "$c"
     cp -r "$TUT/multiphase/interFoam/RAS/floatingObject" "$c"
@@ -409,7 +412,7 @@ PY
     fd -entry writeInterval -set 0.05 "$c/system/controlDict"
     fd -entry writePrecision -set 16 "$c/system/controlDict"
     fd -entry writeCompression -set off "$c/system/controlDict"
-    fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "${3:-Euler}" "$c/system/fvSchemes"
     fd -entry solvers -set '{
     "alpha.water.*" { nAlphaCorr 3; nAlphaSubCycles 1; cAlpha 1; MULESCorr yes; nLimiterIter 5;
         alphaApplyPrevCorr yes; solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
@@ -431,6 +434,7 @@ PY
 }
 floatingObjectCase floatingObject dynamicMeshDict.sixDoF
 floatingObjectCase floatingObjectRigidBody dynamicMeshDict
+floatingObjectCase floatingObjectCN dynamicMeshDict.sixDoF "CrankNicolson 0.5"
 
 c="$WORK/damBreakKOmegaSST"
 tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1

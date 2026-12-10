@@ -150,6 +150,7 @@ void IncompressibleSolver::solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool fina
     const std::string name = finalIter ? U_->name() + "Final" : U_->name();
     profileMark("momentum assembly");
     logSolve(UEqn.solve(linearSolver(name), rhs.internal()));
+    movingWallsEvaluate();  // the solve's U.correctBoundaryConditions()
     fvOptions_->correct(*U_);
     profileMark("momentum solve");
 }
@@ -289,6 +290,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         const Vec3* d0 = nullptr;
         const Vec3* d0b = nullptr;
         const scalar* pd0 = nullptr;
+        const Vec3* uf0d = nullptr;  // moving mesh: ddtCorrDdt0(Uf)
         if (ddtU.kind == fv::DdtScheme::Kind::CrankNicolson) {
             advanceDdtCorrCrankNicolson(ddtU.psi, static_cast<scalar>(time_->deltaT0()));
             if (cnCorrSteps_ > 1) {
@@ -296,7 +298,10 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 cnOff = ddtU.psi;
                 d0 = cnCorrU_.data();
                 d0b = cnCorrUB_.data();
-                pd0 = cnCorrPhi_.data();
+                if (meshDynamic())
+                    uf0d = cnCorrUf_.data();
+                else
+                    pd0 = cnCorrPhi_.data();
             }
         }
         // backward ddt(U) (v1912 backwardDdtScheme::fvcDdtPhiCorr): Euler
@@ -380,7 +385,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                     } else {
                         d0f = d0b[f - v.m.nInternalFaces];
                     }
-                    corr += cnOff * (pd0[f] - dot(Sf, d0f));
+                    corr += cnOff * ((uf0d ? dot(Sf, uf0d[f]) : pd0[f]) - dot(Sf, d0f));
                 }
                 ph[f] += rf[f] * (coeff * corr);
             });
@@ -522,6 +527,7 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
                 const Vec3* rc = rec.internal().data();
                 parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + r[c] * rc[c]; });
             }
+            movingWallsEvaluate();
             U.correctBoundaryConditions();
             fvOptions_->correct(U);
         }

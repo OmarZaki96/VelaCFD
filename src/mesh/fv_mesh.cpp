@@ -169,6 +169,9 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     }
     if (newTimeStep || !moving_) {
         oldFaceCentres_ = geometry_.faceCentres;
+        // fvMesh::storeOldVol: V00 (if it exists) takes the previous V0.
+        if (hasV00_ && moving_ && V0_.size() == V_.size() && V_.size() > 0)
+            mem::copyBackendToBackend(V00_.data(), V0_.data(), sizeof(scalar) * V_.size());
         if (V0_.size() != V_.size()) V0_ = Array<scalar>(V_.size());
         if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
     }
@@ -192,6 +195,23 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     for (label f = 0; f < nFaces_; ++f) swept[f] = sv[polyFace_[f]];
     sweptVolumes_.assign(swept);
     moving_ = true;
+}
+
+void FvMesh::restartOldVolumes(const std::vector<scalar>& V0) {
+    if (static_cast<label>(V0.size()) != nCells_) return;
+    V0_.assign(V0);
+    V00_.assign(V0);
+    hasV00_ = true;
+}
+
+const Array<scalar>& FvMesh::V00() const {
+    if (!hasV00_) {
+        const Array<scalar>& v0 = moving_ ? V0_ : V_;
+        V00_ = Array<scalar>(v0.size());
+        if (v0.size() > 0) mem::copyBackendToBackend(V00_.data(), v0.data(), sizeof(scalar) * v0.size());
+        hasV00_ = true;
+    }
+    return V00_;
 }
 
 FvMeshView FvMesh::view() const {

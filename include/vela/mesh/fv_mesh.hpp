@@ -130,6 +130,16 @@ public:
     bool moving() const { return moving_; }
     // Volume swept by each face in the last movePoints (zero before).
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
+    // Cell volumes two levels back (OpenFOAM's fvMesh::V00): created on
+    // first use as a copy of V0; from then on each new time step's
+    // movePoints makes it the previous V0 (nCells).
+    const Array<scalar>& V00() const;
+    bool hasV00() const { return hasV00_; }
+    // A restart from a time that has a V0 file (OpenFOAM's fvMesh
+    // constructor): V0 and V00 both start as the read volumes.
+    void restartOldVolumes(const std::vector<scalar>& V0);
+    // Cell volumes at the start of the step (V when the mesh never moved).
+    const Array<scalar>& V0() const { return moving_ ? V0_ : V_; }
     // Face centres before the last movePoints (host, this face numbering).
     const std::vector<Vec3>& oldFaceCentres() const { return oldFaceCentres_; }
     // PolyMesh face of each face of this numbering.
@@ -149,6 +159,8 @@ private:
     Array<Vec3> Sf_, Cf_, C_;
     Array<scalar> magSf_, V_, weights_, deltaCoeffs_, nonOrthDeltaCoeffs_;
     Array<scalar> V0_, sweptVolumes_;
+    mutable Array<scalar> V00_;
+    mutable bool hasV00_ = false;
     std::vector<Vec3> oldFaceCentres_;
     std::vector<label> polyFace_;
     bool moving_ = false;

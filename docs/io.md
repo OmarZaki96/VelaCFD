@@ -138,10 +138,20 @@ the read `ddt0(p)`, not advanced in the start step. Boundary values of the
 `ddt0` fields that no term uses are written as zero. v1912's Crank-Nicolson
 restart is not always identical to its uninterrupted run (pimpleFoam
 restarted at its second step: `phi_0` is first written at the third), so the
-gate compares both codes' restarts with each other. The same script covers
-the Crank-Nicolson cases (channel laminar and kEpsilon, sineWaveDamping,
-hotRoom Boussinesq, damBreak). buoyantPimpleFoam does not accept
-Crank-Nicolson in VelaCFD.
+gate compares both codes' restarts with each other. buoyantPimpleFoam adds
+`ddt0(p_rgh)` (its pressure equation). On a moving mesh v1912 also writes the mesh's
+`V0` (read back as both `V0` and `V00`), `Uf_0`, `meshPhiCN_0` and
+`ddtCorrDdt0(Uf)` (in place of `phi_0` and `ddtCorrDdt0(phi)`), and so does
+VelaCFD. The same script covers the Crank-Nicolson cases (channel laminar
+and kEpsilon, sineWaveDamping, hotRoom buoyant and Boussinesq, damBreak,
+damBreak on a stretching mesh and the floatingObject tutorial); it also
+compares the uninterrupted runs of both codes.
+
+A restarted interFoam on a moving mesh evaluates the patches that fix U at
+the start (its initial `CorrectPhi`), when the old points are the current
+ones: `movingWallVelocity` then holds only the mesh flux's normal velocity,
+and the first step's body forces (`sixDoFRigidBodyMotion`) see those values.
+VelaCFD does the same.
 
 ## Compatibility testing
 

@@ -330,11 +330,6 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         for (const char* term :
              {"ddt(rho,U)", "ddt(rho,h)", "ddt(rho,e)", "ddt(rho,K)", "ddt(rho)", "ddt(p)", "ddt(p_rgh)"}) {
             const fv::DdtScheme s = schemes_.ddt(term);
-            // The buoyant solvers: Euler and backward.
-            if (buoyant_ && s.kind != fv::DdtScheme::Kind::Euler && s.kind != fv::DdtScheme::Kind::backward)
-                io::refuse("ddtSchemes", std::string("buoyantPimpleFoam cases support Euler and backward time "
-                                                     "derivatives (") +
-                                             term + ")");
             const bool ok = lts_ ? s.kind == fv::DdtScheme::Kind::localEuler
                                  : (s.kind == fv::DdtScheme::Kind::Euler || s.kind == fv::DdtScheme::Kind::backward ||
                                     s.kind == fv::DdtScheme::Kind::CrankNicolson);
@@ -841,6 +836,7 @@ void CompressibleSolver::readCrankNicolsonMaps() {
     const long long run = time_->startTimeIndex();
     std::vector<std::string> scalars = {"ddt0(rho)", "ddt0(p)", "ddt0(rho,K)", "ddt0(rho,h)", "ddt0(rho,e)",
                                         "ddtCorrDdt0(phi)"};
+    if (p_->name() != "p") scalars.push_back("ddt0(" + p_->name() + ")");
     for (const auto& [name, f] : ctx_->registry().scalarFields())
         if (f && f->name() == name) scalars.push_back("ddt0(rho," + name + ")");
     for (const std::string& key : scalars) {
@@ -852,9 +848,12 @@ void CompressibleSolver::readCrankNicolsonMaps() {
             std::vector<scalar> c, b;
             readCellFieldValues<scalar>(*ctx_, case_.readField(key, t), c, b);
             z.c.assign(c);
-            // Only ddt0(p) keeps boundary values (dpdt).
-            if (key == "ddt0(p)") z.b.assign(b);
-            else z.b = Array<scalar>();
+            // Only ddt0(p) and ddt0(p_rgh) keep boundary values.
+            if (key == "ddt0(p)" || key == "ddt0(" + p_->name() + ")") {
+                z.b.assign(b);
+            } else {
+                z.b = Array<scalar>();
+            }
         }
         z.start = -2;
         z.index = run;
@@ -2077,11 +2076,13 @@ void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& 
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const FvMeshView mv = ctx_->mesh().view();
     const fv::volScalarField& psi = thermo_->psi();
-    // fvc::ddt(rho) ("ddt(rho)") and fvm::ddt(p) ("ddt(p)").
+    // fvc::ddt(rho) ("ddt(rho)") and fvm::ddt(p) ("ddt(p)", or "ddt(p_rgh)"
+    // in the buoyant solvers).
+    const std::string pTerm = "ddt(" + p_->name() + ")";
     const DdtCoeffs kr = ddtCoeffs("ddt(rho)");
-    const DdtCoeffs k = ddtCoeffs("ddt(p)");
+    const DdtCoeffs k = ddtCoeffs(pTerm);
     const bool bwr = kr.backward, bw = k.backward;
-    const bool cnr = crankNicolson("ddt(rho)"), cnp = crankNicolson("ddt(p)");
+    const bool cnr = crankNicolson("ddt(rho)"), cnp = crankNicolson(pTerm);
     p0_.ensure0(p_->internal(), p_->boundary());
     if (bw || cnp) p0_.ensure00();
     if (bwr) rho0_.ensure00();
@@ -2114,8 +2115,8 @@ void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& 
         d0r = z.c.data();
     }
     if (cnp) {
-        CnDdt0<scalar>& z = cnScalar("ddt0(p)", nb);
-        sp = cnStep("ddt(p)", z.start, z.index);
+        CnDdt0<scalar>& z = cnScalar("ddt0(" + p_->name() + ")", nb);
+        sp = cnStep(pTerm, z.start, z.index);
         if (sp.evaluate) {
             cnAdvance<scalar>(z.c, nc, sp.rDtCoef0, sp.oc, nullptr, pp0, nullptr, p0_.c00.data());
             cnAdvance<scalar>(z.b, nb, sp.rDtCoef0, sp.oc, nullptr, p0_.b0.data(), nullptr, p0_.b00.data());

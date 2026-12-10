@@ -190,7 +190,13 @@ protected:
     Array<scalar> rho00_;
     Array<Vec3> ddt0RhoU_;
     scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
-    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
+    // Crank-Nicolson ddt0(rho,U): creation step (-2: read on a restart), the
+    // step without an advance (creation, or the restart's start).
+    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0, rhoUCnStart_ = -1;
+    // Moving mesh: phi's old level created by the first off-centred alpha
+    // flux (its step, and the copy then).
+    Array<scalar> phiOldCN_;
+    long long phiOldCNStep_ = -1;
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;

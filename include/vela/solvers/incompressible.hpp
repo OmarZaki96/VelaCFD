@@ -564,6 +564,25 @@ protected:
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;
     std::vector<scalar> meshPhiHost_;
+    // Crank-Nicolson ddt(U) on a moving mesh: fvc::meshPhi(U) is the
+    // off-centred mesh flux coef*meshPhi - oc*meshPhiCN_0, its DDt0Field
+    // advanced at every call after the step that creates it (from the old
+    // mesh flux meshPhiOld_). uUpdated_ mirrors the movingWallVelocity
+    // patches' updated() flag: their updateCoeffs is such a call.
+    Array<scalar> meshPhiOld_, meshPhiCN0_, meshPhiEff_;
+    long long meshPhiCNStart_ = 0, meshPhiCNIndex_ = 0;
+    bool meshPhiCNCreated_ = false, uUpdated_ = false;
+    bool crankNicolsonMeshPhi() const;
+    const Array<scalar>& meshPhiForU();
+    // movingWallVelocity values from the given mesh flux (host, all faces).
+    // (atRest: the face centres have not moved, as at the start of a run.)
+    bool setMovingWalls(const std::vector<scalar>& meshPhi, bool crankNicolson = false, bool atRest = false);
+    void restartMovingWalls();
+    // The movingWallVelocity patches' updateCoeffs (fvMatrix construction:
+    // updated afterwards) and evaluate (U.correctBoundaryConditions: not
+    // updated afterwards); no-ops unless crankNicolsonMeshPhi().
+    void movingWallsUpdateCoeffs();
+    void movingWallsEvaluate();
     // Adaptive refinement: the refinement engine (kept across rebuilds), the
     // mesh changed at the start of this time step, the solver was rebuilt
     // in this time step (run() continues it), and the state a rebuild
@@ -586,6 +605,10 @@ protected:
     bool unreadScanned_ = false;
     Array<Vec3> cnCorrU_, cnCorrUB_;
     Array<scalar> cnCorrPhi_;
+    // Moving mesh: ddtCorrDdt0(Uf) (all faces) and Uf's old-old level, which
+    // exists from the correction's first advance on (as OpenFOAM's).
+    Array<Vec3> cnCorrUf_, UfOldOld_;
+    bool hasUfOldOld_ = false;
     long long cnCorrIndex_ = -1, cnCorrSteps_ = 0;
     // Crank-Nicolson flux correction: the time index of its first advance
     // (v1912 creates phi's old-old level there, and writes phi_0 from the

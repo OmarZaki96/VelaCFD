@@ -156,7 +156,10 @@ public:
     }
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
     Vec3 gravity() const override { return s_.g_; }
-    const scalar* meshPhi() const override { return s_.motion_ ? s_.meshPhi_.data() : nullptr; }
+    // fvc::meshPhi(U) (off-centred, and advanced, with a Crank-Nicolson ddt(U)).
+    const scalar* meshPhi() const override {
+        return s_.motion_ ? const_cast<IncompressibleSolver&>(s_).meshPhiForU().data() : nullptr;
+    }
     const fv::surfaceScalarField* volumetricFlux() const override { return s_.turbulenceVolumetricFlux(); }
 
 private:
@@ -990,6 +993,12 @@ void IncompressibleSolver::appendCrankNicolsonData(std::vector<io::FieldData>& d
     if (cnCorrSteps_ > 0 && U_ && phi_) {
         const io::DimensionSet dU = perTime(Udata_.dimensions);
         add(cellFieldData<Vec3>(*ctx_, "ddtCorrDdt0(" + U_->name() + ")", dU, cnCorrU_.toHost(), cnCorrUB_.toHost()));
+        if (meshDynamic()) {
+            // fvcDdtUfCorr: the face velocity's derivative instead of phi's.
+            if (cnCorrUf_.size() == ctx_->nFaces())
+                add(toFieldData(*ctx_, "ddtCorrDdt0(Uf)", cnCorrUf_, dimensions(0, 1, -2)));
+            return;
+        }
         fv::surfaceScalarField d(*ctx_, "ddtCorrDdt0(" + phi_->name() + ")");
         d.values() = cnCorrPhi_.clone();
         io::DimensionSet dp = dimensions(0, 3, -1);
@@ -1017,13 +1026,17 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
     };
     seed(reg.scalarFields(), scalar{});
     seed(reg.vectorFields(), Vec3{});
-    if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) &&
-        case_.hasField("ddtCorrDdt0(" + phi_->name() + ")", t)) {
+    const std::string fluxCorr =
+        meshDynamic() ? std::string("ddtCorrDdt0(Uf)") : "ddtCorrDdt0(" + (phi_ ? phi_->name() : std::string()) + ")";
+    if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) && case_.hasField(fluxCorr, t)) {
         std::vector<Vec3> c, b;
         readCellFieldValues<Vec3>(*ctx_, case_.readField("ddtCorrDdt0(" + U_->name() + ")", t), c, b);
         cnCorrU_.assign(c);
         cnCorrUB_.assign(b);
-        cnCorrPhi_ = makeSurfaceField(*ctx_, case_.readField("ddtCorrDdt0(" + phi_->name() + ")", t)).values().clone();
+        if (meshDynamic())
+            cnCorrUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(fluxCorr, t)));
+        else
+            cnCorrPhi_ = makeSurfaceField(*ctx_, case_.readField(fluxCorr, t)).values().clone();
         // The read DDt0Field: full off-centring from the first step, advanced
         // at its first use.
         cnCorrSteps_ = 2;
@@ -1047,8 +1060,9 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
     // ddtCorr keeps two old fluxes with a backward ddt(U); with
     // Crank-Nicolson phi's old-old level appears at the flux correction's
     // first advance, and phi_0 is written from the step after it.
+    // (On a moving mesh the correction uses Uf instead: no phi_0.)
     const bool cnPhi0 = ddtCrankNicolson(U_ ? U_->name() : std::string()) && cnCorrFirstAdvance_ >= 0 &&
-                        time_->timeIndex() > cnCorrFirstAdvance_;
+                        time_->timeIndex() > cnCorrFirstAdvance_ && !meshDynamic();
     if (phi_ && U_ && nOldPhi_ >= 1 && ddtBackward(U_->name()) &&
         (!ddtCrankNicolson(U_->name()) || cnPhi0)) {
         for (std::size_t i = 0; i < n; ++i) {
@@ -1066,7 +1080,10 @@ void IncompressibleSolver::appendOldTimeData(std::vector<io::FieldData>& data) c
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshDynamic()) UfOld_ = Uf_.clone();
+    if (meshDynamic()) {
+        if (hasUfOldOld_) UfOldOld_ = std::move(UfOld_);
+        UfOld_ = Uf_.clone();
+    }
     turbulence_->storeOldTimes();
     if (!UoldB_.empty()) UoldOldB_ = std::move(UoldB_);
     UoldB_ = U_->boundary().clone();
@@ -1112,6 +1129,7 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // initial field.
     const fv::volVectorField& U = *U_;
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
+    if (meshMoving()) ctx_->mesh().V00();  // created with the scheme
     if (cnCorrIndex_ != U.timeIndex()) {
         ++cnCorrSteps_;
         cnCorrIndex_ = U.timeIndex();
@@ -1119,6 +1137,7 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
             zeroedArray(cnCorrU_, nc);
             zeroedArray(cnCorrUB_, nb);
             zeroedArray(cnCorrPhi_, nf);
+            if (meshDynamic()) zeroedArray(cnCorrUf_, nf);
         }
     }
     if (cnCorrSteps_ == 1) return;
@@ -1128,7 +1147,15 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     {
         Vec3* d = cnCorrU_.data();
         // After a restart without U_0 the old-old level is a copy of the old.
-        const bool two = U.nOldTimes() >= 2;
+        // U's old-old level exists from the first step when the momentum
+        // matrix's ddt keeps two levels (Crank-Nicolson or backward ddt(U),
+        // or ddt(rho,U) with a density); otherwise the correction creates it
+        // here in the second step, a copy of the old level.
+        const fv::volScalarField* rhoD = ddtCorrDensity();
+        const fv::DdtScheme::Kind mk =
+            schemes_.ddt(rhoD ? "ddt(" + rhoD->name() + "," + U.name() + ")" : "ddt(" + U.name() + ")").kind;
+        const bool matrixOldOld = mk == fv::DdtScheme::Kind::CrankNicolson || mk == fv::DdtScheme::Kind::backward;
+        const bool two = U.nOldTimes() >= 2 && (matrixOldOld || cnCorrSteps_ >= 3 || cnCorrRestarted_);
         const Vec3* o = U.oldTime().data();
         const Vec3* oo = two ? U.oldOldTime().data() : o;
         parallel_for(nc, VELA_LAMBDA(label i) { d[i] = c * (o[i] - oo[i]) + keep * d[i]; });
@@ -1136,6 +1163,20 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
         const Vec3* ob = U.oldTimeBoundary().data();
         const Vec3* oob = two ? U.oldOldTimeBoundary().data() : ob;
         parallel_for(nb, VELA_LAMBDA(label i) { db[i] = c * (ob[i] - oob[i]) + keep * db[i]; });
+    }
+    if (meshDynamic()) {
+        // fvcDdtUfCorr: ddtCorrDdt0(Uf) from Uf's old and old-old levels
+        // (the old-old level is created here, a copy of the old one).
+        if (!hasUfOldOld_) {
+            UfOldOld_ = UfOld_.clone();
+            hasUfOldOld_ = true;
+        }
+        if (cnCorrUf_.size() != nf) zeroedArray(cnCorrUf_, nf);
+        Vec3* d = cnCorrUf_.data();
+        const Vec3* o = UfOld_.data();
+        const Vec3* oo = UfOldOld_.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { d[f] = c * (o[f] - oo[f]) + keep * d[f]; });
+        return;
     }
     {
         const bool real = cnCorrSteps_ >= 3 && nOldPhi_ >= 2;

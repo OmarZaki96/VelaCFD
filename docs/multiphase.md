@@ -108,8 +108,17 @@ its source.
   old cell volumes, the flux correction uses the old face velocity `Uf`
   through the current faces, and `movingWallVelocity` walls carry the mesh
   flux. Alpha sub-cycling works on a moving mesh (each sub-cycle with the
-  step's old and new cell volumes, as interFoam). Euler time stepping
-  only; local time stepping is refused on a moving mesh.
+  step's old and new cell volumes, as interFoam). Euler and
+  `CrankNicolson <psi>` time stepping (local time stepping is refused on a
+  moving mesh). With Crank-Nicolson, as v1912: the derivatives keep the
+  volume-weighted history (`V0`, `V00`; `V00` starts as a copy of `V0` when
+  the scheme is first used), the flux correction uses the face velocity's
+  derivative `ddtCorrDdt0(Uf)` instead of the flux's, and the mesh flux seen
+  by `movingWallVelocity` and by `makeRelative` is the scheme's off-centred
+  one (`meshPhiCN_0`), advanced at every use: once per moving-wall patch at
+  each evaluation of U's boundary conditions, and once per `makeRelative`
+  or `makeAbsolute`. The tutorial floatingObject with `CrankNicolson 0.5`
+  matches v1912 to about 5e-9 (`floatingObjectCN`).
 - **Adaptive refinement** (`dynamicRefineFvMesh`, see
   [solvers.md](solvers.md#adaptive-mesh-refinement)): after each mesh change
   the flux is rebuilt from the mapped `Uf`, corrected with the mapped `rAU`

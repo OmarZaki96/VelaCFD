@@ -1324,6 +1324,30 @@ void advanceDdt0(Array<T>& ddt0, const Array<T>& o, const Array<T>& oo, scalar c
     const T* b = oo.data();
     parallel_for(n, VELA_LAMBDA(label i) { d[i] = coef * rDt0 * (a[i] - b[i]) - offCentre * d[i]; });
 }
+// Moving mesh (CrankNicolsonDdtScheme::fvmDdt): on the first nCells values
+//   ddt0 = (coef*rDt0*(V0 o - V00 oo) - V00 offCentre ddt0)/V0,
+// the rest (ghosts, boundary) as on a static mesh.
+template <class T>
+void advanceDdt0Moving(Array<T>& ddt0, const Array<T>& o, const Array<T>& oo, scalar coef, scalar offCentre,
+                       scalar rDt0, const scalar* V0, const scalar* V00, label nCells) {
+    const label n = o.size();
+    if (ddt0.size() != n) {
+        ddt0 = Array<T>(n);
+        T* d = ddt0.data();
+        parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
+    }
+    if (oo.size() != n) return;
+    T* d = ddt0.data();
+    const T* a = o.data();
+    const T* b = oo.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            if (i < nCells)
+                d[i] = (coef * rDt0 * (V0[i] * a[i] - V00[i] * b[i]) - V00[i] * (offCentre * d[i])) / V0[i];
+            else
+                d[i] = coef * rDt0 * (a[i] - b[i]) - offCentre * d[i];
+        });
+}
 template <class T>
 void zeroArray(Array<T>& a, label n) {
     a = Array<T>(n);
@@ -1346,11 +1370,22 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         ++cn_.steps;
         cn_.index = timeIndex_;
     }
+    const FvMesh& mesh = f.context().mesh();
+    const bool moving = mesh.moving();
+    // CrankNicolsonDdtScheme's constructor: on a moving mesh the old-old
+    // volumes exist from its first use on.
+    if (moving) mesh.V00();
+    const auto advance = [&](Array<T>& d, const Array<T>& o, const Array<T>& oo, scalar coef, scalar rDt0) {
+        if (moving)
+            advanceDdt0Moving(d, o, oo, coef, psi, rDt0, mesh.view().V0, mesh.V00().data(), mesh.nCells());
+        else
+            advanceDdt0(d, o, oo, coef, psi, rDt0);
+    };
     if (cn_.restarted && f.nOldTimes() < 2 && dt0 > 0) {
         // A restart without <name>_0: the old-old level is a copy of the
         // old one, so ddt0 = -offCentre ddt0.
         const scalar rDt0r = scalar(1) / dt0;
-        advanceDdt0(cn_.ddt0, f.oldTime(), f.oldTime(), 1 + psi, psi, rDt0r);
+        advance(cn_.ddt0, f.oldTime(), f.oldTime(), 1 + psi, rDt0r);
         advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldTimeBoundary(), 1 + psi, psi, rDt0r);
         cn_.coef = 1 + psi;
         cn_.offCentre = psi;
@@ -1365,7 +1400,7 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     }
     const scalar rDt0 = scalar(1) / dt0;
     const scalar coef0 = cn_.steps == 2 ? scalar(1) : 1 + psi;
-    advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0);
+    advance(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, rDt0);
     advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldOldTimeBoundary(), coef0, psi, rDt0);
     cn_.coef = 1 + psi;
     cn_.offCentre = psi;
@@ -1388,8 +1423,10 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     if (psi.context().mesh().moving() &&
-        (s.kind != DdtScheme::Kind::Euler || rDeltaT)) {
-        io::refuse("dynamicMesh", "ddt(" + psi.name() + "): only the Euler scheme is supported on a moving mesh so far");
+        ((s.kind != DdtScheme::Kind::Euler && s.kind != DdtScheme::Kind::CrankNicolson) || rDeltaT)) {
+        io::refuse(
+            "dynamicMesh",
+            "ddt(" + psi.name() + "): only the Euler and CrankNicolson schemes are supported on a moving mesh so far");
     }
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
@@ -1411,11 +1448,11 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
         const auto& cn = crankNicolsonState(psi, s.psi, dt0);
         const scalar c = cn.coef * rDt, oc = cn.offCentre;
         const T* d0 = cn.ddt0.data();
+        // (moving mesh: the old terms fill the old volume V0, V on a static one)
         parallel_for(
             v.m.nCells, VELA_LAMBDA(label i) {
-                const scalar V = v.m.V[i];
-                d[i] = c * V;
-                src[i] = V * (c * o[i] + oc * d0[i]);
+                d[i] = c * v.m.V[i];
+                src[i] = v.m.V0[i] * (c * o[i] + oc * d0[i]);
             });
         return M;
     }

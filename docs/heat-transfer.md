@@ -76,8 +76,10 @@ energy equation in h or e, continuity, RAS and LES turbulence with
     the continuity equation and `dpdt`.
   - `U = HbyA + rAU reconstruct((phig -+ flux)/rhorAUf)` with the flux of
     the relaxed `p_rgh`.
-- **Time schemes**: Euler and backward (Crank-Nicolson and local time
-  stepping are refused for these solvers).
+- **Time schemes**: Euler, backward and, for buoyantPimpleFoam,
+  `CrankNicolson <psi>` (with `ddt0(p_rgh)` for the pressure equation and
+  `ddt0(p)` for `dpdt`, restarts included;
+  matches v1912 on hotRoom to about 2e-8). Local time stepping is refused.
 
 The building blocks (`BuoyantSolver::correctPressureBuoyant`,
 `addEnergySource`, `pRghFromP`, and the rho solvers' momentum, energy,
