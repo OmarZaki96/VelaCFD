@@ -48,6 +48,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela applyBoundaryLayer` | applyBoundaryLayer | done (no -writeTurbulenceFields) |
 | `vela engineSwirl` | engineSwirl | done |
 | `vela wallFunctionTable` | wallFunctionTable | done |
+| `vela foamUpgradeCyclics` | foamUpgradeCyclics | done (ASCII writeFormat) |
 | `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
 | `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
 | `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
@@ -2265,6 +2266,45 @@ in the top-level dictionary): the files must agree byte for byte from the
 `data` entry on, and in the header note. A must-fail control changes
 `kappa` in VelaCFD's copy; two VelaCFD runs must write identical bytes, and
 `-region` must be refused.
+
+## foamUpgradeCyclics
+
+```bash
+vela foamUpgradeCyclics [-case <dir>] [-dry-run] [-time <ranges>] [-latestTime] [-noZero] [-constant]
+```
+
+Upgrades a case written before split cyclics, as OpenFOAM v1912's
+foamUpgradeCyclics does. Every cyclic patch without `neighbourPatch` in
+`constant/polyMesh/boundary` (and in `<time>/polyMesh/boundary`) becomes
+`<name>_half0` and `<name>_half1`, half the faces each, each naming the
+other as `neighbourPatch`. In every vol, surface and point field of the
+selected times (all times, 0 included, by default) the old patch's
+`boundaryField` entry is renamed to `_half0` with its `value` dropped and a
+copy is appended as `_half1`; patches split earlier (`<old>_half0` and
+`<old>_half1`) upgrade fields that still name `<old>`. The old patches are
+taken in OpenFOAM's hash-table order, which decides where the copies land.
+Each rewritten file is first moved to `<file>.old` (`.old01`, ... when that
+exists) and written back in OpenFOAM's dictionary layout, numbers at
+`writePrecision`. `-dry-run` (or `-test`) writes nothing.
+
+Refused: `-region`, `writeFormat binary`, compressed field or boundary
+files, fields named `*.old`, `#include`-style directives and `$` variables
+in the files to rewrite (OpenFOAM keeps them verbatim), boundaryField
+entries matched only by a regular expression, and split patches with only
+one half.
+
+### Validation
+
+The `foamUpgradeCyclics` section of
+`tests/utilities/mesh_conversion_validation.sh` builds a box with two
+old-style cyclics (in `constant/` and `1/polyMesh`) and fields of every
+kind, then runs OpenFOAM's foamUpgradeCyclics and `vela foamUpgradeCyclics`
+plain and with `-latestTime`, `-time`, `-noZero` and `-dry-run`, with an
+existing `boundary.old`, and on a mesh split earlier whose fields still name
+the old patches. Every file must agree after its header, backups included.
+A must-fail control gives VelaCFD `-noZero` only; two VelaCFD runs must
+write identical bytes, and binary output, a regex-only match and `-region`
+must be refused.
 
 ## ansysToFoam
 

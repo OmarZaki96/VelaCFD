@@ -129,6 +129,12 @@
 #                 switches) and general (log10 y+ in generalCoeffs; both
 #                 columns log10 in the top-level dictionary): the table
 #                 from its data entry on, and the header note
+#   foamUpgradeCyclics  two old-style cyclics in constant/ and 1/polyMesh,
+#                 vol/surface/point fields (values dropped, regex and
+#                 already-split entries), writePrecision 8, -latestTime,
+#                 -time, -noZero, -dry-run, an existing boundary.old, and a
+#                 mesh split earlier with fields still naming the old
+#                 patches: every file after its header, backups included
 #
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
@@ -138,13 +144,16 @@
 # copy, and the mixed mesh with one patch turned from wall to patch for
 # foamMeshToFluent, pitzDaily with -ybl 0.00501 in VelaCFD only, and
 # kivaTest with swirlRPMRatio 2.50001 in VelaCFD's engineGeometry, and
-# SpaldingsLaw with kappa 0.4101 in VelaCFD's wallFunctionDict must FAIL. Refusals: binary Gmsh files,
+# SpaldingsLaw with kappa 0.4101 in VelaCFD's wallFunctionDict, and
+# foamUpgradeCyclics with -noZero in VelaCFD only must FAIL. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
 # polyhedral Fluent cells, KIVA wedge faces that do not pair up, SFE labels that are not four characters long
 # boxTurb with graphFormat gnuplot, foamMeshToFluent with a
 # regionCoupledWall patch, applyBoundaryLayer -writeTurbulenceFields and
 # wallDist method Poisson, engineSwirl with unit names in dimensions and
-# -region, and wallFunctionTable -region must stop VelaCFD with an error. Determinism: two
+# -region, wallFunctionTable -region, and foamUpgradeCyclics with
+# writeFormat binary, a patch matched only by a regular expression or
+# -region must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/mesh_conversion_validation.sh <build-dir> [work-dir]
@@ -1164,6 +1173,131 @@ log10UPlus yes; tabulatedWallFunction general; inputTable 4((-2 -2) (0 0.5) (1.5
         echo "ok   wallFunctionTable_determinism" || { echo "FAIL wallFunctionTable_determinism"; fail=1; }
     CONV_BASE=$W/spalding refused wallFunctionTable_region wallFunctionTable -region other
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${W:?}"
+fi
+
+# Runs OpenFOAM's and VelaCFD's foamUpgradeCyclics on copies of <dir> (with
+# the given options) and compares every file of both trees after the header
+# divider (backups included); the file lists must agree too.
+fuc_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3 ok=1 res
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    (cd "$WORK/$name.of" && foamUpgradeCyclics "$@" >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    local -a vargs=("$@")
+    if [ -n "${VELA_ARGS:-}" ]; then read -r -a vargs <<<"$VELA_ARGS"; fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" foamUpgradeCyclics "${vargs[@]}" >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    res=$(python3 - "$WORK/$name.of" "$WORK/$name.vela" <<'PY'
+import os, sys
+a, b = sys.argv[1:]
+def files(root):
+    out = set()
+    for d, _, fs in os.walk(root):
+        for f in fs:
+            if not f.startswith("log."):
+                out.add(os.path.relpath(os.path.join(d, f), root))
+    return out
+def body(p):
+    s = open(p, errors="replace").read()
+    i = s.find("// * * * *")
+    return s[i:] if i >= 0 else s
+fa, fb = files(a), files(b)
+bad = [f"only in OpenFOAM: {f}" for f in sorted(fa - fb)] + [f"only in VelaCFD: {f}" for f in sorted(fb - fa)]
+bad += [f"differs: {f}" for f in sorted(fa & fb) if body(os.path.join(a, f)) != body(os.path.join(b, f))]
+print("\n".join(bad) if bad else "same")
+sys.exit(1 if bad else 0)
+PY
+) || ok=0
+    if [ $ok = 1 ]; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else echo "$res" | head -5; echo "FAIL $name: trees differ"; fail=1; fi
+    fi
+}
+
+if selected foamUpgradeCyclics; then
+    U=$WORK/fuc
+    rm -rf "${U:?}" && mkdir -p "$U"
+    cp -r "$BASE" "$U/old"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\nlaplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n' >"$U/old/system/fvSchemes"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$U/old/system/fvSolution"
+    cat >"$U/old/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (3 2 2) simpleGrading (1 1 1));
+boundary
+(
+    walls { type wall; faces ((0 3 2 1) (4 5 6 7)); }
+    left { type cyclic; neighbourPatch right; faces ((0 4 7 3)); }
+    right { type cyclic; neighbourPatch left; faces ((1 2 6 5)); }
+    front { type cyclic; neighbourPatch back; faces ((0 1 5 4)); }
+    back { type cyclic; neighbourPatch front; faces ((3 7 6 2)); }
+);
+EOF
+    (cd "$U/old" && blockMesh >log.blockMesh 2>&1) || { echo "FAIL foamUpgradeCyclics: blockMesh"; fail=1; }
+    # Old-style cyclics xPer (left+right) and yPer (front+back); fields of
+    # every kind in 0/ and 1/, a mesh in 1/polyMesh, writePrecision 8.
+    python3 - "$U/old" <<'PY'
+import os, re, sys
+d = sys.argv[1]
+p = f"{d}/constant/polyMesh/boundary"; s = open(p).read()
+def merged(name, a, extra):
+    m = re.search(r"\n    %s\n    \{[^}]*nFaces\s+(\d+);\s*startFace\s+(\d+);" % a, s)
+    return "    %s\n    {\n        type            cyclic;\n%s        nFaces          %d;\n        startFace       %s;\n    }\n" % (
+        name, extra, 2 * int(m.group(1)), m.group(2))
+x = merged("xPer", "left", "        featureCos      0.9;\n")
+y = merged("yPer", "front", "        inGroups        1(cyclic);\n")
+i = s.index("    left\n"); s = s[:i] + x + y + ")\n\n// ************************************************************************* //\n"
+s = s.replace("\n5\n(", "\n3\n(")
+open(p, "w").write(s)
+os.makedirs(f"{d}/0", exist_ok=True); os.makedirs(f"{d}/1/polyMesh", exist_ok=True)
+open(f"{d}/1/polyMesh/boundary", "w").write(s.replace('location    "constant/polyMesh";', 'location    "1/polyMesh";'))
+def field(path, cls, dims, internal, bf):
+    open(path, "w").write("FoamFile { version 2.0; format ascii; class %s; object %s; }\ndimensions %s;\ninternalField %s;\nboundaryField\n{\n%s}\n" % (cls, os.path.basename(path), dims, internal, bf))
+field(f"{d}/0/U", "volVectorField", "[0 1 -1 0 0 0 0]", "uniform (1 0.123456789123 0)",
+      "    walls { type noSlip; }\n    yPer { type cyclic; value uniform (1 0 0); }\n    xPer { type cyclic; }\n")
+field(f"{d}/0/p", "volScalarField", "[0 2 -2 0 0 0 0]", "nonuniform List<scalar> 12(1 2 3 4 5 6 7 8 9 10 11 12.123456789)",
+      "    \"(walls|other)\" { type zeroGradient; }\n    xPer { type cyclic; }\n    yPer { type cyclic; }\n")
+field(f"{d}/0/T", "volScalarField", "[0 0 0 1 0 0 0]", "uniform 300", "    walls { type fixedValue; value uniform 350; }\n")
+field(f"{d}/0/phi", "surfaceScalarField", "[0 3 -1 0 0 0 0]", "nonuniform List<scalar> 3(0.1 0.2 0.3)",
+      "    walls { type calculated; value uniform 0; }\n    xPer { type cyclic; value nonuniform List<scalar> 8(1 2 3 4 5 6 7 8); }\n    yPer { type cyclic; value uniform 0; }\n")
+field(f"{d}/0/pointDisplacement", "pointVectorField", "[0 1 0 0 0 0 0]", "uniform (0 0 0)",
+      "    walls { type fixedValue; value uniform (0 0 0); }\n    xPer { type cyclic; }\n    yPer { type cyclic; }\n")
+field(f"{d}/0/R", "volSymmTensorField", "[0 2 -2 0 0 0 0]", "uniform (1 0 0 1 0 1)",
+      "    walls { type zeroGradient; }\n    xPer { type cyclic; }\n    yPer { type cyclic; }\n")
+field(f"{d}/1/U", "volVectorField", "[0 1 -1 0 0 0 0]", "uniform (2 0 0)",
+      "    walls { type noSlip; }\n    xPer { type cyclic; }\n    yPer_half0 { type cyclic; }\n    yPer { type cyclic; }\n")
+c = f"{d}/system/controlDict"; s = open(c).read()
+open(c, "w").write(re.sub(r"\nwritePrecision .*", "\nwritePrecision  8;", s))
+PY
+    fuc_pair foamUpgradeCyclics_old "$U/old" pass
+    fuc_pair foamUpgradeCyclics_latestTime "$U/old" pass -latestTime
+    fuc_pair foamUpgradeCyclics_time "$U/old" pass -time 0.4
+    fuc_pair foamUpgradeCyclics_noZero "$U/old" pass -noZero
+    fuc_pair foamUpgradeCyclics_dryRun "$U/old" pass -dry-run
+    VELA_ARGS="-noZero" fuc_pair foamUpgradeCyclics_control "$U/old" fail
+    # A backup already taken: boundary.old exists (the next is .old01).
+    cp -r "$U/old" "$U/bak" && cp "$U/bak/constant/polyMesh/boundary" "$U/bak/constant/polyMesh/boundary.old"
+    fuc_pair foamUpgradeCyclics_backups "$U/bak" pass
+    # A mesh already split by an earlier run: fields still naming xPer.
+    rm -rf "${U:?}/split" && cp -r "$U/old" "$U/split" && (cd "$U/split" && foamUpgradeCyclics >/dev/null 2>&1) &&
+        rm -f "$U"/split/constant/polyMesh/*.old "$U"/split/0/*.old "$U"/split/1/*.old "$U"/split/1/polyMesh/*.old &&
+        cp "$U/old/0/p" "$U/old/0/U" "$U/split/0/"
+    fuc_pair foamUpgradeCyclics_split "$U/split" pass
+    rm -rf "${U:?}/d1" "${U:?}/d2" && cp -r "$U/old" "$U/d1" && cp -r "$U/old" "$U/d2"
+    (cd "$U/d1" && "$BUILD/vela" foamUpgradeCyclics >/dev/null 2>&1) && (cd "$U/d2" && "$BUILD/vela" foamUpgradeCyclics >/dev/null 2>&1) &&
+        diff -r "$U/d1/0" "$U/d2/0" >/dev/null && cmp -s "$U/d1/constant/polyMesh/boundary" "$U/d2/constant/polyMesh/boundary" &&
+        echo "ok   foamUpgradeCyclics_determinism" || { echo "FAIL foamUpgradeCyclics_determinism"; fail=1; }
+    cp -r "$U/old" "$U/binary" && sed -i 's/^writeFormat .*/writeFormat     binary;/' "$U/binary/system/controlDict"
+    CONV_BASE=$U/binary refused foamUpgradeCyclics_binary foamUpgradeCyclics
+    cp -r "$U/old" "$U/regex" && sed -i 's/    xPer { type cyclic; }/    "x.*" { type cyclic; }/' "$U/regex/0/R"
+    CONV_BASE=$U/regex refused foamUpgradeCyclics_regexOnly foamUpgradeCyclics
+    CONV_BASE=$U/old refused foamUpgradeCyclics_region foamUpgradeCyclics -region other
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${U:?}"
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi

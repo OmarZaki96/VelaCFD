@@ -377,9 +377,12 @@ std::string divider() { return "// * * * * * * * * * * * * * * * * * * * * * * *
 
 }  // namespace
 
-std::string openfoamDictionaryText(const io::Dictionary& d) {
+std::string openfoamDictionaryText(const io::Dictionary& d, int precision) {
+    const int saved = gPrecision;
+    gPrecision = precision;
     std::string s;
     writeEntries(s, d, 0, true);
+    gPrecision = saved;
     return s;
 }
 

@@ -97,6 +97,7 @@
 #include "vela/utilities/apply_boundary_layer.hpp"
 #include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/wall_function_table.hpp"
+#include "vela/utilities/foam_upgrade_cyclics.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
 #include "vela/utilities/topo_set.hpp"
@@ -361,6 +362,7 @@ void printHelp() {
               << "  applyBoundaryLayer  1/7th power-law boundary layer in U near walls\n"
               << "  engineSwirl       Bessel-function swirl in U (constant/engineGeometry)\n"
               << "  wallFunctionTable u+ against Re table for tabulated wall functions\n"
+              << "  foamUpgradeCyclics  split old-style cyclic patches (mesh and fields)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
               << "  adiabaticFlameT     adiabatic flame temperature over equivalence ratios\n"
               << "  mixtureAdiabaticFlameT adiabatic flame temperature of a mixture\n"
@@ -492,6 +494,8 @@ int main(int argc, char** argv) {
         return utilities::runEngineSwirl(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "wallFunctionTable")
         return utilities::runWallFunctionTable(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamUpgradeCyclics")
+        return utilities::runFoamUpgradeCyclics(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToStarMesh")
         return utilities::runFoamToStarMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToFireMesh")
