@@ -241,7 +241,19 @@ Each move solves `laplacian(diffusivity, cellMotionUx) = 0` (scheme
 `cellMotionUxFinal` when the move falls in the final outer corrector). Its
 fixed patches take the average of the point values of `0/pointMotionUx`
 (`fixedValue`, `uniformFixedValue`); `slip` and the other point patches
-leave it free. The directional diffusivity of a face is `n & (d * n)` for
+leave it free. The point conditions of every Laplacian motion solver are
+`fixedValue`, `uniformFixedValue`, `timeVaryingUniformFixedValue` (an
+interpolationTable `file`, outOfBounds `warn` by default), `zeroFixedValue`,
+`oscillatingDisplacement` (`amplitude sin(omega t)`), `oscillatingVelocity`
+(`(p0 + amplitude sin(omega t) - x)/deltaT`), `angularOscillatingDisplacement`
+and `angularOscillatingVelocity` (the points `p0` rotated about `axis`
+through `origin` by `angle0 + amplitude sin(omega t)`, as a displacement or
+as the velocity that reaches it in one step), `waveDisplacement`
+(`amplitude cos(omega t - waveNumber & x)` of the current points),
+`waveMaker`, `slip`, `fixedNormalSlip` and `zeroGradient`. `p0` is read from
+the condition when written (OpenFOAM v1912 writes it), else taken from the
+patch points at the start; the oscillating velocity and angular conditions
+need a `value` (v1912 evaluates them before `p0` is set without one). The directional diffusivity of a face is `n & (d * n)` for
 its unit normal `n`. The solution is interpolated to the points with
 inverse-distance weights (cell centres for internal points, boundary-face
 centres for points on non-empty patches), the fixed point values are
@@ -1547,6 +1559,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingChannelMRF | the deforming channel with an MRF zone (5 rad/s) over cells that deform with the top wall; the bottom wall inside the zone rotates with it, 20 steps | U, p, phi, meshPhi, Uf and cellDisplacement agree to about 3e-11 |
 | sixDoFNewmark, sixDoFSymplectic, sixDoFCrankNicolson, pimpleFoam (rigid body) | the floatingObject tutorial's box in a closed tank of one fluid (rhoInf 1000), `sixDoFRigidBodyMotion` with each integrator: Newmark with relaxation, damping, line and axis constraints, a spring and `moveMeshOuterCorrectors`; symplectic with all five restraints; Crank-Nicolson with an axial spring and a damper; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the body state (`uniform/sixDoFRigidBodyMotionState`) to about 1e-12 |
 | rigidBodyNewmark, rigidBodySymplectic, rigidBodyCrankNicolson, pimpleFoam (rigid body on joints) | the same box under `rigidBodyMotion` (rhoInf 1000): Newmark with a cuboid on Px, Pz and Rzyx joints, relaxation, a spring, a linear and a spherical angular damper and `moveMeshOuterCorrectors`; symplectic with a general rigid body (inertia tensor, offset centre of mass, rotated transform) on Pa, Ra and Rz joints and an axial angular spring; Crank-Nicolson with a sphere on Pxyz and Rxyz joints; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the joint state (`uniform/rigidBodyMotionState`) to about 1e-11 |
+| point mesh-motion conditions, pimpleFoam (moving mesh) | a 2-D box around a square body moved by `angularOscillatingDisplacement` (outer walls `zeroFixedValue`), `angularOscillatingVelocity` (also restarted from OpenFOAM's middle time, reading its `p0`), `oscillatingVelocity`, `waveDisplacement` and `timeVaryingUniformFixedValue` (vector and scalar table files), displacementLaplacian, velocityLaplacian and displacementComponentLaplacian, 20 steps (tests/solvers/point_motion_bc_validation.sh) | U, p, phi, meshPhi and the motion fields agree to about 1e-11 |
 | movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
 | movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
