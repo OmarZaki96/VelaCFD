@@ -698,6 +698,101 @@ tutorial merges (sphereDrop's Allrun and Allrun-parallel). Every file of
 the case must hold the same tokens (the faceSet as an unordered set). A
 must-fail control merges another case; `-split` must be refused.
 
+## flattenMesh
+
+```bash
+vela flattenMesh [-case <dir>]
+```
+
+Flattens the front and back planes of a 2-D mesh as OpenFOAM's flattenMesh
+does. The plane normal is the first empty face's normal and must lie along
+a coordinate axis. Points below the mean point in that direction go to the
+bounding-box minimum, the others to the maximum; then each mesh edge along
+the normal is straightened about its midpoint (held at the mesh centre in
+the empty direction). The points (the latest `polyMesh/points` at or before
+the start time, else `constant`) are written back with at least 10
+significant digits.
+
+Not supported yet: wedge meshes, meshes whose point count is not twice the
+number of edges along the normal (OpenFOAM only warns), a mesh topology in
+a time directory.
+
+### Validation
+
+The `flattenMesh` section of `tests/utilities/openfoam_validation.sh` runs
+both tools on pitzDaily with every point moved slightly (also turned so
+that y is the empty direction, in binary, and with the points in the start
+time). The points and the log must match; a 3-D mesh must stop both, and a
+must-fail control flattens another mesh.
+
+## rotateMesh
+
+```bash
+vela rotateMesh [-case <dir>] [-latestTime] [-noZero] <from> <to>
+```
+
+Rotates the mesh and its vector and tensor fields as OpenFOAM's rotateMesh
+does, by the rotation that turns the `<from>` vector onto `<to>` (both
+normalised; a reflection when they are opposite):
+
+- The points (the latest `polyMesh/points` at or before the start time,
+  else `constant`) are rotated and written back where they were read, with
+  at least 10 significant digits. The log gives that directory as an
+  absolute path.
+- Then every selected time (all time directories, `0` included; only the
+  latest with `-latestTime`; without `0` with `-noZero`; `constant`, with
+  OpenFOAM's warning, when there are none) has its volume and then surface
+  vector, symmTensor and tensor fields rotated and rewritten one by one, in
+  OpenFOAM's hash-table order. Internal and patch values turn; scalar and
+  point fields stay. The fields are also written with at least 10 digits.
+
+Not supported yet: `-time`, `-constant`, `-region` (OpenFOAM rotates the
+default region's points even then), sphericalTensor fields, a mesh
+topology in a time directory.
+
+### Validation
+
+The `rotateMesh` section of `tests/utilities/openfoam_validation.sh` runs
+both tools on a cavity solved to two write times with added tensor,
+symmTensor, surface and ten vector fields (rotations about axes, general,
+opposite vectors, `-latestTime`, `-noZero`, points in the start time, no
+time directories) and on pitzDaily after four simpleFoam iterations in
+binary. The points, every field and the log must match; a must-fail
+control rotates onto a slightly different vector.
+
+## setsToZones
+
+```bash
+vela setsToZones [-case <dir>] [-region <name>] [-noFlipMap]
+```
+
+Turns every pointSet, faceSet and cellSet in `constant/polyMesh/sets` into
+the zone of the same name, as OpenFOAM's setsToZones does:
+
+- Sets are visited in OpenFOAM's hash-table order (the log lists them the
+  same way), point sets first, then face sets, then cell sets. An existing
+  zone of that name is overwritten in place; otherwise the zone is added
+  at the end. Zone labels are sorted.
+- A face set takes its flip map from the cell set `<set>SlaveCells`: an
+  internal face is flipped when its neighbour, not its owner, is in that
+  set (one of the two must be, or the run stops), and a boundary face when
+  its owner is not. These cell sets do not become cell zones. `-noFlipMap`
+  writes no flips and needs no cell sets.
+- Only the zone files of the kinds that had sets are written.
+
+Not supported yet: time selection (`-time`, `-latestTime`, ...), a mesh in
+a time directory.
+
+### Validation
+
+The `setsToZones` section of `tests/utilities/openfoam_validation.sh` runs
+both tools on the two mixerVessel2D tutorials that call it and on an 8x6
+cavity with 14 sets of every kind (an existing cell zone overwritten, face
+sets with slave cell sets, with and without `-noFlipMap`, in binary).
+Every file of the case and the log must match. A face set with neither
+side in its slave cell set must stop both tools, and a must-fail control
+changes one set.
+
 ## transformPoints
 
 ```bash
@@ -1693,18 +1788,30 @@ walls that are too close for that level (gap blocking). The gap_detection
 (run serially) and opposite_walls tutorials and gapMode and surface-gap
 variants are identical.
 
+Directional refinement follows v1912 too: shells with `levelIncrement
+(minLevel maxLevel (nx ny nz))` split their cells of those levels in two,
+in x, then y, then z, until each direction has its increment, with
+OpenFOAM's cell cutter (hexahedra through the middle of their parallel
+edges, other cells by the plane through their centre with vertex
+snapping). The mesh is then no longer a hexRef8 mesh; cell levels become
+the highest directional level. The aerofoilNACA0012_directionalRefinement
+and iglooWithFridgesDirectionalRefinement (layers off) tutorials and x/y/z
+and layered variants are identical. `searchableSurfaceCollection`
+transforms may use the old `coordinateSystem { coordinateRotation {...} }`
+form.
+
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): open triangulated shells, `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, `gapLevelIncrement`, directional refinement,
+Refused (not approximated): open triangulated shells, `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, `gapLevelIncrement`, directional smoothing (`smoothDirection`),
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
 with faceZones that have no master/slave patches (zones already in the mesh), or with constraint patches other than symmetry and
 symmetryPlane, layers on coupled patches or with a shrinker other than
 the medial-axis one, meshes
-already refined, coupled patches, non-hexahedral cells, `locationsOutsideMesh`,
+already refined, coupled patches, non-hexahedral cells, `locationsOutsideMesh` that lie in a kept region (OpenFOAM writes a leak path and stops),
 and the debug flags. `maxLocalCells` only switches the order of
 refinement and balancing, which is the same in serial. `writeFlags`
 (`noRefinement`, `layerSets`, ...) and surfaces given as `.gz` are read.

@@ -53,22 +53,37 @@ inline T33 axisAngle(V3 axis, double deg) {
             2 * (x * z - w * y),           2 * (y * z + w * x),           w * w - x * x - y * y + z * z};
 }
 
-// Rotation turning direction a onto direction b.
+// Rotation turning direction a onto direction b, evaluated as OpenFOAM's
+// rotationTensor (transform.H) does, operation by operation, after
+// vector::normalise (each component divided by the magnitude):
+// s I + (1 - s) n3 n3 / |n3|^2 + (b a - a b) with s = a.b, n3 = a x b;
+// I + 2 a b when a and b are opposite; I when they are the same.
 inline T33 rotationTensor(V3 a, V3 b) {
-    a = unit(a);
-    b = unit(b);
-    const double c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    if (c < -1 + 1e-12) {
-        T33 r{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    auto norm = [](V3 v) {
+        const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (m == 0) throw std::runtime_error("zero-length rotation vector");
+        return V3{v[0] / m, v[1] / m, v[2] / m};
+    };
+    a = norm(a);
+    b = norm(b);
+    const double s = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const V3 n3{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    const double m3 = n3[0] * n3[0] + n3[1] * n3[1] + n3[2] * n3[2];
+    T33 r{};
+    if (m3 > 1e-15) {
         for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j) r[3 * i + j] -= 2 * a[i] * a[j];
-        return r;
+            for (int j = 0; j < 3; ++j) {
+                const double d = i == j ? s : 0.0;
+                const double q = ((1 - s) * (n3[i] * n3[j])) / m3;
+                const double c = b[i] * a[j] - a[i] * b[j];
+                r[3 * i + j] = (d + q) + c;
+            }
+    } else if (s < 0) {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) r[3 * i + j] = (i == j ? 1.0 : 0.0) + (2 * a[i]) * b[j];
+    } else {
+        r = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     }
-    const V3 v{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-    const T33 k{0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0};
-    const T33 k2 = mul(k, k);
-    T33 r{1, 0, 0, 0, 1, 0, 0, 0, 1};
-    for (int i = 0; i < 9; ++i) r[i] += k[i] + k2[i] / (1 + c);
     return r;
 }
 

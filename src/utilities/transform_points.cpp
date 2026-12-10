@@ -20,10 +20,12 @@
 #include "vela/utilities/transform_points.hpp"
 
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <regex>
 #include <set>
@@ -38,6 +40,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::utilities {
 
@@ -111,6 +115,125 @@ const std::set<std::string>& finiteVolumeTypes() {
 bool hasPoints(const fs::path& dir) {
     std::error_code ec;
     return fs::exists(dir / "points", ec) || fs::exists(dir / "points.gz", ec);
+}
+
+// True when the controlDict loads libraries (`libs`): their patch types are
+// then real classes that write their own form.
+bool controlDictLibs(const fs::path& root, const std::string& caseDir) {
+    bool libs = false;
+    try {
+        io::ParseOptions cpo;
+        cpo.caseDir = caseDir;
+        const io::Dictionary cd = io::readDictionary((root / "system" / "controlDict").string(), cpo);
+        if (const io::Entry* e = cd.findEntry("libs", false, false))
+            libs = !e->isStream() || e->stream().size() > 2 ||
+                   (e->stream().size() == 1 && !e->stream()[0].isPunct('('));
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception&) {
+        // A controlDict entry VelaCFD cannot expand: look for libs
+        // in the text.
+        static const std::regex re(R"((^|\n)\s*libs\s*\([^)]*[A-Za-z])");
+        libs = std::regex_search(io::readFileContents((root / "system" / "controlDict").string()), re);
+    }
+    return libs;
+}
+
+// Reads a volume or surface field and rotates it as OpenFOAM's
+// transform(fld, rotT, fld) does, in its written form (internal and patch
+// values rotated; other patch entries kept).
+io::FieldData rotatedField(const std::string& path, const std::string& name, FieldKind kind, const PolyMesh& mesh,
+                           const io::MeshExtras& extras, const std::vector<label>& sizes, const T33& rot, bool libs,
+                           const io::WriteOptions& wo, const io::ParseOptions& po, const char* kTool) {
+    io::FieldData f;
+    try {
+        f = io::readField(path, &extras.patches, &sizes, -1, po);
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception& e) {
+        // OpenFOAM reads some malformed entries leniently.
+        io::refuse(kTool, std::string("cannot read the field as OpenFOAM does: ") + e.what());
+    }
+    const int nc = f.nComponents;
+    std::vector<double> internal;
+    if (kind == FieldKind::vol) internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+    rotateTuples(f.internal, nc, rot);
+    for (std::size_t p = 0; p < f.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        const Patch& mp = mesh.patches[p];
+        std::vector<double> pi;
+        for (label i = 0; i < mp.size && kind == FieldKind::vol; ++i) {
+            const label c = mesh.owner[static_cast<std::size_t>(mp.start + i)];
+            for (int k = 0; k < nc; ++k) pi.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
+        }
+        if (kind == FieldKind::surface) pi.assign(static_cast<std::size_t>(mp.size * nc), 0.0);
+        bool owner = true;
+        if (const io::Entry* e = extras.patches[p].dict.findEntry("neighbourPatch", false, false))
+            if (e->isStream() && !e->stream().empty())
+                for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                    if (mesh.patches[q].name == e->stream()[0].text) owner = p < q;
+        if (libs && !finiteVolumeTypes().count(pd.type))
+            io::refuse(kTool, path + ": patch " + mp.name + ": " + pd.type +
+                                  " with libraries loaded from the controlDict (their patch types "
+                                  "are written in their own form)");
+        if (kind == FieldKind::surface) {
+            // Surface patch fields write their type and value.
+            io::Dictionary out;
+            out.setText("type", pd.type);
+            if (const io::Entry* v = pd.dict.findEntry("value", false, false)) out.set("value", v->stream());
+            pd.dict = std::move(out);
+            if (!pd.hasValue && mp.size > 0)
+                io::refuse(kTool, path + ": patch " + mp.name + ": surface field patch without a value");
+            pd.hasValue = true;
+        } else {
+            try {
+                writtenForm(pd, pi, nc, mp.size, owner, wo, path + ": patch " + mp.name, kTool, f.name);
+            } catch (const io::UnsupportedError&) {
+                throw;
+            } catch (const std::exception& e) {
+                io::refuse(kTool, std::string("cannot read the field as OpenFOAM does: ") + e.what());
+            }
+        }
+        // Types OpenFOAM writes without a value; an empty
+        // patch's value is written "nonuniform 0()".
+        if (kind == FieldKind::vol && pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type))
+            pd.hasValue = false;
+        if (mp.size == 0) {
+            // A patch without faces: every field entry and the
+            // value are written as empty lists.
+            const char* empty = wo.binary ? "nonuniform 0" : "nonuniform 0()";
+            std::vector<std::string> keys;
+            for (const io::Entry* e : pd.dict.entries())
+                if (e->isStream() && !e->stream().empty() &&
+                    (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
+                    keys.push_back(e->keyword());
+            for (const std::string& k : keys) pd.dict.setText(k, empty);
+            if (pd.hasValue) {
+                pd.valueInPlace = true;
+                pd.value.clear();
+                pd.dict.setText("value", empty);
+            }
+        }
+        if (pd.hasValue && nc > 1 && mp.size > 0) {
+            rotateTuples(pd.value, nc, rot);
+            if (pd.valueInPlace) {
+                const char* lt = nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
+                std::vector<double> full = pd.value;
+                if (pd.valueUniform) {
+                    full.clear();
+                    for (label i = 0; i < mp.size; ++i)
+                        full.insert(full.end(), pd.value.begin(), pd.value.end());
+                }
+                pd.dict.setText("value",
+                                mp.size > 0 ? entryText(full, nc, lt, wo) : listText(full, nc, lt, wo));
+            }
+        }
+    }
+    // Only dimensions, internalField and boundaryField are
+    // written back (entries from #include files go).
+    f.extra = io::Dictionary();
+    f.name = name;
+    return f;
 }
 
 }  // namespace
@@ -278,22 +401,7 @@ int runTransformPoints(const std::vector<std::string>& argv) {
             for (const Patch& p : mesh.patches) sizes.push_back(p.size);
             io::ParseOptions po;
             po.caseDir = caseDir;
-            bool libs = false;
-            try {
-                io::ParseOptions cpo;
-                cpo.caseDir = caseDir;
-                const io::Dictionary cd = io::readDictionary((root / "system" / "controlDict").string(), cpo);
-                if (const io::Entry* e = cd.findEntry("libs", false, false))
-                    libs = !e->isStream() || e->stream().size() > 2 ||
-                           (e->stream().size() == 1 && !e->stream()[0].isPunct('('));
-            } catch (const io::UnsupportedError&) {
-                throw;
-            } catch (const std::exception&) {
-                // A controlDict entry VelaCFD cannot expand: look for libs
-                // in the text.
-                static const std::regex re(R"((^|\n)\s*libs\s*\([^)]*[A-Za-z])");
-                libs = std::regex_search(io::readFileContents((root / "system" / "controlDict").string()), re);
-            }
+            const bool libs = controlDictLibs(root, caseDir);
             for (const auto& [name, cls] : fieldsIn(tdir, true)) {
                 // OpenFOAM skips backup files when it lists a directory.
                 bool backup = !name.empty() && name.back() == '~';
@@ -307,94 +415,7 @@ int runTransformPoints(const std::vector<std::string>& argv) {
                 if (cls.find("SphericalTensor") != std::string::npos)
                     io::refuse(kTool, path + ": " + cls + " fields are not supported yet");
                 std::cout << "Reading " << cls << ": " << name << "\nTransforming " << name << "\n";
-                io::FieldData f;
-                try {
-                    f = io::readField(path, &extras.patches, &sizes, -1, po);
-                } catch (const io::UnsupportedError&) {
-                    throw;
-                } catch (const std::exception& e) {
-                    // OpenFOAM reads some malformed entries leniently.
-                    io::refuse(kTool, std::string("cannot read the field as OpenFOAM does: ") + e.what());
-                }
-                const int nc = f.nComponents;
-                std::vector<double> internal;
-                if (kind == FieldKind::vol) internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
-                rotateTuples(f.internal, nc, *rot);
-                for (std::size_t p = 0; p < f.patches.size(); ++p) {
-                    io::PatchFieldData& pd = f.patches[p];
-                    const Patch& mp = mesh.patches[p];
-                    std::vector<double> pi;
-                    for (label i = 0; i < mp.size && kind == FieldKind::vol; ++i) {
-                        const label c = mesh.owner[static_cast<std::size_t>(mp.start + i)];
-                        for (int k = 0; k < nc; ++k) pi.push_back(internal[static_cast<std::size_t>(c * nc + k)]);
-                    }
-                    if (kind == FieldKind::surface) pi.assign(static_cast<std::size_t>(mp.size * nc), 0.0);
-                    bool owner = true;
-                    if (const io::Entry* e = extras.patches[p].dict.findEntry("neighbourPatch", false, false))
-                        if (e->isStream() && !e->stream().empty())
-                            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
-                                if (mesh.patches[q].name == e->stream()[0].text) owner = p < q;
-                    if (libs && !finiteVolumeTypes().count(pd.type))
-                        io::refuse(kTool, path + ": patch " + mp.name + ": " + pd.type +
-                                              " with libraries loaded from the controlDict (their patch types "
-                                              "are written in their own form)");
-                    if (kind == FieldKind::surface) {
-                        // Surface patch fields write their type and value.
-                        io::Dictionary out;
-                        out.setText("type", pd.type);
-                        if (const io::Entry* v = pd.dict.findEntry("value", false, false)) out.set("value", v->stream());
-                        pd.dict = std::move(out);
-                        if (!pd.hasValue && mp.size > 0)
-                            io::refuse(kTool, path + ": patch " + mp.name + ": surface field patch without a value");
-                        pd.hasValue = true;
-                    } else {
-                        try {
-                            writtenForm(pd, pi, nc, mp.size, owner, wo, path + ": patch " + mp.name, kTool, f.name);
-                        } catch (const io::UnsupportedError&) {
-                            throw;
-                        } catch (const std::exception& e) {
-                            io::refuse(kTool, std::string("cannot read the field as OpenFOAM does: ") + e.what());
-                        }
-                    }
-                    // Types OpenFOAM writes without a value; an empty
-                    // patch's value is written "nonuniform 0()".
-                    if (kind == FieldKind::vol && pd.type != "cyclicAMI" && noValuePatchTypes().count(pd.type))
-                        pd.hasValue = false;
-                    if (mp.size == 0) {
-                        // A patch without faces: every field entry and the
-                        // value are written as empty lists.
-                        const char* empty = wo.binary ? "nonuniform 0" : "nonuniform 0()";
-                        std::vector<std::string> keys;
-                        for (const io::Entry* e : pd.dict.entries())
-                            if (e->isStream() && !e->stream().empty() &&
-                                (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform")))
-                                keys.push_back(e->keyword());
-                        for (const std::string& k : keys) pd.dict.setText(k, empty);
-                        if (pd.hasValue) {
-                            pd.valueInPlace = true;
-                            pd.value.clear();
-                            pd.dict.setText("value", empty);
-                        }
-                    }
-                    if (pd.hasValue && nc > 1 && mp.size > 0) {
-                        rotateTuples(pd.value, nc, *rot);
-                        if (pd.valueInPlace) {
-                            const char* lt = nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
-                            std::vector<double> full = pd.value;
-                            if (pd.valueUniform) {
-                                full.clear();
-                                for (label i = 0; i < mp.size; ++i)
-                                    full.insert(full.end(), pd.value.begin(), pd.value.end());
-                            }
-                            pd.dict.setText("value",
-                                            mp.size > 0 ? entryText(full, nc, lt, wo) : listText(full, nc, lt, wo));
-                        }
-                    }
-                }
-                // Only dimensions, internalField and boundaryField are
-                // written back (entries from #include files go).
-                f.extra = io::Dictionary();
-                f.name = name;
+                io::FieldData f = rotatedField(path, name, kind, mesh, extras, sizes, *rot, libs, wo, po, kTool);
                 fields.emplace_back(tdir / name, std::move(f));
             }
         }
@@ -415,6 +436,328 @@ int runTransformPoints(const std::vector<std::string>& argv) {
         io::writeFileContents((outDir / "points").string(), s, po.compress);
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela transformPoints):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+}  // namespace vela::utilities
+
+// `vela rotateMesh`: OpenFOAM v1912's rotateMesh, matched black-box:
+//  - the points (latest instance at or before the start time, else
+//    constant) turn by the rotation from <from> onto <to> (both normalised)
+//    and are written back there with at least 10 significant digits;
+//  - then, for every selected time (all time directories, 0 included;
+//    -latestTime, -noZero), the vector, sphericalTensor, symmTensor and
+//    tensor volume fields, then the same surface fields, are rotated and
+//    rewritten one by one in OpenFOAM's hash-table order of the directory;
+//    scalar and point fields stay.
+namespace vela::utilities {
+
+int runRotateMesh(const std::vector<std::string>& argv) {
+    constexpr const char* tool = "rotateMesh";
+    std::string caseDir = ".";
+    bool latest = false, noZero = false;
+    std::vector<std::string> pos;
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            if (s == "-case" && i + 1 < argv.size()) {
+                caseDir = argv[++i];
+            } else if (s == "-latestTime") {
+                latest = true;
+            } else if (s == "-noZero") {
+                noZero = true;
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela rotateMesh [-case <dir>] [-latestTime] [-noZero] <from> <to>\n"
+                             "Rotate the mesh points and the vector/tensor fields of every time by the\n"
+                             "rotation from the <from> vector onto the <to> vector, as OpenFOAM's rotateMesh does.\n";
+                return 0;
+            } else if (s.size() > 1 && s[0] == '-' && !std::isdigit(static_cast<unsigned char>(s[1])) && s[1] != '.') {
+                io::refuse(tool, s + " is not supported yet");
+            } else {
+                pos.push_back(s);
+            }
+        }
+        if (pos.size() != 2) throw std::runtime_error("expected two vectors <from> <to> (vela rotateMesh -help)");
+        const auto a = numbers("from", pos[0], {3});
+        const auto b = numbers("to", pos[1], {3});
+        const T33 rot = rotationTensor({a[0], a[1], a[2]}, {b[0], b[1], b[2]});
+
+        const fs::path root(caseDir);
+        const io::ControlDict control = io::readControlDict(caseDir);
+        // The precision is raised to at least 10 digits before the points
+        // are written, and stays so for the fields.
+        io::WriteOptions wo = control.writeOptions();
+        if (wo.precision > 0 && wo.precision < 10) wo.precision = 10;
+        const double t0 = control.startFrom == "startTime" ? control.startTime : 0.0;
+        io::TimeDir now{t0, io::timeName(t0, control)};
+        if (control.startFrom != "startTime" && !io::listTimes(caseDir).empty())
+            now = io::startTimeDir(caseDir, control);
+        std::error_code ec;
+        for (const io::TimeDir& td : io::listTimes(caseDir))
+            if (fs::exists(root / td.name / "polyMesh" / "faces", ec) ||
+                fs::exists(root / td.name / "polyMesh" / "faces.gz", ec))
+                io::refuse(tool, "a mesh topology in a time directory (" + td.name + "/polyMesh)");
+        std::cout << "Create time\n\n";
+
+        fs::path instance = "constant";
+        for (const io::TimeDir& td : io::listTimes(caseDir))
+            if (td.value <= now.value + 1e-12 * std::max(1.0, std::abs(now.value)) &&
+                hasPoints(root / td.name / "polyMesh"))
+                instance = td.name;
+        const fs::path pmDir = root / instance / "polyMesh";
+        std::vector<double> xyz;
+        {
+            std::string resolved;
+            io::Lexer lx(io::readFileContents((pmDir / "points").string(), &resolved), resolved);
+            io::FileHeader h;
+            if (!io::readHeader(lx, h)) lx.error("missing FoamFile header");
+            xyz = lx.readScalarList(3);
+        }
+        rotateTuples(xyz, 3, rot);
+        {
+            io::WriteOptions po = wo;
+            if (po.precision > 0 && po.precision < po.pointsMinPrecision) po.precision = po.pointsMinPrecision;
+            std::string s = io::fileHeader("vectorField", (instance / "polyMesh").string(), "points", po);
+            io::appendScalarList(s, xyz.data(), xyz.size() / 3, 3, po);
+            s += io::fileFooter();
+            io::writeFileContents((pmDir / "points").string(), s, po.compress);
+            std::cout << "Writing points into directory \"" << fs::absolute(pmDir).lexically_normal().string()
+                      << "\"\n\n";
+        }
+
+        // timeSelector::select0: all times (0 included), -latestTime, -noZero.
+        std::vector<std::string> times;
+        const auto all = io::listTimes(caseDir);
+        if (latest) {
+            if (!all.empty() && !(noZero && all.back().value == 0)) times.push_back(all.back().name);
+        } else {
+            for (const auto& t : all)
+                if (!(noZero && t.value == 0)) times.push_back(t.name);
+        }
+        if (times.empty()) {
+            std::cout << "--> FOAM Warning : \n    No time specified or available, selecting 'constant'\n";
+            times.push_back("constant");
+        }
+        std::cout << "Create mesh for time = " << times.front() << "\n\n";
+        io::MeshExtras extras;
+        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir), &extras, false);
+        std::vector<label> sizes;
+        for (const Patch& p : mesh.patches) sizes.push_back(p.size);
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const bool libs = controlDictLibs(root, caseDir);
+        static const char* const kinds[] = {"volVectorField",     "volSphericalTensorField",     "volSymmTensorField",
+                                            "volTensorField",     "surfaceVectorField",          "surfaceSphericalTensorField",
+                                            "surfaceSymmTensorField", "surfaceTensorField"};
+        for (const std::string& tn : times) {
+            std::cout << "Time = " << tn << "\n";
+            const fs::path tdir = root / tn;
+            // IOobjectList of the time: readdir order into 128 buckets.
+            FoamHashOrder objs(128);
+            std::map<std::string, std::string> cls;
+            for (const auto& e : fs::directory_iterator(tdir, ec)) {
+                if (!e.is_regular_file(ec)) continue;
+                std::string name = e.path().filename().string();
+                if (name.empty() || name.back() == '~') continue;
+                bool backup = false;
+                for (const char* ext : {".bak", ".BAK", ".old", ".save"})
+                    if (name.size() > std::strlen(ext) &&
+                        name.compare(name.size() - std::strlen(ext), std::string::npos, ext) == 0)
+                        backup = true;
+                if (backup) continue;
+                if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) name.resize(name.size() - 3);
+                const std::string c = fieldClass((tdir / name).string());
+                if (c.empty()) continue;
+                objs.insert(name);
+                cls[name] = c;
+            }
+            const std::vector<std::string> names = objs.keys();
+            for (const char* k : kinds) {
+                FoamHashOrder sel(names.size());
+                for (const auto& n : names)
+                    if (cls[n] == k) sel.insert(n);
+                for (const auto& n : sel.keys()) {
+                    std::cout << "    Rotating " << n << "\n";
+                    const std::string path = (tdir / n).string();
+                    if (std::string(k).find("SphericalTensor") != std::string::npos)
+                        io::refuse(tool, path + ": " + k + " fields are not supported yet");
+                    const io::FieldData f = rotatedField(path, n, kindOf(k), mesh, extras, sizes, rot, libs, wo, po, tool);
+                    io::writeField(path, f, tn, wo);
+                }
+            }
+        }
+        std::cout << "End\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela rotateMesh):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+}  // namespace vela::utilities
+
+// `vela flattenMesh`: OpenFOAM v1912's flattenMesh, matched black-box. For
+// a 2-D mesh (empty patches): the points below the mean point in the
+// normal direction of the first empty face go to the bounding-box minimum
+// there, the others to the maximum; then every edge along that normal is
+// made parallel to it about its midpoint (held at the mesh centre in the
+// empty directions), as twoDPointCorrector does. Points go back where they
+// were read, with at least 10 significant digits.
+namespace vela::utilities {
+
+int runFlattenMesh(const std::vector<std::string>& argv) {
+    constexpr const char* tool = "flattenMesh";
+    std::string caseDir = ".";
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            if (s == "-case" && i + 1 < argv.size()) {
+                caseDir = argv[++i];
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela flattenMesh [-case <dir>]\n"
+                             "Flatten the front and back planes of a 2-D Cartesian mesh, as OpenFOAM's\n"
+                             "flattenMesh does.\n";
+                return 0;
+            } else if (!s.empty() && s[0] == '-') {
+                io::refuse(tool, s + " is not supported yet");
+            } else {
+                throw std::runtime_error("unexpected argument " + s + " (vela flattenMesh -help)");
+            }
+        }
+        const fs::path root(caseDir);
+        const io::ControlDict control = io::readControlDict(caseDir);
+        io::WriteOptions wo = control.writeOptions();
+        if (wo.precision > 0 && wo.precision < 10) wo.precision = 10;
+        const double t0 = control.startFrom == "startTime" ? control.startTime : 0.0;
+        io::TimeDir now{t0, io::timeName(t0, control)};
+        if (control.startFrom != "startTime" && !io::listTimes(caseDir).empty())
+            now = io::startTimeDir(caseDir, control);
+        std::error_code ec;
+        for (const io::TimeDir& td : io::listTimes(caseDir))
+            if (fs::exists(root / td.name / "polyMesh" / "faces", ec) ||
+                fs::exists(root / td.name / "polyMesh" / "faces.gz", ec))
+                io::refuse(tool, "a mesh topology in a time directory (" + td.name + "/polyMesh)");
+        std::cout << "Create time\n\nCreate polyMesh for time = " << now.name << "\n\n";
+        io::MeshExtras extras;
+        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir), &extras, false);
+
+        fs::path instance = "constant";
+        for (const io::TimeDir& td : io::listTimes(caseDir))
+            if (td.value <= now.value + 1e-12 * std::max(1.0, std::abs(now.value)) &&
+                hasPoints(root / td.name / "polyMesh"))
+                instance = td.name;
+        const fs::path pmDir = root / instance / "polyMesh";
+        std::vector<Vec3> pts = io::readPoints((pmDir / "points").string());
+        if (pts.empty()) throw std::runtime_error("no points");
+        auto cmp = [](Vec3& v, int k) -> double& { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
+        auto ccmp = [](const Vec3& v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
+        Vec3 lo = pts[0], hi = pts[0], sum{0, 0, 0};
+        for (const Vec3& p : pts) {
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+            sum = {sum.x + p.x, sum.y + p.y, sum.z + p.z};
+        }
+        auto vtext = [](const Vec3& v) {
+            std::string s = "(";
+            for (int k = 0; k < 3; ++k) {
+                if (k) s += ' ';
+                io::appendScalar(s, k == 0 ? v.x : k == 1 ? v.y : v.z, 6);
+            }
+            return s + ")";
+        };
+        std::cout << "bounding box: min = " << vtext(lo) << " max = " << vtext(hi) << " metres.\n";
+        const double n = static_cast<double>(pts.size());
+        const Vec3 mid{sum.x / n, sum.y / n, sum.z / n};
+
+        // twoDPointCorrector of the mesh as read.
+        for (const Patch& p : mesh.patches)
+            if (p.type == "wedge" && p.size > 0) io::refuse(tool, "wedge meshes");
+        const MeshGeometry g = computeGeometry(mesh);
+        Vec3 pn{0, 0, 0}, emptyDir{0, 0, 0};
+        bool anyEmpty = false;
+        for (const Patch& p : mesh.patches) {
+            if (p.type != "empty" || p.size == 0) continue;
+            if (!anyEmpty) pn = g.faceAreas[static_cast<std::size_t>(p.start)];
+            anyEmpty = true;
+            Vec3 s{0, 0, 0};
+            for (label i = 0; i < p.size; ++i) {
+                const Vec3& a = g.faceAreas[static_cast<std::size_t>(p.start + i)];
+                s = {s.x + std::abs(a.x), s.y + std::abs(a.y), s.z + std::abs(a.z)};
+            }
+            emptyDir = {emptyDir.x + s.x, emptyDir.y + s.y, emptyDir.z + s.z};
+        }
+        const double mpn = std::sqrt(pn.x * pn.x + pn.y * pn.y + pn.z * pn.z);
+        if (mpn < 1e-300) throw std::runtime_error("Cannot determine normal vector from patches.");
+        pn = {pn.x / mpn, pn.y / mpn, pn.z / mpn};
+        constexpr double tol = 1.0 - 1e-4;
+        int dir = -1;
+        for (int k = 0; k < 3 && dir < 0; ++k)
+            if (std::abs(ccmp(pn, k)) >= tol) dir = k;
+        if (dir < 0) throw std::runtime_error("Plane normal not aligned with the coordinate system");
+        std::array<int, 3> solD{1, 1, 1};
+        if (anyEmpty) {
+            const double m = std::sqrt(emptyDir.x * emptyDir.x + emptyDir.y * emptyDir.y + emptyDir.z * emptyDir.z);
+            const Vec3 e = m < 1e-300 ? Vec3{0, 0, 0} : Vec3{emptyDir.x / m, emptyDir.y / m, emptyDir.z / m};
+            for (int k = 0; k < 3; ++k) solD[static_cast<std::size_t>(k)] = ccmp(e, k) > 1e-6 ? -1 : 1;
+        }
+        const int nGeom = (solD[0] > 0) + (solD[1] > 0) + (solD[2] > 0);
+
+        // Normal edges of the mesh as read.
+        std::vector<std::pair<label, label>> normalEdges;
+        {
+            std::set<std::pair<label, label>> seen;
+            for (label fi = 0; fi < mesh.nFaces(); ++fi)
+                for (label i = 0, nf = mesh.faceSize(fi); i < nf; ++i) {
+                    const label* f = mesh.face(fi);
+                    label a = f[i], b = f[(i + 1) % nf];
+                    if (!seen.insert({std::min(a, b), std::max(a, b)}).second) continue;
+                    const Vec3& pa = mesh.points[static_cast<std::size_t>(a)];
+                    const Vec3& pb = mesh.points[static_cast<std::size_t>(b)];
+                    Vec3 v{pb.x - pa.x, pb.y - pa.y, pb.z - pa.z};
+                    const double m = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+                    v = m < 1e-300 ? Vec3{0, 0, 0} : Vec3{v.x / m, v.y / m, v.z / m};
+                    if (std::abs(v.x * pn.x + v.y * pn.y + v.z * pn.z) > tol) normalEdges.push_back({a, b});
+                }
+            if (pts.size() % 2 != 0)
+                std::cout << "--> FOAM Warning : \n    the number of vertices in the geometry is odd - this "
+                             "should not be the case for a 2-D case. Please check the geometry.\n";
+            if (2 * normalEdges.size() != pts.size())
+                io::refuse(tool, "the number of points is not twice the number of edges normal to the plane");
+        }
+
+        const double midV = ccmp(mid, dir), minV = ccmp(lo, dir), maxV = ccmp(hi, dir);
+        for (Vec3& p : pts) cmp(p, dir) = cmp(p, dir) < midV ? minV : maxV;
+        if (nGeom == 2) {
+            Vec3 blo = mesh.points[0], bhi = mesh.points[0];
+            for (const Vec3& p : mesh.points) {
+                blo = {std::min(blo.x, p.x), std::min(blo.y, p.y), std::min(blo.z, p.z)};
+                bhi = {std::max(bhi.x, p.x), std::max(bhi.y, p.y), std::max(bhi.z, p.z)};
+            }
+            for (const auto& [a, b] : normalEdges) {
+                Vec3& ps = pts[static_cast<std::size_t>(a)];
+                Vec3& pe = pts[static_cast<std::size_t>(b)];
+                Vec3 A{0.5 * (ps.x + pe.x), 0.5 * (ps.y + pe.y), 0.5 * (ps.z + pe.z)};
+                for (int k = 0; k < 3; ++k)
+                    if (solD[static_cast<std::size_t>(k)] == -1) cmp(A, k) = 0.5 * (ccmp(blo, k) + ccmp(bhi, k));
+                for (Vec3* q : {&ps, &pe}) {
+                    const double d = pn.x * (q->x - A.x) + pn.y * (q->y - A.y) + pn.z * (q->z - A.z);
+                    *q = {A.x + pn.x * d, A.y + pn.y * d, A.z + pn.z * d};
+                }
+            }
+        }
+        std::vector<double> xyz;
+        for (const Vec3& p : pts) xyz.insert(xyz.end(), {p.x, p.y, p.z});
+        std::cout << "Writing points into directory \"" << fs::absolute(pmDir).lexically_normal().string()
+                  << "\"\n\n";
+        std::string s = io::fileHeader("vectorField", (instance / "polyMesh").string(), "points", wo);
+        io::appendScalarList(s, xyz.data(), pts.size(), 3, wo);
+        s += io::fileFooter();
+        io::writeFileContents((pmDir / "points").string(), s, wo.compress);
+        std::cout << "\nEnd\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela flattenMesh):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;

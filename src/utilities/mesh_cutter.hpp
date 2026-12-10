@@ -1,0 +1,54 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM v1912's cell cutting (cellCuts with the hexCellLooper, and
+// meshCutter::setRefinement): each listed cell is split in two by a loop of
+// cuts through its edges and vertices, normal to a direction. Hexahedra are
+// cut topologically (the ring of edges parallel to the direction, at their
+// middle); other cells by the plane through the cell centre. The result is
+// the polyTopoChange actions in OpenFOAM's order, for a changeMesh without
+// ordering.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "vela/core/vector.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela::utilities::cutter {
+
+// OpenFOAM's edge numbering (primitiveMesh::calcEdges) of a mesh: key
+// (lower << 32 | higher) -> edge index.
+std::uint64_t edgeKey(label a, label b);
+std::unordered_map<std::uint64_t, label> foamEdgeNumbers(const PolyMesh& m);
+
+// A face after the change (patch -1: internal; master: the old face it
+// comes from, -1 for the faces between the two halves of a cut cell).
+struct CutFace {
+    std::vector<label> v;
+    label own = -1, nei = -1, patch = -1, master = -1;
+};
+
+struct CutResult {
+    // Points added on cut edges, in edge order, with their master point
+    // (the edge's start).
+    std::vector<Vec3> newPoints;
+    std::vector<label> newPointMaster;
+    // Cells added, in cell order (each the second half of its master).
+    std::vector<label> addedCellMaster;
+    // All faces: the old faces (index = old face, modified in place), then
+    // the added ones in the order OpenFOAM adds them.
+    std::vector<CutFace> faces;
+};
+
+// Cuts `cells` (in this order) normal to `dir`. `cellCentres` are
+// OpenFOAM's cell centres. Throws std::runtime_error (with a reason) for
+// cuts OpenFOAM would reject or warn about.
+CutResult cutCells(const PolyMesh& m, const std::vector<Vec3>& cellCentres, const std::vector<label>& cells,
+                   const Vec3& dir);
+
+}  // namespace vela::utilities::cutter

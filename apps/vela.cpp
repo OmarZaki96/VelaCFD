@@ -69,6 +69,7 @@
 #include "vela/utilities/snappy_hex_mesh.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
+#include "vela/utilities/sets_to_zones.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
@@ -317,6 +318,9 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
+              << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
+              << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
               << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
@@ -399,6 +403,12 @@ int main(int argc, char** argv) {
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "flattenMesh")
+        return utilities::runFlattenMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "rotateMesh")
+        return utilities::runRotateMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setsToZones")
+        return utilities::runSetsToZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeOrSplitBaffles")
         return utilities::runMergeOrSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFeatureExtract")

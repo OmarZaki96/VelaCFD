@@ -105,6 +105,18 @@
 #                 files) for the 7 tutorials that run it (Allrun steps
 #                 before it replayed with OpenFOAM) and 10 synthetic zones
 #                 (internal, flipped, adjacent zones, oneD, -region, ...)
+#   flattenMesh   `vela flattenMesh` against flattenMesh: points and log
+#                 for a perturbed pitzDaily (z and y normals, binary, points
+#                 in a time directory) and a 3-D mesh both must refuse
+#   rotateMesh    `vela rotateMesh` against rotateMesh: points, every
+#                 rewritten field and the log on a solved cavity with vector,
+#                 tensor, symmTensor and surface fields (several rotations,
+#                 -latestTime, -noZero, points in a time directory, no
+#                 times) and pitzDaily in binary
+#   setsToZones   `vela setsToZones` against setsToZones: the case and the
+#                 log for the mixerVessel2D tutorials and a cavity with 14
+#                 sets of every kind (flip maps from slave cell sets,
+#                 -noFlipMap, binary, a bad slave cell set)
 #   createExternalCoupledPatchGeometry  `vela createExternalCoupledPatchGeometry`
 #                 against the utility: patchPoints/patchFaces bytes for the
 #                 two tutorials that call it, -region, -commsDir and a
@@ -2825,6 +2837,268 @@ DICT
     replay_calls mergeOrSplitBaffles msb_pair "$S" 'mergeOrSplitBaffles( -overwrite)?[[:space:]]*$'
 fi
 
+# Runs both flattenMesh on copies <name>.of / <name>.vela of <dir> and
+# compares the points (compare_trees.py) and the log from "Create time" on.
+# expect = pass | fail (both must stop with an error) | control (VelaCFD's
+# copy is FM_VELA_DIR, the results must differ).
+fm_pair() {  # name dir expect
+    local name=$1 dir=$2 expect=$3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${FM_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    local orc=0 rc=0
+    { (cd "$WORK/$name.of" && flattenMesh >log.flattenMesh 2>&1); } 2>/dev/null || orc=$?
+    (cd "$WORK/$name.vela" && "$BUILD/vela" flattenMesh >log.flattenMesh 2>&1) || rc=$?
+    if [ "$expect" = fail ]; then
+        if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   $name (both stop: $(tail -1 "$WORK/$name.vela/log.flattenMesh"))"
+        else echo "FAIL $name: exit codes OpenFOAM $orc, vela $rc (both should fail)"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    [ $orc = 0 ] || { echo "FAIL $name: OpenFOAM flattenMesh failed"; fail=1; return; }
+    [ $rc = 0 ] || { echo "FAIL $name: vela flattenMesh failed:"; tail -3 "$WORK/$name.vela/log.flattenMesh"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.flattenMesh) || ok=0
+    diff <(sed -n '/^Create time/,$p' "$WORK/$name.of/log.flattenMesh" | grep -v '^    From \|^    in file' |
+        sed "s#$WORK/$name.of#CASE#") <(sed "s#$WORK/$name.vela#CASE#" "$WORK/$name.vela/log.flattenMesh") >/dev/null ||
+        { ok=0; res="log differs"; }
+    if [ "$expect" = control ]; then
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+}
+
+if selected flattenMesh; then
+    S=$WORK/fm-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # pitzDaily with every point moved by up to 1e-8 in x and y and 1e-7
+    # in z (seeded), so both the plane projection and the edge correction
+    # move points.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pd"
+    prepare "$S/pd"
+    python3 - "$S/pd/constant/polyMesh/points" <<'PY'
+import re, random, sys
+random.seed(1)
+p = sys.argv[1]; s = open(p).read(); i = s.index('(\n(') + 2
+def f(m):
+    x, y, z = map(float, m.group(1).split())
+    return '(%.15g %.15g %.15g)' % (x + random.uniform(-1e-8, 1e-8), y + random.uniform(-1e-8, 1e-8),
+                                    z + random.uniform(-1e-7, 1e-7))
+open(p, 'w').write(s[:i] + re.sub(r'\(([-0-9.e+]+ [-0-9.e+]+ [-0-9.e+]+)\)', f, s[i:]))
+PY
+    fm_pair flattenMesh_pitzDaily "$S/pd" pass
+    # The same turned so that y is the empty direction, written in binary.
+    cp -r "$S/pd" "$S/rot"
+    (cd "$S/rot" && transformPoints -rotate '((0 0 1) (0 1 0))' >/dev/null 2>&1 &&
+        foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null)
+    fm_pair flattenMesh_yNormalBinary "$S/rot" pass
+    # Points in the start time directory.
+    cp -r "$S/pd" "$S/tp" && mkdir -p "$S/tp/0/polyMesh" && mv "$S/tp/constant/polyMesh/points" "$S/tp/0/polyMesh/"
+    cp "$S/pd/constant/polyMesh/points" "$S/tp/constant/polyMesh/"
+    fm_pair flattenMesh_timePoints "$S/tp" pass
+    # No empty patches: both stop (no plane normal).
+    cp -r "$S/pd" "$S/3d" && sed -i 's/type            empty;/type wall;/' "$S/3d/constant/polyMesh/boundary"
+    fm_pair flattenMesh_3D "$S/3d" fail
+    # Must-fail control: VelaCFD flattens the unperturbed mesh.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/plain" && prepare "$S/plain"
+    FM_VELA_DIR=$S/plain fm_pair flattenMesh_control "$S/pd" control
+    rm -rf "${S:?}"
+fi
+
+# Runs both rotateMesh on copies <name>.of / <name>.vela of <dir> and
+# compares the whole copies (points and every rewritten field,
+# compare_trees.py) and the log from "Create time" on (case path and
+# warning locations dropped). expect = pass | fail. A must-fail control
+# gives VelaCFD other arguments in RM_VELA_ARGS.
+rm_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    (cd "$WORK/$name.of" && rotateMesh "$@" >log.rotateMesh 2>&1) || {
+        echo "FAIL $name: OpenFOAM rotateMesh failed"; fail=1; return; }
+    local rc=0
+    if [ -n "${RM_VELA_ARGS:-}" ]; then eval "set -- $RM_VELA_ARGS"; fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" rotateMesh "$@" >log.rotateMesh 2>&1) || rc=$?
+    [ $rc = 0 ] || { echo "FAIL $name: vela rotateMesh failed:"; tail -3 "$WORK/$name.vela/log.rotateMesh"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.rotateMesh) || ok=0
+    diff <(sed -n '/^Create time/,$p' "$WORK/$name.of/log.rotateMesh" | grep -v '^    From \|^    in file' |
+        sed "s#$WORK/$name.of#CASE#") <(sed "s#$WORK/$name.vela#CASE#" "$WORK/$name.vela/log.rotateMesh") >/dev/null ||
+        { ok=0; res="log differs"; }
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    fi
+}
+
+if selected rotateMesh; then
+    S=$WORK/rm-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Cavity solved to two write times, plus tensor, symmTensor and surface
+    # vector fields (fixedValue, calculated, inletOutlet, zeroGradient,
+    # empty), ten vector fields (hash-table order) and backup files.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cav"
+    prepare "$S/cav"
+    (cd "$S/cav" && foamDictionary -entry endTime -set 0.01 system/controlDict >/dev/null &&
+        foamDictionary -entry writeInterval -set 1 system/controlDict >/dev/null && icoFoam >log.icoFoam 2>&1) ||
+        { echo "FAIL rotateMesh: icoFoam failed"; fail=1; }
+    cat >"$S/cav/0/Tt" <<'F'
+FoamFile { version 2.0; format ascii; class volTensorField; object Tt; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform (1 2 3 4 5 6 7 8 9);
+boundaryField
+{
+    movingWall { type fixedValue; value uniform (1 0 0 0 2 0 0.5 0 3); }
+    fixedWalls { type zeroGradient; }
+    frontAndBack { type empty; }
+}
+F
+    cat >"$S/cav/0/Ss" <<'F'
+FoamFile { version 2.0; format ascii; class volSymmTensorField; object Ss; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform (1 2 3 4 5 6);
+boundaryField
+{
+    movingWall { type calculated; value uniform (1 0 0 2 0 3); }
+    fixedWalls { type inletOutlet; inletValue uniform (0 0 0 1 0 0); value uniform (0 1 0 1 0 0); }
+    frontAndBack { type empty; }
+}
+F
+    cat >"$S/cav/0/Uf" <<'F'
+FoamFile { version 2.0; format ascii; class surfaceVectorField; object Uf; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (1 0 0);
+boundaryField
+{
+    movingWall { type calculated; value uniform (0 1 0); }
+    fixedWalls { type calculated; value uniform (0 0 1); }
+    frontAndBack { type empty; value nonuniform List<vector> 0(); }
+}
+F
+    for n in a b c d e f g h; do sed "s/object U;/object V$n;/" "$S/cav/0/U" >"$S/cav/0/V$n"; done
+    cp "$S/cav/0/U" "$S/cav/0/W.orig"; cp "$S/cav/0/U" "$S/cav/0/X.bak"
+    rm_pair rotateMesh_axes "$S/cav" pass '(1 0 0)' '(0 1 0)'
+    rm_pair rotateMesh_general "$S/cav" pass '(1 0.3 0.2)' '(0.1 1 -0.4)'
+    rm_pair rotateMesh_opposite "$S/cav" pass '(1 2 3)' '(-1 -2 -3)'
+    rm_pair rotateMesh_latestTime "$S/cav" pass -latestTime '(1 0 0)' '(0 0 1)'
+    rm_pair rotateMesh_noZero "$S/cav" pass -noZero '(1 0 0)' '(0 0 1)'
+    RM_VELA_ARGS="'(1 0.3 0.2)' '(0.1 1 -0.39)'" rm_pair rotateMesh_control "$S/cav" fail '(1 0.3 0.2)' '(0.1 1 -0.4)'
+    # Points in the start time (0.005/polyMesh); no time directories at all
+    # (OpenFOAM warns and selects constant).
+    cp -r "$S/cav" "$S/pts"
+    mkdir -p "$S/pts/0.005/polyMesh" && cp "$S/pts/constant/polyMesh/points" "$S/pts/0.005/polyMesh/"
+    (cd "$S/pts" && foamDictionary -entry startTime -set 0.005 system/controlDict >/dev/null)
+    rm_pair rotateMesh_timePoints "$S/pts" pass '(1 2 3)' '(3 2 1)'
+    cp -r "$S/cav" "$S/none" && rm -rf "$S/none/0" "$S/none/0.005" "$S/none/0.01"
+    rm_pair rotateMesh_noTimes "$S/none" pass '(0 1 0)' '(0 0 1)'
+    # pitzDaily after 4 simpleFoam iterations in binary (wall-function
+    # patch types read as generic).
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pd"
+    prepare "$S/pd"
+    (cd "$S/pd" && foamDictionary -entry functions -remove system/controlDict >/dev/null 2>&1;
+        foamDictionary -entry endTime -set 4 system/controlDict >/dev/null &&
+        foamDictionary -entry writeInterval -set 2 system/controlDict >/dev/null &&
+        foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null && simpleFoam >log.simpleFoam 2>&1) ||
+        { echo "FAIL rotateMesh: simpleFoam failed"; fail=1; }
+    rm_pair rotateMesh_pitzDailyBinary "$S/pd" pass '(1 1 0)' '(0 1 1)'
+    rm -rf "${S:?}"
+fi
+
+# Runs both setsToZones on copies <name>.of / <name>.vela of <dir> and
+# compares the whole copies (zones, compare_trees.py) and the log from
+# "Create time" on. expect = pass | fail (both must stop with an error).
+stz_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    local orc=0 rc=0
+    { (cd "$WORK/$name.of" && setsToZones "$@" >log.setsToZones 2>&1); } 2>/dev/null || orc=$?
+    (cd "$WORK/$name.vela" && "$BUILD/vela" setsToZones "$@" >log.setsToZones 2>&1) || rc=$?
+    if [ "$expect" = fail ]; then
+        if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   $name (both stop: $(tail -1 "$WORK/$name.vela/log.setsToZones"))"
+        else echo "FAIL $name: exit codes OpenFOAM $orc, vela $rc (both should fail)"; fail=1; fi
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return
+    fi
+    [ $orc = 0 ] || { echo "FAIL $name: OpenFOAM setsToZones failed"; fail=1; return; }
+    [ $rc = 0 ] || { echo "FAIL $name: vela setsToZones failed:"; tail -3 "$WORK/$name.vela/log.setsToZones"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.setsToZones) || ok=0
+    diff <(sed -n '/^Create time/,$p' "$WORK/$name.of/log.setsToZones") "$WORK/$name.vela/log.setsToZones" >/dev/null ||
+        { ok=0; res="log differs"; }
+    if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+}
+
+if selected setsToZones; then
+    S=$WORK/stz-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # The mixerVessel2D tutorials that turn the rotor cellSet back into the
+    # rotor cellZone (makeMesh: m4, blockMesh, topoSet, setsToZones -noFlipMap).
+    for t in multiphase/interFoam/laminar/mixerVessel2D multiphase/multiphaseInterFoam/laminar/mixerVessel2D; do
+        n=$(echo "$t" | cut -d/ -f2)
+        cp -r "$TUT/$t" "$S/$n"
+        (cd "$S/$n" && m4 system/blockMeshDict.m4 >system/blockMeshDict && blockMesh >log.blockMesh 2>&1 &&
+            topoSet >log.topoSet 2>&1) || { echo "FAIL setsToZones_$n: OpenFOAM mesh steps failed"; fail=1; continue; }
+        stz_pair "setsToZones_$n" "$S/$n" pass -noFlipMap
+    done
+    # Cavity 8x6 with 14 sets of every kind (hash-table order of the set
+    # names and of each kind), an existing cellZone overwritten, face sets
+    # with <set>SlaveCells cell sets (internal faces both ways, boundary
+    # faces both ways), ASCII and binary.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cav"
+    sed -i 's/(20 20 1)/(8 6 1)/' "$S/cav/system/blockMeshDict"
+    prepare "$S/cav"
+    cat >"$S/cav/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name f; type faceSet; action new; source boxToFace; box (0.049 0.02 -1) (0.051 0.08 1); }
+    { name fSlaveCells; type cellSet; action new; source boxToCell; box (0.05 0 -1) (1 1 1); }
+    { name wall; type faceSet; action new; source patchToFace; patch movingWall; }
+    { name wallSlaveCells; type cellSet; action new; source boxToCell; box (0 0 -1) (0.05 1 1); }
+    { name left; type cellSet; action new; source boxToCell; box (0 0 -1) (0.03 1 1); }
+    { name right; type cellSet; action new; source boxToCell; box (0.07 0 -1) (1 1 1); }
+    { name bottom; type cellSet; action new; source boxToCell; box (0 0 -1) (1 0.03 1); }
+    { name top; type cellSet; action new; source boxToCell; box (0 0.07 -1) (1 1 1); }
+    { name mid; type cellSet; action new; source boxToCell; box (0.03 0.03 -1) (0.07 0.07 1); }
+    { name pts; type pointSet; action new; source boxToPoint; box (0 0 -1) (0.05 0.05 1); }
+    { name pts2; type pointSet; action new; source boxToPoint; box (0.05 0.05 -1) (1 1 1); }
+    { name a1; type cellSet; action new; source boxToCell; box (0 0 -1) (0.02 0.02 1); }
+    { name a2; type cellSet; action new; source boxToCell; box (0 0 -1) (0.04 0.02 1); }
+    { name existing; type cellZoneSet; action new; source setToCellZone; set mid; }
+);
+DICT
+    (cd "$S/cav" && topoSet >log.topoSet 2>&1) || { echo "FAIL setsToZones: OpenFOAM topoSet failed"; fail=1; }
+    stz_pair setsToZones_flipMap "$S/cav" pass
+    stz_pair setsToZones_noFlipMap "$S/cav" pass -noFlipMap
+    cp -r "$S/cav" "$S/bin"
+    (cd "$S/bin" && foamDictionary -entry writeFormat -set binary system/controlDict >/dev/null)
+    stz_pair setsToZones_binary "$S/bin" pass
+    # A face set whose faces have neither side in the slave cell set.
+    cp -r "$S/cav" "$S/bad"
+    (cd "$S/bad" && sed -i 's/box (0.049 0.02 -1) (0.051 0.08 1)/box (0.04 0.02 -1) (0.06 0.08 1)/' system/topoSetDict &&
+        topoSet >log.topoSet 2>&1)
+    stz_pair setsToZones_badSlaveCells "$S/bad" fail
+    # Must-fail control: VelaCFD's copy has one more cell in the a1 set.
+    cp -r "$S/cav" "$S/ctl"
+    sed -i 's/^2(0 1)$/3(0 1 47)/' "$S/ctl/constant/polyMesh/sets/a1"
+    rm -rf "$WORK/ctl.of" "$WORK/ctl.vela"; cp -r "$S/cav" "$WORK/ctl.of"; cp -r "$S/ctl" "$WORK/ctl.vela"
+    (cd "$WORK/ctl.of" && setsToZones -noFlipMap >log.setsToZones 2>&1) || true
+    (cd "$WORK/ctl.vela" && "$BUILD/vela" setsToZones -noFlipMap >log.setsToZones 2>&1) || true
+    if python3 "$HERE/compare_trees.py" "$WORK/ctl.of" "$WORK/ctl.vela" log.setsToZones constant/polyMesh/sets >/dev/null; then
+        echo "FAIL setsToZones_control: must-fail control passed"; fail=1
+    else echo "ok   setsToZones_control (must-fail control failed as it should)"; fi
+    rm -rf "${S:?}" "$WORK/ctl.of" "$WORK/ctl.vela"
+fi
+
 # Runs both reconstructParMesh on copies <name>.of / <name>.vela of the
 # decomposed case <dir> and compares the whole copies (merged mesh, zones,
 # every processor's addressing files, -cellDist output; compare_trees.py).
@@ -4536,6 +4810,39 @@ if selected snappyHexMesh; then
         sed -i 's/^\( *\)blockLevel  2;/&\n\1gapLevel (2 0 3);\n\1gapMode outside;/' "$S/oppwallsgap/system/snappyHexMeshDict"
         shm_pair snappyHexMesh_opposite_walls "$S/oppwalls" -overwrite
         shm_pair snappyHexMesh_opposite_walls_surfgap "$S/oppwallsgap" -overwrite
+    fi
+    # Directional refinement (levelIncrement): aerofoilNACA0012_directional-
+    # Refinement as it runs, a variant splitting levels 0-2 in x, y and z
+    # (geometric cuts of split-face cells next to finer cells), that variant
+    # with layers on the aerofoil (medial-axis mover), and
+    # iglooWithFridgesDirectionalRefinement with layers off (two shells,
+    # z increments 1 and 2, an old-form coordinateSystem transform).
+    AD=$TUT/mesh/snappyHexMesh/aerofoilNACA0012_directionalRefinement
+    if [ -d "$AD" ]; then
+        cp -r "$AD" "$S/aerodir" && chmod -R u+w "$S/aerodir"
+        (cd "$S/aerodir" && blockMesh >log.blockMesh 2>&1)
+        cp -r "$S/aerodir" "$S/aerodirxyz"
+        sed -i 's/levelIncrement  (0 1 (0 1 1));/levelIncrement  (0 2 (1 1 1));/' "$S/aerodirxyz/system/snappyHexMeshDict"
+        cp -r "$S/aerodirxyz" "$S/aerodirlayers"
+        sed -i -e 's/^addLayers .*/addLayers       true;/' -e 's/"two\.\*"/NACA0012/' \
+            -e 's/meshShrinker displacementMotionSolver;/meshShrinker displacementMedialAxis;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    minMedialAxisAngle 90;\n    maxThicknessToMedialRatio 0.3;\n    nMedialAxisIter 10;\n    nBufferCellsNoExtrude 0;\n    nLayerIter 50;/' \
+            "$S/aerodirlayers/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_aerofoilDirectional "$S/aerodir" -overwrite
+        shm_pair snappyHexMesh_aerofoilDirectional_xyz "$S/aerodirxyz" -overwrite
+        shm_pair snappyHexMesh_aerofoilDirectional_layers "$S/aerodirlayers" -overwrite
+    fi
+    IGD=$TUT/mesh/snappyHexMesh/iglooWithFridgesDirectionalRefinement
+    if [ -d "$IGD" ]; then
+        cp -r "$IGD" "$S/igloodir" && chmod -R u+w "$S/igloodir"
+        sed -i 's/^addLayers .*/addLayers       false;/' "$S/igloodir/system/snappyHexMeshDict"
+        (cd "$S/igloodir" && blockMesh >log.blockMesh 2>&1)
+        # locationsOutsideMesh: a point inside a fridge (a removed region)
+        # and one beyond the mesh.
+        cp -r "$S/igloodir" "$S/igloodirout"
+        sed -i 's/^\(\s*\)locationInMesh \(.*\);/&\n\1locationsOutsideMesh ((2.5 2.5 1) (100 100 100));/' \
+            "$S/igloodirout/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_iglooDirectional "$S/igloodir" -overwrite
+        shm_pair snappyHexMesh_locationsOutsideMesh "$S/igloodirout" -overwrite
     fi
     # membrane (reactingFoam): a named surface with cellZoneInside
     # insidePoint, regions renamed with patchInfo groups, snapped.

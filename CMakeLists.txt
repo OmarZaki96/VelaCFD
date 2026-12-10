@@ -244,6 +244,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
   src/utilities/merge_or_split_baffles.cpp
+  src/utilities/sets_to_zones.cpp
   src/utilities/transform_points.cpp
   src/utilities/create_external_coupled_patch_geometry.cpp
   src/utilities/face_agglomerate.cpp
@@ -269,6 +270,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_box_turb.cpp
   src/utilities/snappy_hex_mesh.cpp
   src/utilities/mesh_quality.cpp
+  src/utilities/mesh_cutter.cpp
   src/utilities/hex_refinement_faces.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp

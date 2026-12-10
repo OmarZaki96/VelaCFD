@@ -1,0 +1,1 @@
+- `vela rotateMesh`: rotates the mesh points and the vector and tensor fields of every time from one vector onto another, matching OpenFOAM v1912 (time selection, field order, 10-digit output).

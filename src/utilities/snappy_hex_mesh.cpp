@@ -52,6 +52,7 @@
 #endif
 #include "hex_refinement_faces.hpp"
 #include "mesh_quality.hpp"
+#include "mesh_cutter.hpp"
 #include "primitive_patch.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
@@ -667,6 +668,10 @@ struct Shell {
     label level = 0;
     GapInfo gap{0, 0, 0};  // gapLevel (region 0)
     int gapMode = GAP_MIXED;
+    // levelIncrement (minLevel maxLevel (nx ny nz)): directional refinement
+    // of cells of level minLevel..maxLevel (none: labelMax, labelMin).
+    label dirMin = std::numeric_limits<label>::max(), dirMax = std::numeric_limits<label>::min();
+    std::array<label, 3> dirIncrement{0, 0, 0};
 };
 
 // A region of a refinementSurfaces entry (analytic surfaces: one).
@@ -1509,56 +1514,7 @@ std::uint64_t edgeKey64(label a, label b) {
     return (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint32_t>(b);
 }
 
-// OpenFOAM's edge numbering (primitiveMesh::calcEdges): sorted by lower then
-// higher point; when the points are numbered internal-first (every point of a
-// boundary face after all others) grouped as internal-internal, internal-
-// boundary, internal edges between boundary points, boundary-face edges.
-std::unordered_map<std::uint64_t, label> foamEdgeNumbers(const PolyMesh& m) {
-    const label nP = m.nPoints();
-    std::vector<char> onBoundary(static_cast<std::size_t>(nP), 0);
-    std::unordered_set<std::uint64_t> bEdges;
-    label nb = 0;
-    for (label f = m.nInternalFaces(); f < m.nFaces(); ++f) {
-        const label n = m.faceSize(f);
-        for (label i = 0; i < n; ++i) {
-            const label p = m.face(f)[i];
-            if (!onBoundary[static_cast<std::size_t>(p)]) {
-                onBoundary[static_cast<std::size_t>(p)] = 1;
-                ++nb;
-            }
-            bEdges.insert(edgeKey64(p, m.face(f)[(i + 1) % n]));
-        }
-    }
-    const label nip = nP - nb;
-    bool ordered = true;
-    for (label p = 0; p < nP && ordered; ++p)
-        if (!onBoundary[static_cast<std::size_t>(p)] && p >= nip) ordered = false;
-    std::vector<std::tuple<int, label, label>> all;
-    std::unordered_set<std::uint64_t> seen;
-    for (label f = 0; f < m.nFaces(); ++f) {
-        const label n = m.faceSize(f);
-        for (label i = 0; i < n; ++i) {
-            label a = m.face(f)[i], b = m.face(f)[(i + 1) % n];
-            const std::uint64_t k = edgeKey64(a, b);
-            if (!seen.insert(k).second) continue;
-            if (a > b) std::swap(a, b);
-            int cat = 0;
-            if (ordered) {
-                if (bEdges.count(k)) cat = 3;
-                else if (a < nip && b < nip) cat = 0;
-                else if (a < nip || b < nip) cat = 1;
-                else cat = 2;
-            }
-            all.emplace_back(cat, a, b);
-        }
-    }
-    std::sort(all.begin(), all.end());
-    std::unordered_map<std::uint64_t, label> idx;
-    idx.reserve(all.size() * 2);
-    for (std::size_t e = 0; e < all.size(); ++e)
-        idx[edgeKey64(std::get<1>(all[e]), std::get<2>(all[e]))] = static_cast<label>(e);
-    return idx;
-}
+using cutter::foamEdgeNumbers;
 
 // The outside loop of a set of faces (indirectPrimitivePatch::edgeLoops and
 // combineFaces::getOutsideFace): the boundary edges walked from the start of
@@ -2389,6 +2345,26 @@ int dictEndLine(const io::Dictionary& d) {
     return t.empty() ? -1 : t.back().line;
 }
 
+// dictionary::startLineNumber: line of the first token of the first entry.
+int dictStartLine(const io::Dictionary& d) {
+    const io::Entry* first = nullptr;
+    for (const io::Entry* e : d.entries()) {
+        first = e;
+        break;
+    }
+    if (!first) return -1;
+    if (first->isDict()) return dictStartLine(first->dict());
+    const io::TokenList& t = first->stream();
+    return t.empty() ? -1 : t.front().line;
+}
+
+// messageStream: " from line S to line E" when S < E, else " at line S".
+std::string ioLines(const io::Dictionary& d) {
+    const int a = dictStartLine(d), b = dictEndLine(d);
+    if (a < 0) return "";
+    return a < b ? " from line " + std::to_string(a) + " to line " + std::to_string(b) : " at line " + std::to_string(a);
+}
+
 LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vector<std::string>& patchNames,
                                     const std::vector<std::vector<std::string>>& patchGroups,
                                     const std::string& dictName) {
@@ -2479,7 +2455,7 @@ LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vecto
                          "Foam::dictionary&, const Foam::polyBoundaryMesh&, bool)\n"
                          "    in file snappyHexMeshDriver/layerParameters/layerParameters.C at line 284\n"
                          "    Reading \""
-                      << dictName << ".layers\" at line " << dictEndLine(layersDict)
+                      << dictName << ".layers\"" << ioLines(layersDict)
                       << "\n    Layer specification for " << key << " does not match any patch.\nValid patches are "
                       << nP << (nP > 10 ? "\n(\n" : "(");
             for (std::size_t pi = 0; pi < nP; ++pi)
@@ -3980,12 +3956,29 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (!me->isDict()) continue;
                     const io::Dictionary& sd = me->dict();
                     const Vec3 scale = readVec(sd, "scale");
-                    const io::Dictionary& td = sd.subDict("transform");
-                    if (td.found("coordinateSystem") || td.found("rotation") || td.found("coordinateRotation") ||
-                        td.found("type"))
+                    // The old form keeps the system in a coordinateSystem
+                    // sub-dictionary (type cartesian) with its axes in a
+                    // coordinateRotation (type axesRotation or axes).
+                    const io::Dictionary& tdOuter = sd.subDict("transform");
+                    const bool oldForm = tdOuter.found("coordinateSystem");
+                    const io::Dictionary& cs = oldForm ? tdOuter.subDict("coordinateSystem") : tdOuter;
+                    if (oldForm && cs.found("type") && cs.get<std::string>("type") != "cartesian")
+                        io::refuse(kTool, "searchableSurfaceCollection coordinate systems of type " +
+                                              cs.get<std::string>("type") + " (" + e->keyword() + ")");
+                    const bool oldRot = oldForm && cs.found("coordinateRotation");
+                    if (oldRot) {
+                        const io::Dictionary& rd = cs.subDict("coordinateRotation");
+                        const std::string rt = rd.found("type") ? rd.get<std::string>("type") : "";
+                        if (rt != "axesRotation" && rt != "axes")
+                            io::refuse(kTool, "searchableSurfaceCollection rotations of type " + rt + " (" +
+                                                  e->keyword() + ")");
+                    }
+                    const io::Dictionary& td = oldRot ? cs.subDict("coordinateRotation") : cs;
+                    if ((!oldForm && (td.found("rotation") || td.found("coordinateRotation") || td.found("type"))) ||
+                        (oldForm && !oldRot && (cs.found("rotation") || cs.found("coordinateRotation"))))
                         io::refuse(kTool, "searchableSurfaceCollection transforms other than origin with e1/e2/e3 (" +
                                               e->keyword() + ")");
-                    const Vec3 origin = td.found("origin") ? readVec(td, "origin") : Vec3{0, 0, 0};
+                    const Vec3 origin = cs.found("origin") ? readVec(cs, "origin") : Vec3{0, 0, 0};
                     // coordinateRotations::axes: the identity only.
                     std::string axesText;
                     auto unitAlong = [](const Vec3& v, int d) {
@@ -4247,7 +4240,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const std::string mode = d.get<std::string>("mode");
             if (mode == "distance") io::refuse(kTool, "refinement regions of mode distance");
             if (mode != "inside" && mode != "outside") fatal("Unknown refinement mode " + mode);
-            for (const char* k : {"levelIncrement", "smoothDirection", "regions"})
+            for (const char* k : {"smoothDirection", "regions"})
                 if (d.found(k)) io::refuse(kTool, std::string("refinement regions with ") + k);
             // levels ((distance level) ...): one pair for inside/outside.
             const io::TokenList& toks = d.lookupStream("levels");
@@ -4270,8 +4263,20 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 sh.gap = {static_cast<label>(gl[0]), static_cast<label>(gl[1]), static_cast<label>(gl[2])};
             }
             sh.gapMode = readGapMode(d);
+            if (d.found("levelIncrement")) {
+                std::vector<double> li;
+                for (const auto& t : d.lookupStream("levelIncrement"))
+                    if (t.isNumber()) li.push_back(t.number());
+                if (li.size() != 5) fatal("levelIncrement of shell " + shapes[g].name + " should be (min max (nx ny nz))");
+                sh.dirMin = static_cast<label>(li[0]);
+                sh.dirMax = static_cast<label>(li[1]);
+                sh.dirIncrement = {static_cast<label>(li[2]), static_cast<label>(li[3]), static_cast<label>(li[4])};
+            }
             shells.push_back(sh);
             std::cout << "Refinement level " << sh.level << " for all cells " << mode << " " << shapes[g].ioName << "\n";
+            if (d.found("levelIncrement"))
+                std::cout << "Additional directional refinement level for all cells " << mode << " "
+                          << shapes[g].ioName << "\n";
             // shellSurfaces::checkGapLevels (region 0)
             if (sh.gap[0] > 0)
                 std::cout << "Refinement level up to " << sh.gap[2] << " for all cells in gaps for shell "
@@ -4704,7 +4709,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         const bool interfaceRefine = refineDict.getOrDefault<bool>("interfaceRefine", true);
         if (minRefineCells == -1) io::refuse(kTool, "minRefinementCells -1");
         if (nBufferLayers < 1) fatal("Illegal maxFaceDiff " + std::to_string(nBufferLayers) + "\nValue should be >= 1");
-        if (refineDict.found("locationsOutsideMesh")) io::refuse(kTool, "locationsOutsideMesh");
+        // locationsOutsideMesh (List<point>): a leak (one in a kept region)
+        // is fatal in OpenFOAM after it writes the leak path; refused here.
+        std::vector<Vec3> outsideLocations;
+        if (refineDict.found("locationsOutsideMesh")) {
+            std::vector<double> nums;
+            for (const auto& t : refineDict.lookupStream("locationsOutsideMesh"))
+                if (t.isNumber()) nums.push_back(t.number());
+            const io::TokenList& t = refineDict.lookupStream("locationsOutsideMesh");
+            if (!t.empty() && t.front().isLabel()) nums.erase(nums.begin());  // list size
+            if (nums.size() % 3 != 0) fatal("Cannot read locationsOutsideMesh in " + refineDict.path());
+            for (std::size_t k = 0; k < nums.size(); k += 3) outsideLocations.push_back(Vec3{nums[k], nums[k + 1], nums[k + 2]});
+        }
         const io::Dictionary* fzControls = refineDict.findDict("faceZoneControls");
 
         const bool wantRefine = dict.get<bool>("castellatedMesh");
@@ -5070,6 +5086,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         auto keepRegions = [&](const std::vector<label>& region, label nRegions) {
             std::vector<char> keep(static_cast<std::size_t>(nRegions), 0);
             for (const Vec3& loc : locations) keep[static_cast<std::size_t>(region[static_cast<std::size_t>(findCellAt(loc))])] = 1;
+            if (!outsideLocations.empty()) {
+                const MeshGeometry g = computeGeometry(mesh);
+                const auto cells = quality::cellFaces(mesh);
+                const auto base = quality::faceBasePoints(mesh, g);
+                for (const Vec3& pt : outsideLocations) {
+                    label c = quality::findCell(mesh, g, cells, base, pt);
+                    if (c < 0) c = quality::findCell(mesh, g, cells, base, pt + Vec3{mergeDist, mergeDist, mergeDist});
+                    if (c >= 0 && keep[static_cast<std::size_t>(region[static_cast<std::size_t>(c)])])
+                        io::refuse(kTool, "a location outside the mesh (" + out.vec(pt) +
+                                              ") in a kept region (OpenFOAM writes the leak path and stops)");
+                }
+            }
             return keep;
         };
 
@@ -6048,7 +6076,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 fixedCellLevel = std::move(cl);
                 fixedPointLevel = std::move(pl);
             }
-            if (engine) {
+            if (engine && engineOn) {
                 try {
                     hex.removeCells(r.mesh, r.cellMap, r.pointMap, r.faceMap);
                 } catch (const std::runtime_error& e) {
@@ -7075,6 +7103,177 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const label n = static_cast<label>(toRefine.size());
                 if (refineStop(n, n == 0 || (iter >= 1 && n <= minRefineCells), "refinement")) break;
                 refineCells(toRefine, "interface cell refinement iteration " + std::to_string(iter));
+            }
+        }
+        // snappyRefineDriver::directionalShellRefine: cells of the selected
+        // levels inside (outside) shells with levelIncrement are split in
+        // two, x, y then z, until their directional level reaches level +
+        // increment; cutting by meshCutter, so the mesh leaves hexRef8.
+        {
+            label overallMin = std::numeric_limits<label>::max(), overallMax = std::numeric_limits<label>::min();
+            for (const Shell& sh : shells) {
+                overallMin = std::min(overallMin, sh.dirMin);
+                overallMax = std::max(overallMax, sh.dirMax);
+            }
+            if (overallMin <= overallMax) {
+                std::vector<std::array<label, 3>> dirCellLevel(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    const label l = curCellLevel()[static_cast<std::size_t>(c)];
+                    dirCellLevel[static_cast<std::size_t>(c)] = {l, l, l};
+                }
+                for (label iter = 0; iter < 100; ++iter) {
+                    std::cout << "\nDirectional shell refinement iteration " << iter
+                              << "\n----------------------------------------\n\n";
+                    label nAllRefine = 0;
+                    for (int dir = 0; dir < 3; ++dir) {
+                        std::vector<label> currentLevel(static_cast<std::size_t>(mesh.nCells));
+                        for (label c = 0; c < mesh.nCells; ++c)
+                            currentLevel[static_cast<std::size_t>(c)] = dirCellLevel[static_cast<std::size_t>(c)][static_cast<std::size_t>(dir)];
+                        // meshRefinement::directionalRefineCandidates
+                        std::vector<char> refine(static_cast<std::size_t>(mesh.nCells), 0);
+                        if (mesh.nCells >= maxGlobalCells) {
+                            std::cout << "No cells marked for refinement since reached limit " << maxGlobalCells << ".\n";
+                        } else {
+                            const MeshGeometry g = computeGeometry(mesh);
+                            const auto& cl = curCellLevel();
+                            for (const Shell& sh : shells) {
+                                const label add = sh.dirIncrement[static_cast<std::size_t>(dir)];
+                                const Shape& shape = shapes[static_cast<std::size_t>(sh.geom)];
+                                for (label c = 0; c < mesh.nCells; ++c) {
+                                    const label level = cl[static_cast<std::size_t>(c)];
+                                    if (level >= sh.dirMin && level <= sh.dirMax &&
+                                        currentLevel[static_cast<std::size_t>(c)] < level + add &&
+                                        shape.inside(g.cellCentres[static_cast<std::size_t>(c)]) == sh.inside)
+                                        refine[static_cast<std::size_t>(c)] = 1;
+                                }
+                            }
+                        }
+                        // hexRef8::consistentRefinement(currentLevel, cells, maxSet true)
+                        for (;;) {
+                            label nChanged = 0;
+                            for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                                const label own = mesh.owner[static_cast<std::size_t>(f)];
+                                const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
+                                const label ol = currentLevel[static_cast<std::size_t>(own)] + refine[static_cast<std::size_t>(own)];
+                                const label nl = currentLevel[static_cast<std::size_t>(nei)] + refine[static_cast<std::size_t>(nei)];
+                                if (ol > nl + 1) {
+                                    refine[static_cast<std::size_t>(nei)] = 1;
+                                    ++nChanged;
+                                } else if (nl > ol + 1) {
+                                    refine[static_cast<std::size_t>(own)] = 1;
+                                    ++nChanged;
+                                }
+                            }
+                            if (nChanged == 0) break;
+                        }
+                        std::vector<label> cellsToRefine;
+                        for (label c = 0; c < mesh.nCells; ++c)
+                            if (refine[static_cast<std::size_t>(c)]) cellsToRefine.push_back(c);
+                        std::cout << "Determined cells to refine in = " << timer.increment() << " s\n";
+                        static const char* names[3] = {"x", "y", "z"};
+                        std::cout << "Selected for direction " << names[dir] << " refinement : " << cellsToRefine.size()
+                                  << " cells (out of " << mesh.nCells << ")\n";
+                        nAllRefine += static_cast<label>(cellsToRefine.size());
+                        if (cellsToRefine.empty()) continue;
+                        // meshRefinement::directionalRefine
+                        Vec3 refDir{0, 0, 0};
+                        (dir == 0 ? refDir.x : dir == 1 ? refDir.y : refDir.z) = 1;
+                        cutter::CutResult cut;
+                        try {
+                            cut = cutter::cutCells(mesh, computeGeometry(mesh).cellCentres, cellsToRefine, refDir);
+                        } catch (const std::runtime_error& e) {
+                            io::refuse(kTool, std::string("directional refinement with this cut (") + e.what() + ")");
+                        }
+                        if (engineOn) {
+                            fixedCellLevel = hex.cellLevel();
+                            fixedPointLevel = hex.pointLevel();
+                            engineOn = false;
+                        }
+                        const label nC = mesh.nCells, nP = mesh.nPoints();
+                        PolyMesh ext = mesh;
+                        for (const Vec3& q : cut.newPoints) ext.points.push_back(q);
+                        ext.nCells = nC + static_cast<label>(cut.addedCellMaster.size());
+                        std::vector<TopoFace> tf(cut.faces.size());
+                        for (std::size_t i = 0; i < cut.faces.size(); ++i) {
+                            const auto& cf = cut.faces[i];
+                            tf[i].v = cf.v;
+                            tf[i].own = cf.own;
+                            tf[i].nei = cf.nei;
+                            tf[i].patch = cf.patch;
+                            tf[i].master = cf.master;
+                        }
+                        const TopoResult r = changeMesh(ext, tf, std::vector<char>(static_cast<std::size_t>(ext.nCells), 0),
+                                                        std::vector<char>(ext.points.size(), 0));
+                        auto cellMaster = [&](label o) {
+                            return o < nC ? o : cut.addedCellMaster[static_cast<std::size_t>(o - nC)];
+                        };
+                        std::vector<label> cz, cl2, pz, pl2, fz, si;
+                        std::vector<char> ff;
+                        std::vector<std::array<label, 3>> dcl;
+                        std::vector<char> isRefine(static_cast<std::size_t>(nC), 0);
+                        for (label c : cellsToRefine) isRefine[static_cast<std::size_t>(c)] = 1;
+                        for (label o : r.cellMap) {
+                            const label mc = cellMaster(o);
+                            cz.push_back(st.cellZone[static_cast<std::size_t>(mc)]);
+                            cl2.push_back(fixedCellLevel[static_cast<std::size_t>(mc)]);
+                            auto d = dirCellLevel[static_cast<std::size_t>(mc)];
+                            if (isRefine[static_cast<std::size_t>(mc)]) ++d[static_cast<std::size_t>(dir)];
+                            dcl.push_back(d);
+                        }
+                        for (label o : r.pointMap) {
+                            if (o < nP) {
+                                pz.push_back(st.pointZone[static_cast<std::size_t>(o)]);
+                                pl2.push_back(fixedPointLevel[static_cast<std::size_t>(o)]);
+                            } else {
+                                pz.push_back(-1);
+                                pl2.push_back(fixedPointLevel[static_cast<std::size_t>(cut.newPointMaster[static_cast<std::size_t>(o - nP)])] + 1);
+                            }
+                        }
+                        for (label o : r.faceMap) {
+                            fz.push_back(o >= 0 ? st.faceZone[static_cast<std::size_t>(o)] : -1);
+                            ff.push_back(o >= 0 ? st.faceFlip[static_cast<std::size_t>(o)] : 0);
+                            si.push_back(o >= 0 ? surfaceIndex[static_cast<std::size_t>(o)] : -1);
+                        }
+                        // meshRefinement::getChangedFaces
+                        const auto nCellsF = quality::cellFaces(r.mesh);
+                        std::vector<char> changed(static_cast<std::size_t>(r.mesh.nFaces()), 0);
+                        auto touched = [&](label c) { return isRefine[static_cast<std::size_t>(cellMaster(r.cellMap[static_cast<std::size_t>(c)]))] != 0; };
+                        auto markCell = [&](label c) {
+                            for (label f : nCellsF[static_cast<std::size_t>(c)]) changed[static_cast<std::size_t>(f)] = 1;
+                        };
+                        for (label f = 0; f < r.mesh.nInternalFaces(); ++f)
+                            if (touched(r.mesh.owner[static_cast<std::size_t>(f)]) || touched(r.mesh.neighbour[static_cast<std::size_t>(f)])) {
+                                markCell(r.mesh.owner[static_cast<std::size_t>(f)]);
+                                markCell(r.mesh.neighbour[static_cast<std::size_t>(f)]);
+                            }
+                        for (label f = r.mesh.nInternalFaces(); f < r.mesh.nFaces(); ++f)
+                            if (touched(r.mesh.owner[static_cast<std::size_t>(f)])) markCell(r.mesh.owner[static_cast<std::size_t>(f)]);
+                        mesh = r.mesh;
+                        st.cellZone = std::move(cz);
+                        st.pointZone = std::move(pz);
+                        st.faceZone = std::move(fz);
+                        st.faceFlip = std::move(ff);
+                        surfaceIndex = std::move(si);
+                        fixedCellLevel = std::move(cl2);
+                        fixedPointLevel = std::move(pl2);
+                        dirCellLevel = std::move(dcl);
+                        std::vector<label> changedFaces;
+                        for (label f = 0; f < mesh.nFaces(); ++f)
+                            if (changed[static_cast<std::size_t>(f)]) changedFaces.push_back(f);
+                        updateIntersections(changedFaces);
+                        std::cout << "Refined mesh in = " << timer.increment() << " s\n";
+                    }
+                    if (nAllRefine == 0) {
+                        std::cout << "Stopping refining since no cells selected.\n\n";
+                        break;
+                    }
+                    printMeshInfo("After directional refinement iteration " + std::to_string(iter));
+                }
+                if (!engineOn)
+                    for (label c = 0; c < mesh.nCells; ++c) {
+                        const auto& d = dirCellLevel[static_cast<std::size_t>(c)];
+                        fixedCellLevel[static_cast<std::size_t>(c)] = std::max({d[0], d[1], d[2]});
+                    }
             }
         }
         }  // wantRefine
