@@ -11,6 +11,9 @@
 #   kEpsilon      scalarSemiImplicitSource on k and epsilon (absolute volume),
 #                 scalarFixedValueConstraint on k, a vector source limited by
 #                 timeStart/duration and selected by points
+#   reynoldsStress  symmTensorSemiImplicitSource and symmTensorFixedValueConstraint
+#                 on R (LRR, simpleFoam)
+#   maxwellSigma  the same on sigma (Maxwell, planarContraction, pimpleFoam)
 #   porosityDisk  explicitPorositySource (DarcyForchheimer, rotated axes,
 #                 negative-resistance rule) and actuationDiskSource
 #   meanVelocity  meanVelocityForce in pimpleFoam (outer and PISO correctors),
@@ -190,6 +193,80 @@ late { type vectorSemiImplicitSource; timeStart 2; duration 1; selectionMode poi
        points ((0.1 0.1 0.1) (0.9 0.2 0.2)); volumeMode specific; injectionRateSuSp { U ((0.5 0.1 0) 0); } }
 EOF
 cases+=("kEpsilon|4|constant/fvOptions|s/k (1e-4 1e-5)/k (1.001e-4 1e-5)/|U p phi k epsilon nut")
+
+# --- symmTensor sources and constraints ------------------------------------------------
+# LRR (simpleFoam): a symmTensorSemiImplicitSource on R in the zone and a
+# symmTensorFixedValueConstraint on R in a cell set.
+c="$WORK/reynoldsStress"
+channel "$c" 24 8 8 1 0.25 0.25
+topo "$c" "$boxZone" "$zoneFromSet" "$diskSet"
+fd -entry endTime -set 4 "$c/system/controlDict"
+fd -entry writeInterval -set 4 "$c/system/controlDict"
+printf '%s\nsimulationType RAS; RAS { RASModel LRR; turbulence on; printCoeffs on; }\n' "$H" \
+    > "$c/constant/turbulenceProperties"
+fd -entry nu -set 1e-5 "$c/constant/transportProperties"
+for f in k:0.01:"[0 2 -2 0 0 0 0]":kqRWallFunction epsilon:0.02:"[0 2 -3 0 0 0 0]":epsilonWallFunction; do
+    IFS=: read -r n v dims wf <<<"$f"
+    cat > "$c/0/$n" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object $n; }
+dimensions $dims; internalField uniform $v;
+boundaryField { inlet { type fixedValue; value uniform $v; } outlet { type zeroGradient; } walls { type $wf; value uniform $v; } }
+EOF
+done
+cat > "$c/0/R" <<'EOF'
+FoamFile { version 2.0; format ascii; class volSymmTensorField; object R; }
+dimensions [0 2 -2 0 0 0 0]; internalField uniform (0.00666667 0 0 0.00666667 0 0.00666667);
+boundaryField { inlet { type fixedValue; value uniform (0.00666667 0 0 0.00666667 0 0.00666667); } outlet { type zeroGradient; }
+    walls { type kqRWallFunction; value uniform (0 0 0 0 0 0); } }
+EOF
+cat > "$c/0/nut" <<'EOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object nut; }
+dimensions [0 2 -1 0 0 0 0]; internalField uniform 0;
+boundaryField { inlet { type calculated; value uniform 0; } outlet { type calculated; value uniform 0; } walls { type nutkWallFunction; value uniform 0; } }
+EOF
+cat > "$c/system/fvSchemes" <<EOF
+$H
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div((nu*dev2(T(grad(U))))) Gauss linear;
+             div(phi,R) bounded Gauss upwind; div(R) Gauss linear; div(phi,epsilon) bounded Gauss upwind; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+wallDist { method meshWave; }
+EOF
+sed -i 's/"(U|k|epsilon)"/"(U|R|epsilon)"/' "$c/system/fvSolution"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+RSrc { type symmTensorSemiImplicitSource; selectionMode cellZone; cellZone zone; volumeMode specific;
+       injectionRateSuSp { R ((0.002 0.0005 0 0.001 0 0.0015) -0.5); } }
+RFix { type symmTensorFixedValueConstraint; selectionMode cellSet; cellSet diskSet;
+       fieldValues { R (0.01 0.001 0 0.008 0 0.009); } }
+EOF
+cases+=("reynoldsStress|4|constant/fvOptions|s/(0.002 0.0005 0 0.001 0 0.0015)/(0.002002 0.0005 0 0.001 0 0.0015)/|U p phi R epsilon nut k")
+
+# Maxwell (pimpleFoam, planarContraction tutorial): a symmTensorSemiImplicitSource
+# on sigma everywhere and a symmTensorFixedValueConstraint at two points.
+c="$WORK/maxwellSigma"
+rm -rf "$c" && cp -r "$TUT/incompressible/pimpleFoam/laminar/planarContraction" "$c" && chmod -R u+w "$c"
+[ -f "$c/system/controlDict.template" ] && sed "s|END_TIME|0.01|" "$c/system/controlDict.template" > "$c/system/controlDict"
+[ -f "$c/constant/turbulenceProperties.template" ] &&
+    sed "s|LAMINAR_MODEL|Maxwell|" "$c/constant/turbulenceProperties.template" > "$c/constant/turbulenceProperties"
+sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+fd -entry solvers -set '{ p { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; } pFinal { $p; } "(U|sigma)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; } "(U|sigma)Final" { $U; } }' "$c/system/fvSolution"
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+for e in "endTime 0.01" "writeInterval 0.01" "writePrecision 12" "runTimeModifiable false"; do
+    fd -entry "${e%% *}" -set "${e#* }" "$c/system/controlDict"
+done
+cat > "$c/constant/fvOptions" <<EOF
+$H
+sigmaSrc { type symmTensorSemiImplicitSource; selectionMode all; volumeMode specific;
+       injectionRateSuSp { sigma ((0.5 0.2 0 -0.1 0 0.3) -2); } }
+sigmaFix { type symmTensorFixedValueConstraint; selectionMode points; points ((0.01 0.002 0) (0.02 0.004 0));
+       fieldValues { sigma (0.1 0.01 0 0.05 0 0.02); } }
+EOF
+cases+=("maxwellSigma|0.01|constant/fvOptions|s/(0.5 0.2 0 -0.1 0 0.3)/(0.5005 0.2 0 -0.1 0 0.3)/|U p phi sigma")
 
 # --- porosity and actuation disk ---------------------------------------------------
 c="$WORK/porosityDisk"
