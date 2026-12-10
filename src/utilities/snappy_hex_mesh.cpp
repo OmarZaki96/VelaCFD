@@ -140,6 +140,12 @@ struct Shape {
     std::vector<label> treg;
     std::vector<std::string> regionNames;
     std::vector<std::string> regionUserNames;  // geometry regions { r { name n; } } ("" if unset)
+    // searchableSurfaceCollection: scaled, translated copies of earlier
+    // geometries (rotations other than the identity are refused).
+    std::vector<Shape> sub;
+    std::vector<Vec3> subScale, subOrigin;
+    std::vector<label> subOffset;  // indexOffset_ (one more than sub)
+    bool mergeSubRegions = false;
     double tol = 1e-14;            // intersection tolerance (indexedOctree perturbTol)
     // triSurfaceSearch::tree() (nearest queries: its visiting order breaks
     // ties between equally near triangles).
@@ -159,7 +165,16 @@ struct Shape {
     mutable std::vector<std::array<label, 2>> edges;
     mutable std::vector<std::vector<label>> edgeFaces, pointEdges;
     mutable std::vector<std::array<label, 3>> faceEdges;
-    label nRegions() const { return type == "triSurface" ? static_cast<label>(regionNames.size()) : 1; }
+    label nRegions() const {
+        return type == "triSurface" || type == "collection" ? static_cast<label>(regionNames.size()) : 1;
+    }
+    // searchableSurface::size()
+    label size() const {
+        if (type == "triSurface") return static_cast<label>(tf.size());
+        if (type == "box") return 6;
+        if (type == "collection") return subOffset.empty() ? 0 : subOffset.back();
+        return 1;
+    }
     // searchable*::getVolumeType
     bool inside(const Vec3& p) const {
         if (type == "box") {
@@ -173,6 +188,7 @@ struct Shape {
             return d.x * d.x + d.y * d.y + d.z * d.z <= radius * radius;
         }
         if (type == "triSurface") return triSurfaceInside(*this, p);
+        if (type == "collection") fatal("Volume type not supported for collection.");
         // cylinder
         const Vec3 dir = b - a;
         const double magDir = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
@@ -440,10 +456,45 @@ std::vector<LineHit> boxLineAll(const Shape& s, const Vec3& start, const Vec3& e
     return hits;
 }
 
+LineHit lineAny(const Shape& s, const Vec3& start, const Vec3& end);
+
+// searchableSurfaceCollection: local = cmptDivide(localPosition(p), scale),
+// global = globalPosition(cmptMultiply(q, scale)) (identity rotation).
+Vec3 collToLocal(const Shape& s, std::size_t m, const Vec3& p) {
+    const Vec3 d = p - s.subOrigin[m];
+    return {d.x / s.subScale[m].x, d.y / s.subScale[m].y, d.z / s.subScale[m].z};
+}
+Vec3 collToGlobal(const Shape& s, std::size_t m, const Vec3& q) {
+    return Vec3{q.x * s.subScale[m].x, q.y * s.subScale[m].y, q.z * s.subScale[m].z} + s.subOrigin[m];
+}
+// The member a collection element index belongs to (findLower(indexOffset_, index+1)).
+std::size_t collMember(const Shape& s, label index) {
+    std::size_t m = 0;
+    while (m + 1 < s.sub.size() && s.subOffset[m + 1] <= index) ++m;
+    return m;
+}
+// searchableSurfaceCollection::findLine: each member in turn against the
+// segment shortened to the nearest hit so far (findLineAny and
+// findLineAll use it too).
+LineHit collectionLine(const Shape& s, const Vec3& start, const Vec3& end) {
+    LineHit info;
+    Vec3 nearest = end;
+    for (std::size_t m = 0; m < s.sub.size(); ++m) {
+        const LineHit h = lineAny(s.sub[m], collToLocal(s, m, start), collToLocal(s, m, nearest));
+        if (!h.hit) continue;
+        nearest = collToGlobal(s, m, h.p);
+        info.hit = true;
+        info.p = nearest;
+        info.index = h.index + s.subOffset[m];
+    }
+    return info;
+}
+
 // findLineAny (also findLine for a sphere): the near hit, else the far one;
 // for a triangulated surface its nearest hit.
 LineHit lineAny(const Shape& s, const Vec3& start, const Vec3& end) {
     if (s.type == "triSurface") return triLine(s, start, end);
+    if (s.type == "collection") return collectionLine(s, start, end);
     if (s.type == "box") return boxFindLine(s, start, end);
     LineHit near, far;
     if (s.type == "cylinder") cylinderLineAll(s, start, end, near, far);
@@ -469,6 +520,11 @@ Vec3 triNearest(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, int&
 std::vector<LineHit> lineAll(const Shape& s, const Vec3& start, const Vec3& end) {
     std::vector<LineHit> out;
     if (s.type == "box") return boxLineAll(s, start, end);
+    if (s.type == "collection") {
+        const LineHit h = collectionLine(s, start, end);
+        if (h.hit) out.push_back(h);
+        return out;
+    }
     if (s.type != "triSurface") {
         LineHit near, far;
         if (s.type == "cylinder") cylinderLineAll(s, start, end, near, far);
@@ -541,6 +597,14 @@ std::vector<LineHit> lineAll(const Shape& s, const Vec3& start, const Vec3& end)
 // searchableSurface::getNormal: triangle unit normal, or the normalised
 // direction from the sphere centre.
 Vec3 hitNormal(const Shape& sh, const LineHit& h) {
+    if (sh.type == "collection") {
+        // getNormal on the member with the GLOBAL hit point (v1912), then
+        // globalVector (identity rotation).
+        const std::size_t m = collMember(sh, h.index);
+        LineHit local = h;
+        local.index = h.index - sh.subOffset[m];
+        return hitNormal(sh.sub[m], local);
+    }
     if (sh.type == "triSurface") {
         const auto& f = sh.tf[static_cast<std::size_t>(h.index)];
         const Vec3& a = sh.tp[static_cast<std::size_t>(f[0])];
@@ -570,6 +634,21 @@ Vec3 hitNormal(const Shape& sh, const LineHit& h) {
     const Vec3 n = h.p - sh.a;
     const double m = std::sqrt(dotV(n, n));
     return m > 1e-300 ? Vec3{n.x / m, n.y / m, n.z / m} : Vec3{};
+}
+
+// searchableSurface::getRegion of a hit.
+label hitRegion(const Shape& sh, const LineHit& h) {
+    if (sh.type == "triSurface") return sh.treg[static_cast<std::size_t>(h.index)];
+    if (sh.type == "collection") {
+        const std::size_t m = collMember(sh, h.index);
+        if (sh.mergeSubRegions) return static_cast<label>(m);
+        label off = 0;
+        for (std::size_t k = 0; k < m; ++k) off += sh.sub[k].nRegions();
+        LineHit local = h;
+        local.index = h.index - sh.subOffset[m];
+        return off + hitRegion(sh.sub[m], local);
+    }
+    return 0;
 }
 
 Vec3 readVec(const io::Dictionary& d, const char* key) {
@@ -1991,6 +2070,24 @@ LineHit nearestOnShapeRegions(const Shape& sh, const Vec3& sample, double distSq
 // triangles, visited in triSurfaceSearch's octree order).
 LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
     LineHit h;
+    if (sh.type == "collection") {
+        // Members searched without a limit (GREAT), kept if strictly nearer.
+        double minDistSqr = distSqr;
+        for (std::size_t m = 0; m < sh.sub.size(); ++m) {
+            const LineHit lh = nearestOnShape(sh.sub[m], collToLocal(sh, m, sample), 1e15);
+            if (!lh.hit) continue;
+            const Vec3 gp = collToGlobal(sh, m, lh.p);
+            const Vec3 d = gp - sample;
+            const double dSqr = dotV(d, d);
+            if (dSqr < minDistSqr) {
+                minDistSqr = dSqr;
+                h.hit = true;
+                h.p = gp;
+                h.index = lh.index + sh.subOffset[m];
+            }
+        }
+        return h;
+    }
     if (sh.type == "sphere") {
         const Vec3 n = sample - sh.a;
         const double magN = magV(n);
@@ -2206,8 +2303,19 @@ struct LayerParameters {
 };
 
 // layerParameters(dict, boundaryMesh): prints the thickness specification.
+// dictionary::endLineNumber: line of the last token of the last entry.
+int dictEndLine(const io::Dictionary& d) {
+    const io::Entry* last = nullptr;
+    for (const io::Entry* e : d.entries()) last = e;
+    if (!last) return -1;
+    if (last->isDict()) return dictEndLine(last->dict());
+    const io::TokenList& t = last->stream();
+    return t.empty() ? -1 : t.back().line;
+}
+
 LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vector<std::string>& patchNames,
-                                    const std::vector<std::vector<std::string>>& patchGroups) {
+                                    const std::vector<std::vector<std::string>>& patchGroups,
+                                    const std::string& dictName) {
     LayerParameters lp;
     lp.dict = &dict;
     const std::size_t nP = patchNames.size();
@@ -2283,8 +2391,26 @@ LayerParameters readLayerParameters(const io::Dictionary& dict, const std::vecto
                 for (const std::string& g : patchGroups[pi])
                     if (e->matches(g) && std::find(ids.begin(), ids.end(), pi) == ids.end()) ids.push_back(pi);
         }
-        if (ids.empty())
-            io::refuse("snappyHexMesh", "layer specification " + e->keyword() + " that matches no patch");
+        if (ids.empty()) {
+            // polyBoundaryMesh::patchSet and layerParameters warnings (Sout).
+            const std::string key = e->quoted() ? "\"" + e->keyword() + "\"" : e->keyword();
+            std::cout << "--> FOAM Warning : \n    From function Foam::labelHashSet "
+                         "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
+                         "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 891\n"
+                         "    Cannot find any patch or group names matching "
+                      << key << "\n";
+            std::cout << "--> FOAM Warning : \n    From function Foam::layerParameters::layerParameters(const "
+                         "Foam::dictionary&, const Foam::polyBoundaryMesh&, bool)\n"
+                         "    in file snappyHexMeshDriver/layerParameters/layerParameters.C at line 284\n"
+                         "    Reading \""
+                      << dictName << ".layers\" at line " << dictEndLine(layersDict)
+                      << "\n    Layer specification for " << key << " does not match any patch.\nValid patches are "
+                      << nP << (nP > 10 ? "\n(\n" : "(");
+            for (std::size_t pi = 0; pi < nP; ++pi)
+                std::cout << (nP > 10 ? "" : pi ? " " : "") << patchNames[pi] << (nP > 10 ? "\n" : "");
+            std::cout << ")\n";
+            continue;
+        }
         const io::Dictionary& ld = e->dict();
         for (std::size_t pi : ids) {
             lp.numLayers[pi] = ld.get<label>("nSurfaceLayers");
@@ -3537,7 +3663,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // writeFlags: noRefinement skips the refinement data (cellLevel,
         // pointLevel, level0Edge, surfaceIndex); layerSets keeps the sets
         // directory; scalarLevels writes the levels as fields.
-        bool writeRefinement = true, keepSets = false, writeLevels = false;
+        bool writeRefinement = true, keepSets = false, writeLevels = false, writeLayerSets = false,
+             writeLayerFields = false;
         if (dict.found("writeFlags")) {
             for (const auto& tok : dict.lookupStream("writeFlags")) {
                 if (tok.isPunct()) continue;
@@ -3545,8 +3672,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (w == "noRefinement")
                     writeRefinement = false;
                 else if (w == "layerSets")
-                    keepSets = true;
-                else if (w == "mesh" || w == "layerFields")
+                    keepSets = writeLayerSets = true;
+                else if (w == "layerFields")
+                    writeLayerFields = true;
+                else if (w == "mesh")
                     continue;
                 else if (w == "scalarLevels")
                     writeLevels = true;
@@ -3641,6 +3770,77 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     for (std::size_t r = 0; r < s.regionNames.size(); ++r)
                         if (const io::Dictionary* d2 = rd->findDict(s.regionNames[r]))
                             s.regionUserNames[r] = d2->get<std::string>("name");
+            } else if (g.get<std::string>("type") == "searchableSurfaceCollection") {
+                // searchableSurfaceCollection: members are earlier geometries
+                // (looked up by keyword), scaled then moved by a Cartesian
+                // coordinate system.
+                s.type = "collection";
+                s.mergeSubRegions = g.get<bool>("mergeSubRegions");
+                std::cout << "SearchableCollection : " << s.ioName << "\n";
+                label startIndex = 0;
+                for (const io::Entry* me : g.entries()) {
+                    if (!me->isDict()) continue;
+                    const io::Dictionary& sd = me->dict();
+                    const Vec3 scale = readVec(sd, "scale");
+                    const io::Dictionary& td = sd.subDict("transform");
+                    if (td.found("coordinateSystem") || td.found("rotation") || td.found("coordinateRotation") ||
+                        td.found("type"))
+                        io::refuse(kTool, "searchableSurfaceCollection transforms other than origin with e1/e2/e3 (" +
+                                              e->keyword() + ")");
+                    const Vec3 origin = td.found("origin") ? readVec(td, "origin") : Vec3{0, 0, 0};
+                    // coordinateRotations::axes: the identity only.
+                    std::string axesText;
+                    auto unitAlong = [](const Vec3& v, int d) {
+                        const double c[3] = {v.x, v.y, v.z};
+                        for (int k = 0; k < 3; ++k)
+                            if (k == d ? !(c[k] > 0) : c[k] != 0) return false;
+                        return true;
+                    };
+                    bool identity = false;
+                    if (td.found("e1") && td.found("e2")) {
+                        const Vec3 a1 = readVec(td, "e1"), a2 = readVec(td, "e2");
+                        identity = unitAlong(a1, 0) && unitAlong(a2, 1);
+                        axesText = "e1: " + out.vec(a1) + " e2: " + out.vec(a2);
+                    } else if (td.found("e2") && td.found("e3")) {
+                        const Vec3 a1 = readVec(td, "e2"), a2 = readVec(td, "e3");
+                        identity = unitAlong(a1, 1) && unitAlong(a2, 2);
+                        axesText = "e2: " + out.vec(a1) + " e3: " + out.vec(a2);
+                    } else if (td.found("e3") && td.found("e1")) {
+                        const Vec3 a1 = readVec(td, "e3"), a2 = readVec(td, "e1");
+                        identity = unitAlong(a1, 2) && unitAlong(a2, 0);
+                        axesText = "e1: " + out.vec(a2) + " e3: " + out.vec(a1);
+                    } else {
+                        io::refuse(kTool, "searchableSurfaceCollection transforms without e1/e2/e3 axes (" +
+                                              e->keyword() + ")");
+                    }
+                    if (!identity)
+                        io::refuse(kTool, "searchableSurfaceCollection transforms with a rotation (" + e->keyword() +
+                                              ")");
+                    const std::string subName = sd.get<std::string>("surface");
+                    const Shape* member = nullptr;
+                    for (const Shape& o : shapes)
+                        if (o.ioName == subName) member = &o;
+                    if (!member) fatal("Cannot find searchableSurface " + subName + " for collection " + e->keyword());
+                    if (member->type != "box" && member->type != "sphere" && member->type != "cylinder")
+                        io::refuse(kTool, "searchableSurfaceCollection members of type " + member->type + " (" +
+                                              subName + ")");
+                    s.sub.push_back(*member);
+                    s.subScale.push_back(scale);
+                    s.subOrigin.push_back(origin);
+                    s.subOffset.push_back(startIndex);
+                    startIndex += member->size();
+                    std::cout << "    instance : " << me->keyword() << "\n    surface  : " << member->ioName
+                              << "\n    scale    : " << out.vec(scale) << "\n    transform: origin: " << out.vec(origin)
+                              << " " << axesText << "\n";
+                    // regions(): instance_surfI when merged, else instance_region.
+                    if (s.mergeSubRegions) {
+                        s.regionNames.push_back(me->keyword() + "_" + std::to_string(s.sub.size() - 1));
+                    } else {
+                        s.regionNames.push_back(me->keyword() + "_region0");
+                    }
+                }
+                s.subOffset.push_back(startIndex);
+                s.regionUserNames.assign(s.regionNames.size(), "");
             } else {
                 io::refuse(kTool, "geometry of type " + g.get<std::string>("type") + " (" + e->keyword() + ")");
             }
@@ -3717,17 +3917,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Shape& sh = shapes[g];
                 const label nReg = sh.nRegions();
                 const io::Dictionary* regDict = d.findDict("regions");
-                std::set<std::string> unusedRegions;
-                if (regDict)
-                    for (const io::Entry* k : regDict->entries()) unusedRegions.insert(k->keyword());
                 for (label r = 0; r < nReg; ++r) {
                     RefRegion rr = base;
-                    const std::string rname = sh.type == "triSurface" ? sh.regionNames[static_cast<std::size_t>(r)] : "region0";
-                    const std::string user =
-                        sh.type == "triSurface" ? sh.regionUserNames[static_cast<std::size_t>(r)] : std::string();
+                    const bool named = sh.type == "triSurface" || sh.type == "collection";
+                    const std::string rname = named ? sh.regionNames[static_cast<std::size_t>(r)] : "region0";
+                    const std::string user = named ? sh.regionUserNames[static_cast<std::size_t>(r)] : std::string();
                     rr.name = !user.empty() ? user : nReg == 1 ? rs.name : rs.name + "_" + rname;
                     if (regDict && regDict->isDict(rname)) {
-                        unusedRegions.erase(rname);
                         const io::Dictionary& rd = regDict->subDict(rname);
                         for (const io::Entry* k : rd.entries())
                             if (k->keyword() != "level" && k->keyword() != "patchInfo" &&
@@ -3738,7 +3934,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                     rs.regions.push_back(rr);
                 }
-                if (!unusedRegions.empty()) io::refuse(kTool, "refinementSurfaces regions that the surface does not have");
+                // refinementSurfaces ignores region keys that match no region.
                 surfaces.push_back(rs);
             }
             if (!unused.empty()) io::refuse(kTool, "refinementSurfaces entries that name no geometry");
@@ -4169,18 +4365,26 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             if (i >= tk.size() || !tk[i].isNumber()) fatal("cannot read " + fpath.string());
                             return tk[i++].number();
                         };
-                        const label np = static_cast<label>(num());
+                        // A list may come without its size: "( ... )".
+                        auto count = [&]() -> label {
+                            if (i < tk.size() && tk[i].isPunct('(')) return -1;
+                            return static_cast<label>(num());
+                        };
+                        auto more = [&](label k, label n) {
+                            return n >= 0 ? k < n : !(i < tk.size() && tk[i].isPunct(')'));
+                        };
+                        const label np = count();
                         expect('(');
-                        for (label k = 0; k < np; ++k) {
+                        for (label k = 0; more(k, np); ++k) {
                             expect('(');
                             const double x = num(), y = num(), z = num();
                             expect(')');
                             ft.pts.push_back(Vec3{x, y, z});
                         }
                         expect(')');
-                        const label ne = static_cast<label>(num());
+                        const label ne = count();
                         expect('(');
-                        for (label k = 0; k < ne; ++k) {
+                        for (label k = 0; more(k, ne); ++k) {
                             expect('(');
                             const label ea = static_cast<label>(num()), eb = static_cast<label>(num());
                             expect(')');
@@ -4412,7 +4616,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (surf[i] != -1) continue;
                     const LineHit h = lineFirst(sh, start[i], end[i]);
                     if (!h.hit) continue;
-                    const label region = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(h.index)] : 0;
+                    const label region = hitRegion(sh, h);
                     label level = rs.regions[static_cast<std::size_t>(region)].minLevel;
                     // refinementSurfaces::findHigherLevel: the cached
                     // triangle level, else the shells at the hit point.
@@ -4967,7 +5171,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 const RefSurface& rs = surfaces[si];
                                 const Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
                                 for (const LineHit& h : lineAll(sh, cs[i], ce[i])) {
-                                    const label region = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(h.index)] : 0;
+                                    const label region = hitRegion(sh, h);
                                     const label maxL = rs.regions[static_cast<std::size_t>(region)].maxLevel;
                                     if (cMin[i] >= 0 && cMin[i] < maxL) {
                                         fn.push_back(hitNormal(sh, h));
@@ -5055,7 +5259,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (const RefRegion& rr : rs.regions) globalToPatch.push_back(rr.patch);
         auto globalRegion = [&](std::size_t si, const LineHit& h) {
             const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
-            return surfaces[si].firstRegion + (sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(h.index)] : 0);
+            return surfaces[si].firstRegion + (hitRegion(sh, h));
         };
         // Applies a mesh change: the engine, the zones and surfaceIndex
         // follow; `changed` (old faces) are retested.
@@ -7127,6 +7331,63 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         if (!overwrite) timeValue += control.deltaT;
         fs::path outDir;
         std::string location0;
+        // A scalar field file in time directory tdir: zero dimensions,
+        // defaultType on the plain patches (constraint patches keep their
+        // type), with a value entry when patchValues is given.
+        auto writeScalarField = [&](const std::string& tdir, const char* cls, const char* name,
+                                    const std::vector<double>& v, const char* defaultType,
+                                    const std::vector<std::vector<double>>* patchValues) {
+            const io::WriteOptions fo = control.writeOptions();
+            std::string t = io::fileHeader(cls, tdir, name, fo);
+            // Field headers carry the arch line only in binary, after the class.
+            const std::size_t a = t.find("    arch ");
+            if (a != std::string::npos) {
+                const std::string archLine = t.substr(a, t.find('\n', a) + 1 - a);
+                t.erase(a, archLine.size());
+                if (fo.binary) {
+                    const std::size_t c = t.find("    class ");
+                    if (c != std::string::npos) t.insert(t.find('\n', c) + 1, archLine);
+                }
+            }
+            t += "dimensions      [0 0 0 0 0 0 0];\n\n\n";
+            auto valueText = [&](const std::vector<double>& vals) {
+                std::string r;
+                bool same = !vals.empty();
+                for (double x : vals) same = same && x == vals[0];
+                if (same) {
+                    std::ostringstream os;
+                    os.precision(control.writePrecision);
+                    os << "uniform " << vals[0] << ";\n";
+                    r = os.str();
+                } else {
+                    r = "nonuniform List<scalar> \n";
+                    io::appendScalarList(r, vals.data(), vals.size(), 1, fo);
+                    if (fo.binary) {
+                        while (!r.empty() && r.back() == '\n') r.pop_back();
+                    } else if (r.back() != '\n') {
+                        r += '\n';
+                    }
+                    r += ";\n";
+                }
+                return r;
+            };
+            t += "internalField   " + valueText(v);
+            t += "\nboundaryField\n{\n";
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                const Patch& pt = mesh.patches[pi];
+                static const std::set<std::string> constraint = {"empty", "symmetryPlane", "symmetry", "wedge",
+                                                                 "cyclic", "cyclicAMI", "processor"};
+                if (pt.type != "patch" && pt.type != "wall" && !constraint.count(pt.type))
+                    io::refuse(kTool, std::string("writing the ") + name + " field with " + pt.type + " patches");
+                t += "    " + pt.name + "\n    {\n        type            " +
+                     (constraint.count(pt.type) ? pt.type : std::string(defaultType)) + ";\n";
+                if (patchValues && !constraint.count(pt.type)) t += "        value           " + valueText((*patchValues)[pi]);
+                t += "    }\n";
+            }
+            t += "}\n";
+            t += io::fileFooter();
+            io::writeFileContents((root / tdir / name).string(), t, fo.compress);
+        };
         auto writeMesh = [&](const std::string& msg) {
             printMeshInfo(msg);
             const std::string tname = overwrite ? "constant" : io::timeName(timeValue, control);
@@ -7167,52 +7428,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (writeLevels) {
                 const std::string tdir = io::timeName(overwrite ? control.startTime : timeValue, control);
                 fs::create_directories(root / tdir);
-                const io::WriteOptions fo = control.writeOptions();
                 auto writeLevelField = [&](const char* cls, const char* name, const std::vector<label>& lv,
                                            const char* defaultType) {
-                    std::string t = io::fileHeader(cls, tdir, name, fo);
-                    // Field headers carry the arch line only in binary, after the class.
-                    const std::size_t a = t.find("    arch ");
-                    if (a != std::string::npos) {
-                        const std::string archLine = t.substr(a, t.find('\n', a) + 1 - a);
-                        t.erase(a, archLine.size());
-                        if (fo.binary) {
-                            const std::size_t c = t.find("    class ");
-                            if (c != std::string::npos) t.insert(t.find('\n', c) + 1, archLine);
-                        }
-                    }
-                    t += "dimensions      [0 0 0 0 0 0 0];\n\n\n";
-                    std::vector<double> v(lv.begin(), lv.end());
-                    t += "internalField   ";
-                    bool same = !v.empty();
-                    for (double x : v) same = same && x == v[0];
-                    if (same) {
-                        std::ostringstream os;
-                        os.precision(control.writePrecision);
-                        os << "uniform " << v[0] << ";\n";
-                        t += os.str();
-                    } else {
-                        t += "nonuniform List<scalar> \n";
-                        io::appendScalarList(t, v.data(), v.size(), 1, fo);
-                        if (fo.binary) {
-                            while (!t.empty() && t.back() == '\n') t.pop_back();
-                        } else if (t.back() != '\n') {
-                            t += '\n';
-                        }
-                        t += ";\n";
-                    }
-                    t += "\nboundaryField\n{\n";
-                    for (const Patch& pt : mesh.patches) {
-                        static const std::set<std::string> constraint = {"empty", "symmetryPlane", "symmetry", "wedge",
-                                                                         "cyclic", "cyclicAMI", "processor"};
-                        if (pt.type != "patch" && pt.type != "wall" && !constraint.count(pt.type))
-                            io::refuse(kTool, "writeFlags scalarLevels with " + pt.type + " patches");
-                        t += "    " + pt.name + "\n    {\n        type            " +
-                             (constraint.count(pt.type) ? pt.type : std::string(defaultType)) + ";\n    }\n";
-                    }
-                    t += "}\n";
-                    t += io::fileFooter();
-                    io::writeFileContents((root / tdir / name).string(), t, fo.compress);
+                    writeScalarField(tdir, cls, name, std::vector<double>(lv.begin(), lv.end()), defaultType, nullptr);
                 };
                 writeLevelField("volScalarField", "cellLevel", curCellLevel(), "zeroGradient");
                 writeLevelField("pointScalarField", "pointLevel", curPointLevel(), "calculated");
@@ -8186,7 +8404,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             const Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
                             faceDisp[f] = best.p - fc;
                             faceNormal[f] = hitNormal(sh, best);
-                            const label reg = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(best.index)] : 0;
+                            const label reg = hitRegion(sh, best);
                             facePatch[f] = rs.regions[static_cast<std::size_t>(reg)].patch;
                         } else if (nWarnF < 100) {
                             std::cerr << "--> FOAM Warning : \n";
@@ -9044,19 +9262,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         fsd = std::max(fsd, sd[static_cast<std::size_t>(rp.pointMap[static_cast<std::size_t>(mesh.face(f)[k])])]);
                     double minDistSqr = fsd * fsd;
                     const Vec3& fc = g.faceCentres[static_cast<std::size_t>(f)];
-                    label hitSurf = -1, hitRegion = -1;
+                    label hitSurf = -1, hitReg = -1;
                     for (const label si : unzonedSurfaces) {
                         const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
                         const LineHit nh = nearestOnShape(sh, fc, minDistSqr);
                         if (nh.hit) {
                             minDistSqr = dotV(nh.p - fc, nh.p - fc);
                             hitSurf = si;
-                            hitRegion = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(nh.index)] : 0;
+                            hitReg = hitRegion(sh, nh);
                         }
                     }
                     if (hitSurf == -1 || st.faceZone[static_cast<std::size_t>(f)] != -1) continue;
                     const label closest = globalToPatch[static_cast<std::size_t>(
-                        surfaces[static_cast<std::size_t>(hitSurf)].firstRegion + hitRegion)];
+                        surfaces[static_cast<std::size_t>(hitSurf)].firstRegion + hitReg)];
                     if (closest != ownPatch[static_cast<std::size_t>(f)]) {
                         ownPatch[static_cast<std::size_t>(f)] = closest;
                         ++nChanged;
@@ -9087,7 +9305,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 patchGroups.push_back(pi < st.extras.patches.size() ? st.extras.patches[pi].groups
                                                                     : std::vector<std::string>{});
             }
-            const LayerParameters lp = readLayerParameters(layerDict, patchNames, patchGroups);
+            const LayerParameters lp = readLayerParameters(layerDict, patchNames, patchGroups,
+                                                               fs::absolute(dictFile).lexically_normal().string() + ".addLayersControls");
             if (!overwrite) timeValue += control.deltaT;
             std::cout << "\nShrinking and layer addition phase\n----------------------------------\n\n";
             std::cout << "Using mesh parameters " << foamDictionaryBlock(motionDict, out.precision) << "\n\n";
@@ -10060,6 +10279,82 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                               << padL(num3(100 * avgFraction), 8) << "\n";
                 }
                 std::cout << "\n";
+                // snappyLayerDriver::writeLayerData.
+                if (writeLayerSets) {
+                    const std::string tname = overwrite ? "constant" : io::timeName(timeValue, control);
+                    const fs::path setsDir = (overwrite ? meshDir : root / tname / "polyMesh") / "sets";
+                    const std::string loc = tname + "/polyMesh/sets";
+                    fs::create_directories(setsDir);
+                    const io::WriteOptions wo = control.writeOptions();
+                    auto writeSet = [&](const char* cls, const char* name, const std::vector<label>& members) {
+                        // HashSet::writeKeys: never uniform, never binary.
+                        const std::vector<label> keys =
+                            labelHashSetOrder(members, static_cast<label>(members.size()));
+                        std::string body;
+                        if (keys.size() <= 10) {
+                            body = std::to_string(keys.size()) + "(";
+                            for (std::size_t i = 0; i < keys.size(); ++i) body += (i ? " " : "") + std::to_string(keys[i]);
+                            body += ")";
+                        } else {
+                            body = "\n" + std::to_string(keys.size()) + "\n(\n";
+                            for (label k : keys) body += std::to_string(k) + "\n";
+                            body += ")\n";
+                        }
+                        io::writeFileContents((setsDir / name).string(),
+                                              ofHeader(cls, loc, name, wo) + body + io::fileFooter(), wo.compress);
+                    };
+                    std::vector<label> added, layerFaces;
+                    for (label c = 0; c < mesh.nCells; ++c)
+                        if (saved.cellNLayers[static_cast<std::size_t>(c)] > 0) added.push_back(c);
+                    for (label f = 0; f < mesh.nInternalFaces(); ++f)
+                        if (saved.faceRealThickness[static_cast<std::size_t>(f)] > 0) layerFaces.push_back(f);
+                    std::cout << "Writing " << added.size() << " added cells to cellSet addedCells\n";
+                    writeSet("cellSet", "addedCells", added);
+                    std::cout << "Writing " << layerFaces.size() << " faces inside added layer to faceSet layerFaces\n";
+                    writeSet("faceSet", "layerFaces", layerFaces);
+                }
+                if (writeLayerFields) {
+                    std::cout << "\nWriting fields with layer information:\n";
+                    const std::string tdir = io::timeName(overwrite ? control.startTime : timeValue, control);
+                    fs::create_directories(root / tdir);
+                    const std::size_t nPatches = mesh.patches.size();
+                    std::vector<char> isLayerPatch(nPatches, 0);
+                    for (label pi : patchIDs) isLayerPatch[static_cast<std::size_t>(pi)] = 1;
+                    auto patchVals = [&](auto fn) {
+                        std::vector<std::vector<double>> pv(nPatches);
+                        for (std::size_t pi = 0; pi < nPatches; ++pi) {
+                            const Patch& pt = mesh.patches[pi];
+                            pv[pi].assign(static_cast<std::size_t>(pt.size), 0.0);
+                            if (!isLayerPatch[pi]) continue;
+                            for (label i = 0; i < pt.size; ++i) pv[pi][static_cast<std::size_t>(i)] = fn(pt.start + i);
+                        }
+                        return pv;
+                    };
+                    {
+                        std::vector<double> v(static_cast<std::size_t>(mesh.nCells));
+                        for (std::size_t c = 0; c < v.size(); ++c) v[c] = double(saved.cellNLayers[c]);
+                        const auto pv = patchVals([&](label f) {
+                            return double(saved.cellNLayers[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])]);
+                        });
+                        std::cout << "    nSurfaceLayers    : actual number of layers\n";
+                        writeScalarField(tdir, "volScalarField", "nSurfaceLayers", v, "fixedValue", &pv);
+                    }
+                    const std::vector<double> zero(static_cast<std::size_t>(mesh.nCells), 0.0);
+                    {
+                        const auto pv = patchVals([&](label f) { return saved.faceRealThickness[static_cast<std::size_t>(f)]; });
+                        std::cout << "    thickness         : overall layer thickness\n";
+                        writeScalarField(tdir, "volScalarField", "thickness", zero, "fixedValue", &pv);
+                    }
+                    {
+                        const auto pv = patchVals([&](label f) {
+                            const std::size_t k = static_cast<std::size_t>(f);
+                            return wanted[k] > 1e-300 ? saved.faceRealThickness[k] / wanted[k] : 0.0;
+                        });
+                        std::cout << "    thicknessFraction : overall layer thickness (fraction of desired thickness)\n";
+                        writeScalarField(tdir, "volScalarField", "thicknessFraction", zero, "fixedValue", &pv);
+                    }
+                    std::cout << "\n";
+                }
             }
         };
         if (wantSnap) {

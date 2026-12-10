@@ -4303,7 +4303,7 @@ if selected snappyHexMesh; then
     # sheared, graded block.
     S=$WORK/snappyHexMesh
     rm -rf "${S:?}" && mkdir -p "$S"
-    shm_norm() { sed -n '/^Create time/,$p' "$1" | grep -v 'FOAM Warning\|    From \|    in file' | sed -E 's/= [0-9.e+-]+ s/= T s/'; }
+    shm_norm() { sed -n '/^Create time/,$p' "$1" | grep -v 'FOAM Warning\|    From \|    in file' | sed -E 's/= [0-9.e+-]+ s/= T s/; s#"[^"]*/system/snappyHexMeshDict#"<dict>#'; }
     shm_pair() {  # name dir [args...]: run both on copies of dir, compare
         local name=$1 dir=$2
         shift 2
@@ -4362,25 +4362,27 @@ if selected snappyHexMesh; then
         SHM_FIELDS="0/cellLevel 0/pointLevel" shm_pair snappyHexMesh_flange "$S/flange" -overwrite
     fi
     # injectorPipe: patchInfo with patch types, OptimisationSwitches in
-    # controlDict, binary output.
+    # controlDict, binary output; layers on, but the layer specification
+    # matches no patch (warnings, no layers).
     IP=$TUT/compressible/rhoSimpleFoam/gasMixing/injectorPipe
     if [ -d "$IP" ]; then
         cp -r "$IP" "$S/injpipe" && chmod -R u+w "$S/injpipe"
-        sed -i 's/^addLayers .*/addLayers false;/' "$S/injpipe/system/snappyHexMeshDict"
         (cd "$S/injpipe" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
         shm_pair snappyHexMesh_injectorPipe "$S/injpipe" -overwrite
     fi
     # motorBike (simpleFoam), serial: 70-region OBJ with coincident "shadow"
     # surfaces, so every baffle patch depends on the octree line-search tie
-    # order; layer addition switched off.
+    # order; layers on (medial-axis mover on 70 patches, layer sets and
+    # layer fields written).
     MB=$TUT/incompressible/simpleFoam/motorBike
     if [ -d "$MB" ] && [ -f "$TUT/resources/geometry/motorBike.obj.gz" ]; then
         cp -r "$MB" "$S/motorbike" && chmod -R u+w "$S/motorbike"
         mkdir -p "$S/motorbike/constant/triSurface"
         cp "$TUT/resources/geometry/motorBike.obj.gz" "$S/motorbike/constant/triSurface/"
-        sed -i 's/^addLayers .*/addLayers false;/' "$S/motorbike/system/snappyHexMeshDict"
         (cd "$S/motorbike" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
-        shm_pair snappyHexMesh_motorBike "$S/motorbike" -overwrite
+        SHM_FIELDS="0/cellLevel 0/pointLevel 0/nSurfaceLayers 0/thickness 0/thicknessFraction
+            constant/polyMesh/sets/addedCells constant/polyMesh/sets/layerFaces" \
+            shm_pair snappyHexMesh_motorBike "$S/motorbike" -overwrite
     fi
     # interFoam motorBike, serial: mergePatchFaces off (only 4-face sets
     # merged after castellation, nothing after snapping).
@@ -4404,12 +4406,14 @@ if selected snappyHexMesh; then
     # symmetryPlane patches (snapping slides along the plane's normal):
     # the overSimpleFoam aeroFoil background and aeroFoil meshes, and
     # wingMotion with its surface given as an explicit .obj.gz (as
-    # propeller names propellerTip.obj.gz); layers off.
+    # propeller names propellerTip.obj.gz); layers off on the background, on (3 wing layers) for aeroFoil and wingMotion.
     AF=$TUT/incompressible/overSimpleFoam/aeroFoil
     if [ -d "$AF/background_snappyHexMesh" ] && [ -d "$AF/aeroFoil_snappyHexMesh" ]; then
         for c in background_snappyHexMesh aeroFoil_snappyHexMesh; do
             cp -r "$AF/$c" "$S/$c" && chmod -R u+w "$S/$c"
-            sed -i 's/^addLayers .*/addLayers false;/' "$S/$c/system/snappyHexMeshDict"
+            # aeroFoil_snappyHexMesh as the tutorial runs it: 3 wing layers
+            # (medial-axis mover, symmetryPlane sides).
+            [ $c = aeroFoil_snappyHexMesh ] || sed -i 's/^addLayers .*/addLayers false;/' "$S/$c/system/snappyHexMeshDict"
             (cd "$S/$c" && blockMesh >log.blockMesh 2>&1)
             shm_pair "snappyHexMesh_aeroFoil_$c" "$S/$c" -overwrite
         done
@@ -4417,11 +4421,22 @@ if selected snappyHexMesh; then
     WM=$TUT/incompressible/pimpleFoam/RAS/wingMotion/wingMotion_snappyHexMesh
     if [ -d "$WM" ]; then
         cp -r "$WM" "$S/wingmotion" && chmod -R u+w "$S/wingmotion"
-        sed -i 's/^addLayers .*/addLayers false;/; s/wing_5degrees\.obj/wing_5degrees.obj.gz/' \
+        sed -i 's/wing_5degrees\.obj/wing_5degrees.obj.gz/' \
             "$S/wingmotion/system/snappyHexMeshDict"
         gzip "$S/wingmotion/constant/triSurface/wing_5degrees.obj"
         (cd "$S/wingmotion" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_wingMotion "$S/wingmotion" -overwrite
+    fi
+    # iglooWithFridges: a searchableSurfaceCollection of two scaled, moved
+    # copies of a box (mergeSubRegions), an unsized edgeMesh feature file
+    # and a regions key that matches no region; layers off (its
+    # displacementMotionSolver shrinker is not ported).
+    IG=$TUT/heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
+    if [ -d "$IG" ]; then
+        cp -r "$IG" "$S/igloo" && chmod -R u+w "$S/igloo"
+        sed -i 's/^addLayers .*/addLayers false;/' "$S/igloo/system/snappyHexMeshDict"
+        (cd "$S/igloo" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_iglooWithFridges "$S/igloo" -overwrite
     fi
     # Surface zones: snappyMultiRegionHeater as its Allrun meshes it (5
     # closed multi-region named surfaces, faceZone + cellZone inside,
@@ -4709,13 +4724,19 @@ EOF2
         if python3 "$HERE/compare_block_mesh.py" "$S/ctl.of/constant/polyMesh" "$S/ctl.vela/constant/polyMesh" >/dev/null 2>&1; then
             echo "FAIL snappyHexMesh_control: must-fail control passed"; fail=1
         else echo "ok   snappyHexMesh_control (must-fail control failed as it should)"; fi
-        # Not ported yet: layer addition is refused, not approximated.
-        rm -rf "$S/layers" && cp -r "$S/box" "$S/layers"
-        sed -i 's/^addLayers false;/addLayers true;/' "$S/layers/system/snappyHexMeshDict"
-        grep -q '^addLayers true;' "$S/layers/system/snappyHexMeshDict" || { echo "FAIL snappyHexMesh_layersRefused: no addLayers line"; fail=1; }
-        if (cd "$S/layers" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
-            echo "FAIL snappyHexMesh_layersRefused: vela ran"; fail=1
-        else echo "ok   snappyHexMesh_layersRefused"; fi
+        # Not ported yet: the displacementMotionSolver layer shrinker
+        # (iglooWithFridges as its tutorial runs it) is refused, not
+        # approximated.
+        IGR=$TUT/heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
+        if [ -d "$IGR" ]; then
+            rm -rf "$S/layers" && cp -r "$IGR" "$S/layers" && chmod -R u+w "$S/layers"
+            grep -q 'meshShrinker *displacementMotionSolver' "$S/layers/system/snappyHexMeshDict" ||
+                { echo "FAIL snappyHexMesh_layersRefused: no displacementMotionSolver shrinker"; fail=1; }
+            (cd "$S/layers" && blockMesh >log.blockMesh 2>&1)
+            if (cd "$S/layers" && "$BUILD/vela" snappyHexMesh -overwrite >log.shm 2>&1); then
+                echo "FAIL snappyHexMesh_layersRefused: vela ran"; fail=1
+            else echo "ok   snappyHexMesh_layersRefused"; fi
+        fi
     fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
 fi
