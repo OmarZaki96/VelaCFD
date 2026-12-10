@@ -198,7 +198,7 @@ OpenFOAM v1912 unless noted:
   controller (gains `P`, `I`, `D`) on the difference from the flow rate
   the measured drop gives. The measured drop is the area-weighted mean of
   the linearly interpolated pressure over each zone. As in OpenFOAM only
-  internal faces are averaged (a zone made of patch faces is refused here;
+  internal faces are averaged (a zone with no internal faces is an error here;
   OpenFOAM divides by a zero area). The old flow rate and errors advance
   once per time step. `error` and `errorIntegral` are read from the file
   but not written back, so a restart begins from the file's values.
