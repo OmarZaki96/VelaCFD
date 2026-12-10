@@ -2715,6 +2715,28 @@ PY
     wedge_case wedgeOffset '(0 0 0.0005)' 5 'nLayers 3; expansionRatio 1.3; wedgeCoeffs { angle 7; }'
     wedge_case wedgeFlip '(-0.001 0.01 0)' 2 '' flip
     rm -rf "${S:?}"/ex_* "${S:?}"/wedge*
+    # constructFrom mesh: layers added to the zoned cavity itself.
+    mm_case() {  # name dictionary-entries...
+        local name=$1
+        shift
+        cp -r "$S/src" "$S/$name"
+        { printf 'FoamFile { version 2.0; format ascii; class dictionary; object extrudeMeshDict; }\n'
+          printf 'constructFrom mesh;\nsourceCase "<case>";\nflipNormals false;\nmergeFaces false;\n'
+          printf '%s\n' "$@"; } >"$S/$name/system/extrudeMeshDict"
+    }
+    mm_case mm_walls 'sourcePatches (fixedWalls);' "$ln" 'nLayers 2; expansionRatio 1.5;'
+    mm_case mm_lid 'sourcePatches (movingWall);' 'extrudeModel linearDirection; linearDirectionCoeffs { direction (0.1 1 0.05); thickness 0.2; }' \
+        'nLayers 3; expansionRatio 0.9;'
+    mm_case mm_two 'sourcePatches (movingWall fixedWalls);' "$ln" 'nLayers 1; mergeTol 0;'
+    cp -r "$S/bin" "$S/mm_binary"
+    { printf 'FoamFile { version 2.0; format ascii; class dictionary; object extrudeMeshDict; }\n'
+      printf 'constructFrom mesh;\nsourceCase "$FOAM_CASE";\nflipNormals false;\nmergeFaces false;\n'
+      printf '%s\n' 'sourcePatches (fixedWalls);' "$ln" 'nLayers 2;'; } >"$S/mm_binary/system/extrudeMeshDict"
+    sed -i 's/^writeCompression .*/writeCompression on;/' "$S/mm_binary/system/controlDict"
+    for c in "$S"/mm_*; do ex_pair "extrudeMesh_$(basename "$c")" "$c" . pass; done
+    EX_EDIT='s/thickness 0.3;/thickness 0.31;/' ex_pair extrudeMesh_meshControl "$S/mm_walls" . fail
+    rm -rf "${S:?}"/mm_*
+
     # constructFrom surface: an open, bumpy plate of shuffled triangles and
     # quads (OBJ, STL, and VTK with data arrays, "-0" labels, triangle
     # strips); the tutorials' cylinder band comes in the replay below.

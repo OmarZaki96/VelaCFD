@@ -51,9 +51,10 @@ D3 operator*(double s, D3 a) { return {s * a.x, s * a.y, s * a.z}; }
 double dot(D3 a, D3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 D3 cross(D3 a, D3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 double mag(D3 a) { return std::sqrt(dot(a, a)); }
+// Vector::normalise: each component divided by the magnitude.
 D3 unit(D3 a) {
     const double m = mag(a);
-    return m > 0 ? (1 / m) * a : a;
+    return m > 0 ? D3{a.x / m, a.y / m, a.z / m} : a;
 }
 
 // Area vector of a polygon, as OpenFOAM computes it (triangles about the
@@ -125,7 +126,7 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     if (nLayers < 1) io::refuse(kTool, "nLayers below 1");
     if (dict.get<bool>("mergeFaces")) io::refuse(kTool, "mergeFaces true");
     const double mergeTol = dict.getOrDefault<double>("mergeTol", 1e-4);
-    const bool flip = dict.getOrDefault<bool>("flipNormals", false);
+    const bool flip = dict.get<bool>("flipNormals");
     // extrudeModel::sumThickness
     auto sumThickness = [&](label k) {
         if (std::abs(1.0 - ratio) < 1e-15) return static_cast<double>(k) / static_cast<double>(nLayers);
@@ -426,11 +427,18 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
 
         const std::string from = dict.get<std::string>("constructFrom");
         if (from == "surface") return extrudeSurface(dict, root, caseDir);
-        if (from != "patch") io::refuse(kTool, "constructFrom " + from);
-        if (dict.getOrDefault<bool>("mergeFaces", false)) io::refuse(kTool, "mergeFaces true");
-        if (dict.getOrDefault<double>("mergeTol", 0.0) != 0) io::refuse(kTool, "mergeTol other than 0");
+        if (from != "patch" && from != "mesh") io::refuse(kTool, "constructFrom " + from);
+        // constructFrom mesh: the layers are added to the source mesh itself
+        // (addPatchCellLayer on a copy of it): old points, cells and faces
+        // keep their order, the extruded faces become internal, the new ones
+        // follow (faces renumbered upper-triangular, patch by patch).
+        const bool meshMode = from == "mesh";
+        if (dict.get<bool>("mergeFaces")) io::refuse(kTool, "mergeFaces true");
+        // Edges shorter than mergeTol of the bounding box's smallest
+        // dimension get collapsed (refused below when there are any).
+        const double mergeTol = dict.getOrDefault<double>("mergeTol", 1e-4);
         std::string src = dict.get<std::string>("sourceCase");
-        if (src == "$FOAM_CASE" || src == "${FOAM_CASE}") src = caseDir;
+        if (src == "$FOAM_CASE" || src == "${FOAM_CASE}" || src == "<case>") src = caseDir;
         if (fs::path(src).is_relative()) src = (root / src).string();
         // The mesh is written in the case's format but at the source case's
         // writePrecision (points too: no 10-digit minimum).
@@ -438,8 +446,9 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         wo.precision = io::readControlDict(src).writeOptions().precision;
         wo.pointsMinPrecision = 0;
         const auto sourcePatches = dict.get<std::vector<std::string>>("sourcePatches");
-        const std::string exposed = dict.get<std::string>("exposedPatchName");
-        const bool flip = dict.getOrDefault<bool>("flipNormals", false);
+        const std::string exposed = meshMode ? std::string() : dict.get<std::string>("exposedPatchName");
+        const bool flip = dict.get<bool>("flipNormals");
+        if (flip && meshMode) throw std::runtime_error("Flipping normals not supported for extrusions from mesh.");
         const std::string model = dict.get<std::string>("extrudeModel");
         // The model's coefficients: <model>Coeffs (sectorCoeffs for wedge), else
         // the dictionary itself.
@@ -453,6 +462,16 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         std::cout << "Create time\n\nCreate mesh for time = 0\n\nSelecting extrudeModel " << model << "\n";
         io::MeshExtras extras;
         const std::string srcMeshDir = io::polyMeshDir(src);
+        // (constructFrom mesh: OpenFOAM writes dummy fvSchemes/fvSolution
+        // files when the case has none.)
+        if (meshMode)
+            for (const char* f : {"fvSchemes", "fvSolution"})
+                if (!fs::exists(root / "system" / f))
+                    io::refuse(kTool, std::string("constructFrom mesh without system/") + f);
+        if (meshMode)
+            for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
+                if (fs::exists(fs::path(srcMeshDir) / f) || fs::exists(fs::path(srcMeshDir) / (std::string(f) + ".gz")))
+                    io::refuse(kTool, "constructFrom mesh with refinement data (" + std::string(f) + ")");
         const PolyMesh mesh = io::readPolyMesh(srcMeshDir, &extras);
         // Points in double precision (Vec3 may be single).
         std::vector<D3> pts;
@@ -469,8 +488,9 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                 if (mesh.patches[p].name == n) return static_cast<label>(p);
             return -1;
         };
-        const label exposedPatch = patchIndex(exposed);
-        if (exposedPatch < 0) throw std::runtime_error("Cannot find patch " + exposed + " in the source mesh.");
+        const label exposedPatch = meshMode ? -1 : patchIndex(exposed);
+        if (!meshMode && exposedPatch < 0)
+            throw std::runtime_error("Cannot find patch " + exposed + " in the source mesh.");
 
         // The extruded faces, their source patches and local points.
         std::vector<label> faces, facePatch;
@@ -523,7 +543,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             const D3 dir = unit({d.x, d.y, d.z});
             const double t = coeffs.get<double>("thickness");
             layerPoint = [&, t, dir](const D3& p, const D3&, label k) { return p + (t * sumThickness(k)) * dir; };
-        } else if (model == "wedge") {
+        } else if (model == "wedge" && !meshMode) {
             // Points first lose their normal component, then turn about the
             // axis by -angle/2 (layer 0) and angle/2 (layer 1).
             const Vec3 o = coeffs.get<Vec3>("point"), ax = coeffs.get<Vec3>("axis");
@@ -568,10 +588,14 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                                                             k)]) < tol)
                         io::refuse(kTool, "a wedge with points on its axis (OpenFOAM collapses those edges)");
         }
+        // Old points and cells (constructFrom mesh: the whole source mesh).
+        const label nOldPoints = meshMode ? static_cast<label>(pts.size()) : static_cast<label>(nP);
+        const label nOldCells = meshMode ? mesh.nCells : 0;
         auto P = [&](label local, label layer) -> label {
-            return layer == 0 ? local : static_cast<label>(nP) + local * nLayers + (layer - 1);
+            if (layer == 0) return meshMode ? localPoints[static_cast<std::size_t>(local)] : local;
+            return nOldPoints + local * nLayers + (layer - 1);
         };
-        auto C = [&](std::size_t f, label layer) { return static_cast<label>(f) * nLayers + layer; };
+        auto C = [&](std::size_t f, label layer) { return nOldCells + static_cast<label>(f) * nLayers + layer; };
 
         // Patch edges: (a, b) sorted -> faces using it (with a -> b in face order).
         std::map<std::pair<label, label>, std::vector<std::tuple<std::size_t, label, label>>> edges;
@@ -642,6 +666,28 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         };
         std::vector<OutFace> internal;
         std::vector<std::vector<OutFace>> byPatch(mesh.patches.size());
+        std::vector<bool> isExtruded(static_cast<std::size_t>(mesh.nFaces()), false);
+        for (label f : faces) isExtruded[static_cast<std::size_t>(f)] = true;
+        if (meshMode) {
+            // The source mesh's faces keep their zones; the extruded ones
+            // become internal (owner: the old cell, neighbour: the first
+            // layer's cell) and leave theirs.
+            auto verts = [&](label f) {
+                const label* v = mesh.face(f);
+                return std::vector<label>(v, v + mesh.faceSize(f));
+            };
+            for (label f = 0; f < mesh.nInternalFaces(); ++f)
+                internal.push_back({mesh.owner[static_cast<std::size_t>(f)],
+                                    mesh.neighbour[static_cast<std::size_t>(f)], verts(f), f});
+            for (std::size_t f = 0; f < nF; ++f)
+                internal.push_back({mesh.owner[static_cast<std::size_t>(faces[f])], C(f, 0), verts(faces[f])});
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                for (label i = 0; i < mesh.patches[p].size; ++i) {
+                    const label f = mesh.patches[p].start + i;
+                    if (!isExtruded[static_cast<std::size_t>(f)])
+                        byPatch[p].push_back({mesh.owner[static_cast<std::size_t>(f)], -1, verts(f), f});
+                }
+        }
         auto quad = [&](label a, label b, label k) {
             return std::vector<label>{P(a, k), P(b, k), P(b, k + 1), P(a, k + 1)};
         };
@@ -673,7 +719,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             for (label q : lf[f]) top.push_back(P(q, nLayers));
             byPatch[static_cast<std::size_t>(facePatch[f])].push_back({C(f, nLayers - 1), -1, top, faces[f]});
         }
-        for (std::size_t f = 0; f < nF; ++f) {
+        for (std::size_t f = 0; f < nF && !meshMode; ++f) {
             std::vector<label> bottom{lf[f][0]};
             for (std::size_t k = lf[f].size() - 1; k > 0; --k) bottom.push_back(lf[f][k]);
             byPatch[static_cast<std::size_t>(exposedPatch)].push_back({C(f, 0), -1, bottom, faces[f], true});
@@ -693,7 +739,9 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             }
 
         PolyMesh out;
-        out.nCells = static_cast<label>(nF) * nLayers;
+        out.nCells = nOldCells + static_cast<label>(nF) * nLayers;
+        if (meshMode) outPts.erase(outPts.begin(), outPts.begin() + static_cast<std::ptrdiff_t>(nP));
+        if (meshMode) outPts.insert(outPts.begin(), pts.begin(), pts.end());
         for (const D3& p : outPts)
             out.points.emplace_back(static_cast<scalar>(p.x), static_cast<scalar>(p.y), static_cast<scalar>(p.z));
         out.faceOffsets.push_back(0);
@@ -735,7 +783,7 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         for (const io::Zone& z : extras.cellZones) {
             std::vector<bool> in(static_cast<std::size_t>(mesh.nCells), false);
             for (label c : z.labels) in[static_cast<std::size_t>(c)] = true;
-            io::Zone nz{z.name, z.type, {}, {}};
+            io::Zone nz{z.name, z.type, meshMode ? z.labels : std::vector<label>{}, {}};
             for (std::size_t f = 0; f < nF; ++f)
                 if (in[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(faces[f])])])
                     for (label k = 0; k < nLayers; ++k) nz.labels.push_back(C(f, k));
@@ -744,10 +792,10 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
         }
         for (const io::Zone& z : extras.pointZones) {
             std::set<label> in(z.labels.begin(), z.labels.end());
-            io::Zone nz{z.name, z.type, {}, {}};
+            io::Zone nz{z.name, z.type, meshMode ? z.labels : std::vector<label>{}, {}};
             for (std::size_t i = 0; i < nP; ++i)
                 if (in.count(localPoints[i])) {
-                    nz.labels.push_back(static_cast<label>(i));
+                    if (!meshMode) nz.labels.push_back(static_cast<label>(i));
                     for (label k = 1; k <= nLayers; ++k) nz.labels.push_back(P(static_cast<label>(i), k));
                 }
             std::sort(nz.labels.begin(), nz.labels.end());
@@ -772,9 +820,46 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                 nz.flipMap.push_back(fl != toggle);
             }
         }
+        {
+            // OpenFOAM collapses edges shorter than mergeTol of the bounding
+            // box's smallest dimension: refuse meshes that have any.
+            D3 lo = outPts[0], hi = outPts[0];
+            for (const D3& q : outPts) {
+                lo = {std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                hi = {std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+            }
+            const double mergeDim = mergeTol * std::min({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+            if (mergeDim > 0)
+                for (label f = 0; f < out.nFaces(); ++f) {
+                    const label b = out.faceOffsets[static_cast<std::size_t>(f)];
+                    const label n = out.faceOffsets[static_cast<std::size_t>(f) + 1] - b;
+                    for (label i = 0; i < n; ++i)
+                        if (mag(outPts[static_cast<std::size_t>(
+                                    out.faceVertices[static_cast<std::size_t>(b + (i + 1) % n)])] -
+                                outPts[static_cast<std::size_t>(out.faceVertices[static_cast<std::size_t>(b + i)])]) <
+                            mergeDim)
+                            io::refuse(kTool, "a mesh with edges shorter than mergeTol (OpenFOAM collapses them)");
+                }
+        }
         const fs::path outDir = root / "constant" / "polyMesh";
-        std::cout << "Writing mesh to \"" << outDir.string() << "\"\n\nEnd\n";
+        std::cout << "Writing mesh to \"" << outDir.string() << "\"\n\n";
         io::writePolyMesh(out, outDir.string(), wo, &ox, "constant/polyMesh");
+        if (meshMode) {
+            // The added cells, as cellSet addedCells.
+            std::vector<label> added;
+            for (label c = nOldCells; c < out.nCells; ++c) added.push_back(c);
+            std::cout << "Writing added cells to cellSet addedCells\n\n";
+            std::error_code ec;
+            fs::create_directories(outDir / "sets", ec);
+            std::string text = io::fileHeader("cellSet", "constant/polyMesh/sets", "addedCells", wo);
+            // (A HashSet: written as text whatever the format.)
+            io::WriteOptions so = wo;
+            so.binary = false;
+            io::appendLabelList(text, added.data(), added.size(), so);
+            text += io::fileFooter();
+            io::writeFileContents((outDir / "sets" / "addedCells").string(), text, wo.compress);
+        }
+        std::cout << "End\n";
         if (ox.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, "constant/polyMesh");
         if (ox.faceZones.empty())
