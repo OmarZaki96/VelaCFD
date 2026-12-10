@@ -330,6 +330,7 @@ void printHelp() {
               << "  surfaceSubset    faces of a surface picked by a surfaceSubsetDict\n"
               << "  surfaceAdd       add two surfaces, merging common points\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
+              << "  surfaceLambdaMuSmooth  lambda/mu (Taubin) smoothing of a surface\n"
               << "  flattenMesh      flatten the front and back planes of a 2-D mesh\n"
               << "  rotateMesh       rotate the mesh and its vector/tensor fields from one vector onto another\n"
               << "  setsToZones      make zones from the sets of the same name (constant/polyMesh/sets)\n"
@@ -421,6 +422,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceSplitByPatch(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "zipUpMesh")
         return utilities::runZipUpMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceLambdaMuSmooth")
+        return utilities::runSurfaceLambdaMuSmooth(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitByTopology")
         return utilities::runSurfaceSplitByTopology(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceAdd")

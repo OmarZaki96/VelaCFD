@@ -807,6 +807,21 @@ baffle part. Up to ten times, the baffle parts are written to
 with OpenFOAM's log (including its "mulitple" spelling). Validated in the
 `surfaceSplitByTopology` section of `tests/utilities/openfoam_validation.sh`.
 
+## surfaceLambdaMuSmooth
+
+```bash
+vela surfaceLambdaMuSmooth [-featureFile <features.eMesh>] <input> <lambda> <mu> <iterations> <output>
+```
+
+Smooths a surface as OpenFOAM's surfaceLambdaMuSmooth does (Taubin's
+lambda/mu smoothing; `mu` 0 gives laplacian smoothing with relaxation
+`lambda`). Each iteration moves every used point towards the mean of its
+edge neighbours by `lambda`, then away from it by `mu`. With
+`-featureFile`, the points of an ASCII edgeMesh that match surface points
+within 0.1 (OpenFOAM's matchPoints) stay fixed. Input OBJ or STL, output
+OBJ or ASCII STL. Validated in the `surfaceLambdaMuSmooth` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSubset
 
 ```bash

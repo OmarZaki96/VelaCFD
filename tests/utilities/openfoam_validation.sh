@@ -126,6 +126,10 @@
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
 #                 log and every part file for the mixerVessel stirrer
 #                 (tutorial call), baffles, vessel and a cube with a fin
+#   surfaceLambdaMuSmooth  `vela surfaceLambdaMuSmooth` against OpenFOAM:
+#                 log and surface (OBJ, STL) for laplacian and lambda/mu
+#                 smoothing, -featureFile (moved and unmatched points),
+#                 zero iterations, polygon OBJ input; control
 #   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
 #                 hanging vertices (make_hanging_points.py) on cavity blocks
 #                 and pitzDaily (sparse, dense, binary), zones, -region, a
@@ -3256,6 +3260,63 @@ if selected surfaceSplitByTopology; then
     if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
         echo "ok   surfaceSplitByTopology_control (must-fail control failed as it should)"
     else echo "FAIL surfaceSplitByTopology_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+if selected surfaceLambdaMuSmooth; then
+    S=$WORK/lms-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    R=$TUT/mesh/foamyHexMesh/mixerVessel/constant/triSurface/rawSurfaces
+    G=$TUT/mesh/snappyHexMesh
+    lms() {  # name input output [args...]
+        local n=$1 in=$2 out=$3
+        shift 3
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"; mkdir -p "$S/of_$n" "$S/vela_$n"
+        cp "$S"/*.eMesh "$S/of_$n/" 2>/dev/null; cp "$S"/*.eMesh "$S/vela_$n/" 2>/dev/null
+        (cd "$S/of_$n" && surfaceLambdaMuSmooth "$in" "$@" "$out" >log 2>&1) || { echo "FAIL surfaceLambdaMuSmooth_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela_$n" && "$BUILD/vela" surfaceLambdaMuSmooth "$in" "$@" "$out" >log 2>&1) ||
+            { echo "FAIL surfaceLambdaMuSmooth_$n: vela failed"; fail=1; return; }
+        local ok=1
+        diff <(sed -n '/^lambda/,$p' "$S/of_$n/log") "$S/vela_$n/log" >/dev/null || ok=0
+        cmp -s <(grep -av '^# Wavefront' "$S/of_$n/$out") <(grep -av '^# Wavefront' "$S/vela_$n/$out") || ok=0
+        if [ $ok = 1 ]; then echo "ok   surfaceLambdaMuSmooth_$n"
+        else echo "FAIL surfaceLambdaMuSmooth_$n differs"; fail=1; fi
+    }
+    if [ -f "$R/stirrer.stl" ]; then
+        # Feature points: every 3rd surface point, every other one moved by
+        # 0.005 (inside the 0.1 match distance), plus one far point.
+        "$BUILD/vela" surfaceConvert "$R/stirrer.stl" "$S/st.obj" >/dev/null
+        python3 - "$S" <<'PY'
+import sys
+d = sys.argv[1]
+pts = [l.split()[1:4] for l in open(d + "/st.obj") if l.startswith("v ")]
+out = []
+for i, p in enumerate(pts[::3]):
+    q = [float(c) + (0.005 if i % 2 else 0.0) for c in p]
+    out.append(q)
+out.append([5.0, 5.0, 5.0])
+with open(d + "/feat.eMesh", "w") as f:
+    f.write("FoamFile\n{\n    version 2.0;\n    format ascii;\n    class edgeMesh;\n    object feat;\n}\n\n")
+    f.write("%d\n(\n" % len(out) + "".join("(%.17g %.17g %.17g)\n" % tuple(q) for q in out) + ")\n\n")
+    f.write("%d\n(\n" % (len(out) - 1) + "".join("(%d %d)\n" % (i, i + 1) for i in range(len(out) - 1)) + ")\n")
+PY
+        lms laplace "$R/stirrer.stl" a.obj 0.5 0 3
+        lms taubin "$R/stirrer.stl" a.obj 0.33 0.34 10
+        lms feature "$R/stirrer.stl" a.stl 0.5 0.52 4 -featureFile feat.eMesh
+    fi
+    [ -f "$R/vessel.stl" ] && lms vesselStl "$R/vessel.stl" v.stl 0.6 0.62 5
+    [ -f "$R/baffles.stl" ] && lms zeroIter "$R/baffles.stl" b.stl 0.5 0.1 0
+    [ -f "$G/gap_detection/constant/triSurface/mech_test.obj" ] &&
+        lms mechObj "$G/gap_detection/constant/triSurface/mech_test.obj" m.obj 0.5 0.53 4
+    [ -f "$G/motorBike_leakDetection/constant/triSurface/bag_open.obj" ] &&
+        lms polygons "$G/motorBike_leakDetection/constant/triSurface/bag_open.obj" p.stl 1 1 2
+    # Must-fail control: VelaCFD smooths once more than OpenFOAM.
+    if [ -f "$R/stirrer.stl" ]; then
+        (cd "$S" && surfaceLambdaMuSmooth "$R/stirrer.stl" 0.5 0 3 a.obj >/dev/null 2>&1 &&
+            "$BUILD/vela" surfaceLambdaMuSmooth "$R/stirrer.stl" 0.5 0 4 b.obj >/dev/null 2>&1)
+        if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
+            echo "ok   surfaceLambdaMuSmooth_control (must-fail control failed as it should)"
+        else echo "FAIL surfaceLambdaMuSmooth_control: must-fail control passed"; fail=1; fi
+    fi
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
