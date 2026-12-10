@@ -106,9 +106,11 @@ public:
     std::string type() const override { return "energyTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
+    // Public because nvcc does not allow device lambdas in private member
+    // functions.
+    void addViscousDissipation(fv::fvScalarMatrix& M, const std::string& UName, scalar rho) const;
 
 private:
-    void addViscousDissipation(fv::fvScalarMatrix& M, const std::string& UName, scalar rho) const;
     std::string fieldName_, phiName_, schemesField_;
     io::FieldData data_;
     std::unique_ptr<fv::volScalarField> s_;
