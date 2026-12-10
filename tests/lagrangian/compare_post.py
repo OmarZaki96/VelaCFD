@@ -9,8 +9,10 @@ headers aside), numbers to a relative tolerance (0: identical text for the
 
 Usage: compare_post.py <reference-case> <case> <tol> [min-data-lines]
 """
+import base64
 import os
 import re
+import struct
 import sys
 
 SPLIT = re.compile(r"[\s()]+")
@@ -50,6 +52,23 @@ def body(path):
     return [float(x) for x in nums[1:]]
 
 
+def vtpArrays(path):
+    """(name, size header, values) of each DataArray of a .vtp file."""
+    out = []
+    text = open(path).read()
+    for m in re.finditer(r"<DataArray type='(\w+)' Name='([^']+)'[^>]*format='(\w+)'>\s*(.*?)\s*</DataArray>", text, re.S):
+        typ, name, fmt, body = m.groups()
+        if fmt == "ascii":
+            out.append((name, None, [float(x) for x in body.split()]))
+            continue
+        raw = base64.b64decode(body)
+        head = struct.unpack("<Q", raw[:8])[0]
+        code = {"Float32": "f", "Float64": "d", "Int32": "i", "Int64": "q"}[typ]
+        n = (len(raw) - 8) // struct.calcsize(code)
+        out.append((name, head, list(struct.unpack("<%d%s" % (n, code), raw[8:]))))
+    return out
+
+
 def main():
     ref, got, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
     need = int(sys.argv[4]) if len(sys.argv) > 4 else 1
@@ -76,8 +95,20 @@ def main():
             sys.exit(1)
     if a != b:
         sys.exit("  cloud-function files differ: %s" % sorted(set(a) ^ set(b)))
-    worst, lines = 0.0, 0
+    worst, lines, vworst = 0.0, 0, 0.0
     for f in a:
+        if f.endswith(".vtp"):
+            # facePostProcessing surfaces: the same arrays (and size
+            # headers), float32 values to tol or one rounding of their
+            # largest magnitude.
+            xa, xb = vtpArrays(os.path.join(ref, f)), vtpArrays(os.path.join(got, f))
+            if [(n, h, len(v)) for n, h, v in xa] != [(n, h, len(v)) for n, h, v in xb]:
+                sys.exit("  %s: different arrays" % f)
+            for (n, _, u), (_, _, v) in zip(xa, xb):
+                scale = max([abs(x) for x in u] + [1e-300])
+                d = max([abs(x - y) for x, y in zip(u, v)] + [0.0]) / scale
+                vworst = max(vworst, d)
+            continue
         la = open(os.path.join(ref, f)).read().splitlines()
         lb = open(os.path.join(got, f)).read().splitlines()
         if len(la) != len(lb):
@@ -105,6 +136,10 @@ def main():
                 worst = max(worst, abs(fu - fv) / max(abs(fu), abs(fv), floor))
     if a:
         print("  cloud functions: %d files, %d samples, max relative difference %.3e" % (len(a), lines, worst))
+    if any(f.endswith(".vtp") for f in a):
+        print("  surfaces: max difference %.3e of each array's largest value" % vworst)
+        if vworst > max(tol, 2.4e-7):
+            sys.exit(1)
     lines += tn
     if lines < need:
         sys.exit("  too few samples (%d, need %d): the case does not test the output" % (lines, need))

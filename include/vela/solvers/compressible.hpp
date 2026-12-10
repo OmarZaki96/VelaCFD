@@ -145,6 +145,8 @@ public:
     // taken implicitly as SuSp(S/rho, rho), each null when absent.
     const scalar* continuitySource_ = nullptr;
     const scalar* continuitySuSp_ = nullptr;
+    // reactingParcelFoam's rhoEqn: fvOptions(rho) (scalarSemiImplicitSource).
+    bool continuityRhoOptions_ = false;
     // Pressure corrector (pEqn.H / pcEqn.H).
     void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // The p_rgh pressure corrector of the buoyant solvers (buoyantSimpleFoam,

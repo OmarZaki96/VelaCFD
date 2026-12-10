@@ -17,7 +17,7 @@ summary and patch statistics are copied back to the host.
 | `vela` | `DPMDyMFoam` | done (laminar continuous phase): DPMFoam on a moving mesh (`dynamicMeshDict`), with the face velocity `Ucf`, CorrectPhi and the mesh-relative flux; validated on the Goldschmidt bed translating (with and without pair collisions) and rotating |
 | `vela` | `MPPICDyMFoam` | done (laminar): MPPICFoam on a moving mesh with averaging and isotropy models; packing and damping models are refused on moving meshes, as in OpenFOAM v1912; validated on the MPPICFoam Goldschmidt tutorial translating |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
-| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16), kinematic surface films; validated on the parcelInBox and rivuletPanel tutorials; local time stepping (counterFlowFlame2DLTS) |
+| `vela` | `reactingParcelFoam` | in progress: one- or two-way coupled reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16), kinematic surface films; validated on the parcelInBox, filter and rivuletPanel tutorials; local time stepping (counterFlowFlame2DLTS) |
 | `vela` | `reactingHeterogenousParcelFoam` | reactingParcelFoam with a heterogeneous reacting cloud: solid parcels reacting with the carrier's O2 (`MUCSheterogeneousRate`, e.g. magnetite to hematite); validated on the rectangularDuct tutorial |
 | `vela` | `simpleReactingParcelFoam` | steady compressible reacting carrier (SIMPLE, RAS) with a steady two-way coupled reacting cloud (`calcFrequency`, `maxTrackTime`, relaxed sources), `stochasticDispersionRAS` and `general` size distributions; validated on the verticalChannel tutorial's physics |
 | `vela` | `simpleSprayFoam` | simpleReactingParcelFoam with a steady spray cloud (`sprayCloud1`: patch or manual injection, evaporation, ReitzDiwakar breakup); validated on the verticalChannel tutorial's physics (v1912 has no tutorial for it) |
@@ -70,6 +70,13 @@ moves through it. Supported:
   generator, seed 0, on the host, in OpenFOAM's order). Parcels are placed
   with `particle::locate` from their cell centre and move over their share
   of the injection step first, each with its own time, as in OpenFOAM;
+  transient clouds also take `kinematicLookupTableInjection`,
+  `thermoLookupTableInjection`, `reactingLookupTableInjection` and
+  `reactingMultiphaseLookupTableInjection` (the injectors of the
+  `inputFile` in `constant/`, `parcelsPerSecond` per injector over
+  `duration`, `randomise`; as in OpenFOAM v1912 a randomised parcel takes
+  its position from a random injector and its properties from injector
+  `parcelI*nInjectors/nParcels`);
 - `solution cellValueSourceCorrection on` (coupled clouds): the carrier
   velocity a parcel sees includes the momentum the parcels before it gave
   its cell this step. That makes the parcels' moves depend on each other
@@ -77,7 +84,11 @@ moves through it. Supported:
   single device thread (exact, but not parallel);
 - `patchInteractionModel`: `standardWallInteraction` (`rebound` with `e`
   and `mu`, `stick`, `escape`, `none`), `localInteraction` (the same per
-  patch, patches matched by name or regular expression) or `none`; parcels
+  patch, patches matched by name or regular expression; `e` and `mu`
+  default to 1 and 0) or `none`, with `writeToFile yes` writing the
+  per-step fate table
+  `postProcessing/lagrangian/<cloud>/patchInteractionModel/<start>/<model>.dat`
+  (transient clouds); parcels
   reaching a non-wall patch without a rule leave the domain, as in
   OpenFOAM (and are counted as escaped by the system even when a local
   rule rebounds them, as OpenFOAM does);
@@ -133,7 +144,15 @@ them after each write, as OpenFOAM v1912. Transient kinematic, thermo and
 reacting multiphase clouds; steady clouds, colliding, MPPIC and spray
 clouds report the function as ignored for now.
 
-The other post-processing cloud functions (`facePostProcessing`, `particleCollector`, `particleErosion`,
+`facePostProcessing` cloud functions sum the mass of the parcels crossing
+each face of their `faceZones` (cyclic baffles counted on the face a
+parcel leaves by) and write at each write time the zone totals (log and
+`postProcessing/lagrangian/<cloud>/<name>/<start>/facePostProcessing_<zone>.dat`
+with `log yes`) and, with `surfaceFormat vtk`, the per-face total mass and
+mean mass flow rate as `<time>/<zone>.vtp`, as OpenFOAM v1912 (transient
+clouds; colliding and MPPIC clouds report them as ignored).
+
+The other post-processing cloud functions (`particleCollector`, `particleErosion`,
 `voidFraction`, `patchCollisionDensity`) do not change the solution:
 VelaCFD runs such cases and reports each as an ignored setting (their files
 are not written yet).

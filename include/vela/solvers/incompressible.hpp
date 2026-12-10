@@ -145,6 +145,8 @@ struct PressureCorrectorOptions {
     // limits applied after the continuity equation.
     bool parcelPRgh = false;
     const scalar* Srho = nullptr;
+    // ... and fvOptions(psi, p_rgh, rho.name()) (scalarSemiImplicitSource).
+    bool rhoOptions = false;
     // rhoReactingBuoyantFoam's p_rgh corrector: no reference level, and
     // correctRho, dpdt and the continuity equation after the solution.
     bool reactingBuoyant = false;

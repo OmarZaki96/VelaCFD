@@ -287,6 +287,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
                     D[c] = cd[c];
                     S[c] = s;
                 });
+            if (o.rhoOptions) fvOptions_->addSupNamed(*pEqn, rho_->name());
             *pEqn -= fv::fvm::laplacian(rhorAUf, pRgh, lapS, gradP);
         } else {
             // laplacian(rhorAUf, p_rgh) == div(phiHbyA)

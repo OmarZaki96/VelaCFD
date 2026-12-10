@@ -201,6 +201,11 @@ public:
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
     void addSup(fvScalarMatrix& eqn);
+    // fvOptions(rho) of reactingParcelFoam's rhoEqn (eqn on rho) and
+    // fvOptions(psi, p_rgh, rho.name()) of its pEqn (eqn on p_rgh): the
+    // sources of `field` added to eqn, unweighted (scalarSemiImplicitSource
+    // only). Returns whether any option names the field.
+    bool addSupNamed(fvScalarMatrix& eqn, const std::string& field);
     void constrain(fvVectorMatrix& eqn);
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);

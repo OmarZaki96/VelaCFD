@@ -115,6 +115,27 @@ struct ParticleTracksFn {
     std::vector<scalar> mass0, Y;  // Y: nY per sample
 };
 
+// facePostProcessing: the mass of the parcels crossing each face of its
+// faceZones, written at write times to
+// postProcessing/lagrangian/<cloud>/<name>/<start time>/facePostProcessing_<zone>.dat
+// (totals) and, with a surfaceFormat, <time>/<zone>.vtp (per face).
+struct FacePostProcessingFn {
+    struct Zone {
+        std::string name;
+        std::vector<label> faces;
+        std::unordered_map<label, label> index;  // mesh face -> first position in faces
+        std::vector<double> mass, massTotal, massFlowRate;
+        std::vector<Vec3> points;  // the zone patch's local points and faces (vtp)
+        std::vector<label> conn, offsets;
+        std::string file;  // the .dat file (log yes)
+    };
+    std::string name, surfaceFormat;
+    bool resetOnWrite = false, log = false, ascii = false;
+    int precision = 6;
+    double totalTime = 0, timeOld = 0;
+    std::vector<Zone> zones;
+};
+
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
@@ -490,7 +511,7 @@ private:
     // Injection models (InjectionModelList), in dictionary order.
     struct Injector {
         std::string name;
-        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection
+        int type = 0;  // 0 manualInjection, 1 patchInjection, 2 coneNozzleInjection, 3 lookup table
         double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
         double nParticleFixed = 1, minParticlesPerParcel = 1;
         int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
@@ -524,9 +545,23 @@ private:
         std::vector<label> triPts, triToFace, cellOwners;
         std::vector<double> triCumulative;
         std::vector<Vec3> patchNormal;
+        // <kind>LookupTableInjection (type 3): the inputFile's injectors
+        // (lookupFields: 5 kinematic, 7 thermo, 8 reacting, 11
+        // reactingMultiphase), their cells, randomise.
+        struct LookupEntry {
+            Vec3 x, U;
+            double d = 0, rho = 0, mDot = 0, T = 0, Cp = 0;
+            std::vector<double> Y, YGas, YLiquid, YSolid;
+            label cell = -1;
+        };
+        std::vector<LookupEntry> lookup;
+        int lookupFields = 0;
+        bool randomise = false;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void readLookupTable(Injector& in, const std::string& rel, const io::Dictionary& d);
+    void setLookupProperties(const Injector& in, std::size_t entry, HostParcels& h, std::size_t k) const;
     // InjectionModel::findCellAtPosition (-1: not found).
     label findCellAtPosition(Vec3& p) const;
     double sampleSize(const Injector& in);
@@ -567,6 +602,11 @@ private:
     bool cellValueSourceCorrection_ = false;
     Array<scalar> cellV_;
     label escapedParcels_ = 0;  // through non-wall patches
+    // Patch interaction writeToFile: postProcessing/lagrangian/<cloud>/
+    // patchInteractionModel/<start time>/<model>.dat, a line per info().
+    std::string interactionFile_;
+    mutable bool interactionHeader_ = false;
+    double curInfoTime_ = 0;
     mutable WriteSum escapedMass_;
     // OpenFOAM's particle counter is one static shared by every cloud of
     // a run (shareParticleCounter links the clouds).
@@ -614,6 +654,13 @@ private:
     Array<PostHit> trRec_;
     Array<scalar> trY_;
     void writeTracks(double time);
+    std::vector<FacePostProcessingFn> faceFns_;
+    static constexpr int kFaceHits = 8;
+    Array<char> faceSel_;  // per mesh face: in a facePostProcessing zone
+    Array<label> fhN_, fhFace_;
+    Array<scalar> fhMass_;
+    void readFacePostProcessing(const std::string& name, const io::Dictionary& fd);
+    void writeFaceFns(double time);
     Array<double> injTabX_, injTabY_;
     Array<label> childCount_, childParent_;
     Array<TrackState> childState_;

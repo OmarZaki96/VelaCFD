@@ -1,0 +1,1 @@
+- reactingParcelFoam runs the filter tutorial: `<kind>LookupTableInjection` injection models, the `facePostProcessing` cloud function (.dat totals and .vtp surfaces) and the patch interaction `writeToFile` table, as OpenFOAM v1912.

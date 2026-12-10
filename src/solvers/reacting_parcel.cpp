@@ -572,6 +572,9 @@ void ReactingParcelSolver::step() {
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     updateMassSources();
     o.Srho = cloud_->coupled() ? Srho_.data() : nullptr;
+    // rhoEqn.H and pEqn.H: fvOptions(rho), fvOptions(psi, p_rgh, rho.name())
+    o.rhoOptions = true;
+    continuityRhoOptions_ = true;
     if (nOuter <= 1) solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";

@@ -443,6 +443,13 @@ script = "tests/lagrangian/spray_dym_validation.sh"
 estimate = 160
 
 [[gate]]
+name = "filter"
+title = "reactingParcelFoam filter tutorial (lookup-table injection, baffles, face/patch post-processing) validation against OpenFOAM"
+shard = "multiphase-a"
+script = "tests/lagrangian/filter_validation.sh"
+estimate = 20
+
+[[gate]]
 name = "heterogeneous"
 title = "Heterogeneous reacting cloud (reactingHeterogenousParcelFoam) validation against OpenFOAM"
 shard = "multiphase-a"

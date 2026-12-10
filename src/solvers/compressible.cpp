@@ -1068,6 +1068,14 @@ void CompressibleSolver::solveContinuity() {
     scalar* r = rho_->internal().data();
     const scalar* cs = continuitySource_;
     const scalar* csp = continuitySuSp_;
+    // == fvOptions(rho): its diagonal and source.
+    std::unique_ptr<fv::fvScalarMatrix> optM;
+    if (continuityRhoOptions_) {
+        optM = std::make_unique<fv::fvScalarMatrix>(*rho_);
+        if (!fvOptions_->addSupNamed(*optM, rho_->name())) optM.reset();
+    }
+    const scalar* od = optM ? optM->ldu().diag().data() : nullptr;
+    const scalar* os = optM ? optM->source().data() : nullptr;
     CnStep st;
     const scalar* d0 = nullptr;
     if (cn) {
@@ -1099,6 +1107,10 @@ void CompressibleSolver::solveContinuity() {
                 S -= -(V * (sp < 0 ? sp : scalar(0))) * r[c];
             }
             if (cs) S += cs[c];
+            if (od) {
+                D += od[c];
+                S += os[c];
+            }
             r[c] = S / D;
         });
     // fvMatrix::solve evaluates the boundary conditions: constraint
