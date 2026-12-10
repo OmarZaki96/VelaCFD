@@ -66,6 +66,7 @@
 #include "vela/utilities/foam_format_convert.hpp"
 #include "vela/utilities/temporal_interpolate.hpp"
 #include "vela/utilities/deformed_geom.hpp"
+#include "vela/utilities/orient_face_zone.hpp"
 #include "vela/utilities/foam_list.hpp"
 #include "vela/utilities/foam_restore_fields.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
@@ -342,6 +343,7 @@ void printHelp() {
               << "  foamFormatConvert rewrite mesh and field files in the controlDict write format\n"
               << "  temporalInterpolate write fields at times between the saved times\n"
               << "  deformedGeom      move the mesh points by a factor times the velocity\n"
+              << "  orientFaceZone    orient a faceZone so that a point lies outside it\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -453,6 +455,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfaceInertia(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamFormatConvert")
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "orientFaceZone")
+        return utilities::runOrientFaceZone(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "deformedGeom")
         return utilities::runDeformedGeom(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "temporalInterpolate")

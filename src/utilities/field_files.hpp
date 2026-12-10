@@ -95,4 +95,8 @@ std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, cons
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
                                      const io::WriteOptions& wo, const std::string& where, const char* tool);
 
+// Puts a file written by VelaCFD's writer in OpenFOAM's header layout: the
+// arch line only in binary files, after the class.
+void openfoamArchLine(const std::string& path, const io::WriteOptions& wo);
+
 }  // namespace vela::utilities

@@ -213,6 +213,12 @@
 #                 pitzDaily (two factors), binary 12 digits with a time
 #                 without U, compressed, points read from a time directory
 #                 (startFrom latestTime); control
+#   orientFaceZone  `vela orientFaceZone` against orientFaceZone: log and
+#                 faceZones after the banner, for faceZones from topoSet on
+#                 the cavity (an L, a T with a non-manifold edge, a box with
+#                 every edge non-manifold) and on a 3-D cube (the closed
+#                 surface of a cell set from both sides, preset flips,
+#                 binary, compressed, three crossing planes, -region); control
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -4192,6 +4198,103 @@ PY
     dg compressed compressed compressed 0.05
     dg rerun rerun rerun 0.02
     dg control cavity cavityChanged 0.01
+    rm -rf "${S:?}"
+fi
+if selected orientFaceZone; then
+    S=$WORK/ofz-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cavity"
+    cat >"$S/cavity/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name L; type faceSet; action new; source boxToFace; sourceInfo { box (0.049 0 0) (0.051 0.05 1); } }
+    { name L; type faceSet; action add; source boxToFace; sourceInfo { box (0 0.049 0) (0.05 0.051 1); } }
+    { name T; type faceSet; action new; source boxToFace; sourceInfo { box (0.049 0 0) (0.051 0.1 1); } }
+    { name T; type faceSet; action add; source boxToFace; sourceInfo { box (0 0.049 0) (0.05 0.051 1); } }
+    { name B; type faceSet; action new; source boxToFace; sourceInfo { box (0.02 0.02 -1) (0.08 0.08 1); } }
+);
+DICT
+    (cd "$S/cavity" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 && setsToZones -noFlipMap >/dev/null 2>&1)
+    # A 3-D cube: the closed surface of an L-shaped cell set, and three
+    # crossing planes.
+    cp -r "$S/cavity" "$S/cube" && rm -rf "$S/cube/constant/polyMesh"
+    sed -i 's/(20 20 1)/(8 8 8)/; s/(0 0 0.1)/(0 0 1)/; s/(1 0 0.1)/(1 0 1)/; s/(1 1 0.1)/(1 1 1)/; s/(0 1 0.1)/(0 1 1)/; s/type empty;/type wall;/' \
+        "$S/cube/system/blockMeshDict"
+    cat >"$S/cube/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c; type cellSet; action new; source boxToCell; sourceInfo { box (0.02 0.02 0.02) (0.07 0.06 0.05); } }
+    { name c; type cellSet; action add; source boxToCell; sourceInfo { box (0.04 0.04 0.04) (0.09 0.09 0.09); } }
+    { name S; type faceSet; action new; source cellToFace; sourceInfo { set c; option all; } }
+    { name S; type faceSet; action delete; source cellToFace; sourceInfo { set c; option both; } }
+    { name N; type faceSet; action new; source boxToFace; sourceInfo { box (0.049 0 0) (0.051 0.1 0.1); } }
+    { name N; type faceSet; action add; source boxToFace; sourceInfo { box (0 0.049 0) (0.05 0.051 0.1); } }
+    { name N; type faceSet; action add; source boxToFace; sourceInfo { box (0 0 0.0745) (0.1 0.1 0.0755); } }
+);
+DICT
+    (cd "$S/cube" && blockMesh >/dev/null 2>&1 && topoSet >/dev/null 2>&1 && setsToZones -noFlipMap >/dev/null 2>&1)
+    cp -r "$S/cube" "$S/flips"
+    python3 - "$S/flips/constant/polyMesh/faceZones" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p).read()
+m = re.search(r'flipMap\s+List<bool>\s+(\d+)\{0\};', s)
+n = int(m.group(1))
+s = s[:m.start()] + 'flipMap List<bool> %d(%s);' % (n, ' '.join(str(k * 7 % 3 % 2) for k in range(n))) + s[m.end():]
+open(p, 'w').write(s)
+PY
+    cp -r "$S/cube" "$S/binary" && sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/binary/system/controlDict"
+    cp -r "$S/cube" "$S/compressed" && sed -i 's/^writeCompression .*/writeCompression on;/' "$S/compressed/system/controlDict"
+    cp -r "$S/cube" "$S/region" && mkdir -p "$S/region/constant/r1" && mv "$S/region/constant/polyMesh" "$S/region/constant/r1/"
+    # Control: VelaCFD's copy starts from other flips (another count).
+    cp -r "$S/flips" "$S/cubeChanged"
+    oz() {  # name case vela-case args...
+        local n=$1 c=$2 vc=$3
+        shift 3
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela"
+        cp -r "$S/$c" "$S/$n.of" && cp -r "$S/$vc" "$S/$n.vela"
+        (cd "$S/$n.of" && orientFaceZone "$@" >../$n.of.log 2>&1) ||
+            { echo "FAIL orientFaceZone_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/$n.vela" && "$BUILD/vela" orientFaceZone "$@" >../$n.vela.log 2>&1) ||
+            { echo "FAIL orientFaceZone_$n: vela failed:"; tail -3 "$S/$n.vela.log"; fail=1; return; }
+        local ok=1
+        diff <(sed '1,/^\/\/ \* \* \*/d' "$S/$n.of.log") "$S/$n.vela.log" >/dev/null || ok=0
+        python3 - "$S/$n.of" "$S/$n.vela" <<'PY' || ok=0
+import sys, os, gzip
+a, b = sys.argv[1], sys.argv[2]
+def body(p):
+    d = gzip.open(p).read() if p.endswith('.gz') else open(p, 'rb').read()
+    end = b'\\*---------------------------------------------------------------------------*/\n'
+    i = d.find(end)
+    return d[i + len(end):] if d.startswith(b'/*') and i >= 0 else d
+def files(r):
+    return sorted(os.path.relpath(os.path.join(d, f), r) for d, _, fs in os.walk(r) for f in fs)
+fa, fb = files(a), files(b)
+sys.exit(0 if fa == fb and all(body(os.path.join(a, f)) == body(os.path.join(b, f)) for f in fa) else 1)
+PY
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   orientFaceZone_$n (must-fail control failed as it should)"
+            else echo "FAIL orientFaceZone_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   orientFaceZone_$n"
+        else echo "FAIL orientFaceZone_$n differs"; fail=1; fi
+        rm -rf "${S:?}/$n.of" "${S:?}/$n.vela" "$S/$n.of.log" "$S/$n.vela.log"
+    }
+    oz L cavity cavity L '(1 1 0.005)'
+    oz Lflipped cavity cavity L '(0.01 0.01 0.005)'
+    oz T cavity cavity T '(1 1 0.005)'
+    oz Tflipped cavity cavity T '(0.01 0.01 0.005)'
+    oz box cavity cavity B '(0.05 0.05 5)'
+    oz surfaceOut cube cube S '(0.5 0.5 0.5)'
+    oz surfaceIn cube cube S '(0.05 0.05 0.045)'
+    oz flips flips flips S '(0.5 0.5 0.5)'
+    oz flipsInside flips flips S '(0.03 0.03 0.03)'
+    oz binary binary binary S '(0.5 0.5 0.5)'
+    oz compressed compressed compressed S '(0.5 0.5 0.5)'
+    oz planes cube cube N '(0.08 0.02 0.09)'
+    oz region region region -region r1 S '(0.5 0.5 0.5)'
+    oz control cube cubeChanged S '(0.5 0.5 0.5)'
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

@@ -1076,6 +1076,22 @@ directories and `-region` (which OpenFOAM's deformedGeom does not have) are
 refused. Validated in the `deformedGeom` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## orientFaceZone
+
+```bash
+vela orientFaceZone [-case <dir>] [-region <name>] <faceZone> '(x y z)'
+```
+
+Sets the flipMap of a faceZone so that its faces are consistently oriented
+with the point on their outside, as OpenFOAM's orientFaceZone does: starting
+from the first face not yet reached, whose orientation is set by the side of
+the point, the orientation spreads across edges shared by two faces of the
+zone (edges with more faces are never crossed) in OpenFOAM's order. When
+some flips change, `faceZones` is rewritten in the controlDict write format;
+the log and the file match OpenFOAM's. Zones with faces on coupled patches
+and meshes in time directories are refused. Validated in the
+`orientFaceZone` section of `tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

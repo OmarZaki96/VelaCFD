@@ -738,4 +738,17 @@ std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, cons
     io::refuse(tool, where + ": " + t + " without a value");
 }
 
+void openfoamArchLine(const std::string& path, const io::WriteOptions& wo) {
+    std::string text = io::readFileContents(path);
+    const std::size_t a = text.find("    arch ");
+    if (a == std::string::npos) return;
+    const std::string archLine = text.substr(a, text.find('\n', a) + 1 - a);
+    text.erase(a, archLine.size());
+    if (wo.binary) {
+        const std::size_t c = text.find("    class ");
+        if (c != std::string::npos) text.insert(text.find('\n', c) + 1, archLine);
+    }
+    io::writeFileContents(path, text, wo.compress);
+}
+
 }  // namespace vela::utilities
