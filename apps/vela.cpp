@@ -338,6 +338,7 @@ void printHelp() {
               << "  ideasUnvToFoam      convert an I-DEAS universal (.unv) mesh to polyMesh\n"
               << "  netgenNeutralToFoam convert a Netgen neutral tetrahedral mesh to polyMesh\n"
               << "  tetgenToFoam        convert TetGen .node/.ele/.face files to polyMesh\n"
+              << "  mshToFoam           convert an Adventure .msh mesh to polyMesh\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
@@ -463,6 +464,8 @@ int main(int argc, char** argv) {
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "netgenNeutralToFoam")
         return utilities::runNetgenNeutralToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mshToFoam")
+        return utilities::runMshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "tetgenToFoam")
         return utilities::runTetgenToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "ideasUnvToFoam")

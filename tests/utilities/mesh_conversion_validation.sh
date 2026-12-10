@@ -42,6 +42,8 @@
 #                 TetGen comments, shuffled node ids with attributes,
 #                 element attributes, internal triangles in the .face file,
 #                 -noFaceFile
+#   mshToFoam     the same tetrahedra and the hexahedra of the box in the
+#                 Adventure layout (-hex)
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -345,6 +347,18 @@ if selected tetgenToFoam; then
     (cd "$D/b" && "$BUILD/vela" tetgenToFoam "$T/inner" >log 2>&1)
     if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   tetgenToFoam_determinism"; else echo "FAIL tetgenToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${T:?}" "${D:?}"
+fi
+
+if selected mshToFoam; then
+    M=$WORK/adventure
+    rm -rf "${M:?}" && mkdir -p "$M"
+    python3 "$HERE/make_tet_mesh.py" adventure "$M/tet.msh"
+    python3 "$HERE/make_tet_mesh.py" adventure "$M/hex.msh" hex
+    conv_pair mshToFoam_tet pass mshToFoam "$M/tet.msh"
+    conv_pair mshToFoam_hex pass mshToFoam "$M/hex.msh" -hex
+    awk '{ if (NF == 3 && !done) { $3 = $3 + 1e-3; done = 1 } print }' "$M/tet.msh" >"$M/ctl.msh"
+    VELA_FILE=$M/ctl.msh conv_pair mshToFoam_control fail mshToFoam "$M/tet.msh"
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${M:?}"
 fi
 
 if selected ansysToFoam; then

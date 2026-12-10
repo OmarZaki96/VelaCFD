@@ -1,8 +1,9 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// `vela netgenNeutralToFoam` and `vela tetgenToFoam`: tetrahedral meshes
-// converted as OpenFOAM v1912 does.
+// `vela netgenNeutralToFoam`, `vela tetgenToFoam` and `vela mshToFoam`:
+// tetrahedral (and Adventure hexahedral) meshes converted as OpenFOAM
+// v1912 does.
 //
 // netgenNeutralToFoam: a whitespace-separated stream of the point count and
 // points, the tetrahedron count and "domain a b c d" (1-based; the cell is
@@ -21,7 +22,11 @@
 // boundary ones become patches patch0, patch1, ... in order of first
 // appearance; unlisted boundary faces go to defaultFaces.
 //
-// Both write points with at least 10 digits and patches with physicalType
+// mshToFoam (Adventure .msh): the cell count, cells of 4 (or 8 with
+// -hex) 0-based point labels, the point count and the points; every
+// boundary face in defaultFaces.
+//
+// All write points with at least 10 digits and patches with physicalType
 // patch, as the shape-mesh constructor does (shape_mesh.hpp).
 //
 // Refused: boundary triangles listed twice or without a cell (OpenFOAM
@@ -348,6 +353,59 @@ int runTetgenToFoam(const std::vector<std::string>& argv) {
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela tetgenToFoam):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
+int runMshToFoam(const std::vector<std::string>& argv) {
+    const Tool tool{"mshToFoam"};
+    std::string caseDir = ".", file;
+    bool readHex = false;
+    try {
+        for (std::size_t i = 0; i < argv.size(); ++i) {
+            const std::string& s = argv[i];
+            if (s == "-case" && i + 1 < argv.size()) {
+                caseDir = argv[++i];
+            } else if (s == "-hex") {
+                readHex = true;
+            } else if (s == "-help" || s == "-h" || s == "--help") {
+                std::cout << "Usage: vela mshToFoam [-case <dir>] [-hex] <file.msh>\n";
+                return 0;
+            } else if (!s.empty() && s[0] == '-') {
+                tool.fail("unknown option " + s);
+            } else {
+                if (!file.empty()) tool.fail("more than one file given");
+                file = s;
+            }
+        }
+        if (file.empty()) tool.fail("no .msh file given");
+        const io::ControlDict control = io::readControlDict(caseDir);
+        Tokens t(readFile(tool, file), tool, file);
+        const label nCells = t.lab();
+        if (nCells < 0) tool.fail("negative cell count");
+        std::cout << "Trying to read " << nCells << (readHex ? " hexes." : " tets.") << "\n\n";
+        std::vector<CellShape> cells(static_cast<std::size_t>(nCells));
+        for (CellShape& c : cells) {
+            c.model = readHex ? CellModel::hex : CellModel::tet;
+            for (int k = 0; k < (readHex ? 8 : 4); ++k) c.v.push_back(t.lab());
+        }
+        const label nPoints = t.lab();
+        if (nPoints < 0) tool.fail("negative point count");
+        std::cout << "Trying to read " << nPoints << " points.\n\n";
+        std::vector<Vec3> points(static_cast<std::size_t>(nPoints));
+        for (Vec3& p : points) {
+            p.x = t.num();
+            p.y = t.num();
+            p.z = t.num();
+        }
+        for (const CellShape& c : cells)
+            for (label v : c.v)
+                if (v < 0 || v >= nPoints) tool.fail("point label " + std::to_string(v) + " out of range");
+        writeMesh(tool, caseDir, control, points, cells, {});
+        std::cout << "End\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela mshToFoam):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;

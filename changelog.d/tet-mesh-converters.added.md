@@ -1,1 +1,1 @@
-- `vela netgenNeutralToFoam` and `vela tetgenToFoam` convert Netgen neutral and TetGen tetrahedral meshes to the same polyMesh as OpenFOAM v1912.
+- `vela netgenNeutralToFoam`, `vela tetgenToFoam` and `vela mshToFoam` convert Netgen neutral, TetGen and Adventure meshes to the same polyMesh as OpenFOAM v1912.

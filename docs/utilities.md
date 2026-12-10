@@ -49,6 +49,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
 | `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
 | `vela tetgenToFoam` | tetgenToFoam | done |
+| `vela mshToFoam` | mshToFoam | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1748,11 +1749,12 @@ quadratic tetrahedra, millimetre units, a file without groups). A
 must-fail control changes the unit scale of VelaCFD's copy; DOF sets must
 be refused; two runs must write identical files.
 
-## netgenNeutralToFoam and tetgenToFoam
+## netgenNeutralToFoam, tetgenToFoam and mshToFoam
 
 ```bash
 vela netgenNeutralToFoam [-case <dir>] <file>
 vela tetgenToFoam [-case <dir>] [-noFaceFile] <prefix>
+vela mshToFoam [-case <dir>] [-hex] <file.msh>
 ```
 
 Convert tetrahedral meshes to the same `constant/polyMesh` as OpenFOAM
@@ -1768,18 +1770,23 @@ v1912:
   skipped; node ids can be in any order. Listed triangles that are
   internal faces are ignored; the markers of the others become `patch0`,
   `patch1`, ... in order of first appearance.
+- mshToFoam reads an Adventure `.msh` file: the cell count, the cells
+  (4 point labels, or 8 with `-hex`, counted from 0), the point count and
+  the points. The file has no boundary information, so every boundary face
+  goes to `defaultFaces`.
 
 Boundary faces not listed go to `defaultFaces`. Refused: a boundary
 triangle listed twice or one that no tetrahedron has.
 
 ### Validation
 
-The `netgenNeutralToFoam` and `tetgenToFoam` sections of
+The `netgenNeutralToFoam`, `tetgenToFoam` and `mshToFoam` sections of
 `tests/utilities/mesh_conversion_validation.sh` compare the whole
 `constant/` tree with OpenFOAM's for boxes of tetrahedra written by
 `tests/utilities/make_tet_mesh.py` (half of them inside out; empty and
 unlisted regions; TetGen comments, shuffled node ids, attributes, internal
-triangles, `-noFaceFile`). Must-fail controls move a point in VelaCFD's
+triangles, `-noFaceFile`; the box's hexahedra with `-hex`). Must-fail
+controls move a point in VelaCFD's
 copy; duplicated triangles must be refused; two runs must write identical
 files.
 

@@ -6,6 +6,7 @@ tetgenToFoam gates.
 
 usage: make_tet_mesh.py netgen <out.vol>
        make_tet_mesh.py tetgen <prefix> [internal]
+       make_tet_mesh.py adventure <out.msh> [hex]
 
 A 3x2x2 box of unit blocks with slightly moved interior points, every block
 split into six tetrahedra (Kuhn subdivision, conforming), half of them
@@ -20,7 +21,10 @@ shuffled order with an integer attribute and a region column; elements
 with one attribute; boundary markers 21 (y faces), 11 (x = 0), 43 (x = 3)
 in that order of first appearance; the z faces not listed. internal: the
 .face file also lists the internal triangles of the plane x = 1 (OpenFOAM
-skips them)."""
+skips them).
+
+adventure: the tetrahedra (or, with hex, the hexahedra of the blocks) in
+the Adventure .msh layout."""
 import random
 import sys
 
@@ -128,5 +132,25 @@ elif mode == 'tetgen':
         for n, (f, m) in enumerate(lines):
             g = f if n % 2 else (f[2], f[1], f[0])
             o.write('    %d    %d %d %d    %d\n' % ((n + 1,) + tuple(nid[v] for v in g) + (m,)))
+elif mode == 'adventure':
+    # Adventure .msh: cells (0-based labels), then points. hex: the
+    # hexahedra of the same blocks.
+    if 'hex' in opt:
+        cells = []
+        for k in range(NZ):
+            for j in range(NY):
+                for i in range(NX):
+                    cells.append([pid[(i, j, k)], pid[(i + 1, j, k)], pid[(i + 1, j + 1, k)], pid[(i, j + 1, k)],
+                                  pid[(i, j, k + 1)], pid[(i + 1, j, k + 1)], pid[(i + 1, j + 1, k + 1)],
+                                  pid[(i, j + 1, k + 1)]])
+    else:
+        cells = tets
+    with open(out, 'w') as o:
+        o.write('%d\n' % len(cells))
+        for c in cells:
+            o.write(' '.join(str(v) for v in c) + '\n')
+        o.write('%d\n' % len(pts))
+        for p in pts:
+            o.write('%s %s %s\n' % tuple(fmt(v) for v in p))
 else:
     sys.exit('unknown mode ' + mode)
