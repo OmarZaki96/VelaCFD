@@ -33,6 +33,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "face_face_check.hpp"
 #include "primitive_patch.hpp"
 #include "topo_change.hpp"
 #include "vela/io/case.hpp"
@@ -409,19 +410,8 @@ int runSplitMesh(const std::vector<std::string>& argv) {
         TopoResult r = changeMesh(base, tf, std::vector<char>(static_cast<std::size_t>(mesh.nCells), 0),
                                   std::vector<char>(newPts.size(), 0));
         (void)nOldPoints;
-        if (!reattached.empty()) {
-            // attachPolyTopoChanger::attach runs checkMesh(false): its
-            // checkFaceFaces always reports identical duplicate faces.
-            std::map<std::vector<label>, label> byPoints;
-            for (label f = 0; f < r.mesh.nFaces(); ++f) {
-                std::vector<label> k(r.mesh.face(f), r.mesh.face(f) + r.mesh.faceSize(f));
-                std::sort(k.begin(), k.end());
-                ++byPoints[k];
-            }
-            label nBaffle = 0;
-            for (const auto& [k, n] : byPoints) nBaffle += n * (n - 1) / 2;
-            if (nBaffle) std::cout << "    Number of identical duplicate faces (baffle faces): " << nBaffle << "\n";
-        }
+        // attachPolyTopoChanger::attach runs checkMesh(false).
+        std::cout << checkFaceFacesLog(r.mesh);
         // Zero-sized patches are removed.
         io::MeshExtras ox;
         std::vector<Patch> keptPatches;

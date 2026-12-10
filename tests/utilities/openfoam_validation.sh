@@ -154,6 +154,8 @@
 #                 vector fields, unavailable fields, 15 digits, -dict, time
 #                 selection) and of the plain cloud; no age field refused;
 #                 control
+#   attachMesh  `vela attachMesh` vs v1912 attachMesh on splitMesh outputs
+#            (full/3-D/constant/manual trigger, OpenFOAM aborts, control).
 #   splitMesh  `vela splitMesh <faceSet> <master> <slave>` vs v1912 splitMesh
 #            (cavity and 3-D box faceSets, corners, binary, -overwrite).
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
@@ -4023,6 +4025,107 @@ EOF
     rm -rf "${S:?}"
 fi
 
+if selected attachMesh; then
+    S=$WORK/attach-mesh-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Inputs are OpenFOAM splitMesh outputs: cavity with empty master/slave
+    # patches before frontAndBack, and a 6x5x4 box.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cav"
+    (cd "$S/cav" && blockMesh >/dev/null 2>&1)
+    python3 - "$S/cav/constant/polyMesh/boundary" <<'EOF'
+import re, sys
+fn = sys.argv[1]
+s = open(fn).read()
+start = re.search(r'frontAndBack\s*\{[^}]*startFace\s+(\d+);', s).group(1)
+add = ''.join('    %s\n    {\n        type patch;\n        nFaces 0;\n        startFace %s;\n    }\n' % (n, start)
+              for n in ('master', 'slave'))
+s = re.sub(r'\n(\d+)\n\(', lambda m: '\n%d\n(' % (int(m.group(1)) + 2), s, count=1)
+s = s.replace('    frontAndBack\n', add + '    frontAndBack\n', 1)
+open(fn, 'w').write(s)
+EOF
+    sed -i 's/^startFrom .*/startFrom latestTime;/' "$S/cav/system/controlDict"
+    mkdir -p "$S/box/system" "$S/box/constant"
+    cp "$S/cav/system/controlDict" "$S/cav/system/fvSchemes" "$S/cav/system/fvSolution" "$S/box/system/"
+    cat >"$S/box/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0)(1 0 0)(1 1 0)(0 1 0)(0 0 1)(1 0 1)(1 1 1)(0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (6 5 4) simpleGrading (1 1 1));
+boundary (
+ walls { type wall; faces ((0 4 7 3)(2 6 5 1)(1 5 4 0)(3 7 6 2)); }
+ master { type patch; faces (); }
+ slave { type patch; faces (); }
+ ends { type patch; faces ((0 3 2 1)(4 5 6 7)); }
+);
+EOF
+    (cd "$S/box" && blockMesh >/dev/null 2>&1)
+    cp -r "$S/cav" "$S/cavBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/cavBinary/system/controlDict"
+    amsplit() {  # new-case base splitMesh-args topoSet-actions
+        cp -r "$S/$2" "$S/$1"
+        cat >"$S/$1/system/topoSetDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( $4 );
+EOF
+        (cd "$S/$1" && topoSet >/dev/null 2>&1 && splitMesh fs master slave $3 >/dev/null 2>&1)
+    }
+    B='{ name fs; type faceSet; action new; source boxToFace; box'
+    amsplit full cav "" "$B (0.049 -1 -1) (0.051 1 1); }"
+    amsplit partial cav "" "$B (0.049 0.02 -1) (0.051 0.07 1); }"
+    amsplit binary cavBinary "" "$B (0.049 -1 -1) (0.051 1 1); }"
+    amsplit boxFull box "" "$B (0.49 -1 -1) (0.51 2 2); }"
+    amsplit boxSmall box "" "$B (0.15 0.15 0.2) (0.18 0.65 0.6); }"
+    # splitMesh -overwrite writes meshModifiers to 0/polyMesh: move it to
+    # constant so that attachMesh finds it with the mesh.
+    amsplit constantMesh cav -overwrite "$B (0.049 -1 -1) (0.051 1 1); }"
+    mv "$S/constantMesh/0/polyMesh/meshModifiers" "$S/constantMesh/constant/polyMesh/"
+    rm -r "$S/constantMesh/0/polyMesh"
+    cp -r "$S/full" "$S/manual"
+    sed -i 's/manualTrigger   false/manualTrigger   true/' "$S/manual/0.005/polyMesh/meshModifiers"
+    # Control: VelaCFD's copy has one point moved.
+    cp -r "$S/full" "$S/fullChanged"
+    sed -i '0,/^(0.05 0.05 0)$/{/^(0.05 0.05 0)$/s//(0.05 0.05 0.0001)/}' "$S/fullChanged/0.005/polyMesh/points"
+    amc() {  # name case vela-case expect(pass|fail) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0 orc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" attachMesh "$@" >../$n.log 2>&1) || rc=$?
+        { (cd "$S/of/$n" && attachMesh "$@" >../$n.log 2>&1); } 2>/dev/null || orc=$?
+        if [ "$expect" = fail ]; then
+            if [ $orc != 0 ] && [ $rc = 1 ]; then echo "ok   attachMesh_$n (both stop: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL attachMesh_$n: exit codes OpenFOAM $orc, vela $rc (both should fail)"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        [ $orc = 0 ] || { echo "FAIL attachMesh_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused attachMesh_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL attachMesh_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   attachMesh_$n (must-fail control failed as it should)"
+            else echo "FAIL attachMesh_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   attachMesh_$n"
+        else echo "$res" | head -5; echo "FAIL attachMesh_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    amc full full full pass
+    amc fullOverwrite full full pass -overwrite
+    amc boxFull boxFull boxFull pass
+    amc boxSmall boxSmall boxSmall pass
+    amc constantMesh constantMesh constantMesh pass
+    amc manual manual manual pass
+    amc noModifiers cav cav pass
+    # Patch faces not in the same order: OpenFOAM's point matching is
+    # garbage and it aborts; v1912 cannot read its own binary meshModifiers.
+    amc partial partial partial fail
+    amc binary binary binary fail
+    amc control full fullChanged pass
+    rm -rf "${S:?}"
+fi
+
 if selected splitMesh; then
     S=$WORK/split-mesh-cases
     rm -rf "${S:?}" && mkdir -p "$S"
@@ -4075,6 +4178,8 @@ EOF
     smset boundaryFace cav "$B (0.049 0.02 -1) (0.051 0.07 1); } $A (0.04 0.0995 -1) (0.06 0.1005 1); }"
     smset zoned cav "$B (0.049 0.02 -1) (0.051 0.07 1); } { name fz; type faceZoneSet; action new; source setToFaceZone; faceSet fs; }"
     smset box3 box "$B (0.49 0.15 0.2) (0.51 0.65 1.1); }"
+    # Two faces whose points all lie on fence edges: identical baffles.
+    smset boxSmall box "$B (0.15 0.15 0.2) (0.18 0.65 0.6); }"
     # Corners: zone faces of corner cells are re-attached (baffle faces).
     smset boxL box "$B (0.3 0.39 0.2) (0.51 0.41 0.8); } $A (0.49 0.15 0.2) (0.51 0.65 1.1); }"
     smset boxT box "$B (0.49 -1 -1) (0.51 0.65 0.8); } $A (0.1 0.39 -1) (0.51 0.41 0.8); }"
@@ -4121,6 +4226,7 @@ EOF
     smc L L L pass
     smc binary binary binary pass
     smc box3 box3 box3 pass
+    smc boxSmall boxSmall boxSmall pass
     smc boxL boxL boxL pass
     smc boxT boxT boxT pass -overwrite
     smc boundaryFace boundaryFace boundaryFace fail

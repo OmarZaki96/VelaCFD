@@ -48,6 +48,7 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/attach_mesh.hpp"
 #include "vela/utilities/auto_patch.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
@@ -397,6 +398,7 @@ void printHelp() {
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  extrude2DMesh    extrude a 2-D mesh or surface into a 3-D mesh (system/extrude2DMeshDict)\n"
+              << "  attachMesh       re-attach a detached interface from polyMesh/meshModifiers\n"
               << "  splitMesh        detach a faceSet into a master/slave patch pair (attachDetach)\n"
               << "  particleTracks   write the tracks of a cloud's parcels to VTK/particleTracks.vtk\n"
               << "  steadyParticleTracks  write sampled parcel tracks per time to VTK/<time>/particleTracks.vtk\n"
@@ -619,6 +621,8 @@ int main(int argc, char** argv) {
         return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "steadyParticleTracks")
         return utilities::runSteadyParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "attachMesh")
+        return utilities::runAttachMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "splitMesh")
         return utilities::runSplitMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "particleTracks")

@@ -563,6 +563,20 @@ the tutorial Allruns (39 calls, each Allrun replayed with OpenFOAM's mesh
 tools). Every file of the case must hold the same tokens. A must-fail
 control drops the patch groups on one side.
 
+## attachMesh
+
+`vela attachMesh [-case <dir>] [-overwrite]` runs the polyMesh's
+`meshModifiers` like OpenFOAM v1912's attachMesh, at start + deltaT (start
+with `-overwrite`). Only attachDetach modifiers on a detached interface (a
+splitMesh result) are supported. Slave points are matched to master points
+by patch position, the master faces become internal faces again, the slave
+faces go, and empty patches are removed. A mesh read from `constant` is
+rewritten there; a mesh from a time directory goes to the new time. As in
+OpenFOAM, the attach only works when the master and slave patches hold
+their faces in the same order: otherwise both tools stop with "Created
+illegal face". Binary `meshModifiers` files stop both (v1912 cannot read the
+triggerTimes it writes in binary).
+
 ## splitMesh
 
 `vela splitMesh [-case <dir>] [-overwrite] <faceSet> <masterPatch> <slavePatch>`
