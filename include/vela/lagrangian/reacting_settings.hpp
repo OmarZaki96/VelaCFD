@@ -110,6 +110,9 @@ struct ReactingSettings {
     double PEB1 = 0.375, PEB2 = 0.2274;
     // ReitzKHRT (breakup 5; creates child parcels) coefficients.
     double KHB0 = 0.61, KHB1 = 40, KHCtau = 1, KHCRT = 0.1, KHmsLimit = 0.03, KHWeberLimit = 6;
+    // SHF (breakup 6; creates child parcels): the SHFCoeffs entries in
+    // the order of kSHFKeys (reacting_settings.cpp), all required.
+    double SHF[29] = {};
     // atomizationModel: none (0), blobsSheetAtomization (1: B, angle) or
     // LISA (2: Cl, cTau, lisaExp, the normalised
     // injectorDirection, SMD method 1 or 2). Parcels start with liquidCore 1.

@@ -508,9 +508,28 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
             }
             s.y0 = c->getOrDefault<double>("y0", 0.0);
             s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
+        } else if (b == "SHF") {
+            // SHF (Schmehl): bag, multimode and shear breakup with the
+            // product size drawn from a distribution; shear breakup makes
+            // a child parcel. v1912 has no default coefficients.
+            s.breakup = 6;
+            static const char* const kSHFKeys[29] = {
+                "weCorrCoeff", "weBuCrit", "weBuBag", "weBuMM", "ohnCoeffCrit", "ohnCoeffBag", "ohnCoeffMM",
+                "ohnExpCrit", "ohnExpBag", "ohnExpMM", "Cinit", "C1", "C2", "C3", "Cexp1", "Cexp2", "Cexp3",
+                "Weconst", "Wecrit1", "Wecrit2", "CoeffD", "OnExpD", "WeExpD", "mu", "sigma", "d32Coeff",
+                "cDmaxBM", "cDmaxS", "corePerc"};
+            const io::Dictionary* c = sm.findDict("SHFCoeffs");
+            if (!c) refuse("breakupModel", rel + ": SHFCoeffs not found");
+            for (int i = 0; i < 29; ++i) {
+                if (!c->found(kSHFKeys[i]))
+                    refuse("breakupModel", rel + ": SHFCoeffs entry " + std::string(kSHFKeys[i]) + " not found");
+                s.SHF[i] = c->get<double>(kSHFKeys[i]);
+            }
+            s.y0 = c->getOrDefault<double>("y0", 0.0);
+            s.yDot0 = c->getOrDefault<double>("yDot0", 0.0);
         } else if (b != "none") {
             refuse("breakupModel", rel + ": breakup model " + b +
-                                       " is not supported yet (none, ReitzDiwakar, TAB, ETAB, PilchErdman, ReitzKHRT)");
+                                       " is not supported yet (none, ReitzDiwakar, TAB, ETAB, PilchErdman, ReitzKHRT, SHF)");
         }
     }
     return s;

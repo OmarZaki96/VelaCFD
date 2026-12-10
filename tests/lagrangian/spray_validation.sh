@@ -69,6 +69,10 @@
 #            LISA Cl 1000 method2) with ReitzDiwakar breakup, 0.5 ms,
 #            compared as `full` (agree to ~1e-11); B 2020 and lisaExp
 #            0.6006 must fail.
+#   shf      SHF breakup (bag breakup and shear breakup into child parcels;
+#            chosen coefficients, v1912 has no defaults) in 450 K gas,
+#            0.15 ms, compared as `full` (agree to ~4e-14 with ~950 child
+#            parcels); corePerc 0.1 -> 0.1001 must fail.
 #   tab/tab1 TAB breakup with SMDCalculationMethod method2 / method1 in 450 K
 #            gas (at 800 K the TAB drops evaporate within a few steps),
 #            0.15 ms, compared as `full`; WeCrit 12 -> 12.012 must fail.
@@ -247,6 +251,20 @@ for c in bs lisa; do
 done
 edit "$WORK/bs_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*B\s+)2000;', r'\g<1>2020;', s)"
 edit "$WORK/lisa_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*lisaExp\s+)0.6;', r'\g<1>0.6006;', s)"
+# SHF breakup (v1912 has no default coefficients and no tutorial for it):
+# Schmehl-like constants chosen so that bag breakup and shear breakup with
+# child parcels both happen and the shear child size stays positive, in
+# 450 K gas (at 800 K small drops reach the boiling point and vanish in
+# a ~1e-21 s round-off sub-step that only one code takes).
+mk shf
+setControl "$WORK/shf" 1.5e-4 7.5e-5
+edit "$WORK/shf/0/T" "re.sub(r'\ninternalField\s+uniform\s+800;', '\ninternalField uniform 450;', s)"
+edit "$WORK/shf/constant/${CLOUD}Properties" "re.sub(r'(\n\s*breakupModel\s+)\w+;', r'\g<1>SHF;', s)"
+edit "$WORK/shf/constant/${CLOUD}Properties" "re.sub(r'(\n    TABCoeffs\n)', '\n    SHFCoeffs\n    {\n        weCorrCoeff 0.5; weBuCrit 12; weBuBag 18; weBuMM 300;\n        ohnCoeffCrit 1.077; ohnCoeffBag 1.0; ohnCoeffMM 0.05;\n        ohnExpCrit 1.6; ohnExpBag 1.6; ohnExpMM 1.6;\n        Cinit 0.2; C1 6; C2 2.45; C3 14.1; Cexp1 -0.25; Cexp2 0.25; Cexp3 -0.25;\n        Weconst 200; Wecrit1 400; Wecrit2 3000;\n        CoeffD 0.05; OnExpD 0.2; WeExpD -0.25;\n        mu 1.0; sigma 0.35; d32Coeff 0.8; cDmaxBM 3; cDmaxS 3; corePerc 0.1;\n    }\n' + r'\1', s, count=1)"
+rm -rf "${WORK:?}/shf_vela" "${WORK:?}/shf_control"
+cp -r "$WORK/shf" "$WORK/shf_vela"
+cp -r "$WORK/shf" "$WORK/shf_control"
+edit "$WORK/shf_control/constant/${CLOUD}Properties" "s.replace('corePerc 0.1;', 'corePerc 0.1001;')"
 rm -rf "${WORK:?}/tab_control"
 cp -r "$WORK/tab_vela" "$WORK/tab_control"
 edit "$WORK/tab_control/constant/${CLOUD}Properties" "re.sub(r'(\n\s*WeCrit\s+)12;', r'\g<1>12.012;', s)"
@@ -501,6 +519,24 @@ for c in tab tab1; do
 done
 grep -q "Added [1-9]" "$WORK/tab/log.of" && [ -d "$WORK/tab/0.00015/lagrangian/$CLOUD" ] ||
     { echo "tab case: no parcels left (the case does not test the breakup)"; fail=1; }
+runOF "$WORK/shf"
+runVela "$WORK/shf_vela"
+compareCase shf 7.5e-05 0.00015
+python3 - "$WORK/shf/0.00015/lagrangian/$CLOUD" <<'PY' || { echo "shf case: no broken drops or child parcels (the case does not test SHF)"; fail=1; }
+import re, sys
+def read(f):
+    s = re.sub(r"//.*", "", open(sys.argv[1] + "/" + f).read())
+    s = s[s.index("}") + 1:]
+    m = re.match(r"\s*(\d+)\s*\{\s*([^}]*)\}", s)
+    if m:
+        return [float(m.group(2))] * int(m.group(1))
+    return [float(x) for x in re.findall(r"[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?", s[s.index("("):])]
+tc, age, ms = read("tc"), read("age"), read("ms")
+broken = sum(1 for a, b in zip(tc, age) if a < 0.999 * b)
+children = sum(1 for m in ms if m < -1e14)  # a child starts with ms = -GREAT
+print("shf case: %d parcels, %d broken up, %d child parcels" % (len(tc), broken, children))
+sys.exit(0 if broken > 0 and children > 0 else 1)
+PY
 runOF "$WORK/etab"
 runVela "$WORK/etab_vela"
 compareCase etab 0.000120432 0.000187286 0.000255318
@@ -610,6 +646,14 @@ for c in bs lisa; do
     fi
 done
 runVela "$WORK/tab_control"
+runVela "$WORK/shf_control"
+echo "-- shf control (corePerc 0.1001), must FAIL"
+if compareTime "$WORK/shf" "$WORK/shf_control" 0.00015; then
+    echo "== shf control: the comparison did not detect a 0.1% corePerc change"
+    fail=1
+else
+    echo "== shf control: detected (PASS)"
+fi
 echo "-- tab control (WeCrit 12.012), must FAIL"
 if compareTime "$WORK/tab" "$WORK/tab_control" 0.00015; then
     echo "== tab control: the comparison did not detect a 0.1% WeCrit change"

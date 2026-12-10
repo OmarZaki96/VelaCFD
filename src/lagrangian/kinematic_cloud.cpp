@@ -419,6 +419,7 @@ struct ReactingKernel {
     double ETABk1 = 0.2, ETABk2 = 0.2, ETABWeTransition = 100, ETABAWe = 0;
     double PEB1 = 0.375, PEB2 = 0.2274;
     double KHB0 = 0.61, KHB1 = 40, KHCtau = 1, KHCRT = 0.1, KHmsLimit = 0.03, KHWeberLimit = 6;
+    double SHF[29] = {};
     double avgParcelMass = 0;  // SprayCloud::averageParcelMass (ReitzKHRT)
     // Atomization (SprayParcel::calcAtomization): the model and its
     // coefficients, the time at the end of the step, the injectors' first
@@ -1635,6 +1636,92 @@ VELA_HD inline bool khrtUpdate(const ReactingKernel& K, scalar dt, const Vec3& g
     return addParcel;
 }
 
+// SHF::update (Schmehl): after the deformation time Cinit tChar plus the
+// regime's breakup time the drop breaks; bag and multimode breakup draw
+// the new size, shear breakup shrinks the drop to the critical size and
+// sheds corePerc of the mass as a child parcel of a drawn size. The draws
+// are rejection samples of x exp(-((x - mu)/sigma)^2/2) on [0, cDmax].
+VELA_HD inline bool shfUpdate(const ReactingKernel& K, scalar dt, scalar& d, scalar& np, scalar* sp, double rho,
+                              double mu, double sigma, double rhoc, double Urmag, CloudRandom* rnd,
+                              double& dChild, double& massChild) {
+    const double pi = 3.14159265358979323846, twoPi = 2.0 * pi;
+    const double VSMALL = 1e-300;
+    const double* c = K.SHF;
+    const double weCorrCoeff = c[0], weBuCrit = c[1], weBuBag = c[2], weBuMM = c[3];
+    const double ohnCoeffCrit = c[4], ohnCoeffBag = c[5], ohnCoeffMM = c[6];
+    const double ohnExpCrit = c[7], ohnExpBag = c[8], ohnExpMM = c[9];
+    const double cInit = c[10], c1 = c[11], c2 = c[12], c3 = c[13], cExp1 = c[14], cExp2 = c[15], cExp3 = c[16];
+    const double weConst = c[17], weCrit1 = c[18], weCrit2 = c[19];
+    const double coeffD = c[20], onExpD = c[21], weExpD = c[22], muD = c[23], sigmaD = c[24], d32Coeff = c[25];
+    const double cDmaxBM = c[26], cDmaxS = c[27], corePerc = c[28];
+    bool addChild = false;
+    double dd = d;
+    double nParticle = np;
+    double tc = sp[spTc];
+    const double d03 = dd * (dd * dd);
+    const double rhopi6 = rho * pi / 6.0;
+    const double mass0 = nParticle * rhopi6 * d03;
+    double mass = mass0;
+    const double weGas = 0.5 * rhoc * (Urmag * Urmag) * dd / sigma;
+    const double weLiquid = 0.5 * rho * (Urmag * Urmag) * dd / sigma;
+    const double reLiquid = 0.5 * Urmag * dd / mu;
+    const double ohnesorge = std::sqrt(weLiquid) / (reLiquid + VSMALL);
+    const double weGasCorr = weGas / (1.0 + weCorrCoeff * ohnesorge);
+    const double tChar = dd / Urmag * std::sqrt(rho / rhoc);
+    const double tFirst = cInit * tChar;
+    double tCharSecond = 0;
+    tc += double(dt);
+    if (weGas > weConst) {
+        if (weGas < weCrit1)
+            tCharSecond = c1 * std::pow(weGas - weConst, cExp1);
+        else if (weGas >= weCrit1 && weGas <= weCrit2)
+            tCharSecond = c2 * std::pow(weGas - weConst, cExp2);
+        else
+            tCharSecond = c3 * std::pow(weGas - weConst, cExp3);
+    }
+    const double weC = weBuCrit * (1.0 + ohnCoeffCrit * std::pow(ohnesorge, ohnExpCrit));
+    const double weB = weBuBag * (1.0 + ohnCoeffBag * std::pow(ohnesorge, ohnExpBag));
+    const double weMM = weBuMM * (1.0 + ohnCoeffMM * std::pow(ohnesorge, ohnExpMM));
+    const bool bag = weGas > weC && weGas < weB;
+    const bool multimode = weGas >= weB && weGas <= weMM;
+    const bool shear = weGas > weMM;
+    const double tSecond = tCharSecond * tChar;
+    const double tBreakUP = tFirst + tSecond;
+    if (tc > tBreakUP) {
+        const double d32 = coeffD * dd * std::pow(ohnesorge, onExpD) * std::pow(weGasCorr, weExpD);
+        // One rejection sample (x on [0, cDmax], y on [0, 1]); size x^2 d05.
+        auto draw = [&](double cDmax, double d05) {
+            for (;;) {
+                const double x = cDmax * rnd->sample01();
+                const double dGuess = (x * x) * d05;
+                const double yGuess = rnd->sample01();
+                const double q = (x - muD) / sigmaD;
+                const double p = x / (2.0 * std::sqrt(twoPi) * sigmaD) * std::exp(-0.5 * (q * q));
+                if (yGuess < p) return dGuess;
+            }
+        };
+        if (bag || multimode) {
+            dd = draw(cDmaxBM, d32Coeff * d32);
+            tc = 0.0;
+        }
+        if (shear) {
+            const double dC = weConst * sigma / (rhoc * (Urmag * Urmag));
+            const double d32Red = 4.0 * (d32 * dC) / (5.0 * dC - d32);
+            dChild = draw(cDmaxS, d32Coeff * d32Red);
+            dd = dC;
+            massChild = corePerc * mass0;
+            mass -= massChild;
+            addChild = true;
+            tc = 0.0;
+        }
+        nParticle = mass / (rhopi6 * (dd * (dd * dd)));
+    }
+    d = scalar(dd);
+    np = scalar(nParticle);
+    sp[spTc] = scalar(tc);
+    return addChild;
+}
+
 // ETAB::update (the enhanced TAB model): with the distortion past 1 the
 // drop shrinks to exp(-Kbr dtbu) r, Kbr = k1 omega (AWe We^4 + 1) up to
 // WeTransition and k2 omega sqrt(We) above; nParticle keeps nParticle d^3.
@@ -1974,10 +2061,14 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
             pilchErdmanUpdate(K, dt, d, np, rho1, double(sp[spMu]), sigma, rhoAv, Urmag);
             return res;
         }
-        if (K.breakup == 5) {
+        if (K.breakup == 5 || K.breakup == 6) {
             double dChild = 0, massChild = 0;
-            if (khrtUpdate(K, dt, g, d, np, sp, rho1, double(sp[spMu]), sigma, Up, rhoAv, Urel, Urmag,
-                           double(sp[spTMom]), dChild, massChild)) {
+            const bool child =
+                K.breakup == 5 ? khrtUpdate(K, dt, g, d, np, sp, rho1, double(sp[spMu]), sigma, Up, rhoAv, Urel,
+                                            Urmag, double(sp[spTMom]), dChild, massChild)
+                               : shfUpdate(K, dt, d, np, sp, rho1, double(sp[spMu]), sigma, rhoAv, Urmag, rnd,
+                                           dChild, massChild);
+            if (child) {
                 // The child parcel's momentum relaxation time (its own
                 // diameter and mass, Re with the average gas density).
                 const double ReC = rhoAv * Urmag * dChild / muAv;
@@ -2604,6 +2695,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.KHCRT = r.KHCRT;
         RK.KHmsLimit = r.KHmsLimit;
         RK.KHWeberLimit = r.KHWeberLimit;
+        for (int i = 0; i < 29; ++i) RK.SHF[i] = r.SHF[i];
         RK.avgParcelMass = averageParcelMass_;
         RK.atomization = r.atomization;
         RK.BSB = r.BSB;
@@ -2780,11 +2872,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                            (reacting_.kind == CloudKind::reactingMultiphase &&
                             (reacting_.coal.devol != 0 || reacting_.coal.surface != 0)));
     const bool brkRnd =
-        thermoCloud && reacting_.spray && (reacting_.breakup == 2 || reacting_.atomization == 2) && !correct;
+        thermoCloud && reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 6 || reacting_.atomization == 2) && !correct;
     const bool atomPos = thermoCloud && reacting_.spray && reacting_.atomization != 0;
     // Breakup that adds child parcels (ReitzKHRT): one thread, the children
     // recorded in creation order and moved after the parents.
-    const bool kids = thermoCloud && reacting_.spray && reacting_.breakup == 5 && !correct;
+    const bool kids = thermoCloud && reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6) && !correct;
     const label childCap = kids ? n + 256 : 0;
     if (kids) {
         childCount_.assign(std::vector<label>{0});
@@ -4306,7 +4398,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // Dispersion and the TAB breakup draw random numbers in
                 // the move: each parcel moves before the next is created
                 // (OpenFOAM's order).
-                if (dispersion_ || (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 ||
+                if (dispersion_ || (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 || reacting_.breakup == 6 ||
                                                          reacting_.atomization == 2)))
                     flushInjected();
             }
