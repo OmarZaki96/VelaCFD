@@ -45,6 +45,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
 | `vela datToFoam` | datToFoam | done |
 | `vela boxTurb` | boxTurb | done |
+| `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1666,6 +1667,48 @@ The `datToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
 requires `points.tmp` byte for byte as OpenFOAM v1912 writes it for the
 tutorial grid, with `writePrecision 6` and for a 3x3 grid. A must-fail
 control changes one coordinate in VelaCFD's copy.
+
+## fluent3DMeshToFoam
+
+```bash
+vela fluent3DMeshToFoam [-case <dir>] [-scale <f>] [-ignoreCellGroups '(names)']
+                        [-ignoreFaceGroups '(names)'] [-cubit] <file.msh>
+```
+
+Converts a 3-D ASCII Fluent mesh with cells of any shape (polyhedra and
+polygonal faces included), face by face, writing the same
+`constant/polyMesh` as OpenFOAM v1912's fluent3DMeshToFoam:
+
+- boundary faces and internal faces whose owner is the higher cell are
+  flipped (first point kept), and marked flipped in face zones; `-cubit`
+  swaps the cells without flipping (Cubit's orientation) and reads the
+  zone ids of the name sections as hexadecimal;
+- a face group becomes a patch when its first face is a boundary face or
+  its zone type is wall, otherwise a faceZone (interior zones too, unless
+  `-ignoreFaceGroups` names them); a boundary group without a name section
+  becomes `FaceGroup<id>`. Zone types map to wall (wall), symmetry
+  (symmetry, axis) or patch (all others); repeated names get `_1`, `_2`;
+- cell groups become cellZones unless `-ignoreCellGroups` names them;
+- an internal face group that is a patch (a baffle) gets each face once
+  for each side;
+- faces are numbered as OpenFOAM's polyTopoChange does: internal faces
+  cell by cell in increasing neighbour order, patch faces patch by patch.
+
+Refused: hanging nodes (face tree sections, which OpenFOAM zips up), fan
+zones (OpenFOAM's old cyclic patch) and binary sections.
+
+### Validation
+
+The `fluent3DMeshToFoam` section of
+`tests/utilities/mesh_conversion_validation.sh` compares the whole
+`constant/` tree with OpenFOAM's for the synthetic meshes of
+`make_fluent_mesh.py` (hexahedra, prisms and pyramids; tetrahedra with
+mixed face groups; mixed cell groups with faces in no zone; an outlet
+declared interior), with `-scale`, `-ignoreCellGroups` and
+`-ignoreFaceGroups`, `-cubit`, and a polyhedral mesh (the polyDualMesh of
+a block written by OpenFOAM's foamMeshToFluent). A must-fail control
+scales VelaCFD's copy; binary sections and face trees must be refused;
+two runs must write identical files.
 
 ## foamMeshToFluent
 

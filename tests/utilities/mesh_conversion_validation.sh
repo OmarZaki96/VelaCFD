@@ -24,6 +24,12 @@
 #                 section), faces in no zone and an outlet declared interior
 #                 (default_wall), also with sets (none for the unnamed zone)
 #
+#   fluent3DMeshToFoam  the synthetic 3-D meshes (also with -scale,
+#                 -ignoreCellGroups, -ignoreFaceGroups, -cubit) and a
+#                 polyhedral mesh written by OpenFOAM's foamMeshToFluent
+#                 (polyDualMesh of a block); binary sections and face
+#                 trees refused
+#
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
 #                 hexahedra, prisms, pyramids and tetrahedra, gaps in node
@@ -207,6 +213,53 @@ if selected fluentMeshToFoam; then
     (cd "$D/a" && "$BUILD/vela" fluentMeshToFoam "$F/mixed.msh" -writeSets -writeZones >log 2>&1)
     (cd "$D/b" && "$BUILD/vela" fluentMeshToFoam "$F/mixed.msh" -writeSets -writeZones >log 2>&1)
     if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   fluentMeshToFoam_determinism"; else echo "FAIL fluentMeshToFoam_determinism"; fail=1; fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${F:?}" "${D:?}"
+fi
+
+if selected fluent3DMeshToFoam; then
+    F=$WORK/fluent3d
+    rm -rf "${F:?}" && mkdir -p "$F"
+    fl() { python3 "$HERE/make_fluent_mesh.py" "$F/$1.msh" "${@:2}" >/dev/null; }
+    fl hex 3d; fl tet tet mixedFaces; fl mixed 3d mixedFaces mixedCells noSym; fl interiorBoundary 3d interiorBoundary
+    for c in hex tet mixed interiorBoundary; do
+        conv_pair fluent3DMeshToFoam_$c pass fluent3DMeshToFoam "$F/$c.msh"
+    done
+    conv_pair fluent3DMeshToFoam_scale pass fluent3DMeshToFoam "$F/mixed.msh" -scale 0.001
+    conv_pair fluent3DMeshToFoam_ignore pass fluent3DMeshToFoam "$F/hex.msh" -ignoreCellGroups '(left)' \
+        -ignoreFaceGroups '(baffle-4)'
+    conv_pair fluent3DMeshToFoam_cubit pass fluent3DMeshToFoam "$F/hex.msh" -cubit
+    VELA_EXTRA="-scale 1.001" conv_pair fluent3DMeshToFoam_control fail fluent3DMeshToFoam "$F/hex.msh"
+    # Polyhedra and polygonal faces: the polyDualMesh of a block, written
+    # by OpenFOAM's foamMeshToFluent.
+    P=$F/dualcase
+    cp -r "$BASE" "$P"
+    cat >"$P/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (2 0 0) (2 1 0) (0 1 0) (0 0 1) (2 0 1) (2 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (5 3 4) simpleGrading (2 1 0.5));
+boundary
+(
+    bottom { type wall; faces ((0 3 2 1)); }
+    top { type symmetry; faces ((4 5 6 7)); }
+    sides { type patch; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+);
+EOF
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\ndivSchemes { default none; }\nlaplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n' >"$P/system/fvSchemes"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$P/system/fvSolution"
+    (cd "$P" && blockMesh >log.blockMesh 2>&1 && polyDualMesh 60 -overwrite >log.polyDualMesh 2>&1 &&
+        foamMeshToFluent >log.foamMeshToFluent 2>&1) || { echo "FAIL fluent3DMeshToFoam: dual mesh"; fail=1; }
+    conv_pair fluent3DMeshToFoam_polyhedra pass fluent3DMeshToFoam "$P/fluentInterface/dualcase.msh"
+
+    sed 's/^(12 (1 /(2012 (1 /' "$F/hex.msh" >"$F/binary.msh"
+    refused fluent3DMeshToFoam_binary fluent3DMeshToFoam "$F/binary.msh"
+    printf '(59 (1 2 3 4)\n())\n' | cat "$F/hex.msh" - >"$F/tree.msh"
+    refused fluent3DMeshToFoam_hangingNodes fluent3DMeshToFoam "$F/tree.msh"
+
+    D=$WORK/fluent3d-det
+    rm -rf "${D:?}" && mkdir -p "$D" && cp -r "$BASE" "$D/a" && cp -r "$BASE" "$D/b"
+    (cd "$D/a" && "$BUILD/vela" fluent3DMeshToFoam "$F/mixed.msh" >log 2>&1)
+    (cd "$D/b" && "$BUILD/vela" fluent3DMeshToFoam "$F/mixed.msh" >log 2>&1)
+    if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   fluent3DMeshToFoam_determinism"; else echo "FAIL fluent3DMeshToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${F:?}" "${D:?}"
 fi
 

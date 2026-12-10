@@ -61,6 +61,7 @@
 #include "vela/utilities/box_turb.hpp"
 #include "vela/utilities/foam_mesh_to_fluent.hpp"
 #include "vela/utilities/thermo_tools.hpp"
+#include "vela/utilities/fluent_3d_mesh_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
@@ -331,6 +332,7 @@ void printHelp() {
               << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
               << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
               << "  fluentMeshToFoam    convert an ASCII Fluent mesh to polyMesh\n"
+              << "  fluent3DMeshToFoam  convert a 3-D ASCII Fluent mesh (any cell shape) to polyMesh\n"
               << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
               << "  boxTurb             divergence-free random turbulence in a box (U, Ek.xy)\n"
               << "  foamMeshToFluent    write the mesh as an ASCII Fluent mesh\n"
@@ -454,6 +456,8 @@ int main(int argc, char** argv) {
         return utilities::runFaceAgglomerate(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "viewFactorsGen")
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "fluent3DMeshToFoam")
+        return utilities::runFluent3DMeshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "fluentMeshToFoam")
         return utilities::runFluentMeshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "adiabaticFlameT")

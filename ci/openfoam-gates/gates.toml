@@ -189,7 +189,7 @@ estimate = 1370
 
 [[gate]]
 name = "meshConversion"
-title = "Mesh converter and boxTurb validation against OpenFOAM (gmsh, Fluent, ANSYS, KIVA, dat, foamMeshToFluent)"
+title = "Mesh converter and boxTurb validation against OpenFOAM (gmsh, Fluent 2-D/3-D, ANSYS, KIVA, dat, foamMeshToFluent)"
 shard = "utilities"
 script = "tests/utilities/mesh_conversion_validation.sh"
 estimate = 40
