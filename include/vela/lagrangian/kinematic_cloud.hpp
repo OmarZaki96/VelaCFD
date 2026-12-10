@@ -257,6 +257,16 @@ struct TimeFunction {
 // Momentum-source slots per parcel and move (sub-steps of a coupled
 // parcel's track).
 constexpr int kSourceSlots = 32;
+
+// A cloud function recorded more hits for one parcel in one move than its
+// per-parcel slots hold (kind: 0 patchPostProcessing, 1 particleTracks,
+// 2 particleErosion/patchCollisionDensity, 3 particleCollector). Steady
+// clouds grow the slots to `need` and evolve again.
+struct SlotOverflow : std::runtime_error {
+    int kind;
+    long long need;
+    SlotOverflow(const std::string& what, int k, long long n) : std::runtime_error(what), kind(k), need(n) {}
+};
 // Coupled reacting parcels: at most this many gas + liquid components give
 // mass to the carrier.
 constexpr int kMaxSrcM = 16;
@@ -375,6 +385,7 @@ public:
     // Reads the cloud of time directory `timeDir` (lagrangian/<name>/ and
     // uniform/lagrangian/<name>/), if it has one.
     void readRestart(const std::string& timeDir);
+    void readRestartUniform(const std::string& timeDir);
     // Writes lagrangian/<name>/ in time directory `dir`.
     void write(const std::string& dir, int precision) const;
     label size() const { return parcels_.size(); }
@@ -691,19 +702,33 @@ private:
     double curTime_ = 0, pAmbient_ = 0;
     // patchPostProcessing cloud functions and the hits of the last move
     // (kPostHits slots per parcel, in hit order; postPatchSel_ per patch).
-    static constexpr int kPostHits = 4;
+    int postSlots_ = 4;
     std::vector<PatchPostProcessingFn> postFns_;
     Array<PostHit> postHit_;
     Array<scalar> postHitY_;
     Array<label> postHitN_, postAny_;
     Array<char> postSel_;
     bool steadyWrite_ = false;
+    // Steady clouds: the first evolve runs the constructed cloud functions;
+    // every later one runs the copies restoreState left (no .dat file, time
+    // origin 0, a fresh erosion field).
+    bool steadyFirst_ = true;
+    struct SteadyFnState {
+        ParticleTracksFn tracks;
+        std::vector<FacePostProcessingFn> faces;
+        std::vector<ParticleCollectorFn> collectors;
+        std::vector<double> cd, cd0;
+        double cdTime0 = 0;
+    };
+    SteadyFnState storeSteadyFns() const;
+    void restoreSteadyFns(const SteadyFnState& c);
+    void writeFnsAtWrite(double time);
     void collectPostHits(const ParcelArrays& P);
     std::string postRecord(const PatchPostProcessingFn& f, const PostHit& h, const scalar* Y, int nY, label origId,
                            label typeId, scalar mass0) const;
     void writePostFns(double time);
     std::unique_ptr<ParticleTracksFn> tracksFn_;
-    static constexpr int kTrackHits = 8;
+    int trackSlots_ = 8;
     Array<label> trCount_, trN_;
     Array<PostHit> trRec_;
     Array<scalar> trY_;
@@ -727,7 +752,7 @@ private:
     // patchCollisionDensity (hits per area of every patch, and its rate
     // between writes): the last move's boundary hits (postPatch, before
     // the interaction), kWallHits slots per parcel.
-    static constexpr int kWallHits = 8;
+    int wallSlots_ = 8;
     bool erosionOn_ = false, collisionDensityOn_ = false, cdReady_ = false;
     std::vector<char> erosionPatch_;  // per patch
     double erosionP_ = 0, erosionPsi_ = 2, erosionK_ = 2, cdMinSpeed_ = -1, cdTime0_ = 0;
@@ -738,7 +763,7 @@ private:
     Array<char> whC_;
     void collectWallHits(label n);
     std::vector<ParticleCollectorFn> collectors_;
-    static constexpr int kCollectHits = 8;
+    int collectSlots_ = 8;
     Array<Vec3> pcPlaneP_, pcPlaneN_;  // a point and the normal of each collector plane
     Array<label> pcN_;
     Array<CollectHit> pcHit_;

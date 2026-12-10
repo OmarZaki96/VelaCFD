@@ -140,9 +140,10 @@ heterogeneous clouds and sprays with child parcels refuse them for now.
 counted over the run) and write the samples at each write time as the
 cloud `<time>/lagrangian/<cloud>Tracks` with the owner cloud's fields, plus
 `uniform/lagrangian/<cloud>Tracks/cloudProperties`; `resetOnWrite` clears
-them after each write, as OpenFOAM v1912. Transient kinematic, thermo and
-reacting multiphase clouds; steady clouds, colliding, MPPIC and spray
-clouds report the function as ignored for now.
+them after each write, as OpenFOAM v1912. Kinematic, thermo and reacting
+multiphase clouds; a steady cloud samples only in the evolves at write
+times and writes that evolve's samples. Colliding, MPPIC and spray clouds
+report the function as ignored for now.
 
 `facePostProcessing` cloud functions sum the mass of the parcels crossing
 each face of their `faceZones` (cyclic baffles counted on the face a
@@ -150,7 +151,8 @@ parcel leaves by) and write at each write time the zone totals (log and
 `postProcessing/lagrangian/<cloud>/<name>/<start>/facePostProcessing_<zone>.dat`
 with `log yes`) and, with `surfaceFormat vtk`, the per-face total mass and
 mean mass flow rate as `<time>/<zone>.vtp`, as OpenFOAM v1912 (transient
-clouds; colliding and MPPIC clouds report them as ignored).
+clouds; colliding and MPPIC clouds report them as ignored, and so do steady
+clouds: OpenFOAM v1912 crashes writing them after the first evolve).
 
 `voidFraction` writes the cloud's volume fraction `<cloud>Theta` (the
 sum over each parcel's tracking sub-steps of dt*nParticle*volume in its
@@ -163,8 +165,11 @@ parcel impact on its `patches` to the boundary values of `<cloud>Q`, and
 (`minSpeed`, default -1, on the normal impact speed), writing
 `<cloud>:collisionDensity` and its rate since the previous write. Both
 accumulate over the run and continue from the start time's files on a
-restart, as OpenFOAM v1912. Transient clouds; colliding, MPPIC,
-heterogeneous and child-making spray clouds report them as ignored.
+restart, as OpenFOAM v1912. A steady cloud writes at each write time only
+that evolve's hits (OpenFOAM restores the functions after each evolve: the
+erosion field restarts from zero after the first evolve, the collision
+density from the start time's values). Colliding, MPPIC, heterogeneous and
+child-making spray clouds report them as ignored.
 
 `particleCollector` sums the mass (nParticle*mass, negated for parcels
 moving against the normal with `negateParcelsOppositeNormal`) of the
@@ -176,9 +181,18 @@ writes the totals and mean mass flow rates to the log,
 `postProcessing/lagrangian/<cloud>/<name>/<start>/particleCollector.dat`
 (`log yes`) and `<time>/collector.vtp` (`surfaceFormat vtk`), and keeps
 them in the cloud's output properties (rounded to writePrecision as
-OpenFOAM's dictionary does), from which a restart continues. Transient
-clouds; `removeCollected yes` is refused, and colliding, MPPIC,
-heterogeneous and child-making spray clouds report it as ignored.
+OpenFOAM's dictionary does), from which a restart continues. A steady
+cloud adds at each write time that evolve's mass to the stored totals,
+with the mean flow rate taken over the time since 0 (OpenFOAM v1912's
+restored copies; the first evolve after the start uses the start time) and
+no `.dat` lines after the first evolve. `removeCollected yes` is refused,
+and colliding, MPPIC, heterogeneous and child-making spray clouds report it
+as ignored.
+
+Steady clouds track each parcel over the whole `maxTrackTime`, so a parcel
+can hit walls or cross collector planes many times in one evolve: when the
+per-parcel buffers of these functions overflow, VelaCFD repeats the evolve
+from the stored state with larger buffers.
 
 ## uncoupledKinematicParcelFoam cases
 

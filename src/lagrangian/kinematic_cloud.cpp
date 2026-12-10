@@ -2627,12 +2627,13 @@ void KinematicCloud::readProperties() {
                 postFns_.push_back(std::move(f));
                 continue;
             }
-            if (type == "particleTracks" && transient_ && !tracksFn_ && !mppicCloud_ && !colliding_ &&
+            if (type == "particleTracks" && !tracksFn_ && !mppicCloud_ && !colliding_ &&
                 (reacting_.kind == CloudKind::kinematic || reacting_.kind == CloudKind::thermo ||
                  reacting_.kind == CloudKind::reactingMultiphase) &&
                 !reacting_.spray) {
-                // ParticleTracks (one per cloud for now; steady clouds and
-                // the other parcel types are reported as ignored below).
+                // ParticleTracks (one per cloud for now; the other parcel
+                // types are reported as ignored below). Steady clouds sample
+                // only in the evolves at write times (solution().output()).
                 tracksFn_ = std::make_unique<ParticleTracksFn>();
                 tracksFn_->name = name;
                 tracksFn_->interval = fd->get<label>("trackInterval");
@@ -2655,14 +2656,14 @@ void KinematicCloud::readProperties() {
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
-            if (type == "particleCollector" && transient_ && !mppicCloud_ && !colliding_ &&
+            if (type == "particleCollector" && !mppicCloud_ && !colliding_ &&
                 reacting_.kind != CloudKind::heterogeneous &&
                 !(reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6))) {
                 readParticleCollector(name, *fd);
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
-            if ((type == "particleErosion" || type == "patchCollisionDensity") && transient_ && !mppicCloud_ &&
+            if ((type == "particleErosion" || type == "patchCollisionDensity") && !mppicCloud_ &&
                 !colliding_ && reacting_.kind != CloudKind::heterogeneous &&
                 !(reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6)) &&
                 !(type == "particleErosion" ? erosionOn_ : collisionDensityOn_)) {
@@ -2677,8 +2678,12 @@ void KinematicCloud::readProperties() {
                 refuse("cloudFunctions", rel + ": unknown cloud function type " + type);
             if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
             io::notices().ignored(*cf, name,
-                                  "cloud function " + type +
-                                      " (post-processing output only, the solution is unchanged) is not written yet");
+                                  type == "facePostProcessing" && !transient_
+                                      ? std::string("cloud function facePostProcessing of a steady cloud (OpenFOAM "
+                                                    "v1912 crashes writing it after the first evolve) is not written")
+                                      : "cloud function " + type +
+                                            " (post-processing output only, the solution is unchanged) is not "
+                                            "written yet");
         }
     }
 
@@ -2811,6 +2816,8 @@ void KinematicCloud::readProperties() {
 
 void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, bool correct,
                           const Array<scalar>* trackTimes) {
+    const int kPostHits = postSlots_, kTrackHits = trackSlots_, kWallHits = wallSlots_,
+              kCollectHits = collectSlots_;
     const label n = P.size();
     if (n == 0) return;
     const TrackMeshView m = mesh_.view();
@@ -3180,7 +3187,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     // patchPostProcessing: each parcel's hits of the selected patches (the
     // parcel state when it reaches the face), and whether any patch was hit.
     const bool postRec = !postFns_.empty();
-    if (postRec && postHitN_.size() < n) {
+    if (postRec && (postHitN_.size() < n || postHit_.size() < n * kPostHits)) {
         postHitN_.resize(n);
         postHit_.resize(n * kPostHits);
         postHitY_.resize(n * kPostHits * (nYp > 0 ? nYp : 1));
@@ -3195,9 +3202,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     if (phAny) parallel_for(1, VELA_LAMBDA(label) { phAny[0] = 0; });
     // particleTracks: the parcels' running face counts (by origId) and the
     // samples of this move.
-    const bool trRec = tracksFn_ && !correct && transient_;
+    const bool trRec = tracksFn_ && !correct && (transient_ || steadyWrite_);
     if (trRec) {
-        if (trN_.size() < n) {
+        if (trN_.size() < n || trRec_.size() < n * kTrackHits) {
             trN_.resize(n);
             trRec_.resize(n * kTrackHits);
             trY_.resize(n * kTrackHits * (nYp > 0 ? nYp : 1));
@@ -3237,8 +3244,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     label* vfC = vfN ? vfCell_.data() : nullptr;
     scalar* vfV = vfN ? vfVal_.data() : nullptr;
     // particleErosion / patchCollisionDensity (postPatch).
-    const bool whRec = (erosionOn_ || collisionDensityOn_) && !correct && transient_;
-    if (whRec && whN_.size() < n) {
+    const bool whRec = (erosionOn_ || collisionDensityOn_) && !correct;
+    if (whRec && (whN_.size() < n || whFace_.size() < n * kWallHits)) {
         whN_.resize(n);
         whFace_.resize(n * kWallHits);
         whQ_.resize(n * kWallHits);
@@ -3254,8 +3261,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                  erK = static_cast<scalar>(erosionK_), cdMin = static_cast<scalar>(cdMinSpeed_);
     // particleCollector (postMove): the sub-steps that may cross a
     // collector plane, kCollectHits slots per parcel.
-    const bool pcRec = !collectors_.empty() && !correct && transient_;
-    if (pcRec && pcN_.size() < n) {
+    const bool pcRec = !collectors_.empty() && !correct;
+    if (pcRec && (pcN_.size() < n || pcHit_.size() < n * kCollectHits)) {
         pcN_.resize(n);
         pcHit_.resize(n * kCollectHits);
     }
@@ -3880,14 +3887,19 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                  " tracking sub-steps in one move (VelaCFD keeps that many voidFraction entries per "
                                  "parcel); reduce the time step or maxCo");
     if (coupled && !live) accumulateSources(P);
-    if (failCode == 5)
-        throw std::runtime_error("cloud " + name_ + ": a parcel hit the boundary more than " +
-                                 std::to_string(kWallHits) +
-                                 " times in one move (particleErosion/patchCollisionDensity; not supported)");
+    const auto maxCount = [n](const Array<label>& c) {
+        const auto h = c.toHost();
+        return static_cast<long long>(*std::max_element(h.begin(), h.begin() + n));
+    };
+    if (whN && maxCount(whN_) > kWallHits)
+        throw SlotOverflow("cloud " + name_ + ": a parcel hit the boundary more than " + std::to_string(kWallHits) +
+                               " times in one move (particleErosion/patchCollisionDensity; not supported)",
+                           2, maxCount(whN_));
     if (vfN) accumulateTheta(n);
-    if (failCode == 6)
-        throw std::runtime_error("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
-                                 std::to_string(kCollectHits) + " times in one move (not supported)");
+    if (pcN && maxCount(pcN_) > kCollectHits)
+        throw SlotOverflow("cloud " + name_ + ": a parcel crossed particleCollector planes more than " +
+                               std::to_string(kCollectHits) + " times in one move (not supported)",
+                           3, maxCount(pcN_));
     if (whN) collectWallHits(n);
     if (pcN) collectCollectorHits(n);
     if (disp || brkRnd) rnd_ = rndDevice_.toHost()[0];
@@ -3963,9 +3975,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             for (label k = 0; k < n; ++k) {
                 const label c = nh[static_cast<std::size_t>(k)];
                 if (c > kTrackHits)
-                    throw std::runtime_error("cloud " + name_ + ": particleTracks sampled a parcel more than " +
-                                             std::to_string(kTrackHits) +
-                                             " times in one move (not supported; raise trackInterval)");
+                    throw SlotOverflow("cloud " + name_ + ": particleTracks sampled a parcel more than " +
+                                           std::to_string(kTrackHits) +
+                                           " times in one move (not supported; raise trackInterval)",
+                                       1, *std::max_element(nh.begin(), nh.begin() + n));
                 for (label h = 0; h < c; ++h) {
                     tracksFn_->samples.push_back(rec[static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h)]);
                     tracksFn_->origId.push_back(oid[static_cast<std::size_t>(k)]);
@@ -4100,6 +4113,7 @@ void KinematicCloud::readWallHitFns(const std::string& name, const std::string& 
 }
 
 void KinematicCloud::collectWallHits(label n) {
+    const int kWallHits = wallSlots_;
     // The hits in parcel and hit order (OpenFOAM's sums).
     const auto cnt = whN_.toHost();
     if (std::none_of(cnt.begin(), cnt.begin() + n, [](label c) { return c > 0; })) return;
@@ -5562,17 +5576,70 @@ void KinematicCloud::steadyEvolve(double time) {
             c.radAreaPT4.assign(radAreaPT4_.toHost());
         }
     }
-    log_ << "\nSolving " << mesh_.nGeometricD() << "-D cloud " << name_ << "\n";
-    if (voidFraction_) theta_.assign(std::vector<scalar>(mesh_.mesh().nCells, 0));  // preEvolve
-    if (coupled_) resetSources();
-    injectSteady(time);
-    linearTrack(static_cast<scalar>(maxTrackTime_));
-    if (coupled_) relaxSources();
-    info();
-    if (voidFraction_) finishTheta();
+    // storeState also clones the cloud functions. Their copy constructors
+    // drop the .dat file and restart the time origin at 0; ParticleErosion's
+    // copy has no Q field, so every evolve after the first creates a fresh
+    // one (written at the previous write time, so cleared only now).
+    if (!steadyFirst_ && erosionOn_) std::fill(erosionQ_.begin(), erosionQ_.end(), 0.0);
+    const SteadyFnState fnCopy = storeSteadyFns();
+    const std::vector<double> qCopy = erosionQ_;
+    const label counter0 = *origCounter_;
+    const CloudRandom rnd0 = rnd_;
+    steadyFirst_ = false;
+    // A steady move tracks every parcel to the end of maxTrackTime, so the
+    // cloud functions' per-parcel hit slots may overflow: the evolve then
+    // starts again from the stored state with more slots (its log kept
+    // aside until it succeeds).
+    for (int attempt = 0;; ++attempt) {
+        std::ostringstream evolveLog;
+        std::streambuf* const logBuf = log_.rdbuf(evolveLog.rdbuf());
+        try {
+            log_ << "\nSolving " << mesh_.nGeometricD() << "-D cloud " << name_ << "\n";
+            if (voidFraction_) theta_.assign(std::vector<scalar>(mesh_.mesh().nCells, 0));  // preEvolve
+            if (coupled_) resetSources();
+            injectSteady(time);
+            linearTrack(static_cast<scalar>(maxTrackTime_));
+            if (coupled_) relaxSources();
+            info();
+            if (voidFraction_) finishTheta();
+            log_.rdbuf(logBuf);
+            log_ << evolveLog.str();
+            break;
+        } catch (const SlotOverflow& e) {
+            log_.rdbuf(logBuf);
+            int* slots[] = {&postSlots_, &trackSlots_, &wallSlots_, &collectSlots_};
+            int& cap = *slots[e.kind];
+            if (attempt >= 8 || e.need > (1 << 16)) throw std::runtime_error(e.what());
+            cap = static_cast<int>(std::max<long long>(2LL * cap, e.need + e.need / 2));
+            parcels_.upload(c.parcels);
+            rnd_ = rnd0;
+            injectors_ = c.injectors;
+            stickMass_ = c.stickMass;
+            escapeMass_ = c.escapeMass;
+            stickN_ = c.stickN;
+            escapeN_ = c.escapeN;
+            escapedParcels_ = c.escapedParcels;
+            escapedMass_ = c.escapedMass;
+            phaseChangeMass_ = c.phaseChangeMass;
+            devolatilisationMass_ = c.devolatilisationMass;
+            surfaceReactionMass_ = c.surfaceReactionMass;
+            *origCounter_ = counter0;
+            if (tracksFn_) *tracksFn_ = fnCopy.tracks;
+            faceFns_ = fnCopy.faces;
+            collectors_ = fnCopy.collectors;
+            cd_ = fnCopy.cd;
+            erosionQ_ = qCopy;
+            for (PatchPostProcessingFn& f : postFns_) {
+                f.header.clear();
+                for (auto& t : f.times) t.clear();
+                for (auto& v : f.data) v.clear();
+            }
+        }
+    }
     // postEvolve (the cloud functions write at write times), then
     // restoreState also returns them to their stored (empty) state.
-    if (steadyWrite_) writePostFns(time);
+    if (steadyWrite_) writeFnsAtWrite(time);
+    restoreSteadyFns(fnCopy);
     for (PatchPostProcessingFn& f : postFns_) {
         f.header.clear();
         for (auto& t : f.times) t.clear();
@@ -5691,11 +5758,51 @@ void KinematicCloud::evolve(double time, double deltaT, long long timeIndex, boo
     info();
     if (voidFraction_) finishTheta();
     // postEvolve: the cloud functions write at write times.
-    if (writeTime) writePostFns(time);
-    if (writeTime && tracksFn_) writeTracks(time);
-    if (writeTime && !faceFns_.empty()) writeFaceFns(time);
-    if (writeTime && !collectors_.empty()) writeCollectors(time);
-    if (writeTime && collisionDensityOn_) {
+    if (writeTime) writeFnsAtWrite(time);
+}
+
+KinematicCloud::SteadyFnState KinematicCloud::storeSteadyFns() const {
+    SteadyFnState c;
+    if (tracksFn_) c.tracks = *tracksFn_;
+    c.faces = faceFns_;
+    c.collectors = collectors_;
+    c.cd = cd_;
+    c.cd0 = cd0_;
+    c.cdTime0 = cdTime0_;
+    return c;
+}
+
+void KinematicCloud::restoreSteadyFns(const SteadyFnState& c) {
+    // restoreState: the copies made before the evolve (ParticleTracks: its
+    // counters; the face and collector sums; PatchCollisionDensity's fields
+    // and time origin). The collectors' outputProperties entries belong to
+    // the cloud and are kept.
+    if (tracksFn_) *tracksFn_ = c.tracks;
+    faceFns_ = c.faces;
+    for (FacePostProcessingFn& f : faceFns_) {
+        f.timeOld = 0;
+        for (auto& z : f.zones) z.file.clear();
+    }
+    for (std::size_t k = 0; k < collectors_.size(); ++k) {
+        ParticleCollectorFn r = c.collectors[k];
+        r.propTotal = collectors_[k].propTotal;
+        r.propRate = collectors_[k].propRate;
+        r.hasProps = collectors_[k].hasProps;
+        r.timeOld = 0;
+        r.file.clear();
+        collectors_[k] = std::move(r);
+    }
+    cd_ = c.cd;
+    cd0_ = c.cd0;
+    cdTime0_ = c.cdTime0;
+}
+
+void KinematicCloud::writeFnsAtWrite(double time) {
+    writePostFns(time);
+    if (tracksFn_) writeTracks(time);
+    if (!faceFns_.empty()) writeFaceFns(time);
+    if (!collectors_.empty()) writeCollectors(time);
+    if (collisionDensityOn_) {
         // PatchCollisionDensity::write: the density and its rate since the
         // last write (or the start).
         cdOut_ = cd_;
@@ -6144,6 +6251,7 @@ std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const Pos
 }
 
 void KinematicCloud::collectPostHits(const ParcelArrays& P) {
+    const int kPostHits = postSlots_;
     // CloudFunctionObjectList::postPatch in OpenFOAM's order: the parcels in
     // order, each parcel's hits in turn. The header is set at the first hit
     // of any patch.
@@ -6164,8 +6272,9 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
     for (label i = 0; i < n; ++i) {
         const label c = cnt[static_cast<std::size_t>(i)];
         if (c > kPostHits)
-            throw std::runtime_error("cloud " + name_ + ": a parcel hit the patchPostProcessing patches more than " +
-                                     std::to_string(kPostHits) + " times in one move (not supported)");
+            throw SlotOverflow("cloud " + name_ + ": a parcel hit the patchPostProcessing patches more than " +
+                                   std::to_string(kPostHits) + " times in one move (not supported)",
+                               0, *std::max_element(cnt.begin(), cnt.begin() + n));
         for (label k = 0; k < c; ++k) {
             const std::size_t slot = static_cast<std::size_t>(i) * kPostHits + static_cast<std::size_t>(k);
             const PostHit& h = rec[slot];
@@ -6623,6 +6732,7 @@ void KinematicCloud::readParticleCollector(const std::string& name, const io::Di
 }
 
 void KinematicCloud::collectCollectorHits(label n) {
+    const int kCollectHits = collectSlots_;
     // ParticleCollector::postMove in parcel and sub-step order.
     const auto cnt = pcN_.toHost();
     if (std::none_of(cnt.begin(), cnt.begin() + n, [](label c) { return c > 0; })) return;
@@ -7376,7 +7486,11 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             if (reacting_.kind == CloudKind::heterogeneous && reacting_.hetero.model != 0)
                 os << "heterogeneousReactionModel\n{\n    mass            "
                    << fmt(surfaceReactionMass_.total(), prec) << ";\n}\n\n";
-            // ParticleCollector's model properties (set at its writes).
+        }
+        {
+            // ParticleCollector's model properties (set at its writes). The
+            // cloud functions keep the real cloud as their owner, so steady
+            // clouds keep these too.
             if (std::any_of(collectors_.begin(), collectors_.end(), [](const auto& c) { return c.hasProps; })) {
                 os << "cloudFunctionObject\n{\n";
                 const auto list = [&](const std::vector<double>& v) {
@@ -7507,6 +7621,9 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
             refuse("positions", dir +
                                     ": a cloud in the pre-v1706 positions format (no coordinates file) is not "
                                     "supported yet");
+        // No parcels (or a steady cloud): the sub-model state still
+        // continues (outputProperties is read whenever present).
+        readRestartUniform(timeDir);
         return;
     }
     const auto tok = listTokens(dir + "/coordinates");
@@ -7661,6 +7778,10 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     parcels_.upload(h);
     log_ << "Read " << n << " parcels of cloud " << name_ << "\n";
 
+    readRestartUniform(timeDir);
+}
+
+void KinematicCloud::readRestartUniform(const std::string& timeDir) {
     // Particle count and sub-model state.
     io::ParseOptions po;
     po.caseDir = case_.dir();

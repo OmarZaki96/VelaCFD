@@ -27,7 +27,11 @@
 #              1e-10 in the carrier and 1e-7 in the sources: 5 s of tracking
 #              with random turbulent dispersion amplifies round-off, and a
 #              parcel leaving through the outlet near a cell's edge moves
-#              1e-5 of a source between cells.)
+#              1e-5 of a source between cells.) Also runs cloud functions
+#              on the steady cloud (the tutorial's patchPostProcessing and
+#              particleTracks, voidFraction, particleErosion,
+#              patchCollisionDensity, two particleCollectors): their output
+#              to 1e-4 (typical 5e-6), collector totals to 1e-6.
 #   explicit   as full with explicit source terms
 #   restart    restarted at iteration 10 from OpenFOAM's output, to 30
 #   spray      simpleSprayFoam (v1912 has no tutorial for it): full with the
@@ -151,6 +155,32 @@ mk() {  # name: copies the base case
 mk full
 mk explicit
 mk spray
+# The full case also runs cloud functions on its steady cloud: the
+# tutorial's patchPostProcessing and particleTracks (a steady cloud samples
+# only in the evolves at write times) and the field-writing and collecting
+# ones (voidFraction, particleErosion, patchCollisionDensity, polygon and
+# concentric-circle particleCollectors). Their output is compared to 1e-4
+# (typical 5e-6: the tracks follow the randomly dispersed parcels).
+cat > "$WORK/cloudFunctions.txt" <<'EOF'
+cloudFunctions
+{
+    patchPostProcessing1 { type patchPostProcessing; maxStoredParcels 100; patches ( outlet ); }
+    particleTracks1 { type particleTracks; trackInterval 5; maxSamples 1000000; resetOnWrite yes; }
+    voidFraction1 { type voidFraction; }
+    erosion { type particleErosion; patches ( walls ); p 5.4e8; }
+    collisions { type patchCollisionDensity; }
+    halves { type particleCollector; mode polygon; normal (0 1 0); negateParcelsOppositeNormal yes; removeCollected no;
+        surfaceFormat vtk; resetOnWrite no; log yes;
+        polygons ( ((-0.01 0.2005 -0.01) (0.0125 0.2005 -0.01) (0.0125 0.2005 0.02) (-0.01 0.2005 0.02))
+                   ((0.0125 0.2005 -0.01) (0.03 0.2005 -0.01) (0.03 0.2005 0.02) (0.0125 0.2005 0.02)) ); }
+    rings { type particleCollector; mode concentricCircle; origin (0.0125 0.3005 0.005); radius (0.003 0.008 0.05);
+        nSector 3; refDir (1 0 0); normal (0 1 0); negateParcelsOppositeNormal no; removeCollected no;
+        surfaceFormat vtk; resetOnWrite yes; log yes; }
+}
+EOF
+edit "$WORK/full/constant/${CLOUD}Properties" \
+    "re.sub(r'\ncloudFunctions\n\{\n\}\n', lambda m: '\n' + open('$WORK/cloudFunctions.txt').read(), s)"
+grep -q particleCollector "$WORK/full/constant/${CLOUD}Properties" || { echo "cloud functions not added"; exit 1; }
 sp=$WORK/spray/constant
 mv "$sp/${CLOUD}Properties" "$sp/sprayCloud1Properties"
 edit "$sp/sprayCloud1Properties" "s.replace('object      ${CLOUD}Properties;', 'object      sprayCloud1Properties;')"
@@ -250,8 +280,8 @@ PY
 }
 # OpenFOAM writes no parcels for the restored steady cloud: neither may
 # VelaCFD.
-noParcels() {  # vela-time-dir
-    if [ -e "$1/lagrangian" ]; then
+noParcels() {  # vela-time-dir (a particleTracks cloud <cloud>Tracks may be there)
+    if [ -e "$1/lagrangian/${CASE_CLOUD:-$CLOUD}" ]; then
         echo "$1: VelaCFD wrote a lagrangian directory for an empty (restored) cloud"
         return 1
     fi
@@ -291,6 +321,32 @@ grep -qE "Mass transfer phase change +=  *[0.]*[1-9]" "$WORK/full/log.of" ||
     { echo "full case: no phase change (the case does not test evaporation)"; fail=1; }
 compareCase full
 compareCase explicit
+echo "-- full: cloud functions"
+cfOk=1
+python3 "$(dirname "$0")/compare_post.py" "$WORK/full" "$WORK/full_vela" 1e-4 3 || cfOk=0
+python3 "$(dirname "$0")/compare_cloud_fn_fields.py" "$WORK/full" "$WORK/full_vela" 1e-4 12 || cfOk=0
+# The collectors' outputProperties entries (written at 10, 20, 30) and
+# their log lines.
+python3 - "$WORK/full" "$WORK/full_vela" "$CLOUD" <<'PY' || cfOk=0
+import re, sys
+num = r"-?\d+\.?\d*(?:e[-+]?\d+)?"
+def props(case, t):
+    s = open("%s/%s/uniform/lagrangian/%s/%sOutputProperties" % (case, t, sys.argv[3], sys.argv[3])).read()
+    return [float(x) for x in re.findall(num, s[s.index("cloudFunctionObject"):])]
+def logs(case):
+    log = open(case + ("/log.of" if not case.endswith("_vela") else "/log.vela")).read()
+    return [float(x) for x in re.findall(r"sum\((?:total mass|average mass flow rate)\) = (" + num + ")", log)]
+pairs = [(props(sys.argv[1], t), props(sys.argv[2], t)) for t in (10, 20, 30)] + [(logs(sys.argv[1]), logs(sys.argv[2]))]
+w = 0.0
+for a, b in pairs:
+    if len(a) != len(b) or not a:
+        sys.exit("  collectors: %d vs %d numbers" % (len(a), len(b)))
+    scale = max(abs(x) for x in a) or 1.0
+    w = max(w, max(abs(x - y) for x, y in zip(a, b)) / scale)
+print("  collectors (outputProperties, log): max difference %.3e of the largest value" % w)
+sys.exit(0 if w <= 1e-6 else 1)
+PY
+[ "$cfOk" = 1 ] && echo "== full cloud functions: PASS" || { echo "== full cloud functions: FAIL"; fail=1; }
 
 # simpleSprayFoam.
 runOF "$WORK/spray" simpleSprayFoam
