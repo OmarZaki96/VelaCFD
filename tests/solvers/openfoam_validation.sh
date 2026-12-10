@@ -1890,6 +1890,25 @@ fd -entry writeInterval -set 5 "$c/system/controlDict"
 fd -entry writeFormat -set ascii "$c/system/controlDict"
 cases+=("relativeMotion moveDynamicMesh velaPimple 0.01 meshPhi cellDisplacement pointDisplacement")
 tolerance[relativeMotion]=1e-12
+# The SnakeRiverCanyon tutorial (moveDynamicMesh, displacementSBRStress): the
+# bottom points are projected along z onto a terrain STL (surfaceDisplacement,
+# fixedNormal), each step's move clipped to deltaT*velocity. The tutorial's
+# `quadratic inverseDistance (minZ)` puts 1/SMALL^2 on the minZ faces and
+# leaves the solve ill-conditioned (OpenFOAM's own GAMG answer is 0.36 m
+# from its converged PCG one): the gate uses linear inverseDistance and a
+# converged PCG. 3 steps.
+c=$WORK/snakeRiverCanyon
+newCase "$TUT/mesh/moveDynamicMesh/SnakeRiverCanyon" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "snakeRiverCanyon: mesh generation failed"; exit 1; }
+sed -i 's/^diffusivity .*/diffusivity inverseDistance 1(minZ);/' "$c/constant/dynamicMeshDict"
+fd -entry 'solvers/"cellDisplacement.*"' -set \
+    '{ solver PCG; preconditioner DIC; tolerance 1e-30; relTol 0; maxIter 3000; }' "$c/system/fvSolution"
+fd -entry writePrecision -set 16 "$c/system/controlDict"
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+cases+=("snakeRiverCanyon moveDynamicMesh velaPimple 3 meshPhi cellDisplacement pointDisplacement")
+tolerance[snakeRiverCanyon]=1e-9
 # Every turbulence model on a moving (deforming) mesh: a 2-D channel
 # (inlet 1 m/s, nu 1e-4) whose top wall moves down at 0.05 m/s, the points
 # moved by displacementLaplacian, with uniform turbulence start fields

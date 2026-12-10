@@ -1,0 +1,1 @@
+- `surfaceDisplacement` mesh-motion point condition (fixedNormal projection onto an STL surface, clipped to deltaT*velocity): the SnakeRiverCanyon moveDynamicMesh tutorial runs, and matches OpenFOAM v1912 once its motion solve is well conditioned.

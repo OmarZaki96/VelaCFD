@@ -29,6 +29,7 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
 #include "vela/solvers/wave_maker.hpp"
+#include "../utilities/tri_surface_io.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/parser.hpp"
 #include <filesystem>
@@ -36,6 +37,91 @@
 namespace vela::solvers {
 
 namespace {
+
+// surfaceDisplacement (fixedNormal): the triangles of a triSurfaceMesh
+// binned on a grid in the plane normal to the projection direction, and
+// the signed distance along the direction to the nearest one hit by the
+// line through a point.
+class SurfaceProjector {
+public:
+    SurfaceProjector(const utilities::TriSurfaceData& s, const Vec3& dir) : dir_(dir) {
+        // A basis of the plane normal to dir.
+        const Vec3 a = std::abs(dir.x) < 0.9 ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+        u_ = cross(dir, a);
+        u_ = u_ / mag(u_);
+        v_ = cross(dir, u_);
+        for (const auto& f : s.faces) {
+            std::array<Vec3, 3> t;
+            for (int k = 0; k < 3; ++k) {
+                const auto& q = s.points[static_cast<std::size_t>(f[k])];
+                t[k] = Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]), static_cast<scalar>(q[2])};
+            }
+            tris_.push_back(t);
+        }
+        lo_[0] = lo_[1] = 1e300;
+        hi_[0] = hi_[1] = -1e300;
+        for (const auto& t : tris_)
+            for (const Vec3& q : t) {
+                lo_[0] = std::min(lo_[0], dot(q, u_)), hi_[0] = std::max(hi_[0], dot(q, u_));
+                lo_[1] = std::min(lo_[1], dot(q, v_)), hi_[1] = std::max(hi_[1], dot(q, v_));
+            }
+        n_ = std::max(1, static_cast<int>(std::sqrt(static_cast<double>(tris_.size()) / 2)));
+        bins_.assign(static_cast<std::size_t>(n_ * n_), {});
+        for (std::size_t i = 0; i < tris_.size(); ++i) {
+            double a0 = 1e300, a1 = -1e300, b0 = 1e300, b1 = -1e300;
+            for (const Vec3& q : tris_[i]) {
+                a0 = std::min(a0, double(dot(q, u_))), a1 = std::max(a1, double(dot(q, u_)));
+                b0 = std::min(b0, double(dot(q, v_))), b1 = std::max(b1, double(dot(q, v_)));
+            }
+            const int i0 = bin(a0, 0), i1 = bin(a1, 0), j0 = bin(b0, 1), j1 = bin(b1, 1);
+            for (int x = i0; x <= i1; ++x)
+                for (int y = j0; y <= j1; ++y) bins_[static_cast<std::size_t>(x * n_ + y)].push_back(i);
+        }
+    }
+    // The distance t (point + t dir on the surface) of the nearest hit.
+    bool project(const Vec3& p, scalar& tBest) const {
+        const double a = dot(p, u_), b = dot(p, v_);
+        if (a < lo_[0] || a > hi_[0] || b < lo_[1] || b > hi_[1]) return false;
+        bool found = false;
+        for (std::size_t i : bins_[static_cast<std::size_t>(bin(a, 0) * n_ + bin(b, 1))]) {
+            // Moller-Trumbore on the line (both directions).
+            const auto& t = tris_[i];
+            const Vec3 e1 = t[1] - t[0], e2 = t[2] - t[0];
+            const Vec3 h = cross(dir_, e2);
+            const scalar det = dot(e1, h);
+            if (std::abs(det) < 1e-300) continue;
+            const scalar inv = 1 / det;
+            const Vec3 sv = p - t[0];
+            const scalar uu = inv * dot(sv, h);
+            const scalar tol = 1e-12;
+            if (uu < -tol || uu > 1 + tol) continue;
+            const Vec3 qv = cross(sv, e1);
+            const scalar vv = inv * dot(dir_, qv);
+            if (vv < -tol || uu + vv > 1 + tol) continue;
+            const scalar tt = inv * dot(e2, qv);
+            if (!found || std::abs(tt) < std::abs(tBest)) tBest = tt, found = true;
+        }
+        return found;
+    }
+
+private:
+    int bin(double x, int c) const {
+        const double r = (x - lo_[c]) / std::max(hi_[c] - lo_[c], 1e-300);
+        return std::clamp(static_cast<int>(r * n_), 0, n_ - 1);
+    }
+    Vec3 dir_, u_, v_;
+    std::vector<std::array<Vec3, 3>> tris_;
+    double lo_[2]{}, hi_[2]{};
+    int n_ = 1;
+    std::vector<std::vector<std::size_t>> bins_;
+};
+
+struct SurfaceDisplacement {
+    std::shared_ptr<SurfaceProjector> surface;
+    Vec3 dir{};
+    Vec3 velocity{};
+    double lastTime = -1e300;
+};
 
 constexpr scalar kSmall = scalar(1e-15);  // OpenFOAM SMALL (double)
 constexpr scalar kGreat = scalar(1e15);   // OpenFOAM GREAT (double)
@@ -430,6 +516,7 @@ private:
     // moves the current points by deltaT times it).
     bool displacement_ = false;
     void updatePointBoundary(double t, const PolyMesh& mesh);
+    double deltaT_ = 0;  // of the current step (surfaceDisplacement)
     // pg: the geometry in PolyMesh face numbering (computeGeometry(mesh)).
     void correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh, const MeshGeometry& pg) const;
     std::vector<scalar> diffusivityValues(const Diffusivity& d, const PolyMesh& mesh, const MeshGeometry& pg) const;
@@ -460,9 +547,11 @@ private:
         std::unique_ptr<fv::SolidBodyMotionFunction> sbmf;
         // waveMaker: the paddle motion.
         std::shared_ptr<WaveMaker> waveMaker;
+        // surfaceDisplacement: the projection onto a surface.
+        std::shared_ptr<SurfaceDisplacement> surfaceDisp;
         bool fixed() const {
             return type == "fixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement" ||
-                   type == "waveMaker" || type == "solidBodyMotionDisplacement";
+                   type == "waveMaker" || type == "solidBodyMotionDisplacement" || type == "surfaceDisplacement";
         }
         bool slipLike() const { return type == "slip" || type == "fixedNormalSlip"; }
     };
@@ -685,6 +774,43 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             pp.waveMaker = std::make_shared<WaveMaker>(pd.dict, pts, g, std::stod(startTime),
                                                        path + ": patch " + patches[i].name);
             pp.value.assign(pp.points.size(), T{});
+        } else if (kVector && displacement_ && pp.type == "surfaceDisplacement") {
+            const std::string where = path + ": patch " + patches[i].name;
+            const std::string mode = pd.dict.get<std::string>("projectMode");
+            if (mode != "fixedNormal")
+                io::refuse("dynamicMesh", where + ": surfaceDisplacement projectMode " + mode +
+                                              " is not supported yet (fixedNormal is)");
+            if (pd.dict.getOrDefault<int>("wedgePlane", -1) >= 0)
+                io::refuse("dynamicMesh", where + ": surfaceDisplacement wedgePlane is not supported yet (-1 is)");
+            if (pd.dict.found("frozenPointsZone"))
+                io::refuse("dynamicMesh", where + ": surfaceDisplacement frozenPointsZone is not supported yet");
+            const io::Dictionary& geo = pd.dict.subDict("geometry");
+            const std::vector<std::string> keys = geo.keys();
+            if (keys.size() != 1)
+                io::refuse("dynamicMesh", where + ": surfaceDisplacement with one geometry entry only is supported");
+            const io::Dictionary& gd = geo.subDict(keys[0]);
+            if (gd.get<std::string>("type") != "triSurfaceMesh")
+                io::refuse("dynamicMesh", where + ": surfaceDisplacement geometry must be a triSurfaceMesh");
+            const std::string file = gd.getOrDefault<std::string>("file", keys[0]);
+            const std::string sp = c.dir() + "/constant/triSurface/" + file;
+            if (file.size() < 4 || file.substr(file.size() - 4) != ".stl")
+                io::refuse("dynamicMesh", where + ": surfaceDisplacement reads STL surfaces only so far");
+            const utilities::TriSurfaceData surf =
+                utilities::readStlSurface(io::readFileContents(sp), sp, "surfaceDisplacement");
+            auto sd = std::make_shared<SurfaceDisplacement>();
+            const std::vector<double> dv = pd.dict.get<std::vector<double>>("projectDirection");
+            const std::vector<double> vv = pd.dict.get<std::vector<double>>("velocity");
+            if (dv.size() != 3 || vv.size() != 3)
+                throw std::runtime_error(where + ": projectDirection and velocity must be vectors");
+            sd->dir = Vec3{static_cast<scalar>(dv[0]), static_cast<scalar>(dv[1]), static_cast<scalar>(dv[2])};
+            sd->dir = sd->dir / mag(sd->dir);
+            sd->velocity = Vec3{static_cast<scalar>(vv[0]), static_cast<scalar>(vv[1]), static_cast<scalar>(vv[2])};
+            sd->surface = std::make_shared<SurfaceProjector>(surf, sd->dir);
+            pp.surfaceDisp = sd;
+            const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
+            pp.value.assign(pp.points.size(), T{});
+            if (!v.empty())
+                for (std::size_t k = 0; k < pp.value.size(); ++k) pp.value[k] = fromDoubles<T>(v, k);
         } else if (kVector && pp.type == "fixedNormalSlip") {
             const std::vector<double> n = pd.dict.get<std::vector<double>>("n");
             if (n.size() != 3) throw std::runtime_error(path + ": patch " + patches[i].name + ": n must be a vector");
@@ -693,7 +819,7 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": point condition " + pp.type +
                                           " is not supported yet (fixedValue, uniformFixedValue, "
                                           "oscillatingDisplacement, waveMaker, solidBodyMotionDisplacement, "
-                                          "slip, fixedNormalSlip and zeroGradient are)");
+                                          "surfaceDisplacement, slip, fixedNormalSlip and zeroGradient are)");
         }
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
         // fv fixedNormalSlip (constructed without n) acts as slip.
@@ -960,6 +1086,24 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, const PolyMesh& mesh)
                 for (std::size_t k = 0; k < pts.size(); ++k)
                     pts[k] = mesh.points[static_cast<std::size_t>(pp.points[k])];
                 pp.value = pp.waveMaker->displacement(t, pts);
+            }
+        }
+        if constexpr (kVector) {
+            // surfaceDisplacement: once per time step, each point moves
+            // towards its projection, each component clipped to
+            // deltaT velocity.
+            if (pp.surfaceDisp && pp.surfaceDisp->lastTime != t) {
+                SurfaceDisplacement& sd = *pp.surfaceDisp;
+                sd.lastTime = t;
+                const Vec3 cap = sd.velocity * static_cast<scalar>(deltaT_);
+                for (std::size_t k = 0; k < pp.points.size(); ++k) {
+                    const Vec3 x = mesh.points[static_cast<std::size_t>(pp.points[k])];
+                    scalar d = 0;
+                    if (!sd.surface->project(x, d)) continue;
+                    const Vec3 r = sd.dir * d;
+                    pp.value[k] += Vec3{std::clamp(r.x, -cap.x, cap.x), std::clamp(r.y, -cap.y, cap.y),
+                                        std::clamp(r.z, -cap.z, cap.z)};
+                }
             }
         }
         if (pp.uniformValue) std::fill(pp.value.begin(), pp.value.end(), pp.uniformValue->value(t));
@@ -1458,6 +1602,7 @@ template <class T>
 std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double t, double deltaT,
                                                     const fv::FvSchemes& schemes, bool finalIter,
                                                     const MotionSolveServices& services) {
+    deltaT_ = deltaT;
     updatePointBoundary(t, mesh);
     // displacementSBRStress: the gradient of the cell displacement with the
     // boundary values of the previous solve (v1912 takes it before the
@@ -1601,7 +1746,8 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
             }
         }
         if (pointPatches_[i].type == "fixedValue" || pointPatches_[i].type == "oscillatingDisplacement" ||
-            pointPatches_[i].type == "solidBodyMotionDisplacement" || pointPatches_[i].waveMaker) {
+            pointPatches_[i].type == "solidBodyMotionDisplacement" || pointPatches_[i].type == "surfaceDisplacement" ||
+            pointPatches_[i].waveMaker) {
             p.patches[i].hasValue = true;
             p.patches[i].valueUniform = false;
             p.patches[i].value.clear();

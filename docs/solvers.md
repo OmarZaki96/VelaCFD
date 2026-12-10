@@ -321,6 +321,13 @@ its coefficients) moves the patch's initial points by that motion, and a
 `uniformFixedValue` condition in the cell field file (`0/cellDisplacement`)
 is used where the points are fixed, as v1912 reads it.
 
+The point condition `surfaceDisplacement` (projectMode `fixedNormal`)
+projects the patch points along `projectDirection` onto a `triSurfaceMesh`
+(STL, gzipped or not) once per time step and moves each point towards the
+hit by at most `deltaT*velocity` per component, as the SnakeRiverCanyon
+tutorial does. `pointNormal`/`nearest` projection, `wedgePlane` and
+`frozenPointsZone` are refused.
+
 Diffusivities: `uniform`, `directional (dx dy dz)` and
 `inverseDistance (patches)`, one over the meshWave distance to the listed
 patches (exact near the patches, interpolated linearly to the faces; the
@@ -570,7 +577,9 @@ refinement are refused. `-checkAMI` is accepted; the AMI weight files are
 not written. Validation: movingConeMoveDynamicMesh and relativeMotion (the
 box2D tutorial with `inverseFaceDistance (wing2)`, 5 steps, ~1e-16; the
 tutorial's own `inverseDistance` puts 1/SMALL on the wing faces and leaves
-OpenFOAM's answer itself solver-dependent at 3e-7) in
+OpenFOAM's answer itself solver-dependent at 3e-7) and SnakeRiverCanyon
+(surfaceDisplacement with displacementSBRStress, linear `inverseDistance`
+and a converged PCG, 3 steps) in
 tests/solvers/openfoam_validation.sh.
 
 ## Adaptive mesh refinement
