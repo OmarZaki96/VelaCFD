@@ -467,9 +467,9 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         mp.values() = meshPhi_.clone();
         data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
     }
-    if (writeUf_ && momentumUf_)
+    if (writeFaceVelocity_ && momentumUf_)
         data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
-    else if (writeUf_)
+    else if (writeFaceVelocity_)
         data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));

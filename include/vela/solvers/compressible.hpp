@@ -95,12 +95,9 @@ public:
     // movingMesh: the solver moves the mesh of a dynamicMeshDict
     // (rhoPimpleFoam).
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
-    // sonic: sonicFoam/sonicDyMFoam (the transonic pressure equation is
-    // theirs, so it moves with the mesh; no refinement).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
-                       bool premixed = false, bool overset = false, bool engineMesh = false,
-                       bool sonic = false);
+                       bool premixed = false, bool overset = false, bool engineMesh = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -371,7 +368,8 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
-    Array<scalar> divRhoU_;       // moving mesh with correctPhi
+    Array<scalar> divRhoU_;  // moving mesh with correctPhi
+    bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
@@ -382,7 +380,6 @@ protected:
     scalar rhoMin_ = 0, rhoMax_ = 0;
     scalar initialMass_ = 0;
     bool transonic_ = false;
-    bool sonic_ = false;  // sonicFoam / sonicDyMFoam
     // Turbulent thermal diffusivity (RAS models): alphat field, model Prt,
     // and Prt per boundary face of compressible::alphatWallFunction
     // patches (0 elsewhere).
@@ -408,6 +405,27 @@ public:
     int run() override;
     virtual void iterate();
     bool converged() const;
+
+protected:
+    // overset: the overset variant (overRhoSimpleFoam; the mesh of a
+    // dynamicOversetFvMesh moves once at the start).
+    RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset);
+};
+
+// overRhoSimpleFoam: rhoSimpleFoam on overset meshes (inverseDistance or
+// cellVolumeWeight stencils; the mesh is updated once, at the start).
+class OverRhoSimpleSolver : public RhoSimpleSolver {
+public:
+    OverRhoSimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OverRhoSimpleSolver() override;
+    void iterate() override;
+    // Public for nvcc device lambdas.
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, label nNonOrthCorr);
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, interpolatedCells_, faceMask_;
 };
 
 // rhoPorousSimpleFoam: rhoSimpleFoam with the porosity zones of
@@ -440,12 +458,39 @@ private:
 class RhoPimpleSolver : public CompressibleSolver {
 public:
     RhoPimpleSolver(const std::string& caseDir, std::ostream& log);
+    // overset: the overset variant (overRhoPimpleDyMFoam).
+    RhoPimpleSolver(const std::string& caseDir, std::ostream& log, bool overset);
     int run() override;
     void step();
 
-private:
+protected:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+    // The transonic pressure equation is not available on moving meshes.
+    void refuseTransonicMotion() const;
+};
+
+// overRhoPimpleDyMFoam: rhoPimpleFoam on moving overset meshes
+// (inverseDistance or cellVolumeWeight stencils; laminar, kEpsilon and realizableKE).
+class OverRhoPimpleSolver : public RhoPimpleSolver {
+public:
+    OverRhoPimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OverRhoPimpleSolver() override;
+    int run() override;
+    void stepOverset();
+    // Public for nvcc device lambdas.
+    void updateOverset(bool correctPhi);
+    void solveContinuityOverset(bool finalIter);
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
+    void courantNumberOverset(scalar& meanCo, scalar& maxCo) const;
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_;
+    bool masksSet_ = false;
+    io::FieldData dpdtData_;
 };
 
 // sonicFoam: transient PIMPLE for trans-sonic and supersonic gas flow, in
@@ -457,9 +502,8 @@ private:
 // is fixed (sonicFoam never adjusts it) and rho is not written.
 class SonicSolver : public CompressibleSolver {
 public:
-    // moving: sonicDyMFoam (the mesh of a dynamicMeshDict moves once at the
-    // start of each time step, before the continuity equation).
-    SonicSolver(const std::string& caseDir, std::ostream& log, bool moving = false);
+    // movingMesh: sonicDyMFoam (the mesh of a dynamicMeshDict moves).
+    SonicSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     int run() override;
     void step();
     // pEqn.H of sonicFoam (public for nvcc device lambdas).
@@ -470,9 +514,11 @@ private:
     // (OpenFOAM's psi.oldTime(): in the first step that is psi after the
     // first energy equation).
     TimeLevels<scalar> psi0_;
+    bool dynamicMesh_ = false;  // sonicDyMFoam
 };
 
-// sonicDyMFoam: sonicFoam on a moving mesh.
+// sonicDyMFoam: sonicFoam on a moving mesh (correctPhi, rhoUf, the time
+// step adjusted from the Courant number).
 class SonicDyMSolver : public SonicSolver {
 public:
     SonicDyMSolver(const std::string& caseDir, std::ostream& log) : SonicSolver(caseDir, log, true) {}

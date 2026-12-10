@@ -180,6 +180,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
   src/solvers/over_inter.cpp
+  src/solvers/over_rho_pimple.cpp
+  src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
@@ -264,6 +266,34 @@ set(VELA_CUDA_SOURCES
   src/utilities/primitive_patch.cpp
   src/utilities/view_factors_gen.cpp
   src/utilities/mirror_mesh.cpp
+  src/utilities/shape_mesh.cpp
+  src/utilities/gmsh_to_foam.cpp
+  src/utilities/kiva_to_foam.cpp
+  src/utilities/ansys_to_foam.cpp
+  src/utilities/dat_to_foam.cpp
+  src/utilities/box_turb.cpp
+  src/utilities/foam_mesh_to_fluent.cpp
+  src/utilities/thermo_tools.cpp
+  src/utilities/fluent_mesh_to_foam.cpp
+  src/utilities/fluent_reader.cpp
+  src/utilities/fluent_3d_mesh_to_foam.cpp
+  src/utilities/ideas_unv_to_foam.cpp
+  src/utilities/tet_mesh_converters.cpp
+  src/utilities/plot3d_to_foam.cpp
+  src/utilities/gambit_to_foam.cpp
+  src/utilities/star4_to_foam.cpp
+  src/utilities/vtk_unstructured_to_foam.cpp
+  src/utilities/foam_to_fire_mesh.cpp
+  src/utilities/foam_to_star_mesh.cpp
+  src/utilities/apply_boundary_layer.cpp
+  src/utilities/engine_swirl.cpp
+  src/utilities/wall_function_table.cpp
+  src/utilities/foam_upgrade_cyclics.cpp
+  src/utilities/set_expr_boundary_fields.cpp
+  src/utilities/set_expr_fields.cpp
+  src/utilities/write_mesh_obj.cpp
+  src/utilities/map_fields_par.cpp
+  src/utilities/vol_expr.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp
@@ -280,6 +310,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/create_zero_directory.cpp
   src/utilities/chemkin_to_foam.cpp
   src/utilities/pdr_block_mesh.cpp
+    src/utilities/pdr_set_fields.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

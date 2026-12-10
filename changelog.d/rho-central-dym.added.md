@@ -1,1 +1,4 @@
-- `rhoCentralDyMFoam`: rhoCentralFoam on moving meshes (`dynamicMeshDict`), matching OpenFOAM v1912 on the movingCone tutorial to 2e-10 over about 430 adjustable time steps, with identical time steps (gate movingCone in `tests/compressible/rho_central_validation.sh`).
+- `rhoCentralDyMFoam`: rhoCentralFoam on moving meshes (fluxes relative to
+  the mesh motion, absolute pressure work, old cell volumes; time step from
+  the previous step's Courant number), validated against OpenFOAM v1912 on
+  the movingCone tutorial (`tests/compressible/rho_central_validation.sh`).

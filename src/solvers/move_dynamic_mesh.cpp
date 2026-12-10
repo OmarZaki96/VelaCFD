@@ -24,7 +24,7 @@ MoveDynamicMeshSolver::MoveDynamicMeshSolver(const std::string& caseDir, std::os
     if (motion_ && (motion_->interfaceTracking() || motion_->bodyMotion() || motion_->list()))
         io::refuse("dynamicMesh", "moveDynamicMesh: " + motion_->solver() + " needs a flow solver");
     // As v1912's moveDynamicMesh: no face velocity is kept or written.
-    writeUf_ = false;
+    writeFaceVelocity_ = false;
     setupMeshMotion();
     reportNotices(false);
 }

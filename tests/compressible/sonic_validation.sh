@@ -9,12 +9,7 @@
 #     (700 steps), with the tutorial's schemes;
 #   - forwardStep (laminar Mach 3 flow over a step) to t = 0.05 (25 steps);
 #   - prism (RAS kEpsilon with wall functions, supersonicFreestream far
-#     field, waveTransmissive outlet) to t = 1e-4 (200 steps);
-#   - movingCone (sonicDyMFoam: an axisymmetric wedge with a cone pushed by
-#     velocityComponentLaplacian mesh motion, correctPhi on) to t = 5e-7
-#     (50 fixed steps of 1e-8). Its uniform start would let round-off decide
-#     the vanLeer limiters on the deforming cells, so U, e, K and
-#     div(phid,p) use linearUpwind there.
+#     field, waveTransmissive outlet) to t = 1e-4 (200 steps).
 # Every linear solver is replaced by a tight PBiCGStab solve (1e-16), so
 # that the comparison checks the discretisation, not the smoother (VelaCFD's
 # Gauss-Seidel is multicoloured).
@@ -75,9 +70,7 @@ for k in range(j, len(s)):
         if depth == 0:
             break
 tight = "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-16; relTol 0; maxIter 5000; }"
-sym = "{ solver PCG; preconditioner DIC; tolerance 1e-16; relTol 0; maxIter 5000; }"
 s = (s[:i] + 'solvers\n{\n    "(p|U|e|k|epsilon).*" ' + tight +
-     '\n    "(pcorr|cellMotionU.*).*" ' + sym +
      '\n    "rho.*" { solver diagonal; }\n}' + s[k + 1:])
 open(p, "w").write(s)
 PY
@@ -120,17 +113,32 @@ for f in k epsilon; do
 done
 cases+=("prism 0.0001 U p T phi k epsilon nut alphat")
 
-c="$WORK/movingCone"
-newCase "$TUT/../sonicDyMFoam/movingCone" "$c" 5e-7
-fd -entry adjustTimeStep -set no "$c/system/controlDict"
-fd -entry deltaT -set 1e-8 "$c/system/controlDict"
-fd -entry "divSchemes/div(phi,U)" -set "Gauss linearUpwindV grad(U)" "$c/system/fvSchemes"
-for t in "phi,e e" "phi,K K" "phid,p p"; do
-    read -r term f <<<"$t"
-    fd -entry "divSchemes/div($term)" -set "Gauss linearUpwind grad($f)" "$c/system/fvSchemes"
-done
-app[movingCone]=sonicDyMFoam
-cases+=("movingCone 5e-07 U p T phi rhoUf meshPhi cellMotionUx")
+# sonicDyMFoam movingCone (the tutorial: a cone moving at 160 m/s into
+# still air, velocityComponentLaplacian motion, movingWallVelocity, wedge,
+# correctPhi, 2 outer and 2 pressure correctors, the time step adjusted to
+# maxCo 0.2) to t = 2e-6 (about 170 steps), and without correctPhi. The air
+# starts at rest and uniform, so the TVD schemes of the tutorial (vanLeer)
+# would be picked by round-off: they are linearUpwind here. pcorr and the
+# mesh-motion solve are tightened too.
+dym() {  # name
+    local c="$WORK/$1"
+    newCase "$TUT/../sonicDyMFoam/movingCone" "$c" 2e-06
+    fd -entry writeControl -set adjustable "$c/system/controlDict"  # writes at exactly 2e-6
+    fd -entry 'solvers/"pcorr.*"' -add "{ solver PCG; preconditioner DIC; tolerance 1e-16; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+    fd -entry solvers/cellMotionUx -add "{ solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+    for t in "phid,p p" "phi,K K" "phi,e e" "phi,U U"; do
+        read -r term f <<<"$t"
+        fd -entry "divSchemes/div($term)" -set "Gauss linearUpwind grad($f)" "$c/system/fvSchemes"
+    done
+    app[$1]=sonicDyMFoam
+}
+dym movingCone
+cases+=("movingCone 2e-06 U p T phi rhoUf meshPhi cellMotionUx")
+dym movingConeNoCorrectPhi
+fd -entry PIMPLE/correctPhi -set no "$WORK/movingConeNoCorrectPhi/system/fvSolution"
+cases+=("movingConeNoCorrectPhi 2e-06 U p T phi rhoUf meshPhi cellMotionUx")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
@@ -149,11 +157,11 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    a=${app[$name]:-sonicFoam}
-    (cd "$c" && $a > log.sonicFoam 2>&1) || { echo "$name: $a failed"; tail "$c/log.sonicFoam"; exit 1; }
+    a_=${app[$name]:-sonicFoam}
+    (cd "$c" && $a_ > log.sonicFoam 2>&1) || { echo "$name: $a_ failed"; tail "$c/log.sonicFoam"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela ($a)" "$v/log.vela" || { echo "$name: vela did not run $a"; fail=1; }
-    echo "== $name (vela as $a, t = $t)"
+    grep -q "^VelaCFD .* vela ($a_)" "$v/log.vela" || { echo "$name: vela did not run $a_"; fail=1; }
+    echo "== $name (vela as $a_, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
     a=$(grep -cE "^Time =" "$v/log.vela" || true)
     b=$(grep -cE "^Time =" "$c/log.sonicFoam" || true)
