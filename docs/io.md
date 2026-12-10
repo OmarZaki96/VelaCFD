@@ -120,10 +120,9 @@ turbulence fields with backward ddt, and p, rho and p_rgh in the compressible
 and buoyant solvers), so either code can restart from the other's output.
 `tests/solvers/restart_validation.sh` checks this on pimpleFoam (laminar and
 kEpsilon), rhoPimpleFoam, buoyantPimpleFoam and buoyantBoussinesqPimpleFoam.
-twoPhaseEulerFoam, reactingTwoPhaseEulerFoam (two single-component
-phases) and multiphaseEulerFoam accept Euler and Crank-Nicolson ddt; their
-Crank-Nicolson files are listed below. reactingMultiphaseEulerFoam accepts
-only Euler ddt, so it has no `_0` files to read.
+twoPhaseEulerFoam, reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam
+(single-component phases) and multiphaseEulerFoam accept Euler and
+Crank-Nicolson ddt; their Crank-Nicolson files are listed below.
 
 Restarts with a `CrankNicolson` time scheme follow v1912 too. Besides the
 `_0` files, the scheme keeps its off-centred time derivative of each term in
@@ -153,15 +152,16 @@ VelaCFD. twoPhaseEulerFoam writes a `ddt0(...)` field per term
 reactingTwoPhaseEulerFoam writes the same set plus `ddt0(alpha.<phase>)` of
 each phase's pressure work, with `p_0` from the second step (its `dpdt` is
 first evaluated at the set-up, so `ddt0(p)` read on a restart gives the
-set-up `dpdt` too). multiphaseEulerFoam writes `ddt0(alpha.<phase>,U.<phase>)`,
+set-up `dpdt` too); reactingMultiphaseEulerFoam writes the same files as
+reactingTwoPhaseEulerFoam. multiphaseEulerFoam writes `ddt0(alpha.<phase>,U.<phase>)`,
 `ddt0(U.<phase>)`, `ddtCorrDdt0(U.<phase>)` and `ddtCorrDdt0(phi.<phase>)`,
 with `U.<phase>_0` (from the first step), `alpha.<phase>_0` (from the
 second) and `phi.<phase>_0` (from the third); its phase fluxes are written
 the same way. The same script covers the Crank-Nicolson cases (channel
 laminar and kEpsilon, sineWaveDamping, hotRoom buoyant and Boussinesq,
 damBreak, damBreak on a stretching mesh, the floatingObject tutorial and the
-twoPhaseEulerFoam, reactingTwoPhaseEulerFoam and multiphaseEulerFoam
-bubble columns); it also compares
+twoPhaseEulerFoam, reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam
+and multiphaseEulerFoam bubble columns); it also compares
 the uninterrupted runs of both codes.
 
 A restarted interFoam on a moving mesh evaluates the patches that fix U at

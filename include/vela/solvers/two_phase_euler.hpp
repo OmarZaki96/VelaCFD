@@ -514,6 +514,15 @@ private:
     scalar deltaN_ = 0;
     bool reacting_ = false;
     bool deferFirstDUDt_ = false;  ///< CN: phase 1's first DUDt after its momentum matrix
+    /// CN, reactingMultiphaseEulerFoam: per phase, the virtual-mass
+    /// coefficient of each pair's fvm::ddt(U) in OpenFOAM's order (every
+    /// one advances ddt0(U)).
+    std::vector<std::vector<Array<scalar>>> cnVmUses_;
+    Array<Vec3> cnVmZ_;
+    /// CN, reactingMultiphaseEulerFoam, first outer corrector of a run:
+    /// ddt0(U) after each fvm::ddt(U) that comes before the phase's lazy
+    /// first DUDt (which then advances ddt0(U) once more).
+    std::vector<std::vector<Array<Vec3>>> cnZSnap_;
     bool firstKinematics_ = true;  ///< reacting: DUDt and K not evaluated yet this run
     bool multiphaseSystem_ = false;
     io::FieldData pData_, dgdtData_;

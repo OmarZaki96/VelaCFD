@@ -133,7 +133,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         // equations and in DDtU); the phase models' own ddt terms are not
         // ported.
         std::string what;
-        if (multiphaseSystem_) what = "reactingMultiphaseEulerFoam";
+        if (multiphaseSystem_ && !mrf_->empty()) what = "MRF zones";
         if (thermalPhaseChange_) what = "thermal phase change";
         if (faceMomentum_) what = "faceMomentum";
         for (const Phase& ph : phases_) {
@@ -3051,6 +3051,41 @@ void TwoPhaseEulerSolver::lazyFirstKinematics() {
     // fvm::ddt(U1) advanced ddt0(U1) (which matters after a restart, where
     // ddt0 is read and advanced at every use).
     deferFirstDUDt_ = cn_ && !multiphaseSystem_ && !faceMomentum_ && nPhases() == 2;
+    if (cn_ && multiphaseSystem_ && !faceMomentum_) {
+        // reactingMultiphaseEulerFoam: momentumTransfer walks the virtual
+        // mass pairs, each side adding fvm::ddt(U_side) and then asking for
+        // the other side's DUDt; a phase's first DUDt thus follows p of its
+        // own fvm::ddt(U), every one advancing ddt0(U) (after a restart).
+        // Their ddt0 values are kept for the momentum matrices.
+        const int np = nPhases();
+        std::vector<int> own(static_cast<std::size_t>(np), 0), pos(static_cast<std::size_t>(np), -1);
+        for (const MPair& pr : mpairs_) {
+            if (!(pr.vm[0] || pr.vm[1])) continue;
+            for (int side = 0; side < 2; ++side) {
+                const std::size_t a = static_cast<std::size_t>(side == 0 ? pr.a : pr.b);
+                const std::size_t b = static_cast<std::size_t>(side == 0 ? pr.b : pr.a);
+                ++own[a];
+                if (pos[b] < 0) pos[b] = own[b];
+            }
+        }
+        const fv::FvContext& ctx = *ctx_;
+        const label nc = ctx.nCells();
+        cnZSnap_.clear();
+        cnZSnap_.resize(static_cast<std::size_t>(np));
+        for (int i = 0; i < np; ++i) {
+            const std::size_t ui = static_cast<std::size_t>(i);
+            Phase& ph = phases_[ui];
+            for (int k = 0; k < pos[ui]; ++k) {
+                const std::string un = ph.U->name();
+                CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
+                const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+                if (st.evaluate)
+                    euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, ph.U->oldTime().data(),
+                                                  nullptr, nullptr, ph.U00.use(ph.U->oldTime()));
+                cnZSnap_[ui].push_back(z.c.clone());
+            }
+        }
+    }
     for (int i = 0; i < nPhases(); ++i) {
         if (!(deferFirstDUDt_ && i == 0)) substantiveDerivative(i, false);
         updateKineticEnergy(i);
@@ -3636,10 +3671,36 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
                 cst = cnStep("ddt(" + un + ")", z.start, z.index);
                 const Vec3* u00 = ph.U00.use(U.oldTime());
-                if (cst.evaluate)
-                    euler::cnAdvanceProduct<Vec3>(z.c, nc, cst.rDtCoef0, cst.oc, nullptr, nullptr, u0, nullptr, nullptr,
-                                                  u00);
-                cd0 = z.c.data();
+                const std::size_t ui = static_cast<std::size_t>(i);
+                const bool snaps = ui < cnZSnap_.size() && !cnZSnap_[ui].empty();
+                if (ui < cnVmUses_.size() && (cnVmUses_[ui].size() > 1 || snaps)) {
+                    // reactingMultiphaseEulerFoam: one fvm::ddt(U) per
+                    // virtual-mass pair, each advancing ddt0(U); the summed
+                    // Vm row scaling below takes sum(Vm_k ddt0_k)/Vm.
+                    cnVmZ_ = Array<Vec3>(nc);
+                    Vec3* w = cnVmZ_.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { w[c] = Vec3{}; });
+                    std::size_t use = 0;
+                    for (const Array<scalar>& vk : cnVmUses_[ui]) {
+                        const bool snap = snaps && use < cnZSnap_[ui].size();
+                        if (cst.evaluate && !snap)
+                            euler::cnAdvanceProduct<Vec3>(z.c, nc, cst.rDtCoef0, cst.oc, nullptr, nullptr, u0, nullptr,
+                                                          nullptr, u00);
+                        const scalar* k = vk.data();
+                        const Vec3* zc = snap ? cnZSnap_[ui][use].data() : z.c.data();
+                        ++use;
+                        parallel_for(nc, VELA_LAMBDA(label c) { w[c] = w[c] + k[c] * zc[c]; });
+                    }
+                    const scalar* vs = Vm.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { w[c] = vs[c] != 0 ? w[c] / vs[c] : Vec3{}; });
+                    cd0 = cnVmZ_.data();
+                    if (snaps) cnZSnap_[ui].clear();
+                } else {
+                    if (cst.evaluate)
+                        euler::cnAdvanceProduct<Vec3>(z.c, nc, cst.rDtCoef0, cst.oc, nullptr, nullptr, u0, nullptr,
+                                                      nullptr, u00);
+                    cd0 = z.c.data();
+                }
             }
             const Vec3* acU = accU.empty() ? nullptr : accU.data();
             const scalar* dp = divPhi.internal().data();

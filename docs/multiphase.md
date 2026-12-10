@@ -942,12 +942,10 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (0.9 makes the column unstable within 0.03 s in OpenFOAM itself) | 0.05 | ~7e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
 | bubbleColumnInjection | as bubbleColumnLinear, the injection tutorial's air mass, momentum and energy point sources from t = 0.02 | 0.1 | L2 ~4e-6 |
-| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.9` | 0.25 | ~7e-10 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.01 | L2 ~3e-7 |
 | bubbleColumnKEpsilon | RAS tutorial with kEpsilon in both phases, 1% of each phase in the other, linear energy | 0.015 | ~1.6e-8 |
 | bubbleColumnMixtureKEpsilon | RAS tutorial (mixtureKEpsilon), linear energy | 0.05 | ~3.4e-8 |
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
-| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (0.9 is unstable in OpenFOAM itself; gate 1e-6: v1912's own U moves by 2e-8 in the second step when the p_rgh tolerance changes) | 0.1 | ~5e-8 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
 | bubbleColumnLahey | as bubbleColumnKEpsilon with LaheyKEpsilon (water) and continuousGasKEpsilon (air), air fraction within [0.01, 0.75], PBiCGStab for k, epsilon and e, 1 ms steps | 0.004 | ~5e-8 |
@@ -1184,8 +1182,8 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
 phases (gas or const/eConst liquid) and saturated and Henry
 interface-composition phase change. `CrankNicolson` time stepping works
-for two-phase systems of single-component compressible phases (laminar,
-no faceMomentum, IATE or phase change), as v1912 runs it: every ddt term of
+for single-component compressible phases (laminar, no faceMomentum, IATE or
+phase change; reactingMultiphaseEulerFoam below too), as v1912 runs it: every ddt term of
 the phase models (continuity error, momentum, energy, kinetic energy,
 pressure work), the pressure equation's compressibility and `dpdt` keeps a
 `ddt0` field advanced at every use; `dpdt` is first evaluated at the set-up,
@@ -1221,6 +1219,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnKEqn | as bubbleColumnLES with kEqn (water) and Smagorinsky (air), fractions within [0.01, 0.99] | 0.01 | ~5e-10 |
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
 | bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (0.9 is unstable in OpenFOAM itself; gate 1e-6: v1912's own U moves by 2e-8 in the second step when the p_rgh tolerance changes) | 0.1 | ~5e-8 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter, wake entrainment), fixed 5 ms steps, linear kappai convection | 0.05 | ~6e-9 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF rotor zone (2 rad/s) across the water column, 6 steps of 1e-3 s (rotation amplifies round-off: v1912's own velocities move by 2e-7 within two tutorial steps when the p_rgh tolerance changes) | 0.006 | L2 ~1e-7 |
@@ -1328,6 +1327,16 @@ differs in these places:
   pair of the liquid and the wall's `otherPhase`, so different walls can
   boil into different vapour phases.
 
+`CrankNicolson` works here as in reactingTwoPhaseEulerFoam cases (not with
+MRF zones). Two v1912 details matter with several phases: each virtual-mass
+pair adds its own `fvm::ddt(U)`, so a phase in k pairs advances
+`ddt0(U.<phase>)` k times in its momentum equation (each pair's term sees
+the value after its own advance), and the sub-cycled time stores every
+phase fraction's old levels again at each alpha sub-cycle and at the clip
+after them, so the old-old level is the result of sub-cycle n - 1. After a
+restart, a phase's first `DUDt` follows the `fvm::ddt(U)` terms that come
+before it in the pair order.
+
 Refused in this mode: `partialElimination`, `phaseTransfer` models, the two-phase turbulence models (mixtureKEpsilon,
 continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
 kineticTheory), and everything
@@ -1355,6 +1364,9 @@ tutorials, linear solvers at 1e-13:
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
 | column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (L2 gate 5e-6: OpenFOAM against itself with a tighter p_rgh tolerance differs by 8e-7 in L2) | L2 ~1e-6 |
+| bubbleColumnCNOneCycle | as bubbleColumnCN with one alpha sub-cycle | ~2e-8 |
+| column3PhaseCN | column3Phase with `CrankNicolson 0.5`, 0.02 s | ~3e-9 |
 | bubbleColumnLinearFace, column3PhaseFace, column3PhaseLiftFace, column3PhaseMRFFace | the same with faceMomentum yes, ten steps of 1e-3 s (at 5e-3 s steps a tighter p_rgh tolerance moves OpenFOAM's own velocities by 1e-7 within three steps) | 0.01 | ~2e-10 |
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 | wallBoiling1D_2phase | the tutorial with both walls heated from t = 0 (q = 5e5), vapour seeded at 0.01, every phase at the saturation temperature, linear convection, 40 steps of 1e-4 s | ~5e-9 |

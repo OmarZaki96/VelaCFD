@@ -28,9 +28,9 @@
 # scheme's state is in the ddt0(...)/ddtCorrDdt0(...) fields, which step 4
 # removes instead (channel, channelKEpsilon, sineWaveDamping, hotRoom buoyant
 # and Boussinesq, interFoam damBreak, damBreak on a stretching mesh, the
-# floatingObject tutorial, and the twoPhaseEulerFoam, reactingTwoPhaseEulerFoam
-# and multiphaseEulerFoam bubble columns). Step 5 also compares the two codes' uninterrupted
-# runs.
+# floatingObject tutorial, and the twoPhaseEulerFoam, reactingTwoPhaseEulerFoam,
+# reactingMultiphaseEulerFoam and multiphaseEulerFoam bubble columns). Step 5
+# also compares the two codes' uninterrupted runs.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/restart_validation.sh <build-dir> [work-dir]
 
@@ -496,14 +496,15 @@ fi
 # twoPhaseEulerFoam, plus ddt0(alpha.<phase>) of the pressure work and the
 # set-up dpdt = fvc::ddt(p) (ddt0(p) exists before the first step).
 reactingTwoPhaseEulerFoamShim() { LD_PRELOAD="$WORK/shim/libdigest.so" reactingTwoPhaseEulerFoam "$@"; }
-reacting_bubble_column() { # dir
+reacting_bubble_column() { # dir [app (reactingTwoPhaseEulerFoam)]
     local c=$1
     eulerShim
     rm -rf "$c"
-    cp -r "$TUT/multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumn" "$c"
+    cp -r "$TUT/multiphase/${2:-reactingTwoPhaseEulerFoam}/laminar/bubbleColumn" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.*
-    (cd "$c" && { [ ! -f 0/alpha.air.orig ] || cp 0/alpha.air.orig 0/alpha.air; } && blockMesh > log.blockMesh 2>&1 &&
+    (cd "$c" && { [ ! -f 0/alpha.air.orig ] || cp 0/alpha.air.orig 0/alpha.air; } &&
+        { [ ! -f 0/alpha.water.orig ] || cp 0/alpha.water.orig 0/alpha.water; } && blockMesh > log.blockMesh 2>&1 &&
         LD_PRELOAD="$WORK/shim/libdigest.so" setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
     fd -entry writeControl -set runTime "$c/system/controlDict"
     fd -entry writeInterval -set 0.025 "$c/system/controlDict"
@@ -523,6 +524,22 @@ if case_on reactingBubbleColumnCN; then
     reacting_bubble_column "$WORK/reactingBubbleColumnCN"
     KIND=cn restart_case reactingBubbleColumnCN "$WORK/reactingBubbleColumnCN" reactingTwoPhaseEulerFoamShim 0.025 0.05 \
         1e-7 alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water
+fi
+
+# ------------------------ reactingMultiphaseEulerFoam bubbleColumn (CN)
+# The laminar tutorial (air and water both transported) as above, with one
+# alpha sub-cycle (with two, every sub-cycle re-stores alpha's old levels,
+# so its _0 file is not read in effect). The virtual-mass pair asks for the
+# water's first DUDt after fvm::ddt(U.air), and the air's after
+# fvm::ddt(U.water): after a restart each use advances the read ddt0(U).
+reactingMultiphaseEulerFoamShim() { LD_PRELOAD="$WORK/shim/libdigest.so" reactingMultiphaseEulerFoam "$@"; }
+if case_on reactingMultiphaseBubbleColumnCN; then
+    c="$WORK/reactingMultiphaseBubbleColumnCN"
+    reacting_bubble_column "$c" reactingMultiphaseEulerFoam
+    sed -i 's/nAlphaSubCycles 2;/nAlphaSubCycles 1;/' "$c/system/fvSolution"
+    grep -q "nAlphaSubCycles 1;" "$c/system/fvSolution" || { echo "$c: sub-cycle edit failed"; exit 1; }
+    KIND=cn restart_case reactingMultiphaseBubbleColumnCN "$c" reactingMultiphaseEulerFoamShim 0.025 0.05 \
+        1e-7 alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water
 fi
 
 # ------------------------------------- multiphaseEulerFoam bubbleColumn (CN)
