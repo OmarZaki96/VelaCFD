@@ -24,11 +24,24 @@
 #                 section), faces in no zone and an outlet declared interior
 #                 (default_wall), also with sets (none for the unnamed zone)
 #
+#   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
+#                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
+#                 hexahedra, prisms, pyramids and tetrahedra, gaps in node
+#                 and element numbers, unused nodes, named element types
+#                 (cellZones, one empty, cells before any TYPE), SFE sets on
+#                 the outside, an internal SFE set (faceZone only) and an
+#                 empty patch
+#   datToFoam     the biconic25-55Run35 tutorial grid (constant/points.tmp
+#                 byte for byte), with writePrecision 6, and a 3x3 grid
+#                 (one-line list)
+#
 # Must-fail controls: the inside-out Gmsh mesh converted by VelaCFD with
 # -keepOrientation against OpenFOAM without it, and the elbow converted by
-# VelaCFD with -scale 1.001, must FAIL. Refusals: binary Gmsh files,
+# VelaCFD with -scale 1.001, the flange with -scale 0.001001, and the biconic grid with one coordinate
+# changed in VelaCFD's copy, must FAIL. Refusals: binary Gmsh files,
 # point/line elements in Gmsh format 4, binary Fluent sections and
-# polyhedral Fluent cells must stop VelaCFD with an error. Determinism: two
+# polyhedral Fluent cells, and SFE labels that are not four characters long
+# must stop VelaCFD with an error. Determinism: two
 # VelaCFD runs must write identical bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/mesh_conversion_validation.sh <build-dir> [work-dir]
@@ -80,7 +93,7 @@ conv_pair() {  # name expect converter args...
     cp -r "$BASE" "$WORK/$name.of"
     cp -r "$BASE" "$WORK/$name.vela"
     # shellcheck disable=SC2086
-    (cd "$WORK/$name.vela" && "$BUILD/vela" "$conv" ${VELA_EXTRA:-} "$@" >log.conv 2>&1) || {
+    (cd "$WORK/$name.vela" && "$BUILD/vela" "$conv" "$@" ${VELA_EXTRA:-} >log.conv 2>&1) || {
         echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
     (cd "$WORK/$name.of" && "$conv" "$@" >log.conv 2>&1) || {
         echo "FAIL $name: OpenFOAM failed"; tail -3 "$WORK/$name.of/log.conv"; fail=1; return; }
@@ -173,6 +186,74 @@ if selected fluentMeshToFoam; then
     (cd "$D/b" && "$BUILD/vela" fluentMeshToFoam "$F/mixed.msh" -writeSets -writeZones >log 2>&1)
     if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   fluentMeshToFoam_determinism"; else echo "FAIL fluentMeshToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${F:?}" "${D:?}"
+fi
+
+if selected ansysToFoam; then
+    A=$WORK/ansys
+    rm -rf "${A:?}" && mkdir -p "$A"
+    FL=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/basic/laplacianFoam/flange/flange.ans" ]; then FL=$d/basic/laplacianFoam/flange/flange.ans; break; fi
+    done
+    if [ -n "$FL" ]; then
+        conv_pair ansysToFoam_flange pass ansysToFoam "$FL" -scale 0.001
+        VELA_EXTRA="-scale 0.001001" conv_pair ansysToFoam_control fail ansysToFoam "$FL" -scale 0.001
+    else
+        echo "FAIL ansysToFoam: flange tutorial not found"; fail=1
+    fi
+    python3 "$HERE/make_ansys_mesh.py" "$A/mixed.ans" >/dev/null
+    python3 "$HERE/make_ansys_mesh.py" "$A/tet.ans" tet >/dev/null
+    conv_pair ansysToFoam_mixed pass ansysToFoam "$A/mixed.ans"
+    conv_pair ansysToFoam_tet pass ansysToFoam "$A/tet.ans" -scale 2
+    sed '0,/PRES/s/PRES/PRESS/' "$A/mixed.ans" >"$A/label5.ans"
+    refused ansysToFoam_sfeLabel ansysToFoam "$A/label5.ans"
+    D=$WORK/ansys-det
+    rm -rf "${D:?}" && mkdir -p "$D" && cp -r "$BASE" "$D/a" && cp -r "$BASE" "$D/b"
+    (cd "$D/a" && "$BUILD/vela" ansysToFoam "$A/mixed.ans" >log 2>&1)
+    (cd "$D/b" && "$BUILD/vela" ansysToFoam "$A/mixed.ans" >log 2>&1)
+    if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   ansysToFoam_determinism"; else echo "FAIL ansysToFoam_determinism"; fail=1; fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${A:?}" "${D:?}"
+fi
+
+# Runs both datToFoam on copies of <dir> and compares constant/points.tmp
+# byte for byte. VELA_SED edits VelaCFD's copy of <file>.
+dat_pair() {  # name dir expect file
+    local name=$1 dir=$2 expect=$3 file=$4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of" && cp -r "$dir" "$WORK/$name.vela" && chmod -R u+w "$WORK/$name.of" "$WORK/$name.vela"
+    if [ -n "${VELA_SED:-}" ]; then sed -i "$VELA_SED" "$WORK/$name.vela/$file"; fi
+    (cd "$WORK/$name.vela" && "$BUILD/vela" datToFoam "$file" >log.conv 2>&1) || {
+        echo "FAIL $name: vela failed"; tail -3 "$WORK/$name.vela/log.conv"; fail=1; return; }
+    (cd "$WORK/$name.of" && datToFoam "$file" >log.conv 2>&1) || {
+        echo "FAIL $name: OpenFOAM failed"; fail=1; return; }
+    if cmp -s "$WORK/$name.of/constant/points.tmp" "$WORK/$name.vela/constant/points.tmp"; then
+        if [ "$expect" = pass ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    else
+        if [ "$expect" = fail ]; then echo "ok   $name (must-fail control failed as it should)"
+        else echo "FAIL $name: points.tmp differs"; fail=1; fi
+    fi
+}
+
+if selected datToFoam; then
+    B=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/compressible/rhoCentralFoam/biconic25-55Run35/grid256.dat" ]; then B=$d/compressible/rhoCentralFoam/biconic25-55Run35; break; fi
+    done
+    if [ -n "$B" ]; then
+        T=$WORK/dat
+        rm -rf "${T:?}" && mkdir -p "$T" && cp -r "$B" "$T/biconic" && chmod -R u+w "$T/biconic"
+        dat_pair datToFoam_biconic "$T/biconic" pass grid256.dat
+        cp -r "$T/biconic" "$T/prec6" && sed -i 's/^writePrecision .*/writePrecision  6;/' "$T/prec6/system/controlDict"
+        dat_pair datToFoam_precision6 "$T/prec6" pass grid256.dat
+        VELA_SED='200s/^   0\./   1./' dat_pair datToFoam_control "$T/biconic" fail grid256.dat
+        mkdir -p "$T/small/constant" && cp -r "$T/biconic/system" "$T/small/"
+        printf ' variables = x y\n zone t="zone one", i=  3  j=  3  f=block\n 0 1 2 0 1 2 0 1 2\n 0 0 0 1 1 1 2 2 2\n' >"$T/small/s.dat"
+        dat_pair datToFoam_small "$T/small" pass s.dat
+        [ -n "${VELA_KEEP:-}" ] || rm -rf "${T:?}"
+    else
+        echo "FAIL datToFoam: biconic25-55Run35 tutorial not found"; fail=1
+    fi
 fi
 
 if [ $fail = 0 ]; then echo "== all mesh conversion checks passed"; else echo "== mesh conversion checks FAILED"; fi

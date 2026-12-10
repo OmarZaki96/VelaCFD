@@ -48,6 +48,7 @@
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
 #include "vela/solvers/engine.hpp"
+#include "vela/utilities/ansys_to_foam.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
@@ -56,6 +57,7 @@
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
+#include "vela/utilities/dat_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
@@ -325,6 +327,8 @@ void printHelp() {
               << "  createExternalCoupledPatchGeometry write the patch geometry of an externalCoupled group\n"
               << "  faceAgglomerate     agglomerate boundary faces for view-factor radiation\n"
               << "  fluentMeshToFoam    convert an ASCII Fluent mesh to polyMesh\n"
+              << "  datToFoam           wedge points of a 2-D structured .dat grid\n"
+              << "  ansysToFoam         convert an ANSYS input mesh to polyMesh\n"
               << "  gmshToFoam          convert a Gmsh .msh mesh to polyMesh\n"
               << "  viewFactorsGen      view factors between agglomerated faces (radiation)\n"
               << "  mirrorMesh          mirror the mesh about a plane\n"
@@ -441,6 +445,10 @@ int main(int argc, char** argv) {
         return utilities::runViewFactorsGen(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "fluentMeshToFoam")
         return utilities::runFluentMeshToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "datToFoam")
+        return utilities::runDatToFoam(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "ansysToFoam")
+        return utilities::runAnsysToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "gmshToFoam")
         return utilities::runGmshToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mirrorMesh")

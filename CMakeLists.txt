@@ -253,6 +253,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/mirror_mesh.cpp
   src/utilities/shape_mesh.cpp
   src/utilities/gmsh_to_foam.cpp
+  src/utilities/ansys_to_foam.cpp
+  src/utilities/dat_to_foam.cpp
   src/utilities/fluent_mesh_to_foam.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp

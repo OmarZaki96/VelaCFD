@@ -43,6 +43,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela gmshToFoam` | gmshToFoam | done (ASCII formats 1, 2 and 4.1) |
 | `vela fluentMeshToFoam` | fluentMeshToFoam | done (ASCII meshes; no polyhedra) |
+| `vela datToFoam` | datToFoam | done |
+| `vela ansysToFoam` | ansysToFoam | done (not over an existing mesh) |
 
 ## setFields
 
@@ -1634,3 +1636,53 @@ headers, sets and zones, a zone id above 9, unnamed zones and an outlet
 declared interior. A must-fail control scales VelaCFD's elbow by 1.001;
 binary sections and polyhedra must be refused, and two runs must write the
 same bytes.
+
+## datToFoam
+
+```bash
+vela datToFoam [-case <dir>] <file.dat>
+```
+
+Writes `constant/points.tmp` as OpenFOAM v1912's datToFoam does, for the
+biconic25-55Run35 recipe (its Allrun puts the file behind
+`constant/pointsHeader` as `polyMesh/points`). The second line of the file
+gives `i= <ni> j= <nj>`; then come all x values and all y values, i
+fastest. The first row and column are dropped, y below 1e-7 becomes 0, and
+the points are turned by 0.1 degree about x into one wedge side
+(z = -sin(0.1°) y), followed by the mirrored side. The list is written in
+controlDict's `writePrecision`, laid out as an OpenFOAM list (one line up
+to 10 points).
+
+### Validation
+
+The `datToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+requires `points.tmp` byte for byte as OpenFOAM v1912 writes it for the
+tutorial grid, with `writePrecision 6` and for a 3x3 grid. A must-fail
+control changes one coordinate in VelaCFD's copy.
+
+## ansysToFoam
+
+```bash
+vela ansysToFoam [-case <dir>] [-scale <factor>] <file.ans>
+```
+
+Converts an ANSYS input file (I-DEAS export) to `constant/polyMesh` as
+OpenFOAM v1912 does. Only lines matching v1912's patterns are read: `N`
+nodes, 8-node `EN` elements (repeated nodes make tetrahedra, pyramids and
+prisms), `SFE` face loads, `ET` element type names and `TYPE`. Each SFE
+set number n makes a patch `patchn` (type patch) holding the set's
+outside faces, and a faceZone holding all of its faces; each named element
+type makes a cellZone of the elements under its `TYPE`. Faces in no set go
+to `defaultFaces` (empty). Faces are numbered by v1912's table for the
+cell's face count, so pyramids use the prism row. Unused nodes stay in the
+mesh. Refused: SFE labels that are not four characters long (v1912 misreads
+the line) and an existing `constant/polyMesh/boundary` (v1912 would keep
+its patch types).
+
+### Validation
+
+The `ansysToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares `constant/` with OpenFOAM v1912 for the flange tutorial and
+synthetic files (`tests/utilities/make_ansys_mesh.py`) with every element
+shape, numbering gaps, unused nodes, cell zones and an internal face set.
+A must-fail control scales VelaCFD's flange by 1.001 more.
