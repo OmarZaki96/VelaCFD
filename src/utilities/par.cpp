@@ -189,7 +189,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             const std::string m = dict.get<std::string>("method");
             if (m != "simple" && m != "hierarchical" && m != "manual") io::refuse(tool, "method " + m);
         }
-        const std::vector<label> cellProc = decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method, hooks != nullptr);
+        const std::vector<label> cellProc =
+            decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method, hooks != nullptr);
         std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
         if (method == "scotch") {
             std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
@@ -300,6 +301,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         for (const std::string& t : selectTimes(a.caseDir, control, a.latest, a.noZero, a.time)) {
             std::cout << "\nTime = " << t << "\n\n";
             const fs::path tdir = root / t;
+            setFunction1Time(t == "constant" ? 0.0 : std::stod(t));
             for (const auto& [name, cls] : fieldsIn(tdir, true)) {
                 if (a.cellDist && name == "cellDist") continue;  // written by this run
                 const FieldKind kind = kindOf(cls);

@@ -7,12 +7,14 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <memory>
 #include <regex>
 #include <set>
 #include <sstream>
 
+#include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -241,6 +243,177 @@ std::vector<double> constantOf(const io::TokenList& t, int nc) {
     return c;
 }
 
+namespace {
+
+double gFunction1Time = std::numeric_limits<double>::quiet_NaN();
+
+io::TokenList scalarTokens(const io::TokenList& in) {
+    io::TokenList out;
+    for (const io::Token& t : in) out.push_back(t.isNumber() ? io::Token::makeScalar(t.number()) : t);
+    return out;
+}
+
+// A "(x y)" / "N((x y) ...)" list of Tuple2 as v1912 writes it: the size
+// first, the numbers as scalars. Empty when `ts` is not such a list.
+io::TokenList tupleList(const io::TokenList& ts, std::size_t from) {
+    std::size_t i = from;
+    if (i < ts.size() && ts[i].isLabel()) ++i;
+    if (i >= ts.size() || !ts[i].isPunct('(')) return {};
+    int depth = 0, items = 0;
+    std::size_t end = i;
+    for (; end < ts.size(); ++end) {
+        if (ts[end].isPunct('(')) {
+            if (++depth == 2) ++items;
+        } else if (ts[end].isPunct(')')) {
+            if (--depth == 0) break;
+        } else if (depth < 2) {
+            return {};
+        }
+    }
+    if (end + 1 != ts.size()) return {};
+    io::TokenList out{io::Token::makeLabel(items)};
+    const io::TokenList body(ts.begin() + static_cast<std::ptrdiff_t>(i), ts.end());
+    const io::TokenList sb = scalarTokens(body);
+    out.insert(out.end(), sb.begin(), sb.end());
+    return out;
+}
+
+bool isValueTokens(const io::TokenList& t, std::size_t from, int nc) {
+    const std::size_t n = t.size() - from;
+    if (nc == 1) return n == 1 && t[from].isNumber();
+    if (n != static_cast<std::size_t>(nc) + 2 || !t[from].isPunct('(') || !t.back().isPunct(')')) return false;
+    for (std::size_t i = from + 1; i + 1 < t.size(); ++i)
+        if (!t[i].isNumber()) return false;
+    return true;
+}
+
+}  // namespace
+
+void setFunction1Time(double t) { gFunction1Time = t; }
+
+io::TokenList scalarTokensOf(const io::TokenList& t) { return scalarTokens(t); }
+
+void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
+                    const std::string& where) {
+    const std::string at = where + ": " + key;
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e) io::refuse(tool, at + " missing");
+    const io::Dictionary* coeffs = nullptr;
+    std::string type;
+    const io::TokenList* ts = nullptr;
+    if (e->isDict()) {
+        coeffs = &e->dict();
+        if (!coeffs->found("type")) io::refuse(tool, at + ": Function1 dictionary without a type");
+        type = coeffs->get<std::string>("type");
+    } else {
+        ts = &e->stream();
+        if (ts->empty()) io::refuse(tool, at + ": empty Function1");
+        if (!(*ts)[0].isWord()) {
+            if (!isValueTokens(*ts, 0, nc)) io::refuse(tool, at + ": Function1 value of the wrong size");
+            io::TokenList c{io::Token::makeWord("constant")};
+            const io::TokenList v = scalarTokens(*ts);
+            c.insert(c.end(), v.begin(), v.end());
+            out.set(key, c);
+            return;
+        }
+        type = (*ts)[0].text;
+        coeffs = d.findDict(key + "Coeffs");
+        if (!coeffs) coeffs = &d;
+    }
+    const io::Dictionary& C = *coeffs;
+    auto inlineOnly = [&]() {
+        if (!ts) io::refuse(tool, at + ": " + type + " in dictionary form (OpenFOAM v1912 reads it inline only)");
+    };
+    auto tableEntries = [&](io::Dictionary& o) {
+        const std::string ob = C.getOrDefault<std::string>("outOfBounds", "clamp");
+        if (ob != "clamp" && ob != "error" && ob != "warn" && ob != "repeat")
+            io::refuse(tool, at + ": outOfBounds " + ob);
+        if (ob != "clamp") o.setText("outOfBounds", ob);
+        const std::string is = C.getOrDefault<std::string>("interpolationScheme", "linear");
+        if (is != "linear" && is != "step") io::refuse(tool, at + ": interpolationScheme " + is);
+        if (is != "linear") o.setText("interpolationScheme", is);
+    };
+    auto scalarEntry = [&](io::Dictionary& o, const char* k, double v) {
+        o.set(k, io::TokenList{io::Token::makeScalar(v)});
+    };
+    if (type == "constant" || type == "uniform") {
+        inlineOnly();
+        if (!isValueTokens(*ts, 1, nc)) io::refuse(tool, at + ": " + type + " value of the wrong size");
+        out.set(key, scalarTokens(*ts));
+        return;
+    }
+    if (type == "zero" || type == "one") {
+        out.setText(key, type);
+        return;
+    }
+    if (type == "table" || type == "polynomial") {
+        inlineOnly();
+        io::TokenList l = tupleList(*ts, 1);
+        if (l.empty()) io::refuse(tool, at + ": " + type + " list");
+        l.insert(l.begin(), io::Token::makeWord(type));
+        out.set(key, l);
+        if (type == "table") tableEntries(out);
+        return;
+    }
+    io::Dictionary sub;
+    if (type == "csvFile") {
+        tableEntries(sub);
+        sub.set("nHeaderLine", io::TokenList{io::Token::makeLabel(C.get<label>("nHeaderLine"))});
+        sub.set("refColumn", io::TokenList{io::Token::makeLabel(C.get<label>("refColumn"))});
+        io::TokenList cols = tupleList(C.lookupStream("componentColumns"), 0);
+        if (cols.empty()) {  // a plain label list
+            const io::TokenList& cc = C.lookupStream("componentColumns");
+            std::size_t i = cc.size() > 0 && cc[0].isLabel() ? 1 : 0;
+            io::TokenList body;
+            for (; i < cc.size(); ++i)
+                if (cc[i].isLabel()) body.push_back(cc[i]);
+            cols = {io::Token::makeLabel(static_cast<std::int64_t>(body.size())), io::Token::makePunct('(')};
+            cols.insert(cols.end(), body.begin(), body.end());
+            cols.push_back(io::Token::makePunct(')'));
+        }
+        sub.set("componentColumns", cols);
+        sub.set("separator", io::TokenList{io::Token::makeString(C.getOrDefault<std::string>("separator", ","))});
+        sub.set("mergeSeparators", io::TokenList{io::Token::makeLabel(C.get<bool>("mergeSeparators") ? 1 : 0)});
+        sub.set("file", io::TokenList{io::Token::makeString(C.get<std::string>("file"))});
+    } else if (type == "sine" || type == "square") {
+        scalarEntry(sub, "t0", C.getOrDefault<double>("t0", 0.0));
+        if (type == "square") scalarEntry(sub, "markSpace", C.getOrDefault<double>("markSpace", 1.0));
+        writeFunction1(C, "amplitude", 1, sub, tool, where);
+        writeFunction1(C, "frequency", 1, sub, tool, where);
+        writeFunction1(C, "scale", nc, sub, tool, where);
+        writeFunction1(C, "level", nc, sub, tool, where);
+    } else if (type == "scale") {
+        writeFunction1(C, "scale", 1, sub, tool, where);
+        writeFunction1(C, "value", nc, sub, tool, where);
+    } else if (type == "linearRamp" || type == "quadraticRamp" || type == "halfCosineRamp" ||
+               type == "quarterSineRamp" || type == "quarterCosineRamp") {
+        if (nc != 1) io::refuse(tool, at + ": " + type + " of a non-scalar");
+        scalarEntry(sub, "start", C.getOrDefault<double>("start", 0.0));
+        scalarEntry(sub, "duration", C.get<double>("duration"));
+    } else {
+        io::refuse(tool, at + ": Function1 type " + type);
+    }
+    out.setText(key, type);
+    out.set(key + "Coeffs", sub);
+}
+
+std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string& key, int nc, const char* tool,
+                                      const std::string& where) {
+    if (std::isnan(gFunction1Time)) io::refuse(tool, where + ": " + key + " evaluated at an unknown time");
+    try {
+        if (nc == 1) return {static_cast<double>(fv::Function1<scalar>::New(key, d)->value(gFunction1Time))};
+        if (nc == 3) {
+            const Vec3 v = fv::Function1<Vec3>::New(key, d)->value(gFunction1Time);
+            return {static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)};
+        }
+    } catch (const io::UnsupportedError&) {
+        throw;
+    } catch (const std::exception& ex) {
+        io::refuse(tool, where + ": " + key + ": " + ex.what());
+    }
+    io::refuse(tool, where + ": " + key + " of " + std::to_string(nc) + " components");
+}
+
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
                  const std::vector<double>* deltaCoeffs) {
@@ -384,9 +557,15 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
            {"opening", K::keep, ""}},
           nullptr}},
     };
+    // Scalar Function1 entries (the others have the field's type).
+    auto f1Components = [&](const std::string& k) {
+        return k == "omega" || k == "flowRate" || k == "massFlowRate" || k == "volumetricFlowRate" || k == "p0" ? 1
+                                                                                                                : nc;
+    };
     auto applyForm = [&](const Form& form) {
         io::Dictionary out;
         out.setText("type", t);
+        std::vector<double> f1Value;  // the valueFrom Function1, evaluated on the entries as read
         for (const Key& k : form.keys) {
             const io::Entry* e = d.findEntry(k.key, false, false);
             if (k.how == Key::always && !e) {
@@ -394,26 +573,19 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 continue;
             }
             if (!e) continue;
+            if (k.how == Key::func1) {
+                writeFunction1(d, k.key, f1Components(k.key), out, tool, where);
+                if (form.valueFrom && std::string(form.valueFrom) == k.key &&
+                    (!has("value") || t == "uniformFixedValue"))
+                    f1Value = evaluateFunction1(d, k.key, f1Components(k.key), tool, where);
+                continue;
+            }
             if (e->isDict()) {
-                if (k.how == Key::func1) io::refuse(tool, where + ": " + k.key + " other than a constant");
                 out.set(k.key, e->dict());
                 continue;
             }
             const io::TokenList& ts = e->stream();
             if (k.how == Key::ifDiff && ts.size() == 1 && ts[0].text == k.def) continue;
-            if (k.how == Key::func1 && !(ts.size() > 0 && ts[0].isWord("constant"))) {
-                std::size_t n = 0;
-                for (const io::Token& tk : ts)
-                    if (tk.isNumber()) ++n;
-                const bool plain = ts.size() == 1
-                                       ? ts[0].isNumber()
-                                       : ts.size() == n + 2 && ts.front().isPunct('(') && ts.back().isPunct(')');
-                if (!plain) io::refuse(tool, where + ": " + k.key + " other than a constant");
-                io::TokenList c{io::Token::makeWord("constant")};
-                c.insert(c.end(), ts.begin(), ts.end());
-                out.set(k.key, c);
-                continue;
-            }
             out.set(k.key, ts);
         }
         if (!form.value) {
@@ -423,8 +595,11 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         }
         if (const io::Entry* v = d.findEntry("value", false, false)) out.set("value", v->stream());
         d = std::move(out);
-        // uniformFixedValue is re-evaluated from its constant.
-        if ((!has("value") || t == "uniformFixedValue") && form.valueFrom) setValue(entryValues(form.valueFrom));
+        // uniformFixedValue is re-evaluated from its Function1.
+        if (!f1Value.empty())
+            setValue(fill(f1Value));
+        else if ((!has("value") || t == "uniformFixedValue") && form.valueFrom)
+            setValue(entryValues(form.valueFrom));
         // cyclicAMI without a value: OpenFOAM interpolates it from the other
         // side, rounding included (refused below).
         if (!has("value")) io::refuse(tool, where + ": " + t + " without a value");
@@ -467,7 +642,30 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         applyForm(it->second);
         return;
     }
-    if (t == "totalPressure" || t == "uniformTotalPressure" || t == "fanPressure") {
+    if (t == "uniformTotalPressure") {
+        // write(): U, phi if different, rho, psi, gamma (1 unless psi is
+        // given), p0 (Function1), value (p0 at the field's time if none).
+        io::Dictionary out;
+        out.setText("type", t);
+        for (const char* k : {"U", "phi"})
+            if (const io::Entry* e = d.findEntry(k, false, false))
+                if (!(e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord(k))) out.set(k, e->stream());
+        out.set("rho", has("rho") ? d.lookupStream("rho") : io::TokenList{io::Token::makeWord("rho")});
+        const io::TokenList psi = has("psi") ? d.lookupStream("psi") : io::TokenList{io::Token::makeWord("none")};
+        out.set("psi", psi);
+        if (psi.size() == 1 && psi[0].isWord("none"))
+            out.set("gamma", io::TokenList{io::Token::makeLabel(1)});
+        else
+            out.set("gamma", scalarTokensOf(d.lookupStream("gamma")));
+        writeFunction1(d, "p0", 1, out, tool, where);
+        std::vector<double> v;
+        if (!has("value")) v = fill(evaluateFunction1(d, "p0", 1, tool, where));
+        if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
+        d = std::move(out);
+        if (!v.empty()) setValue(v);
+        return;
+    }
+    if (t == "totalPressure" || t == "fanPressure") {
         if (!has("value") && constantOf(d.lookupStream("p0"), nc).empty() &&
             !(d.lookupStream("p0").size() > 0 && d.lookupStream("p0")[0].isWord("nonuniform")))
             io::refuse(tool, where + ": " + t + " with a p0 other than a constant and no value");
@@ -476,7 +674,9 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 if (e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord(k)) d.remove(k);
         if (!has("rho")) d.setText("rho", "rho");
         if (!has("psi")) d.setText("psi", "none");
-        if (!has("gamma")) d.setText("gamma", "1");
+        // gamma is read only with a psi: 1 otherwise, whatever the file says.
+        if (!has("gamma") || (d.lookupStream("psi").size() == 1 && d.lookupStream("psi")[0].isWord("none")))
+            d.setText("gamma", "1");
         if (!has("value")) setValue(entryValues("p0"));
         std::vector<std::string> last;
         if (t == "fanPressure") {

@@ -1,0 +1,1 @@
+- `vela decomposePar` and `vela redistributePar` now decompose fields with time-varying Function1 boundary entries (table, csvFile, sine, square, polynomial, scale, ramps) as OpenFOAM v1912 does, with the value evaluated at the field's time; `gamma` of total-pressure patches is 1 unless `psi` is set; csvFile accepts `<constant>/` and `<system>/` file names.

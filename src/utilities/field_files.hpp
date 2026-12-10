@@ -68,6 +68,18 @@ std::vector<io::TimeDir> selectTimeRanges(const std::vector<io::TimeDir>& times,
 // empty if it is anything else.
 std::vector<double> constantOf(const io::TokenList& t, int nc);
 
+// Function1 entries of patch fields: the time they are evaluated at (the
+// field's time; unset: evaluation refused), their v1912 writeData form
+// (appended to `out`: the entry, then `<key>Coeffs` or a table's
+// outOfBounds/interpolationScheme) and their value.
+void setFunction1Time(double t);
+// The tokens with every number as a scalar (written at the stream precision).
+io::TokenList scalarTokensOf(const io::TokenList& t);
+void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out, const char* tool,
+                    const std::string& where);
+std::vector<double> evaluateFunction1(const io::Dictionary& d, const std::string& key, int nc, const char* tool,
+                                      const std::string& where);
+
 // A patch field as OpenFOAM writes it back when a utility reads and
 // rewrites the field (probed type by type): defaulted entries filled in,
 // entries reordered, `value` constructed where the file has none. `pi`: the

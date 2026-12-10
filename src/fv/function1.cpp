@@ -291,6 +291,8 @@ std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io
     const bool merge = coeffs.get<bool>("mergeSeparators");
     std::string file = coeffs.get<std::string>("file");
     if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) file = file.substr(file.find('/') + 1);
+    if (file.rfind("<constant>/", 0) == 0) file = "constant/" + file.substr(11);
+    if (file.rfind("<system>/", 0) == 0) file = "system/" + file.substr(9);
     if (file.empty() || file[0] != '/') {
         std::string src = owner.sourceName();
         for (int up = 0; up < 2; ++up) {

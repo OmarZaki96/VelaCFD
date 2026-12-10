@@ -225,7 +225,13 @@ tie (diagonals of a uniform grid) go where OpenFOAM puts them.
 Fields are written the way v1912's decomposePar writes them: patch types of
 the finiteVolume library in their own written form (for example
 `zeroGradient` without a value, a `uniformInletValue` as `constant 1`, an
-entry missing its `;` cut after the value), other types as read. Backup
+entry missing its `;` cut after the value), other types as read.
+Time-varying Function1 entries (`table`, `csvFile`, `sine`, `square`,
+`polynomial`, `scale`, the ramps; `uniformFixedValue`, `uniformTotalPressure`
+`p0`, `flowRateInletVelocity` rates, ...) are written in v1912's form
+(`<name> <type>;` with a `<name>Coeffs` dictionary, tables inline) and the
+patch value is evaluated at the field's time. `uniformTotalPressure` and
+`totalPressure` write `gamma 1` unless `psi` is given. Backup
 files (`~`, `.bak`, `.old`, `.save`) are skipped; `.orig` fields are
 decomposed.
 

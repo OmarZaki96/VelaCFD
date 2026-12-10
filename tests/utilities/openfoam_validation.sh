@@ -776,6 +776,19 @@ EOF
     write_dpd "$D/pitzDaily/system/decomposeParDict" hierarchical "2 2 1"
     decompose_pair decompose_pitzDaily "$D/pitzDaily" pass
 
+    # Time-varying Function1 entries, written in their v1912 form with the
+    # value evaluated at the field's time: uniformTotalPressure p0 table
+    # (gamma 1 without psi), uniformFixedValue sine, csvFile (dictionary and
+    # inline forms, <constant>/ file) in uniformFixedValue and
+    # flowRateInletVelocity.
+    for f1c in compressible/rhoPimpleFoam/RAS/TJunction compressible/rhoPimpleFoam/laminar/sineWaveDamping \
+        combustion/reactingFoam/RAS/chokedNozzle; do
+        f1n=$(basename "$f1c")
+        cp -r "$TUT/$f1c" "$D/$f1n" && prepare "$D/$f1n"
+        write_dpd "$D/$f1n/system/decomposeParDict" simple "2 1 1"
+        decompose_pair "decompose_$f1n" "$D/$f1n" pass
+    done
+
     cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$D/channel395"
     prepare "$D/channel395"
     decompose_pair decompose_channel395 "$D/channel395" pass
@@ -4154,6 +4167,11 @@ if selected redistributePar; then
     # overset and cellMotion fields, binary.
     cp -r "$TUT/basic/overLaplacianDyMFoam/heatTransfer" "$S/overset"
     prepare "$S/overset" && dpdict "$S/overset" 2 simple "2 1 1"
+    # Function1 entries: uniformTotalPressure p0 table, uniformFixedValue sine.
+    cp -r "$TUT/compressible/rhoPimpleFoam/RAS/TJunction" "$S/TJunction"
+    prepare "$S/TJunction" && dpdict "$S/TJunction" 2 simple "2 1 1"
+    cp -r "$TUT/compressible/rhoPimpleFoam/laminar/sineWaveDamping" "$S/sineWave"
+    prepare "$S/sineWave" && dpdict "$S/sineWave" 2 simple "2 1 1"
 
     # rd_pair <name> <case> <np> <expect> <args...>: OpenFOAM's
     # redistributePar under mpirun and Vela on copies; expect pass (every
@@ -4193,6 +4211,8 @@ if selected redistributePar; then
     rd_pair channel395 "$S/channel395" 2 pass -decompose
     rd_pair SandiaD "$S/SandiaD" 2 pass -decompose
     rd_pair overset "$S/overset" 2 pass -decompose
+    rd_pair TJunction "$S/TJunction" 2 pass -decompose
+    rd_pair sineWave "$S/sineWave" 2 pass -decompose
     rd_pair cellDist "$S/cavity" 2 pass -decompose -cellDist
     # No processor directories and no mode: v1912 decomposes into the next
     # time with empty meshes elsewhere; refused.
