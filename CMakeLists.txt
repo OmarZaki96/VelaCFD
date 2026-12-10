@@ -182,6 +182,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
   src/solvers/two_phase_euler.cpp
+  src/solvers/two_phase_euler_models.cpp
   src/solvers/reacting_multiphase_euler.cpp
   src/solvers/reacting_multiphase_alpha.cpp
   src/solvers/reacting_multiphase_pressure.cpp
