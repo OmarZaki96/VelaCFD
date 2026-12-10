@@ -229,6 +229,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi
     ctx_->registry().add(thermo_->mu());   // maxwellSlipU, smoluchowskiJumpT
     ctx_->registry().setThermoDict(&thermo_->settings().dict);
+    ctx_->registry().setBoundaryCp([this] { return thermo_->CpBoundary(); });
+    ctx_->registry().setBoundaryKappaEff([this] { return thermo_->kappaEffBoundary(alphat_.get()); });
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
     // The buoyant solvers, XiFoam and coldEngineFoam never read it (NO_READ).
@@ -2359,6 +2361,7 @@ void CompressibleSolver::writeFieldsRho() {
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     addWriteData(data);
+    if (extraWrite_) extraWrite_(data);
     // Option fields (rotorDisk force per unit volume: [kg/m^2/s^2] here).
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(1, -2, -2)));

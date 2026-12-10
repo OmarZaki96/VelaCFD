@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.4.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.5.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -171,9 +171,11 @@ set(VELA_CUDA_SOURCES
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
+  src/solvers/over_inter.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
+  src/solvers/compressible_inter_phase_transport.cpp
   src/solvers/compressible_multiphase_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/inter_condensating_evaporating.cpp
@@ -235,6 +237,9 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_utilities.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
+  src/functionObjects/reaction_function_objects.cpp
+  src/functionObjects/extract_eulerian_particles.cpp
+  src/functionObjects/cloud_function_objects.cpp
   src/utilities/topo_sources.cpp
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp

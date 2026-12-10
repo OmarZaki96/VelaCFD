@@ -185,6 +185,9 @@ public:
     // reduced by the roughness function of Ks+ (per-face Ks, Cs), limited
     // to [0.5, 2] times max(previous wall nut, nu).
     void nutkRoughWallFunction(const fv::volScalarField& k);
+    // nutkAtmRoughWallFunction: the k-based law with the roughness height z0,
+    // nut = nu (y+ kappa/ln(max((y + z0)/z0, 1 + 1e-4)) - 1).
+    void nutkAtmRoughWallFunction(const fv::volScalarField& k);
     // nutUTabulatedWallFunction on one patch: u+ interpolated from the
     // constant/<uPlusTable> table of Re_y = |U_p| y/nu (uniform in x, or
     // in log10(x)), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| - nu).
@@ -246,9 +249,10 @@ protected:
     ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
-    std::vector<label> nutUPatches_, nutkRoughPatches_;
+    std::vector<label> nutUPatches_, nutkRoughPatches_, nutkAtmRoughPatches_;
     std::vector<URough> nutURoughPatches_;
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
+    Array<scalar> nutZ0_;          // nutkAtmRoughWallFunction z0 per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
     std::vector<KFilm> nutkFilmPatches_;
     const scalar* wallMass_ = nullptr;
