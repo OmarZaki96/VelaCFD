@@ -1023,7 +1023,7 @@ PatchFieldSpec<Vec3> mixedStart(PatchFieldSpec<Vec3> s) {
     s.valueFraction = {scalar(0)};
     return s;
 }
-scalar clamp01(scalar a, scalar lo, scalar hi) { return a < lo ? lo : (a > hi ? hi : a); }
+VELA_HD inline scalar clamp01(scalar a, scalar lo, scalar hi) { return a < lo ? lo : (a > hi ? hi : a); }
 }  // namespace
 
 VariableHeightFlowRateInletVelocityPatchField::VariableHeightFlowRateInletVelocityPatchField(
