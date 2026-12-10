@@ -472,6 +472,7 @@ std::vector<std::string> availableTypes() {
                                   "add",
                                   "blendingFactor",
                                   "cloudInfo",
+                                  "coded",
                                   "columnAverage",
                                   "components",
                                   "continuityError",
@@ -499,6 +500,7 @@ std::vector<std::string> availableTypes() {
                                   "grad",
                                   "heatTransferCoeff",
                                   "histogram",
+                                  "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
                                   "lambVector",
                                   "limitFields",
@@ -574,6 +576,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "thermoCoupleProbes") return std::make_unique<ThermoCoupleProbes>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);
+    if (type == "hydrostaticPressure") return std::make_unique<HydrostaticPressure>(host, name, dict);
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
     if (type == "abort") return std::make_unique<Abort>(host, name, dict);
     if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
@@ -597,6 +600,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);
     if (type == "cloudInfo") return std::make_unique<CloudInfo>(host, name, dict);
+    if (type == "coded") return std::make_unique<CodedFunctionObject>(host, name, dict);
     if (type == "dsmcFields") return std::make_unique<DsmcFields>(host, name, dict);
     if (type == "dataCloud") return std::make_unique<DataCloud>(host, name, dict);
     if (type == "vtkCloud") return std::make_unique<VtkCloud>(host, name, dict);

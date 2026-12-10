@@ -85,6 +85,9 @@ const CaseOverlay* caseOverlay();
 // Makes readControlDict replace the controlDict functions with these
 // entries (case-file text, as -postProcess -func builds; empty: none).
 void setFunctionsOverride(const std::string& entries);
+// postProcess -dict <file>: the function objects are the file's `functions`
+// (path relative to the case); "" for controlDict's.
+void setFunctionsDictFile(const std::string& path);
 
 // ---- system/fvSchemes, system/fvSolution --------------------------------------
 

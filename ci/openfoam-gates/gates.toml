@@ -118,6 +118,13 @@ script = "tests/combustion/fire_validation.sh"
 estimate = 71
 
 [[gate]]
+name = "pyrolysis"
+title = "Pyrolysis region (fireFoam reactingOneDim) validation against OpenFOAM"
+shard = "solvers-2"
+script = "tests/combustion/pyrolysis_validation.sh"
+estimate = 90
+
+[[gate]]
 name = "chem"
 title = "Single-cell chemistry (chemFoam) validation against OpenFOAM"
 shard = "heat-a"
@@ -172,6 +179,13 @@ title = "Function object validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/functionObjects/openfoam_validation.sh"
 estimate = 198
+
+[[gate]]
+name = "hydrostaticPressure"
+title = "hydrostaticPressure function object validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/functionObjects/hydrostatic_validation.sh"
+estimate = 60
 
 [[gate]]
 name = "utilities-1"
@@ -363,7 +377,7 @@ name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_validation.sh"
-estimate = 200
+estimate = 450
 
 [[gate]]
 name = "spray"
@@ -434,3 +448,10 @@ title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) 
 shard = "multiphase-b"
 script = "tests/compressible/overset_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "cavitating"
+title = "Cavitation (cavitatingFoam)"
+shard = "multiphase-b"
+script = "tests/multiphase/cavitating_openfoam_validation.sh"
+estimate = 60
