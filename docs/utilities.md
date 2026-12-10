@@ -822,6 +822,19 @@ within 0.1 (OpenFOAM's matchPoints) stay fixed. Input OBJ or STL, output
 OBJ or ASCII STL. Validated in the `surfaceLambdaMuSmooth` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## surfaceMeshConvert
+
+```bash
+vela surfaceMeshConvert [-scaleIn <factor>] [-scaleOut <factor>] [-tri] <input> <output>
+```
+
+Converts a polygon surface as OpenFOAM's surfaceMeshConvert does (its
+MeshedSurface reading, unlike surfaceConvert's triSurface): `-scaleIn` then
+`-scaleOut` scale the points, `-tri` splits polygons as OpenFOAM's
+face::triangles does. OBJ or STL in, OBJ or ASCII STL out. `-clean` and the
+coordinate-system options are refused. Validated in the `surfaceMeshConvert`
+section of `tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSubset
 
 ```bash

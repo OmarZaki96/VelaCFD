@@ -329,6 +329,7 @@ void printHelp() {
               << "  surfaceOrient    orient surface triangles consistently about a point\n"
               << "  autoPatch        split the boundary into patches at feature edges\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
+              << "  surfaceMeshConvert  convert a polygon surface (scale, triangulate)\n"
               << "  zipUpMesh        close cells with hanging vertices\n"
               << "  surfaceSubset    faces of a surface picked by a surfaceSubsetDict\n"
               << "  surfaceAdd       add two surfaces, merging common points\n"
@@ -423,6 +424,8 @@ int main(int argc, char** argv) {
         return utilities::runSurfacePointMerge(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitByPatch")
         return utilities::runSurfaceSplitByPatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceMeshConvert")
+        return utilities::runSurfaceMeshConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "objToVTK")
         return utilities::runObjToVTK(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "autoPatch")

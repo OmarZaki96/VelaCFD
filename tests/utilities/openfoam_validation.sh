@@ -137,6 +137,9 @@
 #   objToVTK      `vela objToVTK` against objToVTK: VTK file and log for
 #                 line/face/normal OBJs (with the unknown-command warning),
 #                 random lines and two tutorial OBJs; control
+#   surfaceMeshConvert  `vela surfaceMeshConvert` against OpenFOAM: output
+#                 and log for polygon OBJs (-tri, concave), STL/OBJ in and
+#                 out, -scaleIn/-scaleOut, the motorBike surface; control
 #   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
 #                 hanging vertices (make_hanging_points.py) on cavity blocks
 #                 and pitzDaily (sparse, dense, binary), zones, -region, a
@@ -3423,6 +3426,45 @@ PY
     if ! cmp -s <(tail -n +3 "$S/of_lines.vtk") <(tail -n +3 "$S/vela_ctl.vtk"); then
         echo "ok   objToVTK_control (must-fail control failed as it should)"
     else echo "FAIL objToVTK_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+if selected surfaceMeshConvert; then
+    S=$WORK/smc-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity/system" "$S/"   # OpenFOAM's needs a controlDict
+    R=$TUT/mesh/foamyHexMesh/mixerVessel/constant/triSurface/rawSurfaces
+    L=$TUT/mesh/snappyHexMesh/motorBike_leakDetection/constant/triSurface
+    # Polygons (a concave pentagon), zones out of order.
+    printf 'v 0 0 0\nv 2 0 0\nv 2 2 0\nv 1 0.5 0\nv 0 2 0\nv 3 0 0\nv 3 1 0.2\nv 4 1 0\nv 4 0 0.1\ng a\nf 1 2 3 4 5\ng b\nf 2 6 7 3\nf 6 9 8 7\ng a\nf 1 2 6\n' >"$S/poly.obj"
+    smc() {  # name output input [args...]
+        local n=$1 out=$2 in=$3
+        shift 3
+        [ -f "$in" ] || [ -f "$S/$in" ] || return 0
+        (cd "$S" && surfaceMeshConvert "$in" "of_$out" "$@" >"of_$n.log" 2>&1) ||
+            { echo "FAIL surfaceMeshConvert_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S" && "$BUILD/vela" surfaceMeshConvert "$in" "vela_$out" "$@" >"vela_$n.log" 2>&1) ||
+            { echo "FAIL surfaceMeshConvert_$n: vela failed"; fail=1; return; }
+        if cmp -s <(grep -av '^# Wavefront\|^o ' "$S/of_$out") <(grep -av '^# Wavefront\|^o ' "$S/vela_$out") &&
+            diff <(sed -n '/^\/\/ \*/,$p' "$S/of_$n.log" | tail -n +2 | sed 's/"of_/"X/') \
+                <(sed 's/"vela_/"X/' "$S/vela_$n.log") >/dev/null
+        then echo "ok   surfaceMeshConvert_$n"
+        else echo "FAIL surfaceMeshConvert_$n differs"; fail=1; fi
+        rm -f "$S/of_$out" "$S/vela_$out"
+    }
+    smc polyTri a.obj poly.obj -tri
+    smc polyStl a.stl poly.obj
+    smc polyScale a.obj poly.obj -scaleIn 2 -scaleOut 0.3
+    smc bagTri b.stl "$L/bag_open.obj" -scaleIn 2 -scaleOut 0.5 -tri
+    smc bagObj b.obj "$L/bag_open.obj" -tri
+    smc stirrer s.obj "$R/stirrer.stl" -scaleIn 1
+    smc vessel s.stl "$R/vessel.stl" -scaleOut -1
+    smc motorBike m.obj "$L/motorBike-wo-visor.obj" -tri
+    # Must-fail control: VelaCFD scales by 2.001 instead of 2.
+    (cd "$S" && surfaceMeshConvert poly.obj ca.obj -scaleIn 2 >/dev/null 2>&1 &&
+        "$BUILD/vela" surfaceMeshConvert poly.obj cb.obj -scaleIn 2.001 >/dev/null 2>&1)
+    if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/ca.obj") <(grep -v '^# Wavefront\|^o ' "$S/cb.obj"); then
+        echo "ok   surfaceMeshConvert_control (must-fail control failed as it should)"
+    else echo "FAIL surfaceMeshConvert_control: must-fail control passed"; fail=1; fi
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra
