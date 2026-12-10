@@ -304,6 +304,17 @@ for r in $REGIONS; do
 done
 cases+=("wallSolidsInertia chtMultiRegionFoam 2000 $kappaCtl")
 
+# lumpedMassWallTemperature: a lumped mass on rightSolid's top whose
+# temperature (400 K at the start, far from the solid's) changes once per
+# step by the heat it exchanges; the first update is in the first step.
+c="$WORK/lumpedSolids"
+newCase "$WORK/transientSolids" "$c"
+fd -entry endTime -set 200 "$c/system/controlDict"
+fd -entry writeInterval -set 2 "$c/system/controlDict"
+fd -entry boundaryField/top -set "{ type lumpedMassWallTemperature; kappaMethod solidThermo; Cp 450; mass 20;
+    value uniform 400; }" "$c/0/rightSolid/T"
+cases+=("lumpedSolids chtMultiRegionFoam 200 0/rightSolid/T mass 1.001")
+
 # The same coupling in time (every 3rd of 20 steps).
 c="$WORK/externalCoupledTransient"
 rm -rf "$c" && cp -r "$WORK/externalCoupledSolids" "$c"
@@ -449,6 +460,14 @@ c="$WORK/fluidRoom"
 fluidCase heatTransfer/buoyantPimpleFoam/hotRoom "$c" 20 10 "10 5 10" chtMultiRegionFoam
 fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/air/T"
 cases+=("fluidRoom chtMultiRegionFoam 20 $muCtl")
+# The same with lumped-mass walls (kappa of the fluid with alphat).
+c="$WORK/fluidRoomLumped"
+newCase "$WORK/fluidRoom" "$c"
+fd -entry boundaryField/ceiling -set "{ type lumpedMassWallTemperature; kappaMethod fluidThermo; Cp 450; mass 20;
+    value uniform 330; }" "$c/0/air/T"
+fd -entry boundaryField/heater -set "{ type lumpedMassWallTemperature; kappaMethod fluidThermo; Cp 900; mass 0.5;
+    value uniform 500; }" "$c/0/air/T"
+cases+=("fluidRoomLumped chtMultiRegionFoam 20 0/air/T mass 1.001")
 c="$WORK/fluidRoomOuter"
 newCase "$WORK/fluidRoom" "$c"
 printf '%s\nPIMPLE { nOuterCorrectors 2; }\n' "$H" > "$c/system/fvSolution"
@@ -729,6 +748,64 @@ fd -entry options/energySource/injectionRateSuSp/h -set "(2e9 0)" "$c/constant/g
 for f in "CH4 0.05" "O2 0.2" "N2 0.75"; do fd -entry internalField -set "uniform ${f#* }" "$c/0/gas/${f%% *}"; done
 for r in gas solid; do tightSolvers "$c/system/$r/fvSolution"; done
 cases+=("reverseBurner chtMultiRegionFoam 0.0005 constant/gas/reactions A 1.001")
+# humidityTemperatureCoupledMixed (windshieldCondensation's coupled wall).
+# OpenFOAM v1912 itself blows up on the tutorial's mesh (Courant number
+# ~1000 in the first steps), so the tutorial's dictionaries go onto a 2-D
+# box: a cold windshield (3 x 10 cells, 260 K, exterior convective wall)
+# under a cabin (9 x 10 cells) of humid air (H2O by the tutorial's
+# scalarTransport function object, region cabin) blown in from the left.
+# The film thickness (H2OThickness, on the coupled wall) and H2O are
+# compared too. windshieldCondensation: water condenses on the glass;
+# windshieldEvaporation: a warm (290 K) wall with an initial 10 um film
+# that dries in drier air (0.002).
+humidityCase() {  # dir
+    local c=$1 r k
+    rm -rf "${c:?}" && cp -rL "$TUT/heatTransfer/chtMultiRegionFoam/windshieldCondensation" "$c" && chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/constant/polyMesh" "$c/0" "$c/system/cabin/fvOptions"
+    cat > "$c/system/blockMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 1;
+vertices ( (0 0 0) (0.1 0 0) (0.1 0.01 0) (0 0.01 0) (0 0 0.01) (0.1 0 0.01) (0.1 0.01 0.01) (0 0.01 0.01)
+           (0.1 0.1 0) (0 0.1 0) (0.1 0.1 0.01) (0 0.1 0.01) );
+blocks ( hex (0 1 2 3 4 5 6 7) windshield (10 3 1) simpleGrading (1 1 1)
+         hex (3 2 8 9 7 6 10 11) cabin (10 9 1) simpleGrading (1 1 1) );
+boundary (
+    inlet { type patch; faces ((3 7 11 9)); }
+    outlet { type patch; faces ((2 8 10 6)); }
+    walls { type wall; faces ((9 11 10 8) (0 4 7 3) (1 2 6 5)); }
+    exterior { type wall; faces ((0 1 5 4)); }
+    symmetry { type symmetry; faces ((0 3 2 1) (4 5 6 7) (3 9 8 2) (7 6 10 11)); }
+);
+EOF2
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1) ||
+        { echo "$c: case setup failed"; exit 1; }
+    mkdir -p "$c/0" && cp -r "$c"/0.orig/* "$c/0/"
+    sed -i "s/symmetryPlane;/symmetry;/" "$c"/0/*/*
+    fd -entry functions/fileUpdate -remove "$c/system/controlDict"
+    for k in "adjustTimeStep no" "deltaT 0.01" "endTime 1" "writeControl timeStep" "writeInterval 100" \
+        "writeFormat ascii" "writePrecision 17"; do
+        fd -entry "${k%% *}" -set "${k#* }" "$c/system/controlDict"
+    done
+    # foamDictionary has expanded the controlDict's #include by now.
+    rm -f "$c"/system/solverControls*
+    for r in cabin windshield; do tightSolvers "$c/system/$r/fvSolution"; done
+}
+c="$WORK/windshieldCondensation"
+humidityCase "$c"
+# A thin film from the start (the condensation rate hardly depends on L:
+# the glass's conduction limits it): its mass and heat capacity are in the
+# wall's balance, and the control scales it.
+fd -entry boundaryField/cabin_to_windshield/thickness -set "uniform 1e-07" "$c/0/cabin/T"
+cases+=("windshieldCondensation chtMultiRegionFoam 1 0/cabin/T thickness 1.001")
+c="$WORK/windshieldEvaporation"
+humidityCase "$c"
+sed -i 's/^internalField .*/internalField   uniform 290;/; s/value           uniform 260;/value           uniform 290;/' "$c/0/windshield/T"
+fd -entry boundaryField/exterior/Ta -set "uniform 290" "$c/0/windshield/T"
+fd -entry boundaryField/cabin_to_windshield/thickness -set "uniform 1e-05" "$c/0/cabin/T"
+sed -i 's/^internalField .*/internalField   uniform 0.002;/' "$c/0/cabin/H2O"
+fd -entry boundaryField/inlet/uniformValue -set "table ((0 300) (100 300))" "$c/0/cabin/T"
+fd -entry boundaryField/inlet/uniformValue -set "table ((0 (0.2 0 0)) (100 (0.2 0 0)))" "$c/0/cabin/U"
+cases+=("windshieldEvaporation chtMultiRegionFoam 1 0/cabin/T L 1.001")
 # The solarBeamWithTrees tutorial (Allrun.pre without RunFunctions): fvDOM
 # in two bands with wideBandDiffusiveRadiation walls, absorbing tree zones
 # (multiBandZoneAbsorptionEmission) and the sun's beam entering through
@@ -1028,6 +1105,8 @@ compareRegions() {  # vela-time-dir openfoam-time-dir [region:T-offset ...]
         # Ydefault file): the species (named in capitals and digits) and
         # the combustion model's kappa.
         [ -f "$2/$r/Qdot" ] && f="$f Qdot"
+        # Humid air (scalarTransport of H2O).
+        [ -f "$2/$r/H2O" ] && f="$f H2O"
         if [ -f "$2/../0/$r/Ydefault" ]; then
             for x in "$2/$r"/*; do
                 q=$(basename "$x")
@@ -1045,7 +1124,8 @@ compareRegions() {  # vela-time-dir openfoam-time-dir [region:T-offset ...]
         # The solar load's direct and reflected fluxes of each band.
         q=""
         [ -f "$2/../0/$r/qr" ] && q=qr
-        for x in "$2/$r"/qprimaryRad_* "$2/$r"/qreflective_*; do [ -f "$x" ] && q="$q $(basename "$x")"; done
+        # humidityTemperatureCoupledMixed: the film thickness on the wall.
+        for x in "$2/$r"/qprimaryRad_* "$2/$r"/qreflective_* "$2/$r"/*Thickness; do [ -f "$x" ] && q="$q $(basename "$x")"; done
         if [ -n "$q" ]; then
             # shellcheck disable=SC2086
             python3 "$HERE/../solvers/compare_patches.py" "$1/$r" "$2/$r" 1e-6 $q | sed 's/^/  /' || ok=1

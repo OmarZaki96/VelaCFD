@@ -243,6 +243,15 @@ label FvOption::applyToField(const std::string& field) const {
     return -1;
 }
 
+PhaseLimitStabilization::PhaseLimitStabilization(std::string name, std::string type, const io::Dictionary& dict,
+                                                 const OptionsHost& host)
+    : FvOption(std::move(name), std::move(type), dict, host),
+      field_(coeffs().get<std::string>("field")),
+      rate_(coeffs().get<std::string>("rate")),
+      residualAlpha_(static_cast<scalar>(coeffs().get<double>("residualAlpha"))) {
+    setFieldNames({field_});
+}
+
 void FvOption::setFieldNames(std::vector<std::string> names) {
     fieldNames_ = std::move(names);
     applied_.assign(fieldNames_.size(), false);
@@ -607,6 +616,9 @@ std::vector<std::string> supportedFvOptionTypes() {
             "meanVelocityForce",
             "patchMeanVelocityForce",
             "limitVelocity",
+            "scalarPhaseLimitStabilization",
+            "vectorPhaseLimitStabilization",
+            "symmTensorPhaseLimitStabilization",
             "velocityDampingConstraint",
             "explicitPorositySource",
             "multiphaseMangrovesSource",
@@ -615,6 +627,7 @@ std::vector<std::string> supportedFvOptionTypes() {
             "radialActuationDiskSource",
             "rotorDisk",
             "buoyancyForce",
+            "directionalPressureGradientExplicitSource",
             "acousticDampingSource",
             "tabulatedAccelerationSource",
             "limitTemperature",
@@ -691,6 +704,9 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
             o = std::make_unique<FixedValueConstraint<scalar>>(n, type, d, host_);
         } else if (type == "vectorFixedValueConstraint") {
             o = std::make_unique<FixedValueConstraint<Vec3>>(n, type, d, host_);
+        } else if (type == "scalarPhaseLimitStabilization" || type == "vectorPhaseLimitStabilization" ||
+                   type == "symmTensorPhaseLimitStabilization") {
+            o = std::make_unique<PhaseLimitStabilization>(n, type, d, host_);
         } else if (type == "limitVelocity") {
             o = std::make_unique<LimitVelocity>(n, type, d, host_);
         } else if (type == "velocityDampingConstraint") {
