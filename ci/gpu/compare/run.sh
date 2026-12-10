@@ -94,6 +94,12 @@ runOne() {
   local t1=$EPOCHREALTIME
   kill $mpid 2>/dev/null; wait $mpid 2>/dev/null
   local peak; peak=$(sort -n "$OUT/logs/$tag.mem" | tail -1)
+  # Cases prepared with "keep": the written times and the case's input, for a CPU comparison.
+  if [ -e "$w/.keep" ]; then
+    mkdir -p "$OUT/fields/$tag"
+    (cd "$w" && ls -d [0-9]* | grep -vx 0 | xargs -r cp -r -t "$OUT/fields/$tag")
+    [ -e "$OUT/fields/$name-input.tgz" ] || tar -C "$src" -czf "$OUT/fields/$name-input.tgz" .
+  fi
   python3 - "$log" "$t0" "$t1" "$rc" "$base" "${peak:-0}" "$name" "$code" "${variant:--}" "$kind" <<'PY' >> "$OUT/summary.tsv"
 import re, statistics, sys
 log, t0, t1, rc, base, peak, name, code, variant, kind = sys.argv[1:]
