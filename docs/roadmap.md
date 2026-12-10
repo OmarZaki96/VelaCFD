@@ -205,7 +205,8 @@ scratch:
 
 1. **Polyhedral conversion:** turn a tetrahedral (or mixed) mesh into its
    polyhedral dual, as OpenFOAM's `polyDualMesh` does. This gives fewer cells
-   and better convergence.
+   and better convergence. `vela polyDualMesh` (identical to OpenFOAM v1912) is
+   done.
 2. **Poly-hexcore mesher:** hexahedra from an octree in the volume,
    polyhedra in the transition to the walls, and prism layers on them. This is
    our own design, in the spirit of Fluent's Mosaic meshing.
