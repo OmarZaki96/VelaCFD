@@ -288,6 +288,13 @@
 #                 point priorities), points inserted into edges (in-line
 #                 merges, a kinked one kept) and pitzDaily (all collapses
 #                 undone); -collapseFaces refused; control
+#   combinePatchFaces `vela combinePatchFaces` against combinePatchFaces: log
+#                 and trees for cavity (nothing merged; wall corners at 100
+#                 degrees, -overwrite and not), cavity and a walled 4x4x4 box
+#                 with merged cells (coplanar faces, in-line points removed,
+#                 -concaveAngle, binary with a cell set and zone) and the
+#                 flange snappyHexMesh tutorial at 30 and 120 degrees;
+#                 -meshQuality refused; control
 #   postChannel   `vela postChannel` against postChannel: log and every graph
 #                 for channel395's mesh with synthetic UMean/UPrime2Mean/
 #                 pPrime2Mean at two times (times without them, -latestTime),
@@ -5401,6 +5408,127 @@ EOF
     ce pitzDaily pd pd pass -overwrite
     ce collapseFaces deg deg refuse -collapseFaces -overwrite
     ce control deg degChanged pass -overwrite
+    rm -rf "${S:?}"
+fi
+
+if selected combinePatchFaces; then
+    S=$WORK/combine-patch-faces-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/cav"
+    (cd "$S/cav" && blockMesh >/dev/null 2>&1)
+    # Merges adjacent cells of an ascii polyMesh (removes the face between
+    # them), so cells get several faces on one patch.
+    cpf_merge() {  # case a1 b1 a2 b2 ...
+        python3 - "$S/$1/constant/polyMesh" "${@:2}" <<'EOF'
+import sys, re
+d = sys.argv[1]
+a = list(map(int, sys.argv[2:]))
+def rd(fn):
+    s = open(d + '/' + fn).read()
+    j = s.index('}', s.index('FoamFile'))
+    m = re.search(r'\n(\d+)\s*\n\(', s[j:])
+    return re.sub(r'note\s+"[^"]*";', '', s[:j + 1]), s[j + m.end():s.rindex(')')]
+fh, fb = rd('faces')
+F = [x.split() for x in re.findall(r'\d+\(([^)]*)\)', fb)]
+oh, ob = rd('owner')
+O = list(map(int, ob.split()))
+nh, nb = rd('neighbour')
+N = list(map(int, nb.split()))
+nc = max(O + N) + 1
+cm = list(range(nc))
+for k in range(0, len(a), 2):
+    cm[a[k + 1]] = a[k]
+new = {c: i for i, c in enumerate(sorted(set(cm)))}
+cm = [new[c] for c in cm]
+inter = []
+for f in range(len(N)):
+    o, n, fc = cm[O[f]], cm[N[f]], F[f]
+    if o == n:
+        continue
+    if o > n:
+        o, n, fc = n, o, [fc[0]] + fc[1:][::-1]
+    inter.append((o, n, fc))
+inter.sort(key=lambda t: (t[0], t[1]))
+removed = len(N) - len(inter)
+bF = F[len(N):]
+bO = [cm[o] for o in O[len(N):]]
+def wr(fn, h, items):
+    open(d + '/' + fn, 'w').write(h + '\n\n%d\n(\n%s)\n' % (len(items), ''.join(x + '\n' for x in items)))
+wr('faces', fh, ['%d(%s)' % (len(f), ' '.join(f)) for f in [t[2] for t in inter] + bF])
+wr('owner', oh, [str(t[0]) for t in inter] + list(map(str, bO)))
+wr('neighbour', nh, [str(t[1]) for t in inter])
+s = open(d + '/boundary').read()
+s = re.sub(r'startFace\s+(\d+);', lambda m: 'startFace %d;' % (int(m.group(1)) - removed), s)
+open(d + '/boundary', 'w').write(s)
+EOF
+    }
+    # cavity with merged cells: coplanar wall faces of one cell.
+    cp -r "$S/cav" "$S/cavMerged"
+    cpf_merge cavMerged 0 1 2 22 399 379
+    # A 4x4x4 box, walls all round, merged cells: in-line points go too.
+    cp -r "$S/cav" "$S/box"
+    rm -rf "$S/box/constant/polyMesh"
+    sed -i 's/(20 20 1)/(4 4 4)/; s/type empty;/type wall;/' "$S/box/system/blockMeshDict"
+    (cd "$S/box" && blockMesh >/dev/null 2>&1)
+    cpf_merge box 0 1 5 9 21 37 63 62
+    # ... binary, with a cell set (removed) and a cell zone (kept).
+    cp -r "$S/box" "$S/boxBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/boxBinary/system/controlDict"
+    cat >"$S/boxBinary/system/topoSetDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name c0; type cellSet; action new; source boxToCell; box (0 0 0) (0.05 0.05 0.05); }
+ { name cz; type cellZoneSet; action new; source setToCellZone; set c0; }
+);
+EOF
+    (cd "$S/boxBinary" && topoSet >/dev/null 2>&1)
+    # The flange snappyHexMesh tutorial (castellated, snapped, layers).
+    cp -r "$TUT/mesh/snappyHexMesh/flange" "$S/flange"
+    cp "$TUT/resources/geometry/flange.stl.gz" "$S/flange/constant/triSurface/"
+    (cd "$S/flange" && blockMesh >/dev/null 2>&1 && surfaceFeatureExtract >/dev/null 2>&1 &&
+        snappyHexMesh -overwrite >/dev/null 2>&1)
+    # Control: VelaCFD's copy has one point moved.
+    cp -r "$S/box" "$S/boxChanged"
+    sed -i '0,/^(0.05 0.05 0.005)$/{/^(0.05 0.05 0.005)$/s//(0.05 0.05 0.0051)/}' "$S/boxChanged/constant/polyMesh/points"
+    cpf() {  # name case vela-case expect(pass|refuse) args...
+        local n=$1 c=$2 vc=$3 expect=$4
+        shift 4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" combinePatchFaces "$@" >../$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   combinePatchFaces_$n (refused: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL combinePatchFaces_$n: expected a refusal, got exit $rc"; fail=1; fi
+            rm -rf "${S:?}/of" "${S:?}/vela"
+            return
+        fi
+        (cd "$S/of/$n" && combinePatchFaces "$@" >../$n.log 2>&1) ||
+            { echo "FAIL combinePatchFaces_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused combinePatchFaces_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL combinePatchFaces_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log" | grep -v '^ExecutionTime') \
+            <(grep -v '^ExecutionTime' "$S/vela/$n.log") >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   combinePatchFaces_$n (must-fail control failed as it should)"
+            else echo "FAIL combinePatchFaces_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   combinePatchFaces_$n"
+        else echo "$res" | head -5; echo "FAIL combinePatchFaces_$n differs"; fail=1; fi
+        rm -rf "${S:?}/of" "${S:?}/vela"
+    }
+    cpf unchanged cav cav pass 45 -overwrite
+    cpf cavity cav cav pass 100 -overwrite
+    cpf cavityTime cav cav pass 100
+    cpf merged cavMerged cavMerged pass 45 -overwrite
+    cpf mergedConcave cavMerged cavMerged pass 45 -concaveAngle 10
+    cpf box box box pass 30 -overwrite
+    cpf boxBinary boxBinary boxBinary pass 30
+    cpf flange flange flange pass 30 -overwrite
+    cpf flangeWide flange flange pass 120 -overwrite
+    cpf meshQuality box box refuse 30 -meshQuality -overwrite
+    cpf control box boxChanged pass 30 -overwrite
     rm -rf "${S:?}"
 fi
 

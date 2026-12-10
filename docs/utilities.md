@@ -1318,6 +1318,24 @@ about are refused. The log and every written file match OpenFOAM's.
 Validated in the `collapseEdges` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## combinePatchFaces
+
+```bash
+vela combinePatchFaces <featureAngle> [-case <dir>] [-overwrite] [-concaveAngle <deg>]
+```
+
+Merges the faces of a cell that lie on the same (non-constraint) patch and
+whose normals differ by less than `featureAngle` degrees into one face, when
+the result is a single loop that is not concave by more than `-concaveAngle`
+(default 30), then removes the boundary points used by exactly two in-line
+edges, as OpenFOAM's combinePatchFaces does. The mesh is written only when
+something changed, to start + deltaT (to the mesh's own directory with
+`-overwrite`); cell zones are kept and `polyMesh/sets` there is removed.
+`-meshQuality`, merges that fail OpenFOAM's face-pyramid check, face or
+point zones, coupled patches and meshes in time directories are refused.
+The log and every written file match OpenFOAM's. Validated in the
+`combinePatchFaces` section of `tests/utilities/openfoam_validation.sh`.
+
 ## PDRMesh
 
 ```bash
