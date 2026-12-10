@@ -123,6 +123,9 @@
 #                 illegal-triangle and edge warnings) and output for the
 #                 mixerVessel surfaces, -mergeRegions, -scale, -points and
 #                 small OBJs with duplicate/degenerate triangles; control
+#   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
+#                 log and every part file for the mixerVessel stirrer
+#                 (tutorial call), baffles, vessel and a cube with a fin
 #   zipUpMesh     `vela zipUpMesh` against zipUpMesh: log and mesh for
 #                 hanging vertices (make_hanging_points.py) on cavity blocks
 #                 and pitzDaily (sparse, dense, binary), zones, -region, a
@@ -3215,6 +3218,44 @@ if selected surfaceAdd; then
     if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
         echo "ok   surfaceAdd_control (must-fail control failed as it should)"
     else echo "FAIL surfaceAdd_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceSplitByTopology; then
+    S=$WORK/sbt-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    R=$TUT/mesh/foamyHexMesh/mixerVessel/constant/triSurface/rawSurfaces
+    # A cube with a fin (baffle) on one edge, and a second box on the fin.
+    printf 'v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\nv 2 0 0\nv 2 1 0\nv 2 0 1\nv 2 1 1\ng cube\nf 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\ng fin\nf 2 9 10\nf 2 10 3\ng cube2\nf 9 10 12\nf 9 12 11\n' >"$S/fin.obj"
+    sbt() {  # name input output
+        local n=$1 in=$2 out=$3
+        rm -rf "${S:?}/of_$n" "${S:?}/vela_$n"; mkdir -p "$S/of_$n" "$S/vela_$n"
+        cp "$in" "$S/of_$n/"; cp "$in" "$S/vela_$n/"
+        local b; b=$(basename "$in")
+        (cd "$S/of_$n" && surfaceSplitByTopology "$b" "$out" >log 2>&1) || { echo "FAIL surfaceSplitByTopology_$n: OpenFOAM failed"; fail=1; return; }
+        (cd "$S/vela_$n" && "$BUILD/vela" surfaceSplitByTopology "$b" "$out" >log 2>&1) ||
+            { echo "FAIL surfaceSplitByTopology_$n: vela failed"; fail=1; return; }
+        local ok=1 f
+        diff <(sed -n '/^Reading/,$p' "$S/of_$n/log") "$S/vela_$n/log" >/dev/null || ok=0
+        [ "$(ls "$S/of_$n")" = "$(ls "$S/vela_$n")" ] || ok=0
+        for f in $(ls "$S/of_$n"); do
+            [ "$f" = log ] && continue
+            cmp -s <(grep -av '^# Wavefront\|^o ' "$S/of_$n/$f") <(grep -av '^# Wavefront\|^o ' "$S/vela_$n/$f") || ok=0
+        done
+        if [ $ok = 1 ]; then echo "ok   surfaceSplitByTopology_$n ($(($(ls "$S/of_$n" | wc -l) - 2)) files)"
+        else echo "FAIL surfaceSplitByTopology_$n differs"; fail=1; fi
+    }
+    [ -f "$R/stirrer.stl" ] && sbt stirrer "$R/stirrer.stl" stirrer.stl   # the mixerVessel call
+    [ -f "$R/baffles.stl" ] && sbt baffles "$R/baffles.stl" b.vtk
+    [ -f "$R/vessel.stl" ] && sbt vessel "$R/vessel.stl" v.obj
+    sbt fin "$S/fin.obj" out.obj
+    sbt finStl "$S/fin.obj" out.stl
+    # Must-fail control: VelaCFD splits the surface with a cube face missing.
+    grep -v '^f 1 3 2$' "$S/fin.obj" >"$S/ctl.obj"
+    (cd "$S" && surfaceSplitByTopology fin.obj a.obj >/dev/null 2>&1 && "$BUILD/vela" surfaceSplitByTopology ctl.obj b.obj >/dev/null 2>&1)
+    if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
+        echo "ok   surfaceSplitByTopology_control (must-fail control failed as it should)"
+    else echo "FAIL surfaceSplitByTopology_control: must-fail control passed"; fail=1; fi
     rm -rf "${S:?}"
 fi
 # Runs both zipUpMesh on copies <name>.of / <name>.vela of <dir> (extra

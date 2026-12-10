@@ -1,0 +1,1 @@
+- `vela surfaceSplitByTopology`: split baffle parts and multiply connected parts off a surface, matching OpenFOAM v1912 file names and log.

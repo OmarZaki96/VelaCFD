@@ -1138,4 +1138,152 @@ int runSurfaceAdd(const std::vector<std::string>& argv) {
     return 0;
 }
 
+namespace {
+
+// triSurface::subsetMesh: the included faces in order, their points in
+// order of first use, every region kept.
+TriSurfaceData subsetSurface(const TriSurfaceData& s, const std::vector<char>& include) {
+    TriSurfaceData sub;
+    sub.regionNames = s.regionNames;
+    std::vector<int> map(s.points.size(), -1);
+    for (std::size_t f = 0; f < s.faces.size(); ++f) {
+        if (!include[f]) continue;
+        std::array<int, 3> t{};
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::size_t v = static_cast<std::size_t>(s.faces[f][k]);
+            if (map[v] < 0) {
+                map[v] = static_cast<int>(sub.points.size());
+                sub.points.push_back(s.points[v]);
+            }
+            t[k] = map[v];
+        }
+        sub.faces.push_back(t);
+        sub.region.push_back(s.region[f]);
+    }
+    return sub;
+}
+
+// triSurface::markZones with edges used by more than two faces as borders:
+// zones flood-filled from the lowest unzoned face. Also the addressing.
+int markMultiplyConnectedZones(const TriSurfaceData& s, std::vector<int>& faceZone, PrimitivePatch& pp) {
+    std::vector<std::vector<label>> faces(s.faces.size());
+    for (std::size_t f = 0; f < s.faces.size(); ++f) faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
+    pp = PrimitivePatch(faces);
+    faceZone.assign(s.faces.size(), -1);
+    int zone = 0;
+    for (std::size_t start = 0;; ++zone) {
+        while (start < s.faces.size() && faceZone[start] != -1) ++start;
+        if (start >= s.faces.size()) break;
+        faceZone[start] = zone;
+        std::vector<label> changed{static_cast<label>(start)};
+        while (!changed.empty()) {
+            std::vector<label> next;
+            for (label f : changed)
+                for (label e : pp.faceEdges[static_cast<std::size_t>(f)]) {
+                    const auto& ef = pp.edgeFaces[static_cast<std::size_t>(e)];
+                    if (ef.size() > 2) continue;
+                    for (label g : ef)
+                        if (faceZone[static_cast<std::size_t>(g)] == -1) {
+                            faceZone[static_cast<std::size_t>(g)] = zone;
+                            next.push_back(g);
+                        }
+                }
+            changed.swap(next);
+        }
+    }
+    return zone;
+}
+
+}  // namespace
+
+// `vela surfaceSplitByTopology <input> <output>`: OpenFOAM v1912's
+// surfaceSplitByTopology. Zones are bounded by edges with more than two
+// faces; a zone with an open edge is a baffle part. Up to 10 times, the
+// baffle parts are written to <output base>_bafflePart_<i>.<ext> and
+// removed; the rest is written to <output>, then each of its zones to
+// <output base>_multiplePart_<z>.<ext>.
+int runSurfaceSplitByTopology(const std::vector<std::string>& argv) {
+    constexpr const char* tool = "surfaceSplitByTopology";
+    std::vector<std::string> args;
+    try {
+        for (const std::string& a : argv) {
+            if (a == "-help" || a == "-h" || a == "--help") {
+                std::cout << "Usage: vela surfaceSplitByTopology <input> <output>\n"
+                             "Split the baffle parts and the multiply connected parts off a surface, as\n"
+                             "OpenFOAM's surfaceSplitByTopology does.\n";
+                return 0;
+            }
+            if (a.size() > 1 && a[0] == '-') io::refuse(tool, a + " is not supported yet");
+            args.push_back(a);
+        }
+        if (args.size() != 2) throw std::runtime_error("expected <input> <output> (vela surfaceSplitByTopology -help)");
+        const std::string in = args[0], out = args[1];
+        const std::string ext = surfaceExt(out);
+        if (ext != "obj" && ext != "stl" && ext != "stlb" && ext != "vtk")
+            io::refuse(tool, "writing surface format ." + ext + " is not supported yet");
+        const std::string base = out.substr(0, out.size() - ext.size() - 1);
+        std::cout.precision(6);
+        std::cout << "Reading surface from \"" << in << "\"\n";
+        TriSurfaceData s = readTriSurface(in, tool);
+        std::cout << "Splitting off baffle parts \n";
+        bool anyRemoved = false;
+        int iter = 0;
+        do {
+            anyRemoved = false;
+            std::vector<int> zone;
+            PrimitivePatch pp({});
+            const int nZones = markMultiplyConnectedZones(s, zone, pp);
+            if (nZones < 2) break;
+            std::vector<char> keep(s.faces.size(), 1), baffle(s.faces.size(), 1);
+            for (int z = 0; z < nZones; ++z) {
+                bool keepZone = true;
+                for (std::size_t f = 0; f < s.faces.size() && keepZone; ++f) {
+                    if (zone[f] != z) continue;
+                    for (label e : pp.faceEdges[f])
+                        if (pp.edgeFaces[static_cast<std::size_t>(e)].size() < 2) {
+                            keepZone = false;
+                            anyRemoved = true;
+                            break;
+                        }
+                }
+                for (std::size_t f = 0; f < s.faces.size(); ++f)
+                    if (zone[f] == z) {
+                        keep[f] = keepZone;
+                        baffle[f] = !keepZone;
+                    }
+            }
+            std::cout << "    Iteration " << iter << "\n";
+            const TriSurfaceData bs = subsetSurface(s, baffle);
+            if (!bs.faces.empty()) {
+                const std::string name = base + "_bafflePart_" + std::to_string(iter) + "." + ext;
+                std::cout << "    Writing baffle part to \"" << name << "\"\n";
+                writeTriSurface(bs, name, false, 6);
+            }
+            s = subsetSurface(s, keep);
+            if (iter == 10)
+                std::cout << "--> FOAM Warning : \n    From function int main(int, char**)\n    in file "
+                             "surfaceSplitByTopology.C at line 167\n    Iteration limit of 10reached\n";
+            ++iter;
+        } while (anyRemoved && iter < 10);
+        std::cout << "Writing new surface to \"" << out << "\"\n";
+        writeTriSurface(s, out, false, 6);
+        std::vector<int> zone;
+        PrimitivePatch pp({});
+        const int nZones = markMultiplyConnectedZones(s, zone, pp);
+        std::cout << "Splitting remaining multiply connected parts\n";
+        for (int z = 0; z < nZones; ++z) {
+            std::vector<char> inc(s.faces.size(), 0);
+            for (std::size_t f = 0; f < s.faces.size(); ++f) inc[f] = zone[f] == z;
+            const std::string name = base + "_multiplePart_" + std::to_string(z) + "." + ext;
+            std::cout << "    Writing mulitple part " << z << " to \"" << name << "\"\n";
+            writeTriSurface(subsetSurface(s, inc), name, false, 6);
+        }
+        std::cout << "End\n\n";
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela surfaceSplitByTopology):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
 }  // namespace vela::utilities

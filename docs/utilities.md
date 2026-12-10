@@ -793,6 +793,20 @@ with OpenFOAM's messages. `-points` adds the points of a list file to the
 first surface instead. Validated in the `surfaceAdd` section of
 `tests/utilities/openfoam_validation.sh`.
 
+## surfaceSplitByTopology
+
+```bash
+vela surfaceSplitByTopology <input> <output>
+```
+
+Splits a surface as OpenFOAM's surfaceSplitByTopology does. Zones are bounded
+by edges shared by more than two triangles; a zone with an open edge is a
+baffle part. Up to ten times, the baffle parts are written to
+`<output base>_bafflePart_<i>.<ext>` and removed. The rest is written to
+`<output>`, and each of its zones to `<output base>_multiplePart_<z>.<ext>`,
+with OpenFOAM's log (including its "mulitple" spelling). Validated in the
+`surfaceSplitByTopology` section of `tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSubset
 
 ```bash
