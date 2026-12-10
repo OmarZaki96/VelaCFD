@@ -266,6 +266,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/tet_mesh_converters.cpp
   src/utilities/plot3d_to_foam.cpp
   src/utilities/gambit_to_foam.cpp
+  src/utilities/star4_to_foam.cpp
   src/utilities/refine_hex_mesh.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/extrude_to_region_mesh.cpp

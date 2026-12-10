@@ -57,6 +57,13 @@
 #                 (tests/utilities/make_cfx4_geo.py): every 2-D patch type,
 #                 a repeated patch name, a volume patch, -scale; a patch
 #                 range outside its block refused
+#   star4ToFoam   the nacaAirfoil PROSTAR mesh (examples/resources/geometry;
+#                 -ascii compared; binary meshes give the same checkMesh report)
+#                 and a synthetic mesh (tests/utilities/make_star_mesh.py):
+#                 prisms, a polyhedron, pyramids and tetrahedra, a solid cell
+#                 (-solids), a shell, baffles, a monitoring faceZone, an
+#                 empty region; cyclic regions and existing cellTable files
+#                 refused
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -412,6 +419,49 @@ if selected cfx4ToFoam; then
     sed 's/^\(BLKBDY  *b21  *3  *\)1 1 1 2 1 2/\11 1 1 3 1 2/' "$X/blocks.geo" >"$X/range.geo"
     refused cfx4ToFoam_badRange cfx4ToFoam "$X/range.geo"
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${X:?}"
+fi
+
+if selected star4ToFoam; then
+    S=$WORK/star
+    rm -rf "${S:?}" && mkdir -p "$S"
+    NACA=""
+    for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+        if [ -n "$d" ] && [ -f "$d/resources/geometry/nacaAirfoil/nacaAirfoil.vrt.gz" ]; then NACA=$d/resources/geometry/nacaAirfoil; break; fi
+    done
+    if [ -n "$NACA" ]; then
+        for e in vrt cel bnd; do gunzip -c "$NACA/nacaAirfoil.$e.gz" >"$S/nacaAirfoil.$e"; done
+        conv_pair star4ToFoam_nacaAirfoil pass star4ToFoam "$S/nacaAirfoil" -ascii
+        # Default binary output: checkMesh reports the same on both meshes.
+        ck() {  # dir converter...
+            rm -rf "$1" && cp -r "$BASE" "$1"
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }\nddtSchemes {} gradSchemes {} divSchemes {} laplacianSchemes {} interpolationSchemes {} snGradSchemes {}\n' >"$1/system/fvSchemes"
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }\n' >"$1/system/fvSolution"
+            (cd "$1" && "${@:2}" "$S/nacaAirfoil" >log.conv 2>&1 && grep -q "^ *format *binary" constant/polyMesh/points &&
+                { checkMesh >log.raw 2>&1 || true; } &&
+                grep -vE "^(Build|Arch|Exec|Date|Time|PID|I/O|Case|Host|nProcs|.*ExecutionTime|.*ClockTime)" log.raw >log.check)
+        }
+        if ck "$S/bin.vela" "$BUILD/vela" star4ToFoam && ck "$S/bin.of" star4ToFoam &&
+            grep -q "cells: *40000" "$S/bin.of/log.check" && diff -q "$S/bin.of/log.check" "$S/bin.vela/log.check" >/dev/null; then
+            echo "ok   star4ToFoam_nacaAirfoil_binary"
+        else echo "FAIL star4ToFoam_nacaAirfoil_binary"; fail=1; fi
+    else
+        echo "FAIL star4ToFoam: nacaAirfoil geometry not found"; fail=1
+    fi
+    python3 "$HERE/make_star_mesh.py" "$S/box"
+    python3 "$HERE/make_star_mesh.py" "$S/cyc" cyclic
+    conv_pair star4ToFoam_mixed pass star4ToFoam "$S/box" -ascii
+    conv_pair star4ToFoam_solids pass star4ToFoam "$S/box" -ascii -solids
+    cp "$S/box.cel" "$S/ctl.cel" && cp "$S/box.bnd" "$S/ctl.bnd"
+    awk 'NR == 6 { $2 = $2 + 0.001 } { print }' "$S/box.vrt" >"$S/ctl.vrt"
+    VELA_FILE=$S/ctl conv_pair star4ToFoam_control fail star4ToFoam "$S/box" -ascii
+    refused star4ToFoam_cyclic star4ToFoam "$S/cyc" -ascii
+    rm -rf "$S/old" && cp -r "$BASE" "$S/old" && echo "FoamFile {}" >"$S/old/constant/cellTable"
+    CONV_BASE=$S/old refused star4ToFoam_existingCellTable star4ToFoam "$S/box" -ascii
+    rm -rf "$S/d1" "$S/d2" && cp -r "$BASE" "$S/d1" && cp -r "$BASE" "$S/d2"
+    (cd "$S/d1" && "$BUILD/vela" star4ToFoam "$S/box" >log 2>&1)
+    (cd "$S/d2" && "$BUILD/vela" star4ToFoam "$S/box" >log 2>&1)
+    if diff -r "$S/d1/constant" "$S/d2/constant" >/dev/null; then echo "ok   star4ToFoam_determinism"; else echo "FAIL star4ToFoam_determinism"; fail=1; fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${S:?}"
 fi
 
 if selected ansysToFoam; then

@@ -53,6 +53,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela plot3dToFoam` | plot3dToFoam | done (no collapsed cells) |
 | `vela gambitToFoam` | gambitToFoam | done (3-D linear elements) |
 | `vela cfx4ToFoam` | cfx4ToFoam | done |
+| `vela star4ToFoam` | star4ToFoam | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1855,6 +1856,46 @@ blocks written by `tests/utilities/make_cfx4_geo.py` (one left-handed,
 every 2-D patch type, a repeated name, a volume patch), also with
 `-scale`; a must-fail control scales VelaCFD's copy, and a patch range
 outside its block must be refused.
+
+## star4ToFoam
+
+```bash
+vela star4ToFoam [-case <dir>] [-ascii] [-solids] [-scale <f>] <prefix>
+```
+
+Converts a PROSTAR v4 mesh (`<prefix>.vrt`, `.cel`, `.bnd`) to the same
+`constant/` files as OpenFOAM v1912's star4ToFoam:
+
+- vertices with gaps in their ids; unused vertices are dropped and the
+  rest keep their file order;
+- hexahedra, prisms, pyramids, tetrahedra and polyhedra (shape 255);
+  solid cells only with `-solids`, shells ignored, baffles on internal
+  faces split into the baffle patch;
+- one patch per used boundary region, named `<type>_<region>` in lower
+  case (`symplane`, `baffle`, `monitoring`, ...) and `Default_Boundary_Region`
+  for unlisted faces; empty patches are removed without moving the
+  physical types, so later patches carry the next region's type, as in
+  v1912; monitoring regions become faceZones;
+- `constant/cellTable`, `constant/polyMesh/interfaces`, `origCellId`
+  (binary) and `cellTableId` (ascii) as v1912 writes them, and cellZones
+  when more than one cell table is used;
+- binary output unless `-ascii`; `-scale` is read and ignored, as v1912
+  ignores it.
+
+Refused: STAR-CD cyclic regions, more than one baffle region, monitoring
+faces that are not mesh faces, cells with repeated vertices and an
+existing `constant/cellTable`, `constant/boundaryRegion` or
+`constant/polyMesh/boundary` (v1912 then takes names and types from
+them).
+
+The `star4ToFoam` section of `tests/utilities/mesh_conversion_validation.sh`
+compares the whole `constant/` tree with OpenFOAM's for the nacaAirfoil
+example (`-ascii`) and for a synthetic mesh from
+`tests/utilities/make_star_mesh.py` (mixed shapes, a polyhedron, baffles,
+a monitoring zone, an empty region; also `-solids`); the binary nacaAirfoil
+meshes must give the same checkMesh report, a must-fail control moves one
+vertex in VelaCFD's copy, cyclic regions and an existing cellTable must be
+refused, and two runs must write the same bytes.
 
 ## gambitToFoam
 
