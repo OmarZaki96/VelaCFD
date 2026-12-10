@@ -10,12 +10,14 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "../functionObjects/point_interpolation.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -39,7 +41,8 @@ void isoRhoPhi(const fv::FvContext& ctx, scalar drho, scalar rho2, scalar dt, co
                scalar* out) {
     const fv::FvView v = ctx.view();
     parallel_for(
-        ctx.nFaces(), VELA_LAMBDA(label f) { out[f] = v.active(f) != 0 ? drho * dVf[f] / dt + rho2 * phi[f] : scalar(0); });
+        ctx.nFaces(),
+        VELA_LAMBDA(label f) { out[f] = v.active(f) != 0 ? drho * dVf[f] / dt + rho2 * phi[f] : scalar(0); });
 }
 
 void oneMinusField(fv::volScalarField& out, const fv::volScalarField& a) {
@@ -74,18 +77,20 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     if (lts_) io::refuse("interIsoFoamLTS", "local time stepping (localEuler) is not available in interIsoFoam");
     for (const char* term : {"ddt(rho,U)", "ddt(U)"}) {
         if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
-            io::refuse("interIsoFoamDdt",
-                       case_.fvSchemes().sourceName() + ": ddtSchemes " + term + " must be Euler in interIsoFoam cases");
+            io::refuse("interIsoFoamDdt", case_.fvSchemes().sourceName() + ": ddtSchemes " + term +
+                                              " must be Euler in interIsoFoam cases");
     }
-    if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
-        io::refuse("interIsoFoamCoupled",
-                   "interIsoFoam on decomposed meshes or with coupled (cyclic) patches is not implemented yet");
+    for (const Patch& p : polyMeshRef().patches) {
+        if (p.type != "cyclic" && p.type != "processor" && functionObjects::isCoupledPatchType(p.type))
+            io::refuse("interIsoFoamCoupled", "interIsoFoam with " + p.type + " patches is not implemented yet");
+    }
     readProperties();
     initFields();
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
     setupCorrectPhiAndMotion();
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
+    if (parallel::nRanks() > 1) iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -154,11 +159,26 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
     const PolyMesh& pm = polyMeshRef();
     const std::vector<label>& pf = ctx.mesh().polyFaces();
 
-    // Host copies in PolyMesh numbering.
+    // Host copies in PolyMesh numbering. Coupled faces: the flux of their
+    // internal (ghost) copy, and alphaB = the neighbour (ghost) cell value.
+    const label nIntP = pm.nInternalFaces(), nIntFv = ctx.nInternalFaces(), nCells = ctx.nCells();
     std::vector<scalar> alpha = alpha1_->internalToHost();
-    const std::vector<scalar> alphaB = alpha1_->boundaryToHost();
+    std::vector<scalar> alphaB = alpha1_->boundaryToHost();
     std::vector<Vec3> U = U_->internalToHost();
     std::vector<Vec3> UB = U_->boundaryToHost();
+    const std::vector<scalar> phiFv = phi_->values().toHost();
+    std::vector<scalar> phi(static_cast<std::size_t>(pm.nFaces()), scalar(0));
+    for (std::size_t i = static_cast<std::size_t>(nIntFv); i < phiFv.size(); ++i)
+        phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
+    for (std::size_t i = 0; i < static_cast<std::size_t>(nIntFv); ++i) phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
+    if (nIntFv > nIntP) {
+        alpha1_->updateGhosts();
+        const std::vector<scalar> full = alpha1_->internal().toHost();
+        for (label i = nIntP; i < nIntFv; ++i) {
+            const std::size_t b = static_cast<std::size_t>(pf[static_cast<std::size_t>(i)] - nIntP);
+            alphaB[b] = full[static_cast<std::size_t>(nCells + i - nIntP)];
+        }
+    }
     // U -= fvc::reconstruct(mesh.phi()) on a moving mesh: the cells and
     // the patches that take arithmetic updates (not fixedValue, mixed,
     // directionMixed, slip and the ones derived from them), with the
@@ -180,12 +200,11 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
         }
         for (std::size_t c = 0; c < U.size(); ++c) U[c] = U[c] - rU[c];
         for (std::size_t b = 0; b < UB.size(); ++b) {
-            if (arith[b] != 0) UB[b] = UB[b] - rU[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pm.nInternalFaces()) + b])];
+            if (arith[b] != 0)
+                UB[b] =
+                    UB[b] - rU[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pm.nInternalFaces()) + b])];
         }
     }
-    const std::vector<scalar> phiFv = phi_->values().toHost();
-    std::vector<scalar> phi(static_cast<std::size_t>(pm.nFaces()), scalar(0));
-    for (std::size_t i = 0; i < phiFv.size(); ++i) phi[static_cast<std::size_t>(pf[i])] = phiFv[i];
 
     std::vector<scalar> dVfPoly;
     const fv::IsoAdvection::Stats st = iso_->advect(alpha, alphaB, U, UB, phi, dt, dVfPoly, Vsc0, Vsc);
@@ -193,18 +212,20 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
         // U += fvc::reconstruct(mesh.phi()): U - r + r, as OpenFOAM.
         for (std::size_t c = 0; c < U.size(); ++c) U[c] = U[c] + rU[c];
         for (std::size_t b = 0; b < UB.size(); ++b) {
-            if (arith[b] != 0) UB[b] = UB[b] + rU[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pm.nInternalFaces()) + b])];
+            if (arith[b] != 0)
+                UB[b] =
+                    UB[b] + rU[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pm.nInternalFaces()) + b])];
         }
-        U_->internal().assign(U);
+        U_->setInternal(U);
         U_->boundary().assign(UB);
     }
     log_ << "Number of isoAdvector surface cells = " << st.nSurfaceCells << "\n";
-    log_ << "isoAdvection: Before conservative bounding: min(alpha) = " << num(st.minBefore)
-         << ", max(alpha) = 1 + " << num(st.maxBefore) << "\n";
-    log_ << "isoAdvection: After conservative bounding: min(alpha) = " << num(st.minAfter)
-         << ", max(alpha) = 1 + " << num(st.maxAfter) << "\n";
+    log_ << "isoAdvection: Before conservative bounding: min(alpha) = " << num(st.minBefore) << ", max(alpha) = 1 + "
+         << num(st.maxBefore) << "\n";
+    log_ << "isoAdvection: After conservative bounding: min(alpha) = " << num(st.minAfter) << ", max(alpha) = 1 + "
+         << num(st.maxAfter) << "\n";
 
-    alpha1_->internal().assign(alpha);
+    alpha1_->setInternal(alpha);
     alpha1_->correctBoundaryConditions();
 
     // rhoPhi = (rho1 - rho2) dVf/dt + rho2 phi.

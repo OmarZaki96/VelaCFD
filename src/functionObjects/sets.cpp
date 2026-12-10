@@ -420,7 +420,8 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
         cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
         if (cellPoint_->coupledPoints()) {
             io::notices().approximated(file, scope + "/interpolationScheme",
-                                       "sets: cellPoint point values next to cyclic patches use the cells of "
+                                       "sets: cellPoint point values next to coupled patches (other than translational "
+                                       "cyclics) use the cells of "
                                        "this side only");
         }
     } else if (interp != "cell") {
@@ -1068,7 +1069,8 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
             if (cellPoint_->coupledPoints()) {
                 io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
-                                           "surfaces: point values next to cyclic patches use the cells of this side "
+                                           "surfaces: point values next to coupled patches (other than translational "
+                                           "cyclics) use the cells of this side "
                                            "only");
             }
             if (parallel::nRanks() > 1) {

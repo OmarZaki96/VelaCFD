@@ -21,6 +21,8 @@
 #   skewedSphere         a 3-D box with its interior points moved at random
 #                        (non-planar faces, skewed cells), a setAlphaField
 #                        sphere in a frozen uniform flow, 4 steps
+#   discInConstantFlowCyclicBCs  the frozen-flow tutorial with cyclic
+#                        patches, to 10 s
 #   sloshingTank2D       the moving-mesh tutorial (solidBody SDA), to 0.5 s
 #   damBreakSqueezed     the damBreak tank with its right wall moving in
 #                        (displacementLaplacian, correctPhi, 3 sub-cycles),
@@ -201,6 +203,28 @@ tutorialCase sphereInReversedVortexFlow "$c"
     rm -f log.*
 ) || { echo "skewedSphere set-up failed"; exit 1; }
 cases+=("skewedSphere 0.01 frozen U:(0.6006_0.4004_0.3003)")
+
+# discInConstantFlowCyclicBCs: the tutorial (a disc carried by a uniform
+# frozen flow through a box with two pairs of cyclic patches) to 10 s; the
+# disc crosses both pairs. OpenFOAM's isoAdvector does not exchange the
+# isoface fluxes across cyclics (only across processor patches): each side
+# takes its own outflow flux, the inflow side the upwind value; the point
+# values add both sides of the cyclic.
+c="$WORK/discInConstantFlowCyclicBCs"
+tutorialCase discInConstantFlowCyclicBCs "$c"
+(
+    cd "$c"
+    of setAlphaField > log.setAlphaField 2>&1
+    fd -entry endTime -set 10 system/controlDict
+    fd -entry writeInterval -set 10 system/controlDict
+    # Frozen flow: OpenFOAM reads neither p_rgh's solver nor these.
+    for k in nAlphaCorr MULESCorr nLimiterIter solver smoother tolerance relTol; do
+        fd -entry "$(iso $k)" -remove system/fvSolution
+    done
+    fd -entry solvers/p_rgh -remove system/fvSolution
+    rm -f log.*
+) || { echo "discInConstantFlowCyclicBCs set-up failed"; exit 1; }
+cases+=("discInConstantFlowCyclicBCs 10 frozen U:(-0.2002_0_-0.05005)")
 
 # Moving meshes. sloshingTank2D: the tutorial (m4 blockMesh, solidBody SDA
 # roll/heave/sway, 3 alpha sub-cycles, correctPhi off) to 0.5 s. The tilted

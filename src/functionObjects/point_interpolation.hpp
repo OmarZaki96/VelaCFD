@@ -54,9 +54,9 @@ public:
                w.w[3] * pointValues[static_cast<std::size_t>(w.p[2])];
     }
 
-    // True when some point values miss contributions from across a cyclic
-    // patch, which this implementation does not add (processor patches are
-    // handled).
+    // True when some point values miss contributions from across a coupled
+    // patch other than processor and translational cyclic patches, which
+    // this implementation does not add.
     bool coupledPoints() const { return coupledPoints_; }
 
     const MeshGeometry& geometry() const { return geo_; }
@@ -74,6 +74,12 @@ private:
     bool coupledPoints_ = false;
     label nShared_ = 0;               // points shared with other processors
     std::vector<label> sharedEntry_;  // per point: entry among them, or -1
+    // Translational cyclic patches (owner sides, in patch order): matched
+    // point pairs. OpenFOAM's cyclicPointPatchField::swapAddSeparated adds
+    // each side's value to the other, patch by patch.
+    std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;
+    template <class T>
+    void addCyclic(std::vector<T>& v) const;
 };
 
 // Whether a patch type couples its faces to other cells (no patch values

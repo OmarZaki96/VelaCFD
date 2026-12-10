@@ -72,6 +72,39 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
         }
     }
 
+    // Matched points of translational cyclic patches (OpenFOAM
+    // cyclicPolyPatch::coupledPoints: face i of one side against face i of
+    // the other, vertex j against vertex (n - j) % n), for the owner side
+    // (the patch listed first). Patch points keep their patch values.
+    std::vector<char> cyclicPoint(sz(nPoints), 0);
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& p = mesh.patches[pi];
+        if (p.type != "cyclic" || p.coupling.transform == "rotational") continue;
+        std::size_t ni = mesh.patches.size();
+        for (std::size_t k = 0; k < mesh.patches.size(); ++k)
+            if (mesh.patches[k].name == p.coupling.neighbourPatch) ni = k;
+        if (ni == mesh.patches.size() || ni < pi) continue;
+        const Patch& n = mesh.patches[ni];
+        if (n.size != p.size) continue;
+        std::vector<std::pair<label, label>> pairs;
+        std::vector<char> seen(sz(nPoints), 0);
+        for (label i = 0; i < p.size; ++i) {
+            const label fa = p.start + i, fb = n.start + i;
+            const label na = mesh.faceSize(fa), nb = mesh.faceSize(fb);
+            if (na != nb) continue;
+            const label* va = mesh.face(fa);
+            const label* vb = mesh.face(fb);
+            for (label j = 0; j < na; ++j) {
+                const label a = va[j], b = vb[(na - j) % na];
+                if (seen[sz(a)]) continue;
+                seen[sz(a)] = 1;
+                pairs.emplace_back(a, b);
+                cyclicPoint[sz(a)] = cyclicPoint[sz(b)] = 1;
+            }
+        }
+        cyclicPairs_.push_back(std::move(pairs));
+    }
+
     // Sources of every point: the boundary faces of patch points, else the
     // cells around the point.
     std::vector<std::vector<label>> src(sz(nPoints));
@@ -95,7 +128,7 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
         auto& s = src[sz(p)];
         std::sort(s.begin(), s.end());
         s.erase(std::unique(s.begin(), s.end()), s.end());
-        if (!patchPoint[sz(p)] && coupledPoint[sz(p)]) coupledPoints_ = true;
+        if (!patchPoint[sz(p)] && coupledPoint[sz(p)] && !cyclicPoint[sz(p)]) coupledPoints_ = true;
         const Vec3 x = mesh.points[sz(p)];
         for (label k : s) {
             const Vec3 c = k >= 0 ? geo_.cellCentres[sz(k)] : geo_.faceCentres[sz(nInt - k - 1)];
@@ -105,6 +138,15 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
         }
         pointOffsets_[sz(p) + 1] = static_cast<label>(pointSources_.size());
     }
+    // Patch points take no contributions across cyclics.
+    for (auto& pairs : cyclicPairs_) {
+        pairs.erase(std::remove_if(pairs.begin(), pairs.end(),
+                                   [&](const std::pair<label, label>& q) {
+                                       return patchPoint[sz(q.first)] || patchPoint[sz(q.second)];
+                                   }),
+                    pairs.end());
+    }
+    addCyclic(sums);
     if (nShared_ > 0) {
         std::vector<scalar> shared(sz(nShared_), 0);
         for (label p = 0; p < nPoints; ++p) {
@@ -138,6 +180,21 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
 }
 
 template <class T>
+void CellPointInterpolation::addCyclic(std::vector<T>& v) const {
+    for (const auto& pairs : cyclicPairs_) {
+        std::vector<T> a(pairs.size()), b(pairs.size());
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            a[i] = v[static_cast<std::size_t>(pairs[i].first)];
+            b[i] = v[static_cast<std::size_t>(pairs[i].second)];
+        }
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            v[static_cast<std::size_t>(pairs[i].first)] = a[i] + b[i];
+            v[static_cast<std::size_t>(pairs[i].second)] = b[i] + a[i];
+        }
+    }
+}
+
+template <class T>
 std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellValues,
                                                    const std::vector<T>& boundaryValues) const {
     const label nPoints = mesh_.nPoints();
@@ -153,6 +210,7 @@ std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellVal
         }
         out[static_cast<std::size_t>(p)] = v;
     }
+    addCyclic(out);
     if (nShared_ > 0) {
         // Add the other processors' parts of shared points (collective).
         constexpr int nc = sizeof(T) / sizeof(scalar);
