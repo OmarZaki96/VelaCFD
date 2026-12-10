@@ -93,16 +93,16 @@ private:
 class EnergyTransport : public FunctionObject {
 public:
     EnergyTransport(Host& host, std::string name, const io::Dictionary& dict);
+    // Multiphase form (phaseThermos, mass flux phi): rho Cp from the
+    // mixture density and the phase-fraction-weighted Cp. Public only
+    // because nvcc device lambdas cannot sit in private members.
+    fv::volScalarField mixtureCp() const;
+    void executeMultiphase();
     std::string type() const override { return "energyTransport"; }
     void execute() override;
     std::vector<io::FieldData> writeData() const override;
 
 private:
-    // Multiphase form (phaseThermos, mass flux phi): rho Cp from the
-    // mixture density and the phase-fraction-weighted Cp.
-    fv::volScalarField mixtureCp() const;
-    void executeMultiphase();
-
     std::string fieldName_, phiName_, schemesField_, rhoName_;
     io::FieldData data_;
     std::unique_ptr<fv::volScalarField> s_;
