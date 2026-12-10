@@ -810,6 +810,27 @@ coincident split points or never stops are refused. The log and the
 written surface match OpenFOAM's. Validated in the `surfaceClean` section
 of `tests/utilities/openfoam_validation.sh`.
 
+## surfaceToPatch
+
+```bash
+vela surfaceToPatch [-case <dir>] [-faceSet <name>] [-tol <fraction>] <surface>
+```
+
+Gives every boundary face (or every face of the faceSet) the patch named
+after the region of the nearest triangle of the surface, as OpenFOAM's
+surfaceToPatch does: the triangles are split into two bins by the
+direction of their normals, each searched (in OpenFOAM's octree order) for
+the nearest triangle within `tol` (default 1e-3) of the mesh's
+bounding-box span, and the two candidates are chosen between as OpenFOAM
+does (including its integer-truncated distances). Patches missing from the
+mesh are added as type `patch`; faces out of reach are written to the
+faceSet `unmatchedFaces`; when anything changed the mesh goes to start +
+deltaT with the boundary faces regrouped by patch and face zones
+renumbered. Meshes in time directories, coupled patches, `-region` and
+single-precision builds are refused. The log and every written file match
+OpenFOAM's. Validated in the `surfaceToPatch` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## surfaceSplitByTopology
 
 ```bash

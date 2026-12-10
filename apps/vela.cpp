@@ -55,6 +55,7 @@
 #include "vela/utilities/chemkin_to_foam.hpp"
 #include "vela/utilities/collapse_edges.hpp"
 #include "vela/utilities/combine_patch_faces.hpp"
+#include "vela/utilities/surface_to_patch.hpp"
 #include "vela/utilities/create_baffles.hpp"
 #include "vela/utilities/create_box_turb.hpp"
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
@@ -380,6 +381,7 @@ void printHelp() {
               << "  zipUpMesh        close cells with hanging vertices\n"
               << "  surfaceSubset    faces of a surface picked by a surfaceSubsetDict\n"
               << "  surfaceAdd       add two surfaces, merging common points\n"
+              << "  surfaceToPatch   give boundary faces the patch of the nearest surface region\n"
               << "  surfaceClean     collapse short edges and sliver triangles of a surface\n"
               << "  surfaceSplitByTopology  split baffle and multiply connected parts off a surface\n"
               << "  surfaceLambdaMuSmooth  lambda/mu (Taubin) smoothing of a surface\n"
@@ -532,6 +534,8 @@ int main(int argc, char** argv) {
         return utilities::runZipUpMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceLambdaMuSmooth")
         return utilities::runSurfaceLambdaMuSmooth(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceToPatch")
+        return utilities::runSurfaceToPatch(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceClean")
         return utilities::runSurfaceClean(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitByTopology")

@@ -127,6 +127,11 @@
 #                 jittered grids with short edges and slivers (OBJ, STL,
 #                 VTK, -scale, -noClean) and the flange STL; cases where
 #                 OpenFOAM aborts or never stops are refused; control
+#   surfaceToPatch `vela surfaceToPatch` against surfaceToPatch: log and trees
+#                 for a walled box with box surfaces (new and reused patches,
+#                 shifted/shrunk surfaces, -tol, OBJ groups both ways round,
+#                 binary with -faceSet and a faceZone) and the flange
+#                 snappyHexMesh mesh with its surface; -region refused; control
 #   surfaceSplitByTopology  `vela surfaceSplitByTopology` against OpenFOAM:
 #                 log and every part file for the mixerVessel stirrer
 #                 (tutorial call), baffles, vessel and a cube with a fin
@@ -3456,6 +3461,120 @@ EOF
     if ! cmp -s <(grep -v '^# Wavefront\|^o ' "$S/a.obj") <(grep -v '^# Wavefront\|^o ' "$S/b.obj"); then
         echo "ok   surfaceClean_control (must-fail control failed as it should)"
     else echo "FAIL surfaceClean_control: must-fail control passed"; fail=1; fi
+    rm -rf "${S:?}"
+fi
+
+if selected surfaceToPatch; then
+    S=$WORK/stp-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # A walled 4x4x4 box (cavity's blockMeshDict).
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/box"
+    sed -i 's/(20 20 1)/(4 4 4)/; s/type empty;/type wall;/' "$S/box/system/blockMeshDict"
+    (cd "$S/box" && blockMesh >/dev/null 2>&1)
+    # Box surfaces: one region per side (STL), named after the mesh patches,
+    # shifted, shrunk (faces out of reach), and OBJs with two groups,
+    # inward and outward.
+    python3 - "$S/box" <<'EOF'
+import sys
+d = sys.argv[1]
+def sides(x0, y0, z0, x1, y1, z1):
+    P = lambda i, j, k: ((x0, x1)[i], (y0, y1)[j], (z0, z1)[k])
+    return [[P(0, 0, 0), P(0, 0, 1), P(0, 1, 1), P(0, 1, 0)], [P(1, 0, 0), P(1, 1, 0), P(1, 1, 1), P(1, 0, 1)],
+            [P(0, 0, 0), P(1, 0, 0), P(1, 0, 1), P(0, 0, 1)], [P(0, 1, 0), P(0, 1, 1), P(1, 1, 1), P(1, 1, 0)],
+            [P(0, 0, 0), P(0, 1, 0), P(1, 1, 0), P(1, 0, 0)], [P(0, 0, 1), P(1, 0, 1), P(1, 1, 1), P(0, 1, 1)]]
+def stl(name, box, names=('xmin', 'xmax', 'ymin', 'ymax', 'zmin', 'zmax')):
+    with open(d + '/' + name, 'w') as f:
+        for n, s in zip(names, sides(*box)):
+            f.write('solid %s\n' % n)
+            for t in ((s[0], s[1], s[2]), (s[0], s[2], s[3])):
+                f.write(' facet normal 0 0 0\n  outer loop\n')
+                for p in t:
+                    f.write('   vertex %.9g %.9g %.9g\n' % p)
+                f.write('  endloop\n endfacet\n')
+            f.write('endsolid %s\n' % n)
+def obj(name, flip):
+    with open(d + '/' + name, 'w') as f:
+        ss = sides(0, 0, 0, 0.1, 0.1, 0.01)
+        for s in ss:
+            for p in s:
+                f.write('v %g %g %g\n' % p)
+        for k in range(6):
+            f.write('g %s\n' % ('sideA' if k < 3 else 'sideB'))
+            a = 4 * k + 1
+            for t in ((a, a + 1, a + 2), (a, a + 2, a + 3)):
+                if flip:
+                    t = (t[0], t[2], t[1])
+                f.write('f %d %d %d\n' % t)
+stl('box.stl', (0, 0, 0, 0.1, 0.1, 0.01))
+stl('named.stl', (0, 0, 0, 0.1, 0.1, 0.01), ('fixedWalls', 'fixedWalls', 'fixedWalls', 'movingWall', 'frontAndBack', 'frontAndBack'))
+stl('off.stl', (0.00005, 0, 0, 0.1, 0.1, 0.01))
+stl('far.stl', (0.001, 0.001, 0, 0.099, 0.1, 0.01))
+stl('boxChanged.stl', (0, 0, 0, 0.1, 0.1, 0.01), ('xmin', 'xmax', 'ymin', 'ymax', 'zmax', 'zmin'))
+obj('flip.obj', True)
+obj('half.obj', False)
+EOF
+    # ... binary, with a faceSet (half of fixedWalls) and a faceZone on it.
+    cp -r "$S/box" "$S/boxBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/boxBinary/system/controlDict"
+    cat >"$S/boxBinary/system/topoSetDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name fs; type faceSet; action new; source patchToFace; patch fixedWalls; }
+ { name fs; type faceSet; action subset; source boxToFace; box (-1 -1 -1) (0.05 1 1); }
+ { name fz; type faceZoneSet; action new; source setToFaceZone; faceSet fs; }
+);
+EOF
+    (cd "$S/boxBinary" && topoSet >/dev/null 2>&1)
+    # The flange snappyHexMesh tutorial mesh and its four-region surface.
+    cp -r "$TUT/mesh/snappyHexMesh/flange" "$S/flange"
+    cp "$TUT/resources/geometry/flange.stl.gz" "$S/flange/constant/triSurface/"
+    (cd "$S/flange" && blockMesh >/dev/null 2>&1 && surfaceFeatureExtract >/dev/null 2>&1 &&
+        snappyHexMesh -overwrite >/dev/null 2>&1 && zcat constant/triSurface/flange.stl.gz >flange.stl)
+    stp_ok=0
+    stp() {  # expect(pass|refuse|control) name case args... (control: VelaCFD reads boxChanged.stl)
+        local expect=$1 n=$2 c=$3
+        shift 3
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$c" "$S/vela/$n"
+        local rc=0
+        if [ "$expect" = control ]; then
+            (cd "$S/vela/$n" && "$BUILD/vela" surfaceToPatch boxChanged.stl >../$n.log 2>&1) || rc=$?
+        else
+            (cd "$S/vela/$n" && "$BUILD/vela" surfaceToPatch "$@" >../$n.log 2>&1) || rc=$?
+        fi
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   surfaceToPatch_$n (refused: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL surfaceToPatch_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of/$n" && surfaceToPatch "$@" >../$n.log 2>&1) || { echo "FAIL surfaceToPatch_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc != 0 ]; then echo "FAIL surfaceToPatch_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1 res
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log") "$S/vela/$n.log" >/dev/null || ok=0
+        res=$(python3 "$HERE/compare_trees.py" "$S/of/$n" "$S/vela/$n") || ok=0
+        if [ "$expect" = control ]; then
+            if [ $ok = 0 ]; then echo "ok   surfaceToPatch_$n (must-fail control failed as it should)"
+            else echo "FAIL surfaceToPatch_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then stp_ok=$((stp_ok + 1))
+        else echo "$res" | head -5; echo "FAIL surfaceToPatch_$n ($*) differs"; fail=1; fi
+    }
+    stp pass box box box.stl
+    stp pass named box named.stl
+    stp pass off box off.stl
+    stp pass far box far.stl
+    stp pass farTol box far.stl -tol 0.05
+    stp pass flip box flip.obj -tol 0.2
+    stp pass half box half.obj
+    stp pass wide box box.stl -tol 0.5
+    stp pass faceSet boxBinary box.stl -faceSet fs
+    stp pass faceSetFlip boxBinary flip.obj -faceSet fs -tol 0.2
+    stp pass binary boxBinary box.stl
+    stp pass flange flange flange.stl
+    stp pass flangeTol flange flange.stl -tol 0.01
+    stp pass flangeWide flange flange.stl -tol 0.5
+    echo "ok   surfaceToPatch: $stp_ok repatchings identical"
+    stp refuse region box box.stl -region other
+    stp control control box box.stl
     rm -rf "${S:?}"
 fi
 

@@ -294,6 +294,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/pdr_mesh.cpp
   src/utilities/collapse_edges.cpp
   src/utilities/combine_patch_faces.cpp
+  src/utilities/surface_to_patch.cpp
   src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
