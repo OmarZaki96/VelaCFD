@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "vela/fv/mules.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -98,6 +99,9 @@ public:
     virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
 
 protected:
+    // overInterDyMFoam (OverInterSolver): the same set-up on a
+    // dynamicOversetFvMesh.
+    InterSolver(const std::string& caseDir, std::ostream& log, bool overset);
     // For a derived solver that reads its own phase properties and fields:
     // only the common set-up (support checks) runs here.
     struct DeferSetup {
@@ -204,6 +208,40 @@ protected:
     // The per-cell 1/deltaT of the alpha equation, or null without LTS.
     const scalar* alphaRDeltaT() const;
     bool restartAlphaPhi_ = false;
+
+    // Overset (overInterDyMFoam): the interpolation, cellMask (0 in hole
+    // cells, current and previous step's), interpolatedCells (0 in
+    // interpolated cells).
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_;
+    bool masksSet_ = false;
+};
+
+// overInterDyMFoam: interFoam on overset meshes (dynamicOversetFvMesh).
+class OverInterSolver : public InterSolver {
+public:
+    OverInterSolver(const std::string& caseDir, std::ostream& log);
+    void step() override;
+    // Building blocks (public for nvcc's device lambdas).
+    // The overset updates after mesh.update() on the first outer corrector;
+    void updateOverset();
+    void correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
+                      Array<scalar>& divU) override;
+    // CourantNo.H / alphaCourantNo.H: surfaceSum(|localMin(cellMask) phi|),
+    // a field whose evaluation interpolates the acceptor cells.
+    void courantNumber(scalar& mean, scalar& max) const override;
+    void alphaCourantNumber(scalar& mean, scalar& max) const override;
+    Array<scalar> maskedFluxSum() const;
+
+protected:
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    Array<scalar> divRhoPhi_;
+    bool firstOversetUpdate_ = true;
+    std::unique_ptr<fv::volScalarField> lastRAU_;  // rAU of the last corrector at a write time
 };
 
 }  // namespace vela::solvers

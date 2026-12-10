@@ -134,6 +134,9 @@ public:
     // deltaCoeffs, which fvc operators use directly; conditions for which
     // that is not the snGrad (wedge) return false and provide snGrad().
     virtual bool snGradFromValue() const { return true; }
+    // True if the snGrad is zero whatever the face values (zeroGradient):
+    // the boundary gradient is then the cell gradient minus its normal part.
+    virtual bool snGradZero() const { return false; }
     // Writes the snGrad of this patch's faces into out[boundary face].
     virtual void snGrad(const T* /*internal*/, T* /*out*/) const {}
 
@@ -254,11 +257,13 @@ public:
         // is zero (seen by a gradient taken before the first update).
         if (fromFile_ && !fluxSeen_ && plainFlux()) return false;
         if (mapped_) return false;
-        // overset (zeroGradient): snGrad is zero even while the face value
-        // is stale (interpolated cells updated after the last evaluation).
-        if (kind_ == Kind::zeroGradient && type() == "overset") return false;
+        // zeroGradient (and overset): snGrad is zero even while the face
+        // value is stale, e.g. on a zeroGradient patch of an overset zone
+        // after the mesh update interpolated its cells again.
+        if (kind_ == Kind::zeroGradient) return false;
         return kind_ != Kind::fixedGradient || typeid(*this) != typeid(MixedPatchField<T>);
     }
+    bool snGradZero() const override { return kind_ == Kind::zeroGradient; }
     void snGrad(const T* internal, T* out) const override;
     // Only the plain class (derived conditions override evaluate or read
     // other data in updateCoeffs).

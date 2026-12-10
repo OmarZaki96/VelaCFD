@@ -305,6 +305,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    ctx_->setFaceZones(&case_.meshExtras().faceZones);
     if (!procPatches.empty()) {
         ctx_->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
                                    procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),
