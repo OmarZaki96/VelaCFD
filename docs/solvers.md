@@ -76,8 +76,8 @@ solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam` and
 their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPorousSimpleFoam`, `rhoPimpleFoam`,
 `rhoPimpleAdiabaticFoam`, `sonicFoam`, `sonicLiquidFoam` and `rhoCentralFoam` with the compressible solvers
 ([compressible.md](compressible.md)), `reactingFoam` and `rhoReactingFoam` with the
-multi-species solver ([combustion.md](combustion.md)), `compressibleInterFoam` with the
-compressible two-phase solver
+multi-species solver ([combustion.md](combustion.md)), `compressibleInterFoam` and
+`compressibleInterFilmFoam` with the compressible two-phase solver
 ([multiphase.md](multiphase.md#compressibleinterfoam-cases)),
 `interPhaseChangeFoam` with the cavitation solver
 ([multiphase.md](multiphase.md#interphasechangefoam-cases)),
