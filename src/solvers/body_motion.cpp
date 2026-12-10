@@ -17,7 +17,8 @@ namespace bodymotion {
 void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,
                       double outerDistance, const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
                       const std::string& startTime, const std::string& what) {
-    // Points: the motion scale from the distance to the nearest patch point.
+    // Points: the motion scale from the distance to the body patches (a
+    // point-edge wave in serial runs, the nearest patch point when decomposed).
     this->points0 = points0;
     for (const std::string& n : patches) {
         label id = -1;
@@ -77,8 +78,18 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     scale.assign(points0.size(), 0.0);
     const double di = innerDistance, dO = outerDistance;
     const double pi = 3.14159265358979323846;
+    // Serial runs: OpenFOAM's point-edge wave distance (not always the exact
+    // nearest body point; up to ~1% of outerDistance apart on snapped meshes).
+    std::vector<scalar> wave;
+    if (parallel::nRanks() == 1) wave = pointEdgeWaveDistance(mesh, patches, &points0);
     for (std::size_t i = 0; i < points0.size(); ++i) {
         if (!reached[i]) continue;
+        if (!wave.empty()) {
+            const double dist = wave[i];
+            const double lin = std::min(std::max((dO - dist) / (dO - di), 0.0), 1.0);
+            scale[i] = std::min(std::max(0.5 - 0.5 * std::cos(lin * pi), 0.0), 1.0);
+            continue;
+        }
         const Vec3& p = points0[i];
         // Lower bound of the distance from the bounding box: skip far points.
         const double bx = std::max({double(lo.x - p.x), 0.0, double(p.x - hi.x)});
@@ -127,11 +138,12 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
                 fixedPoint[q] = 1;
                 if (!v.empty()) fixedValue[q] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
             }
-        } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor") {
+        } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor" &&
+                   pd.type != "empty") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
                                           " is not supported with " + what +
                                           " yet (fixedValue, "
-                                          "calculated and zeroGradient are)");
+                                          "calculated, zeroGradient and empty are)");
         }
     }
     points = points0;

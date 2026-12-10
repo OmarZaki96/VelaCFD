@@ -12,6 +12,7 @@
 #include <type_traits>
 #include <unordered_map>
 
+#include "body_motion_detail.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fvc.hpp"
@@ -127,6 +128,8 @@ struct Diffusivity {
     }
 };
 
+}  // namespace
+
 // Distance from every point to the nearest point of the listed patches, by
 // a point-edge wave (OpenFOAM PointEdgeWave of pointEdgePoint): seeded with
 // the patches' points (in patch order, each patch's points in the order its
@@ -134,7 +137,8 @@ struct Diffusivity {
 // centre) and edges -> points, an origin only taken over when it is more
 // than 1% nearer. Like OpenFOAM's, the result is not always the exact
 // nearest patch point.
-std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches) {
+std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
+                                          const std::vector<Vec3>* points) {
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
     for (label f = 0; f < mesh.nFaces(); ++f) {
@@ -178,7 +182,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
         }
     };
-    const std::vector<Vec3>& X = mesh.points;
+    const std::vector<Vec3>& X = points ? *points : mesh.points;
     std::vector<Info> pInfo(static_cast<std::size_t>(nP)), eInfo(edges.size());
     std::vector<char> pChanged(static_cast<std::size_t>(nP), 0), eChanged(edges.size(), 0);
     std::vector<label> changedPoints, changedEdges;
@@ -225,6 +229,8 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
     for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : kGreat;
     return d;
 }
+
+namespace {
 
 Diffusivity parseDiffusivity(const io::TokenList& t, std::size_t& i, const std::string& where,
                              const std::vector<Patch>& patches) {

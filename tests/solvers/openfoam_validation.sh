@@ -61,7 +61,7 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=()
+declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=() bodyTolerance=()
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -1697,6 +1697,15 @@ fd -entry writeInterval -set 20 "$c/system/controlDict"
 fd -entry writeFormat -set ascii "$c/system/controlDict"
 cases+=("movingCone pimpleFoam velaPimple 0.0001 U p phi meshPhi cellMotionUx pointMotionUx")
 tolerance[movingCone]=1e-8
+# moveDynamicMesh (the mesh motion alone, no flow) on the same case: the
+# motion solver's non-Final settings, meshPhi, the points. (Its must-fail
+# control scales the directional diffusivity.)
+c=$WORK/movingConeMoveDynamicMesh
+newCase "$WORK/movingCone" "$c"
+fd -entry application -set moveDynamicMesh "$c/system/controlDict"
+for k in p pFinal U UFinal '"pcorr.*"'; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+cases+=("movingConeMoveDynamicMesh moveDynamicMesh velaPimple 0.0001 meshPhi cellMotionUx pointMotionUx")
+tolerance[movingConeMoveDynamicMesh]=1e-10
 # Every turbulence model on a moving (deforming) mesh: a 2-D channel
 # (inlet 1 m/s, nu 1e-4) whose top wall moves down at 0.05 m/s, the points
 # moved by displacementLaplacian, with uniform turbulence start fields
@@ -2409,6 +2418,39 @@ sixDoFCase sixDoFAxisConstraintCrankNicolson "solver { type CrankNicolson; voc 0
 restartGate sixDoFRestart sixDoFSymplectic 0.025 0.05 Uf pointDisplacement
 tolerance[sixDoFRestart]=1e-9
 
+# The wingMotion2D tutorial (sixDoF wing on a snapped, extruded 2-D mesh,
+# kOmegaSST, line + axis constraints, a zero-length linear spring and an
+# axial angular spring) from uniform fields instead of the tutorial's
+# simpleFoam start. It covers the v1912 motion scale from a point-edge wave
+# distance (not the exact nearest wing point), `empty` point patches, the
+# partly moving points' unnormalised quaternion power (the initial
+# orientation is not exactly orthonormal) and pFinal on the last corrector
+# of every outer iteration. 20 fixed steps: the tutorial's adjustable step
+# exceeds Co 1 on this start and amplifies round-off.
+wm="$WORK/wingMotion2D"
+rm -rf "$wm" "$WORK/wingMotionPrep"
+cp -r "$TUT/incompressible/pimpleFoam/RAS/wingMotion" "$WORK/wingMotionPrep"
+(cd "$WORK/wingMotionPrep/wingMotion_snappyHexMesh" && blockMesh > log.blockMesh 2>&1 && snappyHexMesh -overwrite > log.snappyHexMesh 2>&1) &&
+    (cd "$WORK/wingMotionPrep/wingMotion2D_simpleFoam" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1) ||
+    { echo "wingMotion2D: mesh generation failed"; exit 1; }
+cp -r "$WORK/wingMotionPrep/wingMotion2D_pimpleFoam" "$wm"
+rm -rf "$wm/constant/polyMesh" && cp -r "$WORK/wingMotionPrep/wingMotion2D_simpleFoam/constant/polyMesh" "$wm/constant/"
+cp -r "$wm/0.orig" "$wm/0"
+tight "$wm" '"pcorr.*"' p pFinal '"(U|k|omega)"' '"(U|k|omega)Final"'
+fd -entry functions -remove "$wm/system/controlDict"
+fd -entry adjustTimeStep -set no "$wm/system/controlDict"
+fd -entry deltaT -set 2e-6 "$wm/system/controlDict"
+fd -entry endTime -set 4e-5 "$wm/system/controlDict"
+fd -entry writeControl -set timeStep "$wm/system/controlDict"
+fd -entry writeInterval -set 20 "$wm/system/controlDict"
+fd -entry writePrecision -set 16 "$wm/system/controlDict"
+# (sed: foamDictionary would rewrite the orientation with 6 digits.)
+sed -i '/^updateControl/d; /^updateInterval/d' "$wm/constant/dynamicMeshDict"
+cases+=("wingMotion2D pimpleFoam velaPimple 4e-05 U p phi k omega meshPhi pointDisplacement")
+tolerance[wingMotion2D]=2e-8
+# The fluid torque (in the body state) cancels large pressures: 2e-7.
+bodyTolerance[wingMotion2D]=1e-6
+
 # rigidBodyMotion with pimpleFoam: the same box as a rigid body on a chain
 # of joints (rhoInf, which v1912 reads from the top level of
 # dynamicMeshDict). Newmark: a cuboid on Px, Pz and Rzyx joints with relaxed
@@ -2813,7 +2855,7 @@ for entry in "${cases[@]}"; do
         python3 "$HERE/compare_zones.py" "$v" "$c" ${zoneCheck[$name]} || fail=1
     fi
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
-        python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
+        python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "${bodyTolerance[$name]:-$tol}" || fail=1
     fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)

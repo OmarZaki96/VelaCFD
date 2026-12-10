@@ -162,6 +162,10 @@ merged
     CHECK(d.subDict("sub").subDict("inner").path() == "sub/inner");
 
     CHECK(throwsParseError([] { parseDictionary("a $nothing;", "x"); }, "undefined variable $nothing"));
+    // An undefined dictionary-merge entry is skipped, as OpenFOAM v1912 does.
+    const Dictionary m = parseDictionary("s { $nothing; b 1; }", "x");
+    CHECK(m.subDict("s").get<label>("b") == 1);
+    CHECK(m.subDict("s").size() == 1);
 }
 
 static void testDirectives() {

@@ -1,0 +1,2 @@
+- sixDoFRigidBodyMotion: the motion scale uses OpenFOAM's point-edge wave distance from the body patches (serial runs), partly moving points follow v1912's unnormalised quaternion power, zero-length linear springs no longer give NaN, and `empty` point patches are accepted, so the wingMotion2D tutorial runs and matches v1912 (new gate).
+- Dictionaries: an undefined `$name;` merge entry is skipped, as in v1912 (an undefined value `$name` stays an error).

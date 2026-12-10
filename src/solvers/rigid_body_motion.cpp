@@ -360,7 +360,7 @@ Vn RigidBodyMotion::dynamics(const Vn& q, const Vn& qd, const std::vector<V>& F,
             const V va = pointVelocity(b, xa);
             const V d = vsub(xa, rs.anchor);
             const double L = vmag(d);
-            const V e = vscale(1 / L, d);
+            const V e = vscale(1 / (L + 1e-300), d);  // OpenFOAM: r/(mag(r) + VSMALL)
             addForce(b, xa, vsub(vscale(-rs.stiffness * (L - rs.restLength), e), vscale(rs.damping * vdot(va, e), e)));
         } else if (rs.type == "linearDamper") {
             // v1912: the velocity of the body origin, applied there.

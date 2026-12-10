@@ -57,6 +57,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
+| `vela` | `moveDynamicMesh` | the mesh motion of `constant/dynamicMeshDict` alone (no flow): points, `meshPhi` and the motion solver's fields; see [Moving meshes](#moving-meshes) | `PIMPLE` (not read) |
 | `vela` | `electrostaticFoam` | electric potential `phi` and space-charge density `rho`; see [electromagnetics.md](electromagnetics.md) | none |
 | `vela` | `mhdFoam` | laminar magnetohydrodynamics: PISO with the Lorentz force plus the magnetic induction `B` and its flux pressure `pB`; see [electromagnetics.md](electromagnetics.md) | `PISO`, `BPISO` |
 | `vela` | `magneticFoam` | magnetic field of permanent magnets (faceZones): one potential solve, then `H` and `B`; see [electromagnetics.md](electromagnetics.md) | `SIMPLE` |
@@ -529,6 +530,19 @@ functions, the `CrankNicolson`
 time scheme and `cyclicACMI` patches on a moving mesh,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
+
+### moveDynamicMesh
+
+`vela moveDynamicMesh` (application `moveDynamicMesh`) moves the mesh of
+`constant/dynamicMeshDict` over the run's times without solving any flow,
+as OpenFOAM v1912's utility does, and writes `<time>/polyMesh/points`,
+`meshPhi` and the motion solver's cell and point fields. The motion
+solver's equations take their non-`Final` settings (the move happens
+outside the PIMPLE loop). Motions that need a flow (sixDoF and rigid
+bodies, lists of motion solvers, `interfaceTrackingFvMesh`) and adaptive
+refinement are refused. `-checkAMI` is accepted; the AMI weight files are
+not written. Validation: movingConeMoveDynamicMesh in
+tests/solvers/openfoam_validation.sh (2e-11).
 
 ## Adaptive mesh refinement
 

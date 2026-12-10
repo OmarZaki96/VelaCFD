@@ -124,7 +124,7 @@ struct SixDoFMotion::Impl {
                 const V att = transformInitial(r.refAttachment);
                 const V d = vsub(att, r.anchor);
                 const double L = vmag(d);
-                const V e = vscale(1 / L, d);
+                const V e = vscale(1 / (L + 1e-300), d);  // OpenFOAM: r/(mag(r) + VSMALL)
                 const V va = vadd(v, vcross(w, vsub(att, x)));
                 const V f = vsub(vscale(-r.stiffness * (L - r.restLength), e), vscale(r.damping * vdot(va, e), e));
                 F = vadd(F, f);
@@ -236,7 +236,25 @@ struct SixDoFMotion::Impl {
     void updatePoints() {
         // The body transform relative to its initial placement.
         const M R = mm(Q, mT(Q0init));
-        const auto q = quaternionOf(R);
+        // Partly moving points (v1912): the quaternion of Q^T Q0 is raised
+        // to the power s (exp(s log q), keeping |q|^s) and applied
+        // inversely without normalisation, so an initial orientation that
+        // is not exactly orthonormal scales those points by |q|^(2s).
+        const auto qr = quaternionOf(mm(mT(Q), Q0init));
+        const double qn = std::sqrt(qr[0] * qr[0] + qr[1] * qr[1] + qr[2] * qr[2] + qr[3] * qr[3]);
+        const double qang = std::acos(std::min(1.0, std::max(-1.0, qr[0] / qn)));
+        const double qvn = std::sqrt(qr[1] * qr[1] + qr[2] * qr[2] + qr[3] * qr[3]);
+        auto partial = [&](double s) {
+            const double f = std::pow(qn, s);
+            const double w = f * std::cos(s * qang);
+            const double k = qvn > 0 ? f * std::sin(s * qang) / qvn : 0.0;
+            // conj(q) applied to v as q* v q: the transpose of the
+            // (unnormalised) matrix of q.
+            const double x = -k * qr[1], y = -k * qr[2], z = -k * qr[3];
+            return M{w * w + x * x - y * y - z * z, 2 * (x * y - z * w),           2 * (x * z + y * w),
+                     2 * (x * y + z * w),           w * w - x * x + y * y - z * z, 2 * (y * z - x * w),
+                     2 * (x * z - y * w),           2 * (y * z + x * w),           w * w - x * x - y * y + z * z};
+        };
         const V dx = vsub(x, cor0);
         std::vector<Vec3>& points = mesh.points;
         const std::vector<Vec3>& points0 = mesh.points0;
@@ -252,7 +270,7 @@ struct SixDoFMotion::Impl {
                 points[i] = points0[i];
                 continue;
             }
-            const M Rs = s >= 1 ? R : matrixOf(slerpFromIdentity(q, s));
+            const M Rs = s >= 1 ? R : partial(s);
             points[i] = toVec(vadd(vadd(cor0, vscale(s, dx)), mv(Rs, vsub(p0, cor0))));
         }
     }

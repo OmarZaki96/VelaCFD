@@ -7,6 +7,7 @@
 //   PotentialSolver        potentialFoam (velocity potential, U and phi)
 //   LaplacianSolver        laplacianFoam (diffusion of T)
 //   FinancialSolver        financialFoam (Black-Scholes equation for V)
+//   MoveDynamicMeshSolver  moveDynamicMesh (moves the mesh of constant/dynamicMeshDict)
 
 #include <memory>
 #include <string>
@@ -111,6 +112,15 @@ private:
     scalar strike_ = 0, r_ = 0, sigma_ = 0;
     std::unique_ptr<fv::volScalarField> V_, DV_, delta_;
     std::unique_ptr<fv::surfaceScalarField> phiV_;
+};
+
+// moveDynamicMesh: moves the mesh by constant/dynamicMeshDict over the
+// run's times (no flow), writing the points, meshPhi and the motion
+// solver's fields at the write times.
+class MoveDynamicMeshSolver : public IncompressibleSolver {
+public:
+    MoveDynamicMeshSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
 };
 
 }  // namespace vela::solvers
