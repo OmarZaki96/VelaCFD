@@ -47,6 +47,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela boxTurb` | boxTurb | done |
 | `vela fluent3DMeshToFoam` | fluent3DMeshToFoam | done |
 | `vela ideasUnvToFoam` | ideasUnvToFoam | done (no DOF sets) |
+| `vela netgenNeutralToFoam` | netgenNeutralToFoam | done |
+| `vela tetgenToFoam` | tetgenToFoam | done |
 | `vela foamMeshToFluent` | foamMeshToFluent | done |
 | `vela adiabaticFlameT` | adiabaticFlameT | done |
 | `vela mixtureAdiabaticFlameT` | mixtureAdiabaticFlameT | done |
@@ -1745,6 +1747,41 @@ The `ideasUnvToFoam` section of
 quadratic tetrahedra, millimetre units, a file without groups). A
 must-fail control changes the unit scale of VelaCFD's copy; DOF sets must
 be refused; two runs must write identical files.
+
+## netgenNeutralToFoam and tetgenToFoam
+
+```bash
+vela netgenNeutralToFoam [-case <dir>] <file>
+vela tetgenToFoam [-case <dir>] [-noFaceFile] <prefix>
+```
+
+Convert tetrahedral meshes to the same `constant/polyMesh` as OpenFOAM
+v1912:
+
+- netgenNeutralToFoam reads a Netgen 4.4 neutral file (points; tetrahedra
+  with their domain, where domains other than 1 only warn; boundary
+  triangles with their region). Region `r` becomes patch `patch<r>`, and
+  every patch from `patch0` to the highest region is written, empty ones
+  included.
+- tetgenToFoam reads `<prefix>.node`, `.ele` and, unless `-noFaceFile`,
+  `.face` (with exactly one boundary marker). Lines starting with `#` are
+  skipped; node ids can be in any order. Listed triangles that are
+  internal faces are ignored; the markers of the others become `patch0`,
+  `patch1`, ... in order of first appearance.
+
+Boundary faces not listed go to `defaultFaces`. Refused: a boundary
+triangle listed twice or one that no tetrahedron has.
+
+### Validation
+
+The `netgenNeutralToFoam` and `tetgenToFoam` sections of
+`tests/utilities/mesh_conversion_validation.sh` compare the whole
+`constant/` tree with OpenFOAM's for boxes of tetrahedra written by
+`tests/utilities/make_tet_mesh.py` (half of them inside out; empty and
+unlisted regions; TetGen comments, shuffled node ids, attributes, internal
+triangles, `-noFaceFile`). Must-fail controls move a point in VelaCFD's
+copy; duplicated triangles must be refused; two runs must write identical
+files.
 
 ## foamMeshToFluent
 

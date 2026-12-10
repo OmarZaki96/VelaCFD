@@ -36,6 +36,12 @@
 #                 groups as patches, cellZones and an internal faceZone,
 #                 millimetre units (164 with D exponents) and a file
 #                 without groups (defaultFaces, no zone files)
+#   netgenNeutralToFoam / tetgenToFoam  a box of tetrahedra, half inside
+#                 out (tests/utilities/make_tet_mesh.py): empty and unlisted
+#                 regions, triangles either way round, a second domain;
+#                 TetGen comments, shuffled node ids with attributes,
+#                 element attributes, internal triangles in the .face file,
+#                 -noFaceFile
 #
 #   ansysToFoam   the flange tutorial (-scale 0.001) and synthetic files
 #                 (tests/utilities/make_ansys_mesh.py): degenerate 8-node
@@ -293,6 +299,52 @@ if selected ideasUnvToFoam; then
     (cd "$D/b" && "$BUILD/vela" ideasUnvToFoam "$U/tetq.unv" >log 2>&1)
     if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   ideasUnvToFoam_determinism"; else echo "FAIL ideasUnvToFoam_determinism"; fail=1; fi
     [ -n "${VELA_KEEP:-}" ] || rm -rf "${U:?}" "${D:?}"
+fi
+
+if selected netgenNeutralToFoam; then
+    N=$WORK/netgen
+    rm -rf "${N:?}" && mkdir -p "$N"
+    python3 "$HERE/make_tet_mesh.py" netgen "$N/box.vol"
+    conv_pair netgenNeutralToFoam_box pass netgenNeutralToFoam "$N/box.vol"
+    awk 'NR == 30 { $1 = $1 + 1e-3 } { print }' "$N/box.vol" >"$N/ctl.vol"
+    VELA_FILE=$N/ctl.vol conv_pair netgenNeutralToFoam_control fail netgenNeutralToFoam "$N/box.vol"
+    python3 - "$N/box.vol" "$N/dup.vol" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+f = 1 + int(lines[0]) + 1 + int(lines[1 + int(lines[0])])  # face count line
+lines[f] = str(int(lines[f]) + 1)
+lines.append(lines[-1])  # the last triangle twice
+open(sys.argv[2], 'w').write('\n'.join(lines) + '\n')
+PY
+    refused netgenNeutralToFoam_duplicateFace netgenNeutralToFoam "$N/dup.vol"
+    D=$WORK/netgen-det
+    rm -rf "${D:?}" && mkdir -p "$D" && cp -r "$BASE" "$D/a" && cp -r "$BASE" "$D/b"
+    (cd "$D/a" && "$BUILD/vela" netgenNeutralToFoam "$N/box.vol" >log 2>&1)
+    (cd "$D/b" && "$BUILD/vela" netgenNeutralToFoam "$N/box.vol" >log 2>&1)
+    if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   netgenNeutralToFoam_determinism"; else echo "FAIL netgenNeutralToFoam_determinism"; fail=1; fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${N:?}" "${D:?}"
+fi
+
+if selected tetgenToFoam; then
+    T=$WORK/tetgen
+    rm -rf "${T:?}" && mkdir -p "$T"
+    python3 "$HERE/make_tet_mesh.py" tetgen "$T/box"
+    python3 "$HERE/make_tet_mesh.py" tetgen "$T/inner" internal
+    conv_pair tetgenToFoam_box pass tetgenToFoam "$T/box"
+    conv_pair tetgenToFoam_internalFaces pass tetgenToFoam "$T/inner"
+    conv_pair tetgenToFoam_noFaceFile pass tetgenToFoam "$T/box" -noFaceFile
+    cp "$T/box.ele" "$T/ctl.ele" && cp "$T/box.face" "$T/ctl.face"
+    awk 'NR == 6 { $2 = $2 + 1e-3 } { print }' "$T/box.node" >"$T/ctl.node"
+    VELA_FILE=$T/ctl conv_pair tetgenToFoam_control fail tetgenToFoam "$T/box"
+    cp "$T/box.node" "$T/dup.node" && cp "$T/box.ele" "$T/dup.ele"
+    { awk 'NR == 1 { $1 = $1 + 1 } { print }' "$T/box.face"; tail -1 "$T/box.face"; } >"$T/dup.face"
+    refused tetgenToFoam_duplicateFace tetgenToFoam "$T/dup"
+    D=$WORK/tetgen-det
+    rm -rf "${D:?}" && mkdir -p "$D" && cp -r "$BASE" "$D/a" && cp -r "$BASE" "$D/b"
+    (cd "$D/a" && "$BUILD/vela" tetgenToFoam "$T/inner" >log 2>&1)
+    (cd "$D/b" && "$BUILD/vela" tetgenToFoam "$T/inner" >log 2>&1)
+    if diff -r "$D/a/constant" "$D/b/constant" >/dev/null; then echo "ok   tetgenToFoam_determinism"; else echo "FAIL tetgenToFoam_determinism"; fail=1; fi
+    [ -n "${VELA_KEEP:-}" ] || rm -rf "${T:?}" "${D:?}"
 fi
 
 if selected ansysToFoam; then
