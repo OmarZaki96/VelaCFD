@@ -134,6 +134,10 @@ enum class Kind {
     overPimple,
     overBuoyantPimple,
     overInter,
+    overRhoPimple,
+    overRhoSimple,
+    rhoCentralDyM,
+    sonicDyM,
     overSimple,
     nonNewtonianIco,
     ico,
@@ -293,10 +297,12 @@ const std::vector<Application> applications = {
      "transient weakly compressible flow for low Mach number aeroacoustics, isentropic, PIMPLE"},
     {"thermoFoam", Kind::thermo,
      "energy transport and thermodynamics on a frozen flow field, SIMPLE or PIMPLE (laminar, RAS, LES; radiation)"},
+    {"sonicDyMFoam", Kind::sonicDyM, "sonicFoam on a moving mesh (dynamicMeshDict)"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
     {"sonicLiquidFoam", Kind::sonicLiquid,
      "transient trans-sonic/supersonic compressible liquid, constant compressibility, PIMPLE (laminar)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
+    {"rhoCentralDyMFoam", Kind::rhoCentralDyM, "rhoCentralFoam on a moving mesh (dynamicMeshDict)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
      "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
     {"buoyantBoussinesqPimpleFoam", Kind::boussinesqPimple,
@@ -305,6 +311,8 @@ const std::vector<Application> applications = {
     {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
     {"overBuoyantPimpleDyMFoam", Kind::overBuoyantPimple,
      "transient buoyant compressible on moving overset meshes (inverseDistance)"},
+    {"overRhoPimpleDyMFoam", Kind::overRhoPimple, "transient compressible on moving overset meshes"},
+    {"overRhoSimpleFoam", Kind::overRhoSimple, "steady compressible on overset meshes"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
@@ -689,10 +697,16 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str());
             case Kind::overInter:
                 return apps::runSolver<solvers::OverInterSolver>(o, label.c_str());
+            case Kind::overRhoPimple:
+                return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str());
+            case Kind::overRhoSimple:
+                return apps::runSolver<solvers::OverRhoSimpleSolver>(o, label.c_str());
             case Kind::rhoPorousSimple:
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:
                 return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
+            case Kind::sonicDyM:
+                return apps::runSolver<solvers::SonicDyMSolver>(o, label.c_str());
             case Kind::sonicLiquid:
                 return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
             case Kind::rhoPimpleAdiabatic:
@@ -701,6 +715,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ThermoSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
+            case Kind::rhoCentralDyM:
+                return apps::runSolver<solvers::RhoCentralDyMSolver>(o, label.c_str());
             case Kind::chtSimple:
                 return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str());
             case Kind::cht:

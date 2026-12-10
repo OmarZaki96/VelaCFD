@@ -181,6 +181,8 @@ bool oldLevelInterpolated(const std::string& name) {
 
 }  // namespace
 
+bool detail::oversetOldLevelInterpolated(const std::string& name) { return oldLevelInterpolated(name); }
+
 OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std::ostream& log)
     : BuoyantPimpleSolver(caseDir, log, "", allowOverset(true), true) {
     if (!meshMoving()) {
