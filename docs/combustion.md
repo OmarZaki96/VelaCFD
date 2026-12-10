@@ -59,8 +59,20 @@ face mixture minus that of the cell's mixture at the face temperature).
 ## Chemistry
 
 `constant/combustionProperties`: `combustionModel laminar` (with
-`integrateReactionRate yes`, the default), `PaSR` or `EDC`, or `none` /
-`active false` for no reactions.
+`integrateReactionRate yes`, the default), `PaSR`, `EDC` or
+`diffusionMulticomponent`, or `none` / `active false` for no reactions.
+
+- `diffusionMulticomponent` (`diffusionMulticomponentCoeffs`: per reaction
+  `fuels`, `oxidants`, `oxidantRes`, and optionally `Ci` (1), `YoxStream`
+  (0.23), `YfStream` (1), `sigma` (0.02), `ftCorr` (0); `alpha` (1);
+  `laminarIgn` must be off): the chemistry is not integrated. Each
+  reaction's fuel rate is `Ci muEff (1 + (Yox/max(oxidantRes, 1e-3))^2)
+  G(ft) |grad(Yfuel) & grad(Yox)|` where both mass fractions are positive,
+  `G` a Gaussian of width `sigma` around the stoichiometric mixture
+  fraction (plus `ftCorr`), times `alpha` (v1912 relaxes it against a
+  stored zero field). The species rates follow from the reaction's
+  stoichiometry and the heat release from the chemistry model, so the
+  chemistry must be on.
 
 - `PaSR` (`PaSRCoeffs`: `Cmix`): the laminar rates times the reacting
   fraction `kappa = tc/(tc + tk)`, `tk = Cmix sqrt(muEff/(rho epsilon))`,
@@ -96,6 +108,12 @@ reversible:
 | `(ir)reversiblethirdBodyArrheniusReaction` | `M` times Arrhenius, `M = sum eff_i c_i` (`coeffs` or `defaultEfficiency`) |
 | `(ir)reversibleArrheniusLindemannFallOffReaction` | `kInf Pr/(1 + Pr)`, `Pr = k0 M/kInf` |
 | `(ir)reversibleArrheniusTroeFallOffReaction` | the same times Troe's `F` (`alpha`, `Tsss`, `Ts`, `Tss`) |
+| `(ir)reversibleArrheniusSRIFallOffReaction` | the same times the SRI `F = d (a exp(-b/T) + exp(-T/c))^X T^e`, `X = 1/(1 + log10(max(Pr, SMALL))^2)` |
+| `(ir)reversibleArrhenius{Lindemann,Troe,SRI}ChemicallyActivatedReaction` | `k0/(1 + Pr) F`; as in v1912, `k0`, `kInf`, `F` and the efficiencies are all read from the reaction's own entries, so `k0 = kInf` |
+| `(ir)reversibleLandauTellerReaction` | Arrhenius times `exp(B/T^(1/3) + C/T^(2/3))` |
+| `(ir)reversibleJanevReaction` | Arrhenius times `exp(sum b_n log(T)^n)`, `b` nine coefficients |
+| `(ir)reversiblepowerSeriesReaction` | Arrhenius times `exp(sum coeffs_n/T^n)`, four coefficients |
+| `nonEquilibriumReversible{Arrhenius,thirdBodyArrhenius,LandauTeller,Janev,powerSeries}Reaction` | forward and reverse rates each from their own `forward` / `reverse` sub-dictionary |
 
 The reverse rate of a reversible reaction is `kf/max(Kc, 1e-6)`, with the
 equilibrium constant from the Gibbs energy of the reaction's janaf thermo

@@ -14,6 +14,8 @@
 #     compared tightly;
 #   - counterFlowFlame2DChemistry: the same with the tutorial's chemistry
 #     (irreversible Arrhenius, EulerImplicit), to 0.1 s;
+#   - counterFlowFlame2DDiffusionMulticomponent: the chemistry case with the
+#     diffusionMulticomponent combustion model, to 10 ms;
 #   - counterFlowFlame2D_GRI_seulex / _Rosenbrock34: the GRI-Mech 3.0
 #     tutorial counterFlowFlame2D_GRI (reversible, third-body and fall-off
 #     reactions) with the ODE chemistry solvers;
@@ -168,6 +170,21 @@ fd -entry functions -set "{ moleFractions { type psiReactionThermoMoleFractions;
 XFIELDS="X_CH4 X_O2 X_N2 X_H2O X_CO2"
 cases+=("counterFlowFlame2DChemistry 0.1 $FIELDS $XFIELDS")
 tolerance[counterFlowFlame2DChemistry]=1e-7
+
+# diffusionMulticomponent: the fuel rate of each reaction from the
+# gradients of fuel and oxidant around the stoichiometric mixture fraction
+# (Gaussian filter, sigma 0.02), the species rates and Qdot through the
+# chemistry model, to 10 ms.
+c="$WORK/counterFlowFlame2DDiffusionMulticomponent"
+newCase "$WORK/counterFlowFlame2DUpwind" "$c"
+fd -entry chemistry -set on "$c/constant/chemistryProperties"
+endTime "$c" 0.01
+fd -entry combustionModel -set diffusionMulticomponent "$c/constant/combustionProperties"
+fd -entry diffusionMulticomponentCoeffs -add '{ Ci (200); fuels (CH4); oxidants (O2); YoxStream (0.23);
+    YfStream (1.0); sigma (0.02); oxidantRes (0.025); ftCorr (0.001); alpha 0.9; laminarIgn false; }' \
+    "$c/constant/combustionProperties"
+cases+=("counterFlowFlame2DDiffusionMulticomponent 0.01 $FIELDS")
+tolerance[counterFlowFlame2DDiffusionMulticomponent]=1e-8
 
 # The GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
 # reversible, third-body and Troe / Lindemann fall-off reactions) with its

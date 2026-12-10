@@ -7,6 +7,7 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -14,6 +15,28 @@
 namespace vela::functionObjects {
 
 namespace {
+
+// A dimensioned scalar entry as v1912's dimensionedScalar reads it: "1e3",
+// "[J/kg/K] 1e3" or "Cp [J/kg/K] 1e3" (the last number after any
+// dimensions).
+// The transported field joins the field registry (as v1912's objects
+// registry), so that models looking a field up by name (Arrhenius
+// viscosity's T) find it, unless a solver field has that name.
+bool registerTransported(Host& host, const fv::volScalarField& f) {
+    fv::FieldRegistry& r = const_cast<fv::FvContext&>(host.context()).registry();
+    if (r.scalarField(f.name())) return false;
+    r.add(f);
+    return true;
+}
+
+double dimensionedValue(const io::Dictionary& d, const char* key) {
+    const io::TokenList& t = d.lookupStream(key);
+    for (auto it = t.rbegin(); it != t.rend(); ++it) {
+        if (it->isNumber()) return it->number();
+        if (it->isPunct(']')) break;
+    }
+    return d.get<double>(key);  // reports the error
+}
 
 // D = alphaD nu + alphaDt nut on cells and boundary faces (free function for
 // nvcc device lambdas).
@@ -90,6 +113,11 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
     s_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data_));
     if (dict.getOrDefault<bool>("resetOnStartUp", false)) setZero(*s_);
     publish(*s_);
+    registered_ = registerTransported(host_, *s_);
+}
+
+ScalarTransport::~ScalarTransport() {
+    if (registered_) const_cast<fv::FvContext&>(host_.context()).registry().remove(s_->name());
 }
 
 void ScalarTransport::execute() {
@@ -154,19 +182,48 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
         }
         if (!single) io::refuse("functionObjects", dict.path() + ": energyTransport with phases (multiphase)");
     }
-    Cp_ = static_cast<scalar>(dict.get<double>("Cp"));
-    kappa_ = static_cast<scalar>(dict.get<double>("kappa"));
-    rhoInf_ = static_cast<scalar>(dict.get<double>("rhoInf"));
+    // "write" (the TJunctionArrhenius tutorial) is not an energyTransport
+    // keyword; v1912 ignores it, and so does Vela.
+    if (const io::Entry* w = dict.findEntry("write")) w->markUsed();
+    Cp_ = static_cast<scalar>(dimensionedValue(dict, "Cp"));
+    kappa_ = static_cast<scalar>(dimensionedValue(dict, "kappa"));
+    rhoInf_ = static_cast<scalar>(dimensionedValue(dict, "rhoInf"));
     Prt_ = static_cast<scalar>(dict.getOrDefault<double>("Prt", 1.0));
-    // Matched to v1912 in transient runs without relaxation; v1912's
-    // relaxed (steady) solve differs from scalarTransport's in a way not
-    // yet reproduced.
-    if (!host.transient() || fv::relaxFactor(host.caseRef().fvSolution(), "equations", schemesField_, false) > 0)
-        io::refuse("functionObjects", dict.path() + ": energyTransport in steady-state or relaxed runs");
+    // Matched to v1912 in transient runs (relaxed or not); v1912's steady
+    // solve differs from scalarTransport's in a way not yet reproduced.
+    if (!host.transient()) io::refuse("functionObjects", dict.path() + ": energyTransport in steady-state runs");
+    relax_ = fv::relaxFactor(host.caseRef().fvSolution(), "equations", schemesField_, false);
     if (phiName_ != host.phi().name()) {
         throw std::runtime_error("function object " + name_ + ": no flux field " + phiName_);
     }
-    if (dict.found("fvOptions")) {
+    // fvOptions: viscousDissipation only (the TJunctionArrhenius tutorial).
+    if (const io::Dictionary* fvo = dict.findDict("fvOptions")) {
+        for (const io::Entry* e : fvo->entries()) {
+            if (!e->isDict()) continue;
+            e->markUsed();
+            const io::Dictionary& od = e->dict();
+            const std::string type = od.get<std::string>("type");
+            if (type != "viscousDissipation") {
+                io::refuse("scalarTransportFvOptions", "functions/" + name_ + "/fvOptions/" + e->keyword() + ": " +
+                                                           type + " (energyTransport takes viscousDissipation only)");
+                continue;
+            }
+            if (!od.getOrDefault<bool>("enabled", true)) continue;
+            const io::Dictionary* cd = od.findDict(type + "Coeffs");
+            const io::Dictionary& coeffs = cd ? *cd : od;
+            std::vector<std::string> fields;
+            if (!coeffs.readIfPresent("fields", fields) || fields.size() != 1 || fields[0] != fieldName_)
+                throw std::runtime_error("function object " + name_ + ": viscousDissipation needs fields (" +
+                                         fieldName_ + ")");
+            const std::string U = coeffs.getOrDefault<std::string>("U", "U");
+            if (coeffs.getOrDefault<std::string>("rho", "none") != "none")
+                io::refuse("scalarTransportFvOptions",
+                           "functions/" + name_ + ": viscousDissipation with a rho field (use rhoInf)");
+            const scalar rho = coeffs.found("rhoInf") ? static_cast<scalar>(dimensionedValue(coeffs, "rhoInf")) : 0;
+            if (!(rho > 0)) throw std::runtime_error("function object " + name_ + ": viscousDissipation needs rhoInf");
+            dissipation_.emplace_back(U, rho);
+        }
+    } else if (dict.found("fvOptions")) {
         io::refuse("scalarTransportFvOptions",
                    "functions/" + name_ + ": fvOptions sources of energyTransport are not supported yet");
     }
@@ -178,6 +235,11 @@ EnergyTransport::EnergyTransport(Host& host, std::string name, const io::Diction
     data_ = c.readField(fieldName_, host.startTimeName());
     s_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data_));
     publish(*s_);
+    registered_ = registerTransported(host_, *s_);
+}
+
+EnergyTransport::~EnergyTransport() {
+    if (registered_) const_cast<fv::FvContext&>(host_.context()).registry().remove(s_->name());
 }
 
 void EnergyTransport::execute() {
@@ -200,9 +262,41 @@ void EnergyTransport::execute() {
         M.scale(rhoCp);
         M -= fv::fvm::laplacian(kappaEff, s, schemes.laplacian("laplacian(kappaEff," + schemesField_ + ")"),
                                 schemes.grad("grad(" + schemesField_ + ")"));
+        for (const auto& [UName, rho] : dissipation_) addViscousDissipation(M, UName, rho);
+        if (relax_ > 0) M.relax(static_cast<scalar>(relax_));
         host_.logSolve(M.solve(host_.linearSolver(schemesField_)));
     }
     if (log_) host_.log() << "\n";
+}
+
+// v1912 viscousDissipation (incompressible): eqn -= rhoInf devRhoReff &&
+// grad(U), devRhoReff = -nuEff dev(twoSymm(grad(U))), so the source gains
+// V rhoInf nuEff (dev(twoSymm(G)) && G).
+void EnergyTransport::addViscousDissipation(fv::fvScalarMatrix& M, const std::string& UName, scalar rho) const {
+    const fv::volVectorField* U = vectorField(UName);
+    if (!U) throw std::runtime_error("function object " + name_ + ": viscousDissipation: no field " + UName);
+    const auto G = fv::fvc::grad(*U, host_.schemes().grad("grad(" + UName + ")"));
+    const fv::volScalarField* nuF = host_.nuIsField() ? host_.findScalarField("nu") : nullptr;
+    const fv::volScalarField* nutF = host_.findScalarField("nut");
+    const scalar nu0 = host_.nu();
+    const scalar* nu = nuF ? nuF->internal().data() : nullptr;
+    const scalar* nut = nutF ? nutF->internal().data() : nullptr;
+    const Tensor* g = G.internal().data();
+    const fv::FvView v = M.context().view();
+    scalar* src = M.source().data();
+    parallel_for(
+        M.context().nCells(), VELA_LAMBDA(label c) {
+            const Tensor gc = g[c];
+            Tensor t = gc + transpose(gc);
+            const scalar tr3 = (t.xx + t.yy + t.zz) / 3;
+            t.xx -= tr3;
+            t.yy -= tr3;
+            t.zz -= tr3;
+            const scalar dd = t.xx * gc.xx + t.xy * gc.xy + t.xz * gc.xz + t.yx * gc.yx + t.yy * gc.yy + t.yz * gc.yz +
+                              t.zx * gc.zx + t.zy * gc.zy + t.zz * gc.zz;
+            const scalar nuEff = (nu ? nu[c] : nu0) + (nut ? nut[c] : scalar(0));
+            src[c] += v.m.V[c] * (rho * nuEff * dd);
+        });
 }
 
 std::vector<io::FieldData> EnergyTransport::writeData() const {

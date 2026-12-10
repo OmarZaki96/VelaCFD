@@ -55,14 +55,27 @@ public:
     void hydrostaticInitialisation();
     // singleStepReactingMixture::fresCorrect (semi-implicit models).
     void fresCorrect();
+    // FSD::calculateSourceNorm: ft, the flame-area reaction rate (FSDomega,
+    // relaxation model) and wFuel.
+    void correctFSD();
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
-    enum class Model { EDM, infinitelyFast };
+    enum class Model { EDM, infinitelyFast, diffusion, FSD };
+    // FSD: Cv, ftVarMin; relaxation C, alpha; the fuel's consumptionSpeed.
+    struct FsdCoeffs {
+        scalar Cv = 0, ftVarMin = 0, C = 0, alpha = 0, omega0 = 0, eta = 0, sigmaExt = 0, omegaMin = 0;
+    } fsd_;
+    io::FieldData fsdOmegaData_;
+    std::unique_ptr<fv::volScalarField> fsdOmega_, ft_;
+    long long fsdTimeIndex_ = -1;
+    bool fsdFinal_ = false;  // final outer iteration (FSDomegaFinal solver)
     Model model_ = Model::EDM;
+    label oxidant_ = -1;      // diffusion: the oxidant specie (-1: absent)
+    Array<scalar> zoneMask_;  // zoneCombustion: 1 in the zones (empty: everywhere)
     bool active_ = true, semiImplicit_ = false;
     scalar C_ = 1, CEDC_ = 4, Cd_ = 4;
     SingleStepReaction reaction_;
