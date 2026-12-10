@@ -139,6 +139,11 @@ struct Shape {
     // ties between equally near triangles).
     mutable octree::Tree tree;
     mutable bool treeBuilt = false;
+    // triSurfaceRegionSearch::treeByRegion: one octree per region over
+    // that region's triangles (in triangle order).
+    mutable std::vector<octree::Tree> regionTrees;
+    mutable std::vector<std::vector<label>> regionTris;
+    mutable bool regionTreesBuilt = false;
     mutable std::vector<label> scratch;
     mutable std::vector<unsigned> stamp;
     mutable unsigned stampId = 0;
@@ -485,13 +490,23 @@ struct RefRegion {
     std::string patchType = "wall";
     io::Dictionary patchInfo;  // refinementSurfaces patchInfo (empty: type wall)
     label patch = -1;
+    label slavePatch = -1;  // zoned surfaces: the "_slave" patch
 };
+
+// surfaceZonesInfo: a named surface (faceZone given) and how its cells
+// are found.
+enum class ZoneInside { None, Inside, Outside, InsidePoint };
 
 struct RefSurface {
     label geom = -1;
     std::string name;
     label firstRegion = 0;  // global index of its first region
     std::vector<RefRegion> regions;
+    std::string faceZone, cellZone;  // faceZone empty: unnamed surface
+    ZoneInside zoneInside = ZoneInside::None;
+    Vec3 insidePoint{};
+    std::string faceType = "internal";
+    label cellZoneID = -1, faceZoneID = -1;  // in st.extras
 };
 
 // ------------------------------------------------------------ lists
@@ -1732,6 +1747,73 @@ void buildSurfaceTree(const Shape& sh) {
                   10);
 }
 
+// triSurfaceRegionSearch::findNearest over all regions of a triangulated
+// surface (searchableSurfacesQueries::findNearest with regionIndices):
+// each region's octree within the original distance, a later region only
+// when strictly nearer. The hit index is the triangle's index WITHIN its
+// region (v1912 then takes normals of that global triangle).
+LineHit nearestOnShapeRegions(const Shape& sh, const Vec3& sample, double distSqr) {
+    if (sh.type != "triSurface") io::refuse("snappyHexMesh", "snapping zones to " + sh.type + " surfaces");
+    if (!sh.regionTreesBuilt) {
+        sh.regionTreesBuilt = true;
+        const std::size_t nR = static_cast<std::size_t>(sh.nRegions());
+        sh.regionTris.assign(nR, {});
+        for (std::size_t t = 0; t < sh.tf.size(); ++t)
+            sh.regionTris[static_cast<std::size_t>(sh.treg[t])].push_back(static_cast<label>(t));
+        sh.regionTrees.resize(nR);
+        for (std::size_t r = 0; r < nR; ++r) {
+            const auto& tris = sh.regionTris[r];
+            if (tris.empty()) continue;
+            std::vector<char> used(sh.tp.size(), 0);
+            for (label t : tris)
+                for (label v : sh.tf[static_cast<std::size_t>(t)]) used[static_cast<std::size_t>(v)] = 1;
+            std::vector<Vec3> pts;
+            for (std::size_t i = 0; i < sh.tp.size(); ++i)
+                if (used[i]) pts.push_back(sh.tp[i]);
+            sh.regionTrees[r].build(octree::searchDomain(pts), static_cast<label>(tris.size()),
+                                    [&](label t, const octree::Box& b) {
+                                        const auto& f = sh.tf[static_cast<std::size_t>(tris[static_cast<std::size_t>(t)])];
+                                        return triOverlapsBox(sh.tp[static_cast<std::size_t>(f[0])],
+                                                              sh.tp[static_cast<std::size_t>(f[1])],
+                                                              sh.tp[static_cast<std::size_t>(f[2])], b);
+                                    },
+                                    10);
+        }
+    }
+    LineHit h;
+    double hD2 = 0;
+    for (std::size_t r = 0; r < sh.regionTris.size(); ++r) {
+        const auto& tris = sh.regionTris[r];
+        if (tris.empty()) continue;
+        Vec3 bestP{};
+        const label idx = sh.regionTrees[r].findNearest(
+            sample, distSqr, [&](const std::vector<label>& ids, const Vec3& smp, double& best, label& bi) {
+                for (label li : ids) {
+                    const auto& f = sh.tf[static_cast<std::size_t>(tris[static_cast<std::size_t>(li)])];
+                    const Vec3 np = triNearest(sh.tp[static_cast<std::size_t>(f[0])], sh.tp[static_cast<std::size_t>(f[1])],
+                                               sh.tp[static_cast<std::size_t>(f[2])], smp);
+                    const double dist = magV(np - smp);
+                    const double d2 = dist * dist;
+                    if (d2 < best) {
+                        best = d2;
+                        bi = li;
+                        bestP = np;
+                    }
+                }
+            });
+        if (idx == -1) continue;
+        const Vec3 d = bestP - sample;
+        const double d2 = d.x * d.x + d.y * d.y + d.z * d.z;
+        if (!h.hit || d2 < hD2) {
+            h.hit = true;
+            h.p = bestP;
+            h.index = idx;
+            hD2 = d2;
+        }
+    }
+    return h;
+}
+
 // searchableSurface::findNearest within sqrt(distSqr) (strictly nearer for
 // triangles, visited in triSurfaceSearch's octree order).
 LineHit nearestOnShape(const Shape& sh, const Vec3& sample, double distSqr) {
@@ -1802,7 +1884,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
-        const io::ControlDict control = io::readControlDict(caseDir);
+        io::ControlDict control = io::readControlDict(caseDir);
+        // Time::setControls: firstTime/latestTime pick from the time
+        // directories ("constant", value 0, when there are none).
+        if (control.startFrom == "latestTime" || control.startFrom == "firstTime") {
+            const auto times = io::listTimes(caseDir);
+            control.startTime = times.empty() ? 0.0 : (control.startFrom == "latestTime" ? times.back() : times.front()).value;
+        }
         Out out;
         out.precision = control.writePrecision;
         CpuTimer timer;
@@ -1988,8 +2076,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 s.regionNames = d.regionNames;
                 // An ASCII STL "solid" without a name is the region "solid"
                 // (STLAsciiParse::beginSolid).
+                // OBJ faces before any group go to "zone0"
+                // (OBJsurfaceFormat::read).
                 for (std::string& rn : s.regionNames)
                     if (rn.empty()) {
+                        if (ext == ".obj") {
+                            rn = "zone0";
+                            continue;
+                        }
                         if (!asciiStl) io::refuse(kTool, "surfaces with unnamed regions (" + fileName + ")");
                         rn = "solid";
                     }
@@ -2018,8 +2112,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (!e || !e->isDict()) continue;
                 unused.erase(e->keyword());
                 const io::Dictionary& d = e->dict();
+                static const std::set<std::string> kSurfKeys = {"level", "patchInfo", "regions", "faceZone",
+                                                                 "cellZone", "cellZoneInside", "insidePoint",
+                                                                 "zoneInside", "faceType",
+                                                                 "inGroups"};  // inGroups: not read by v1912
                 for (const io::Entry* k : d.entries())
-                    if (k->keyword() != "level" && k->keyword() != "patchInfo" && k->keyword() != "regions")
+                    if (!kSurfKeys.count(k->keyword()))
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
                 if (shapes[g].type != "sphere" && shapes[g].type != "triSurface")
                     io::refuse(kTool, "refinement surfaces of type " + shapes[g].type);
@@ -2041,6 +2139,38 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 RefRegion base;
                 readLevel(d, rs.name, base);
                 readPatchInfo(d, base);
+                // surfaceZonesInfo(surface, dict)
+                if (d.found("faceZone")) {
+                    rs.faceZone = d.get<std::string>("faceZone");
+                    bool hasSide = false;
+                    if (d.found("cellZoneInside")) {
+                        hasSide = true;
+                        const std::string m = d.get<std::string>("cellZoneInside");
+                        if (m == "inside") rs.zoneInside = ZoneInside::Inside;
+                        else if (m == "outside") rs.zoneInside = ZoneInside::Outside;
+                        else if (m == "insidePoint") rs.zoneInside = ZoneInside::InsidePoint;
+                        else if (m == "none") rs.zoneInside = ZoneInside::None;
+                        else fatal(m + " is not in enumeration: 4 ( inside outside insidePoint none )");
+                        if (rs.zoneInside == ZoneInside::InsidePoint) rs.insidePoint = readVec(d, "insidePoint");
+                    } else if (d.found("zoneInside")) {
+                        hasSide = true;
+                        rs.zoneInside = d.get<bool>("zoneInside") ? ZoneInside::Inside : ZoneInside::Outside;
+                    }
+                    if (d.found("cellZone")) {
+                        rs.cellZone = d.get<std::string>("cellZone");
+                        if ((rs.zoneInside == ZoneInside::Inside || rs.zoneInside == ZoneInside::Outside) &&
+                            !(shapes[g].type == "sphere" ||
+                              (shapes[g].type == "triSurface" && buildSideAddressing(shapes[g]))))
+                            io::refuse(kTool, "cellZoneInside inside/outside on a surface that is not closed");
+                    } else if (hasSide)
+                        io::refuse(kTool, "cellZoneInside without cellZone (v1912 warning)");
+                    if (d.found("faceType")) {
+                        rs.faceType = d.get<std::string>("faceType");
+                        if (rs.faceType != "internal" && rs.faceType != "baffle" && rs.faceType != "boundary")
+                            fatal(rs.faceType + " is not in enumeration: 3 ( internal baffle boundary )");
+                    }
+                    if (rs.faceType != "internal") io::refuse(kTool, "faceZones of faceType " + rs.faceType);
+                }
                 const Shape& sh = shapes[g];
                 const label nReg = sh.nRegions();
                 const io::Dictionary* regDict = d.findDict("regions");
@@ -2074,6 +2204,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         for (RefSurface& rs : surfaces) {
             rs.firstRegion = nGlobalRegions;
             nGlobalRegions += static_cast<label>(rs.regions.size());
+        }
+        // surfaceZonesInfo::addCellZonesToMesh: the cellZones of the named
+        // surfaces, after the existing ones (faceZones come with the patches).
+        auto findZone = [](const std::vector<io::Zone>& zs, const std::string& n) {
+            for (std::size_t z = 0; z < zs.size(); ++z)
+                if (zs[z].name == n) return static_cast<label>(z);
+            return label(-1);
+        };
+        for (RefSurface& rs : surfaces) {
+            if (rs.faceZone.empty() || rs.cellZone.empty()) continue;
+            label z = findZone(st.extras.cellZones, rs.cellZone);
+            if (z < 0) {
+                io::Zone nz;
+                nz.name = rs.cellZone;
+                nz.type = "cellZone";
+                st.extras.cellZones.push_back(nz);
+                z = static_cast<label>(st.extras.cellZones.size() - 1);
+            }
+            rs.cellZoneID = z;
         }
         std::cout << "Read refinement surfaces in = " << timer.increment() << " s\n\n";
 
@@ -2505,7 +2654,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             io::refuse(kTool, "useTopologicalSnapDetection false");
         const bool handleSnapProblems = refineDict.getOrDefault<bool>("handleSnapProblems", true);
         const bool interfaceRefine = refineDict.getOrDefault<bool>("interfaceRefine", true);
-        if (refineDict.getOrDefault<label>("nCellZoneErodeIter", 0) != 0) io::refuse(kTool, "nCellZoneErodeIter");
         if (minRefineCells == -1) io::refuse(kTool, "minRefinementCells -1");
         if (nBufferLayers < 1) fatal("Illegal maxFaceDiff " + std::to_string(nBufferLayers) + "\nValue should be >= 1");
         if (refineDict.found("locationsOutsideMesh")) io::refuse(kTool, "locationsOutsideMesh");
@@ -2718,25 +2866,46 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         std::cout << std::left << std::setw(6) << "Patch" << std::setw(20) << "Type" << std::setw(30) << "Region"
                   << "\n"
                   << std::setw(6) << "-----" << std::setw(20) << "----" << std::setw(30) << "------" << "\n";
+        std::set<std::string> surfaceFaceZones;  // faceZones that come from surfaces
         for (RefSurface& rs : surfaces) {
             std::cout << rs.name << ":\n\n";
-            for (RefRegion& rr : rs.regions) {
+            auto addPatch = [&](const RefRegion& rr, const std::string& name) {
                 label idx = -1;
                 for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-                    if (mesh.patches[p].name == rr.name) idx = static_cast<label>(p);
-                if (idx >= 0) io::refuse(kTool, "surface patches that already exist (" + rr.name + ")");
+                    if (mesh.patches[p].name == name) idx = static_cast<label>(p);
+                if (idx >= 0) io::refuse(kTool, "surface patches that already exist (" + name + ")");
                 Patch np;
-                np.name = rr.name;
+                np.name = name;
                 np.type = rr.patchType;
                 np.start = mesh.nFaces();
                 np.size = 0;
                 mesh.patches.push_back(np);
                 io::Dictionary pd = rr.patchInfo;
                 if (!pd.found("type")) pd.setText("type", rr.patchType);
-                st.extras.patches.push_back(patchEntry(rr.name, pd, kTool));
-                meshedPatches.push_back(rr.name);
-                rr.patch = static_cast<label>(mesh.patches.size() - 1);
-                std::cout << std::setw(6) << rr.patch << std::setw(20) << rr.patchType << std::setw(30) << rr.name << "\n";
+                st.extras.patches.push_back(patchEntry(name, pd, kTool));
+                meshedPatches.push_back(name);
+                const label pi = static_cast<label>(mesh.patches.size() - 1);
+                std::cout << std::setw(6) << pi << std::setw(20) << rr.patchType << std::setw(30) << name << "\n";
+                return pi;
+            };
+            for (RefRegion& rr : rs.regions) {
+                rr.patch = addPatch(rr, rr.name);
+                // Zoned surface: a master and a "_slave" patch per region.
+                if (!rs.faceZone.empty()) rr.slavePatch = addPatch(rr, rr.name + "_slave");
+            }
+            if (!rs.faceZone.empty() && !rs.regions.empty()) {
+                // meshRefinement::addFaceZone (master/slave patch of the
+                // first region).
+                label z = findZone(st.extras.faceZones, rs.faceZone);
+                if (z < 0) {
+                    io::Zone nz;
+                    nz.name = rs.faceZone;
+                    nz.type = "faceZone";
+                    st.extras.faceZones.push_back(nz);
+                    z = static_cast<label>(st.extras.faceZones.size() - 1);
+                }
+                rs.faceZoneID = z;
+                surfaceFaceZones.insert(rs.faceZone);
             }
             std::cout << "\n";
         }
@@ -2747,7 +2916,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // when they get no faces.
         {
             FoamHashOrder order(128);
-            for (const auto& z : st.extras.faceZones) order.insert(z.name);
+            for (const auto& z : st.extras.faceZones)
+                if (!surfaceFaceZones.count(z.name)) order.insert(z.name);
             const std::vector<std::string> names = order.keys();
             if (!names.empty()) {
                 std::cout << "\nAdding patches for face zones\n-----------------------------\n\n";
@@ -2810,17 +2980,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         std::cout << "Found point " << out.vec(location) << " in cell " << findLocation() << " on processor 0\n";
         // meshRefinement::findRegion: the cell, else the cell of the point
         // moved by mergeDistance in every direction.
-        auto findRegionCell = [&]() {
+        auto findCellAt = [&](const Vec3& pt) {
             const MeshGeometry g = computeGeometry(mesh);
             const auto cells = quality::cellFaces(mesh);
             const auto base = quality::faceBasePoints(mesh, g);
-            label c = quality::findCell(mesh, g, cells, base, location);
-            if (c < 0) c = quality::findCell(mesh, g, cells, base, location + Vec3{mergeDist, mergeDist, mergeDist});
+            label c = quality::findCell(mesh, g, cells, base, pt);
+            if (c < 0) c = quality::findCell(mesh, g, cells, base, pt + Vec3{mergeDist, mergeDist, mergeDist});
             if (c < 0)
-                fatal("Point " + out.vec(location) +
+                fatal("Point " + out.vec(pt) +
                       " is not inside the mesh.\nBounding box of the mesh:" + out.vec(bbMin) + " " + out.vec(bbMax));
             return c;
         };
+        auto findRegionCell = [&]() { return findCellAt(location); };
 
         // meshRefinement::userFaceData in REMOVE mode (empty: not kept): a
         // face keeps its value only while it is not split.
@@ -3282,68 +3453,312 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             mesh = r.mesh;
             updateIntersections(changed);
         };
-        // zonify with unnamed surfaces only: per face the surface between
-        // its cell centres (findNearestIntersection from both ends: -1 if
-        // none), and the cells reachable from locationInMesh (-1, else -2).
-        auto zonify = [&](std::vector<label>& region1, std::vector<label>& region2, std::vector<label>& cellToZone) {
-            region1.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
-            region2.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
+        // meshRefinement::zonify (private): per face the unnamed surface
+        // region between its cell centres (findNearestIntersection from both
+        // ends: -1 if none), the named surface there (namedSurfaceIndex,
+        // posOrientation), and per cell its zone: -1 reachable from
+        // locationInMesh, >= 0 a cellZone, -2 unvisited.
+        std::vector<label> namedSurfaces, unnamedSurfaces;
+        for (std::size_t si = 0; si < surfaces.size(); ++si)
+            (surfaces[si].faceZone.empty() ? unnamedSurfaces : namedSurfaces).push_back(static_cast<label>(si));
+        const bool allowFreeStandingZoneFaces =
+            namedSurfaces.empty() ? true : refineDict.get<bool>("allowFreeStandingZoneFaces");
+        auto zonify = [&](std::vector<label>& region1, std::vector<label>& region2, std::vector<label>& cellToZone,
+                          std::vector<label>* namedOut = nullptr, std::vector<char>* posOut = nullptr,
+                          bool allowFreeStanding = true, label backgroundZoneID = -2, label nErodeCellZones = 0) {
+            const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
+            region1.assign(static_cast<std::size_t>(nF), -1);
+            region2.assign(static_cast<std::size_t>(nF), -1);
+            std::vector<label> namedSurfaceIndex, surfaceToCellZone(surfaces.size(), -1);
+            std::vector<char> posOrientation;
+            for (label si : namedSurfaces) surfaceToCellZone[static_cast<std::size_t>(si)] = surfaces[static_cast<std::size_t>(si)].cellZoneID;
             std::vector<label> testFaces;
-            for (label f = 0; f < mesh.nFaces(); ++f)
+            for (label f = 0; f < nF; ++f)
                 if (surfaceIndex[static_cast<std::size_t>(f)] != -1) testFaces.push_back(f);
-            if (!testFaces.empty()) {
-                const MeshGeometry g = computeGeometry(mesh);
-                std::vector<label> neiLevel, minLevel;
-                std::vector<Vec3> neiCc, start, end;
-                calcNeighbourData(g, neiLevel, neiCc);
-                cellCellRays(g, neiLevel, neiCc, testFaces, start, end, minLevel);
-                for (std::size_t i = 0; i < testFaces.size(); ++i) {
-                    label s1 = -1, s2 = -1;
-                    Vec3 nearest = end[i];
-                    for (std::size_t si = 0; si < surfaces.size(); ++si) {
-                        const LineHit h =
-                            lineAny(shapes[static_cast<std::size_t>(surfaces[si].geom)], start[i], nearest);
-                        if (h.hit) {
-                            s1 = globalRegion(si, h);
-                            nearest = h.p;
-                        }
+            const MeshGeometry g = computeGeometry(mesh);
+            std::vector<label> neiLevel, minLevel;
+            std::vector<Vec3> neiCc, start, end;
+            calcNeighbourData(g, neiLevel, neiCc);
+            cellCellRays(g, neiLevel, neiCc, testFaces, start, end, minLevel);
+            // refinementSurfaces::findNearestIntersection over `surfs`.
+            struct NearHit {
+                label surf = -1;
+                LineHit hit;
+                label region = -1;
+            };
+            auto nearestIntersection = [&](const std::vector<label>& surfs, std::size_t i, NearHit& h1, NearHit& h2) {
+                h1 = NearHit{};
+                Vec3 nearest = end[i];
+                for (label si : surfs) {
+                    const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)], start[i], nearest);
+                    if (h.hit) {
+                        h1.surf = si;
+                        h1.hit = h;
+                        h1.region = globalRegion(static_cast<std::size_t>(si), h);
+                        nearest = h.p;
                     }
-                    if (s1 >= 0) {
-                        s2 = s1;
-                        for (std::size_t si = 0; si < surfaces.size(); ++si) {
-                            const LineHit h =
-                                lineAny(shapes[static_cast<std::size_t>(surfaces[si].geom)], end[i], nearest);
-                            if (h.hit) {
-                                s2 = globalRegion(si, h);
-                                nearest = h.p;
-                            }
-                        }
-                        region1[static_cast<std::size_t>(testFaces[i])] = s1;
-                        region2[static_cast<std::size_t>(testFaces[i])] = s2;
+                }
+                h2 = h1;
+                nearest = h1.surf >= 0 ? h1.hit.p : end[i];
+                for (label si : surfs) {
+                    const LineHit h = lineAny(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)], end[i], nearest);
+                    if (h.hit) {
+                        h2.surf = si;
+                        h2.hit = h;
+                        h2.region = globalRegion(static_cast<std::size_t>(si), h);
+                        nearest = h.p;
+                    }
+                }
+            };
+            // 1. getIntersections: unnamed surfaces (region per side, only
+            // when both ends hit) and named ones (the nearer hit by
+            // magSqr of the hit point, as v1912 compares them).
+            for (std::size_t i = 0; i < testFaces.size(); ++i) {
+                NearHit h1, h2;
+                if (!unnamedSurfaces.empty()) {
+                    nearestIntersection(unnamedSurfaces, i, h1, h2);
+                    if (h1.surf >= 0 && h2.surf >= 0) {
+                        region1[static_cast<std::size_t>(testFaces[i])] = h1.region;
+                        region2[static_cast<std::size_t>(testFaces[i])] = h2.region;
                     }
                 }
             }
+            if (!namedSurfaces.empty()) {
+                namedSurfaceIndex.assign(static_cast<std::size_t>(nF), -1);
+                posOrientation.assign(static_cast<std::size_t>(nF), 0);
+                for (std::size_t i = 0; i < testFaces.size(); ++i) {
+                    NearHit h1, h2;
+                    nearestIntersection(namedSurfaces, i, h1, h2);
+                    const std::size_t f = static_cast<std::size_t>(testFaces[i]);
+                    const Vec3& area = g.faceAreas[f];
+                    auto useHit = [&](const NearHit& h) {
+                        namedSurfaceIndex[f] = h.surf;
+                        const Vec3 n = hitNormal(shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(h.surf)].geom)], h.hit);
+                        posOrientation[f] = dotV(area, n) > 0;
+                    };
+                    if (h1.surf != -1) {
+                        if (h2.surf != -1 && dotV(h2.hit.p, h2.hit.p) < dotV(h1.hit.p, h1.hit.p))
+                            useHit(h2);
+                        else
+                            useHit(h1);
+                    } else if (h2.surf != -1)
+                        useHit(h2);
+                }
+            }
+            // 2. Walk from locationInMesh through the unnamed surfaces.
             std::cout << "Setting cellZones according to locationsInMesh:\nLocation : " << out.vec(location)
                       << "\n    cellZone : none\n\n";
-            std::vector<char> blocked(static_cast<std::size_t>(mesh.nFaces()), 0);
-            for (std::size_t f = 0; f < blocked.size(); ++f) blocked[f] = region1[f] != -1;
-            label nRegions = 0;
-            const std::vector<label> region = cellRegions(mesh, nRegions, blocked);
-            const label keep = region[static_cast<std::size_t>(findRegionCell())];
-            std::cout << "For cellZone none found point " << out.vec(location) << " in global region " << keep
-                      << " out of " << nRegions << " regions.\n";
             cellToZone.assign(static_cast<std::size_t>(mesh.nCells), -2);
-            for (label c = 0; c < mesh.nCells; ++c)
-                if (region[static_cast<std::size_t>(c)] == keep) cellToZone[static_cast<std::size_t>(c)] = -1;
+            auto insideWalk = [&](const std::vector<char>& blocked, const Vec3& pt, label zoneID,
+                                  const std::string& zoneName, bool useLocation) {
+                label nRegions = 0;
+                const std::vector<label> region = cellRegions(mesh, nRegions, blocked);
+                const label keep = region[static_cast<std::size_t>(findCellAt(useLocation ? location : pt))];
+                std::cout << "For cellZone " << zoneName << " found point " << out.vec(pt) << " in global region "
+                          << keep << " out of " << nRegions << " regions.\n";
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    if (region[static_cast<std::size_t>(c)] != keep) continue;
+                    label& cz = cellToZone[static_cast<std::size_t>(c)];
+                    if (cz == -2) cz = zoneID;
+                    else if (cz != zoneID) {
+                        if (cz != -1) io::refuse(kTool, "cells claimed by two cellZones (v1912 warning)");
+                        cz = zoneID;
+                    }
+                }
+            };
+            {
+                std::vector<char> blocked(static_cast<std::size_t>(nF), 0);
+                for (std::size_t f = 0; f < blocked.size(); ++f) blocked[f] = region1[f] != -1;
+                insideWalk(blocked, location, -1, "none", true);
+            }
+            // 3. Named surfaces with an insidePoint.
+            {
+                std::vector<label> loc;
+                for (label si : namedSurfaces)
+                    if (!surfaces[static_cast<std::size_t>(si)].cellZone.empty() &&
+                        surfaces[static_cast<std::size_t>(si)].zoneInside == ZoneInside::InsidePoint)
+                        loc.push_back(si);
+                if (!loc.empty()) {
+                    std::cout << "Found " << loc.size()
+                              << " named surfaces with a provided inside point. Assigning cells inside these "
+                                 "surfaces to the corresponding cellZone.\n\n";
+                    std::vector<char> blocked(static_cast<std::size_t>(nF), 0);
+                    for (std::size_t f = 0; f < blocked.size(); ++f)
+                        blocked[f] = std::max(region1[f], namedSurfaceIndex[f]) != -1;
+                    for (label si : loc) {
+                        const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+                        insideWalk(blocked, rs.insidePoint, rs.cellZoneID, rs.cellZone, false);
+                    }
+                }
+            }
+            // 4. Closed named surfaces: geometric inside test.
+            std::vector<label> closedNamed;
+            for (label si : namedSurfaces) {
+                const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+                if (!rs.cellZone.empty() && (rs.zoneInside == ZoneInside::Inside || rs.zoneInside == ZoneInside::Outside))
+                    closedNamed.push_back(si);
+            }
+            if (!closedNamed.empty()) {
+                std::cout << "Found " << closedNamed.size()
+                          << " closed, named surfaces. Assigning cells in/outside these surfaces to the "
+                             "corresponding cellZone.\n\n";
+                // refinementSurfaces::findInside
+                auto findInside = [&](const Vec3& p) {
+                    for (label si : closedNamed) {
+                        const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+                        const bool in = shapes[static_cast<std::size_t>(rs.geom)].inside(p);
+                        if ((in && rs.zoneInside == ZoneInside::Inside) || (!in && rs.zoneInside == ZoneInside::Outside))
+                            return si;
+                    }
+                    return label(-1);
+                };
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    const label si = findInside(g.cellCentres[static_cast<std::size_t>(c)]);
+                    label& cz = cellToZone[static_cast<std::size_t>(c)];
+                    if (si != -1 && (cz == -2 || cz == -1)) cz = surfaceToCellZone[static_cast<std::size_t>(si)];
+                }
+                for (label f = 0; f < nF; ++f) {
+                    if (namedSurfaceIndex[static_cast<std::size_t>(f)] == -1) continue;
+                    const label own = mesh.owner[static_cast<std::size_t>(f)];
+                    const Vec3& ownCc = g.cellCentres[static_cast<std::size_t>(own)];
+                    if (f < nInt) {
+                        const label nei = mesh.neighbour[static_cast<std::size_t>(f)];
+                        const Vec3& nc = g.cellCentres[static_cast<std::size_t>(nei)];
+                        const Vec3 d = 1e-4 * (nc - ownCc);
+                        const label o = findInside(ownCc - d), n = findInside(nc + d);
+                        if (o != -1) cellToZone[static_cast<std::size_t>(own)] = surfaceToCellZone[static_cast<std::size_t>(o)];
+                        if (n != -1) cellToZone[static_cast<std::size_t>(nei)] = surfaceToCellZone[static_cast<std::size_t>(n)];
+                    } else {
+                        const Vec3 d = 1e-4 * (neiCc[static_cast<std::size_t>(f - nInt)] - ownCc);
+                        const label o = findInside(ownCc - d);
+                        if (o != -1) cellToZone[static_cast<std::size_t>(own)] = surfaceToCellZone[static_cast<std::size_t>(o)];
+                    }
+                }
+                for (label f = 0; f < nInt; ++f) {
+                    const label oz = cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    const label nz = cellToZone[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+                    if (namedSurfaceIndex[static_cast<std::size_t>(f)] == -1 && oz != nz) {
+                        const label minZone = oz == -1 ? nz : nz == -1 ? oz : std::min(oz, nz);
+                        for (std::size_t si = 0; si < surfaceToCellZone.size(); ++si)
+                            if (surfaceToCellZone[si] == minZone) {
+                                namedSurfaceIndex[static_cast<std::size_t>(f)] = static_cast<label>(si);
+                                break;
+                            }
+                    }
+                }
+            }
+            // 5. Unassigned regions: walk from known cellZones.
+            if (!namedSurfaces.empty() && nErodeCellZones > 0) {
+                std::cout << "Eroding cellZone cells to make these consistent with faceZone faces\n\n";
+                // meshRefinement::erodeCellZone (internal faces only: coupled
+                // patches are refused).
+                for (label iter = 0; iter < nErodeCellZones; ++iter) {
+                    label nChanged = 0;
+                    std::vector<label> eroded(cellToZone);
+                    for (label f = 0; f < nInt; ++f) {
+                        if (region1[static_cast<std::size_t>(f)] != -1 || namedSurfaceIndex[static_cast<std::size_t>(f)] != -1)
+                            continue;
+                        const auto own = static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)]);
+                        const auto nei = static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)]);
+                        if (cellToZone[own] == -2 && cellToZone[nei] >= -1) {
+                            eroded[nei] = backgroundZoneID;
+                            ++nChanged;
+                        } else if (cellToZone[nei] == -2 && cellToZone[own] >= -1) {
+                            eroded[own] = backgroundZoneID;
+                            ++nChanged;
+                        }
+                    }
+                    cellToZone.swap(eroded);
+                    if (nChanged == 0) break;
+                }
+            } else if (!namedSurfaces.empty()) {
+                std::cout << "Walking from known cellZones; crossing a faceZone face changes cellZone\n\n";
+                std::vector<char> blocked(static_cast<std::size_t>(nF), 0);
+                for (std::size_t f = 0; f < blocked.size(); ++f)
+                    blocked[f] = !(region1[f] == -1 && namedSurfaceIndex[f] == -1);
+                label nRegions = 0;
+                const std::vector<label> cellRegion = cellRegions(mesh, nRegions, blocked);
+                std::vector<label> regionToCellZone(static_cast<std::size_t>(nRegions), -2);
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    const label r = cellRegion[static_cast<std::size_t>(c)];
+                    if (cellToZone[static_cast<std::size_t>(c)] != -2 && regionToCellZone[static_cast<std::size_t>(r)] == -2)
+                        regionToCellZone[static_cast<std::size_t>(r)] = cellToZone[static_cast<std::size_t>(c)];
+                }
+                // meshRefinement::calcRegionToZone
+                auto calcRegionToZone = [&](label surfZoneI, label ownRegion, label neiRegion) {
+                    if (ownRegion == neiRegion) return false;
+                    label& ro = regionToCellZone[static_cast<std::size_t>(ownRegion)];
+                    label& rn = regionToCellZone[static_cast<std::size_t>(neiRegion)];
+                    if (ro == -2) {
+                        if (surfZoneI == -1) {
+                            if (rn != -2) { ro = rn; return true; }
+                        } else if (rn == surfZoneI) {
+                            if (backgroundZoneID != -2) { ro = backgroundZoneID; return true; }
+                        } else if (rn != -2) {
+                            ro = surfZoneI;
+                            return true;
+                        }
+                    } else if (rn == -2) {
+                        if (surfZoneI == -1) { rn = ro; return true; }
+                        if (ro == surfZoneI) {
+                            if (backgroundZoneID != -2) { rn = backgroundZoneID; return true; }
+                        } else if (ro != -2) {
+                            rn = surfZoneI;
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                for (;;) {
+                    bool changed = false;
+                    for (label f = 0; f < nInt; ++f) {
+                        const label si = namedSurfaceIndex[static_cast<std::size_t>(f)];
+                        if (region1[static_cast<std::size_t>(f)] == -1 && si != -1)
+                            changed |= calcRegionToZone(surfaceToCellZone[static_cast<std::size_t>(si)],
+                                                        cellRegion[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])],
+                                                        cellRegion[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]);
+                    }
+                    if (!changed) break;
+                }
+                for (label c = 0; c < mesh.nCells; ++c) {
+                    const label r = cellRegion[static_cast<std::size_t>(c)];
+                    if (cellToZone[static_cast<std::size_t>(c)] == -2 && regionToCellZone[static_cast<std::size_t>(r)] != -2)
+                        cellToZone[static_cast<std::size_t>(c)] = regionToCellZone[static_cast<std::size_t>(r)];
+                }
+                // makeConsistentFaceIndex: zone faces only between different
+                // cellZones (standalone faceZone surfaces excepted).
+                if (!allowFreeStanding) {
+                    std::cout << "Only keeping zone faces inbetween different cellZones.\n\n";
+                    auto standalone = [&](label si) { return surfaces[static_cast<std::size_t>(si)].cellZone.empty(); };
+                    for (label f = 0; f < nF; ++f) {
+                        label& si = namedSurfaceIndex[static_cast<std::size_t>(f)];
+                        if (si == -1 || standalone(si)) continue;
+                        if (f >= nInt || cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] ==
+                                             cellToZone[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
+                            si = -1;
+                    }
+                }
+            }
+            if (namedOut) *namedOut = std::move(namedSurfaceIndex);
+            if (posOut) *posOut = std::move(posOrientation);
         };
         // meshRefinement::getBafflePatches (no cellZones: every intersected
         // face is baffled).
-        auto getBafflePatches = [&](std::vector<label>& ownPatch, std::vector<label>& neiPatch) {
-            std::vector<label> r1, r2, cellToZone;
-            zonify(r1, r2, cellToZone);
+        const label nErodeCellZone = refineDict.getOrDefault<label>("nCellZoneErodeIter", 0);
+        auto getBafflePatches = [&](std::vector<label>& ownPatch, std::vector<label>& neiPatch, label nErode) {
+            std::vector<label> r1, r2, cellToZone, named;
+            zonify(r1, r2, cellToZone, &named, nullptr, true, -2, nErode);
+            const label nInt = mesh.nInternalFaces();
             ownPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
             neiPatch.assign(static_cast<std::size_t>(mesh.nFaces()), -1);
             for (std::size_t f = 0; f < ownPatch.size(); ++f) {
+                if (r1[f] == -1 && r2[f] == -1) continue;
+                // No baffle where one side is a valid cellZone and the
+                // other a different one (unless a named surface is there).
+                const label oz = cellToZone[static_cast<std::size_t>(mesh.owner[f])];
+                const label nz = static_cast<label>(f) < nInt ? cellToZone[static_cast<std::size_t>(mesh.neighbour[f])] : oz;
+                if (oz != nz && ((oz >= 0 && nz != -2) || (nz >= 0 && oz != -2)) && (named.empty() || named[f] == -1))
+                    continue;
                 if (r1[f] != -1) ownPatch[f] = globalToPatch[static_cast<std::size_t>(r1[f])];
                 if (r2[f] != -1) neiPatch[f] = globalToPatch[static_cast<std::size_t>(r2[f])];
             }
@@ -3461,16 +3876,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         };
         std::cout << "\nRemoving mesh beyond surface intersections\n------------------------------------------\n\n";
         {
-            // removeLimitShells (no limit shells: nothing goes) ...
+            // removeLimitShells (no limit shells: nothing goes; v1912 passes
+            // nErodeCellZones = 1 here) ...
             std::vector<label> ownPatch, neiPatch;
-            getBafflePatches(ownPatch, neiPatch);
+            getBafflePatches(ownPatch, neiPatch, 1);
             std::vector<label> cellRegion(static_cast<std::size_t>(mesh.nCells), 0);
             splitMesh(1, cellRegion, ownPatch, neiPatch);
         }
         {
             // ... then the cells not reachable from locationInMesh.
             std::vector<label> ownPatch, neiPatch;
-            getBafflePatches(ownPatch, neiPatch);
+            getBafflePatches(ownPatch, neiPatch, nErodeCellZone);
             std::vector<char> blocked(static_cast<std::size_t>(mesh.nFaces()), 0);
             for (std::size_t f = 0; f < blocked.size(); ++f) blocked[f] = ownPatch[f] != -1 || neiPatch[f] != -1;
             label nRegions = 0;
@@ -3958,7 +4374,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Introducing baffles for " << countHits() << " faces that are intersected by the surface.\n\n";
             {
                 std::vector<label> ownPatch, neiPatch;
-                getBafflePatches(ownPatch, neiPatch);
+                getBafflePatches(ownPatch, neiPatch, nErodeCellZone);
                 createBaffles(ownPatch, neiPatch);
             }
             std::cout << "Created baffles in = " << timer.increment() << " s\n\n\n";
@@ -3966,7 +4382,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (handle) {
                 problemCells();
                 std::vector<label> ownPatch, neiPatch;
-                getBafflePatches(ownPatch, neiPatch);
+                getBafflePatches(ownPatch, neiPatch, nErodeCellZone);
                 createBaffles(ownPatch, neiPatch);
             }
             std::cout << "\nRemove unreachable sections of mesh\n-----------------------------------\n\n";
@@ -4097,12 +4513,50 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         baffleAndSplit(handleSnapProblems);
         if (!handleSnapProblems) mergeFreeStanding();
 
-        // zonify: no named surfaces; every location is zone "none".
+        // meshRefinement::zonify (public): cellZones and faceZones from the
+        // named surfaces.
         {
             std::cout << "\nIntroducing zones for interfaces\n--------------------------------\n\n";
-            std::vector<label> r1, r2, cellToZone;
-            zonify(r1, r2, cellToZone);
+            if (!namedSurfaces.empty()) {
+                std::cout << "Setting cellZones according to named surfaces:\n";
+                for (label si : namedSurfaces) {
+                    const RefSurface& rs = surfaces[static_cast<std::size_t>(si)];
+                    std::cout << "Surface : " << rs.name << "\n    faceZone : " << rs.faceZone
+                              << "\n    cellZone : " << rs.cellZone << "\n";
+                }
+                std::cout << "\n";
+            }
+            std::vector<label> r1, r2, cellToZone, named;
+            zonify(r1, r2, cellToZone, &named, nullptr, allowFreeStandingZoneFaces, -1);
+            const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
+            std::vector<label> faceToZone(static_cast<std::size_t>(nF), -1);
+            for (label f = 0; f < nF && !named.empty(); ++f)
+                if (named[static_cast<std::size_t>(f)] != -1)
+                    faceToZone[static_cast<std::size_t>(f)] = surfaces[static_cast<std::size_t>(named[static_cast<std::size_t>(f)])].faceZoneID;
+            auto zoneOf = [&](label f) { return cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])]; };
+            auto neiZoneOf = [&](label f) {
+                // neiCellZone: -1 on uncoupled boundary faces.
+                return f < nInt ? cellToZone[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] : label(-1);
+            };
+            // allocateInterRegionFaceZone: faces between different zones
+            // that no named surface covers.
+            for (label f = 0; f < nInt; ++f)
+                if (faceToZone[static_cast<std::size_t>(f)] == -1 && zoneOf(f) != neiZoneOf(f))
+                    io::refuse(kTool, "faceZones between cellZones that no named surface covers");
             std::cout << "Setting faceZones according to neighbouring cellZones:\n\n";
+            for (label f = 0; f < nF; ++f)
+                if (faceToZone[static_cast<std::size_t>(f)] != -1 && zoneOf(f) == neiZoneOf(f))
+                    io::refuse(kTool, "free-standing zone faces");
+            for (label f = 0; f < nF; ++f) {
+                const label z = faceToZone[static_cast<std::size_t>(f)];
+                if (z == -1) continue;
+                const label oz = zoneOf(f), nz = neiZoneOf(f);
+                st.faceZone[static_cast<std::size_t>(f)] = z;
+                st.faceFlip[static_cast<std::size_t>(f)] = oz == -1 || (nz != -1 && oz > nz);
+            }
+            for (label c = 0; c < mesh.nCells; ++c)
+                if (cellToZone[static_cast<std::size_t>(c)] >= 0)
+                    st.cellZone[static_cast<std::size_t>(c)] = cellToZone[static_cast<std::size_t>(c)];
             if (!st.extras.cellZones.empty()) {
                 std::cout << "CellZones:\n";
                 for (std::size_t z = 0; z < st.extras.cellZones.size(); ++z)
@@ -4964,7 +5418,18 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (const Patch& pt : mesh.patches)
                 if (kConstraint.count(pt.type) && pt.type != "symmetry" && pt.type != "symmetryPlane" && pt.size > 0)
                     io::refuse(kTool, "snapping meshes with " + pt.type + " patches");
-            if (!st.extras.faceZones.empty()) io::refuse(kTool, "snapping meshes with faceZones");
+            // faceZones: only those of zoned refinement surfaces (faceType
+            // internal) are handled.
+            std::vector<label> zoneSurface(st.extras.faceZones.size(), -1);
+            for (std::size_t si = 0; si < surfaces.size(); ++si)
+                if (surfaces[si].faceZoneID >= 0) zoneSurface[static_cast<std::size_t>(surfaces[si].faceZoneID)] = static_cast<label>(si);
+            for (std::size_t z = 0; z < zoneSurface.size(); ++z)
+                if (zoneSurface[z] == -1)
+                    io::refuse(kTool, "snapping meshes with faceZones not from refinementSurfaces (" +
+                                          st.extras.faceZones[z].name + ")");
+            std::vector<label> unzonedSurfaces, zonedSurfaces;
+            for (std::size_t si = 0; si < surfaces.size(); ++si)
+                (surfaces[si].faceZone.empty() ? unzonedSurfaces : zonedSurfaces).push_back(static_cast<label>(si));
 
             if (engineOn) {
                 fixedCellLevel = hexPtr->cellLevel();
@@ -4973,6 +5438,47 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
 
             std::cout << "\nMorphing phase\n--------------\n\n";
+            // meshRefinement::createZoneBaffles: every faceZone face becomes
+            // a baffle pair (master patch on the side the zone points away
+            // from).
+            if (!zoneSurface.empty()) {
+                std::cout << "Converting zoned faces into baffles ...\n";
+                std::vector<label> ownPatch(static_cast<std::size_t>(mesh.nFaces()), -1), neiPatch(ownPatch);
+                std::vector<label> nBaffles(zoneSurface.size(), 0);
+                for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                    const label z = st.faceZone[static_cast<std::size_t>(f)];
+                    if (z < 0) continue;
+                    const RefRegion& r0 = surfaces[static_cast<std::size_t>(zoneSurface[static_cast<std::size_t>(z)])].regions[0];
+                    const bool flip = st.faceFlip[static_cast<std::size_t>(f)] != 0;
+                    ownPatch[static_cast<std::size_t>(f)] = flip ? r0.slavePatch : r0.patch;
+                    neiPatch[static_cast<std::size_t>(f)] = flip ? r0.patch : r0.slavePatch;
+                    ++nBaffles[static_cast<std::size_t>(z)];
+                }
+                label nTotal = 0;
+                for (label n : nBaffles) nTotal += n;
+                if (nTotal > 0) {
+                    std::cout << "\n" << std::left << std::setw(30) << "FaceZone" << std::setw(10) << "FaceType"
+                              << std::setw(10) << "nBaffles" << "\n"
+                              << std::setw(30) << "--------" << std::setw(10) << "--------" << std::setw(10)
+                              << "--------" << "\n";
+                    for (std::size_t z = 0; z < zoneSurface.size(); ++z)
+                        std::cout << std::setw(30) << st.extras.faceZones[z].name << std::setw(10) << "internal"
+                                  << std::setw(10) << nBaffles[z] << "\n";
+                    std::cout << "\n";
+                    createBaffles(ownPatch, neiPatch);
+                    std::cout << "Created " << nTotal << " baffles in = " << timer.increment() << " s\n\n\n";
+                }
+            }
+            // The baffle pairs of the (internal) faceZones, checked across.
+            auto zoneBaffles = [&]() {
+                std::vector<std::pair<label, label>> out;
+                for (const auto& pr : duplicateFaces(mesh)) {
+                    const label z0 = st.faceZone[static_cast<std::size_t>(pr.first)];
+                    if (z0 != -1 && z0 == st.faceZone[static_cast<std::size_t>(pr.second)]) out.push_back(pr);
+                }
+                return out;
+            };
+            const std::vector<std::pair<label, label>> internalBaffles = zoneBaffles();
             std::cout << "Duplicating 0 points on faceZones of type boundary\n";
             if (doFeatures) std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
 
@@ -5019,6 +5525,23 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 return maxLen;
             };
             std::vector<double> snapDist = calcSnapDistance(pp);
+            // snappySnapDriver::getZoneSurfacePoints: the patch points on the
+            // faces of a zoned surface's faceZone, ascending.
+            auto zonePoints = [&](label si) {
+                const label z = surfaces[static_cast<std::size_t>(si)].faceZoneID;
+                std::vector<char> on(nPP, 0);
+                for (label f = 0; f < mesh.nFaces(); ++f) {
+                    if (st.faceZone[static_cast<std::size_t>(f)] != z) continue;
+                    for (label k = 0; k < mesh.faceSize(f); ++k) {
+                        const label q = pp.pointMap[static_cast<std::size_t>(mesh.face(f)[k])];
+                        if (q != -1) on[static_cast<std::size_t>(q)] = 1;
+                    }
+                }
+                std::vector<label> out;
+                for (std::size_t i = 0; i < nPP; ++i)
+                    if (on[i]) out.push_back(static_cast<label>(i));
+                return out;
+            };
 
             // Mesh edges in OpenFOAM's numbering and point -> edges.
             const label nP = mesh.nPoints();
@@ -5224,7 +5747,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const auto cellsF = quality::cellFaces(mesh);
                 std::vector<char> wrong;
                 std::string log;
-                const label nWrong = quality::checkMesh(mesh, g, cellsF, qc, checkFaces, {}, wrong, log);
+                const label nWrong = quality::checkMesh(mesh, g, cellsF, qc, checkFaces, internalBaffles, wrong, log);
                 std::cout << log;
                 if (nWrong <= nAllowable) return true;
                 if (std::abs(errorReduction) < 1e-15) {
@@ -5354,9 +5877,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Found " << nNonManifold << " non-manifold point(s).\n";
                 std::vector<Vec3> avgBoundary(nPP, Vec3{0, 0, 0});
                 std::vector<label> nBoundary(nPP, 0);
+                // Only the first face of a faceZone baffle pair counts.
+                std::vector<char> isSlaveFace(static_cast<std::size_t>(mesh.nFaces()), 0);
+                for (const auto& pr : internalBaffles) isSlaveFace[static_cast<std::size_t>(pr.second)] = 1;
                 for (std::size_t i = 0; i < nPP; ++i)
                     for (label lf : pp.pointFaces[i]) {
                         const label f = pp.faces[static_cast<std::size_t>(lf)];
+                        if (isSlaveFace[static_cast<std::size_t>(f)]) continue;
                         avgBoundary[i] += ofFaceCentre(mesh.points, mesh.face(f), mesh.faceSize(f));
                         ++nBoundary[i];
                     }
@@ -5407,7 +5934,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             correct();
             std::cout << "Patch points smoothed in = " << timer.increment() << " s\n\n\n";
 
-            label nWarnFaceCentre = 0;  // static warning counter of calcNearestFace
+            label nWarnFaceCentre = 0;  // static warning counters of calcNearestFace
+            label nWarnFaceCentreZone = 0;
             for (label iter = 0; iter < nFeatIter; ++iter) {
             std::cout << "\nMorph iteration " << iter << "\n-----------------\n";
             const std::vector<Vec3> lp = localPoints();
@@ -5428,8 +5956,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     label hitSurf = -1;
                     Vec3 hitPt{};
                     label hitTri = 0;
-                    for (std::size_t si = 0; si < surfaces.size(); ++si) {
-                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
+                    for (const label si : unzonedSurfaces) {
+                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
                         const LineHit nh = nearestOnShape(sh, lp[i], minDistSqr);
                         const bool hit = nh.hit;
                         const Vec3 hp = nh.p;
@@ -5453,6 +5981,24 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                         patchDisp[i] = hitPt - lp[i];
                         snapSurf[i] = hitSurf;
+                    }
+                }
+                // Zone points attract to their own surface only (within the
+                // distance of any earlier zone hit).
+                std::vector<double> minSnapDist(snapDist);
+                for (const label si : zonedSurfaces) {
+                    const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
+                    for (const label i : zonePoints(si)) {
+                        const std::size_t ui = static_cast<std::size_t>(i);
+                        const LineHit nh = nearestOnShapeRegions(sh, lp[ui], minSnapDist[ui] * minSnapDist[ui]);
+                        if (!nh.hit) continue;
+                        if (detectNear) {
+                            nearestPoint[ui] = nh.p;
+                            nearestNormal[ui] = hitNormal(sh, nh);
+                        }
+                        patchDisp[ui] = nh.p - lp[ui];
+                        minSnapDist[ui] = magV(patchDisp[ui]);
+                        snapSurf[ui] = si;
                     }
                 }
                 label nWarn = 0;
@@ -5491,7 +6037,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Detecting near surfaces ...\n";
                 const MeshGeometry g = computeGeometry(mesh);
                 label nOverride = 0;
-                for (std::size_t i = 0; i < nPP; ++i) {
+                // Unzoned surfaces for every point, then each zoned surface
+                // for its zone points.
+                auto gapTest = [&](std::size_t i, const std::vector<label>& surfs) {
                     Vec3 avgCc{0, 0, 0};
                     for (label lf : pp.pointFaces[i])
                         avgCc += g.cellCentres[static_cast<std::size_t>(
@@ -5503,8 +6051,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     LineHit h1, h2;
                     Vec3 n1{}, n2{};
                     Vec3 nearest = end;
-                    for (std::size_t si = 0; si < surfaces.size(); ++si) {
-                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
+                    for (const label si : surfs) {
+                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
                         const LineHit h = lineAny(sh, start, nearest);
                         if (h.hit) {
                             h1 = h;
@@ -5516,8 +6064,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     n2 = n1;
                     nearest = h1.hit ? h1.p : end;
                     bool any2 = false;
-                    for (std::size_t si = 0; si < surfaces.size(); ++si) {
-                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
+                    for (const label si : surfs) {
+                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
                         const LineHit h = lineAny(sh, end, nearest);
                         if (h.hit) {
                             h2 = h;
@@ -5548,7 +6096,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                     if (override) ++nOverride;
-                }
+                };
+                for (std::size_t i = 0; i < nPP; ++i) gapTest(i, unzonedSurfaces);
+                for (const label si : zonedSurfaces)
+                    for (const label i : zonePoints(si)) gapTest(static_cast<std::size_t>(i), {si});
                 std::cout << "Overriding nearest with intersection of close gaps at " << nOverride << " out of " << nPP
                           << " points.\n";
             }
@@ -5596,7 +6147,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const std::size_t nF = pp.faces.size();
                     std::vector<Vec3> faceDisp(nF, Vec3{0, 0, 0}), faceNormal(nF, Vec3{0, 0, 0}), fcs(nF);
                     std::vector<label> facePatch(nF, -1);
-                    for (std::size_t f = 0; f < nF; ++f) {
+                    // Zoned faces search their own surface (one pass per
+                    // zoned surface), the rest the unzoned surfaces.
+                    auto nearestFace = [&](std::size_t f, const std::vector<label>& surfs, label& nWarnF) {
                         const label mf = pp.faces[f];
                         const label* fv = mesh.face(mf);
                         const label fn = mesh.faceSize(mf);
@@ -5608,12 +6161,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         double minDistSqr = fsd * fsd;
                         label hitSurf = -1;
                         LineHit best;
-                        for (std::size_t si = 0; si < surfaces.size(); ++si) {
-                            const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
+                        for (const label si : surfs) {
+                            const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
                             const LineHit nh = nearestOnShape(sh, fc, minDistSqr);
                             if (nh.hit) {
                                 minDistSqr = dotV(nh.p - fc, nh.p - fc);
-                                hitSurf = static_cast<label>(si);
+                                hitSurf = si;
                                 best = nh;
                             }
                         }
@@ -5624,16 +6177,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             faceNormal[f] = hitNormal(sh, best);
                             const label reg = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(best.index)] : 0;
                             facePatch[f] = rs.regions[static_cast<std::size_t>(reg)].patch;
-                        } else if (nWarnFaceCentre < 100) {
+                        } else if (nWarnF < 100) {
                             std::cerr << "--> FOAM Warning : \n";
                             std::cout << "    Did not find surface near face centre " << out.vec(fc) << "\n";
-                            if (++nWarnFaceCentre == 100) {
+                            if (++nWarnF == 100) {
                                 std::cerr << "--> FOAM Warning : \n";
-                                std::cout << "    Reached warning limit " << nWarnFaceCentre
+                                std::cout << "    Reached warning limit " << nWarnF
                                           << ". Suppressing further warnings.\n";
                             }
                         }
+                    };
+                    std::vector<char> zoned(nF, 0);
+                    for (const label si : zonedSurfaces) {
+                        const label z = surfaces[static_cast<std::size_t>(si)].faceZoneID;
+                        for (std::size_t f = 0; f < nF; ++f)
+                            if (st.faceZone[static_cast<std::size_t>(pp.faces[f])] == z) {
+                                zoned[f] = 1;
+                                nearestFace(f, {si}, nWarnFaceCentreZone);
+                            }
                     }
+                    for (std::size_t f = 0; f < nF; ++f)
+                        if (!zoned[f]) nearestFace(f, unzonedSurfaces, nWarnFaceCentre);
                     // calcNearestFacePointProperties.
                     std::vector<std::vector<Vec3>> pfN(nPP), pfD(nPP), pfC(nPP);
                     std::vector<std::vector<label>> pfP(nPP);
@@ -6444,7 +7008,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             correct();
             }  // morph iterations
 
-            // repatchToSurface.
+            // meshRefinement::mergeZoneBaffles: the faceZone baffles become
+            // internal faces again.
+            {
+                const auto couples = zoneBaffles();
+                if (!couples.empty()) mergeBaffles(couples);
+            }
+
+            // repatchToSurface (faceZone faces keep their patch).
             std::cout << "Repatching faces according to nearest surface ...\n";
             {
                 const SnapPatch rp = makeSnapPatch(mesh, adaptFaces());
@@ -6463,16 +7034,16 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     double minDistSqr = fsd * fsd;
                     const Vec3& fc = g.faceCentres[static_cast<std::size_t>(f)];
                     label hitSurf = -1, hitRegion = -1;
-                    for (std::size_t si = 0; si < surfaces.size(); ++si) {
-                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[si].geom)];
+                    for (const label si : unzonedSurfaces) {
+                        const Shape& sh = shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(si)].geom)];
                         const LineHit nh = nearestOnShape(sh, fc, minDistSqr);
                         if (nh.hit) {
                             minDistSqr = dotV(nh.p - fc, nh.p - fc);
-                            hitSurf = static_cast<label>(si);
+                            hitSurf = si;
                             hitRegion = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(nh.index)] : 0;
                         }
                     }
-                    if (hitSurf == -1) continue;
+                    if (hitSurf == -1 || st.faceZone[static_cast<std::size_t>(f)] != -1) continue;
                     const label closest = globalToPatch[static_cast<std::size_t>(
                         surfaces[static_cast<std::size_t>(hitSurf)].firstRegion + hitRegion)];
                     if (closest != ownPatch[static_cast<std::size_t>(f)]) {

@@ -4414,6 +4414,29 @@ if selected snappyHexMesh; then
         (cd "$S/wingmotion" && blockMesh >log.blockMesh 2>&1)
         shm_pair snappyHexMesh_wingMotion "$S/wingmotion" -overwrite
     fi
+    # Surface zones: snappyMultiRegionHeater as its Allrun meshes it (5
+    # closed multi-region named surfaces, faceZone + cellZone inside,
+    # faceType internal; snapped through zone baffles), and its
+    # castellation alone.
+    MR=$TUT/preProcessing/createZeroDirectory/snappyMultiRegionHeater
+    if [ -d "$MR" ]; then
+        cp -r "$MR" "$S/heater" && chmod -R u+w "$S/heater"
+        (cd "$S/heater" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        cp -r "$S/heater" "$S/heatercast"
+        sed -i 's/^snap .*/snap            false;/' "$S/heatercast/system/snappyHexMeshDict"
+        shm_pair snappyHexMesh_snappyMultiRegionHeater "$S/heater" -overwrite
+        shm_pair snappyHexMesh_snappyMultiRegionHeater_castellated "$S/heatercast" -overwrite
+    fi
+    # membrane (reactingFoam): a named surface with cellZoneInside
+    # insidePoint, regions renamed with patchInfo groups, snapped.
+    MB=$TUT/combustion/reactingFoam/RAS/membrane
+    if [ -d "$MB" ] && [ -f "$TUT/resources/geometry/membrane-membrane.stl.gz" ]; then
+        cp -r "$MB" "$S/membrane" && chmod -R u+w "$S/membrane"
+        cp "$TUT/resources/geometry/membrane-boundaries.stl.gz" "$TUT/resources/geometry/membrane-membrane.stl.gz" \
+            "$S/membrane/constant/triSurface/"
+        (cd "$S/membrane" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_membrane "$S/membrane" -overwrite
+    fi
     # cavitatingBullet: castellation and snapping (symmetry patches, region
     # renaming, gzipped STL); layer addition switched off.
     CB=$TUT/multiphase/interPhaseChangeFoam/cavitatingBullet

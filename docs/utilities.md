@@ -42,7 +42,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamDictionary` | foamDictionary | done (no #includeFunc expansion, -diff-etc, -includes, -disableFunctionEntries) |
 | `vela surfaceTransformPoints` | surfaceTransformPoints | done (OBJ/STL in, also `.gz`; OBJ out) |
 | `vela createBoxTurb` | createBoxTurb | done |
-| `vela snappyHexMesh` | snappyHexMesh | castellation and snapping with feature attraction (no zones or layers yet) |
+| `vela snappyHexMesh` | snappyHexMesh | castellation (with surface zones) and snapping with feature attraction (no layers yet) |
 
 ## setFields
 
@@ -1608,6 +1608,13 @@ OpenFOAM v1912 does:
   cell on a meshed patch and removal of the straight-edge points left by
   it, each undone where the result fails the quality checks, and
   duplication of non-manifold boundary points;
+- surface zones: a refinement surface with `faceZone` (and optionally
+  `cellZone` with `cellZoneInside inside`/`outside`/`insidePoint`, or the
+  older `zoneInside`) is meshed through rather than baffled; its faces get
+  a master patch and a `<patch>_slave` patch per region, the intersected
+  faces go to the faceZone and the cells inside closed surfaces (then
+  those reached without crossing a zone face, or eroded with
+  `nCellZoneErodeIter`) to the cellZone, as v1912's zonify does;
 - the faceZone patches of existing faceZones, removal of empty patches,
   and the final `meshQualityControls` check (the faces in error go to the
   faceSet `wrongFaces`).
@@ -1650,19 +1657,28 @@ in `system/controlDict` are reported as v1912 does, and binary
 `writeFormat` gives binary level files. On `symmetryPlane` patches the
 points slide along the plane normal (the average face normal of the mesh
 as read), and a geometry file named with its `.gz` (`propellerTip.obj.gz`)
-is read unzipped. An unnamed ASCII STL `solid` is the region `solid`. The snapped mesh is written as a further time unless
+is read unzipped. An unnamed ASCII STL `solid` is the region `solid`.
+FaceZones of zoned surfaces are snapped as v1912 does: the zone faces
+become baffle pairs on the master and slave patches for the morph (mesh
+quality checked across them, only one side counted in the patch
+smoothing), zone points are attracted to their own surface only (each
+region's octree in turn), zone faces to their own surface in the feature
+analysis, and the pairs are merged back into internal faces before
+repatching. The snapped mesh is written as a further time unless
 `-overwrite`.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
-Refused (not approximated): open triangulated shells, surface
-zones, binary or compressed extendedFeatureEdgeMesh files, `distance` shells, gap and directional refinement,
+Refused (not approximated): open triangulated shells, `faceType`
+`baffle` and `boundary`, zone faces between two different named-surface
+cellZones or free-standing (`allowFreeStandingZoneFaces true` with faces
+inside one zone), binary or compressed extendedFeatureEdgeMesh files, `distance` shells, gap and directional refinement,
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,
 face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, snapping
-with faceZones or constraint patches other than symmetry and
+with faceZones that are not from refinement surfaces, or with constraint patches other than symmetry and
 symmetryPlane, layers, meshes
 already refined, coupled patches, non-hexahedral cells, `locationsInMesh`,
 and the debug flags. `maxLocalCells` only switches the order of
@@ -1693,7 +1709,11 @@ the simpleFoam motorBike tutorial in serial (layers off; 70 regions with
 coincident shadow surfaces; 381k points), the MPPICFoam cyclone tutorial,
 the overSimpleFoam aeroFoil background and aeroFoil meshes and the
 wingMotion mesh (symmetryPlane patches; wingMotion's surface renamed to an
-explicit `.obj.gz`), 9 shell variants on a plain and
+explicit `.obj.gz`), the snappyMultiRegionHeater tutorial as its Allrun
+meshes it and its castellation alone (five multi-region named surfaces
+with faceZones and cellZones), the reactingFoam membrane mesh
+(`cellZoneInside insidePoint`; the 922k-point interFoam mixerVesselAMI
+mesh was checked identical outside the gate), 9 shell variants on a plain and
 a sheared, graded block (box, sphere, cylinder, `outside` mode, levels up
 to 3, `nCellsBetweenLevels` 2 and 3, two shells, output to a new time) and 10
 sphere-surface variants (the mesh kept outside or inside the sphere,
