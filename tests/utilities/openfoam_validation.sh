@@ -4318,7 +4318,7 @@ if selected snappyHexMesh; then
         local res bad=""
         if ! res=$(python3 "$HERE/compare_block_mesh.py" "$dir.of/$inst/polyMesh" "$dir.vela/$inst/polyMesh" 2>&1); then
             echo "$res" | tail -3; echo "FAIL $name"; fail=1; return; fi
-        shm_body() { if [ -e "$1.gz" ]; then zcat "$1.gz"; else cat "$1"; fi | sed -n '/^FoamFile/,$p' | grep -v '^ *arch '; }
+        shm_body() { if [ -e "$1.gz" ]; then zcat "$1.gz"; else cat "$1"; fi | sed -n '/^FoamFile/,$p' | grep -av '^ *arch '; }
         for f in cellLevel pointLevel surfaceIndex level0Edge sets/wrongFaces cellZones faceZones pointZones; do
             if ls "$dir.of/$inst/polyMesh/$f"* >/dev/null 2>&1 || ls "$dir.vela/$inst/polyMesh/$f"* >/dev/null 2>&1; then
                 cmp -s <(shm_body "$dir.of/$inst/polyMesh/$f") <(shm_body "$dir.vela/$inst/polyMesh/$f") || bad="$bad $f"
@@ -4360,6 +4360,37 @@ if selected snappyHexMesh; then
         sed -i 's/^addLayers .*/addLayers       false;/' "$S/flange/system/snappyHexMeshDict"
         (cd "$S/flange" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
         SHM_FIELDS="0/cellLevel 0/pointLevel" shm_pair snappyHexMesh_flange "$S/flange" -overwrite
+    fi
+    # injectorPipe: patchInfo with patch types, OptimisationSwitches in
+    # controlDict, binary output.
+    IP=$TUT/compressible/rhoSimpleFoam/gasMixing/injectorPipe
+    if [ -d "$IP" ]; then
+        cp -r "$IP" "$S/injpipe" && chmod -R u+w "$S/injpipe"
+        sed -i 's/^addLayers .*/addLayers false;/' "$S/injpipe/system/snappyHexMeshDict"
+        (cd "$S/injpipe" && blockMesh >log.blockMesh 2>&1 && surfaceFeatureExtract >log.sfe 2>&1)
+        shm_pair snappyHexMesh_injectorPipe "$S/injpipe" -overwrite
+    fi
+    # motorBike (simpleFoam), serial: 70-region OBJ with coincident "shadow"
+    # surfaces, so every baffle patch depends on the octree line-search tie
+    # order; layer addition switched off.
+    MB=$TUT/incompressible/simpleFoam/motorBike
+    if [ -d "$MB" ] && [ -f "$TUT/resources/geometry/motorBike.obj.gz" ]; then
+        cp -r "$MB" "$S/motorbike" && chmod -R u+w "$S/motorbike"
+        mkdir -p "$S/motorbike/constant/triSurface"
+        cp "$TUT/resources/geometry/motorBike.obj.gz" "$S/motorbike/constant/triSurface/"
+        sed -i 's/^addLayers .*/addLayers false;/' "$S/motorbike/system/snappyHexMeshDict"
+        (cd "$S/motorbike" && surfaceFeatureExtract >log.sfe 2>&1 && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_motorBike "$S/motorbike" -overwrite
+    fi
+    # MPPICFoam cyclone: two cell-cell segments run exactly along a surface
+    # edge, where only the octree leaf walk decides hit or miss.
+    CY=$TUT/lagrangian/MPPICFoam/cyclone
+    if [ -d "$CY" ] && [ -f "$TUT/resources/geometry/cyclone.stl.gz" ]; then
+        cp -r "$CY" "$S/cyclone" && chmod -R u+w "$S/cyclone"
+        mkdir -p "$S/cyclone/constant/triSurface"
+        cp "$TUT/resources/geometry/cyclone.stl.gz" "$S/cyclone/constant/triSurface/"
+        (cd "$S/cyclone" && blockMesh >log.blockMesh 2>&1)
+        shm_pair snappyHexMesh_cyclone "$S/cyclone" -overwrite
     fi
     # cavitatingBullet: castellation and snapping (symmetry patches, region
     # renaming, gzipped STL); layer addition switched off.

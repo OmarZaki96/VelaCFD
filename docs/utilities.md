@@ -1634,14 +1634,20 @@ and the attractions along each feature edge pull their nearest patch
 point, and feature strings are filled in. Nearest-point searches on
 triangulated surfaces and on the features visit their candidates in the
 order of OpenFOAM's octrees, so equally near triangles resolve the same
-way. `multiRegionFeatureSnap` attracts points whose faces lie on several
+way; segment intersections (`findLine`, `findLineAny`, `findLineAll`)
+walk the octree leaves along the segment as OpenFOAM does, which decides
+between coincident triangles (such as motorBike's "-shadow" parts) and
+segments that graze a surface edge. `multiRegionFeatureSnap` attracts points whose faces lie on several
 patches to the region edges (all edges of an edgeMesh, the `regionEdges`
 of an extendedFeatureEdgeMesh). Features are read from
 `constant/extendedFeatureEdgeMesh/<file>` when it exists (ASCII), else as
 an edgeMesh from `constant/triSurface`. A geometry region renamed with
 `regions { <region> { name <name>; } }` gives its patch that name as it
 is. `writeFlags (scalarLevels)` also writes the `cellLevel` and
-`pointLevel` fields into the time directory. An unnamed ASCII STL `solid` is the region `solid`. The snapped mesh is written as a further time unless
+`pointLevel` fields into the time directory. `patchInfo` entries other
+than `type` (such as `inGroups`) are passed to the patch. `OptimisationSwitches`
+in `system/controlDict` are reported as v1912 does, and binary
+`writeFormat` gives binary level files. An unnamed ASCII STL `solid` is the region `solid`. The snapped mesh is written as a further time unless
 `-overwrite`.
 
 Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
@@ -1677,7 +1683,10 @@ renamed regions), the flange tutorial (extendedFeatureEdgeMesh,
 multi-region snapping, the scalarLevels fields compared too), the
 windAroundBuildings tutorial
 with snapping and explicit feature attraction (layers off; a 400k-triangle `buildings.obj.gz`, binary
-eMesh, `nCellsBetweenLevels 3`; 220k points), 9 shell variants on a plain and
+eMesh, `nCellsBetweenLevels 3`; 220k points), the injectorPipe tutorial
+(layers off; `patchInfo` groups, `OptimisationSwitches`, binary output),
+the simpleFoam motorBike tutorial in serial (layers off; 70 regions with
+coincident shadow surfaces; 381k points), the MPPICFoam cyclone tutorial, 9 shell variants on a plain and
 a sheared, graded block (box, sphere, cylinder, `outside` mode, levels up
 to 3, `nCellsBetweenLevels` 2 and 3, two shells, output to a new time) and 10
 sphere-surface variants (the mesh kept outside or inside the sphere,

@@ -4,7 +4,8 @@
 // indexedOctree does (level-by-level splitting of leaves above the leaf
 // size until the duplicity limit, octants visited nearest-first), so that
 // nearest-shape queries break ties between equally near shapes the same
-// way. Used by snappyHexMesh's feature snapping.
+// way, and segment queries walk the leaves along the segment as its
+// findLine does. Used by snappyHexMesh's surface and feature searches.
 #pragma once
 
 #include <array>
@@ -54,50 +55,142 @@ struct Box {
         if (p.z < min.z) b |= 16; else if (p.z > max.z) b |= 32;
         return b;
     }
-    // treeBoundBox::intersects(start, end, pt) (segment clipping, including
-    // its x-for-y slip on a zero y direction).
-    bool intersectsSegment(const Vec3& start, const Vec3& end) const {
-        const Vec3 vec = end - start;
+    int faceBits(const Vec3& p) const {
+        int b = 0;
+        if (p.x == min.x) b |= 1; else if (p.x == max.x) b |= 2;
+        if (p.y == min.y) b |= 4; else if (p.y == max.y) b |= 8;
+        if (p.z == min.z) b |= 16; else if (p.z == max.z) b |= 32;
+        return b;
+    }
+    // treeBoundBox::intersects(overallStart, overallVec, start, end, pt,
+    // ptOnFaces): clip a line against the box planes (at most 4 clips,
+    // including its x-for-y slip on a zero y direction). ptOnFaces is left
+    // untouched when the clips run out.
+    bool clip(const Vec3& oStart, const Vec3& oVec, const Vec3& start, const Vec3& end, Vec3& pt,
+              int& ptOnFaces) const {
         const int endBits = posBits(end);
-        Vec3 pt = start;
+        pt = start;
         for (int i = 0; i < 4; ++i) {
             const int ptBits = posBits(pt);
-            if (ptBits == 0) return true;
-            if ((ptBits & endBits) != 0) return false;
+            if (ptBits == 0) {
+                ptOnFaces = faceBits(pt);
+                return true;
+            }
+            if ((ptBits & endBits) != 0) {
+                ptOnFaces = faceBits(pt);
+                return false;
+            }
             constexpr double vSmall = 1e-300;
             if (ptBits & 1) {
-                if (std::abs(vec.x) > vSmall) {
-                    const double s = (min.x - start.x) / vec.x;
-                    pt = Vec3{min.x, start.y + vec.y * s, start.z + vec.z * s};
+                if (std::abs(oVec.x) > vSmall) {
+                    const double s = (min.x - oStart.x) / oVec.x;
+                    pt = Vec3{min.x, oStart.y + oVec.y * s, oStart.z + oVec.z * s};
                 } else pt.x = min.x;
             } else if (ptBits & 2) {
-                if (std::abs(vec.x) > vSmall) {
-                    const double s = (max.x - start.x) / vec.x;
-                    pt = Vec3{max.x, start.y + vec.y * s, start.z + vec.z * s};
+                if (std::abs(oVec.x) > vSmall) {
+                    const double s = (max.x - oStart.x) / oVec.x;
+                    pt = Vec3{max.x, oStart.y + oVec.y * s, oStart.z + oVec.z * s};
                 } else pt.x = max.x;
             } else if (ptBits & 4) {
-                if (std::abs(vec.y) > vSmall) {
-                    const double s = (min.y - start.y) / vec.y;
-                    pt = Vec3{start.x + vec.x * s, min.y, start.z + vec.z * s};
+                if (std::abs(oVec.y) > vSmall) {
+                    const double s = (min.y - oStart.y) / oVec.y;
+                    pt = Vec3{oStart.x + oVec.x * s, min.y, oStart.z + oVec.z * s};
                 } else pt.x = min.y;
             } else if (ptBits & 8) {
-                if (std::abs(vec.y) > vSmall) {
-                    const double s = (max.y - start.y) / vec.y;
-                    pt = Vec3{start.x + vec.x * s, max.y, start.z + vec.z * s};
+                if (std::abs(oVec.y) > vSmall) {
+                    const double s = (max.y - oStart.y) / oVec.y;
+                    pt = Vec3{oStart.x + oVec.x * s, max.y, oStart.z + oVec.z * s};
                 } else pt.y = max.y;
             } else if (ptBits & 16) {
-                if (std::abs(vec.z) > vSmall) {
-                    const double s = (min.z - start.z) / vec.z;
-                    pt = Vec3{start.x + vec.x * s, start.y + vec.y * s, min.z};
+                if (std::abs(oVec.z) > vSmall) {
+                    const double s = (min.z - oStart.z) / oVec.z;
+                    pt = Vec3{oStart.x + oVec.x * s, oStart.y + oVec.y * s, min.z};
                 } else pt.z = min.z;
             } else if (ptBits & 32) {
-                if (std::abs(vec.z) > vSmall) {
-                    const double s = (max.z - start.z) / vec.z;
-                    pt = Vec3{start.x + vec.x * s, start.y + vec.y * s, max.z};
+                if (std::abs(oVec.z) > vSmall) {
+                    const double s = (max.z - oStart.z) / oVec.z;
+                    pt = Vec3{oStart.x + oVec.x * s, oStart.y + oVec.y * s, max.z};
                 } else pt.z = max.z;
             }
         }
         return true;
+    }
+    // treeBoundBox::intersects(start, end, pt)
+    bool intersectsSegment(const Vec3& start, const Vec3& end) const {
+        Vec3 pt;
+        int faces = 0;
+        return clip(start, end - start, start, end, pt, faces);
+    }
+    // indexedOctree::pushPoint(bb, pt, pushInside)
+    Vec3 pushPoint(const Vec3& pt, bool inside, double tol) const {
+        const double rootVSmall = 1e-150;
+        const double mn[3] = {min.x, min.y, min.z}, mx[3] = {max.x, max.y, max.z};
+        const double pv[3] = {tol * (max.x - min.x), tol * (max.y - min.y), tol * (max.z - min.z)};
+        double p[3] = {pt.x, pt.y, pt.z};
+        const double q[3] = {pt.x, pt.y, pt.z};
+        for (int d = 0; d < 3; ++d) {
+            if (std::abs(q[d] - mn[d]) < std::abs(pv[d]))
+                p[d] = inside ? mn[d] + (pv[d] + rootVSmall) : mn[d] - (pv[d] + rootVSmall);
+            else if (std::abs(q[d] - mx[d]) < std::abs(pv[d]))
+                p[d] = inside ? mx[d] - (pv[d] + rootVSmall) : mx[d] + (pv[d] + rootVSmall);
+        }
+        return Vec3{p[0], p[1], p[2]};
+    }
+    // indexedOctree::pushPoint(bb, faceID, pt, pushInside)
+    Vec3 pushPointFace(int faceID, const Vec3& pt, bool inside, double tol) const {
+        const double rootVSmall = 1e-150;
+        const double mn[3] = {min.x, min.y, min.z}, mx[3] = {max.x, max.y, max.z};
+        const double pv[3] = {tol * (max.x - min.x), tol * (max.y - min.y), tol * (max.z - min.z)};
+        double p[3] = {pt.x, pt.y, pt.z};
+        for (int d = 0; d < 3; ++d) {
+            const int lo = 1 << (2 * d), hi = 1 << (2 * d + 1);
+            if (faceID & lo)
+                p[d] = inside ? mn[d] + (pv[d] + rootVSmall) : mn[d] - (pv[d] + rootVSmall);
+            else if (faceID & hi)
+                p[d] = inside ? mx[d] - (pv[d] + rootVSmall) : mx[d] + (pv[d] + rootVSmall);
+        }
+        return Vec3{p[0], p[1], p[2]};
+    }
+    // indexedOctree::pushPointIntoFace(bb, dir, pt): a point on several
+    // faces is moved onto the one the direction is most normal to.
+    Vec3 pushPointIntoFace(const Vec3& dir, const Vec3& pt, double tol) const {
+        const int ptFaces = faceBits(pt);
+        int faces[3], n = 0;
+        if (ptFaces & 1) faces[n++] = 0; else if (ptFaces & 2) faces[n++] = 1;
+        if (ptFaces & 4) faces[n++] = 2; else if (ptFaces & 8) faces[n++] = 3;
+        if (ptFaces & 16) faces[n++] = 4; else if (ptFaces & 32) faces[n++] = 5;
+        if (n == 0) return pt;
+        const double dv[3] = {dir.x, dir.y, dir.z};
+        int keep = faces[0];
+        if (n > 1) {
+            double maxIn = std::abs(dv[keep / 2]);
+            for (int i = 1; i < n; ++i) {
+                const double v = std::abs(dv[faces[i] / 2]);
+                if (v > maxIn) {
+                    maxIn = v;
+                    keep = faces[i];
+                }
+            }
+        }
+        Vec3 fp = pushPoint(pt, true, tol);
+        switch (keep) {
+            case 0: fp.x = min.x; break;
+            case 1: fp.x = max.x; break;
+            case 2: fp.y = min.y; break;
+            case 3: fp.y = max.y; break;
+            case 4: fp.z = min.z; break;
+            default: fp.z = max.z; break;
+        }
+        return fp;
+    }
+    // treeBoundBox::subOctant
+    int subOctant(const Vec3& p) const {
+        const Vec3 mid = centre();
+        int o = 0;
+        if (p.x > mid.x) o |= 1;
+        if (p.y > mid.y) o |= 2;
+        if (p.z > mid.z) o |= 4;
+        return o;
     }
     // treeBoundBox::searchOrder
     std::array<int, 8> searchOrder(const Vec3& pt) const {
@@ -184,6 +277,7 @@ public:
                     if (contents_[static_cast<std::size_t>(s.index)].size() > static_cast<std::size_t>(leafRatio)) {
                         const Box sb = nodes_[n].bb.sub(oct);
                         Node child = divide(sb, s.index, overlaps);
+                        child.parent = static_cast<label>(n);
                         nodes_.push_back(child);
                         nodes_[n].sub[static_cast<std::size_t>(oct)] = Sub{kNode, static_cast<label>(nodes_.size() - 1)};
                     }
@@ -202,14 +296,142 @@ public:
         return idx;
     }
 
+    // indexedOctree::findLine / findLineAny: walk the leaves along
+    // start-end; op(shape, start, end, pt&) intersects one shape with the
+    // segment start-end. findLine takes, per leaf, the shapes in order with
+    // the segment shortened to each hit inside the leaf box; findAny the
+    // first hit. tol is indexedOctree::perturbTol.
+    template <class IntersectOp>
+    label findLine(bool findAny, const Vec3& start, const Vec3& end, double tol, IntersectOp op, Vec3& hitPt) const {
+        if (nodes_.empty()) return -1;
+        const Box& treeBb = nodes_[0].bb;
+        const int startBit = treeBb.posBits(start), endBit = treeBb.posBits(end);
+        if ((startBit & endBit) != 0) return -1;
+        Vec3 trackStart = start, trackEnd = end;
+        int faces = 0;
+        if (startBit != 0 && !treeBb.clip(start, end - start, start, end, trackStart, faces)) return -1;
+        if (endBit != 0 && !treeBb.clip(end, trackStart - end, end, trackStart, trackEnd, faces)) return -1;
+        label nodeI;
+        int octant;
+        findNode(0, trackStart, nodeI, octant);
+        const Vec3 treeVec = trackEnd - trackStart;
+        Vec3 raw = trackStart;
+        label index = -1;
+        for (int i = 0; i < 100000; ++i) {
+            const Box octBb = subBbox(nodeI, octant);
+            const Vec3 sp = octBb.pushPointIntoFace(treeVec, raw, tol);
+            int hitFace = 0;
+            traverseNode(findAny, sp, trackEnd, nodeI, octant, index, raw, hitFace, tol, op);
+            if (index >= 0) break;
+            if (hitFace == 0 || (raw.x == trackEnd.x && raw.y == trackEnd.y && raw.z == trackEnd.z)) break;
+            const Vec3 pert = octBb.pushPointFace(hitFace, raw, false, tol);
+            if (!walkToNeighbour(pert, hitFace, nodeI, octant)) break;
+        }
+        if (index >= 0) hitPt = raw;
+        return index;
+    }
+
 private:
     enum { kEmpty = 0, kNode = 1, kContent = 2 };
+    Box subBbox(label nodeI, int octant) const {
+        const Node& nod = nodes_[static_cast<std::size_t>(nodeI)];
+        const Sub s = nod.sub[static_cast<std::size_t>(octant)];
+        if (s.kind == kNode) return nodes_[static_cast<std::size_t>(s.index)].bb;
+        return nod.bb.sub(octant);
+    }
+    void findNode(label nodeI, const Vec3& p, label& outNode, int& outOct) const {
+        for (;;) {
+            const Node& nod = nodes_[static_cast<std::size_t>(nodeI)];
+            const int o = nod.bb.subOctant(p);
+            const Sub s = nod.sub[static_cast<std::size_t>(o)];
+            if (s.kind == kNode) {
+                nodeI = s.index;
+                continue;
+            }
+            outNode = nodeI;
+            outOct = o;
+            return;
+        }
+    }
+    bool walkToNeighbour(const Vec3& facePoint, int faceID, label& nodeI, int& octant) const {
+        constexpr int X = 1, Y = 2, Z = 4;
+        int mask = 0, wanted = 0;
+        if (faceID & 1) { mask |= X; wanted |= X; } else if (faceID & 2) mask |= X;
+        if (faceID & 4) { mask |= Y; wanted |= Y; } else if (faceID & 8) mask |= Y;
+        if (faceID & 16) { mask |= Z; wanted |= Z; } else if (faceID & 32) mask |= Z;
+        while (wanted != (octant & mask)) {
+            for (int bit : {X, Y, Z}) {
+                if (wanted & bit) {
+                    if (octant & bit) { mask &= ~bit; wanted &= ~bit; }
+                } else {
+                    if (!(octant & bit)) { mask &= ~bit; wanted &= ~bit; }
+                }
+            }
+            const label parentI = nodes_[static_cast<std::size_t>(nodeI)].parent;
+            if (parentI == -1) return false;
+            const Node& pn = nodes_[static_cast<std::size_t>(parentI)];
+            int parentOct = -1;
+            for (int o = 0; o < 8; ++o)
+                if (pn.sub[static_cast<std::size_t>(o)].kind == kNode && pn.sub[static_cast<std::size_t>(o)].index == nodeI) {
+                    parentOct = o;
+                    break;
+                }
+            nodeI = parentI;
+            octant = parentOct;
+        }
+        octant ^= mask;
+        const Sub s = nodes_[static_cast<std::size_t>(nodeI)].sub[static_cast<std::size_t>(octant)];
+        if (s.kind == kNode) findNode(s.index, facePoint, nodeI, octant);
+        return true;
+    }
+    template <class IntersectOp>
+    void traverseNode(bool findAny, const Vec3& start, const Vec3& end, label nodeI, int octant, label& index,
+                      Vec3& raw, int& hitBits, double tol, IntersectOp& op) const {
+        const Sub s = nodes_[static_cast<std::size_t>(nodeI)].sub[static_cast<std::size_t>(octant)];
+        const Box octBb = subBbox(nodeI, octant);
+        // A missed exit retries (shape tests included) with the end pushed
+        // out of the box, as the recursion in indexedOctree::traverseNode.
+        Vec3 e = end;
+        for (;;) {
+            if (s.kind == kContent) {
+                const auto& indices = contents_[static_cast<std::size_t>(s.index)];
+                if (findAny) {
+                    for (label shapeI : indices) {
+                        Vec3 pt;
+                        if (op(shapeI, start, e, pt)) {
+                            index = shapeI;
+                            raw = pt;
+                            return;
+                        }
+                    }
+                } else {
+                    Vec3 nearestPoint = e;
+                    for (label shapeI : indices) {
+                        Vec3 pt;
+                        if (op(shapeI, start, nearestPoint, pt) && octBb.contains(pt)) {
+                            nearestPoint = pt;
+                            index = shapeI;
+                            raw = pt;
+                        }
+                    }
+                    if (index >= 0) return;
+                }
+            }
+            Vec3 pt;
+            if (octBb.clip(e, start - e, e, start, pt, hitBits)) {
+                raw = pt;
+                return;
+            }
+            e = octBb.pushPoint(e, false, tol);
+        }
+    }
     struct Sub {
         int kind = kEmpty;
         label index = -1;
     };
     struct Node {
         Box bb;
+        label parent = -1;
         std::array<Sub, 8> sub{};
     };
     template <class Overlaps>

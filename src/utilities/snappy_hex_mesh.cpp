@@ -300,24 +300,31 @@ const std::vector<label>& triCandidates(const Shape& s, const Vec3& p0, const Ve
     return s.scratch;
 }
 
-// triSurfaceMesh::findLine: the nearest triangle hit on start-end (the
-// segment shortened to each hit, triangles in order, as one octree leaf).
-LineHit triLine(const Shape& s, const Vec3& start, const Vec3& end) {
+void buildSurfaceTree(const Shape& sh);
+
+// treeDataPrimitivePatch::findIntersection for triangle ti on start-end.
+bool triSegment(const Shape& s, label ti, const Vec3& start, const Vec3& end, Vec3& pt) {
+    const auto& f = s.tf[static_cast<std::size_t>(ti)];
+    double t;
+    return triIntersect(s.tp[static_cast<std::size_t>(f[0])], s.tp[static_cast<std::size_t>(f[1])],
+                        s.tp[static_cast<std::size_t>(f[2])], start, end - start, s.tol, pt, t) &&
+           t <= 1;
+}
+
+// triSurfaceMesh::findLine / findLineAny through triSurfaceSearch's octree
+// (leaves walked along the segment; findLine keeps the last of equally
+// near hits within a leaf, findLineAny the first hit of the first leaf).
+LineHit triLine(const Shape& s, const Vec3& start, const Vec3& end, bool findAny = false) {
     LineHit best;
-    Vec3 e = end;
-    for (label ti : triCandidates(s, start, end)) {
-        const auto i = static_cast<std::size_t>(ti);
-        const auto& f = s.tf[i];
-        Vec3 h;
-        double t;
-        if (triIntersect(s.tp[static_cast<std::size_t>(f[0])], s.tp[static_cast<std::size_t>(f[1])],
-                         s.tp[static_cast<std::size_t>(f[2])], start, e - start, s.tol, h, t) &&
-            t <= 1) {
-            best.hit = true;
-            best.p = h;
-            best.index = static_cast<label>(i);
-            e = h;
-        }
+    buildSurfaceTree(s);
+    Vec3 hp;
+    const label idx = s.tree.findLine(
+        findAny, start, end, s.tol,
+        [&](label ti, const Vec3& st, const Vec3& en, Vec3& pt) { return triSegment(s, ti, st, en, pt); }, hp);
+    if (idx >= 0) {
+        best.hit = true;
+        best.p = hp;
+        best.index = idx;
     }
     return best;
 }
@@ -360,9 +367,19 @@ LineHit lineAny(const Shape& s, const Vec3& start, const Vec3& end) {
     return near.hit ? near : far;
 }
 
+// searchableSurface::findLineAny: a triangulated surface's first octree hit.
+LineHit lineFirst(const Shape& s, const Vec3& start, const Vec3& end) {
+    if (s.type == "triSurface") return triLine(s, start, end, true);
+    return lineAny(s, start, end);
+}
+
+bool buildSideAddressing(const Shape& s);
+Vec3 triNearest(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, int& nearType, int& nearLabel);
+
 // findLineAll: every hit along start-end in order. Triangulated surfaces:
-// a hit at the shared edge or point of a triangle hit before (same point)
-// is dropped (triSurfaceSearch::checkUniqueHit).
+// triSurfaceSearch::checkUniqueHit drops a hit that classifies onto a
+// vertex of a triangle already hit, or onto an edge whose other triangle
+// was hit with the same normal sign along the line.
 std::vector<LineHit> lineAll(const Shape& s, const Vec3& start, const Vec3& end) {
     std::vector<LineHit> out;
     if (s.type != "triSurface") {
@@ -372,37 +389,63 @@ std::vector<LineHit> lineAll(const Shape& s, const Vec3& start, const Vec3& end)
         if (far.hit) out.push_back(far);
         return out;
     }
-    std::vector<std::pair<double, LineHit>> hits;
-    for (label ti : triCandidates(s, start, end)) {
-        const auto i = static_cast<std::size_t>(ti);
-        const auto& f = s.tf[i];
-        Vec3 h;
-        double t;
-        if (triIntersect(s.tp[static_cast<std::size_t>(f[0])], s.tp[static_cast<std::size_t>(f[1])],
-                         s.tp[static_cast<std::size_t>(f[2])], start, end - start, s.tol, h, t) &&
-            t <= 1) {
-            LineHit lh;
-            lh.hit = true;
-            lh.p = h;
-            lh.index = static_cast<label>(i);
-            hits.emplace_back(t, lh);
-        }
+    // triSurfaceSearch::findLineAll: repeated octree findLine with the
+    // triangles found so far masked out.
+    buildSurfaceTree(s);
+    std::vector<LineHit> hits;
+    std::vector<label> mask;
+    for (;;) {
+        Vec3 hp;
+        const label idx = s.tree.findLine(
+            false, start, end, s.tol,
+            [&](label ti, const Vec3& st, const Vec3& en, Vec3& pt) {
+                for (label m : mask)
+                    if (m == ti) return false;
+                return triSegment(s, ti, st, en, pt);
+            },
+            hp);
+        if (idx < 0) break;
+        LineHit lh;
+        lh.hit = true;
+        lh.p = hp;
+        lh.index = idx;
+        hits.push_back(lh);
+        mask.push_back(idx);
     }
-    std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    const Vec3 d = end - start;
-    const double len = std::sqrt(dotV(d, d));
-    for (const auto& [t, h] : hits) {
-        bool dup = false;
-        for (const LineHit& o : out) {
-            const Vec3 dp = h.p - o.p;
-            if (std::sqrt(dotV(dp, dp)) > 1e-9 * std::max(len, 1e-300)) continue;
-            const auto& a = s.tf[static_cast<std::size_t>(h.index)];
-            const auto& b = s.tf[static_cast<std::size_t>(o.index)];
-            for (int i = 0; i < 3 && !dup; ++i)
-                for (int j = 0; j < 3 && !dup; ++j) dup = a[static_cast<std::size_t>(i)] == b[static_cast<std::size_t>(j)];
-            if (dup) break;
+    if (hits.size() < 2) return hits;
+    buildSideAddressing(s);
+    Vec3 lineVec = end - start;
+    {
+        const double m = std::sqrt(dotV(lineVec, lineVec));
+        lineVec = m < 1e-150 ? Vec3{0, 0, 0} : lineVec / m;
+    }
+    auto alreadyHit = [&](label f) {
+        for (const LineHit& o : out)
+            if (o.index == f) return true;
+        return false;
+    };
+    for (const LineHit& h : hits) {
+        const std::size_t ti = static_cast<std::size_t>(h.index);
+        const auto& f = s.tf[ti];
+        int nearType, nearLabel;
+        triNearest(s.tp[static_cast<std::size_t>(f[0])], s.tp[static_cast<std::size_t>(f[1])],
+                   s.tp[static_cast<std::size_t>(f[2])], h.p, nearType, nearLabel);
+        bool unique = true;
+        if (nearType == 1) {
+            const label v = f[static_cast<std::size_t>(nearLabel)];
+            for (label e : s.pointEdges[static_cast<std::size_t>(v)])
+                for (label of : s.edgeFaces[static_cast<std::size_t>(e)])
+                    if (of != h.index && alreadyHit(of)) unique = false;
+        } else if (nearType == 2) {
+            const label e = s.faceEdges[ti][static_cast<std::size_t>(nearLabel)];
+            for (label of : s.edgeFaces[static_cast<std::size_t>(e)]) {
+                if (of == h.index || !alreadyHit(of)) continue;
+                const bool cur = dotV(s.faceNormals[ti], lineVec) >= 0;
+                const bool old = dotV(s.faceNormals[static_cast<std::size_t>(of)], lineVec) >= 0;
+                if (cur == old) unique = false;
+            }
         }
-        if (!dup) out.push_back(h);
+        if (unique) out.push_back(h);
     }
     return out;
 }
@@ -440,6 +483,7 @@ struct RefRegion {
     std::string name;  // the patch name
     label minLevel = 0, maxLevel = 0;
     std::string patchType = "wall";
+    io::Dictionary patchInfo;  // refinementSurfaces patchInfo (empty: type wall)
     label patch = -1;
 };
 
@@ -505,12 +549,27 @@ std::string labelListText(const std::vector<label>& v) {
     return s + ")\n";
 }
 
+// IOobject::writeHeader: the arch line comes after the class.
+std::string ofHeader(const std::string& cls, const std::string& location, const std::string& object,
+                     const io::WriteOptions& wo) {
+    std::string s = io::fileHeader(cls, location, object, wo);
+    if (const std::size_t a = s.find("    arch "); a != std::string::npos) {
+        const std::string archLine = s.substr(a, s.find('\n', a) + 1 - a);
+        s.erase(a, archLine.size());
+        const std::size_t c = s.find("    class ");
+        if (c != std::string::npos) s.insert(s.find('\n', c) + 1, archLine);
+    }
+    return s;
+}
+
 void writeLabelList(const fs::path& path, const std::string& cls, const std::string& location,
                     const std::string& object, const std::vector<label>& v, const io::WriteOptions& wo) {
-    std::string s = io::fileHeader(cls, location, object, wo);
-    if (wo.binary)
-        s += "\n", io::appendLabelList(s, v.data(), v.size(), wo);
-    else
+    std::string s = ofHeader(cls, location, object, wo);
+    if (wo.binary) {
+        s += "\n";
+        io::appendLabelList(s, v.data(), v.size(), wo);
+        while (!s.empty() && s.back() == '\n') s.pop_back();  // ")" right before the footer
+    } else
         s += labelListText(v);
     s += io::fileFooter();
     io::writeFileContents(path.string(), s, wo.compress);
@@ -1748,6 +1807,30 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         out.precision = control.writePrecision;
         CpuTimer timer;
         std::cout << "Create time\n\n";
+        // Time::readDict: OptimisationSwitches from controlDict are reported
+        // entry by entry (simpleObjectRegistry::setValues), and an enabled
+        // write-now signal says so.
+        if (const io::Dictionary* os = control.dict.findDict("OptimisationSwitches"); os && !os->empty()) {
+            std::cout << "Overriding OptimisationSwitches according to controlDict\n";
+            for (const io::Entry* e : os->entries()) {
+                if (e->isDict()) io::refuse(kTool, "OptimisationSwitches sub-dictionaries");
+                static const std::set<std::string> known = {"writeNowSignal", "stopAtWriteNowSignal", "fileModificationSkew",
+                                                            "fileModificationChecking", "commsType", "floatTransfer",
+                                                            "nProcsSimpleSum", "maxThreadFileBufferSize",
+                                                            "maxMasterFileBufferSize", "fileHandler"};
+                if (!known.count(e->keyword())) io::refuse(kTool, "OptimisationSwitches entry " + e->keyword());
+                std::string v;
+                for (const io::Token& t : e->stream()) v += (v.empty() ? "" : " ") + t.toString();
+                std::string k = e->keyword();
+                if (k.size() < 15) k.resize(15, ' ');
+                std::cout << "    " << k << " " << v << ";\n\n";
+                if (e->keyword() == "writeNowSignal" && std::stol(v) >= 0)
+                    std::cout << "sigWriteNow : Enabling writing upon signal " << v << "\n";
+                if (e->keyword() == "stopAtWriteNowSignal" && std::stol(v) >= 0)
+                    std::cout << "sigStopAtWriteNow : Enabling writing and stopping upon signal " << v << "\n";
+                if (e->keyword() == "fileHandler" && v != "uncollated") io::refuse(kTool, "fileHandler " + v);
+            }
+        }
         const std::string startName = io::timeName(control.startTime, control);
         std::cout << "Create mesh for time = " << startName << "\n\n";
         const fs::path meshDir = io::polyMeshDir(caseDir);
@@ -1846,7 +1929,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 s.closed = g.get<std::string>("type") == "closedTriSurfaceMesh";
                 for (const io::Entry* k : g.entries())
                     if (k->keyword() != "type" && k->keyword() != "name" && k->keyword() != "file" &&
-                        k->keyword() != "regions")
+                        k->keyword() != "regions" && k->keyword() != "patchInfo")  // patchInfo: not read here
                         io::refuse(kTool, "triSurfaceMesh entries with " + k->keyword() + " (" + e->keyword() + ")");
                 const std::string fileName = g.found("file") ? g.get<std::string>("file") : e->keyword();
                 const fs::path file = root / "constant" / "triSurface" / fileName;
@@ -1925,9 +2008,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 auto readPatchInfo = [&](const io::Dictionary& pd, RefRegion& r) {
                     if (!pd.isDict("patchInfo")) return;
                     const io::Dictionary& pi = pd.subDict("patchInfo");
-                    for (const io::Entry* k : pi.entries())
-                        if (k->keyword() != "type") io::refuse(kTool, "patchInfo entries other than type");
                     r.patchType = pi.get<std::string>("type");
+                    r.patchInfo = pi;
                 };
                 RefRegion base;
                 readLevel(d, rs.name, base);
@@ -2518,7 +2600,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
             }
             // Extend the segments by ROOTSMALL.
-            const double rootSmall = std::sqrt(1e-15);
+            const double rootSmall = 3.0e-8;  // doubleScalarROOTSMALL
             for (std::size_t i = 0; i < faces.size(); ++i) {
                 const Vec3 d = end[i] - start[i];
                 const Vec3 sv{rootSmall * d.x, rootSmall * d.y, rootSmall * d.z};
@@ -2539,7 +2621,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Shape& sh = shapes[static_cast<std::size_t>(rs.geom)];
                 for (std::size_t i = 0; i < start.size(); ++i) {
                     if (surf[i] != -1) continue;
-                    const LineHit h = lineAny(sh, start[i], end[i]);
+                    const LineHit h = lineFirst(sh, start[i], end[i]);
                     if (!h.hit) continue;
                     const label region = sh.type == "triSurface" ? sh.treg[static_cast<std::size_t>(h.index)] : 0;
                     label level = rs.regions[static_cast<std::size_t>(region)].minLevel;
@@ -2622,8 +2704,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 np.start = mesh.nFaces();
                 np.size = 0;
                 mesh.patches.push_back(np);
-                io::Dictionary pd;
-                pd.setText("type", rr.patchType);
+                io::Dictionary pd = rr.patchInfo;
+                if (!pd.found("type")) pd.setText("type", rr.patchType);
                 st.extras.patches.push_back(patchEntry(rr.name, pd, kTool));
                 meshedPatches.push_back(rr.name);
                 rr.patch = static_cast<label>(mesh.patches.size() - 1);
@@ -3918,7 +4000,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (const auto& c : filtered) {
                 Vec3 start = g.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(c.first)])];
                 Vec3 end = g.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(c.second)])];
-                const double rs = std::sqrt(1e-15);
+                const double rs = 3.0e-8;  // doubleScalarROOTSMALL
                 const Vec3 d = end - start;
                 const Vec3 sv{rs * d.x, rs * d.y, rs * d.z};
                 start = Vec3{start.x - sv.x, start.y - sv.y, start.z - sv.z};
@@ -4731,10 +4813,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 writeLabelList(outDir / "pointLevel", "labelList", location0, "pointLevel", curPointLevel(), wo);
                 writeLabelList(outDir / "surfaceIndex", "labelList", location0, "surfaceIndex", surfaceIndex, wo);
                 {
-                    io::WriteOptions ascii = wo;
-                    ascii.binary = false;
+                    // Binary format only changes the header (the value is a
+                    // plain dictionary entry).
                     std::ostringstream ls;
-                    ls << io::fileHeader("uniformDimensionedScalarField", location0, "level0Edge", ascii);
+                    ls << ofHeader("uniformDimensionedScalarField", location0, "level0Edge", wo);
                     ls.precision(control.writePrecision);
                     ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n\n"
                        << io::fileFooter();
