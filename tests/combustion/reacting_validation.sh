@@ -18,7 +18,8 @@
 #     tutorial counterFlowFlame2D_GRI (reversible, third-body and fall-off
 #     reactions) with the ODE chemistry solvers;
 #   - counterFlowFlame2DRhoReacting: the chemistry case as rhoReactingFoam
-#     (heRhoThermo), to 0.1 s;
+#     (heRhoThermo), to 0.1 s, and counterFlowFlame2DRhoReactingBuoyant, the
+#     same as rhoReactingBuoyantFoam with gravity (p_rgh);
 #   - counterFlowFlame2DPaSR / EDCv2005 / EDCv2016: the kEpsilon case with
 #     the chemistry and a turbulent combustion model, to 20 ms;
 #   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
@@ -181,6 +182,29 @@ fd -entry thermoType/type -set heRhoThermo "$c/constant/thermophysicalProperties
 fd -entry application -set rhoReactingFoam "$c/system/controlDict"
 cases+=("counterFlowFlame2DRhoReacting 0.1 $FIELDS")
 tolerance[counterFlowFlame2DRhoReacting]=1e-7
+
+# rhoReactingBuoyantFoam: the rhoReactingFoam case with gravity along the
+# outlets (-y) and the p_rgh form: buoyancy in the momentum and pressure
+# equations (ghf snGrad(rho)), p = p_rgh + rho gh, fixedFluxPressure at the
+# inlets and prghTotalPressure at the outlets.
+c="$WORK/counterFlowFlame2DRhoReactingBuoyant"
+newCase "$WORK/counterFlowFlame2DRhoReacting" "$c"
+fd -entry application -set rhoReactingBuoyantFoam "$c/system/controlDict"
+printf 'FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }\ndimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n' \
+    > "$c/constant/g"
+cp "$c/0/p" "$c/0/p_rgh"
+fd -entry boundaryField/fuel -set "{ type fixedFluxPressure; value uniform 1e5; }" "$c/0/p_rgh"
+fd -entry boundaryField/air -set "{ type fixedFluxPressure; value uniform 1e5; }" "$c/0/p_rgh"
+fd -entry boundaryField/outlet -set "{ type prghTotalPressure; p0 uniform 1e5; value uniform 1e5; }" "$c/0/p_rgh"
+for b in fuel air outlet; do fd -entry boundaryField/$b -set "{ type calculated; value uniform 1e5; }" "$c/0/p"; done
+for k in p_rgh p_rghFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+        "$c/system/fvSolution"
+done
+# (v1912 rhoReactingBuoyantFoam marks p, not p_rgh, as flux-required)
+fd -entry fluxRequired -set "{ default no; p_rgh; }" "$c/system/fvSchemes"
+cases+=("counterFlowFlame2DRhoReactingBuoyant 0.1 $FIELDS p_rgh")
+tolerance[counterFlowFlame2DRhoReactingBuoyant]=1e-7
 
 # RAS kEpsilon: k and epsilon fixed at the inlets, inletOutlet at the
 # outlet; nut and alphat calculated.

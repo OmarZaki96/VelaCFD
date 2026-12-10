@@ -490,6 +490,8 @@ public:
         VELA_HD ThermoProperties reactantsFace(label b) const { return reactantsAt(Yb, b); }
     };
     MixtureView mixtureView() const;
+    // Cp or gamma on a patch's faces at the boundary p and T (host values).
+    std::vector<double> patchProperty(label patchi, const std::string& what) const;
 
     // Updates T (from he), psi, mu, alpha (and rho for heRhoThermo) on cells
     // and boundary faces (OpenFOAM thermo.correct()).

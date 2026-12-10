@@ -163,6 +163,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/engine_motion.cpp
+  src/solvers/engine.cpp
   src/solvers/sixdof_motion.cpp
   src/solvers/body_motion.cpp
   src/solvers/rigid_body_motion.cpp

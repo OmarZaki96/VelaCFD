@@ -600,9 +600,30 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
         initUnburnt();
     }
     calculate(true);
+    ctx_.registry().setThermoPatchCp(this, [this](label patchi, const std::string& what) { return patchProperty(patchi, what); });
 }
 
-FluidThermo::~FluidThermo() = default;
+FluidThermo::~FluidThermo() { ctx_.registry().clearThermoPatchCp(this); }
+
+std::vector<double> FluidThermo::patchProperty(label patchi, const std::string& what) const {
+    if (what != "Cp" && what != "gamma") throw std::logic_error("thermo patch property " + what);
+    const bool gamma = what == "gamma";
+    const fv::PatchField<scalar>& pf = T_->patchField(patchi);
+    const label n = pf.size(), b0 = pf.boundaryStart();
+    if (n == 0) return {};
+    const MixtureView mv = mixtureView();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    Array<scalar> cp(static_cast<std::size_t>(n));
+    scalar* c = cp.data();
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label b = b0 + k;
+            c[k] = gamma ? mv.face(b).gamma(pb[b], Tb[b]) : mv.face(b).Cp(pb[b], Tb[b]);
+        });
+    const std::vector<scalar> h = cp.toHost();
+    return std::vector<double>(h.begin(), h.end());
+}
 
 FluidThermo::MixtureView FluidThermo::mixtureView() const {
     MixtureView v;
