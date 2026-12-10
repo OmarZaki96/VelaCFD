@@ -146,6 +146,7 @@ enum class Kind {
     boundary,
     laplacian,
     moveDynamicMesh,
+    overLaplacian,
     financial,
     icoUncoupledKinematicParcel,
     dpm,
@@ -201,6 +202,7 @@ const std::vector<Application> applications = {
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"overLaplacianDyMFoam", Kind::overLaplacian, "diffusion of a scalar T on a moving overset mesh (inverseDistance)"},
     {"moveDynamicMesh", Kind::moveDynamicMesh,
      "moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted)"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
@@ -598,6 +600,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
             case Kind::laplacian:
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
+            case Kind::overLaplacian:
+                return apps::runSolver<solvers::OverLaplacianSolver>(o, label.c_str());
             case Kind::moveDynamicMesh:
                 return apps::runSolver<solvers::MoveDynamicMeshSolver>(o, label.c_str());
             case Kind::electrostatic:

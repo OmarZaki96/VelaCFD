@@ -80,11 +80,15 @@ public:
     const fv::volScalarField& T() const { return *T_; }
 
 protected:
+    LaplacianSolver(const std::string& caseDir, std::ostream& log, Setup setup);
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void reloadExtraFields(const std::string& t) override;
-
-private:
+    // The T equation (nNonOrthogonalCorrectors + 1 solves), T's old level
+    // already stored.
+    void solveT();
+    // write.H: the components of grad(T) (and DT grad(T) with `flux`).
+    void writeGradT(std::vector<io::FieldData>& data, bool flux) const;
     const io::Dictionary& dict() const;
     io::FieldData Tdata_, DTdata_;
     bool DTfromFile_ = false;
@@ -117,6 +121,22 @@ private:
 // moveDynamicMesh: moves the mesh by constant/dynamicMeshDict over the
 // run's times (no flow), writing the points, meshPhi and the motion
 // solver's fields at the write times.
+// overLaplacianDyMFoam: laplacianFoam's T equation on a moving overset
+// mesh (dynamicOversetFvMesh); writes the gradient components of T.
+class OverLaplacianSolver : public LaplacianSolver {
+public:
+    OverLaplacianSolver(const std::string& caseDir, std::ostream& log);
+    ~OverLaplacianSolver() override;
+    int run() override;
+
+protected:
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    void step();
+    std::shared_ptr<fv::Overset> overset_;
+};
+
 class MoveDynamicMeshSolver : public IncompressibleSolver {
 public:
     MoveDynamicMeshSolver(const std::string& caseDir, std::ostream& log);

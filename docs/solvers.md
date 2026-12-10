@@ -57,6 +57,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
+| `vela` | `overLaplacianDyMFoam` | laplacianFoam's `T` equation on a moving overset mesh; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
 | `vela` | `moveDynamicMesh` | the mesh motion of `constant/dynamicMeshDict` alone (no flow): points, `meshPhi` and the motion solver's fields; see [Moving meshes](#moving-meshes) | `PIMPLE` (not read) |
 | `vela` | `electrostaticFoam` | electric potential `phi` and space-charge density `rho`; see [electromagnetics.md](electromagnetics.md) | none |
 | `vela` | `mhdFoam` | laminar magnetohydrodynamics: PISO with the Lorentz force plus the magnetic induction `B` and its flux pressure `pB`; see [electromagnetics.md](electromagnetics.md) | `PISO`, `BPISO` |
@@ -1483,6 +1484,13 @@ sweeps instead of a residual tolerance.
   + 1 times (`residualControl` ends the run as in OpenFOAM). At write times
   it also writes `DT`, `gradTx`, `gradTy`, `gradTz` and `flux`
   (`DT*grad(T)`).
+- **overLaplacianDyMFoam** is laplacianFoam on a `dynamicOversetFvMesh`:
+  each step moves the mesh, rebuilds the stencil, interpolates `T` (as
+  v1912's `interpolateFields`) and solves the `T` equation with the overset
+  rows. `DT` comes from `constant/transportProperties`. At write times it
+  writes `T`, `gradTx`, `gradTy`, `gradTz`, `cellTypes` and `zoneID` (no `DT`
+  or `flux`). Gate overLaplacianHeatTransfer (the heatTransfer tutorial, 10
+  steps, 1e-12).
 - **financialFoam** reads `strike`, `r` and `sigma` from
   `constant/financialProperties`, sets `V = max(x - strike, 0)` on the cells
   and all patches, and solves

@@ -1434,6 +1434,30 @@ fd -entry DT -remove "$c/constant/transportProperties"  # unused by the solver
 fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 cases+=("simpleRotor overPimpleDyMFoam vela 0.1 U p phi Uf meshPhi cellTypes")
 tolerance[simpleRotor]=1e-9
+# heatTransfer (overLaplacianDyMFoam): T diffusing across a block mesh that
+# slides over a background mesh (displacementLaplacian with an overset
+# patch override, uniformFixedValue table), the stencil rebuilt and T
+# interpolated every step, the overset rows in T's matrix, grad(T) written.
+c=$WORK/overLaplacianHeatTransfer
+newCase "$TUT/basic/overLaplacianDyMFoam/heatTransfer" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "overLaplacianHeatTransfer: mesh preparation failed"; exit 1; }
+for k in T cellDisplacement; do
+    fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+    fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+done
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+fd -entry libs -remove "$c/system/controlDict"  # OpenFOAM libraries (-strict reports them)
+fd -entry oversetInterpolationSuppresed -remove "$c/system/fvSchemes"  # misspelt, unused by v1912 too
+fd -entry displacementLaplacianCoeffs/diffusivity -set uniform "$c/constant/dynamicMeshDict"  # "uniform 1": 1 is ignored
+for k in transportModel nu CrossPowerLawCoeffs BirdCarreauCoeffs; do
+    fd -entry "$k" -remove "$c/constant/transportProperties"  # unused by the solver
+done
+cases+=("overLaplacianHeatTransfer overLaplacianDyMFoam vela 1 T gradTx gradTy cellDisplacement meshPhi cellTypes")
+tolerance[overLaplacianHeatTransfer]=1e-10
 # twoSimpleRotors (overPimpleDyMFoam): two rotors turning in opposite
 # directions over a background mesh and over each other, with the
 # cellVolumeWeight stencil (donors are the overlapping cells of the other
