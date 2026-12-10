@@ -171,6 +171,7 @@ public:
         start_ = true;
     }
     const io::Case& caseRef() const override { return s().case_; }
+    const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
     const fv::FvContext& context() const override { return *s().ctx_; }
     const PolyMesh& polyMesh() const override { return *s().polyMesh_; }
     const fv::FvSchemes& schemes() const override { return s().schemes_; }
