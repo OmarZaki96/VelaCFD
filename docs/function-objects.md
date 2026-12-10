@@ -66,6 +66,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `psiReactionThermoMoleFractions`, `rhoReactionThermoMoleFractions` | `X_<specie>` fields | [details](#mole-fractions-and-specie-reaction-rates) |
 | `psiSpecieReactionRates`, `rhoSpecieReactionRates` | `<type>.dat` | [details](#mole-fractions-and-specie-reaction-rates) |
+| `psiReactionsSensitivityAnalysis` | `production.dat`, `consumption.dat`, `productionInt.dat`, `consumptionInt.dat` | chemFoam; [details](#mole-fractions-and-specie-reaction-rates) |
+| `XiReactionRate` | `St`, `wdot` fields | XiFoam; [details](#mole-fractions-and-specie-reaction-rates) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -860,6 +862,18 @@ as OpenFOAM's "Cannot find thermodynamics model" does.
   cells, volume, nSpecie and nReaction; each write ends with two blank
   lines. It needs the chemistry switched on (Vela has no chemistry model
   otherwise).
+- `psiReactionsSensitivityAnalysis` runs in chemFoam (the only function
+  object chemFoam runs; v1912 refuses it on meshes of more than one cell).
+  At each step, for every reaction and specie, RR = omega_r W_k of the cell
+  goes to the production table if positive, to the consumption table if
+  negative (the other keeps its last value, as in v1912), and both are
+  zeroed if it is 0; dt RR adds to productionInt or consumptionInt, which
+  each write prints and resets ("start time : ... end time :...", the end
+  time summing the steps). `executeControl` must be every time step and
+  `writeControl` `timeStep` or `writeTime`. `rhoReactionsSensitivityAnalysis`
+  stops the run, as in v1912 (chemFoam's chemistry is psiReactionThermo's).
+- `XiReactionRate` (XiFoam) writes `St = Xi Su` and `wdot = St |grad b|`
+  (scheme `grad(b)`) at each write.
 
 `tests/combustion/reacting_validation.sh` compares both with OpenFOAM
 v1912 on counterFlowFlame2D with the chemistry on, to 0.1 s: the `X_`
@@ -869,6 +883,13 @@ cells and a cellZone) to 4e-9, and the tables of the GRI-Mech 3.0 cases
 (325 reactions, seulex and Rosenbrock34) to 3.5e-10. Rates below 1e-12 of
 the largest in a table are compared at that scale: they come from radicals
 whose concentrations are under the chemistry solvers' tolerances.
+`tests/combustion/chem_validation.sh` runs the gri tutorial's
+psiReactionsSensitivityAnalysis (at write times and every 50 steps, up to
+59 ms): the four tables agree to 1.5e-7. After ignition, near equilibrium,
+a net rate is a small difference of large forward and reverse rates, and
+the 1e-12 differences of the state become about 1e-3 in the rates, so the
+gate stops before it. `tests/combustion/xi_validation.sh` compares St and
+wdot of XiReactionRate on moriyoshiHomogeneous to 2e-12.
 
 ## Running function objects on existing results (-postProcess)
 

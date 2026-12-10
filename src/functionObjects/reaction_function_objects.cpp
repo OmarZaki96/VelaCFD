@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // Function objects of reacting mixtures: psi/rhoReactionThermoMoleFractions
-// and psi/rhoSpecieReactionRates.
+// psi/rhoSpecieReactionRates and XiReactionRate.
 
 #include <numeric>
 #include <ostream>
@@ -10,6 +10,7 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -27,6 +28,16 @@ void moleFraction(label n, const thermo::FluidThermo::MixtureView& mv, bool boun
         n, VELA_LAMBDA(label i) {
             const scalar W = boundary ? mv.face(i).W : mv.cell(i).W;
             X[i] = W * Y[i] / Wk;
+        });
+}
+
+// St = Xi Su and wdot = St |G| at n cells or boundary faces.
+void xiRates(label n, const scalar* Xi, const scalar* Su, const Vec3* G, scalar* St, scalar* wdot) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar s = Xi[i] * Su[i];
+            St[i] = s;
+            wdot[i] = s * mag(G[i]);
         });
 }
 
@@ -148,6 +159,34 @@ void SpecieReactionRates::write() {
         file.endRow();
     }
     file.os() << "\n\n" << std::flush;
+}
+
+// ============================================================== XiReactionRate
+
+XiReactionRate::XiReactionRate(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    for (const char* f : {"b", "Su", "Xi"}) {
+        if (!scalarField(f))
+            throw std::runtime_error(dict.path() + ": XiReactionRate needs the field " + f + " (XiFoam)");
+    }
+    const fv::FvContext& ctx = host.context();
+    St_ = std::make_unique<fv::volScalarField>(ctx, "St", scalar(0), "calculated");
+    wdot_ = std::make_unique<fv::volScalarField>(ctx, "wdot", scalar(0), "calculated");
+}
+
+void XiReactionRate::write() {
+    const fv::volScalarField& b = *scalarField("b");
+    const fv::volScalarField& Su = *scalarField("Su");
+    const fv::volScalarField& Xi = *scalarField("Xi");
+    const auto G = fv::fvc::grad(b, host_.schemes().grad("grad(b)"));
+    xiRates(St_->internal().size(), Xi.internal().data(), Su.internal().data(), G.internal().data(),
+            St_->internal().data(), wdot_->internal().data());
+    xiRates(St_->boundary().size(), Xi.boundary().data(), Su.boundary().data(), G.boundary().data(),
+            St_->boundary().data(), wdot_->boundary().data());
+    if (log_) host_.log() << "    Writing turbulent flame-speed field St to " << host_.timeName() << "\n";
+    writeField(solvers::toFieldData(*St_, dimsSt_, "calculated"));
+    if (log_) host_.log() << "    Writing reaction-rate field wdot to " << host_.timeName() << "\n";
+    writeField(solvers::toFieldData(*wdot_, dimsW_, "calculated"));
 }
 
 }  // namespace vela::functionObjects

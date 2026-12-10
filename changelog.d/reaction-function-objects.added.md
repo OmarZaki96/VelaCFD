@@ -1,1 +1,2 @@
 - Function objects `psiReactionThermoMoleFractions` / `rhoReactionThermoMoleFractions` (`X_<specie>` fields) and `psiSpecieReactionRates` / `rhoSpecieReactionRates` (volume-averaged reaction rates per reaction and specie, all cells or a cellZone), matching OpenFOAM v1912 on the reacting gates (including its one-step lag of the written mole fractions).
+- Function objects `psiReactionsSensitivityAnalysis` (chemFoam: production/consumption tables and their time integrals per reaction and specie) and `XiReactionRate` (XiFoam: `St` and `wdot` fields), matching OpenFOAM v1912.

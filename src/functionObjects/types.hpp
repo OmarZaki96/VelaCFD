@@ -1538,4 +1538,18 @@ private:
     double volume_ = 0;
 };
 
+// XiReactionRate (XiFoam): at each write, St = Xi Su and wdot = St |grad b|
+// (scheme grad(b)) into the time directory.
+class XiReactionRate : public FunctionObject {
+public:
+    XiReactionRate(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "XiReactionRate"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::unique_ptr<fv::volScalarField> St_, wdot_;
+    io::DimensionSet dimsSt_{{0, 1, -1, 0, 0, 0, 0}}, dimsW_{{0, 0, -1, 0, 0, 0, 0}};
+};
+
 }  // namespace vela::functionObjects

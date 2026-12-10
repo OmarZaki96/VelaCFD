@@ -444,6 +444,7 @@ std::vector<std::string> availableTypes() {
                                   "mapFields",
                                   "PecletNo",
                                   "Q",
+                                  "XiReactionRate",
                                   "abort",
                                   "add",
                                   "blendingFactor",
@@ -562,6 +563,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
     if (type == "psiReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, false);
     if (type == "rhoReactionThermoMoleFractions") return std::make_unique<MoleFractions>(host, name, dict, true);
+    if (type == "XiReactionRate") return std::make_unique<XiReactionRate>(host, name, dict);
     if (type == "psiSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, false);
     if (type == "rhoSpecieReactionRates") return std::make_unique<SpecieReactionRates>(host, name, dict, true);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
