@@ -272,6 +272,10 @@
 #                 patches) and a 3-D graded box (one patch, a group meeting
 #                 at corners, opposite patches); refusals (cyclic patch,
 #                 unknown patch) and a control
+#   pdfPlot       `vela pdfPlot` against pdfPlot: log, graph and data samples
+#                 for RosinRammler, uniform, normal, exponential and general
+#                 distributions (raw/gnuplot/xmgr/jplot, writePrecision 6-12);
+#                 massRosinRammler refused; control
 #   postChannel   `vela postChannel` against postChannel: log and every graph
 #                 for channel395's mesh with synthetic UMean/UPrime2Mean/
 #                 pPrime2Mean at two times (times without them, -latestTime),
@@ -5136,6 +5140,64 @@ EOF
     rw cyclic ch ch refuse '(topWall)' 0.3
     rw unknown cav cav refuse '(movingWall nothing)' 0.3
     rw control cav cavChanged pass '(movingWall)' 0.3
+    rm -rf "${S:?}"
+fi
+
+if selected pdfPlot; then
+    S=$WORK/pdf-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    pdfcase() {  # name graphFormat writePrecision pdfDict-lines...
+        local n=$1 fm=$2 wp=$3
+        shift 3
+        mkdir -p "$S/$n/system" "$S/$n/constant"
+        cp "$TUT/incompressible/icoFoam/cavity/cavity/system/controlDict" "$S/$n/system/"
+        sed -i "s/^writePrecision .*/writePrecision  $wp;/" "$S/$n/system/controlDict"
+        echo "graphFormat $fm;" >>"$S/$n/system/controlDict"
+        { echo 'FoamFile { version 2.0; format ascii; class dictionary; object pdfDict; }'; printf '%s\n' "$@"; } \
+            >"$S/$n/constant/pdfDict"
+    }
+    pdfcase rosinRammler raw 6 'nIntervals 20;' 'nSamples 1500;' 'writeData true;' 'type RosinRammler;' \
+        'RosinRammlerDistribution { minValue 1e-06; maxValue 0.00015; d 0.00015; n 3; }'
+    pdfcase uniform raw 6 'nIntervals 10;' 'nSamples 2000;' 'writeData false;' 'type uniform;' \
+        'uniformDistribution { minValue 0.1; maxValue 2; }'
+    pdfcase normal gnuplot 12 'nIntervals 25;' 'nSamples 5000;' 'writeData true;' 'type normal;' \
+        'normalDistribution { expectation 1; variance 0.3; minValue 0.2; maxValue 1.9; }'
+    pdfcase exponential xmgr 8 'nIntervals 15;' 'nSamples 3000;' 'writeData true;' 'type exponential;' \
+        'exponentialDistribution { lambda 2; minValue 0; maxValue 3; }'
+    pdfcase general jplot 6 'nIntervals 12;' 'nSamples 4000;' 'writeData true;' 'type general;' \
+        'generalDistribution { distribution ((0 0) (1 2) (2 3) (3 1) (4 0.5) (5 0)); }'
+    pdfcase massRosinRammler raw 6 'nIntervals 12;' 'nSamples 400;' 'writeData true;' 'type massRosinRammler;' \
+        'massRosinRammlerDistribution { minValue 1e-6; maxValue 1e-4; d 5e-5; n 3; }'
+    # Control: VelaCFD's copy has another RosinRammler exponent.
+    cp -r "$S/rosinRammler" "$S/rosinRammlerChanged"
+    sed -i 's/ n 3;/ n 3.001;/' "$S/rosinRammlerChanged/constant/pdfDict"
+    pp() {  # name case vela-case expect(pass|refuse)
+        local n=$1 c=$2 vc=$3 expect=$4
+        rm -rf "${S:?}/of" "${S:?}/vela" && mkdir -p "$S/of" "$S/vela"
+        cp -r "$S/$c" "$S/of/$n" && cp -r "$S/$vc" "$S/vela/$n"
+        local rc=0
+        (cd "$S/vela/$n" && "$BUILD/vela" pdfPlot >../$n.log 2>&1) || rc=$?
+        if [ "$expect" = refuse ]; then
+            if [ $rc = 2 ]; then echo "ok   pdfPlot_$n (refused: $(tail -1 "$S/vela/$n.log"))"
+            else echo "FAIL pdfPlot_$n: expected a refusal, got exit $rc"; fail=1; fi
+            return
+        fi
+        (cd "$S/of/$n" && pdfPlot >../$n.log 2>&1) || { echo "FAIL pdfPlot_$n: OpenFOAM failed"; fail=1; return; }
+        if [ $rc = 2 ]; then echo "refused pdfPlot_$n: $(tail -1 "$S/vela/$n.log")"; return; fi
+        if [ $rc != 0 ]; then echo "FAIL pdfPlot_$n: vela failed:"; tail -3 "$S/vela/$n.log"; fail=1; return; fi
+        local ok=1
+        diff <(sed -n '/^Create time/,$p' "$S/of/$n.log" | sed 's|'"$S/of/$n"'|CASE|') \
+            <(sed 's|'"$S/vela/$n"'|CASE|' "$S/vela/$n.log") >/dev/null || ok=0
+        diff -r "$S/of/$n/pdf" "$S/vela/$n/pdf" >/dev/null 2>&1 || ok=0
+        if [ "$c" != "$vc" ]; then
+            if [ $ok = 0 ]; then echo "ok   pdfPlot_$n (must-fail control failed as it should)"
+            else echo "FAIL pdfPlot_$n: must-fail control passed"; fail=1; fi
+        elif [ $ok = 1 ]; then echo "ok   pdfPlot_$n"
+        else echo "FAIL pdfPlot_$n differs"; fail=1; fi
+    }
+    for n in rosinRammler uniform normal exponential general; do pp $n $n $n pass; done
+    pp massRosinRammler massRosinRammler massRosinRammler refuse
+    pp control rosinRammler rosinRammlerChanged pass
     rm -rf "${S:?}"
 fi
 

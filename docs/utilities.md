@@ -1277,6 +1277,24 @@ zones, coupled patches and meshes in time directories are refused. The log
 and mesh files match OpenFOAM's. Validated in the `refineWallLayer`
 section of `tests/utilities/openfoam_validation.sh`.
 
+## pdfPlot
+
+```bash
+vela pdfPlot [-case <dir>]
+```
+
+Samples the distribution model of `constant/pdfDict` (`type` with its
+`<type>Distribution` coefficients) `nSamples` times with OpenFOAM's random
+generator and default seed, counts the samples in `nIntervals` bins over
+the model's range and writes the counts as the graph `pdf/<type>.<ext>` in
+the controlDict's `graphFormat` (and, with `writeData true`, every sample
+to `pdf/<type>.data`) at writePrecision, as OpenFOAM's pdfPlot does.
+RosinRammler, normal, uniform, exponential and general are supported;
+massRosinRammler, multiNormal, binned, fixedValue (a zero-width range)
+and samples landing past the last bin are refused. The log, graph and
+samples match OpenFOAM's. Validated in the `pdfPlot` section of
+`tests/utilities/openfoam_validation.sh`.
+
 ## zipUpMesh
 
 ```bash

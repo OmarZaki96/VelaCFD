@@ -290,6 +290,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_mesh_import.cpp
   src/utilities/post_channel.cpp
   src/utilities/refine_wall_layer.cpp
+  src/utilities/pdf_plot.cpp
   src/utilities/topo_change.cpp
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp

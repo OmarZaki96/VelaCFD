@@ -121,4 +121,17 @@ std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label r
 void writeCellSet(const std::filesystem::path& setsDir, const std::string& name, const std::vector<label>& keys,
                   const io::WriteOptions& wo);
 
+// OpenFOAM's graph output (makeGraph: title and y name `name`, x name "x")
+// in a controlDict graphFormat: raw (.xy), gnuplot (.gplt), xmgr (.agr) or
+// jplot (.dat); rows setw(10) x, ' ', setw(10) y at `precision`.
+struct GraphFormat {
+    std::string format, ext;
+    int precision = 6;
+};
+// The format named by the controlDict's graphFormat (default raw); refuses
+// others for `tool`.
+GraphFormat graphFormat(const std::string& format, int precision, const char* tool);
+void writeGraph(const std::filesystem::path& dir, const std::string& name, const std::vector<double>& x,
+                const std::vector<double>& y, const GraphFormat& g);
+
 }  // namespace vela::utilities

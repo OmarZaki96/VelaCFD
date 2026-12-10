@@ -77,6 +77,7 @@
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
 #include "vela/utilities/orient_face_zone.hpp"
+#include "vela/utilities/pdf_plot.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
 #include "vela/utilities/post_channel.hpp"
 #include "vela/utilities/post_process.hpp"
@@ -364,6 +365,7 @@ void printHelp() {
               << "  surfaceMeshExport surfMesh to an OBJ/STL file\n"
               << "  postChannel       channel-flow statistics averaged over the mesh layers\n"
               << "  refineWallLayer   split the cells next to patches at a fraction of their edges\n"
+              << "  pdfPlot           graph of a distribution model (constant/pdfDict) sampled nSamples times\n"
               << "  foamRestoreFields rename <f>Mean or <f>.orig field files back to <f> (-method mean|orig)\n"
               << "  refinementLevel  refinement levels of a refined cartesian mesh from cell volumes\n"
               << "  objToVTK         OBJ line file to legacy VTK\n"
@@ -477,6 +479,8 @@ int main(int argc, char** argv) {
         return utilities::runFoamFormatConvert(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamDataToFluent")
         return utilities::runFoamDataToFluent(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "pdfPlot")
+        return utilities::runPdfPlot(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineWallLayer")
         return utilities::runRefineWallLayer(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "postChannel")

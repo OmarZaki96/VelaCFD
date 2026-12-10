@@ -4,9 +4,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <fstream>
+#include <iomanip>
 #include <map>
 #include <regex>
 #include <set>
+#include <sstream>
 
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -874,6 +877,53 @@ void writeCellSet(const std::filesystem::path& setsDir, const std::string& name,
     io::writeFileContents((setsDir / name).string(),
                           foamFileHeader("cellSet", "constant/polyMesh/sets", name, wo) + body + io::fileFooter(),
                           wo.compress);
+}
+
+GraphFormat graphFormat(const std::string& format, int precision, const char* tool) {
+    GraphFormat g;
+    g.format = format;
+    g.precision = precision;
+    if (format == "raw")
+        g.ext = "xy";
+    else if (format == "gnuplot")
+        g.ext = "gplt";
+    else if (format == "xmgr")
+        g.ext = "agr";
+    else if (format == "jplot")
+        g.ext = "dat";
+    else
+        io::refuse(tool, "graphFormat " + format);
+    return g;
+}
+
+void writeGraph(const std::filesystem::path& dir, const std::string& name, const std::vector<double>& x,
+                const std::vector<double>& y, const GraphFormat& g) {
+    std::ostringstream os;
+    os.precision(g.precision);
+    auto xy = [&]() {
+        for (std::size_t i = 0; i < x.size(); ++i) os << std::setw(10) << x[i] << ' ' << std::setw(10) << y[i] << "\n";
+    };
+    // Titles and names are strings: OpenFOAM writes them quoted.
+    const std::string q = "\"" + name + "\"";
+    if (g.format == "raw") {
+        xy();
+    } else if (g.format == "jplot") {
+        os << "# JPlot file\n# column 1: \"x\"\n# column 2: " << q << "\n";
+        xy();
+    } else if (g.format == "gnuplot") {
+        os << "#set term postscript color\nset output \"" << name << ".ps\"\nset title " << q
+           << " 0,0\nshow title\nset xlabel \"x\" 0,0\nshow xlabel\nset ylabel " << q
+           << " 0,0\nshow ylabel\nplot'-' title " << q << " with lines; pause -1\n\n";
+        xy();
+    } else {
+        os << "@title " << q << "\n@xaxis label \"x\"\n@yaxis label " << q << "\n@s0 legend " << q
+           << "\n@target G0.S0\n@type xy\n";
+        xy();
+        os << "\n";
+    }
+    std::ofstream f(dir / (name + "." + g.ext));
+    if (!f) throw std::runtime_error("cannot write " + (dir / (name + "." + g.ext)).string());
+    f << os.str();
 }
 
 }  // namespace vela::utilities
