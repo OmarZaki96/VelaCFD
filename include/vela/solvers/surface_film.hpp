@@ -35,6 +35,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <vector>
 
 #include "vela/core/tensor.hpp"
 #include "vela/fv/vol_field.hpp"
@@ -69,6 +70,15 @@ public:
     // Writes the film fields into <time>/<region>/ and the region's output
     // properties.
     void write(double time, long long timeIndex, double deltaT);
+
+    // The cloud's side (ThermoSurfaceFilm): the primary patch (FvMesh
+    // numbering) the film covers, the sources a parcel brings to the film
+    // at a face of it (kinematicSingleLayer::addSources: mass, tangential
+    // momentum, impingement pressure, energy; taken at the film's next
+    // step), and the film thickness on the patch faces (patch order).
+    label primaryPatch() const;
+    void addSources(label primaryFace, double mass, const Vec3& momentum, double pressure, double energy);
+    std::vector<scalar> primaryPatchDelta() const;
 
     struct Impl;
 
