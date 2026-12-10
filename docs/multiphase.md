@@ -1167,7 +1167,15 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   interface composition (`ArdenBuck`, `Antoine`, `AntoineExtended` or
   `constant` vapour pressure, `Yf = W_i/W pSat(Tf)/p`) and the `Henry`
   dissolution (`Yf = k Y_other rho_other/rho`, one `k` per specie, no
-  latent-heat derivative) on the side of a multi-component phase, `spherical` and `Frossling` mass transfer
+  latent-heat derivative), `Raoult` (`Yf = Y_other Yf_specie`, a
+  `saturated` model per specie in a subdictionary named after it; v1912
+  builds those only when both phases are const/eConst or hConst/rhoConst)
+  and `nonRandomTwoLiquid` (two species, `Yf_i = Y_other,i Yf_i gamma_i`
+  with the activity coefficients of the phase's mole fractions, `alpha_ij =
+  alpha + Tf beta`, `tau_ij` the `lnPSat(Tf)` of each specie's
+  `interaction` saturation model; gamma is 1 until the first interface
+  temperature step and is updated after each) on the side of a
+  multi-component phase, `spherical` and `Frossling` mass transfer
   coefficients (`massTransfer.<phase>` tables, the `massTransfer` blending)
   and the two-resistance heat transfer of thermal phase change. Species
   cross at `rho K D (Yf - Y)` (D = alphah/rho/Le of the specie), implicitly
@@ -1237,11 +1245,10 @@ and GidaspowErgunWenYu drags, and the phase turbulence models RAS
 `kEpsilon`, `kOmegaSST`, `kOmegaSSTSato`, `mixtureKEpsilon`, `LaheyKEpsilon`,
 `continuousGasKEpsilon`, `phasePressure` and `kineticTheory` and LES `Smagorinsky`,
 `SmagorinskyZhang`, `kEqn`, `continuousGasKEqn` and `NicenoKEqn`, thermal phase change, multi-component
-phases (gas or const/eConst liquid) and saturated and Henry
-interface-composition phase change. Refused:
-other phase systems, the `Raoult` and
-`nonRandomTwoLiquid` compositions (v1912 builds their per-specie models
-only for liquid-liquid pairs), other phase models, IATE in N-phase cases,
+phases (gas or const/eConst liquid) and saturated, Henry, Raoult and
+nonRandomTwoLiquid interface-composition phase change. Refused:
+other phase systems, per-specie models of Raoult and nonRandomTwoLiquid
+other than `saturated`, other phase models, IATE in N-phase cases,
 `phaseTransfer` models other than `deposition`, the generic `alphatPhaseChangeWallFunction`, and everything
 `twoPhaseEulerFoam` cases refuse.
 
@@ -1298,6 +1305,8 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnPolydisperseBinary | LuoSvendsen, LehrMilliesMewes and powerLawUniformBinary binary breakup, 5 steps | 0.005 | ~1.5e-9 |
 | bubbleColumnPolydisperseDrift | constant and densityChange drift, constant nucleation from a point air mass source (air fraction held at 0.01 or more), 5 steps | 0.005 | ~2e-10 |
 | bubbleColumnEvaporatingDissolving | the tutorial as it ships (multi-component const/eConst/perfectFluid liquid, saturated water vapour, Henry air dissolution), upwind, 20 steps; the dissolved air compared times alpha.liquid | 0.05 | ~4e-9 |
+| bubbleColumnRaoult | the same with both phases rhoConst and Raoult (saturated Antoine air) instead of Henry | 0.05 | ~6e-9 |
+| bubbleColumnNRTL | the same with a trace specie N2 in both phases and nonRandomTwoLiquid (water and N2) instead of the saturated water on the gas side | 0.05 | ~6e-9 |
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
 | wallBoiling1DPolydisperse | wallBoiling1D with the steam a velocityGroup of 10 size groups (phaseChange drift, wallBoiling nucleation; `tests/multiphase/wallboiling_polydisperse.py`) | 0.005 | ~5e-13 |

@@ -746,6 +746,28 @@ cases+=("bubbleColumnEvaporatingDissolving 0.05")
 base[bubbleColumnEvaporatingDissolving]="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid water.gas air.gas water.liquid air.liquid*alpha.liquid"
 extra[bubbleColumnEvaporatingDissolving]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporatingDissolving]=constant/thermophysicalProperties.liquid
+# ... with Raoult instead of Henry on the liquid side (both phases rhoConst,
+# the only thermo types v1912 builds Raoult's per-specie models for;
+# tests/multiphase/raoult_variant.py).
+c2="$WORK/bubbleColumnRaoult"
+rm -rf "$c2"
+cp -r "$c" "$c2"
+python3 "$HERE/raoult_variant.py" "$c2"
+cases+=("bubbleColumnRaoult 0.05")
+base[bubbleColumnRaoult]="${base[bubbleColumnEvaporatingDissolving]}"
+extra[bubbleColumnRaoult]="Tf.gasAndLiquid"
+tfile[bubbleColumnRaoult]=constant/thermophysicalProperties.liquid
+ctrl[bubbleColumnRaoult]='s/^\( *rho  *\)1027;/\11028;/'
+# ... with nonRandomTwoLiquid (water and a trace specie N2) on the gas side
+# (tests/multiphase/nrtl_variant.py).
+c2="$WORK/bubbleColumnNRTL"
+rm -rf "$c2"
+cp -r "$c" "$c2"
+python3 "$HERE/nrtl_variant.py" "$c2"
+cases+=("bubbleColumnNRTL 0.05")
+base[bubbleColumnNRTL]="${base[bubbleColumnEvaporatingDissolving]} N2.gas N2.liquid*alpha.liquid"
+extra[bubbleColumnNRTL]="Tf.gasAndLiquid"
+tfile[bubbleColumnNRTL]=constant/thermophysicalProperties.liquid
 
 # Reacting gas phase: the RAS bubbleColumnEvaporatingReacting tutorial
 # (reactingPhaseModel gas with the reversible water-gas shift, fractional

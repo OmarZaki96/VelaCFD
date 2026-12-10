@@ -815,12 +815,22 @@ private:
         std::vector<label> species;       // in the phase's thermo
         std::vector<label> otherSpecies;  // in the other phase's thermo, or -1
         scalar Le = 1;
-        // 0 saturated, 1 Henry (k per specie).
+        // 0 saturated, 1 Henry (k per specie), 2 Raoult (a saturated
+        // model per specie, times the specie in the other phase).
         int kind = 0;
         std::vector<scalar> k;
         // saturated: 0 ArdenBuck, 1 Antoine, 2 AntoineExtended, 3 constant.
         int sat = 0;
         scalar A = 0, B = 0, C = 0, D = 0, E = 0, F = 0, pSat = 0;
+        // Raoult, nonRandomTwoLiquid: the saturation pressure model of each
+        // specie (type, then A B C D E F pSat).
+        std::vector<std::array<scalar, 8>> subSat;
+        // nonRandomTwoLiquid: per specie alpha, beta, the interaction
+        // (saturation) model, and the activity coefficient gamma (cells;
+        // 1 until the first update).
+        std::vector<scalar> nrtlAlpha, nrtlBeta;
+        std::vector<std::array<scalar, 8>> interSat;
+        std::vector<Array<scalar>> gamma;
         // massTransfer(): Su, Sp and the explicit transfer Su + Sp Y.
         std::vector<Array<scalar>> Su, Sp, Ex;
     };
