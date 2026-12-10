@@ -1109,12 +1109,19 @@ void invertOnDevice(const DeviceInverse& Dg) {
 #endif
         const label n = D.A.addr.nCells;
         const LduMatrixView& A = D.A;
-        scalar part = 0;
+        // Largest and smallest diagonal, both as maxima with one operator:
+        // each reduction operator type takes its own block of shared
+        // memory, and the kernel must stay under 48 KB of it.
+        const auto maxOp = [](scalar a, scalar b) { return a < b ? b : a; };
+        scalar partMax = -1e300, partNeg = -1e300;
         for (label c = ctx.thread(); c < n; c += ctx.nThreads()) {
-            const scalar m = A.diag[c] < 0 ? -A.diag[c] : A.diag[c];
-            part = m > part ? m : part;
+            partMax = maxOp(partMax, A.diag[c]);
+            partNeg = maxOp(partNeg, -A.diag[c]);
         }
-        const scalar maxDiag = ctx.reduce(part, [](scalar a, scalar b) { return a < b ? b : a; });
+        const scalar maxDiagSigned = ctx.reduce(partMax, maxOp);
+        const scalar minDiag = -ctx.reduce(partNeg, maxOp);
+        const scalar maxAbs = maxOp(maxDiagSigned, -minDiag);
+        const scalar maxDiag = maxAbs > 0 ? maxAbs : scalar(0);
         assembleAugmented(ctx, D, 0);
         const scalar minPivot = gaussJordan(ctx, D);
         bool scaled = false;
@@ -1122,13 +1129,6 @@ void invertOnDevice(const DeviceInverse& Dg) {
             // As invertCoarsest: rows of very different scale (diagonals of
             // one sign) first get their diagonal scaled to +-1; singular
             // matrices the shift.
-            scalar partMin = 1e300, partMax = -1e300;
-            for (label c = ctx.thread(); c < n; c += ctx.nThreads()) {
-                partMin = A.diag[c] < partMin ? A.diag[c] : partMin;
-                partMax = A.diag[c] > partMax ? A.diag[c] : partMax;
-            }
-            const scalar minDiag = ctx.reduce(partMin, [](scalar a, scalar b) { return a < b ? a : b; });
-            const scalar maxDiagSigned = ctx.reduce(partMax, [](scalar a, scalar b) { return a < b ? b : a; });
             if (minDiag > 0 || maxDiagSigned < 0) {
                 assembleAugmented(ctx, D, 0, true);
                 scaled = gaussJordan(ctx, D) >= scalar(singularPivotRatio);
