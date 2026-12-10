@@ -904,7 +904,31 @@ Refused: other phase turbulence models (other LES models, other kinetic
 theory submodels and `equilibrium on`),
 other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
 and diameter models, `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
-ddt schemes other than Euler, coupled patches and decomposed runs.
+ddt schemes other than Euler and `CrankNicolson` (and `CrankNicolson` with phase turbulence, kinetic theory,
+phase pressure or IATE), coupled patches and decomposed runs.
+
+**Crank-Nicolson.** With `ddtSchemes { default CrankNicolson <psi>; }`
+every time derivative of the laminar solver is off-centred as v1912's:
+`ddt(alpha, rho, U)` and the virtual mass's `ddt(U)` in the momentum
+equations, `ddt(alpha, rho, e)`, `ddt(alpha, rho, K)` and the pressure work's
+`ddt(alpha.<phase1>)` in the energy equations, `ddt(alpha, rho)` in the
+continuity errors, `ddt(alpha.<phase>)` and `ddt(p_rgh)` in the pressure
+equation's compressibility terms, `ddt(p)` (dpdt) and `ddt(U)` in DDtU.
+Each `ddt0(...)` field advances at every use after the step that created
+it, so the terms used several times per step (the pressure work's
+`ddt(alpha.<phase1>)` three times per outer corrector) advance it each
+time, as in v1912. `ddt0(U.<phase>)` is created by createDDtU at the start,
+so the virtual mass is off-centred from the first step. The old-old levels
+appear where v1912 creates them (U, alpha, rho and e at the first
+momentum equation; K and p at their second step), and with two or more
+alpha sub-cycles v1912's sub-cycle stores alpha.<phase1>'s old levels again,
+so its old-old level is the old one (or sub-step n - 2's result) and
+`ddt0(alpha.<phase1>)` stays zero: VelaCFD does the same. The
+pressure-equation terms that v1912 keeps Euler (the residual-alpha
+`rho/deltaT` terms and `ddtPhiCorr`) stay Euler. Restarts read and write
+the `ddt0(...)` fields and `alpha.<phase>_0`, `U.<phase>_0`, `p_rgh_0` and
+`p_0`; with `p_0` the phase densities' old-old level after the first step
+is rho(p_0, T), as v1912's thermo builds its old levels from it.
 
 `tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir>` runs
 OpenFOAM v1912 `twoPhaseEulerFoam` and `vela -strict` on the laminar
@@ -915,6 +939,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumn | tutorial (3 outer correctors, 2 alpha sub-cycles) | 0.1 | L2 ~6e-6 |
 | bubbleColumnLinear | as bubbleColumn, linear convection of e, K and the pressure work | 0.1 | ~8e-9 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
+| bubbleColumnCN | as bubbleColumnLinear with `CrankNicolson 0.5` (0.9 makes the column unstable within 0.03 s in OpenFOAM itself) | 0.05 | ~7e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
 | bubbleColumnInjection | as bubbleColumnLinear, the injection tutorial's air mass, momentum and energy point sources from t = 0.02 | 0.1 | L2 ~4e-6 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.01 | L2 ~3e-7 |

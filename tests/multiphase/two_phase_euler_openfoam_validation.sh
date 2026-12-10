@@ -15,6 +15,8 @@
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1 (the
 #                           relative-velocity Courant number included): the
 #                           deltaT sequence must be identical
+#   bubbleColumnCN          as bubbleColumnLinear with the CrankNicolson
+#                           0.5 ddt scheme, to 0.05 s
 #   bubbleColumnSimple      one outer corrector, no alpha sub-cycles, two
 #                           pressure correctors, constant air bubble
 #                           diameter, no virtual mass and no segregated drag,
@@ -150,6 +152,16 @@ fd -entry air/isothermalCoeffs -remove "$(pp "$c")"
 emptyTable "$(pp "$c")" virtualMass
 python3 -c 'import re,sys; f=sys.argv[1]; s=open(f).read(); s=re.sub(r"\n    \(air and water\)\n    \{.*?\n    \}", "", s, count=1, flags=re.S); open(f,"w").write(s)' "$(pp "$c")"
 cases+=("bubbleColumnSimple 0.03")
+
+# Crank-Nicolson (0.5; 0.9 makes the column unstable within 0.03 s in
+# OpenFOAM itself), with the tutorial's two alpha sub-cycles: v1912's
+# sub-cycle stores alpha.air's old levels again, so its old-old level is the
+# old one.
+c="$WORK/bubbleColumnCN"
+columnCase "$c" 0.05
+linearEnergy "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+cases+=("bubbleColumnCN 0.05")
 
 # fvOptions: the injection tutorial's point sources of air mass, momentum
 # and energy, from t = 0.02 on (L2 gate). Once the source is on, round-off

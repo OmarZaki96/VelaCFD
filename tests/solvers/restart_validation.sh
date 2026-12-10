@@ -87,7 +87,7 @@ restart_case() {
     # read (the must-fail control removes them; the _0 files stay).
     local n0 pat='*_0' what='_0'
     [ "${KIND:-}" = cn ] && pat='ddt0(* *Ddt0(*' && what='ddt0'
-    n0=$(cd "$c/$tr" && ls -d -- $pat 2>/dev/null | tr '\n' ' ')
+    n0=$(cd "$c/$tr" && { ls -d -- $pat 2>/dev/null || true; } | tr "\n" " ")
     echo "  OpenFOAM's $what files at $tr: ${n0:-none}"
     [ -n "$n0" ] || { echo "  no $what files written: the case does not test anything"; fail=1; }
 
@@ -443,6 +443,50 @@ if case_on hotRoomBoussinesqCN; then
     hot_room "$WORK/hotRoomBoussinesqCN" buoyantBoussinesqPimpleFoam
     cn "$WORK/hotRoomBoussinesqCN"
     KIND=cn restart_case hotRoomBoussinesqCN "$WORK/hotRoomBoussinesqCN" buoyantBoussinesqPimpleFoam 10 20 1e-8 U p_rgh T k epsilon
+fi
+
+# ------------------------------------------- twoPhaseEulerFoam bubbleColumn
+# Crank-Nicolson 0.5 (0.9 makes the column unstable within 0.03 s), linear
+# convection of the energy, converged solvers. Every ddt term of the momentum,
+# energy, continuity and pressure equations and of DDtU keeps a ddt0 field;
+# U.<phase>_0, alpha.<phase>_0, p_rgh_0 and p_0 carry the old-old levels.
+# Ubuntu's v1912 twoPhaseEulerFoam and setFields abort in
+# dictionary::digest() (SHA1 stream): a one-function shim replaces it.
+eulerShim() {
+    [ -f "$WORK/shim/libdigest.so" ] && return
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+}
+twoPhaseEulerFoamShim() { LD_PRELOAD="$WORK/shim/libdigest.so" twoPhaseEulerFoam "$@"; }
+bubble_column() { # dir
+    local c=$1
+    eulerShim
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/bubbleColumn" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 &&
+        LD_PRELOAD="$WORK/shim/libdigest.so" setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry writeInterval -set 0.025 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict"
+    local s='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
+    local p='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
+    fd -entry solvers/p_rgh -set "$p" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$p" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$s" "$c/system/fvSolution"
+    fd -entry 'solvers/"e.*"' -set "$s" "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.5" "$c/system/fvSchemes"
+}
+if case_on bubbleColumnCN; then
+    bubble_column "$WORK/bubbleColumnCN"
+    KIND=cn restart_case bubbleColumnCN "$WORK/bubbleColumnCN" twoPhaseEulerFoamShim 0.025 0.05 5e-8 \
+        alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water
 fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

@@ -16,6 +16,7 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -510,18 +511,6 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             }
         }
     }
-    // Crank-Nicolson restarts: OpenFOAM continues from the ddt0(...) fields it
-    // wrote; VelaCFD restarts the scheme with one Euler step.
-    if (t0.value > 0) {
-        if (const io::Dictionary* ds = case_.fvSchemes().findDict("ddtSchemes")) {
-            for (const io::Entry* e : ds->entries()) {
-                if (e->isStream() && io::toString(e->stream()).rfind("CrankNicolson", 0) == 0)
-                    io::notices().approximated(ds->sourceName(), "ddtSchemes/" + e->keyword(),
-                                               "on a restart the first Crank-Nicolson step is Euler (ddt0 fields "
-                                               "written by OpenFOAM are not read)");
-            }
-        }
-    }
     // Face interpolation of cell fields (rAU, HbyA, ...) is always linear;
     // the density-based solver reads its reconstruct(...) schemes itself.
     if (const io::Dictionary* is = case_.fvSchemes().findDict("interpolationSchemes")) {
@@ -939,6 +928,53 @@ bool IncompressibleSolver::ddtBackward(const std::string& field) const {
     }
     if (explicitEntry) return backward;
     return d->found("default") && twoLevels(schemes_.ddt("default").kind);
+}
+
+bool IncompressibleSolver::crankNicolson(const std::string& term) const {
+    return schemes_.ddt(term).kind == fv::DdtScheme::Kind::CrankNicolson;
+}
+
+CnStep IncompressibleSolver::cnStep(const std::string& term, long long start, long long index) const {
+    // CrankNicolsonDdtScheme: coef_ = 1 + ocCoeff after the step that
+    // created ddt0 (1 in it), coef0_ = 1 + ocCoeff from the second step
+    // after it. evaluate(ddt0) compares the time index of ddt0 with the
+    // current one, and assigning ddt0 does not update it (a field without
+    // old-time levels keeps its construction index), so OpenFOAM advances
+    // ddt0 at every use after the step that created it, several times per
+    // step when the term is used several times.
+    const scalar oc = schemes_.ddt(term).psi;
+    const long long ti = time_->timeIndex();
+    CnStep st;
+    st.rDtCoef = (ti > start ? 1 + oc : scalar(1)) / static_cast<scalar>(time_->deltaT());
+    const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+    st.rDtCoef0 = (ti > start + 1 ? 1 + oc : scalar(1)) / (dt0 > 0 ? dt0 : static_cast<scalar>(time_->deltaT()));
+    st.oc = oc;
+    st.evaluate = ti != index;
+    return st;
+}
+
+namespace {
+template <class T>
+CnDdt0<T>& cnState(std::map<std::string, CnDdt0<T>>& m, const std::string& key, label nc, label nb, long long ti) {
+    auto it = m.find(key);
+    if (it != m.end()) return it->second;
+    CnDdt0<T>& z = m[key];
+    fillArray(z.c, nc, T{});
+    fillArray(z.b, nb, T{});
+    z.start = ti;
+    z.index = ti;
+    return z;
+}
+}  // namespace
+
+CnDdt0<scalar>& IncompressibleSolver::cnScalar(const std::string& key, label nb) {
+    // A flux (ddtCorrDdt0(phi)) lives on all faces, a field on the cells.
+    const bool flux = key == "ddtCorrDdt0(phi)";
+    return cnState(cnScalar_, key, flux ? ctx_->nFaces() : ctx_->nCells(), nb, time_->timeIndex());
+}
+
+CnDdt0<Vec3>& IncompressibleSolver::cnVector(const std::string& key, label nb) {
+    return cnState(cnVector_, key, ctx_->nCells(), nb, time_->timeIndex());
 }
 
 bool IncompressibleSolver::ddtCrankNicolson(const std::string& field) const {

@@ -559,53 +559,6 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term) const {
     return k;
 }
 
-bool CompressibleSolver::crankNicolson(const std::string& term) const {
-    return schemes_.ddt(term).kind == fv::DdtScheme::Kind::CrankNicolson;
-}
-
-CnStep CompressibleSolver::cnStep(const std::string& term, long long start, long long index) const {
-    // CrankNicolsonDdtScheme: coef_ = 1 + ocCoeff after the step that
-    // created ddt0 (1 in it), coef0_ = 1 + ocCoeff from the second step
-    // after it. evaluate(ddt0) compares the time index of ddt0 with the
-    // current one, and assigning ddt0 does not update it (a field without
-    // old-time levels keeps its construction index), so OpenFOAM advances
-    // ddt0 at every use after the step that created it, several times per
-    // step when the term is used several times.
-    const scalar oc = schemes_.ddt(term).psi;
-    const long long ti = time_->timeIndex();
-    CnStep st;
-    st.rDtCoef = (ti > start ? 1 + oc : scalar(1)) / static_cast<scalar>(time_->deltaT());
-    const scalar dt0 = static_cast<scalar>(time_->deltaT0());
-    st.rDtCoef0 = (ti > start + 1 ? 1 + oc : scalar(1)) / (dt0 > 0 ? dt0 : static_cast<scalar>(time_->deltaT()));
-    st.oc = oc;
-    st.evaluate = ti != index;
-    return st;
-}
-
-namespace {
-template <class T>
-CnDdt0<T>& cnState(std::map<std::string, CnDdt0<T>>& m, const std::string& key, label nc, label nb, long long ti) {
-    auto it = m.find(key);
-    if (it != m.end()) return it->second;
-    CnDdt0<T>& z = m[key];
-    fillArray(z.c, nc, T{});
-    fillArray(z.b, nb, T{});
-    z.start = ti;
-    z.index = ti;
-    return z;
-}
-}  // namespace
-
-CnDdt0<scalar>& CompressibleSolver::cnScalar(const std::string& key, label nb) {
-    // A flux (ddtCorrDdt0(phi)) lives on all faces, a field on the cells.
-    const bool flux = key == "ddtCorrDdt0(phi)";
-    return cnState(cnScalar_, key, flux ? ctx_->nFaces() : ctx_->nCells(), nb, time_->timeIndex());
-}
-
-CnDdt0<Vec3>& CompressibleSolver::cnVector(const std::string& key, label nb) {
-    return cnState(cnVector_, key, ctx_->nCells(), nb, time_->timeIndex());
-}
-
 void CompressibleSolver::rhoFromThermo() { thermo_->rho(*rho_); }
 
 bool CompressibleSolver::keepsOldTime(const std::string& name) const {

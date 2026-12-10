@@ -127,6 +127,11 @@ public:
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
         Array<Vec3> U0B;
         bool hasAlpha0 = false;
+        // Crank-Nicolson: the old-old levels (cells), each created as a copy
+        // of the old level where OpenFOAM first asks for it, then shifted at
+        // every time step.
+        OldOld<scalar> alpha00, rho00, K00, he00;
+        OldOld<Vec3> U00;
         // Momentum transport (constant/turbulenceProperties.<phase>; null
         // for laminar Stokes, formed in the momentum equation), with what it
         // reads from the solver: alpha rho and nu = mu/rho, on cells and
@@ -380,11 +385,13 @@ public:
     void refuseFaceMomentum() const;
     // max(surfaceSum|phi|, surfaceSum|phi_i|) Courant number.
     void courantMultiphase(scalar& mean, scalar& co) const;
-    void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
+    void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source);
     void updateKineticEnergy(int i);
     // DDtU.H.
     void lazyFirstKinematics();
-    void substantiveDerivative(int i, bool mrf = true);
+    // u0: the old velocity to use instead of U's (a Crank-Nicolson restart's
+    // createDDtU.H, which sees U_0).
+    void substantiveDerivative(int i, bool mrf = true, const Array<Vec3>* u0 = nullptr);
     // p_rgh = p - rho gh on cells and the boundary faces that take
     // assignments.
     void pRghFromP();
@@ -482,6 +489,10 @@ public:
 
     // Public (not protected/private) for nvcc's device lambdas, as above.
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    // Crank-Nicolson: the ddt0(...) fields and the <field>_0 files OpenFOAM
+    // writes (replacing the generic old-time output), and their restart.
+    void appendOldTimeData(std::vector<io::FieldData>& data) const override;
+    void readExtraRestartOldTimes() override;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void initFields();
     class PhaseServices;
@@ -513,6 +524,10 @@ private:
     // p_rgh's old level: OpenFOAM stores it the first time the pressure
     // equation asks for it, after p_rgh = p - rho gh of the first corrector.
     Array<scalar> pRghOld_;
+    // Crank-Nicolson (twoPhaseEulerFoam): the ddt scheme is CrankNicolson,
+    // and the old-old levels of p_rgh and p.
+    bool cn_ = false;
+    OldOld<scalar> pRgh00_, p00_;
     bool hasPRghOld_ = false;
     // reactingEulerFoam's dpdt (enthalpy phases) and p.oldTime().
     Array<scalar> dpdt_, pOld_;

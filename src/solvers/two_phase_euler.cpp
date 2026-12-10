@@ -77,6 +77,26 @@ std::vector<NamedDict> namedDictList(const io::Dictionary& d, const std::string&
     return out;
 }
 
+// Crank-Nicolson ddt0 update with the products of OpenFOAM's term:
+// d = a*(x0*y0*z0 - x00*y00*z00) - oc*d (x, y null: 1).
+template <class T>
+void cnAdvanceProduct(Array<T>& d, label n, scalar a, scalar oc, const scalar* x0, const scalar* y0, const T* z0,
+                      const scalar* x00, const scalar* y00, const T* z00) {
+    T* o = d.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            T now = z0[i], old = z00[i];
+            if (x0) {
+                now = (x0[i] * y0[i]) * z0[i];
+                old = (x00[i] * y00[i]) * z00[i];
+            } else if (y0) {
+                now = y0[i] * z0[i];
+                old = y00[i] * z00[i];
+            }
+            o[i] = a * (now - old) - oc * o[i];
+        });
+}
+
 }  // namespace
 
 // ============================================================== set-up
@@ -92,10 +112,12 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         io::refuse("twoPhaseEulerFoamCoupled",
                    "coupled patches and decomposed runs in twoPhaseEulerFoam cases are not implemented yet");
     for (const char* term : {"default"}) {
-        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
+        const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
+        cn_ = k == fv::DdtScheme::Kind::CrankNicolson;
+        if (k != fv::DdtScheme::Kind::Euler && !cn_)
             io::refuse("twoPhaseEulerFoamDdt", case_.fvSchemes().sourceName() +
-                                                   ": twoPhaseEulerFoam cases need the Euler ddt scheme (others "
-                                                   "are not implemented yet)");
+                                                   ": twoPhaseEulerFoam cases need the Euler or CrankNicolson ddt "
+                                                   "scheme (others are not implemented yet)");
     }
     // fvOptions: the semi-implicit sources (other option types weight their
     // sources by the phase fraction and density in ways not implemented).
@@ -124,6 +146,23 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     // phases' own models.
     createTurbulence();
     createPhaseTurbulence();
+    if (cn_) {
+        // Crank-Nicolson: twoPhaseEulerFoam's laminar phases (fvm and fvc
+        // ddt terms in the momentum, energy, continuity and pressure
+        // equations and in DDtU); the phase models' own ddt terms are not
+        // ported.
+        std::string what;
+        if (reacting_) what = "reacting Euler solvers";
+        if (faceMomentum_) what = "faceMomentum";
+        for (const Phase& ph : phases_) {
+            if (ph.turbProps && ph.turbProps->simulationType != "laminar") what = "phase turbulence models";
+            if (ph.iate) what = "the IATE diameter model";
+        }
+        if (!what.empty())
+            io::refuse("twoPhaseEulerFoamDdt", case_.fvSchemes().sourceName() +
+                                                   ": CrankNicolson in twoPhaseEulerFoam cases with " + what +
+                                                   " is not implemented yet");
+    }
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -2962,7 +3001,7 @@ void TwoPhaseEulerSolver::updateKineticEnergy(int i) {
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0.5) * dot(U(k, b), U(k, b)); });
 }
 
-void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf) {
+void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf, const Array<Vec3>* u0Override) {
     // DDtU = (ddt(U) + div(phi, U)) - div(phi) U
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     const label nc = ctx_->nCells();
@@ -2974,10 +3013,24 @@ void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf) {
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
     Vec3* o = ph.DDtU.data();
     const Vec3* u = ph.U->internal().data();
-    const Vec3* u0 = ph.U->oldTime().data();
+    const Vec3* u0 = u0Override ? u0Override->data() : ph.U->oldTime().data();
     const Vec3* dpu = divPhiU.internal().data();
     const scalar* dp = divPhi.internal().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (rDt * (u[c] - u0[c]) + dpu[c]) - dp[c] * u[c]; });
+    if (cn_) {
+        // fvc::ddt(U) = rDtCoef (U - U0) - oc ddt0(U) (createDDtU.H creates
+        // ddt0 at the set-up, so it is advanced from the first step on).
+        CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
+        const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+        if (st.evaluate)
+            cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
+                                   ph.U00.use(ph.U->oldTime()));
+        const Vec3* d0 = z.c.data();
+        parallel_for(
+            nc,
+            VELA_LAMBDA(label c) { o[c] = ((st.rDtCoef * (u[c] - u0[c]) - st.oc * d0[c]) + dpu[c]) - dp[c] * u[c]; });
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (rDt * (u[c] - u0[c]) + dpu[c]) - dp[c] * u[c]; });
+    }
     if (mrf) mrf_->addAcceleration(*ph.U, ph.DDtU);
 }
 
@@ -3154,7 +3207,16 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
             const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
             const scalar rDts = scalar(1) / dts;
             Array<scalar> psi0 = p1.alpha0.clone();
+            // OpenFOAM's sub-cycle stores alpha1's old levels again from the
+            // second sub-step on (the old-old one takes the old one), and
+            // restores only the old level afterwards: with Crank-Nicolson,
+            // alpha1's old-old level is then the old level (two sub-steps)
+            // or the result of sub-step n - 2.
+            const bool shiftOldOld = cn_ && p1.alpha00.has;
+            if (shiftOldOld && nAlphaSubCycles_ == 2) p1.alpha00.v = p1.alpha0.clone();
             for (label idx = 1; idx <= nAlphaSubCycles_; ++idx) {
+                if (shiftOldOld && nAlphaSubCycles_ > 2 && idx == nAlphaSubCycles_ - 1)
+                    p1.alpha00.v = alpha1.internal().clone();
                 if (idx > 1) psi0 = alpha1.internal().clone();
                 fv::surfaceScalarField alphaPhic10(ctx, "alphaPhic10", scalar(0));
                 alphaPhic10.values() = alphaPhic1.values().clone();
@@ -3322,7 +3384,19 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
     const scalar* r = ph.thermo->rhoField()->internal().data();
     const scalar* r0 = ph.rho0.data();
     const scalar* d = div.internal().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (a[c] * r[c] - a0[c] * r0[c]) + d[c]; });
+    if (cn_) {
+        // fvc::ddt(alpha, rho) = rDtCoef (alpha rho - alpha0 rho0) - oc ddt0
+        CnDdt0<scalar>& z = cnScalar("ddt0(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", 0);
+        const CnStep st = cnStep("ddt(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", z.start, z.index);
+        if (st.evaluate)
+            cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, a0, r0, nullptr, ph.alpha00.use(ph.alpha0),
+                                     ph.rho00.use(ph.rho0));
+        const scalar* d0 = z.c.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) { o[c] = (st.rDtCoef * (a[c] * r[c] - a0[c] * r0[c]) - st.oc * d0[c]) + d[c]; });
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (a[c] * r[c] - a0[c] * r0[c]) + d[c]; });
+    }
     // - (fvOptions(alpha, rho) & rho): the mass sources of the phase.
     ph.contErrSrc = Array<scalar>();
     ph.contErrFlow = Array<scalar>();
@@ -3422,6 +3496,24 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                     D[c] += V * maxS(sp, scalar(0));
                     S[c] -= (V * minS(sp, scalar(0))) * u[c];
                 });
+        } else if (cn_) {
+            // fvm::ddt(alpha, rho, U): diag rDtCoef alpha rho V, source
+            // (rDtCoef alpha0 rho0 U0 + oc ddt0) V.
+            const std::string k = ph.alpha->name() + ",thermo:rho." + ph.name + "," + un;
+            CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
+            const CnStep st = cnStep("ddt(" + k + ")", z.start, z.index);
+            const Vec3* u00 = ph.U00.use(U.oldTime());
+            const scalar* a00 = ph.alpha00.use(ph.alpha0);
+            const scalar* r00 = ph.rho00.use(ph.rho0);
+            if (st.evaluate) cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, a0, r0, u0, a00, r00, u00);
+            const Vec3* d0 = z.c.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    D[c] = st.rDtCoef * a[c] * r[c] * V + D[c];
+                    S[c] = (st.rDtCoef * a0[c] * r0[c] * u0[c] + st.oc * d0[c]) * V + S[c];
+                    D[c] -= V * ce[c];
+                });
         } else {
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
@@ -3510,6 +3602,19 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             scalar* D = B.ldu().diag().data();
             Vec3* S = B.source().data();
             const Vec3* u0 = U.oldTime().data();
+            // Crank-Nicolson fvm::ddt(U): diag rDtCoef V, source (rDtCoef U0
+            // + oc ddt0(U)) V (ddt0(U) shared with DDtU's fvc::ddt(U)).
+            CnStep cst;
+            cst.rDtCoef = rDt;
+            const Vec3* cd0 = nullptr;
+            if (cn_ && !faceMomentum_) {
+                CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
+                cst = cnStep("ddt(" + un + ")", z.start, z.index);
+                const Vec3* u00 = ph.U00.use(U.oldTime());
+                if (cst.evaluate)
+                    cnAdvanceProduct<Vec3>(z.c, nc, cst.rDtCoef0, cst.oc, nullptr, nullptr, u0, nullptr, nullptr, u00);
+                cd0 = z.c.data();
+            }
             const Vec3* acU = accU.empty() ? nullptr : accU.data();
             const scalar* dp = divPhi.internal().data();
             const Vec3* dd = ddOther;
@@ -3524,8 +3629,13 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                         if (dd) S[c] += V * dd[c];
                         return;
                     }
-                    D[c] = rDt * V + D[c];
-                    S[c] = rDt * u0[c] * V + S[c];
+                    if (cd0) {
+                        D[c] = cst.rDtCoef * V + D[c];
+                        S[c] = (cst.rDtCoef * u0[c] + cst.oc * cd0[c]) * V + S[c];
+                    } else {
+                        D[c] = rDt * V + D[c];
+                        S[c] = rDt * u0[c] * V + S[c];
+                    }
                     D[c] -= V * dp[c];
                     if (dd) S[c] += V * dd[c];
                 });
@@ -3748,13 +3858,52 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             // Enthalpy (reactingEulerFoam): - alpha dpdt when the thermo has
             // dpdt (filtered in the same way).
             const scalar* dpdt = enthalpy && th.dpdt() ? dpdt_.data() : nullptr;
+            // Crank-Nicolson (twoPhaseEulerFoam): fvm::ddt(alpha, rho, he),
+            // fvc::ddt(alpha, rho, K) and fvc::ddt(alpha1), in OpenFOAM's
+            // order (ddt0(alpha1) advances once in each phase's equation).
+            CnStep sh, sk, sa;
+            sh.rDtCoef = sk.rDtCoef = sa.rDtCoef = rDt;
+            const scalar *dh0 = nullptr, *dk0 = nullptr, *da0 = nullptr;
+            if (cn_) {
+                const std::string ar = ph.alpha->name() + ",thermo:rho." + ph.name + ",";
+                const scalar* a00 = ph.alpha00.use(ph.alpha0);
+                const scalar* r00 = ph.rho00.use(ph.rho0);
+                {
+                    CnDdt0<scalar>& z = cnScalar("ddt0(" + ar + hn + ")", 0);
+                    sh = cnStep("ddt(" + ar + hn + ")", z.start, z.index);
+                    const scalar* h00 = ph.he00.use(he.oldTime());
+                    if (sh.evaluate) cnAdvanceProduct<scalar>(z.c, nc, sh.rDtCoef0, sh.oc, a0, r0, h0, a00, r00, h00);
+                    dh0 = z.c.data();
+                }
+                {
+                    const std::string kn = ar + ph.K->name();
+                    CnDdt0<scalar>& z = cnScalar("ddt0(" + kn + ")", 0);
+                    sk = cnStep("ddt(" + kn + ")", z.start, z.index);
+                    if (sk.evaluate)
+                        cnAdvanceProduct<scalar>(z.c, nc, sk.rDtCoef0, sk.oc, a0, r0, k0, a00, r00, ph.K00.use(ph.K0));
+                    dk0 = z.c.data();
+                }
+                if (!enthalpy) {
+                    Phase& p1 = phases_[0];
+                    CnDdt0<scalar>& z = cnScalar("ddt0(" + p1.alpha->name() + ")", 0);
+                    sa = cnStep("ddt(" + p1.alpha->name() + ")", z.start, z.index);
+                    if (sa.evaluate)
+                        cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, b10, nullptr, nullptr,
+                                                 p1.alpha00.use(p1.alpha0));
+                    da0 = z.c.data();
+                }
+            }
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
-                    D[c] = rDt * a[c] * r[c] * V + D[c];
-                    S[c] = rDt * a0[c] * r0[c] * h0[c] * V + S[c];
+                    D[c] = sh.rDtCoef * a[c] * r[c] * V + D[c];
+                    if (dh0)
+                        S[c] = (sh.rDtCoef * a0[c] * r0[c] * h0[c] + sh.oc * dh0[c]) * V + S[c];
+                    else
+                        S[c] = rDt * a0[c] * r0[c] * h0[c] * V + S[c];
                     D[c] -= V * ce[c];
-                    const scalar ddtK = rDt * (a[c] * r[c] * k[c] - a0[c] * r0[c] * k0[c]);
+                    scalar ddtK = sk.rDtCoef * (a[c] * r[c] * k[c] - a0[c] * r0[c] * k0[c]);
+                    if (dk0) ddtK -= sk.oc * dk0[c];
                     S[c] -= V * ddtK;
                     S[c] -= V * dk[c];
                     S[c] += V * (ce[c] * k[c]);
@@ -3766,7 +3915,9 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                         }
                         return;
                     }
-                    scalar pw = dpp[c] + p[c] * (rDt * (b1[c] - b10[c]));
+                    scalar ddtA = sa.rDtCoef * (b1[c] - b10[c]);
+                    if (da0) ddtA -= sa.oc * da0[c];
+                    scalar pw = dpp[c] + p[c] * ddtA;
                     // filterPressureWork: max(alpha - L, 0)/max(alpha - L, L).
                     if (pwL > 0) pw = (maxS(a[c] - pwL, scalar(0)) / maxS(a[c] - pwL, pwL)) * pw;
                     S[c] -= V * pw;
@@ -3876,13 +4027,13 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
 
 // ============================================================== pressure
 
-void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const {
+void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) {
     // (contErr - (ddt(alpha) + div(alphaPhi)) rho)/rho
     //   + (alpha psi/rho) correction(fvm::ddt(p_rgh))
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells();
-    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
     const auto divAP = fv::fvc::div(*ph.alphaPhi);
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
     diag = Array<scalar>(nc);
@@ -3897,15 +4048,40 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
     const scalar* p = p_->internal().data();
     const scalar* p0 = pRghOld_.data();
     const scalar* dap = divAP.internal().data();
+    // Crank-Nicolson: fvc::ddt(alpha_i) and the (corrected) fvm::ddt(p_rgh),
+    // each advancing its ddt0 (twoPhaseEulerFoam's pEqnComp_i).
+    CnStep sa, sp;
+    sa.rDtCoef = sp.rDtCoef = rDt;
+    const scalar *da0 = nullptr, *dp0 = nullptr;
+    if (cn_) {
+        {
+            CnDdt0<scalar>& z = cnScalar("ddt0(" + ph.alpha->name() + ")", 0);
+            sa = cnStep("ddt(" + ph.alpha->name() + ")", z.start, z.index);
+            if (sa.evaluate)
+                cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, a0, nullptr, nullptr,
+                                         ph.alpha00.use(ph.alpha0));
+            da0 = z.c.data();
+        }
+        {
+            CnDdt0<scalar>& z = cnScalar("ddt0(" + p_->name() + ")", 0);
+            sp = cnStep("ddt(" + p_->name() + ")", z.start, z.index);
+            const scalar* p00 = pRgh00_.use(pRghOld_);
+            if (sp.evaluate)
+                cnAdvanceProduct<scalar>(z.c, nc, sp.rDtCoef0, sp.oc, nullptr, nullptr, p0, nullptr, nullptr, p00);
+            dp0 = z.c.data();
+        }
+    }
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar V = v.m.V[c];
-            const scalar d0 = rDt * V;
-            const scalar s0 = rDt * p0[c] * V;
+            const scalar d0 = sp.rDtCoef * V;
+            const scalar s0 = dp0 ? (sp.rDtCoef * p0[c] + sp.oc * dp0[c]) * V : rDt * p0[c] * V;
             const scalar Mphi = (-(d0 * p[c]) + s0) / (-V);
             const scalar s1 = s0 + V * Mphi;
             const scalar fct = a[c] * ps[c] / r[c];
-            const scalar e = (ce[c] - (rDt * (a[c] - a0[c]) + dap[c]) * r[c]) / r[c];
+            scalar ddtA = sa.rDtCoef * (a[c] - a0[c]);
+            if (da0) ddtA -= sa.oc * da0[c];
+            const scalar e = (ce[c] - (ddtA + dap[c]) * r[c]) / r[c];
             D[c] = d0 * fct;
             S[c] = s1 * fct - V * e;
         });
@@ -4605,6 +4781,18 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
 // ============================================================== time loop
 
 void TwoPhaseEulerSolver::storeStepOldTimes() {
+    // Crank-Nicolson: the old-old levels that exist take the old ones.
+    if (cn_) {
+        for (Phase& ph : phases_) {
+            ph.U00.shift(ph.U->oldTime());
+            ph.he00.shift(ph.thermo->he().oldTime());
+            if (ph.hasAlpha0) ph.alpha00.shift(ph.alpha0);
+            ph.rho00.shift(ph.rho0);
+            ph.K00.shift(ph.K0);
+        }
+        if (hasPRghOld_) pRgh00_.shift(pRghOld_);
+        if (hasPOld_) p00_.shift(pOld_);
+    }
     for (Phase& ph : phases_) {
         ph.U->storeOldTime();
         ph.U0B = ph.U->boundary().clone();
@@ -4730,6 +4918,8 @@ void TwoPhaseEulerSolver::step() {
         solveEnergy(final);
         correctPressure(Kd, final);
         for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
+        // dpdt = fvc::ddt(p) (Crank-Nicolson: its ddt0(p) is written).
+        if (cn_) updateDpdt();
         for (int i = 0; i < 2; ++i) substantiveDerivative(i);
         // fluid.correctTurbulence() on the final outer corrector
         // (turbOnFinalIterOnly).
@@ -4753,6 +4943,16 @@ void TwoPhaseEulerSolver::updateDpdt() {
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
     const scalar* p0 = pOld_.data();
     scalar* o = dpdt_.data();
+    if (cn_) {
+        CnDdt0<scalar>& z = cnScalar("ddt0(" + pStatic_->name() + ")", 0);
+        const CnStep st = cnStep("ddt(" + pStatic_->name() + ")", z.start, z.index);
+        if (st.evaluate)
+            cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, p0, nullptr, nullptr,
+                                     p00_.use(pOld_));
+        const scalar* d0 = z.c.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = st.rDtCoef * (p[c] - p0[c]) - st.oc * d0[c]; });
+        return;
+    }
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (p[c] - p0[c]); });
 }
 
@@ -4946,16 +5146,190 @@ const fv::volScalarField* TwoPhaseEulerSolver::findExtraScalarField(const std::s
     return nullptr;
 }
 
+namespace {
+// Dimensions of OpenFOAM's ddt0(a,b,...) of twoPhaseEulerFoam: the product
+// of its arguments' over time.
+io::DimensionSet eulerDdt0Dimensions(const std::string& key) {
+    const std::size_t a = key.find('('), e = key.rfind(')');
+    const std::string args = key.substr(a + 1, e - a - 1);
+    io::DimensionSet out;
+    std::size_t b = 0;
+    while (b <= args.size()) {
+        std::size_t c = args.find(',', b);
+        if (c == std::string::npos) c = args.size();
+        const std::string n = args.substr(b, c - b);
+        io::DimensionSet d;
+        if (n.rfind("thermo:rho.", 0) == 0) d = dimensions(1, -3, 0);
+        if (n.rfind("U.", 0) == 0) d = dimensions(0, 1, -1);
+        if (n.rfind("e.", 0) == 0 || n.rfind("h.", 0) == 0 || n.rfind("K.", 0) == 0) d = dimensions(0, 2, -2);
+        if (n == "p" || n == "p_rgh") d = dimensions(1, -1, -2);
+        for (std::size_t i = 0; i < out.exponents.size(); ++i) out.exponents[i] += d.exponents[i];
+        b = c + 1;
+    }
+    out.exponents[2] -= 1;
+    return out;
+}
+}  // namespace
+
+void TwoPhaseEulerSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    if (!cn_) {
+        IncompressibleSolver::appendOldTimeData(data);
+        return;
+    }
+    // <field>_0: the old level of the fields whose old-old level existed at a
+    // storing of the old levels (calculated patches with the current
+    // boundary values: neither code reads them back).
+    const auto find = [&](const std::string& name) -> const io::FieldData* {
+        for (const io::FieldData& d : data)
+            if (d.name == name) return &d;
+        return nullptr;
+    };
+    std::vector<io::FieldData> add;
+    const auto old = [&](const std::string& name, const Array<scalar>& cells, const fv::volScalarField& f) {
+        const io::FieldData* w = find(name);
+        if (!w) return;
+        add.push_back(cellFieldData<scalar>(*ctx_, name + "_0", w->dimensions, cells.toHost(), f.boundary().toHost()));
+    };
+    for (const Phase& ph : phases_) {
+        if (ph.U00.writeOld)
+            if (const io::FieldData* w = find(ph.U->name())) add.push_back(toOldTimeFieldData(*ph.U, *w));
+        if (ph.alpha00.writeOld) old(ph.alpha->name(), ph.alpha0, *ph.alpha);
+    }
+    if (pRgh00_.writeOld) old(p_->name(), pRghOld_, *p_);
+    if (p00_.writeOld) old(pStatic_->name(), pOld_, *pStatic_);
+    // ddt0(...): AUTO_WRITE from the step that creates them (boundary values
+    // written as zero; they enter no cell value).
+    const std::vector<scalar> zb(static_cast<std::size_t>(ctx_->nBoundaryFaces()), scalar(0));
+    const std::vector<Vec3> zv(static_cast<std::size_t>(ctx_->nBoundaryFaces()), Vec3{});
+    for (const auto& [key, z] : cnScalar_)
+        add.push_back(cellFieldData<scalar>(*ctx_, key, eulerDdt0Dimensions(key), z.c.toHost(), zb));
+    for (const auto& [key, z] : cnVector_)
+        add.push_back(cellFieldData<Vec3>(*ctx_, key, eulerDdt0Dimensions(key), z.c.toHost(), zv));
+    for (io::FieldData& d : add) data.push_back(std::move(d));
+}
+
+void TwoPhaseEulerSolver::readExtraRestartOldTimes() {
+    if (!cn_) return;
+    const std::string& t = startTimeName_;
+    const long long run = time_->startTimeIndex();
+    const auto cells = [&](const std::string& name, auto& out) {
+        using T = typename std::decay_t<decltype(out)>::value_type;
+        std::vector<T> c, b;
+        readCellFieldValues<T>(*ctx_, case_.readField(name, t), c, b);
+        out = std::move(c);
+    };
+    // DDt0Fields read on a restart (their first use is at the start or in
+    // the first step): off-centred from the first step, advanced at every
+    // use after the start.
+    std::vector<std::string> sk, vk;
+    for (const Phase& ph : phases_) {
+        const std::string a = ph.alpha->name(), ar = a + ",thermo:rho." + ph.name;
+        const bool enthalpy = ph.thermo->properties().energy == thermo::ThermoProperties::sensibleEnthalpy;
+        for (const std::string& k : {a, ar, ar + "," + (enthalpy ? "h." : "e.") + ph.name, ar + "," + ph.K->name()})
+            sk.push_back("ddt0(" + k + ")");
+        vk.push_back("ddt0(" + ar + "," + ph.U->name() + ")");
+        vk.push_back("ddt0(" + ph.U->name() + ")");
+    }
+    sk.push_back("ddt0(" + p_->name() + ")");
+    sk.push_back("ddt0(" + pStatic_->name() + ")");
+    for (const std::string& key : sk) {
+        if (!case_.hasField(key, t)) continue;
+        std::vector<scalar> c;
+        cells(key, c);
+        CnDdt0<scalar>& z = cnScalar_[key];
+        z.c.assign(c);
+        z.start = -2;
+        z.index = run;
+    }
+    for (const std::string& key : vk) {
+        if (!case_.hasField(key, t)) continue;
+        std::vector<Vec3> c;
+        cells(key, c);
+        CnDdt0<Vec3>& z = cnVector_[key];
+        z.c.assign(c);
+        z.start = -2;
+        z.index = run;
+    }
+    // <field>_0 (readOldTimeIfPresent): the old level at the start, the
+    // old-old one from the first step.
+    for (int i = 0; i < nPhases(); ++i) {
+        Phase& ph = phases_[static_cast<std::size_t>(i)];
+        if (case_.hasField(ph.alpha->name() + "_0", t)) {
+            std::vector<scalar> c;
+            cells(ph.alpha->name() + "_0", c);
+            ph.alpha00.pending.assign(c);
+            // alpha2's old level exists from the start (not first asked for
+            // after the phase-fraction solution).
+            if (!ph.hasAlpha0) {
+                ph.alpha0 = ph.alpha->internal().clone();
+                ph.alpha0B = ph.alpha->boundary().clone();
+                ph.hasAlpha0 = true;
+            }
+        }
+        if (case_.hasField(ph.U->name() + "_0", t)) {
+            std::vector<Vec3> c;
+            cells(ph.U->name() + "_0", c);
+            ph.U00.pending.assign(c);
+            // createDDtU.H: fvc::ddt(U) at the start sees U_0 as U's old level.
+            substantiveDerivative(i, false, &ph.U00.pending);
+        } else if (cnVector_.count("ddt0(" + ph.U->name() + ")")) {
+            substantiveDerivative(i, false);
+        }
+    }
+    if (case_.hasField(p_->name() + "_0", t)) {
+        std::vector<scalar> c;
+        cells(p_->name() + "_0", c);
+        pRgh00_.pending.assign(c);
+        if (!hasPRghOld_) {
+            pRghOld_ = p_->internal().clone();
+            hasPRghOld_ = true;
+        }
+    }
+    if (case_.hasField(pStatic_->name() + "_0", t)) {
+        std::vector<scalar> c, b;
+        readCellFieldValues<scalar>(*ctx_, case_.readField(pStatic_->name() + "_0", t), c, b);
+        p00_.pending.assign(c);
+        // heRhoThermo's constructor computes the thermo's old levels when p
+        // has one (two here: p_0 and its copy), so after the first step's
+        // shift each phase density's old-old level is rho(p_0, T).
+        Array<scalar> pc, pb;
+        pc.assign(c);
+        pb.assign(b);
+        for (Phase& ph : phases_) {
+            Array<scalar> rc, rb;
+            ph.thermo->rhoAt(pc, pb, rc, rb);
+            ph.rho00.pending = std::move(rc);
+        }
+        if (!hasPOld_) {
+            pOld_ = pStatic_->internal().clone();
+            hasPOld_ = true;
+        }
+    }
+}
+
 void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     // The mixture velocity (twoPhaseEulerFoam only) and flux (no U file: the
     // base writes neither).
+    // The fluxes are oriented: v1912's phase models read phi.<phase> without
+    // setting it, and refuse to add it to an unoriented flux.
     if (!reacting_) data.push_back(toFieldData(*U_, dimensions(0, 1, -1), "calculated"));
     data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
+    data.back().extra.setText("oriented", "oriented");
     for (const Phase& ph : phases_) {
         data.push_back(ph.alphaFromFile ? toFieldData(*ph.alpha, ph.alphaData)
                                         : toFieldData(*ph.alpha, dimensions(0, 0, 0), "calculated"));
         data.push_back(toFieldData(*ph.U, ph.UData));
         io::FieldData f = toFieldData(*ph.phi, dimensions(0, 3, -1));
+        f.extra.setText("oriented", "oriented");
+        // The phase model's flux types (fixedValue where U is fixed, slip or
+        // partialSlip): v1912 reads them back from the file on a restart.
+        for (label p = 0; p < ph.U->nPatches() && static_cast<std::size_t>(p) < f.patches.size(); ++p) {
+            const fv::PatchField<Vec3>& pf = ph.U->patchField(p);
+            const std::string t = pf.type();
+            if (t == "slip" || t == "partialSlip" || (pf.fixesValue() && !pf.assignable() && t != "calculated"))
+                if (f.patches[static_cast<std::size_t>(p)].type == "calculated")
+                    f.patches[static_cast<std::size_t>(p)].type = "fixedValue";
+        }
         f.name = ph.phi->name();
         data.push_back(std::move(f));
         data.push_back(ph.thermo->TwriteData());
