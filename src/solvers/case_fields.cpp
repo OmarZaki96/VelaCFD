@@ -164,6 +164,8 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                 pd.dict.setText("plenumTemperature", buf);
             }
         }
+        // State written back by the condition (syringePressure's ams).
+        for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         // Gradient set by the solver (fixedFluxPressure) is written back.
         if (pd.type == "fixedFluxPressure" || pd.type == "constantAlphaContactAngle" ||
             pd.type == "timeVaryingAlphaContactAngle" || pd.type == "dynamicAlphaContactAngle") {

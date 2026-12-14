@@ -52,7 +52,11 @@ struct MeshRefinement;
 // OpenFOAM's Time: current time, step and write control.
 class RunTime {
 public:
-    RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0);
+    // userScale: user time units per second (crank-angle engine time). The
+    // controlDict times (startTime as the directory value, endTime, deltaT,
+    // writeInterval of runTime writes, maxDeltaT) are then in user time and
+    // converted; value() is in seconds, timeName() in user time.
+    RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0, double userScale = 1);
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
@@ -65,6 +69,7 @@ public:
     double deltaT0() const { return dt0_; }
     long long timeIndex() const { return index_; }
     const std::string& timeName() const { return name_; }
+    double userTimeScale() const { return userScale_; }
     // True while time + 0.5*deltaT < endTime (stopAt endTime).
     bool running() const;
     // Advance by deltaT, updating the write flag.
@@ -92,6 +97,7 @@ private:
     void adjustDeltaTForWrite();
 
     io::ControlDict control_;
+    double userScale_ = 1;
     double start_, t_, dt_, dt0_, lastDt_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;
@@ -355,8 +361,8 @@ public:
     void appendMeshMotionData(std::vector<io::FieldData>& data) const;
     void writeMovedPoints() const;
     // fvc::correctUf: Uf = interpolate(U) with its normal part from the
-    // (absolute) flux phi.
-    void correctUf();
+    // (absolute) flux phi, or from phiAbsolute when given.
+    void correctUf(const fv::surfaceScalarField* phiAbsolute = nullptr);
     // phi -= meshPhi (fvc::makeRelative) and its inverse.
     void makeRelative(fv::surfaceScalarField& phi, scalar sign = 1);
     bool meshMoving() const { return motion_ != nullptr; }
@@ -495,6 +501,9 @@ protected:
     virtual void addRhoDdt(fv::FvMatrix<SymmTensor>& /*eqn*/, const fv::VolField<SymmTensor>& /*psi*/) {}
     // Two-phase solvers: the mixture's laminar kinematic viscosity.
     virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
+    // A face-flux field the solver registers but never sets (v1912
+    // interFoam's alphaPhiUn, zero for scalarTransport).
+    virtual bool zeroFluxField(const std::string& /*name*/) const { return false; }
     // p_rgh solvers: the density of p = p_rgh + rho gh and of the buoyancy
     // force (rho, or the Boussinesq rhok), the density weighting the
     // pressure equation's flux correction (null: none), and the per-cell
@@ -543,6 +552,11 @@ protected:
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;
+    // CorrectPhi with a divergence (compressibleInterDyMFoam): pcorr is
+    // fixed where this pressure fixes its value (default: the solved
+    // pressure), and laplacian(rAUf, pcorr) == div(phi) - divU per cell.
+    const fv::volScalarField* correctPhiPressure_ = nullptr;
+    const Array<scalar>* correctPhiDivU_ = nullptr;
     std::vector<scalar> meshPhiHost_;
     // Adaptive refinement: the refinement engine (kept across rebuilds), the
     // mesh changed at the start of this time step, the solver was rebuilt
