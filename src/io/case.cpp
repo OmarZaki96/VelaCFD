@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -500,7 +501,14 @@ const PolyMesh& Case::readMesh(bool validate) {
     } else {
         // OpenFOAM reads the mesh from its faces instance: the latest time
         // directory up to the start time that holds one, else constant.
-        meshDir_ = meshInstanceDir(dataDir_, region_, startTimeDir(dataDir_, control_).name);
+        // A case without time directories (a mesh-only utility) reads
+        // constant.
+        std::string start;
+        try {
+            start = startTimeDir(dataDir_, control_).name;
+        } catch (const std::exception&) {
+        }
+        meshDir_ = meshInstanceDir(dataDir_, region_, start);
         mesh_ = readPolyMesh(meshDir_, &extras_, validate);
     }
     // Every sample point must lie in this mesh (decomposed cases: in some

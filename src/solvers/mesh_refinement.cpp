@@ -766,7 +766,16 @@ void IncompressibleSolver::createRefinement() {
     }
     if (c.maxRefinement <= 0) throw std::runtime_error("dynamicRefineFvMesh: maxRefinement must be positive");
     const bool distributed = parallel::active();
-    for (const Patch& p : polyMesh_->patches) {
+    const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
+    const bool restart = io::fileExists(timeMesh + "/faces");
+    // The engine starts from constant/polyMesh and replays a restart's
+    // refinement onto it, although the case itself reads the mesh of the
+    // start time (its faces instance).
+    std::optional<PolyMesh> constantStart;
+    if (restart && fs::path(case_.meshDir()) != fs::path(case_.dataDir()) / "constant" / "polyMesh")
+        constantStart = io::readPolyMesh(case_.dataDir() + "/constant/polyMesh");
+    const PolyMesh* startMesh = constantStart ? &*constantStart : polyMesh_;
+    for (const Patch& p : startMesh->patches) {
         // A 2-D (empty) or axisymmetric (wedge) mesh is refined in 3-D, as
         // OpenFOAM v1912 does: the empty and wedge patches stay planar, with
         // more faces and cell layers (the prisms on a wedge axis are
@@ -784,8 +793,6 @@ void IncompressibleSolver::createRefinement() {
             io::refuse("dynamicMesh",
                        "dynamicRefineFvMesh in a decomposed run with " + p.type + " patches is not supported yet");
     }
-    const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
-    const bool restart = io::fileExists(timeMesh + "/faces");
     // A decomposed run: the engine holds the undecomposed mesh
     // (constant/polyMesh next to the processor directories) and this
     // processor follows its part through decomposePar's addressing.
@@ -814,9 +821,9 @@ void IncompressibleSolver::createRefinement() {
             d->faceAddr.push_back((v < 0 ? -v : v) - 1);
             d->faceFlip.push_back(v < 0 ? 1 : 0);
         }
-        bool ok = static_cast<label>(d->cellAddr.size()) == polyMesh_->nCells &&
-                  d->pointAddr.size() == polyMesh_->points.size() &&
-                  static_cast<label>(d->faceAddr.size()) == polyMesh_->nFaces();
+        bool ok = static_cast<label>(d->cellAddr.size()) == startMesh->nCells &&
+                  d->pointAddr.size() == startMesh->points.size() &&
+                  static_cast<label>(d->faceAddr.size()) == startMesh->nFaces();
         for (label c : d->cellAddr) ok = ok && c >= 0 && c < globalMesh->nCells;
         for (label f : d->faceAddr) ok = ok && f >= 0 && f < globalMesh->nFaces();
         if (parallel::any(!ok))
@@ -851,14 +858,14 @@ void IncompressibleSolver::createRefinement() {
             io::refuse("dynamicMesh",
                        "dynamicRefineFvMesh starting from a refined constant/polyMesh needs its "
                        "pointLevel and refinementHistory");
-        for (const Patch& p : polyMesh_->patches)
+        for (const Patch& p : startMesh->patches)
             if (p.type.rfind("cyclic", 0) == 0)
                 io::refuse("dynamicMesh",
                            "dynamicRefineFvMesh starting from a refined constant/polyMesh with "
                            "coupled patches is not supported yet");
         try {
             const PolyMesh constant = restart ? io::readPolyMesh(constMesh) : PolyMesh{};
-            const PolyMesh& refined = restart ? constant : *polyMesh_;
+            const PolyMesh& refined = restart ? constant : *startMesh;
             constPointLevel = io::readSetLabels(constMesh + "/pointLevel");
             std::vector<label> splitParent, visibleCells;
             readRefinementHistory(constMesh + "/refinementHistory", splitParent, visibleCells);
@@ -870,9 +877,9 @@ void IncompressibleSolver::createRefinement() {
     try {
         r->engine = std::make_unique<DynamicRefinement>(globalMesh ? *globalMesh
                                                         : baseMesh ? *baseMesh
-                                                                   : *polyMesh_,
+                                                                   : *startMesh,
                                                         c);
-        if (baseMesh && !restart) r->engine->hex().restore(*polyMesh_, constPointLevel);
+        if (baseMesh && !restart) r->engine->hex().restore(*startMesh, constPointLevel);
     } catch (const std::runtime_error& e) {
         io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh: ") + e.what());
     }
@@ -903,7 +910,7 @@ void IncompressibleSolver::createRefinement() {
             ascii.binary = false;
             os << io::fileHeader("cellSet", "constant/polyMesh/sets", "protectedCells", ascii);
             os << np << "\n(\n";
-            for (label ci = 0; ci < polyMesh_->nCells; ++ci) {
+            for (label ci = 0; ci < startMesh->nCells; ++ci) {
                 if (r->engine->hex().isProtected(ci)) os << ci << "\n";
             }
             os << ")\n" << io::fileFooter();
