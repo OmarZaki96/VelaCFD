@@ -514,6 +514,9 @@ private:
     MBlending mblending_[6];
     scalar deltaN_ = 0;
     bool reacting_ = false;
+    // Set while the phase-system constructor state is built (reacting
+    // isothermal d is still its d0 initial value there).
+    bool ctorDiameters_ = false;
     bool deferFirstDUDt_ = false;  ///< CN: phase 1's first DUDt after its momentum matrix
     /// CN, reactingMultiphaseEulerFoam: per phase, the virtual-mass
     /// coefficient of each pair's fvm::ddt(U) in OpenFOAM's order (every

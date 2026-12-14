@@ -867,7 +867,11 @@ void TwoPhaseEulerSolver::initFields() {
     readAlphaSettings();
     // TwoResistanceHeatTransferPhaseSystem: the initial interface
     // temperature, as if there were no mass transfer.
-    if (thermalPhaseChange_) initInterfaceThermo();
+    if (thermalPhaseChange_) {
+        ctorDiameters_ = true;
+        initInterfaceThermo();
+        ctorDiameters_ = false;
+    }
 }
 
 void TwoPhaseEulerSolver::readAlphaSettings() {
@@ -903,6 +907,15 @@ void TwoPhaseEulerSolver::phaseDiameter(int i, fv::volScalarField& d) const {
     if (ph.dStored) {
         const SP x = rd(*ph.dStored);
         cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = x(k, b); });
+        return;
+    }
+    if (ctorDiameters_ && reacting_) {
+        // The reacting isothermal model stores d (NO_READ, initialised to
+        // d0) and sets d0 (p0/p)^(1/3) only at the first fluid.correct(): the
+        // constructor's interface temperature sees d0, also on a restart
+        // where p is not p0.
+        const scalar dc = ph.d0;
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = dc; });
         return;
     }
     // d0 cbrt(p0/p)

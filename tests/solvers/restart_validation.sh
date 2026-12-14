@@ -29,7 +29,8 @@
 # removes instead (channel, channelKEpsilon, sineWaveDamping, hotRoom buoyant
 # and Boussinesq, interFoam damBreak, damBreak on a stretching mesh, the
 # floatingObject tutorial, and the twoPhaseEulerFoam, reactingTwoPhaseEulerFoam,
-# reactingMultiphaseEulerFoam and multiphaseEulerFoam bubble columns). Step 5
+# reactingMultiphaseEulerFoam and multiphaseEulerFoam bubble columns, and
+# the reactingTwoPhaseEulerFoam evaporating column). Step 5
 # also compares the two codes' uninterrupted runs.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/restart_validation.sh <build-dir> [work-dir]
@@ -524,6 +525,42 @@ if case_on reactingBubbleColumnCN; then
     reacting_bubble_column "$WORK/reactingBubbleColumnCN"
     KIND=cn restart_case reactingBubbleColumnCN "$WORK/reactingBubbleColumnCN" reactingTwoPhaseEulerFoamShim 0.025 0.05 \
         1e-7 alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water
+fi
+
+# ------------------- reactingTwoPhaseEulerFoam bubbleColumnEvaporating (CN)
+# The interface-composition tutorial (water evaporating into air; species
+# with the residual-alpha stabilisation pair) with upwind convection,
+# CrankNicolson 0.2 (0.5 diverges in OpenFOAM itself) and converged solvers.
+# Reads ddt0 and _0 of the gas species; the constructor's interface
+# temperature uses the isothermal diameter's d0 (it is NO_READ), not
+# d0 (p0/p)^(1/3) of the restart pressure.
+if case_on reactingEvaporatingCN; then
+    c="$WORK/reactingEvaporatingCN"
+    eulerShim
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnEvaporating" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.gas.orig 0/alpha.gas && cp 0/alpha.liquid.orig 0/alpha.liquid &&
+        blockMesh > log.blockMesh 2>&1 &&
+        LD_PRELOAD="$WORK/shim/libdigest.so" setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    es='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
+    ep='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
+    fd -entry solvers/p_rgh -set "$ep" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$ep" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$es" "$c/system/fvSolution"
+    fd -entry 'solvers/"(e|h).*"' -set "$es" "$c/system/fvSolution"
+    fd -entry 'solvers/"Yi.*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; minIter 1; residualAlpha 1e-8; }' "$c/system/fvSolution"
+    sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.2" "$c/system/fvSchemes"
+    KIND=cn restart_case reactingEvaporatingCN "$c" reactingTwoPhaseEulerFoamShim 0.01 0.02 \
+        1e-7 alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid H2O.gas air.gas phi.gas phi.liquid
 fi
 
 # ------------------------ reactingMultiphaseEulerFoam bubbleColumn (CN)

@@ -735,7 +735,9 @@ thermophysical model, one dispersed in the other
   `heRhoThermo` model in `thermophysicalProperties.<phase>` with
   `sensibleInternalEnergy`, a `residualAlpha`, an optional `alphaMax` and a
   diameter (`constant` d, `isothermal` d0 (p0/p)^(1/3), or `IATE`, see
-  below). The momentum
+  below; as in v1912 the isothermal d is d0 until the first `fluid.correct()`
+  of a run, so the start-up interface temperature of phase change uses d0,
+  also on a restart). The momentum
   transport of each phase (`constant/turbulenceProperties.<phase>`) is
   laminar (Stokes), a RAS or an LES model, see Turbulence below. Fields: `alpha.<phase1>`
   (`alpha.<phase2>` is 1 - alpha1), `U.<phase>`, `T.<phase>`, `p`, `p_rgh`
