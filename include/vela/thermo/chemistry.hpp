@@ -147,6 +147,10 @@ public:
     // Public because it holds device lambdas (nvcc rejects extended
     // lambdas in private member functions).
     void solveImpl(scalar deltaT, const scalar* deltaTCells);
+    void startHostChemistry(const void* cellChem, const std::vector<label>& cells, const scalar* deltaTCells,
+                            label nScalar, label nInt);
+    void finishHostChemistry(const std::vector<label>& cells);
+    void scatterHostChemistry(label K, int hostFailed);
 
 private:
     const FluidThermo& thermo_;
@@ -160,6 +164,17 @@ private:
     Array<scalar> work_;
     Array<int> iwork_;
     Array<int> failed_;
+    // The stiff cells solved on the host (solveImpl): the ODE work of each
+    // cell in the last solve, the cells the kernel skips, and the host
+    // copies the host cells are solved from.
+    Array<int> cost_;
+    std::vector<int> costHost_;
+    Array<unsigned char> skip_;
+    Array<scalar> hostVals_;
+    Array<int> hostInts_;
+    struct HostChem;
+    std::shared_ptr<HostChem> host_;
+    std::vector<label> hostChemistryCells(label nc) const;
     Array<scalar> RR_;
     Array<scalar> Hc_;
 };

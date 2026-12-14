@@ -4,13 +4,17 @@
 #include "vela/thermo/chemistry.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/host_parallel.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -664,11 +668,13 @@ VELA_HD inline scalar eulerImplicitStep(const MechView& m, SV c, scalar& T, scal
 struct ChemOde {
     MechView m;
     SV cc, dcdt2;
+    int* evals = nullptr;  // work counter: +1 per derivatives, +3 per jacobian
 
     VELA_HD int nEqns() const { return m.n + 2; }
 
     VELA_HD void derivatives(SV y, SV dcdt) const {
         const int n = m.n;
+        if (evals) *evals += 1;
         const scalar T = y[n];
         for (int i = 0; i < n; ++i) cc[i] = maxS(y[i], scalar(0));
         omegaAll(m, cc, T, dcdt, n + 2);
@@ -688,6 +694,7 @@ struct ChemOde {
     // where a solver expects df/dx).
     VELA_HD void jacobian(SV y, SV dcdt, SV dfdc) const {
         const int n = m.n, N = n + 2;
+        if (evals) *evals += 3;
         const scalar T = y[n];
         for (int i = 0; i < n; ++i) cc[i] = maxS(y[i], scalar(0));
         for (int i = 0; i < N * N; ++i) dfdc[i] = 0;
@@ -1111,6 +1118,119 @@ VELA_HD bool odeIntegrate(Solver& solver, int maxSteps, scalar xStart, scalar xE
 
 }  // namespace
 
+// The arguments of one cell's chemistry integration (device or host arrays).
+struct CellChem {
+    MechView m;
+    const scalar* const* Y;
+    const scalar *Tc, *pc, *psi, *rhoT;
+    scalar *dtChem, *dtMinC, *RR;
+    label nc;  // RR: specie i of cell c at i*nc + c
+    scalar deltaTUniform;
+    const scalar* deltaTCells;
+    scalar Treact, dtMax, cTau;
+    bool limiter, euler;
+    OdeParams P;
+    int* failed;
+    int* cost;  // per cell: the ODE work of this solve (derivative evaluations, jacobians 3)
+};
+
+// StandardChemistryModel::solve in one cell; w0/i0: its work arrays with
+// element stride `stride`.
+VELA_HD inline void solveCellChem(const CellChem& A, label cell, scalar* w0, int* i0, label stride) {
+    const MechView& m = A.m;
+    const int n = m.n;
+    const scalar* const* Y = A.Y;
+    const scalar *Tc = A.Tc, *pc = A.pc, *psi = A.psi, *rhoT = A.rhoT;
+    scalar *dtChem = A.dtChem, *dtMinC = A.dtMinC, *RR = A.RR;
+    const label nc = A.nc;
+    const scalar* deltaTCells = A.deltaTCells;
+    const scalar deltaTUniform = A.deltaTUniform, Treact = A.Treact, dtMax = A.dtMax, cTau = A.cTau;
+    const bool limiter = A.limiter, euler = A.euler;
+    const OdeParams& P = A.P;
+    int* failed = A.failed;
+    int* cost = A.cost;
+    int evals = 0;
+    const scalar deltaT = deltaTCells ? deltaTCells[cell] : deltaTUniform;
+    auto vec = [&](label& off, label len) {
+        SV v{w0 + off * stride, stride};
+        off += len;
+        return v;
+    };
+    scalar Ti = Tc[cell];
+    if (!(Ti > Treact)) {
+        for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = 0;
+        dtMinC[cell] = scalar(1e300);  // GREAT: no step limit from this cell
+        if (cost) cost[cell] = 0;
+        return;
+    }
+    const scalar rhoi = rhoT ? rhoT[cell] : psi[cell] * pc[cell];
+    const int N = n + 2;
+    label off = 0;
+    SV c = vec(off, euler ? n : N);
+    SV c0 = vec(off, euler ? n : N);
+    IV piv{i0, stride};
+    for (int i = 0; i < n; ++i) {
+        c[i] = rhoi * Y[i][cell] / m.sp[i].W;
+        c0[i] = c[i];
+    }
+    scalar sub = dtChem[cell];
+    if (euler) {
+        SV ew = vec(off, eulerImplicitWork(n));
+        scalar timeLeft = deltaT;
+        while (timeLeft > kSmall) {
+            const scalar dt = eulerImplicitStep(m, c, Ti, timeLeft, sub, cTau, limiter, ew, piv);
+            evals += N;
+            timeLeft -= dt;
+        }
+    } else {
+        ChemOde ode{m, vec(off, n), vec(off, N), &evals};
+        c[n] = Ti;
+        c[n + 1] = pc[cell];
+        bool ok;
+        if (P.solver == 0) {
+            Seulex so{ode,
+                      P,
+                      vec(off, N),
+                      vec(off, N),
+                      vec(off, N),
+                      vec(off, N),
+                      vec(off, N),
+                      vec(off, N),
+                      vec(off, N),
+                      vec(off, N),
+                      vec(off, static_cast<label>(kSeulexKMax) * N),
+                      vec(off, static_cast<label>(N) * N),
+                      vec(off, static_cast<label>(N) * N),
+                      piv};
+            so.init();
+            ok = odeIntegrate(so, P.maxSteps, 0, deltaT, c, sub);
+        } else {
+            Rosenbrock34 ro{ode,
+                            P,
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, N),
+                            vec(off, static_cast<label>(N) * N),
+                            vec(off, static_cast<label>(N) * N),
+                            piv};
+            ok = odeIntegrate(ro, P.maxSteps, 0, deltaT, c, sub);
+        }
+        if (!ok) failed[0] = 1;
+        for (int i = 0; i < n; ++i) c[i] = maxS(scalar(0), c[i]);
+    }
+    dtMinC[cell] = sub;  // before the deltaTChemMax clamp (v1912 deltaTMin)
+    dtChem[cell] = minS(sub, dtMax);
+    for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / deltaT;
+    if (cost) cost[cell] = evals;
+}
+
 // ============================================================== Chemistry
 
 namespace {
@@ -1148,8 +1268,9 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     const Mechanism mech = readReactions(ts.reactions, ts.species, ts.speciesProps);
     for (const ReactionData& r : mech.reactions)
         if (r.rate == ReactionData::Infinite)
-            io::refuse("reactions", ts.file + ": an irreversibleinfiniteReaction in a chemistry model (it is for "
-                                              "singleStepReactingMixture's combustion models)");
+            io::refuse("reactions", ts.file +
+                                        ": an irreversibleinfiniteReaction in a chemistry model (it is for "
+                                        "singleStepReactingMixture's combustion models)");
     reactions_.assign(mech.reactions);
     if (!mech.efficiencies.empty()) efficiencies_.assign(mech.efficiencies);
     nCells_ = ctx.nCells();
@@ -1174,9 +1295,12 @@ scalar Chemistry::deltaTMin() const {
     return m;
 }
 
-scalar Chemistry::deltaTChem(label cell) const {
-    return deltaTChem_.toHost()[static_cast<std::size_t>(cell)];
-}
+scalar Chemistry::deltaTChem(label cell) const { return deltaTChem_.toHost()[static_cast<std::size_t>(cell)]; }
+
+namespace {
+bool chemHostEnabled();
+double envDouble(const char* name, double def);
+}  // namespace
 
 void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;
@@ -1223,109 +1347,64 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     const std::size_t budgetBytes =
         std::max(std::size_t(256) << 20, std::min(mem::deviceMemoryBytes() / 8, std::size_t(4) << 30));
     const label budget = static_cast<label>(budgetBytes / (sizeof(scalar) * std::size_t(nScalar)));
-    label chunk = std::max<label>(1, std::min<label>(nc, budget));
-    if (const char* e = std::getenv("VELA_CHEM_CHUNK"); e && std::atol(e) > 0)  // cells per launch (tuning)
-        chunk = std::min<label>(chunk, static_cast<label>(std::atol(e)));
+    const label chunk = std::max<label>(1, std::min<label>(nc, budget));
     if (work_.size() != chunk * nScalar) work_ = Array<scalar>(chunk * nScalar);
     if (iwork_.size() != chunk * nInt) iwork_ = Array<int>(chunk * nInt);
     scalar* work = work_.data();
     int* iwork = iwork_.data();
     int* failed = failed_.data();
     parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+    if (cost_.size() != nc) {
+        cost_ = Array<int>(nc);
+        int* cd = cost_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { cd[c] = 0; });
+    }
+    const CellChem A{m,           Y,      Tc,    pc,   psi,     rhoT,  dtChem, dtMinC, RR,          nc, deltaTUniform,
+                     deltaTCells, Treact, dtMax, cTau, limiter, euler, P,      failed, cost_.data()};
+
+    // The few stiff cells (near a flame or a spray) take thousands of times
+    // the ODE work of the rest, and one GPU thread runs them tens of times
+    // slower than a CPU core: they alone would set the kernel's time. So
+    // the costliest cells of the last solve run on the host, overlapped
+    // with the kernel (hostChemistryCells). Deterministic: the choice
+    // depends only on the work counts.
+    const std::vector<label> hostCells = hostChemistryCells(nc);
+    static const bool report = envDouble("VELA_CHEM_HOST_REPORT", 0) > 0;
+    if (report && !costHost_.empty()) {
+        long long total = 0, onHost = 0;
+        int maxCost = 0;
+        for (int c : costHost_) {
+            total += c;
+            maxCost = std::max(maxCost, c);
+        }
+        for (label c : hostCells) onHost += costHost_[static_cast<std::size_t>(c)];
+        std::fprintf(stderr, "chemistry host cells: %ld of %ld (work %lld of %lld, max %d)\n",
+                     static_cast<long>(hostCells.size()), static_cast<long>(nc), onHost, total, maxCost);
+    }
+    const unsigned char* skip = nullptr;
+    if (!hostCells.empty()) {
+        std::vector<unsigned char> mask(static_cast<std::size_t>(nc), 0);
+        for (label c : hostCells) mask[static_cast<std::size_t>(c)] = 1;
+        skip_.assign(mask);
+        skip = skip_.data();
+        startHostChemistry(&A, hostCells, deltaTCells, nScalar, nInt);  // copies the inputs to the host
+    }
 
     for (label base = 0; base < nc; base += chunk) {
         const label count = std::min<label>(chunk, nc - base);
         parallel_for(
             count, VELA_LAMBDA(label t) {
                 const label cell = base + t;
-                const scalar deltaT = deltaTCells ? deltaTCells[cell] : deltaTUniform;
+                if (skip && skip[cell]) return;
 #if defined(VELA_ENABLE_CUDA)
-                const label stride = chunk;
-                scalar* w0 = work + t;
-                int* i0 = iwork + t;
+                solveCellChem(A, cell, work + t, iwork + t, chunk);
 #else
-                const label stride = 1;
-                scalar* w0 = work + t * nScalar;
-                int* i0 = iwork + t * nInt;
+                solveCellChem(A, cell, work + t * nScalar, iwork + t * nInt, 1);
 #endif
-                auto vec = [&](label& off, label len) {
-                    SV v{w0 + off * stride, stride};
-                    off += len;
-                    return v;
-                };
-                scalar Ti = Tc[cell];
-                if (!(Ti > Treact)) {
-                    for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = 0;
-                    dtMinC[cell] = scalar(1e300);  // GREAT: no step limit from this cell
-                    return;
-                }
-                const scalar rhoi = rhoT ? rhoT[cell] : psi[cell] * pc[cell];
-                const int N = n + 2;
-                label off = 0;
-                SV c = vec(off, euler ? n : N);
-                SV c0 = vec(off, euler ? n : N);
-                IV piv{i0, stride};
-                for (int i = 0; i < n; ++i) {
-                    c[i] = rhoi * Y[i][cell] / m.sp[i].W;
-                    c0[i] = c[i];
-                }
-                scalar sub = dtChem[cell];
-                if (euler) {
-                    SV ew = vec(off, eulerImplicitWork(n));
-                    scalar timeLeft = deltaT;
-                    while (timeLeft > kSmall) {
-                        const scalar dt = eulerImplicitStep(m, c, Ti, timeLeft, sub, cTau, limiter, ew, piv);
-                        timeLeft -= dt;
-                    }
-                } else {
-                    ChemOde ode{m, vec(off, n), vec(off, N)};
-                    c[n] = Ti;
-                    c[n + 1] = pc[cell];
-                    bool ok;
-                    if (P.solver == 0) {
-                        Seulex so{ode,
-                                  P,
-                                  vec(off, N),
-                                  vec(off, N),
-                                  vec(off, N),
-                                  vec(off, N),
-                                  vec(off, N),
-                                  vec(off, N),
-                                  vec(off, N),
-                                  vec(off, N),
-                                  vec(off, static_cast<label>(kSeulexKMax) * N),
-                                  vec(off, static_cast<label>(N) * N),
-                                  vec(off, static_cast<label>(N) * N),
-                                  piv};
-                        so.init();
-                        ok = odeIntegrate(so, P.maxSteps, 0, deltaT, c, sub);
-                    } else {
-                        Rosenbrock34 ro{ode,
-                                        P,
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, N),
-                                        vec(off, static_cast<label>(N) * N),
-                                        vec(off, static_cast<label>(N) * N),
-                                        piv};
-                        ok = odeIntegrate(ro, P.maxSteps, 0, deltaT, c, sub);
-                    }
-                    if (!ok) failed[0] = 1;
-                    for (int i = 0; i < n; ++i) c[i] = maxS(scalar(0), c[i]);
-                }
-                dtMinC[cell] = sub;  // before the deltaTChemMax clamp (v1912 deltaTMin)
-                dtChem[cell] = minS(sub, dtMax);
-                for (int i = 0; i < n; ++i)
-                    RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / deltaT;
             });
     }
+    if (!hostCells.empty()) finishHostChemistry(hostCells);  // overlapped with the kernels
+    costHost_ = cost_.toHost();
     if (!euler && failed_.toHost()[0])
         throw std::runtime_error("chemistry: the ODE solver " + s.odeSolver +
                                  " did not reach the end of the time "
@@ -1440,6 +1519,202 @@ void Chemistry::Qdot(scalar* out) const {
                 for (int i = 0; i < n; ++i) q -= hc[i] * RR[static_cast<std::size_t>(i) * nc + c];
             out[c] = q;
         });
+}
+
+// ------------------------------------------------- stiff cells on the host
+
+namespace {
+// VELA_CHEM_HOST: 0 off, 1 on (default: on in GPU builds, off on the CPU
+// backend, where it only tests the plumbing).
+bool chemHostEnabled() {
+    static const int env = [] {
+        const char* e = std::getenv("VELA_CHEM_HOST");
+        return e && *e ? std::atoi(e) : -1;
+    }();
+#if defined(VELA_ENABLE_CUDA)
+    return env != 0;
+#else
+    return env == 1;
+#endif
+}
+double envDouble(const char* name, double def) {
+    const char* e = std::getenv(name);
+    return e && *e ? std::atof(e) : def;
+}
+}  // namespace
+
+void Chemistry::scatterHostChemistry(label K, int hostFailed) {
+    const int n = nSpecie_;
+    const label nc = nCells_;
+    const scalar* v = hostVals_.data();
+    const int* ix = hostInts_.data();
+    scalar* RR = RR_.data();
+    scalar* dtChem = deltaTChem_.data();
+    scalar* dtMinC = dtMin_.data();
+    int* cost = cost_.data();
+    int* failed = failed_.data();
+    parallel_for(
+        K, VELA_LAMBDA(label k) {
+            const label c = ix[2 * k];
+            const scalar* x = v + static_cast<std::size_t>(k) * (n + 2);
+            for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + c] = x[i];
+            dtChem[c] = x[n];
+            dtMinC[c] = x[n + 1];
+            cost[c] = ix[2 * k + 1];
+            if (k == 0 && hostFailed) failed[0] = 1;
+        });
+}
+
+struct Chemistry::HostChem {
+    std::vector<ReactionData> reactions;
+    std::vector<scalar> eff;
+    std::vector<ThermoProperties> species;
+    std::vector<std::vector<scalar>> Y;
+    std::vector<const scalar*> Yp;
+    std::vector<scalar> T, p, psi, rho, dtChem, dtCells, RR, dtMin;
+    std::vector<int> cost;
+    CellChem A{};
+    label nScalar = 0, nInt = 0;
+    int failed = 0;
+};
+
+// The cells to solve on the host: with the cells sorted by the work of the
+// last solve (c1 >= c2 >= ...), the first K minimise max(R c_{K+1}, S_K/H):
+// the kernel lasts about as long as its costliest cell, R times slower per
+// unit of work than a host thread, and H host threads share the K cells'
+// work S_K. R (VELA_CHEM_HOST_RATIO, default 30) and H (VELA_CHEM_HOST_THREADS,
+// default 4, not the machine's thread count, so that every machine picks the
+// same cells) are fixed: the choice depends on the work counts alone.
+std::vector<label> Chemistry::hostChemistryCells(label nc) const {
+    std::vector<label> cells;
+    // Not while a CUDA graph is being captured: the host copies would not wait for it.
+    if (!chemHostEnabled() || detail::capturing() || static_cast<label>(costHost_.size()) != nc || nc == 0)
+        return cells;
+    const double R = envDouble("VELA_CHEM_HOST_RATIO", 30);
+    const double H = std::max(1.0, envDouble("VELA_CHEM_HOST_THREADS", 4));
+    const label kMax = std::min<label>(nc, 65536);
+    std::vector<label> idx(static_cast<std::size_t>(nc));
+    for (label c = 0; c < nc; ++c) idx[static_cast<std::size_t>(c)] = c;
+    auto costlier = [&](label a, label b) {
+        const int ca = costHost_[static_cast<std::size_t>(a)], cb = costHost_[static_cast<std::size_t>(b)];
+        return ca != cb ? ca > cb : a < b;
+    };
+    if (kMax < nc) {
+        std::nth_element(idx.begin(), idx.begin() + kMax, idx.end(), costlier);
+        std::sort(idx.begin(), idx.begin() + kMax, costlier);
+    } else {
+        std::sort(idx.begin(), idx.end(), costlier);
+    }
+    auto costAt = [&](label k) {
+        return k < nc ? double(costHost_[static_cast<std::size_t>(idx[static_cast<std::size_t>(k)])]) : 0.0;
+    };
+    double best = R * costAt(0), S = 0;
+    label bestK = 0;
+    for (label k = 1; k <= kMax; ++k) {
+        S += costAt(k - 1);
+        const double t = std::max(R * costAt(k), S / H);
+        if (t < best) {
+            best = t;
+            bestK = k;
+        }
+        if (S / H > best) break;
+    }
+    cells.assign(idx.begin(), idx.begin() + bestK);
+    std::sort(cells.begin(), cells.end());
+    return cells;
+}
+
+void Chemistry::startHostChemistry(const void* cellChem, const std::vector<label>& cells, const scalar* deltaTCells,
+                                   label nScalar, label nInt) {
+    const CellChem& D = *static_cast<const CellChem*>(cellChem);
+    if (!host_) {
+        host_ = std::make_shared<HostChem>();
+        host_->reactions = reactions_.toHost();
+        host_->eff = efficiencies_.toHost();
+        host_->species = thermo_.settings().speciesProps;
+    }
+    HostChem& h = *host_;
+    const label nc = D.nc;
+    const int n = D.m.n;
+    auto pull = [&](const scalar* d, std::vector<scalar>& v) {
+        v.resize(static_cast<std::size_t>(nc));
+        mem::copyBackendToHost(v.data(), d, sizeof(scalar) * static_cast<std::size_t>(nc));
+    };
+    h.Y.resize(static_cast<std::size_t>(n));
+    h.Yp.resize(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        pull(thermo_.Y(i).internal().data(), h.Y[static_cast<std::size_t>(i)]);
+        h.Yp[static_cast<std::size_t>(i)] = h.Y[static_cast<std::size_t>(i)].data();
+    }
+    pull(D.Tc, h.T);
+    pull(D.pc, h.p);
+    pull(D.psi, h.psi);
+    if (D.rhoT) pull(D.rhoT, h.rho);
+    pull(D.dtChem, h.dtChem);
+    if (deltaTCells) pull(deltaTCells, h.dtCells);
+    h.RR.resize(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
+    h.dtMin.resize(static_cast<std::size_t>(nc));
+    h.cost.resize(static_cast<std::size_t>(nc));
+    h.A = D;
+    h.A.m.R = h.reactions.data();
+    h.A.m.eff = h.eff.empty() ? nullptr : h.eff.data();
+    h.A.m.sp = h.species.data();
+    h.A.Y = h.Yp.data();
+    h.A.Tc = h.T.data();
+    h.A.pc = h.p.data();
+    h.A.psi = h.psi.data();
+    h.A.rhoT = D.rhoT ? h.rho.data() : nullptr;
+    h.A.dtChem = h.dtChem.data();
+    h.A.dtMinC = h.dtMin.data();
+    h.A.RR = h.RR.data();
+    h.A.deltaTCells = deltaTCells ? h.dtCells.data() : nullptr;
+    h.failed = 0;
+    h.A.failed = &h.failed;
+    h.A.cost = h.cost.data();
+    h.nScalar = nScalar;
+    h.nInt = nInt;
+    (void)cells;
+}
+
+void Chemistry::finishHostChemistry(const std::vector<label>& cells) {
+    // The kernels go first (they run while the host works).
+    if (!detail::capturing()) detail::flushDeferredLaunches();
+    HostChem& h = *host_;
+    const label K = static_cast<label>(cells.size());
+    const int n = h.A.m.n;
+    const label nc = h.A.nc;
+    std::atomic<label> next{0};
+    std::atomic<int> failed{0};
+    const int nt = std::max(1, std::min<int>(hostThreads(), static_cast<int>(K)));
+    auto run = [&] {
+        std::vector<scalar> w(static_cast<std::size_t>(h.nScalar));
+        std::vector<int> iw(static_cast<std::size_t>(h.nInt));
+        CellChem A = h.A;
+        int f = 0;
+        A.failed = &f;
+        for (label k; (k = next.fetch_add(1)) < K;)
+            solveCellChem(A, cells[static_cast<std::size_t>(k)], w.data(), iw.data(), 1);
+        if (f) failed = 1;
+    };
+    std::vector<std::thread> pool;
+    for (int t = 1; t < nt; ++t) pool.emplace_back(run);
+    run();
+    for (std::thread& th : pool) th.join();
+    // Back into the device arrays: per host cell its rates, time steps and work.
+    std::vector<scalar> vals(static_cast<std::size_t>(K) * (static_cast<std::size_t>(n) + 2));
+    std::vector<int> ints(static_cast<std::size_t>(K) * 2);
+    for (label k = 0; k < K; ++k) {
+        const label c = cells[static_cast<std::size_t>(k)];
+        scalar* v = vals.data() + static_cast<std::size_t>(k) * (n + 2);
+        for (int i = 0; i < n; ++i) v[i] = h.RR[static_cast<std::size_t>(i) * nc + c];
+        v[n] = h.dtChem[static_cast<std::size_t>(c)];
+        v[n + 1] = h.dtMin[static_cast<std::size_t>(c)];
+        ints[static_cast<std::size_t>(2 * k)] = c;
+        ints[static_cast<std::size_t>(2 * k + 1)] = h.cost[static_cast<std::size_t>(c)];
+    }
+    hostVals_.assign(vals);
+    hostInts_.assign(ints);
+    scatterHostChemistry(K, failed.load());
 }
 
 }  // namespace vela::thermo

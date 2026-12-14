@@ -1,0 +1,1 @@
+- GPU chemistry solves the costliest cells of the last solve (by ODE work) on the CPU cores while the GPU kernel integrates the rest, so a few stiff cells near a flame or a spray no longer set the kernel's time. The choice is deterministic. `VELA_CHEM_HOST=0` turns it off; `VELA_CHEM_HOST_REPORT=1` prints the split.
