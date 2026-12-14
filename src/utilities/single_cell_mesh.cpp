@@ -25,6 +25,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "par_hooks.hpp"
 #include "primitive_patch.hpp"
 #include "time_selector.hpp"
 #include "vela/io/case.hpp"
@@ -144,7 +145,8 @@ int runSingleCellMesh(const std::vector<std::string>& argv) {
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
-        const bool libs = controlDictLibs(root, caseDir);
+        const std::vector<std::string> libNames =
+            controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
         std::error_code ec;
         for (const io::TimeDir& t : io::listTimes(caseDir))
             if (fs::exists(root / t.name / "polyMesh", ec))
@@ -257,6 +259,22 @@ int runSingleCellMesh(const std::vector<std::string>& argv) {
                     }
                     const int nc = f.nComponents;
                     const std::vector<double> cells = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                    // Constructor-time values (flowRateInletVelocity, cyclicAMI
+                    // without a value), then the controlDict libraries' patch
+                    // types in their own written form (the identity mapper
+                    // keeps them as constructed).
+                    evaluateUnsetPatchValues(f, cells, nc, mesh, wo, path, kTool);
+                    std::vector<char> libForm(f.patches.size(), 0);
+                    if (!libNames.empty()) {
+                        for (std::size_t p = 0; p < f.patches.size(); ++p) {
+                            const LibraryPatchType how = libraryPatchType(f.className, f.patches[p].type, libNames);
+                            if (how == LibraryPatchType::unknown)
+                                io::refuse(kTool, path + ": patch " + mesh.patches[p].name + ": " + f.patches[p].type +
+                                                      " with controlDict libs whose patch field types are not known");
+                            libForm[p] = how == LibraryPatchType::library;
+                        }
+                        decomposeLibraryForms(f, path, mesh, wo, libNames, kTool);
+                    }
                     for (std::size_t p = 0; p < f.patches.size(); ++p) {
                         io::PatchFieldData& pd = f.patches[p];
                         const Patch& mp = mesh.patches[p];
@@ -265,12 +283,9 @@ int runSingleCellMesh(const std::vector<std::string>& argv) {
                             const label c = mesh.owner[static_cast<std::size_t>(mp.start + i)];
                             for (int k = 0; k < nc; ++k) pi.push_back(cells[static_cast<std::size_t>(c * nc + k)]);
                         }
-                        if (libs && !finiteVolumeTypes().count(pd.type))
-                            io::refuse(kTool, path + ": patch " + mp.name + ": " + pd.type +
-                                                  " with libraries loaded from the controlDict (their patch types "
-                                                  "are written in their own form)");
                         try {
-                            writtenForm(pd, pi, nc, mp.size, true, wo, path + ": patch " + mp.name, kTool, f.name);
+                            if (!libForm[p])
+                                writtenForm(pd, pi, nc, mp.size, true, wo, path + ": patch " + mp.name, kTool, f.name);
                         } catch (const io::UnsupportedError&) {
                             throw;
                         } catch (const std::exception& e) {

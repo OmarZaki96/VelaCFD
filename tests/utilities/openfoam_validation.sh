@@ -7871,6 +7871,14 @@ PY
     sc constant extra extra -noZero -constant
     sc pitzDaily pitzDaily pitzDaily -latestTime
     sc zones zones zones
+    # controlDict libs (patch types in their library form, a 0-face wall
+    # function patch) and flowRateInletVelocity without a value.
+    cp -r "$TUT/incompressible/overPimpleDyMFoam/simpleRotor" "$S/rotor"
+    (cd "$S/rotor" && { [ -d 0 ] || cp -r 0.orig 0; } && blockMesh >/dev/null 2>&1)
+    sc libForms rotor rotor
+    cp -r "$TUT/compressible/rhoSimpleFoam/squareBend" "$S/squareBend"
+    (cd "$S/squareBend" && { [ -d 0 ] || cp -r 0.orig 0; } && blockMesh >/dev/null 2>&1)
+    sc flowRateNoValue squareBend squareBend
     sc control cavity cavityChanged -latestTime
     rm -rf "${S:?}"
 fi
