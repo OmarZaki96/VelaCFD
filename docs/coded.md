@@ -4,7 +4,9 @@ VelaCFD runs the coded boundary conditions `codedFixedValue` and
 `codedMixed`, the coded fvOptions `scalarCodedSource` and
 `vectorCodedSource`, and the `coded` function object of OpenFOAM cases: the
 C++ in the case is compiled when the run starts and run whenever the
-condition, the source or the function object is used.
+condition, the source or the function object is used. `#codeStream` in
+dictionaries (e.g. blockMeshDict vertices or spline edges) uses the same
+compiler and interface; its code writes to `os` (see io.md).
 
 ```
 inlet
@@ -141,7 +143,7 @@ the compiler's message and the path of the generated source.
 
 | Area | Available |
 |---|---|
-| Types | `scalar`, `label`, `vector` (`x()`, `y()`, `z()`, `component`, `replace`, `vector::X/Y/Z`, `vector::zero/one`), `scalarField`, `vectorField`, `Field<T>`, `tmp<T>`, `word` |
+| Types | `scalar`, `label`, `vector`, `point`, `diagTensor`, `Zero`, `pointField` (`x()`, `y()`, `z()`, `component`, `replace`, `vector::X/Y/Z`, `vector::zero/one`), `scalarField`, `vectorField`, `Field<T>`, `tmp<T>`, `word` |
 | Field operations | `+ - * /`, `&` (dot), `^` (cross) between fields, values and scalars; `component`, `replace`, `size`, `forAll` |
 | Functions | `mag`, `magSqr`, `sqr`, `sqrt`, `pow`, `exp`, `log`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `sign`, `pos`, `neg`, `min`, `max`, `normalised`, `cmptMultiply`, `degToRad`, `radToDeg` |
 | Reductions | `sum`, `min`, `max`, `average` (this process); `gSum`, `gMin`, `gMax`, `gAverage` (all processes of a decomposed run) |
@@ -171,7 +173,7 @@ such as rutlandVortex2D initialise their fields this way).
 
 ## Validation
 
-`tests/coded/openfoam_validation.sh` compares eight cases with OpenFOAM
+`tests/coded/openfoam_validation.sh` compares ten cases with OpenFOAM
 v1912. The Ubuntu OpenFOAM package cannot compile coded conditions, so the
 OpenFOAM runs get the same values another way:
 
@@ -201,8 +203,12 @@ OpenFOAM runs get the same values another way:
   and the error field) and rhoPimpleAdiabaticFoam rutlandVortex2D
   (`system/preProcess` run with `-postProcess -dict`: overwrites U, p and T),
   unchanged. `check_tutorial_code.py` evaluates the same formulas from
-  OpenFOAM's cell centres (the cylinder's `#codeStream` vertices are
-  written out first: OpenFOAM's package cannot compile them either).
+  OpenFOAM's cell centres.
+- `codeStream`: the tutorials' blockMeshDicts of potentialFoam cylinder
+  (vertices) and simpleFoam bump2D (two 100-point splines), unchanged, meshed
+  by `vela blockMesh`; OpenFOAM's blockMesh meshes them with the code's output
+  written in (`expand_code_stream.py`, at writePrecision): identical points.
+  A dictionary checks `$variables` in the code and keyword-level output.
 
 All agree to about 1e-12 relative. Each case has a must-fail control that
 changes one constant in the code by 0.1%, and a last check gives code that

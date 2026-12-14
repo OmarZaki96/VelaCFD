@@ -47,6 +47,10 @@ public:
     // Like New, but returns `deflt` as a constant when the entry is absent.
     static std::unique_ptr<Function1<T>> NewOrDefault(const std::string& key, const io::Dictionary& dict,
                                                       const T& deflt);
+    // OpenFOAM's interpolationTable built from a dictionary: `file` (read
+    // with the openFoam reader), outOfBounds (default warn), linear
+    // interpolation.
+    static std::unique_ptr<Function1<T>> InterpolationTable(const io::Dictionary& dict);
 };
 
 // Supported type names, for diagnostics.

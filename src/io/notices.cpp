@@ -335,7 +335,11 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         }
     }
 
-    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p)) {
+    // PDRFoam runs on a static mesh whatever dynamicMeshDict says (the file
+    // is for PDRFoamAutoRefine).
+    std::string application;
+    control.readIfPresent("application", application);
+    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && application != "PDRFoam") {
         const Dictionary d = readDictionary(p.string(), po);
         std::string type = "staticFvMesh";
         d.readIfPresent("dynamicFvMesh", type);
@@ -393,7 +397,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
             if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects" &&
                 lib != "lumpedPointMotion" && lib != "meshTools" && lib != "solverFunctionObjects" &&
-                lib != "liquidPropertiesFvPatchFields")
+                lib != "liquidPropertiesFvPatchFields" && lib != "initialisationFunctionObjects" &&
+                lib != "snappyHexMesh")  // zeroFixedValue point conditions
                 allKnown = false;
         }
         if (allKnown)

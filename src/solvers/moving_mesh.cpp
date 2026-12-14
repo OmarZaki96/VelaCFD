@@ -62,6 +62,9 @@ void IncompressibleSolver::createMeshMotion(double t0) {
             }
         } else if (motion_->solidBody()) {
             movedMesh_->points = motion_->points(t0);
+        } else if (setup_.engineMesh) {
+            // An engine case starting at a non-zero (crank-angle) time from
+            // the mesh in constant/polyMesh, as OpenFOAM reads it.
         } else {
             io::refuse("dynamicMesh", "restarting a " + motion_->solver() + " mesh-motion run needs " + f);
         }
@@ -270,7 +273,7 @@ void IncompressibleSolver::moveBodies(bool firstIter) {
 
 void IncompressibleSolver::writeBodyState() const {
     if (!bodyMotion_) return;
-    const std::string tn = io::timeName(time_->value(), case_.control());
+    const std::string tn = time_->timeName();
     bodyMotion_->writeState(case_.dataDir() + "/" + tn, tn + "/uniform");
 }
 
@@ -278,7 +281,7 @@ void IncompressibleSolver::correctPhiAfterMotion() {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     fv::volVectorField& U = *U_;
-    fv::volScalarField& p = *p_;
+    const fv::volScalarField& p = correctPhiPressure_ ? *correctPhiPressure_ : *p_;
 
     // correctUphiBCs: on patches where U is fixed, the flux of U's (moved)
     // boundary values.
@@ -321,7 +324,12 @@ void IncompressibleSolver::correctPhiAfterMotion() {
             ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
             : 0;
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
-        const fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        if (correctPhiDivU_) {
+            scalar* d = divPhi.internal().data();
+            const scalar* du = correctPhiDivU_->data();
+            parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { d[c] = d[c] - du[c]; });
+        }
         fv::fvScalarMatrix pcorrEqn = fv::fvm::laplacian(rAUf, pcorr, lapS, gradS) == divPhi.internal();
         if (pcorr.needReference()) pcorrEqn.setReference(0, 0);
         logSolve(pcorrEqn.solve(linearSolver("pcorr")), false);
@@ -359,17 +367,17 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
 void IncompressibleSolver::writeMovedPoints() const {
     if (!meshMoving()) return;
     // The moved points, as OpenFOAM writes them: <time>/polyMesh/points.
-    const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
-    io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
+    const std::string tdir = case_.dataDir() + "/" + time_->timeName();
+    io::writePoints(movedMesh_->points, tdir + "/polyMesh", time_->timeName() + "/polyMesh",
                     case_.control().writeOptions());
     writeBodyState();
 }
 
-void IncompressibleSolver::correctUf() {
+void IncompressibleSolver::correctUf(const fv::surfaceScalarField* phiAbsolute) {
     const fv::FvView v = ctx_->view();
     const auto Ui = fv::fvc::interpolate(*U_);
     const Vec3* ui = Ui.values().data();
-    const scalar* ph = phi_->values().data();
+    const scalar* ph = (phiAbsolute ? phiAbsolute : phi_.get())->values().data();
     Vec3* uf = Uf_.data();
     parallel_for(
         v.m.nFaces, VELA_LAMBDA(label f) {
