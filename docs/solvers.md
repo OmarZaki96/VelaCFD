@@ -16,6 +16,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (`heheuPsiThermo`); see [premixed.md](premixed.md) | `PIMPLE` |
 | `vela` | `XiDyMFoam` | XiFoam on a moving mesh (`dynamicMeshDict`); see [premixed.md](premixed.md#xidymfoam-moving-meshes) | `PIMPLE` |
 | `vela` | `coldEngineFoam` | cold-flow engine: compressible PIMPLE on a layered piston mesh (`constant/engineGeometry`); see [engine.md](engine.md) | `PIMPLE` |
+| `vela` | `XiEngineFoam` | premixed combustion (b-Xi) in an engine: XiFoam on a layered piston mesh with crank-angle time; see [engine.md](engine.md) | `PIMPLE` |
+| `vela` | `PDRFoam` | premixed combustion with obstacles: b-Xi with the porosity/distributed resistance (PDR) model and pressure-relief baffles; see [pdr.md](pdr.md) | `PIMPLE` |
 | `vela` | `chemFoam` | single-cell chemistry at constant pressure or volume (`initialConditions`); see [chem.md](chem.md) | none |
 | `vela` | `fireFoam` | buoyant fires and turbulent diffusion flames: single-step reaction (EDM, infinitelyFastChemistry), radiation, hydrostatic initialisation of `p_rgh`; see [fire.md](fire.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
@@ -205,7 +207,11 @@ Motion functions: `rotatingMotion` (constant `omega`), `linearMotion`
 (`velocity`), `oscillatingLinearMotion` (`amplitude`, `omega`),
 `oscillatingRotatingMotion` (`origin`, `omega`, `amplitude` in degrees about
 x, y and z, applied as Rx Ry Rz), `SDA` (ship roll about x through `CofG`
-with sway and heave, scaled by `lamda`) and `multiMotion` (sub-dictionaries
+with sway and heave, scaled by `lamda`), `tabulated6DoFMotion` (`CofG`, and
+a `timeDataFileName` table of `(t ((x y z) (rx ry rz)))` translations and
+Euler angles in degrees, spline interpolated as OpenFOAM's
+interpolateSplineXY; times outside the table stop the run) and
+`multiMotion` (sub-dictionaries
 each naming a function, composed so that the last listed acts first). The
 coefficients may sit in a `<function>Coeffs` sub-dictionary. The moved points
 of the sloshingTank2D (SDA) and testTubeMixer (multiMotion) tutorials match
@@ -241,7 +247,19 @@ Each move solves `laplacian(diffusivity, cellMotionUx) = 0` (scheme
 `cellMotionUxFinal` when the move falls in the final outer corrector). Its
 fixed patches take the average of the point values of `0/pointMotionUx`
 (`fixedValue`, `uniformFixedValue`); `slip` and the other point patches
-leave it free. The directional diffusivity of a face is `n & (d * n)` for
+leave it free. The point conditions of every Laplacian motion solver are
+`fixedValue`, `uniformFixedValue`, `timeVaryingUniformFixedValue` (an
+interpolationTable `file`, outOfBounds `warn` by default), `zeroFixedValue`,
+`oscillatingDisplacement` (`amplitude sin(omega t)`), `oscillatingVelocity`
+(`(p0 + amplitude sin(omega t) - x)/deltaT`), `angularOscillatingDisplacement`
+and `angularOscillatingVelocity` (the points `p0` rotated about `axis`
+through `origin` by `angle0 + amplitude sin(omega t)`, as a displacement or
+as the velocity that reaches it in one step), `waveDisplacement`
+(`amplitude cos(omega t - waveNumber & x)` of the current points),
+`waveMaker`, `slip`, `fixedNormalSlip` and `zeroGradient`. `p0` is read from
+the condition when written (OpenFOAM v1912 writes it), else taken from the
+patch points at the start; the oscillating velocity and angular conditions
+need a `value` (v1912 evaluates them before `p0` is set without one). The directional diffusivity of a face is `n & (d * n)` for
 its unit normal `n`. The solution is interpolated to the points with
 inverse-distance weights (cell centres for internal points, boundary-face
 centres for points on non-empty patches), the fixed point values are
@@ -1507,6 +1525,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kEpsilon | nutkRoughWallFunction (transitional and fully rough Ks+), nutUWallFunction, nutURoughWallFunction and nutTabulatedWallFunction (wallFunctionTable Spalding table) on the walls; 10 iterations from the non-uniform start | fields agree to about 1e-8 (nut 3e-8); each law changes nut by 2 to 37% against nutkWallFunction |
 | pitzDaily, simpleFoam, kEpsilon | kLowReWallFunction for k on both walls (default and custom coefficients); fixedShearStress (tau = -0.05 along x) on the upper wall; 10 iterations from the non-uniform start | fields agree to about 1e-9 |
 | TJunctionFan, pimpleFoam, kEpsilon | the tutorial's fan cyclic (jumpTable polynomial), wall baffles and fanPressure inlet from createBaffles; linearUpwind U (limitedLinearV follows round-off even without the fan); adjustable step, 19 steps to 0.02 s | identical time steps; fields agree to about 1e-9 (k, nut 7e-9) |
+| TJunctionSwirlFan, pimpleFoam, kEpsilon | TJunctionFan with a `swirlFanVelocity` U on the fan (rpm 200000, rEff 0.005: about 1 m/s of swirl against 12 m/s through-flow) | identical time steps; fields agree to about 1e-10 (nut 3e-9) |
 | atmBoundaryLayer and atmBoundaryLayerRestart, simpleFoam, kEpsilon | the turbineSiting tutorial's conditions on a block mesh: `atmBoundaryLayerInletVelocity`/`K`/`Epsilon` inlet, `nutkAtmRoughWallFunction` (z0 0.1) on the rough floor; 20 iterations, then a restart from OpenFOAM's time 10 (its written `z0 constant 0.1` form) | fields agree to about 1e-10 |
 | pipeSwirlInlet and pipeScaledInlet, simpleFoam, realizableKE | the pipe sector with cyclic sides and a `swirlInletVelocity` inlet (tangential velocity tabulated against the radius), then the same as the `refValue` of a `scaledFixedValue` scaled 0.5 to 1.5 over the iterations; the tutorial's `cache { grad(U); }` is removed (v1912 reuses the grad(U) the turbulence model cached before the inlet first updated) | fields agree to about 1e-11 |
 | planarContraction and planarPoiseuille, pimpleFoam, Maxwell | tutorial schemes (vanAlbada sigma), 100 and 400 steps, solver tolerance 1e-14; must-fail control scales nuM by 1.001 | identical time steps; U, p and sigma agree to about 1e-11 |
@@ -1553,6 +1572,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingChannelMRF | the deforming channel with an MRF zone (5 rad/s) over cells that deform with the top wall; the bottom wall inside the zone rotates with it, 20 steps | U, p, phi, meshPhi, Uf and cellDisplacement agree to about 3e-11 |
 | sixDoFNewmark, sixDoFSymplectic, sixDoFCrankNicolson, pimpleFoam (rigid body) | the floatingObject tutorial's box in a closed tank of one fluid (rhoInf 1000), `sixDoFRigidBodyMotion` with each integrator: Newmark with relaxation, damping, line and axis constraints, a spring and `moveMeshOuterCorrectors`; symplectic with all five restraints; Crank-Nicolson with an axial spring and a damper; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the body state (`uniform/sixDoFRigidBodyMotionState`) to about 1e-12 |
 | rigidBodyNewmark, rigidBodySymplectic, rigidBodyCrankNicolson, pimpleFoam (rigid body on joints) | the same box under `rigidBodyMotion` (rhoInf 1000): Newmark with a cuboid on Px, Pz and Rzyx joints, relaxation, a spring, a linear and a spherical angular damper and `moveMeshOuterCorrectors`; symplectic with a general rigid body (inertia tensor, offset centre of mass, rotated transform) on Pa, Ra and Rz joints and an axial angular spring; Crank-Nicolson with a sphere on Pxyz and Rxyz joints; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the joint state (`uniform/rigidBodyMotionState`) to about 1e-11 |
+| point mesh-motion conditions, pimpleFoam (moving mesh) | a 2-D box around a square body moved by `angularOscillatingDisplacement` (outer walls `zeroFixedValue`), `angularOscillatingVelocity` (also restarted from OpenFOAM's middle time, reading its `p0`), `oscillatingVelocity`, `waveDisplacement` and `timeVaryingUniformFixedValue` (vector and scalar table files), displacementLaplacian, velocityLaplacian and displacementComponentLaplacian, 20 steps (tests/solvers/point_motion_bc_validation.sh) | U, p, phi, meshPhi and the motion fields agree to about 1e-11 |
 | movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
 | movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |

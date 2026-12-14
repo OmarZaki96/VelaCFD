@@ -15,6 +15,7 @@
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
 #include "vela/lagrangian/point_interpolation.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -94,6 +95,11 @@ private:
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
     label nCorr_ = 0;
     bool registered_ = false;  // s_ is in the field registry
+    // Two-phase form (phase keyword): the phase fraction field and the
+    // compressed phase flux (v1912 interFoam's alphaPhiUn, always zero).
+    std::string phaseName_ = "none", phasePhiName_ = "alphaPhiUn";
+    // The object's own fvOptions (null when it has none).
+    std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
 // energyTransport (single phase, incompressible): rhoCp (ddt(T) +
@@ -1099,6 +1105,22 @@ private:
     std::unique_ptr<fv::volScalarField> scalarResult_;
     std::unique_ptr<fv::volVectorField> vectorResult_;
     io::DimensionSet dims_;
+};
+
+// hydrostaticPressure (initialisationFunctionObjects): reads ph_rgh and, at
+// the first time step (or with reInitialise), lets the buoyant solver set
+// p_rgh, p and rho from it (see Host::hydrostaticPressure); ph_rgh is
+// written at write times.
+class HydrostaticPressure : public FunctionObject {
+public:
+    HydrostaticPressure(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "hydrostaticPressure"; }
+    void execute() override {}
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    io::FieldData phData_;
+    std::unique_ptr<fv::volScalarField> ph_;
 };
 
 // momentum: linear momentum sum(rho U V) of the whole mesh and its volume.

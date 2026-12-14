@@ -500,6 +500,7 @@ std::vector<std::string> availableTypes() {
                                   "grad",
                                   "heatTransferCoeff",
                                   "histogram",
+                                  "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
                                   "lambVector",
                                   "limitFields",
@@ -575,6 +576,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "thermoCoupleProbes") return std::make_unique<ThermoCoupleProbes>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);
+    if (type == "hydrostaticPressure") return std::make_unique<HydrostaticPressure>(host, name, dict);
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
     if (type == "abort") return std::make_unique<Abort>(host, name, dict);
     if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);

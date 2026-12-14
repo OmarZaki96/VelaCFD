@@ -43,6 +43,10 @@ public:
     virtual void addSources(fv::fvScalarMatrix& /*eqn*/) {}
     virtual void constrain(fv::fvScalarMatrix& /*eqn*/) {}
     virtual void correctField(fv::volScalarField& /*psi*/) {}
+    // The same for the symmetric-tensor equations (R, sigma).
+    virtual void addSources(fv::FvMatrix<SymmTensor>& /*eqn*/) {}
+    virtual void constrain(fv::FvMatrix<SymmTensor>& /*eqn*/) {}
+    virtual void correctField(fv::VolField<SymmTensor>& /*psi*/) {}
     // Compressible solvers (OpenFOAM compressible::momentumTransportModel):
     // the density and the laminar dynamic viscosity (null when
     // incompressible), and fvm::ddt(rho, psi) with the solver's density
@@ -115,6 +119,10 @@ public:
     // of its mesh-dependent data (wall distances) after the points moved.
     virtual bool supportsMeshMotion() const { return false; }
     virtual void meshMoved() {}
+    // The mass leaving a surface film into the gas in its last step, per
+    // boundary face (device, boundary-face numbering; null: none), for the
+    // nutkFilmWallFunction patches.
+    virtual void setWallMassTransfer(const scalar* /*perBoundaryFace*/) {}
     // Fields written at output times (nut, k, epsilon, ...).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
     // DES models: writes 1 to out[c] (device, nCells) in the cells of the

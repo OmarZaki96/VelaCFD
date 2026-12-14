@@ -192,6 +192,16 @@ public:
     // constant/<uPlusTable> table of Re_y = |U_p| y/nu (uniform in x, or
     // in log10(x)), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| - nu).
     void nutUTabulatedWallFunction(label patchi);
+    // nutkFilmWallFunction (OpenFOAM v1912 surface films): u_tau from the
+    // log law blown by the film's mass transfer m* = m/(y Cmu^0.25 sqrt(k))
+    // (m: the film's phase-change mass of the face in the last film step),
+    // nut_w = max(0, u_tau^2/|snGrad(U)| - nu); 0 without mass transfer.
+    void nutkFilmWallFunction(const fv::volScalarField& k);
+    void setWallMassTransfer(const scalar* m) override { wallMass_ = m; }
+    struct KFilm {
+        label patch;
+        scalar B, yPlusCrit;
+    };
     // nutURoughWallFunction settings of one patch (public: device lambdas
     // capture it).
     // kLowReWallFunction coefficients of one patch (public: device lambdas
@@ -244,6 +254,8 @@ protected:
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
     Array<scalar> nutZ0_;          // nutkAtmRoughWallFunction z0 per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
+    std::vector<KFilm> nutkFilmPatches_;
+    const scalar* wallMass_ = nullptr;
     mutable bool kLowReRead_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
@@ -385,6 +397,34 @@ class BuoyantKEpsilon : public KEpsilon {
 public:
     BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "buoyantKEpsilon"; }
+};
+
+// PDRFoam's k-epsilon (OpenFOAM v1912 PDRkEpsilon): the standard model with
+// the volume porosity betav on the time derivatives and the production and
+// sink terms, the obstacle turbulence generation GR of the drag model in
+// the k equation and 1.5 Cmu^(3/4) GR sqrt(k)/(C4 Lobs) in the epsilon
+// equation, whose production is the explicit C1 betav G epsilon/k (G =
+// rho nut gradU && dev(twoSymm(gradU)), the wall-function G in the wall
+// cells). The solver gives betav, Lobs and GR (setPDRInputs); betav on the
+// time derivatives comes from the solver's addRhoDdt.
+class PDRkEpsilon : public KEpsilon {
+public:
+    PDRkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "PDRkEpsilon"; }
+    bool supportsMeshMotion() const override { return false; }
+    void correct(bool finalIter) override;
+
+    struct PDRInputs {
+        const fv::volScalarField* betav = nullptr;
+        const fv::volScalarField* Lobs = nullptr;
+        // The drag model's turbulence generation Gk per cell.
+        std::function<Array<scalar>()> Gk;
+    };
+    void setPDRInputs(PDRInputs in) { pdr_ = std::move(in); }
+
+private:
+    scalar C4_ = 0.1;
+    PDRInputs pdr_;
 };
 
 // One phase of the two-phase mixture k-epsilon model (Behzadi et al. 2004),
