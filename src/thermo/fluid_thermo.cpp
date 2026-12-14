@@ -141,15 +141,25 @@ double dimensionedValue(const io::Dictionary& d, const std::string& key) {
 
 ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase) {
     ThermoSettings s;
-    s.file = c.constantDir() + "/thermophysicalProperties" + (phase.empty() ? "" : "." + phase);
+    const std::string suffix = phase.empty() ? "" : "." + phase;
+    s.file = c.constantDir() + "/thermophysicalProperties" + suffix;
+    // OpenFOAM Foundation (v9+) keeps the thermophysical model in
+    // physicalProperties.
+    if (!io::fileExists(s.file) && io::fileExists(c.constantDir() + "/physicalProperties" + suffix))
+        s.file = c.constantDir() + "/physicalProperties" + suffix;
     if (!io::fileExists(s.file)) {
         io::refuse("thermophysicalProperties",
-                   "constant/thermophysicalProperties not found; compressible solvers need it (OpenFOAM.org "
-                   "physicalProperties files are not read yet)");
+                   "constant/thermophysicalProperties (or physicalProperties) not found; compressible solvers "
+                   "need it");
     }
     io::Dictionary d = io::readDictionary(s.file, c.parseOptions());
     io::notices().watch(d, s.file, thermoRules);
     return parseThermoSettings(std::move(d), s.file, &c);
+}
+
+// Formation enthalpy: Hf (ESI), hf (OpenFOAM Foundation).
+static double formationEnthalpy(const io::Dictionary& td) {
+    return td.found("Hf") || !td.found("hf") ? td.get<double>("Hf") : td.get<double>("hf");
 }
 
 ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* cp) {
@@ -281,7 +291,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         } else if (thermo == "hPolynomial") {
             // hs = integral of Cp, offset so that it equals Hf at Tstd.
             p.capacity = ThermoProperties::hPolynomial;
-            p.Hf = static_cast<scalar>(td.get<double>("Hf"));
+            p.Hf = static_cast<scalar>(formationEnthalpy(td));
             readPoly(td, "CpCoeffs", p.CpC);
             p.hC[0] = 0;
             for (int i = 0; i < ThermoProperties::kPoly; ++i) p.hC[i + 1] = p.CpC[i] / static_cast<scalar>(i + 1);
@@ -290,7 +300,20 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             const bool h = thermo == "hConst" || thermo == "hRefConst";
             p.capacity = h ? ThermoProperties::hConst : ThermoProperties::eConst;
             p.c = static_cast<scalar>(td.get<double>(h ? "Cp" : "Cv"));
-            p.Hf = static_cast<scalar>(td.get<double>("Hf"));
+            p.Hf = static_cast<scalar>(formationEnthalpy(td));
+            // Newer releases let hConst/eConst set the sensible reference:
+            // Hs = Cp (T - Tref) + Href (v2412 keys Tref, Href/Eref;
+            // Foundation hsRef/esRef). Without Tref this stays v1912's
+            // Cp T (v2412's own default would be Tref = Tstd).
+            if ((thermo == "hConst" || thermo == "eConst") && td.found("Tref")) {
+                p.Tref = static_cast<scalar>(td.get<double>("Tref"));
+                const char* esi = h ? "Href" : "Eref";
+                const char* fnd = h ? "hsRef" : "esRef";
+                p.heRef = static_cast<scalar>(td.found(fnd) ? td.get<double>(fnd) : td.getOrDefault<double>(esi, 0.0));
+            } else if ((thermo == "hConst" || thermo == "eConst") &&
+                       (td.found("Href") || td.found("Eref") || td.found("hsRef") || td.found("esRef"))) {
+                throw std::runtime_error(td.sourceName() + ": " + thermo + ": a sensible reference needs Tref");
+            }
             // hRefConst: Hs = Cp (T - Tref) + Href; eRefConst: Es = Cv (T -
             // Tref) + Eref.
             if (thermo == "hRefConst" || thermo == "eRefConst") {
@@ -356,7 +379,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 refuseModel("chemistryReader", reader, "foamChemistryReader chemkinReader");
             const auto path = [&](const std::string& key) {
                 std::string f = s.dict.get<std::string>(key);
-                for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.constantDir()},
+                for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.dir() + "/constant"},
                                                std::pair<std::string, std::string>{"<case>", c.dir()}})
                     if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
                 // $FOAM_CASE (the case, not the region: the multi-region
@@ -606,7 +629,8 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
         initUnburnt();
     }
     calculate(true);
-    ctx_.registry().setThermoPatchCp(this, [this](label patchi, const std::string& what) { return patchProperty(patchi, what); });
+    ctx_.registry().setThermoPatchCp(
+        this, [this](label patchi, const std::string& what) { return patchProperty(patchi, what); });
 }
 
 FluidThermo::~FluidThermo() { ctx_.registry().clearThermoPatchCp(this); }

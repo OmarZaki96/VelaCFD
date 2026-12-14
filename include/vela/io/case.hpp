@@ -68,6 +68,27 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
+
+// The case is an OpenFOAM Foundation (v11+) case run through its solver
+// module (controlDict `solver`): where Foundation and ESI behave
+// differently, Foundation's rules apply.
+void setFoundationDialect(bool on);
+bool foundationDialect();
+// A Foundation case's fvModels and fvConstraints (constant/ or system/ of
+// `region`) in the OpenFOAM.com fvOptions form, for the types with an
+// equivalent: semiImplicitSource (one option per field), meanVelocityForce
+// and limitTemperature (their cellZone/cellSet/points selection mapped to
+// selectionMode). limitPressure becomes the pMin/pMax(Factor) controls of
+// the SIMPLE/PIMPLE dictionary (`pressureControls`), and radiation is
+// handled by the applications when constant/radiationProperties exists.
+// `untranslated` names the entries with no equivalent.
+struct FoundationOptions {
+    std::string text;                                                   // fvOptions dictionary text (empty: none)
+    std::string source;                                                 // the files read, for messages
+    std::vector<std::pair<std::string, std::string>> pressureControls;  // keyword, value
+    std::vector<std::string> untranslated;
+};
+FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region = "");
 // An in-memory start time that replaces the case's files for the solvers
 // built while it is set: adaptive mesh refinement rebuilds the solver on
 // the changed mesh from the mapped fields. startTimeDir returns its time,
@@ -165,6 +186,9 @@ public:
 
     // Reads constant/polyMesh. Patch metadata is kept for field reading.
     const PolyMesh& readMesh(bool validate = true);
+    // The polyMesh directory readMesh read (constant/polyMesh unless the
+    // mesh is in a time directory, see io::meshInstanceDir).
+    const std::string& meshDir() const { return meshDir_; }
     const MeshExtras& meshExtras() const { return extras_; }
 
     // Read <time>/<name>; the mesh must have been read first.
@@ -197,6 +221,7 @@ private:
     MeshExtras extras_;
     std::vector<label> patchSizes_;
     bool meshRead_ = false;
+    std::string meshDir_;
 };
 
 }  // namespace vela::io

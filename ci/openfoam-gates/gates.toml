@@ -44,6 +44,13 @@ env = { PYTHON = "${RUNNER_TEMP}/venv/bin/python" }
 estimate = 5
 
 [[gate]]
+name = "newerFormats"
+title = "Newer OpenFOAM case formats (v2412, Foundation)"
+shard = "heat-a"
+script = "tests/io/newer_openfoam_validation.sh"
+estimate = 40
+
+[[gate]]
 name = "solvers-1"
 title = "Solver validation against OpenFOAM (part 1)"
 shard = "solvers-1"

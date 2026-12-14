@@ -3,6 +3,7 @@
 //
 // `vela`: runs an OpenFOAM case with the VelaCFD solver that matches the
 // `application` entry of system/controlDict (or -solver <application>).
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
 #include "vela/solvers/basic.hpp"
@@ -39,6 +41,7 @@
 #include "vela/solvers/md.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/pdr.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/reacting_parcel.hpp"
@@ -49,10 +52,10 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
-#include "vela/solvers/pdr.hpp"
-#include "vela/solvers/engine.hpp"
 #include "vela/utilities/ansys_to_foam.hpp"
+#include "vela/utilities/apply_boundary_layer.hpp"
 #include "vela/utilities/block_mesh.hpp"
+#include "vela/utilities/box_turb.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/chemkin_to_foam.hpp"
@@ -61,63 +64,60 @@
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/dat_to_foam.hpp"
-#include "vela/utilities/box_turb.hpp"
-#include "vela/utilities/foam_mesh_to_fluent.hpp"
-#include "vela/utilities/thermo_tools.hpp"
-#include "vela/utilities/fluent_3d_mesh_to_foam.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/engine_comp_ratio.hpp"
+#include "vela/utilities/engine_swirl.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/extrude_to_region_mesh.hpp"
 #include "vela/utilities/face_agglomerate.hpp"
-#include "vela/utilities/gambit_to_foam.hpp"
-#include "vela/utilities/foam_dictionary.hpp"
-#include "vela/utilities/foam_list.hpp"
+#include "vela/utilities/fluent_3d_mesh_to_foam.hpp"
 #include "vela/utilities/fluent_mesh_to_foam.hpp"
+#include "vela/utilities/foam_dictionary.hpp"
+#include "vela/utilities/foam_help.hpp"
+#include "vela/utilities/foam_list.hpp"
+#include "vela/utilities/foam_mesh_to_fluent.hpp"
+#include "vela/utilities/foam_to_fire_mesh.hpp"
+#include "vela/utilities/foam_to_star_mesh.hpp"
+#include "vela/utilities/foam_to_tet_dual_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
+#include "vela/utilities/foam_upgrade_cyclics.hpp"
+#include "vela/utilities/gambit_to_foam.hpp"
 #include "vela/utilities/gmsh_to_foam.hpp"
 #include "vela/utilities/ideas_unv_to_foam.hpp"
 #include "vela/utilities/kiva_to_foam.hpp"
 #include "vela/utilities/map_fields.hpp"
-#include "vela/utilities/pdr_block_mesh.hpp"
-#include "vela/utilities/pdr_set_fields.hpp"
-#include "vela/utilities/plot3d_to_foam.hpp"
+#include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/merge_meshes.hpp"
 #include "vela/utilities/merge_or_split_baffles.hpp"
 #include "vela/utilities/mirror_mesh.hpp"
+#include "vela/utilities/noise.hpp"
 #include "vela/utilities/pdr_block_mesh.hpp"
+#include "vela/utilities/pdr_set_fields.hpp"
+#include "vela/utilities/plot3d_to_foam.hpp"
 #include "vela/utilities/poly_dual_mesh.hpp"
+#include "vela/utilities/profiling_summary.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 #include "vela/utilities/refine_hex_mesh.hpp"
 #include "vela/utilities/refine_mesh.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/set_alpha_field.hpp"
+#include "vela/utilities/set_expr_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/smap_to_foam.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
+#include "vela/utilities/star4_to_foam.hpp"
 #include "vela/utilities/subset_mesh.hpp"
 #include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/surface_refine_red_green.hpp"
-#include "vela/utilities/star4_to_foam.hpp"
-#include "vela/utilities/vtk_unstructured_to_foam.hpp"
-#include "vela/utilities/foam_to_fire_mesh.hpp"
-#include "vela/utilities/foam_to_star_mesh.hpp"
-#include "vela/utilities/apply_boundary_layer.hpp"
-#include "vela/utilities/engine_swirl.hpp"
-#include "vela/utilities/wall_function_table.hpp"
-#include "vela/utilities/profiling_summary.hpp"
-#include "vela/utilities/foam_help.hpp"
-#include "vela/utilities/smap_to_foam.hpp"
-#include "vela/utilities/engine_comp_ratio.hpp"
-#include "vela/utilities/noise.hpp"
-#include "vela/utilities/foam_to_tet_dual_mesh.hpp"
-#include "vela/utilities/foam_upgrade_cyclics.hpp"
-#include "vela/utilities/set_expr_fields.hpp"
-#include "vela/utilities/write_mesh_obj.hpp"
-#include "vela/utilities/map_fields_par.hpp"
 #include "vela/utilities/surface_transform_points.hpp"
 #include "vela/utilities/tet_mesh_converters.hpp"
+#include "vela/utilities/thermo_tools.hpp"
 #include "vela/utilities/topo_set.hpp"
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/view_factors_gen.hpp"
+#include "vela/utilities/vtk_unstructured_to_foam.hpp"
+#include "vela/utilities/wall_function_table.hpp"
+#include "vela/utilities/write_mesh_obj.hpp"
 
 namespace {
 
@@ -448,19 +448,59 @@ void printHelp() {
                "smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)"});
 }
 
+// OpenFOAM Foundation (v11+) cases have no `application` (or foamRun) and
+// select a solver module with `solver`; the Vela application that solves
+// the same equations. Steady modules (ddtSchemes default steadyState) map
+// to the SIMPLE applications.
+std::string foundationApplication(const std::string& caseDir, const std::string& module) {
+    bool steady = false;
+    try {
+        const io::Dictionary s = io::readDictionary(caseDir + "/system/fvSchemes");
+        if (const io::Dictionary* d = s.findDict("ddtSchemes")) {
+            std::string def;
+            d->readIfPresent("default", def);
+            steady = def == "steadyState";
+        }
+    } catch (const std::exception&) {
+    }
+    namespace fs = std::filesystem;
+    const bool hasG = fs::exists(caseDir + "/constant/g");
+    if (module == "incompressibleFluid") return steady ? "simpleFoam" : "pimpleFoam";
+    if (module == "fluid" || module == "isothermalFluid") {
+        if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
+        return steady ? "rhoSimpleFoam" : "rhoPimpleFoam";
+    }
+    if (module == "incompressibleVoF") return "interFoam";
+    if (module == "compressibleVoF") return "compressibleInterFoam";
+    if (module == "incompressibleMultiphaseVoF") return "multiphaseInterFoam";
+    if (module == "compressibleMultiphaseVoF") return "compressibleMultiphaseInterFoam";
+    if (module == "incompressibleDriftFlux") return "driftFluxFoam";
+    if (module == "multicomponentFluid") return "reactingFoam";
+    if (module == "XiFluid") return "XiFoam";
+    if (module == "shockFluid") return "rhoCentralFoam";
+    if (module == "multiphaseEuler") return "multiphaseEulerFoam";
+    if (module == "incompressibleDenseParticleFluid") return "DPMFoam";
+    io::refuse("foundationDialect", caseDir + "/system/controlDict: OpenFOAM Foundation solver module " + module +
+                                        " has no Vela equivalent yet; pass -solver <application>");
+}
+
 std::string applicationOf(const std::string& caseDir) {
     const io::ControlDict c = io::readControlDict(caseDir);
-    if (c.application.empty())
+    std::string module;
+    c.dict.readIfPresent("solver", module);
+    if (c.application.empty() && module.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
-    if (c.application == "foamRun" || c.application == "foamMultiRun") {
-        std::string solver;
-        c.dict.readIfPresent("solver", solver);
-        io::refuse("foundationDialect", "controlDict selects " + c.application +
-                                            (solver.empty() ? std::string() : " -solver " + solver) +
-                                            "; OpenFOAM Foundation modular solvers are not supported yet. "
-                                            "For an incompressibleFluid case pass -solver pimpleFoam if the case "
-                                            "also has ESI-style dictionaries");
+    if (c.application.empty() || c.application == "foamRun") {
+        if (module.empty()) throw std::runtime_error(caseDir + "/system/controlDict: foamRun needs a `solver` entry");
+        const std::string app = foundationApplication(caseDir, module);
+        io::setFoundationDialect(true);
+        std::cout << "OpenFOAM Foundation solver module " << module << ": running as " << app << "\n";
+        return app;
     }
+    if (c.application == "foamMultiRun")
+        io::refuse("foundationDialect",
+                   "controlDict selects foamMultiRun (Foundation multi-region); "
+                   "not supported yet, pass -solver chtMultiRegionFoam for an ESI-style case");
     return c.application;
 }
 

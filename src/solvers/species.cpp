@@ -109,15 +109,26 @@ void CompressibleSolver::solveSpecies(bool heMultivariate, bool finalIter) {
     // The multivariate convection scheme of all species and the energy,
     // built once from the fields as they are now.
     {
-        const fv::DivScheme ds = schemes_.div("div(phi,Yi_h)");
         std::vector<const fv::volScalarField*> fields;
         std::vector<fv::GradScheme> grads;
         for (label i = 0; i < n; ++i) fields.push_back(&thermo_->Y(i));
         fields.push_back(&thermo_->he());
-        for (const fv::volScalarField* f : fields) {
-            grads.push_back(schemes_.grad(ds.interp.gradName.empty() ? "grad(" + f->name() + ")" : ds.interp.gradName));
+        const io::TokenList t = io::schemeFor(schemes_.dict(), "divSchemes", "div(phi,Yi_h)");
+        if (t.size() >= 2 && t[1].isWord("multivariateSelection")) {
+            // One limited scheme per field (OpenFOAM v2412 fireFoam tutorials).
+            std::vector<std::string> names;
+            for (const fv::volScalarField* f : fields) names.push_back(f->name());
+            const std::vector<fv::InterpScheme> per = multivariateSchemes(schemes_.dict(), "div(phi,Yi_h)", names);
+            for (const fv::volScalarField* f : fields) grads.push_back(schemes_.grad("grad(" + f->name() + ")"));
+            mvWeights_ = fv::fvm::multivariateWeights(*phi_, fields, per.front(), grads, per);
+        } else {
+            const fv::DivScheme ds = schemes_.div("div(phi,Yi_h)");
+            for (const fv::volScalarField* f : fields) {
+                grads.push_back(
+                    schemes_.grad(ds.interp.gradName.empty() ? "grad(" + f->name() + ")" : ds.interp.gradName));
+            }
+            mvWeights_ = fv::fvm::multivariateWeights(*phi_, fields, ds.interp, grads);
         }
-        mvWeights_ = fv::fvm::multivariateWeights(*phi_, fields, ds.interp, grads);
         if (heMultivariate) heConvectionWeights_ = &mvWeights_;
     }
     correctCombustion();
