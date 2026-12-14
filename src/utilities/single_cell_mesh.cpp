@@ -160,7 +160,8 @@ int runSingleCellMesh(const std::vector<std::string>& argv) {
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir), &extras);
         for (const Patch& p : mesh.patches)
-            if (isCoupledPatchType(p.type)) io::refuse(kTool, "coupled patch " + p.name + " (" + p.type + ")");
+            if (isCoupledPatchType(p.type) && p.type != "cyclic")
+                io::refuse(kTool, "coupled patch " + p.name + " (" + p.type + ")");
 
         std::cout << "Create time\n\nCreate mesh for time = " << times[0].name << "\n\n";
         std::cout << "Creating singleCell mesh\n\n";

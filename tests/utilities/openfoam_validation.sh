@@ -7879,6 +7879,21 @@ PY
     cp -r "$TUT/compressible/rhoSimpleFoam/squareBend" "$S/squareBend"
     (cd "$S/squareBend" && { [ -d 0 ] || cp -r 0.orig 0; } && blockMesh >/dev/null 2>&1)
     sc flowRateNoValue squareBend squareBend
+    # Cyclic patches (kept as read; cyclic patch fields write only their type).
+    cp -r "$TUT/incompressible/boundaryFoam/boundaryWallFunctions" "$S/cyclic"
+    (cd "$S/cyclic" && blockMesh >/dev/null 2>&1 && rm -f 0/*.xy && python3 - <<'PY'
+import re
+s = open('0/k').read()
+s = re.sub(r'front\s*\{[^}]*\}', 'front { type cyclic; value nonuniform List<scalar> 80(%s); }'
+           % ' '.join(str(0.1 + i * 0.01) for i in range(80)), s)
+s = re.sub(r'back\s*\{[^}]*\}', 'back { type cyclic; value uniform 3; }', s)
+open('0/k', 'w').write(s)
+PY
+    )
+    sc cyclic cyclic cyclic
+    cp -r "$S/cyclic" "$S/cyclicBinary"
+    sed -i 's/^writeFormat .*/writeFormat binary;/' "$S/cyclicBinary/system/controlDict"
+    sc cyclicBinary cyclicBinary cyclicBinary
     sc control cavity cavityChanged -latestTime
     rm -rf "${S:?}"
 fi
