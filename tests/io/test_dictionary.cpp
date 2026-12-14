@@ -168,6 +168,17 @@ merged
     CHECK(d.subDict("sub").subDict("inner").path() == "sub/inner");
 
     CHECK(throwsParseError([] { parseDictionary("a $nothing;", "x"); }, "undefined variable $nothing"));
+
+    // Recursive substitution at keyword position ("${_${which}};") and an
+    // undefined "$name;" there, which OpenFOAM ignores.
+    const Dictionary r = parseDictionary(
+        "which solverA;\n_solverA { endTime 500; }\n_solverB { endTime 7; }\nendTime 1;\n${_${which}};\n"
+        "$_unknown;\nnested ${_${which}};\n",
+        "recursive");
+    CHECK(r.get<int>("endTime") == 500);
+    CHECK(r.isDict("nested") && r.subDict("nested").get<int>("endTime") == 500);
+    CHECK(throwsParseError([] { parseDictionary("_x { a 1; }\n${_${notSet_VELA_TEST}};", "x"); },
+                           "undefined variable $notSet_VELA_TEST"));
 }
 
 static void testDirectives() {

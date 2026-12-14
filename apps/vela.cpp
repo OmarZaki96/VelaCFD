@@ -3,6 +3,7 @@
 //
 // `vela`: runs an OpenFOAM case with the VelaCFD solver that matches the
 // `application` entry of system/controlDict (or -solver <application>).
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -555,7 +556,19 @@ void printHelp() {
 }
 
 std::string applicationOf(const std::string& caseDir) {
-    const io::ControlDict c = io::readControlDict(caseDir);
+    // OpenFOAM sets FOAM_EXECUTABLE (unless already set) to the running
+    // application, which controlDicts use ("${_${FOAM_EXECUTABLE}};"). The
+    // application is not known yet here: read with a name no entry uses.
+    const bool unset = std::getenv("FOAM_EXECUTABLE") == nullptr;
+    if (unset) setenv("FOAM_EXECUTABLE", "vela", 1);
+    io::ControlDict c;
+    try {
+        c = io::readControlDict(caseDir);
+    } catch (...) {
+        if (unset) unsetenv("FOAM_EXECUTABLE");
+        throw;
+    }
+    if (unset) unsetenv("FOAM_EXECUTABLE");
     if (c.application.empty())
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application == "foamRun" || c.application == "foamMultiRun") {
@@ -573,6 +586,9 @@ std::string applicationOf(const std::string& caseDir) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // OpenFOAM's argList sets FOAM_EXECUTABLE to the application name unless
+    // it is already set; a utility runs as its OpenFOAM name.
+    if (argc > 1 && argv[1][0] != '-') setenv("FOAM_EXECUTABLE", argv[1], 0);
     if (argc > 1 && std::string(argv[1]) == "setFields")
         return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "decomposePar")
@@ -878,6 +894,7 @@ int main(int argc, char** argv) {
     std::string app = o.solver;
     try {
         if (app.empty()) app = applicationOf(o.caseDir);
+        setenv("FOAM_EXECUTABLE", app.c_str(), 0);
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

@@ -179,6 +179,11 @@ private:
                            const std::string& fileDir);
     void readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out);
     void expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out);
+    // A variable name with variables inside ("_${FOAM_EXECUTABLE}" of
+    // "${_${FOAM_EXECUTABLE}}"): those are replaced by their dictionary
+    // value or environment variable (empty is an error), as OpenFOAM's
+    // recursive substitution does.
+    std::string resolveName(Lexer& lx, const std::string& name, const Dictionary& ctx);
     // The entries of d as tokens ("key value;" and "key { ... }").
     void appendDictTokens(const Dictionary& d, int line, TokenList& out);
     Token evalDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
@@ -221,12 +226,14 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 parseKeywordEntry(lx, dict, tok.toString(), false, false, tok.line, fileDir);
                 break;
             case Token::Type::Variable: {
-                // "$name;" at keyword position merges a dictionary's entries.
-                const Entry* e = dict.findScoped(tok.text);
-                if (!e) lx.error("undefined variable $" + tok.text);
-                if (!e->isDict()) lx.error("$" + tok.text + " used as an entry must be a dictionary");
-                const Dictionary copy = e->dict();  // copy: `e` may live inside `dict`
-                dict.merge(copy, Dictionary::MergeMode::Merge);
+                // "$name;" at keyword position merges a dictionary's entries
+                // (an undefined name is ignored, as in OpenFOAM).
+                const std::string name = resolveName(lx, tok.text, dict);
+                if (const Entry* e = dict.findScoped(name)) {
+                    if (!e->isDict()) lx.error("$" + name + " used as an entry must be a dictionary");
+                    const Dictionary copy = e->dict();  // copy: `e` may live inside `dict`
+                    dict.merge(copy, Dictionary::MergeMode::Merge);
+                }
                 Token semi;
                 if (lx.next(semi) && !semi.isPunct(';')) lx.putBack(std::move(semi));
                 break;
@@ -264,13 +271,14 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
         Token after;
         const bool haveAfter = lx.next(after);
         if (haveAfter && after.isPunct(';')) {
+            t.text = resolveName(lx, t.text, dict);
             const Entry* e = dict.findScoped(t.text, false);
             if (e && e->isDict()) {
                 Dictionary copy = e->dict();
                 auto entry =
                     std::make_unique<Entry>(std::move(key), pattern, std::make_unique<Dictionary>(std::move(copy)));
                 entry->setLine(line);
-        entry->setQuoted(quoted);
+                entry->setQuoted(quoted);
                 dict.add(std::move(entry), mode_);
                 return;
             }
@@ -283,7 +291,7 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
     readPrimitive(lx, dict, value);
     auto entry = std::make_unique<Entry>(std::move(key), pattern, std::move(value));
     entry->setLine(line);
-        entry->setQuoted(quoted);
+    entry->setQuoted(quoted);
     dict.add(std::move(entry), mode_);
 }
 
@@ -312,6 +320,7 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             // A dictionary inside a value's braces (a list of dictionaries,
             // "( { a 1; $defaults; } )"): its entries are merged there, as
             // OpenFOAM does when that dictionary is read.
+            t.text = resolveName(lx, t.text, ctx);
             const Entry* e = ctx.findScoped(t.text, false);
             if (e && e->isDict() && !open.empty() && open.back() == '{') {
                 e->markUsed();
@@ -535,6 +544,42 @@ std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, c
     }
     parent.remove("\x01codeStream");
     return text;
+}
+
+std::string Parser::resolveName(Lexer& lx, const std::string& name, const Dictionary& ctx) {
+    if (name.find('$') == std::string::npos) return name;
+    std::string out;
+    for (std::size_t i = 0; i < name.size();) {
+        if (name[i] != '$') {
+            out += name[i++];
+            continue;
+        }
+        std::string var;
+        if (i + 1 < name.size() && name[i + 1] == '{') {
+            std::size_t close = i + 2;
+            for (int depth = 1; close < name.size(); ++close) {
+                if (name[close] == '{') ++depth;
+                if (name[close] == '}' && --depth == 0) break;
+            }
+            if (close >= name.size()) lx.error("unterminated ${...} in $" + name);
+            var = resolveName(lx, name.substr(i + 2, close - i - 2), ctx);
+            i = close + 1;
+        } else {
+            std::size_t j = i + 1;
+            while (j < name.size() && (std::isalnum(static_cast<unsigned char>(name[j])) || name[j] == '_')) ++j;
+            var = name.substr(i + 1, j - i - 1);
+            i = j;
+        }
+        std::string value;
+        if (const Entry* e = ctx.findScoped(var, false); e && !e->isDict()) {
+            for (const Token& t : e->stream()) value += (value.empty() ? "" : " ") + t.toString();
+        } else if (const char* env = std::getenv(var.c_str())) {
+            value = env;
+        }
+        if (value.empty()) lx.error("undefined variable $" + var + " in $" + name);
+        out += value;
+    }
+    return out;
 }
 
 void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
