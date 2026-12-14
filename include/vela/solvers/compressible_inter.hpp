@@ -28,7 +28,9 @@ namespace vela::solvers {
 
 class CompressibleInterSolver : public InterSolver {
 public:
-    CompressibleInterSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: compressibleInterDyMFoam (the mesh of a dynamicMeshDict
+    // moves; its own alpha sources and pressure equation).
+    CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false);
     ~CompressibleInterSolver() override;
 
     void step() override;
@@ -64,6 +66,16 @@ public:
     // One phase's part of the p_rgh equation (p_rghEqnComp): the diagonal
     // and source per cell, with pos(alpha) applied.
     void phaseCompressibility(int phase, Array<scalar>& diag, Array<scalar>& source);
+    // compressibleInterDyMFoam's form: ddt(rho) + psi correction(fvm::ddt(
+    // p_rgh)) + div(phi, rho) - Sp(div(phi), rho), unscaled.
+    void phaseCompressibilityDyM(int phase, Array<scalar>& diag, Array<scalar>& source);
+    // Start of a compressibleInterDyMFoam step, before the mesh moves:
+    // divU = div(absolute(phi)) (CorrectPhi's) and divUp =
+    // div(absolute(phi), p) (TEqn's), on the old mesh.
+    void storeDyMDivergences();
+    // fvc::div(phi) inside the alpha sub-cycles: divided by the sub-cycle
+    // volumes on a moving mesh.
+    void divSubCycle(const fv::surfaceScalarField& phi, Array<scalar>& out) const;
     // M & p_rgh for a diagonal matrix: (source - diag p_rgh)/(-V).
     void diagonalAction(const Array<scalar>& diag, const Array<scalar>& source, Array<scalar>& out) const;
     // Turbulence (compressibleInterPhaseTransportModel, mixture form): a
@@ -119,6 +131,17 @@ private:
     // Face flux of phase 2: phi - alphaPhi1 (time-averaged over sub-cycles).
     Array<scalar> alphaPhi2_;
     long long stepCount_ = 0;
+    // compressibleInterDyMFoam: its formulation, and the divergences of
+    // the start of the step.
+    bool dym_ = false;
+    Array<scalar> divU0_, divUp0_;
+};
+
+// compressibleInterDyMFoam.
+class CompressibleInterDyMSolver : public CompressibleInterSolver {
+public:
+    CompressibleInterDyMSolver(const std::string& caseDir, std::ostream& log)
+        : CompressibleInterSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

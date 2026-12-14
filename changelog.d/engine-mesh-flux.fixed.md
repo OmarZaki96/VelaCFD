@@ -1,0 +1,1 @@
+- `coldEngineFoam`: the layered engine mesh no longer makes the flux absolute and relative around each move. OpenFOAM v1912 never does (it looks the flux up in the wrong registry), so cases with `pistonLayers` drifted from it at about 1e-7; they now agree to about 1e-10.

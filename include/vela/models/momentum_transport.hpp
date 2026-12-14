@@ -43,6 +43,10 @@ public:
     virtual void addSources(fv::fvScalarMatrix& /*eqn*/) {}
     virtual void constrain(fv::fvScalarMatrix& /*eqn*/) {}
     virtual void correctField(fv::volScalarField& /*psi*/) {}
+    // The same for the symmetric-tensor equations (R, sigma).
+    virtual void addSources(fv::FvMatrix<SymmTensor>& /*eqn*/) {}
+    virtual void constrain(fv::FvMatrix<SymmTensor>& /*eqn*/) {}
+    virtual void correctField(fv::VolField<SymmTensor>& /*psi*/) {}
     // Compressible solvers (OpenFOAM compressible::momentumTransportModel):
     // the density and the laminar dynamic viscosity (null when
     // incompressible), and fvm::ddt(rho, psi) with the solver's density

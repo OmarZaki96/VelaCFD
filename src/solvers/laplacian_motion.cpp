@@ -5,19 +5,24 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <type_traits>
 
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -25,9 +30,6 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
 #include "vela/solvers/wave_maker.hpp"
-#include "vela/fv/fv_options.hpp"
-#include "vela/io/parser.hpp"
-#include <filesystem>
 
 namespace vela::solvers {
 
@@ -396,7 +398,7 @@ private:
     // The point field is a displacement from points0 (else a velocity that
     // moves the current points by deltaT times it).
     bool displacement_ = false;
-    void updatePointBoundary(double t, const PolyMesh& mesh);
+    void updatePointBoundary(double t, double deltaT, const PolyMesh& mesh);
     // pg: the geometry in PolyMesh face numbering (computeGeometry(mesh)).
     void correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh, const MeshGeometry& pg) const;
     std::vector<scalar> diffusivityValues(const Diffusivity& d, const PolyMesh& mesh, const MeshGeometry& pg) const;
@@ -422,9 +424,22 @@ private:
         Vec3 normal{0, 0, 0};
         // waveMaker: the paddle motion.
         std::shared_ptr<WaveMaker> waveMaker;
+        // angularOscillatingDisplacement/Velocity: rotation by
+        // angle0 + amplitude sin(omega t) about axis through origin of the
+        // patch points p0; oscillatingVelocity: p0 + amplitude sin(omega t);
+        // waveDisplacement: amplitude cos(omega t - waveNumber.x).
+        Vec3 axis{0, 0, 0}, origin{0, 0, 0}, waveNumber{0, 0, 0};
+        scalar angle0 = 0, angularAmplitude = 0;
+        std::vector<Vec3> p0;
         bool fixed() const {
             return type == "fixedValue" || type == "uniformFixedValue" || type == "oscillatingDisplacement" ||
-                   type == "waveMaker";
+                   type == "waveMaker" || type == "angularOscillatingDisplacement" ||
+                   type == "angularOscillatingVelocity" || type == "oscillatingVelocity" ||
+                   type == "waveDisplacement" || type == "timeVaryingUniformFixedValue" || type == "zeroFixedValue";
+        }
+        bool hasP0() const {
+            return type == "angularOscillatingDisplacement" || type == "angularOscillatingVelocity" ||
+                   type == "oscillatingVelocity";
         }
         bool slipLike() const { return type == "slip" || type == "fixedNormalSlip"; }
     };
@@ -608,6 +623,50 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         } else if (pp.type == "uniformFixedValue") {
             pp.uniformValue = fv::Function1<T>::New("uniformValue", pd.dict);
             pp.value.assign(pp.points.size(), T{});
+        } else if (pp.type == "timeVaryingUniformFixedValue") {
+            // OpenFOAM's interpolationTable (file, outOfBounds) of the time.
+            pp.uniformValue = fv::Function1<T>::InterpolationTable(pd.dict);
+            pp.value.assign(pp.points.size(), T{});
+        } else if (pp.type == "zeroFixedValue") {
+            pp.value.assign(pp.points.size(), T{});
+        } else if (kVector && (pp.type == "angularOscillatingDisplacement" || pp.type == "angularOscillatingVelocity" ||
+                               pp.type == "oscillatingVelocity" || pp.type == "waveDisplacement")) {
+            const std::string where = path + ": patch " + patches[i].name + ": " + pp.type;
+            // OpenFOAM v1912 evaluates these without a value before p0 is
+            // set (undefined behaviour there): a value is required.
+            if (!pd.dict.found("value") && pp.type != "waveDisplacement")
+                io::refuse("dynamicMesh", where + " without a value");
+            (void)pointData_.patchValues(i, pp.points.size());
+            pp.value.assign(pp.points.size(), T{});
+            const auto vec = [&](const std::string& key) {
+                const std::vector<double> v = pd.dict.get<std::vector<double>>(key);
+                if (v.size() != 3) throw std::runtime_error(where + ": " + key + " must be a vector");
+                return Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
+            };
+            pp.omega = static_cast<scalar>(pd.dict.get<double>("omega"));
+            if (pp.type == "waveDisplacement") {
+                pp.amplitude = fromDoubles<T>(pd.dict.get<std::vector<double>>("amplitude"), 0);
+                if (pd.dict.found("waveNumber")) pp.waveNumber = vec("waveNumber");
+            } else if (pp.type == "oscillatingVelocity") {
+                pp.amplitude = fromDoubles<T>(pd.dict.get<std::vector<double>>("amplitude"), 0);
+            } else {
+                pp.axis = vec("axis");
+                pp.origin = vec("origin");
+                pp.angle0 = static_cast<scalar>(pd.dict.get<double>("angle0"));
+                pp.angularAmplitude = static_cast<scalar>(pd.dict.get<double>("amplitude"));
+            }
+            if (pp.hasP0()) {
+                // p0 as written, else the patch points at construction.
+                pp.p0.resize(pp.points.size());
+                if (pd.dict.found("p0")) {
+                    const std::vector<Vec3> v =
+                        fv::readPatchValues<Vec3>(pd.dict, "p0", static_cast<label>(pp.points.size()));
+                    for (std::size_t k = 0; k < pp.p0.size(); ++k) pp.p0[k] = v.size() == 1 ? v[0] : v[k];
+                } else {
+                    for (std::size_t k = 0; k < pp.p0.size(); ++k)
+                        pp.p0[k] = mesh.points[static_cast<std::size_t>(pp.points[k])];
+                }
+            }
         } else if (kVector && pp.type == "oscillatingDisplacement") {
             const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
             if (v.empty() && !pp.points.empty())
@@ -646,8 +705,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         } else if (pp.type != "slip" && pp.type != "zeroGradient") {
             io::refuse("dynamicMesh", path + ": patch " + patches[i].name + ": point condition " + pp.type +
                                           " is not supported yet (fixedValue, uniformFixedValue, "
-                                          "oscillatingDisplacement, waveMaker, slip, fixedNormalSlip and "
-                                          "zeroGradient are)");
+                                          "timeVaryingUniformFixedValue, zeroFixedValue, oscillatingDisplacement, "
+                                          "oscillatingVelocity, angularOscillatingDisplacement, "
+                                          "angularOscillatingVelocity, waveDisplacement, waveMaker, slip, "
+                                          "fixedNormalSlip and zeroGradient are)");
         }
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
         // fv fixedNormalSlip (constructed without n) acts as slip.
@@ -893,9 +954,31 @@ void LaplacianMotionImpl<T>::buildCoupledPoints(const PolyMesh& mesh) {
 }
 
 template <class T>
-void LaplacianMotionImpl<T>::updatePointBoundary(double t, const PolyMesh& mesh) {
+void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const PolyMesh& mesh) {
     for (PointPatch& pp : pointPatches_) {
         if constexpr (kVector) {
+            const auto localPoint = [&](std::size_t k) { return mesh.points[static_cast<std::size_t>(pp.points[k])]; };
+            const scalar ts = static_cast<scalar>(t);
+            if (pp.type == "angularOscillatingDisplacement" || pp.type == "angularOscillatingVelocity") {
+                // OpenFOAM v1912 fvMotionSolver: the rotation of p0 - origin
+                // (Rodrigues' formula as written there).
+                const bool velocity = pp.type == "angularOscillatingVelocity";
+                const scalar angle = pp.angle0 + pp.angularAmplitude * std::sin(pp.omega * ts);
+                const Vec3 axisHat = pp.axis / mag(pp.axis);
+                const scalar c = std::cos(angle), sn = std::sin(angle);
+                for (std::size_t k = 0; k < pp.value.size(); ++k) {
+                    const Vec3 rel = pp.p0[k] - pp.origin;
+                    const Vec3 d = rel * (c - 1) + cross(axisHat, rel * sn) + dot(axisHat, rel) * (1 - c) * axisHat;
+                    pp.value[k] = velocity ? (pp.p0[k] + d - localPoint(k)) / static_cast<scalar>(deltaT) : d;
+                }
+            } else if (pp.type == "oscillatingVelocity") {
+                const Vec3 a = pp.amplitude * std::sin(pp.omega * ts);
+                for (std::size_t k = 0; k < pp.value.size(); ++k)
+                    pp.value[k] = (pp.p0[k] + a - localPoint(k)) / static_cast<scalar>(deltaT);
+            } else if (pp.type == "waveDisplacement") {
+                for (std::size_t k = 0; k < pp.value.size(); ++k)
+                    pp.value[k] = pp.amplitude * std::cos(pp.omega * ts - dot(pp.waveNumber, localPoint(k)));
+            }
             if (pp.waveMaker) {
                 std::vector<Vec3> pts(pp.points.size());
                 for (std::size_t k = 0; k < pts.size(); ++k)
@@ -1376,7 +1459,7 @@ template <class T>
 std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double t, double deltaT,
                                                     const fv::FvSchemes& schemes, bool finalIter,
                                                     const MotionSolveServices& services) {
-    updatePointBoundary(t, mesh);
+    updatePointBoundary(t, deltaT, mesh);
     // displacementSBRStress: the gradient of the cell displacement with the
     // boundary values of the previous solve (v1912 takes it before the
     // cellMotion conditions update).
@@ -1445,7 +1528,7 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     services.log(eqn.solve(services.solver(cellName_ + (finalIter ? "Final" : ""))));
     cellMotion_->correctBoundaryConditions();
     interpolateToPoints(mesh, pg);
-    updatePointBoundary(t, mesh);
+    updatePointBoundary(t, deltaT, mesh);
     constrainPoints(mesh, pg);
     std::vector<Vec3> p;
     const scalar dt = static_cast<scalar>(deltaT);
@@ -1505,8 +1588,22 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
                 pointPatches_[i].waveMaker->writeEntries(p.patches[i].dict);
             }
         }
-        if (pointPatches_[i].type == "fixedValue" || pointPatches_[i].type == "oscillatingDisplacement" ||
-            pointPatches_[i].waveMaker) {
+        if constexpr (kVector) {
+            if (pointPatches_[i].hasP0()) {
+                // Full precision: p0 anchors the motion of a restart.
+                const auto num = [](scalar v) {
+                    char b[64];
+                    std::snprintf(b, sizeof b, "%.17g", static_cast<double>(v));
+                    return std::string(b);
+                };
+                std::string txt = "nonuniform List<vector> " + std::to_string(pointPatches_[i].p0.size()) + "(";
+                for (const Vec3& q : pointPatches_[i].p0) txt += "(" + num(q.x) + " " + num(q.y) + " " + num(q.z) + ")";
+                p.patches[i].dict.setText("p0", txt + ")");
+            }
+        }
+        const std::string& wt = pointPatches_[i].type;
+        if (wt == "fixedValue" || wt == "oscillatingDisplacement" || pointPatches_[i].waveMaker ||
+            pointPatches_[i].hasP0() || wt == "angularOscillatingDisplacement" || wt == "waveDisplacement") {
             p.patches[i].hasValue = true;
             p.patches[i].valueUniform = false;
             p.patches[i].value.clear();

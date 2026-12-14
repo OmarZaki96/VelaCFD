@@ -399,6 +399,34 @@ public:
     std::string type() const override { return "buoyantKEpsilon"; }
 };
 
+// PDRFoam's k-epsilon (OpenFOAM v1912 PDRkEpsilon): the standard model with
+// the volume porosity betav on the time derivatives and the production and
+// sink terms, the obstacle turbulence generation GR of the drag model in
+// the k equation and 1.5 Cmu^(3/4) GR sqrt(k)/(C4 Lobs) in the epsilon
+// equation, whose production is the explicit C1 betav G epsilon/k (G =
+// rho nut gradU && dev(twoSymm(gradU)), the wall-function G in the wall
+// cells). The solver gives betav, Lobs and GR (setPDRInputs); betav on the
+// time derivatives comes from the solver's addRhoDdt.
+class PDRkEpsilon : public KEpsilon {
+public:
+    PDRkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "PDRkEpsilon"; }
+    bool supportsMeshMotion() const override { return false; }
+    void correct(bool finalIter) override;
+
+    struct PDRInputs {
+        const fv::volScalarField* betav = nullptr;
+        const fv::volScalarField* Lobs = nullptr;
+        // The drag model's turbulence generation Gk per cell.
+        std::function<Array<scalar>()> Gk;
+    };
+    void setPDRInputs(PDRInputs in) { pdr_ = std::move(in); }
+
+private:
+    scalar C4_ = 0.1;
+    PDRInputs pdr_;
+};
+
 // One phase of the two-phase mixture k-epsilon model (Behzadi et al. 2004),
 // phasePressure (twoPhaseEulerFoam's particle phase): no stress and nut 0;
 // the particle pressure derivative pPrime = g0 min(exp(preAlphaExp (alpha -
