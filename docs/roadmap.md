@@ -129,7 +129,7 @@ interCondensatingEvaporatingFoam, multiphaseInterFoam, compressibleMultiphaseInt
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
 reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
 rhoReactingFoam, rhoReactingBuoyantFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
-coldEngineFoam,
+coldEngineFoam, XiEngineFoam, PDRFoam,
 icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam,
 sprayFoam, dsmcFoam, mdFoam,
 mdEquilibrationFoam, electrostaticFoam, mhdFoam and magneticFoam.
@@ -140,7 +140,6 @@ Still to do, roughly in the order they are planned:
 |---|---|---|
 | Lagrangian particles | uncoupledKinematicParcelFoam, simpleReactingParcelFoam, coalChemistryFoam, simpleCoalParcelFoam (reactingParcelFoam, sprayFoam done) | in progress |
 | Multiphase | MPPICInterFoam (cavitatingFoam, interMixingFoam, interIsoFoam, icoReactingMultiphaseInterFoam done) | in progress |
-| Combustion | PDRFoam, XiEngineFoam (rhoReactingBuoyantFoam, coldEngineFoam done) | in progress |
 | Optimisation | adjointOptimisationFoam (single-run sensitivity maps done: laminar and adjoint Spalart-Allmaras, PtLosses/force/moment, volumetric B-spline control-point sensitivities, the shape optimisation loop with steepest descent, conjugate gradient and the BFGS, DBFGS, LBFGS and SR1 quasi-Newton updates, with an optional Armijo line search, several adjoint solvers per run, partialVolume and the constrained SQP and constraintProjection updates; multi-point runs and Bezier parameterisations to come) | in progress |
 
 Beyond the solvers themselves, full coverage also means the remaining
@@ -204,7 +203,8 @@ scratch:
 
 1. **Polyhedral conversion:** turn a tetrahedral (or mixed) mesh into its
    polyhedral dual, as OpenFOAM's `polyDualMesh` does. This gives fewer cells
-   and better convergence.
+   and better convergence. `vela polyDualMesh` (identical to OpenFOAM v1912) is
+   done.
 2. **Poly-hexcore mesher:** hexahedra from an octree in the volume,
    polyhedra in the transition to the walls, and prism layers on them. This is
    our own design, in the spirit of Fluent's Mosaic meshing.

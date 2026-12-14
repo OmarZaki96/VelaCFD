@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 #include "vela/fv/mules.hpp"
@@ -135,7 +136,8 @@ protected:
         // The solved pressure (cavitatingFoam: p).
         std::string pressureName = "p_rgh";
         // dynamicMeshDict motion / refinement allowed (the derived solver
-        // then calls setupCorrectPhiAndMotion and handles the mesh update).
+        // then sets up the motion, e.g. setupCorrectPhiAndMotion or
+        // compressibleInterDyMFoam's own, and handles the mesh update).
         bool movingMesh = false;
         bool refiningMesh = false;
         // MRF zones as the derived application applies them (none: the
@@ -157,6 +159,11 @@ protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
+    // v1912 interFoam creates alphaPhiUn (zero) for scalarTransport and
+    // never sets it; its derived applications do not create it.
+    bool zeroFluxField(const std::string& name) const override {
+        return name == "alphaPhiUn" && typeid(*this) == typeid(InterSolver);
+    }
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const fv::volScalarField* forceDensityField() const override { return rho_.get(); }

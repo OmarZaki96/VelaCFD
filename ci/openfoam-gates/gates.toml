@@ -181,6 +181,13 @@ script = "tests/functionObjects/openfoam_validation.sh"
 estimate = 198
 
 [[gate]]
+name = "hydrostaticPressure"
+title = "hydrostaticPressure function object validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/functionObjects/hydrostatic_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "utilities-1"
 title = "Pre-processing utilities validation against OpenFOAM (part 1)"
 shard = "utilities"
@@ -219,6 +226,13 @@ script = "tests/utilities/thermo_utilities_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "postprocessingUtilities"
+title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
+shard = "utilities"
+script = "tests/utilities/postprocessing_utilities_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "fvOptions"
 title = "fvOptions and MRF validation against OpenFOAM"
 shard = "multiphase-b"
@@ -237,7 +251,7 @@ name = "interFoam"
 title = "Two-phase (interFoam) validation against OpenFOAM"
 shard = "multiphase-a"
 script = "tests/multiphase/openfoam_validation.sh"
-estimate = 700
+estimate = 760
 
 [[gate]]
 name = "compressibleMultiphase"
@@ -370,7 +384,7 @@ name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/film/film_validation.sh"
-estimate = 200
+estimate = 450
 
 [[gate]]
 name = "spray"
@@ -401,6 +415,20 @@ script = "tests/combustion/engine_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "xiEngine"
+title = "Engine combustion (XiEngineFoam) validation against OpenFOAM"
+shard = "multiphase-b"
+script = "tests/combustion/xi_engine_validation.sh"
+estimate = 400
+
+[[gate]]
+name = "pdr"
+title = "Premixed combustion with obstacles (PDRFoam) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/combustion/pdr_validation.sh"
+estimate = 60
+
+[[gate]]
 name = "potentialFreeSurfaceDyM"
 title = "Free surface on moving meshes (potentialFreeSurfaceDyMFoam) validation against OpenFOAM"
 shard = "multiphase-b"
@@ -422,11 +450,25 @@ script = "tests/multiphase/two_phase_transport_openfoam_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "compressibleDyM"
+title = "compressibleInterDyMFoam (compressible VOF on moving meshes) validation against OpenFOAM"
+shard = "heat-a"
+script = "tests/multiphase/compressible_dym_openfoam_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "overRho"
 title = "Compressible overset solvers (overRhoPimpleDyMFoam, overRhoSimpleFoam) validation against OpenFOAM"
 shard = "multiphase-b"
 script = "tests/compressible/overset_validation.sh"
 estimate = 240
+
+[[gate]]
+name = "generalBC"
+title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
+shard = "solvers-1"
+script = "tests/solvers/general_bc_validation.sh"
+estimate = 90
 
 [[gate]]
 name = "cavitating"
@@ -469,3 +511,17 @@ title = "Free-surface inlet/outlet conditions (weirOverflow, DTCHull)"
 shard = "multiphase-a"
 script = "tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh"
 estimate = 90
+
+[[gate]]
+name = "pointMotionBC"
+title = "Mesh-motion point conditions against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/point_motion_bc_validation.sh"
+estimate = 30
+
+[[gate]]
+name = "exprBC"
+title = "Expression boundary conditions (exprFixedValue, exprMixed) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/expr_bc_validation.sh"
+estimate = 3

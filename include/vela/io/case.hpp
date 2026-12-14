@@ -156,6 +156,11 @@ public:
     // OpenFOAM raises timePrecision at run time when a write-time name would
     // not tell neighbouring times apart (Time::operator++).
     void setTimePrecision(int p) { control_.timePrecision = p; }
+    // User time units per second (crank-angle engine time: 6 rpm): time
+    // directory names, and the value and time steps of uniform/time, are in
+    // user time; the times passed to writeTime are in seconds.
+    void setUserTimeScale(double s) { userScale_ = s; }
+    double userTimeScale() const { return userScale_; }
     const Dictionary& fvSchemes() const { return fvSchemes_; }
     const Dictionary& fvSolution() const { return fvSolution_; }
     // Re-read system/ files (runTimeModifiable).
@@ -188,6 +193,7 @@ private:
     std::string region_;
     ParseOptions parse_;
     ControlDict control_;
+    double userScale_ = 1;
     Dictionary fvSchemes_;
     Dictionary fvSolution_;
     PolyMesh mesh_;

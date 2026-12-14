@@ -6,10 +6,14 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "vela/io/dictionary.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 
 namespace vela::fv {
@@ -357,9 +361,9 @@ std::vector<std::pair<T, T>> readPolynomial(io::TokenStream& ts) {
 
 template <class T>
 std::unique_ptr<Function1<T>> makeTable(std::vector<std::pair<double, T>> pts, const io::Dictionary& coeffs,
-                                        const std::string& ctx) {
+                                        const std::string& ctx, const char* defaultBounds = "clamp") {
     using B = typename TableF<T>::Bounds;
-    const std::string ob = coeffs.getOrDefault<std::string>("outOfBounds", "clamp");
+    const std::string ob = coeffs.getOrDefault<std::string>("outOfBounds", defaultBounds);
     B b;
     if (ob == "clamp")
         b = B::clamp;
@@ -375,6 +379,39 @@ std::unique_ptr<Function1<T>> makeTable(std::vector<std::pair<double, T>> pts, c
     if (is != "linear" && is != "step")
         throw std::runtime_error(ctx + ": interpolationScheme " + is + " is not supported (linear, step)");
     return std::make_unique<TableF<T>>(std::move(pts), b, is == "step", ctx);
+}
+
+// OpenFOAM's openFoam table reader: the file holds "((x y) ...)" (an
+// optional FoamFile header is skipped). $FOAM_CASE and <case> expand to the
+// case directory; a relative name is taken from it (OpenFOAM's working
+// directory).
+template <class T>
+std::vector<std::pair<double, T>> readTableFile(const io::Dictionary& coeffs, const std::string& ctx) {
+    std::string file = coeffs.get<std::string>("file");
+    const std::string caseDir = io::notices().caseDir().empty() ? std::string(".") : io::notices().caseDir();
+    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+        const std::size_t at = file.find(var);
+        if (at != std::string::npos) file.replace(at, std::char_traits<char>::length(var), caseDir);
+    }
+    if (file.empty() || file[0] != '/') file = caseDir + "/" + file;
+    std::ifstream in(file);
+    if (!in) throw std::runtime_error(ctx + ": cannot read the table file " + file);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const io::TokenList toks = io::tokenize(ss.str(), file);
+    io::TokenStream ts(toks, file);
+    if (!ts.eof() && ts.peek().isWord() && ts.peek().text == "FoamFile") {
+        ts.next();
+        int depth = 0;
+        while (!ts.eof()) {
+            const io::Token t = ts.next();
+            if (t.isPunct('{')) ++depth;
+            if (t.isPunct('}') && --depth == 0) break;
+        }
+    }
+    std::vector<std::pair<double, T>> pts = readTable<T>(ts);
+    if (pts.empty()) throw std::runtime_error(file + ": empty table");
+    return pts;
 }
 
 template <class T>
@@ -404,6 +441,10 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         if (!coeffs.found("values")) fail(owner, key, "table needs a 'values' list");
         io::TokenStream ts(coeffs.lookupStream("values"), ctx);
         return makeTable<T>(readTable<T>(ts), coeffs, ctx);
+    }
+    if (type == "tableFile") {
+        if (!coeffs.found("file")) fail(owner, key, "tableFile needs a 'file'");
+        return makeTable<T>(readTableFile<T>(coeffs, ctx), coeffs, ctx);
     }
     if (type == "csvFile") return makeTable<T>(readCsv<T>(coeffs, owner, ctx), coeffs, ctx);
     if (type == "polynomial") {
@@ -452,6 +493,7 @@ std::vector<std::string> supportedFunction1Types() {
             "zero",
             "one",
             "table",
+            "tableFile",
             "csvFile",
             "polynomial",
             "sine",
@@ -496,6 +538,15 @@ std::unique_ptr<Function1<T>> Function1<T>::NewOrDefault(const std::string& key,
                                                          const T& deflt) {
     if (!dict.found(key)) return std::make_unique<ConstantF<T>>(deflt, "constant");
     return New(key, dict);
+}
+
+template <class T>
+std::unique_ptr<Function1<T>> Function1<T>::InterpolationTable(const io::Dictionary& dict) {
+    if (!dict.found("file")) fail(dict, "file", "missing entry");
+    const std::string reader = dict.getOrDefault<std::string>("readerType", "openFoam");
+    if (reader != "openFoam") fail(dict, "readerType", reader + " (openFoam is supported)");
+    const std::string ctx = dict.path();
+    return makeTable<T>(readTableFile<T>(dict, ctx), dict, ctx, "warn");
 }
 
 template class Function1<scalar>;

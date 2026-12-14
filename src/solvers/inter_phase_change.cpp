@@ -359,7 +359,8 @@ void InterPhaseChangeSolver::step() {
             fv::surfaceScalarField absPhi(*ctx_, "phiAbs");
             absPhi.values() = phi_->values().clone();
             makeRelative(absPhi, -1);
-            correctPhiDivU_ = fv::fvc::div(absPhi).internal().clone();
+            correctPhiDivUOwned_ = fv::fvc::div(absPhi).internal().clone();
+            correctPhiDivU_ = &correctPhiDivUOwned_;
         }
     }
     for (label outer = 1; outer <= nOuter; ++outer) {

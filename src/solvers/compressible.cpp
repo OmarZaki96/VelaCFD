@@ -11,12 +11,12 @@
 #include "vela/solvers/compressible.hpp"
 
 #include <algorithm>
-#include <set>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 
@@ -494,14 +494,23 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 jp.kappa = static_cast<scalar>(pd.dict.getOrDefault<double>("kappa", 0.41));
                 jp.E = static_cast<scalar>(pd.dict.getOrDefault<double>("E", 9.8));
                 jayatilleke_.push_back(jp);
+            } else if (pd.type == "alphatFilmWallFunction") {
+                const io::Dictionary& d = pd.dict;
+                AlphatFilmPatch fp{i, 5.5, 11.05, 0.09, 0.41, 0.85};
+                fp.B = static_cast<scalar>(d.getOrDefault<double>("B", 5.5));
+                fp.yPlusCrit = static_cast<scalar>(d.getOrDefault<double>("yPlusCrit", 11.05));
+                fp.Cmu = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
+                fp.kappa = static_cast<scalar>(d.getOrDefault<double>("kappa", 0.41));
+                fp.Prt = static_cast<scalar>(d.getOrDefault<double>("Prt", 0.85));
+                alphatFilm_.push_back(fp);
             } else if (pd.type.find("alphat") != std::string::npos) {
                 io::refuse("bc", "alphat patch " + ctx.patches()[i].name + ": " + pd.type +
-                                     " is not implemented (compressible::alphatWallFunction and "
-                                     "compressible::alphatJayatillekeWallFunction are)");
+                                     " is not implemented (compressible::alphatWallFunction, "
+                                     "compressible::alphatJayatillekeWallFunction and alphatFilmWallFunction are)");
             }
         }
         alphatWallPrt_.assign(wallPrt);
-        if (!jayatilleke_.empty()) {
+        if (!jayatilleke_.empty() || !alphatFilm_.empty()) {
             wallY_.assign(models::nearWallDistance(*polyMesh_, ctx.mesh().hostGeometry().cellCentres));
             yPlusB_.resize(ctx.nBoundaryFaces());
         }
@@ -868,8 +877,9 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
     }
     if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);  // + MRF.DDt(rho, U)
     addMomentumSource(*M);
-    fvOptions_->addSup(*M);                            // == fvOptions(rho, U)
-    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter);
+    fvOptions_->addSup(*M);  // == fvOptions(rho, U)
+    const double alpha =
+        momentumRelax_ ? fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter) : 0;
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
     addMomentumResistance(*M);
     fvOptions_->constrain(*M);
@@ -2138,10 +2148,61 @@ void CompressibleSolver::updateAlphat() {
     parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = rc[c] * tc[c] / Prt; });
     parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
     for (const JayatillekePatch& jp : jayatilleke_) alphatJayatillekeWallFunction(jp, alphaEffPrevB);
+    for (const AlphatFilmPatch& fp : alphatFilm_) alphatFilmWallFunction(fp);
     // Calculated and wall-function patches keep these values; the others
     // are evaluated (alphat_.correctBoundaryConditions()).
     for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
+}
+
+void CompressibleSolver::setWallMassTransfer(const Array<scalar>& m) {
+    wallMass_ = m.clone();
+    if (turbulence_) turbulence_->setWallMassTransfer(wallMass_.data());
+}
+
+void CompressibleSolver::alphatFilmWallFunction(const AlphatFilmPatch& fp) {
+    const FvMeshView m = ctx_->mesh().view();
+    const Patch& p = ctx_->patches()[fp.patchi];
+    if (p.size == 0) return;
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const fv::volScalarField* kf = turbulence_->findField("k");
+    if (!kf) throw std::runtime_error("alphatFilmWallFunction needs a turbulence model with k");
+    const scalar* ki = kf->internal().data();
+    const scalar* rb = rho_->boundary().data();
+    const scalar* mub = thermo_->mu().boundary().data();
+    const scalar* alb = thermo_->alpha().boundary().data();
+    const scalar* y = wallY_.data();
+    Array<scalar> zero;
+    const scalar* mw = wallMass_.data();
+    if (wallMass_.size() == 0) {
+        zero = Array<scalar>(ctx_->nBoundaryFaces());
+        fillArray(zero, zero.size(), scalar(0));
+        mw = zero.data();
+    }
+    const scalar Cmu25 = std::pow(fp.Cmu, scalar(0.25));
+    const scalar crit = fp.yPlusCrit, Prt = fp.Prt, kappa = fp.kappa;
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    scalar* ab = alphat_->boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar uTau = Cmu25 * std::sqrt(ki[c]);
+            const scalar yPlus = y[b] * uTau / (mub[b] / rb[b]);
+            const scalar Pr = mub[b] / alb[b];
+            const scalar mStar = mw[b] / (y[b] * uTau);
+            scalar factor;
+            if (yPlus > crit) {
+                const scalar e = std::exp(std::min(scalar(50), crit * mStar * Pr));
+                const scalar ratio = yPlus / crit;
+                const scalar pw = mStar * Prt / kappa;
+                factor = mStar / (e * std::pow(ratio, pw) - scalar(1) + rootVSmall);
+            } else {
+                const scalar e = std::exp(std::min(scalar(50), yPlus * mStar * Pr));
+                factor = mStar / (e - scalar(1) + rootVSmall);
+            }
+            const scalar alphaEff = m.deltaCoeffs[f] * rb[b] * uTau * factor;
+            ab[b] = std::max(alphaEff - alb[b], scalar(0));
+        });
 }
 
 void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB) {
@@ -2390,7 +2451,7 @@ void CompressibleSolver::writeFieldsRho() {
     writeMovedPoints();
     writeRefinedMesh();
     if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
-    fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    fvOptions_->write(case_.dir() + "/" + time_->timeName());
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();
@@ -2691,7 +2752,9 @@ void CompressibleSolver::adjustDeltaT(bool initial, scalar co) {
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
-    const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
+    // In seconds (a crank-angle engine time converts it, as
+    // readEngineTimeControls.H).
+    const double maxDeltaT = c.dict.found("maxDeltaT") ? time_->control().maxDeltaT : 1e300;
     const double dt = time_->deltaT();
     if (initial) {
         if (time_->timeIndex() == 0 && co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
