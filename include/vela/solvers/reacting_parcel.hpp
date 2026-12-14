@@ -76,13 +76,15 @@ protected:
     // (SimpleReactingParcelSolver).
     // coal: coalChemistryFoam (CoalChemistrySolver); simple and coalModels:
     // simpleCoalParcelFoam (SimpleCoalParcelSolver).
+    // engineMesh: engineFoam (sprayFoam on a layered engine mesh, crank-angle
+    // time).
     ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple = false,
-                         bool coal = false, bool coalModels = false, bool movingMesh = false);
+                         bool coal = false, bool coalModels = false, bool movingMesh = false, bool engineMesh = false);
     // sprayDyMFoam: mesh.update() (and CorrectPhi), then the cloud's
     // tracking geometry, point interpolation and wall velocities follow.
     void moveMeshAndCloudGeometry(bool correctPhi);
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
-    bool spray_ = false, simple_ = false, coal_ = false, simpleCoal_ = false;
+    bool spray_ = false, simple_ = false, coal_ = false, simpleCoal_ = false, engine_ = false;
     void addWriteData(std::vector<io::FieldData>& data) const override;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
         std::vector<const lagrangian::KinematicCloud*> v;
@@ -142,6 +144,20 @@ protected:
 class SprayDyMSolver : public SpraySolver {
 public:
     SprayDyMSolver(const std::string& caseDir, std::ostream& log) : SpraySolver(caseDir, log, true) {}
+};
+
+// engineFoam (OpenFOAM v1912, lagrangian/sprayFoam/engineFoam): sprayFoam on
+// a layered engine mesh (constant/engineGeometry, crank-angle time). Per
+// time step: "Engine time", the piston mesh moves (the flux is left as the
+// last step made it), the spray evolves, then sprayFoam's step with
+// sprayDyMFoam's pressure equation (ddtCorr with rhoUf, relative flux, rhoUf
+// corrected, dpdt minus div(meshPhi, p)); the engine summary
+// (logSummary.<start>.dat) after the PIMPLE loop. Injection times are in
+// crank-angle degrees.
+class EngineSpraySolver : public ReactingParcelSolver {
+public:
+    EngineSpraySolver(const std::string& caseDir, std::ostream& log)
+        : ReactingParcelSolver(caseDir, log, true, false, false, false, false, true) {}
 };
 
 // coalChemistryFoam (OpenFOAM v1912): transient compressible reacting flow

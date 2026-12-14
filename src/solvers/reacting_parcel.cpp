@@ -31,29 +31,32 @@ bool& ReactingParcelSolver::heterogeneous() {
 }
 
 ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostream& log, bool spray, bool simple,
-                                           bool coal, bool coalModels, bool movingMesh)
+                                           bool coal, bool coalModels, bool movingMesh, bool engineMesh)
     : ReactingSolver(caseDir, log, !coal && (!spray || simple), false, !spray && !simple && !coal, simple, coal,
-                     movingMesh),
+                     movingMesh, engineMesh),
       spray_(spray),
       simple_(simple),
       coal_(coal),
-      simpleCoal_(simple && coalModels) {
+      simpleCoal_(simple && coalModels),
+      engine_(engineMesh) {
     const fv::FvContext& ctx = *ctx_;
-    const std::string app = spray && simple ? "simpleSprayFoam"
+    const std::string app = spray && simple       ? "simpleSprayFoam"
+                            : engineMesh          ? "engineFoam"
                             : spray && movingMesh ? "sprayDyMFoam"
-                            : spray         ? "sprayFoam"
-                            : simpleCoal_ ? "simpleCoalParcelFoam"
-                            : simple      ? "simpleReactingParcelFoam"
-                            : coal        ? "coalChemistryFoam"
-                            : heterogeneous() ? "reactingHeterogenousParcelFoam"
-                                          : "reactingParcelFoam";
+                            : spray               ? "sprayFoam"
+                            : simpleCoal_         ? "simpleCoalParcelFoam"
+                            : simple              ? "simpleReactingParcelFoam"
+                            : coal                ? "coalChemistryFoam"
+                            : heterogeneous()     ? "reactingHeterogenousParcelFoam"
+                                                  : "reactingParcelFoam";
     const bool parcelFoam = !spray && !simple && !coal;  // reactingParcelFoam
     if (lts_ && ((!parcelFoam && !(coal && !simple)) || heterogeneous()))
         io::refuse("ddtSchemes", app + ": local time stepping (localEuler) is not supported yet");
     if (parallel::active())
         io::refuse("parallel", "Lagrangian clouds in decomposed (-parallel) runs are not supported yet");
     if (movingMesh && refinement_)
-        io::refuse("dynamicMeshDict", app + ": mesh refinement (topology changes) with a spray cloud is not supported yet");
+        io::refuse("dynamicMeshDict",
+                   app + ": mesh refinement (topology changes) with a spray cloud is not supported yet");
     if (thermo_->he().name() != "h" && thermo_->he().name() != "e")
         throw std::runtime_error(app + ": the energy must be h or e");
     const io::Dictionary& d = algorithmDict();
@@ -81,19 +84,19 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
-    log_ << (spray ? "\nConstructing spray cloud\n"
+    log_ << (spray                   ? "\nConstructing spray cloud\n"
              : (coal || simpleCoal_) ? "\nConstructing coal cloud\n"
-                    : "\nConstructing reacting cloud\n");
-    cloud_ = std::make_unique<lagrangian::KinematicCloud>(
-        spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
-        : simple ? std::string("reactingCloud1")
-        : coal   ? std::string("coalCloud1")
-                 : cloudName(),
-        case_, *trackMesh_, g_, log_, "", false,
-        spray                        ? lagrangian::CloudKind::reacting
-        : parcelFoam && heterogeneous() ? lagrangian::CloudKind::heterogeneous
-                                        : lagrangian::CloudKind::reactingMultiphase,
-        spray);
+                                     : "\nConstructing reacting cloud\n");
+    cloud_ = std::make_unique<lagrangian::KinematicCloud>(spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
+                                                          : simple ? std::string("reactingCloud1")
+                                                          : coal   ? std::string("coalCloud1")
+                                                                   : cloudName(),
+                                                          case_, *trackMesh_, g_, log_, "", false,
+                                                          spray ? lagrangian::CloudKind::reacting
+                                                          : parcelFoam && heterogeneous()
+                                                              ? lagrangian::CloudKind::heterogeneous
+                                                              : lagrangian::CloudKind::reactingMultiphase,
+                                                          spray);
     if (coal) {
         log_ << "\nConstructing limestone cloud\n";
         limestone_ = std::make_unique<lagrangian::KinematicCloud>("limestoneCloud1", case_, *trackMesh_, g_, log_, "",
@@ -105,14 +108,15 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         if (!simple && !lts_ && c->active() && !c->transient())
             io::refuse("solution",
                        app + ": steady-state cloud tracking (solution transient false) is not supported yet");
-        if (!coal && !simpleCoal_ && (c->reactingSettings().radiation || c->reactingSettings().coal.devol != 0 ||
-                      c->reactingSettings().coal.surface != 0))
-            io::refuse("subModels", app + ": cloud radiation, devolatilisation and surface reactions are supported "
-                                          "in coalChemistryFoam and simpleCoalParcelFoam only (for now)");
+        if (!coal && !simpleCoal_ &&
+            (c->reactingSettings().radiation || c->reactingSettings().coal.devol != 0 ||
+             c->reactingSettings().coal.surface != 0))
+            io::refuse("subModels", app +
+                                        ": cloud radiation, devolatilisation and surface reactions are supported "
+                                        "in coalChemistryFoam and simpleCoalParcelFoam only (for now)");
         if (c->reactingSettings().radiation) {
             const fv::volScalarField* G = radiation_ ? radiation_->incidentRadiation() : nullptr;
-            if (!G)
-                io::refuse("radiation", "cloud " + c->name() + ": cloud radiation needs the P1 radiation model");
+            if (!G) io::refuse("radiation", "cloud " + c->name() + ": cloud radiation needs the P1 radiation model");
             c->setRadiation(&G->internal(), stefanBoltzmann());
         }
     }
@@ -120,8 +124,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         for (const std::string& n : radiation_->cloudNames())
             if (!(n == cloud_->name() || (limestone_ && n == limestone_->name())) ||
                 !(n == cloud_->name() ? cloud_ : limestone_)->reactingSettings().radiation)
-                io::refuse("radiation", "radiationProperties: cloud " + n + " is not a cloud of " + app +
-                                            " with radiation on");
+                io::refuse("radiation",
+                           "radiationProperties: cloud " + n + " is not a cloud of " + app + " with radiation on");
     if (cloud_->dispersion() || (limestone_ && limestone_->dispersion())) updateCloudTurbulence();
     cloud_->readRestart(case_.dir() + "/" + startTimeName_);
     if (limestone_) limestone_->readRestart(case_.dir() + "/" + startTimeName_);
@@ -183,7 +187,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
                                  SurfaceFilm::Primary{U_.get(), pt_, rho_.get(), &thermo_->T(), thermo_.get()},
                                  startTimeName_, log_);
         if (film_ && lts_)
-            io::refuse("ddtSchemes", app + ": local time stepping (localEuler) with a surface film is not supported yet");
+            io::refuse("ddtSchemes",
+                       app + ": local time stepping (localEuler) with a surface film is not supported yet");
     }
     reportNotices(false);
     mem::synchronize();
@@ -689,7 +694,10 @@ void ReactingParcelSolver::moveMeshAndCloudGeometry(bool correctPhi) {
     const bool first = !pointConstraintsMade_;
     if (!first) setCloudWallVelocity(*U_, *cloud_, false);
     const std::vector<Vec3> oldPoints = polyMesh_->points;
-    moveMesh(correctPhi, false);
+    if (engine_)
+        moveEngineMesh();
+    else
+        moveMesh(correctPhi, false);
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_->movePoints(oldPoints);
     if (pointInterp_) {
@@ -710,7 +718,13 @@ void ReactingParcelSolver::sprayStep() {
     // thermo.rho(). sprayDyMFoam: divrhoU and the mesh motion first.
     clearSolverRecords();
     const io::Dictionary& d = algorithmDict();
-    if (meshMoving()) {
+    if (engine_) {
+        // engineFoam: mesh.move() (no CorrectPhi), parcels.evolve().
+        storeOldTimesRho();
+        for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
+        moveMeshAndCloudGeometry(false);
+        evolveCloud();
+    } else if (meshMoving()) {
         const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
         if (correctPhi) storeDivRhoU();
         d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
@@ -885,11 +899,13 @@ int ReactingParcelSolver::run() {
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
         adjustDeltaT(true, co);
     }
+    if (engine_) openEngineSummary(false);  // startSummary.H
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     const auto write = [this] {
         writeFieldsRho();
-        const std::string dir = case_.dir() + "/" + io::timeName(time_->value(), case_.control());
+        // The time directory: in crank-angle degrees with an engine time.
+        const std::string dir = case_.dir() + "/" + time_->timeName();
         cloud_->write(dir, case_.control().writePrecision);
         if (limestone_) limestone_->write(dir, case_.control().writePrecision);
         if (film_) film_->write(time_->value(), time_->timeIndex(), time_->deltaT());
@@ -922,11 +938,15 @@ int ReactingParcelSolver::run() {
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+        if (engine_)
+            log_ << "Engine time = " << num(engineTheta()) << (time_->userTimeScale() != 1 ? " CAD" : " s") << "\n";
+        else
+            log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();
         step();
         ++nIterations_;
+        if (engine_) writeEngineSummary(nullptr);  // logSummary.H
         if (time_->writeTime()) write();
         logExecutionTime();
         executeFunctionObjects();

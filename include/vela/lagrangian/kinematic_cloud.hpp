@@ -97,7 +97,7 @@ struct PatchPostProcessingFn {
     std::vector<label> patches;  // boundary order
     label maxStored = 0;
     std::vector<std::pair<bool, std::string>> fields;  // (regex, word); empty: all
-    std::string header;  // set by the first hit of any patch
+    std::string header;                                // set by the first hit of any patch
     std::vector<std::vector<double>> times;
     std::vector<std::vector<std::string>> data;
 };
@@ -204,7 +204,7 @@ struct ParcelArrays {
     Array<scalar> T, Cp, mass0, Y;  // see HostParcels
     int nY = 0;
     Array<label> canCombust;  // see HostParcels
-    Array<scalar> spray;  // see HostParcels
+    Array<scalar> spray;      // see HostParcels
     int nSpray = 0;
     Array<label> origId, typeId, active, keep;
     // Patch interaction of the last move: 0 none, else 1 + 2*group + k with
@@ -627,6 +627,9 @@ private:
         bool randomise = false;
     };
     void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    // Injection times (SOI, duration) are in user time: crank-angle degrees
+    // with an engine time (OpenFOAM's userTimeToTime).
+    double userToSeconds(double t) const { return case_.userTimeScale() != 1 ? t / case_.userTimeScale() : t; }
     void readConeNozzle(Injector& in, const std::string& rel, const io::Dictionary& d);
     void readLookupTable(Injector& in, const std::string& rel, const io::Dictionary& d);
     void setLookupProperties(const Injector& in, std::size_t entry, HostParcels& h, std::size_t k) const;

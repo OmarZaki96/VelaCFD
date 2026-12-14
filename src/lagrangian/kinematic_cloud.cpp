@@ -4,7 +4,6 @@
 // Kinematic particle cloud: the algorithm of OpenFOAM v1912's KinematicCloud
 // and KinematicParcel, written from their documented behaviour.
 #include "vela/lagrangian/kinematic_cloud.hpp"
-#include "buckets.hpp"
 
 #include <algorithm>
 #include <array>
@@ -23,6 +22,7 @@
 #include <type_traits>
 
 #include "../functionObjects/vtk_xml.hpp"
+#include "buckets.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -429,8 +429,8 @@ VELA_HD inline scalar parcelRe(scalar rho, const Vec3& Up, const Vec3& Uc, scala
 // rhoc: the carrier density of the buoyancy.
 VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scalar mass, scalar d, scalar rhoP,
                                            scalar rhoc, scalar muc, scalar Re, scalar dt, int dragModel, scalar ac,
-                                           bool grav, const Vec3& g, int integ, bool iface = false,
-                                           scalar ifaceC = 0, const Vec3& gradAlpha = Vec3{}) {
+                                           bool grav, const Vec3& g, int integ, bool iface = false, scalar ifaceC = 0,
+                                           const Vec3& gradAlpha = Vec3{}) {
     scalar Sp = 0;
     if (dragModel == 1) {
         Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
@@ -531,7 +531,7 @@ struct ReactingKernel {
 
 struct ReactingStepResult {
     bool keep;
-    double phaseChangeMass;  // np0 * mass evaporated
+    double phaseChangeMass;                 // np0 * mass evaporated
     double devolMass = 0, surfaceMass = 0;  // np0 * mass devolatilised / reacted
     // Spray breakup that adds a child parcel (ReitzKHRT): its diameter,
     // the mass it takes from the parent and its momentum relaxation time.
@@ -1128,8 +1128,8 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
     Res = parcelRe(scalar(sv.rhos), Up, Uc, d, scalar(sv.mus));
     const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, NCpW, K.bird) : 0.0;
     const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
-    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin,
-                                               K.TMax, K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
+    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
+                                               K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
     T = scalar(ht.T);
     {
         // CpEff(pc, T): the phases' heat capacities.
@@ -1209,8 +1209,8 @@ VELA_HD inline ReactingStepResult multiphaseStep(const ReactingKernel& K, label 
 VELA_HD inline ReactingStepResult heterogeneousStep(const ReactingKernel& K, label cell, scalar dt, scalar rhoc0,
                                                     const Vec3& Uc, scalar muc, scalar np0, scalar& d, scalar& rhoP,
                                                     scalar& T, scalar& Cp, scalar* Y, Vec3& Up, int dragModel,
-                                                    scalar ac, bool grav, const Vec3& g, int integ,
-                                                    ReactingSources* S, const int* geomD, label canCombust) {
+                                                    scalar ac, bool grav, const Vec3& g, int integ, ReactingSources* S,
+                                                    const int* geomD, label canCombust) {
     const double pi = 3.14159265358979323846;
     ReactingStepResult res{true, 0};
     if (S) {
@@ -1299,8 +1299,8 @@ VELA_HD inline ReactingStepResult heterogeneousStep(const ReactingKernel& K, lab
     Res = parcelRe(scalar(sv.rhos), Up, Uc, d, scalar(sv.mus));
     const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, 0.0, K.bird) : 0.0;
     const double Gc = K.radiation ? double(K.G[cell]) : 0.0;
-    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin,
-                                               K.TMax, K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
+    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin, K.TMax,
+                                               K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
     T = scalar(ht.T);
     {
         double csd = 0;
@@ -1653,8 +1653,7 @@ VELA_HD inline bool khrtUpdate(const ReactingKernel& K, scalar dt, const Vec3& g
     const double dc = 2.0 * K.KHB0 * lambdaKH;
     double helpVariable = gt * (rho - rhoc);
     helpVariable = helpVariable < 0 ? -helpVariable : helpVariable;
-    const double omegaRT =
-        std::sqrt(2.0 * std::pow(helpVariable, 1.5) / (3.0 * std::sqrt(3.0 * sigma) * (rhoc + rho)));
+    const double omegaRT = std::sqrt(2.0 * std::pow(helpVariable, 1.5) / (3.0 * std::sqrt(3.0 * sigma) * (rhoc + rho)));
     const double KRT = std::sqrt(helpVariable / (3.0 * sigma + VSMALL));
     const double lambdaRT = 2.0 * pi * K.KHCRT / (KRT + VSMALL);
     if ((tc > 0) || (lambdaRT < dd)) tc += double(dt);
@@ -1718,8 +1717,8 @@ VELA_HD inline bool khrtUpdate(const ReactingKernel& K, scalar dt, const Vec3& g
 // sheds corePerc of the mass as a child parcel of a drawn size. The draws
 // are rejection samples of x exp(-((x - mu)/sigma)^2/2) on [0, cDmax].
 VELA_HD inline bool shfUpdate(const ReactingKernel& K, scalar dt, scalar& d, scalar& np, scalar* sp, double rho,
-                              double mu, double sigma, double rhoc, double Urmag, CloudRandom* rnd,
-                              double& dChild, double& massChild) {
+                              double mu, double sigma, double rhoc, double Urmag, CloudRandom* rnd, double& dChild,
+                              double& massChild) {
     const double pi = 3.14159265358979323846, twoPi = 2.0 * pi;
     const double VSMALL = 1e-300;
     const double* c = K.SHF;
@@ -1876,8 +1875,8 @@ VELA_HD inline void etabUpdate(const ReactingKernel& K, scalar dt, scalar& d, sc
 // Oh^1.6) the drop relaxes implicitly towards the stable diameter over the
 // breakup time of its regime; nParticle keeps nParticle d^3 (unchanged
 // when the drop is already stable).
-VELA_HD inline void pilchErdmanUpdate(const ReactingKernel& K, scalar dt, scalar& d, scalar& np, double rho,
-                                      double mu, double sigma, double rhoc, double Urmag) {
+VELA_HD inline void pilchErdmanUpdate(const ReactingKernel& K, scalar dt, scalar& d, scalar& np, double rho, double mu,
+                                      double sigma, double rhoc, double Urmag) {
     const double dd = d;
     const double We = rhoc * (Urmag * Urmag) * dd / sigma;
     const double Oh = mu / std::sqrt(rho * dd * sigma);
@@ -2046,9 +2045,8 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
     sp[spMu] = scalar(liq.mu(pc, T0, X));
     ReactingKernel K2 = K;
     K2.TMax = TMax;
-    const ReactingStepResult res =
-        reactingStep(K2, cell, dt, rhoc, Uc, muc, np, d, rhoP, T, Cp, Y, Up, core ? 0 : dragModel, ac, grav, g, integ,
-                     S, geomD);
+    const ReactingStepResult res = reactingStep(K2, cell, dt, rhoc, Uc, muc, np, d, rhoP, T, Cp, Y, Up,
+                                                core ? 0 : dragModel, ac, grav, g, integ, S, geomD);
     if (!res.keep) return res;
     {
         const double dd = d;
@@ -2139,11 +2137,10 @@ VELA_HD inline ReactingStepResult sprayStep(const ReactingKernel& K, label cell,
         }
         if (K.breakup == 5 || K.breakup == 6) {
             double dChild = 0, massChild = 0;
-            const bool child =
-                K.breakup == 5 ? khrtUpdate(K, dt, g, d, np, sp, rho1, double(sp[spMu]), sigma, Up, rhoAv, Urel,
-                                            Urmag, double(sp[spTMom]), dChild, massChild)
-                               : shfUpdate(K, dt, d, np, sp, rho1, double(sp[spMu]), sigma, rhoAv, Urmag, rnd,
-                                           dChild, massChild);
+            const bool child = K.breakup == 5 ? khrtUpdate(K, dt, g, d, np, sp, rho1, double(sp[spMu]), sigma, Up,
+                                                           rhoAv, Urel, Urmag, double(sp[spTMom]), dChild, massChild)
+                                              : shfUpdate(K, dt, d, np, sp, rho1, double(sp[spMu]), sigma, rhoAv, Urmag,
+                                                          rnd, dChild, massChild);
             if (child) {
                 // The child parcel's momentum relaxation time (its own
                 // diameter and mass, Re with the average gas density).
@@ -2462,8 +2459,9 @@ void KinematicCloud::readProperties() {
         interpRho_ = interpolationKind(is, "rho" + sfx, rel);
         interpU_ = interpolationKind(is, "U" + sfx, rel);
         // The carrier viscosity's field name (thermo:mu for a thermo's mu).
-        const std::string mun =
-            !muName_.empty() ? muName_ : reacting_.kind != CloudKind::kinematic ? "thermo:mu" : "mu";
+        const std::string mun = !muName_.empty()                         ? muName_
+                                : reacting_.kind != CloudKind::kinematic ? "thermo:mu"
+                                                                         : "mu";
         interpMu_ = interpolationKind(is, mun + sfx, rel);
         interpGradAlpha_ = interpolationKind(is, "gradAlpha", rel);
         if (reacting_.kind != CloudKind::kinematic) {
@@ -2584,11 +2582,9 @@ void KinematicCloud::readProperties() {
             const io::Dictionary* fd = cf->findDict(name);
             if (!fd) refuse("cloudFunctions", rel + ": cloudFunctions/" + name + " is not a dictionary");
             const std::string type = fd->get<std::string>("type");
-            const bool removes =
-                type == "particleCollector" && fd->getOrDefault<bool>("removeCollected", false);
+            const bool removes = type == "particleCollector" && fd->getOrDefault<bool>("removeCollected", false);
             if (type == "particleTrap" || removes)
-                refuse("cloudFunctions", rel + ": cloud function " + type +
-                                             (removes ? " with removeCollected" : "") +
+                refuse("cloudFunctions", rel + ": cloud function " + type + (removes ? " with removeCollected" : "") +
                                              " changes the parcels and is not supported yet");
             if (type == "patchPostProcessing") {
                 // PatchPostProcessing: maxStoredParcels (read as a scalar,
@@ -2596,8 +2592,9 @@ void KinematicCloud::readProperties() {
                 // the patch names, in boundary order).
                 if (colliding_ || mppicCloud_ || reacting_.kind == CloudKind::heterogeneous ||
                     (reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6)))
-                    refuse("cloudFunctions", rel + ": patchPostProcessing of colliding, MPPIC, heterogeneous or "
-                                                   "child-making spray clouds is not supported yet");
+                    refuse("cloudFunctions", rel +
+                                                 ": patchPostProcessing of colliding, MPPIC, heterogeneous or "
+                                                 "child-making spray clouds is not supported yet");
                 PatchPostProcessingFn f;
                 f.name = name;
                 f.maxStored = static_cast<label>(fd->get<double>("maxStoredParcels"));
@@ -2663,16 +2660,16 @@ void KinematicCloud::readProperties() {
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
-            if ((type == "particleErosion" || type == "patchCollisionDensity") && !mppicCloud_ &&
-                !colliding_ && reacting_.kind != CloudKind::heterogeneous &&
+            if ((type == "particleErosion" || type == "patchCollisionDensity") && !mppicCloud_ && !colliding_ &&
+                reacting_.kind != CloudKind::heterogeneous &&
                 !(reacting_.spray && (reacting_.breakup == 5 || reacting_.breakup == 6)) &&
                 !(type == "particleErosion" ? erosionOn_ : collisionDensityOn_)) {
                 readWallHitFns(name, type, *fd);
                 if (const io::Entry* e = cf->findEntry(name)) markAll(*e);
                 continue;
             }
-            static const char* const kOutputOnly[] = {"patchPostProcessing", "particleTracks", "facePostProcessing",
-                                                      "particleCollector",   "particleErosion", "voidFraction",
+            static const char* const kOutputOnly[] = {"patchPostProcessing",  "particleTracks",  "facePostProcessing",
+                                                      "particleCollector",    "particleErosion", "voidFraction",
                                                       "patchCollisionDensity"};
             if (std::find(std::begin(kOutputOnly), std::end(kOutputOnly), type) == std::end(kOutputOnly))
                 refuse("cloudFunctions", rel + ": unknown cloud function type " + type);
@@ -2794,8 +2791,7 @@ void KinematicCloud::readProperties() {
                                       "the patch interaction file of a steady cloud is not written (OpenFOAM v1912 "
                                       "stops with \"File pointer not allocated\" at the second evolve)");
             } else {
-                interactionFile_ = case_.dir() + "/postProcessing/lagrangian/" + name_ +
-                                   "/patchInteractionModel/" +
+                interactionFile_ = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/patchInteractionModel/" +
                                    io::timeName(io::startTimeDir(case_.dir(), case_.control()).value, case_.control()) +
                                    "/" + pim + ".dat";
                 interactionHeader_ = false;
@@ -2851,8 +2847,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     // A sequential move runs on the host (mem::HostScope; CUDA builds): one
     // CPU core moves the parcels in order far faster than one GPU thread.
     mem::HostScope onHost(sequentialMove(correct) && P.size() > 0);
-    const int kPostHits = postSlots_, kTrackHits = trackSlots_, kWallHits = wallSlots_,
-              kCollectHits = collectSlots_;
+    const int kPostHits = postSlots_, kTrackHits = trackSlots_, kWallHits = wallSlots_, kCollectHits = collectSlots_;
     const label n = P.size();
     if (n == 0) return;
     const TrackMeshView m = onHost.active() ? mesh_.hostView() : mesh_.view();
@@ -3037,10 +3032,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             const int ng = r.kind == CloudKind::reactingMultiphase ? gids(r.idGas, RK.gidG, kMaxSrcM) : 0;
             // Heterogeneous parcels give the carrier no components (only
             // the reaction's O2, as source events).
-            const int nl = r.kind == CloudKind::heterogeneous
-                               ? 0
-                               : gids(r.kind == CloudKind::reactingMultiphase ? r.idLiquid : 0, RK.gidL,
-                                      thermo::kMaxLiquids);
+            const int nl =
+                r.kind == CloudKind::heterogeneous
+                    ? 0
+                    : gids(r.kind == CloudKind::reactingMultiphase ? r.idLiquid : 0, RK.gidL, thermo::kMaxLiquids);
             if (ng + nl > kMaxSrcM)
                 refuse("coupled", "cloud " + name_ + ": more than " + std::to_string(kMaxSrcM) +
                                       " gas and liquid parcel components");
@@ -3495,15 +3490,15 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                                      alc ? alc[s.cell] : scalar(1), grav, g, integ,
                                                      coupled ? &src : nullptr, geomD, ccPar, double(m0P[i]))
                                 : sprayCloud ? sprayStep(KC, s.cell, dt, rhoc, Uc, muc, npCur, d, rhoP, Tpar, Cppar,
-                                                       Yp + static_cast<std::size_t>(i) * nYp,
-                                                       sprayP + static_cast<std::size_t>(i) * kSprayFields, Up,
-                                                       dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ,
-                                                       coupled ? &src : nullptr, geomD, brkRnd ? rndD : nullptr,
-                                                       atomPos ? position(m, s) : Vec3{}, double(age[i]), atomBad)
-                                           : reactingStep(KC, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar,
-                                                          Yp + static_cast<std::size_t>(i) * nYp, Up, dragModel,
-                                                          alc ? alc[s.cell] : scalar(1), grav, g, integ,
-                                                          coupled ? &src : nullptr, geomD);
+                                                         Yp + static_cast<std::size_t>(i) * nYp,
+                                                         sprayP + static_cast<std::size_t>(i) * kSprayFields, Up,
+                                                         dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ,
+                                                         coupled ? &src : nullptr, geomD, brkRnd ? rndD : nullptr,
+                                                         atomPos ? position(m, s) : Vec3{}, double(age[i]), atomBad)
+                                             : reactingStep(KC, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar,
+                                                            Yp + static_cast<std::size_t>(i) * nYp, Up, dragModel,
+                                                            alc ? alc[s.cell] : scalar(1), grav, g, integ,
+                                                            coupled ? &src : nullptr, geomD);
                             pcMass[i] += scalar(rr.phaseChangeMass);
                             if (rr.child && cCount) {
                                 // SprayParcel::calcBreakup: the child is a copy
@@ -3534,7 +3529,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     csp[spY] = childY0;
                                     csp[spYDot] = childYDot0;
                                     csp[spTc] = 0;
-                                    csp[spMs] = -static_cast<scalar>(std::numeric_limits<scalar>::digits > 30 ? 1e15 : 1e6);
+                                    csp[spMs] =
+                                        -static_cast<scalar>(std::numeric_limits<scalar>::digits > 30 ? 1e15 : 1e6);
                                     csp[spTMom] = scalar(rr.tMomChild);
                                     csp[spUser] = 0;
                                 }
@@ -3602,10 +3598,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                 gA = iGA == 0 ? gac[s.cell]
                                               : ((gac[s.cell] * y.a + gap[tri[0]] * y.b) + gap[tri[1]] * y.c) +
                                                     gap[tri[2]] * y.d;
-                            const VelocityUpdate vu =
-                                calcVelocity(Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt,
-                                             dragModel, alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC,
-                                             gA);
+                            const VelocityUpdate vu = calcVelocity(
+                                Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt, dragModel,
+                                alc ? alc[s.cell] : scalar(1), grav, g, integ, iface, ifaceC, gA);
                             const Vec3 deltaU = vu.deltaU;
                             const Vec3 ancp = vu.ancp;
                             const scalar Sp = vu.Sp;
@@ -3813,8 +3808,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     const scalar txx = 1 - n2.x * nf.x, txy = 0 - n2.x * nf.y, txz = 0 - n2.x * nf.z;
                                     const scalar tyx = 0 - n2.y * nf.x, tyy = 1 - n2.y * nf.y, tyz = 0 - n2.y * nf.z;
                                     const scalar tzx = 0 - n2.z * nf.x, tzy = 0 - n2.z * nf.y, tzz = 1 - n2.z * nf.z;
-                                    Up = Vec3{txx * Up.x + txy * Up.y + txz * Up.z, tyx * Up.x + tyy * Up.y + tyz * Up.z,
-                                              tzx * Up.x + tzy * Up.y + tzz * Up.z};
+                                    Up =
+                                        Vec3{txx * Up.x + txy * Up.y + txz * Up.z, tyx * Up.x + tyy * Up.y + tyz * Up.z,
+                                             tzx * Up.x + tzy * Up.y + tzz * Up.z};
                                     continue;
                                 }
                                 if (r.constraint) {
@@ -3966,15 +3962,15 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             for (label k = 0; k < n; ++k) {
                 const label c = nh[static_cast<std::size_t>(k)];
                 if (c > kFaceHits)
-                    throw std::runtime_error("cloud " + name_ + ": a parcel crossed facePostProcessing zones more than " +
+                    throw std::runtime_error("cloud " + name_ +
+                                             ": a parcel crossed facePostProcessing zones more than " +
                                              std::to_string(kFaceHits) + " times in one move (not supported)");
                 for (label h = 0; h < c; ++h) {
                     const std::size_t slot = static_cast<std::size_t>(k) * kFaceHits + static_cast<std::size_t>(h);
                     for (FacePostProcessingFn& f : faceFns_)
                         for (FacePostProcessingFn::Zone& z : f.zones) {
                             const auto it = z.index.find(fc[slot]);
-                            if (it != z.index.end())
-                                z.mass[static_cast<std::size_t>(it->second)] += double(ms[slot]);
+                            if (it != z.index.end()) z.mass[static_cast<std::size_t>(it->second)] += double(ms[slot]);
                         }
                 }
             }
@@ -4003,7 +3999,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                            " times in one move (not supported; raise trackInterval)",
                                        1, *std::max_element(nh.begin(), nh.begin() + n));
                 for (label h = 0; h < c; ++h) {
-                    tracksFn_->samples.push_back(rec[static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h)]);
+                    tracksFn_->samples.push_back(
+                        rec[static_cast<std::size_t>(k) * kTrackHits + static_cast<std::size_t>(h)]);
                     tracksFn_->origId.push_back(oid[static_cast<std::size_t>(k)]);
                     tracksFn_->typeId.push_back(tid[static_cast<std::size_t>(k)]);
                     tracksFn_->mass0.push_back(m0[static_cast<std::size_t>(k)]);
@@ -4453,8 +4450,11 @@ double TimeFunction::integrate(double t1, double t2) const {
 namespace {
 
 // A scalar Function1 entry of an injection model: `key constant v`, `key v`
-// or `key table ((t v) ...)` (linear, clamped).
-TimeFunction readTimeFunction(const io::Dictionary& d, const std::string& key, const std::string& rel) {
+// or `key table ((t v) ...)` (linear, clamped). With a crank-angle engine
+// time (userScale = 6 rpm) the table times are in user time and converted
+// to seconds, as OpenFOAM's TimeFunction1 (convertTimeBase) does.
+TimeFunction readTimeFunction(const io::Dictionary& d, const std::string& key, const std::string& rel,
+                              double userScale = 1) {
     TimeFunction f;
     std::vector<std::string> w;
     for (const io::Token& t : d.lookupStream(key)) w.push_back(io::toString(io::TokenList{t}));
@@ -4480,7 +4480,7 @@ TimeFunction readTimeFunction(const io::Dictionary& d, const std::string& key, c
             throw std::runtime_error(rel + ": " + key + ": a table of (time value) pairs expected");
         f.table = true;
         for (std::size_t k = 0; k < v.size(); k += 2) {
-            f.x.push_back(v[k]);
+            f.x.push_back(userScale != 1 ? v[k] / userScale : v[k]);
             f.y.push_back(v[k + 1]);
         }
         return f;
@@ -4534,7 +4534,7 @@ void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const 
         in.UMag = d.get<double>("UMag");
     } else if (ft == "flowRateAndDischarge") {
         in.flowType = 1;
-        in.Cd = readTimeFunction(d, "Cd", where);
+        in.Cd = readTimeFunction(d, "Cd", where, case_.userTimeScale());
     } else {
         refuse("flowType",
                where + ": flowType " + ft + " is not supported yet (constantVelocity, flowRateAndDischarge)");
@@ -4543,11 +4543,11 @@ void KinematicCloud::readConeNozzle(Injector& in, const std::string& rel, const 
     in.innerDiameter = d.get<double>("innerDiameter");
     if (in.innerDiameter >= in.outerDiameter)
         throw std::runtime_error(where + ": the inner diameter must be less than the outer diameter");
-    in.duration = d.get<double>("duration");
+    in.duration = userToSeconds(d.get<double>("duration"));
     in.parcelsPerSecond = d.get<double>("parcelsPerSecond");
-    in.flowRateProfile = readTimeFunction(d, "flowRateProfile", where);
-    in.thetaInner = readTimeFunction(d, "thetaInner", where);
-    in.thetaOuter = readTimeFunction(d, "thetaOuter", where);
+    in.flowRateProfile = readTimeFunction(d, "flowRateProfile", where, case_.userTimeScale());
+    in.thetaInner = readTimeFunction(d, "thetaInner", where, case_.userTimeScale());
+    in.thetaOuter = readTimeFunction(d, "thetaOuter", where, case_.userTimeScale());
     {
         const Vec3 p = d.get<Vec3>("position"), dir = d.get<Vec3>("direction");
         in.position = D3v{double(p.x), double(p.y), double(p.z)};
@@ -4616,14 +4616,14 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
     in.injectorId = d.getOrDefault<label>("injectorID", -1);
     if (!active_) {
     } else if (transient_) {
-        in.SOI = d.get<double>("SOI");
+        in.SOI = userToSeconds(d.get<double>("SOI"));
         in.massTotal = d.get<double>("massTotal");
     } else {
         // Steady tracking: the mass flow rate (massTotal = its value now)
         // and an optional SOI.
-        in.massFlowRate = readTimeFunction(d, "massFlowRate", rel + ": " + key);
-        in.massTotal = in.massFlowRate.value(io::startTimeDir(case_.dir(), case_.control()).value);
-        in.SOI = d.getOrDefault<double>("SOI", 0.0);
+        in.massFlowRate = readTimeFunction(d, "massFlowRate", rel + ": " + key, case_.userTimeScale());
+        in.massTotal = in.massFlowRate.value(userToSeconds(io::startTimeDir(case_.dir(), case_.control()).value));
+        in.SOI = userToSeconds(d.getOrDefault<double>("SOI", 0.0));
     }
     const std::string basis = d.get<std::string>("parcelBasisType");
     if (basis == "mass")
@@ -4637,7 +4637,8 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         refuse("parcelBasisType", rel + ": parcelBasisType " + basis);
     if (in.type == 3) {
         if (!transient_)
-            refuse("injectionModels", rel + ": " + key + ": lookup-table injection in a steady cloud is not supported yet");
+            refuse("injectionModels",
+                   rel + ": " + key + ": lookup-table injection in a steady cloud is not supported yet");
         readLookupTable(in, rel, d);
         injectors_.push_back(std::move(in));
         return;
@@ -4752,7 +4753,7 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         }
         in.volumeTotal = v * 3.14159265358979323846 / 6.0;
     } else {
-        in.duration = d.get<double>("duration");
+        in.duration = userToSeconds(d.get<double>("duration"));
         in.parcelsPerSecond = d.get<double>("parcelsPerSecond");
         // flowRateProfile: constant only.
         const io::TokenList& fr = d.lookupStream("flowRateProfile");
@@ -4815,7 +4816,7 @@ void KinematicCloud::readLookupTable(Injector& in, const std::string& rel, const
     // injectors: position, U, d, rho, mDot[, T, Cp[, Y[, YGas, YLiquid,
     // YSolid]]]), duration, parcelsPerSecond, randomise.
     const std::string file = case_.constantDir() + "/" + d.get<std::string>("inputFile");
-    in.duration = d.get<double>("duration");
+    in.duration = userToSeconds(d.get<double>("duration"));
     in.parcelsPerSecond = d.get<double>("parcelsPerSecond");
     in.randomise = d.get<bool>("randomise");
     const std::vector<std::string> tok = listTokens(file);
@@ -4891,8 +4892,7 @@ void KinematicCloud::readLookupTable(Injector& in, const std::string& rel, const
     in.volumeTotal = v * in.duration;
 }
 
-void KinematicCloud::setLookupProperties(const Injector& in, std::size_t entry, HostParcels& h,
-                                         std::size_t k) const {
+void KinematicCloud::setLookupProperties(const Injector& in, std::size_t entry, HostParcels& h, std::size_t k) const {
     // setProperties (U, d and rho are set with the new parcel): T, Cp[, Y[,
     // YGas, YLiquid, YSolid]] over setParcelThermoProperties' values, then
     // checkParcelProperties: the supplied composition sizes, mass0 = mass.
@@ -5114,8 +5114,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // LookupTableInjection: parcelsPerSecond per injector, the
                 // injectors' mDot/rho
                 if (t0 >= 0.0 && t0 < in.duration) {
-                    newParcels = static_cast<label>(
-                        std::floor(double(in.lookup.size()) * (t1 - t0) * in.parcelsPerSecond));
+                    newParcels =
+                        static_cast<label>(std::floor(double(in.lookup.size()) * (t1 - t0) * in.parcelsPerSecond));
                     for (const Injector::LookupEntry& e : in.lookup) volume += e.mDot / e.rho * (t1 - t0);
                 }
             } else if (t0 >= 0.0 && t0 < in.duration) {
@@ -5298,8 +5298,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // Dispersion and the TAB breakup draw random numbers in
                 // the move: each parcel moves before the next is created
                 // (OpenFOAM's order).
-                if (dispersion_ || (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 || reacting_.breakup == 6 ||
-                                                         reacting_.atomization == 2)))
+                if (dispersion_ || (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 ||
+                                                        reacting_.breakup == 6 || reacting_.atomization == 2)))
                     flushInjected();
             }
         }
@@ -5413,8 +5413,7 @@ void KinematicCloud::relaxSources() {
         const scalar k = static_cast<scalar>(sourceCoeffRad_);
         const std::array<std::pair<Array<scalar>*, const Array<scalar>*>, 3> radFields{
             {{&radAreaP_, &c.radAreaP}, {&radT4_, &c.radT4}, {&radAreaPT4_, &c.radAreaPT4}}};
-        for (const auto& [f, f0] : radFields)
-            relaxArray(*f, *f0, k);
+        for (const auto& [f, f0] : radFields) relaxArray(*f, *f0, k);
     }
 }
 
@@ -6223,14 +6222,16 @@ std::string KinematicCloud::postRecord(const PatchPostProcessingFn& f, const Pos
             if (pm.owner[static_cast<std::size_t>(s.tetFace)] != s.cell) std::swap(fp, op);
             const Vec3 c = tm.geometry().cellCentres[static_cast<std::size_t>(s.cell)];
             const Vec3 b = pm.points[static_cast<std::size_t>(fv[base])],
-                       v1 = pm.points[static_cast<std::size_t>(fv[fp])], v2 = pm.points[static_cast<std::size_t>(fv[op])];
+                       v1 = pm.points[static_cast<std::size_t>(fv[fp])],
+                       v2 = pm.points[static_cast<std::size_t>(fv[op])];
             x = Vec3{baryDot(c.x, b.x, v1.x, v2.x, s.y), baryDot(c.y, b.y, v1.y, v2.y, s.y),
                      baryDot(c.z, b.z, v1.z, v2.z, s.y)};
         }
         pos = vec(x);
     }
     const std::string lbl0 = "0";
-    prop("coordinates", names ? "" : "(" + num(s.y.a) + " " + num(s.y.b) + " " + num(s.y.c) + " " + num(s.y.d) + ")", 4);
+    prop("coordinates", names ? "" : "(" + num(s.y.a) + " " + num(s.y.b) + " " + num(s.y.c) + " " + num(s.y.d) + ")",
+         4);
     prop("position", pos, 3);
     prop("celli", std::to_string(s.cell), 1);
     prop("tetFacei", std::to_string(s.tetFace), 1);
@@ -6310,7 +6311,8 @@ void KinematicCloud::collectPostHits(const ParcelArrays& P) {
                 if (static_cast<label>(f.data[lp].size()) >= f.maxStored) continue;
                 f.times[lp].push_back(curTime_);
                 f.data[lp].push_back("0" + postRecord(f, h, y ? y : &none, nY, oid[static_cast<std::size_t>(i)],
-                                                      tid[static_cast<std::size_t>(i)], m0[static_cast<std::size_t>(i)]));
+                                                      tid[static_cast<std::size_t>(i)],
+                                                      m0[static_cast<std::size_t>(i)]));
             }
         }
     }
@@ -6324,8 +6326,7 @@ void KinematicCloud::writePostFns(double time) {
                                 io::timeName(time, case_.control());
         std::filesystem::create_directories(dir);
         for (std::size_t lp = 0; lp < f.patches.size(); ++lp) {
-            std::ofstream os(dir + "/" + mesh_.mesh().patches[static_cast<std::size_t>(f.patches[lp])].name +
-                             ".post");
+            std::ofstream os(dir + "/" + mesh_.mesh().patches[static_cast<std::size_t>(f.patches[lp])].name + ".post");
             os << "# Time currentProc " << f.header << "\n";
             std::vector<std::size_t> idx(f.times[lp].size());
             for (std::size_t k = 0; k < idx.size(); ++k) idx[k] = k;
@@ -6357,7 +6358,7 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
             f.ascii = v->getOrDefault<std::string>("format", "binary") == "ascii";
             f.precision = v->getOrDefault<int>("precision", prec);
         }
-    const double t0 = io::startTimeDir(case_.dir(), case_.control()).value;
+    const double t0 = userToSeconds(io::startTimeDir(case_.dir(), case_.control()).value);
     f.timeOld = t0;
     io::MeshExtras extras;
     const PolyMesh pmFull = io::readPolyMesh(io::polyMeshDir(case_.dir()), &extras, false);
@@ -6384,11 +6385,12 @@ void KinematicCloud::readFacePostProcessing(const std::string& name, const io::D
                 const Patch* pp = nullptr;
                 for (const Patch& q : pm.patches)
                     if (fi >= q.start && fi < q.start + q.size) pp = &q;
-                const io::PatchInfo* info = pp ? &extras.patches[static_cast<std::size_t>(pp - pm.patches.data())] : nullptr;
+                const io::PatchInfo* info =
+                    pp ? &extras.patches[static_cast<std::size_t>(pp - pm.patches.data())] : nullptr;
                 if (info && (info->type == "cyclic" || info->type == "processor" || info->type == "cyclicAMI")) {
                     if (info->type != "cyclic")
-                        refuse("cloudFunctions", "cloud " + name_ + ": " + name + ": faceZone " + zn +
-                                                     " on a " + info->type + " patch is not supported yet");
+                        refuse("cloudFunctions", "cloud " + name_ + ": " + name + ": faceZone " + zn + " on a " +
+                                                     info->type + " patch is not supported yet");
                     // cyclicPolyPatch::owner(): the patch listed first of the pair.
                     const std::string nb = info->dict.getOrDefault<std::string>("neighbourPatch", "");
                     label nbIndex = -1;
@@ -6596,7 +6598,7 @@ void KinematicCloud::readParticleCollector(const std::string& name, const io::Di
             f.ascii = v->getOrDefault<std::string>("format", "binary") == "ascii";
             f.precision = v->getOrDefault<int>("precision", prec);
         }
-    const double t0 = io::startTimeDir(case_.dir(), case_.control()).value;
+    const double t0 = userToSeconds(io::startTimeDir(case_.dir(), case_.control()).value);
     f.timeOld = t0;
     const std::string mode = fd.get<std::string>("mode");
     const auto readTree = [&](const std::string& key) {
@@ -6696,7 +6698,8 @@ void KinematicCloud::readParticleCollector(const std::string& name, const io::Di
                 std::vector<label> face;
                 if (radI == 0) {
                     face.push_back(0);
-                    for (label k = 0; k < nPointPerSector; ++k) face.push_back(ring(k + secI * (nPointPerSector - 1)) + 1);
+                    for (label k = 0; k < nPointPerSector; ++k)
+                        face.push_back(ring(k + secI * (nPointPerSector - 1)) + 1);
                 } else {
                     const label offset = static_cast<label>(radI - 1) * nPointPerRadius + 1;
                     for (label k = 0; k < nPointPerSector; ++k)
@@ -6810,7 +6813,8 @@ void KinematicCloud::collectCollectorHits(label n) {
                 for (label fi : hitFaces) {
                     double m = r.m;
                     if (f.negate) {
-                        const scalar Un = dotOF(r.U, f.mode == 0 ? f.normal[static_cast<std::size_t>(fi)] : f.normal[0]);
+                        const scalar Un =
+                            dotOF(r.U, f.mode == 0 ? f.normal[static_cast<std::size_t>(fi)] : f.normal[0]);
                         if (Un < 0) m = -m;
                     }
                     f.mass[static_cast<std::size_t>(fi)] += m;
@@ -6904,8 +6908,8 @@ void KinematicCloud::writeFaceFns(double time) {
             double sm = 0, sr = 0;
             for (double v : z.massTotal) sm += v;
             for (double v : z.massFlowRate) sr += v;
-            log_ << "    " << z.name << ": total mass = " << fmt(sm, prec) << "; average mass flow rate = " << fmt(sr, prec)
-                 << "\n";
+            log_ << "    " << z.name << ": total mass = " << fmt(sm, prec)
+                 << "; average mass flow rate = " << fmt(sr, prec) << "\n";
             if (!z.file.empty()) {
                 std::ofstream os(z.file, std::ios::app);
                 os << tn << "\t" << fmt(sm, prec) << "\t" << fmt(sr, prec) << "\n";
@@ -6913,8 +6917,7 @@ void KinematicCloud::writeFaceFns(double time) {
         }
         log_ << "\n";
         if (f.surfaceFormat == "vtk") {
-            const std::string dir =
-                case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
+            const std::string dir = case_.dir() + "/postProcessing/lagrangian/" + name_ + "/" + f.name + "/" + tn;
             std::filesystem::create_directories(dir);
             for (auto& z : f.zones)
                 writeSurfaceVtp(dir + "/" + z.name + ".vtp", z.name, z.points, z.conn, z.offsets,
@@ -7105,7 +7108,8 @@ void readCloudFnBoundary(const std::string& path, const PolyMesh& pm, std::vecto
         const io::Dictionary* d = f.boundaryField.findDict(p.name);
         if (!d || !d->found("value") || p.type == "empty") continue;
         const auto v = io::readPatchEntry(*d, "value", 1, static_cast<std::size_t>(p.size));
-        for (label k = 0; k < p.size; ++k) out[static_cast<std::size_t>(p.start - nInt + k)] = v[static_cast<std::size_t>(k)];
+        for (label k = 0; k < p.size; ++k)
+            out[static_cast<std::size_t>(p.start - nInt + k)] = v[static_cast<std::size_t>(k)];
     }
 }
 
@@ -7210,10 +7214,12 @@ KinematicCloud::Objects KinematicCloud::objects() const {
             for (std::size_t k = 0; k < np; ++k) v[k] = h.spray[k * kSprayFields + static_cast<std::size_t>(j)];
             return v;
         };
-        const std::pair<const char*, int> cols[] = {
-            {"d0", spD0},       {"sigma", spSigma}, {"mu", spMu},         {"liquidCore", spLiquidCore},
-            {"KHindex", spKHindex}, {"y", spY},     {"yDot", spYDot},     {"tc", spTc},
-            {"ms", spMs},       {"injector", spInjector}, {"tMom", spTMom}, {"user", spUser}};
+        const std::pair<const char*, int> cols[] = {{"d0", spD0},           {"sigma", spSigma},
+                                                    {"mu", spMu},           {"liquidCore", spLiquidCore},
+                                                    {"KHindex", spKHindex}, {"y", spY},
+                                                    {"yDot", spYDot},       {"tc", spTc},
+                                                    {"ms", spMs},           {"injector", spInjector},
+                                                    {"tMom", spTMom},       {"user", spUser}};
         for (const auto& [n, j] : cols) o.scalars.push_back({n, column(j)});
         std::vector<Vec3> p0(np);
         for (std::size_t k = 0; k < np; ++k)
@@ -7500,15 +7506,15 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 os << "phaseChangeModel\n{\n    mass            " << fmt(phaseChangeMass_.total(), prec) << ";\n}\n\n";
             if (reacting_.kind == CloudKind::reactingMultiphase) {
                 if (reacting_.coal.devol != 0)
-                    os << "devolatilisationModel\n{\n    mass            "
-                       << fmt(devolatilisationMass_.total(), prec) << ";\n}\n\n";
+                    os << "devolatilisationModel\n{\n    mass            " << fmt(devolatilisationMass_.total(), prec)
+                       << ";\n}\n\n";
                 if (reacting_.coal.surface != 0)
                     os << "surfaceReactionModel\n{\n    mass            " << fmt(surfaceReactionMass_.total(), prec)
                        << ";\n}\n\n";
             }
             if (reacting_.kind == CloudKind::heterogeneous && reacting_.hetero.model != 0)
-                os << "heterogeneousReactionModel\n{\n    mass            "
-                   << fmt(surfaceReactionMass_.total(), prec) << ";\n}\n\n";
+                os << "heterogeneousReactionModel\n{\n    mass            " << fmt(surfaceReactionMass_.total(), prec)
+                   << ";\n}\n\n";
         }
         {
             // ParticleCollector's model properties (set at its writes). The
@@ -7518,7 +7524,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 os << "cloudFunctionObject\n{\n";
                 const auto list = [&](const std::vector<double>& v) {
                     std::string t = std::to_string(v.size());
-                    const bool uniform = !v.empty() && std::all_of(v.begin(), v.end(), [&](double x) { return x == v[0]; });
+                    const bool uniform =
+                        !v.empty() && std::all_of(v.begin(), v.end(), [&](double x) { return x == v[0]; });
                     if (uniform) return t + " { " + fmt(v[0], prec) + " }";
                     t += " (";
                     for (double x : v) t += " " + fmt(x, prec);
@@ -7625,7 +7632,7 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     startDir_ = timeDir;
     // The injection models start their time0 at the start time.
     try {
-        const double t0 = std::stod(std::filesystem::path(timeDir).filename().string());
+        const double t0 = userToSeconds(std::stod(std::filesystem::path(timeDir).filename().string()));
         for (Injector& in : injectors_) in.time0 = t0;
         cdTime0_ = t0;  // PatchCollisionDensity time0
     } catch (const std::exception&) {
@@ -7720,8 +7727,7 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
             }
             const CompositionPhase& p = reacting_.phases[static_cast<std::size_t>(reacting_.idSolid)];
             const int o = reacting_.phaseOffset(reacting_.idSolid);
-            if (reacting_.hetero.nF > 0)
-                setColumn(static_cast<std::size_t>(o) + p.names.size(), need("F0"));
+            if (reacting_.hetero.nF > 0) setColumn(static_cast<std::size_t>(o) + p.names.size(), need("F0"));
             for (std::size_t i = 0; i < p.names.size(); ++i)
                 setColumn(static_cast<std::size_t>(o) + i, need("Y" + p.names[i]));
         }
@@ -7847,9 +7853,8 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
             phaseChangeMass_ = WriteSum{pc->getOrDefault<double>("mass", 0.0), 0.0};
         if (const io::Dictionary* dv = op.findDict("devolatilisationModel"))
             devolatilisationMass_ = WriteSum{dv->getOrDefault<double>("mass", 0.0), 0.0};
-        if (const io::Dictionary* sr = op.findDict(reacting_.kind == CloudKind::heterogeneous
-                                                       ? "heterogeneousReactionModel"
-                                                       : "surfaceReactionModel"))
+        if (const io::Dictionary* sr = op.findDict(
+                reacting_.kind == CloudKind::heterogeneous ? "heterogeneousReactionModel" : "surfaceReactionModel"))
             surfaceReactionMass_ = WriteSum{sr->getOrDefault<double>("mass", 0.0), 0.0};
         if (const io::Dictionary* pm = op.findDict("patchInteractionModel")) {
             escapedParcels_ = static_cast<label>(pm->getOrDefault<double>("escapedParcels", 0.0));

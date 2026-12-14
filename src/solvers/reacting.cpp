@@ -25,9 +25,9 @@ VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }  // Ope
 }  // namespace
 
 ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire, bool buoyant,
-                               bool simple, bool transonicOk, bool movingMesh)
+                               bool simple, bool transonicOk, bool movingMesh, bool engineMesh)
     : CompressibleSolver(caseDir, log, simple ? "SIMPLE" : "PIMPLE", fire || buoyant, "", fire, movingMesh, false,
-                         false, false, buoyant && !fire) {
+                         false, engineMesh, buoyant && !fire) {
     const char* app = fire        ? "fireFoam"
                       : simple    ? "simpleReactingParcelFoam"
                       : buoyant   ? "reactingParcelFoam"
