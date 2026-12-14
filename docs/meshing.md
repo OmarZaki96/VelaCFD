@@ -34,8 +34,18 @@ fixes and the GPU paths are still to come. What is implemented:
   ways). Where a cell would get an inverted face pyramid or a face over
   `maxNonOrtho` (70 degrees), the thicknesses of its points halve, down to
   `minThickness` (then 0), until every cell is valid. Faces between the
-  same two cells are joined. Sphere: 95% of the wall faces get layers;
-  motorBike: 88%.
+  same two cells are joined. Sphere: 95% of the wall faces get layers
+  (laminar Cd 1.234 vs 1.230 without layers). motorBike: 88% of the wall
+  faces get layer cells, but most are tapered wedges (only 16% of the faces
+  have every point moved), and the mesh is not solver-ready yet: velaSimple
+  k-omega SST diverges within a few iterations and OpenFOAM simpleFoam
+  reaches |U| 536 m/s by iteration 30. checkMesh -allGeometry shows why:
+  face-tet errors rise from 702 to 21690 and small-determinant cells from
+  190 to 16917, from thin tapered cells over warped cut-cell wall faces.
+  Rejecting inverted tets, stepped (untapered) layer ends and snappy-style
+  face-weight and volume-ratio limits were tried; each either leaves the
+  sphere with too few layers or motorBike still unstable. Layers on
+  complex geometry are the open item.
 
 The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL,
 `searchableBox`), `domain { min max cellSize }`, `locationInMesh`,
